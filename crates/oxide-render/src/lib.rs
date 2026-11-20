@@ -1,0 +1,17 @@
+//! OxIDE renderer: an instanced-quad + glyph-atlas renderer on wgpu.
+//!
+//! The renderer draws exactly the primitives an IDE needs: rounded/bordered
+//! rectangles with soft shadows, and text glyphs rasterized into an atlas.
+//! Scenes are rebuilt every frame and drawn layer by layer, so later layers
+//! (popups, overlays) always paint over earlier ones.
+
+mod atlas;
+mod gpu;
+mod renderer;
+mod scene;
+mod text;
+
+pub use gpu::GpuContext;
+pub use renderer::{FrameStats, Renderer};
+pub use scene::{Color, Quad, Rect, Scene, Sprite};
+pub use text::{ShapedLine, TextStyle, TextSystem};

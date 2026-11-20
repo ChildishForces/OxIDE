@@ -1,0 +1,191 @@
+//! Frame description: plain data the renderer turns into draw calls.
+
+use bytemuck::{Pod, Zeroable};
+
+/// Axis-aligned rectangle in logical pixels.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Rect {
+    pub const fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
+        Self { x, y, w, h }
+    }
+
+    /// A clip rect large enough to never clip anything.
+    pub const UNCLIPPED: Rect = Rect::new(-1.0e6, -1.0e6, 2.0e6, 2.0e6);
+
+    pub fn intersect(&self, other: &Rect) -> Rect {
+        let x0 = self.x.max(other.x);
+        let y0 = self.y.max(other.y);
+        let x1 = (self.x + self.w).min(other.x + other.w);
+        let y1 = (self.y + self.h).min(other.y + other.h);
+        Rect::new(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0))
+    }
+}
+
+/// Straight-alpha sRGB color, components in `0.0..=1.0`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct Color {
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    pub a: f32,
+}
+
+impl Color {
+    pub const TRANSPARENT: Color = Color::rgba(0.0, 0.0, 0.0, 0.0);
+
+    pub const fn rgba(r: f32, g: f32, b: f32, a: f32) -> Self {
+        Self { r, g, b, a }
+    }
+
+    /// `0xRRGGBB`, fully opaque.
+    pub const fn hex(rgb: u32) -> Self {
+        Self::rgba(
+            ((rgb >> 16) & 0xff) as f32 / 255.0,
+            ((rgb >> 8) & 0xff) as f32 / 255.0,
+            (rgb & 0xff) as f32 / 255.0,
+            1.0,
+        )
+    }
+
+    pub const fn with_alpha(self, a: f32) -> Self {
+        Self::rgba(self.r, self.g, self.b, a)
+    }
+}
+
+/// A rounded, optionally bordered rectangle. With `blur > 0` it renders as a
+/// soft shadow whose falloff spans `blur` pixels either side of the edge.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
+pub struct Quad {
+    pub bounds: Rect,
+    pub clip: Rect,
+    pub background: Color,
+    pub border_color: Color,
+    pub border_width: f32,
+    pub corner_radius: f32,
+    pub blur: f32,
+    pub _pad: f32,
+}
+
+impl Quad {
+    pub fn fill(bounds: Rect, color: Color) -> Self {
+        Self {
+            bounds,
+            clip: Rect::UNCLIPPED,
+            background: color,
+            ..Default::default()
+        }
+    }
+
+    pub fn rounded(mut self, radius: f32) -> Self {
+        self.corner_radius = radius;
+        self
+    }
+
+    pub fn border(mut self, width: f32, color: Color) -> Self {
+        self.border_width = width;
+        self.border_color = color;
+        self
+    }
+
+    pub fn blur(mut self, blur: f32) -> Self {
+        self.blur = blur;
+        self
+    }
+
+    pub fn clip(mut self, clip: Rect) -> Self {
+        self.clip = clip;
+        self
+    }
+}
+
+/// A textured rectangle sampled from the glyph atlas (coverage mask).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
+pub struct Sprite {
+    /// Destination in physical pixels (already snapped).
+    pub bounds: Rect,
+    /// Clip in physical pixels.
+    pub clip: Rect,
+    /// Source rectangle in atlas texels.
+    pub uv: Rect,
+    pub color: Color,
+}
+
+#[derive(Default)]
+pub(crate) struct Layer {
+    pub quads: Vec<Quad>,
+    pub sprites: Vec<Sprite>,
+}
+
+/// One frame's worth of primitives, organised into back-to-front layers.
+pub struct Scene {
+    pub(crate) layers: Vec<Layer>,
+    clip_stack: Vec<Rect>,
+    /// Logical → physical pixel ratio.
+    pub scale: f32,
+}
+
+impl Scene {
+    pub fn new(scale: f32) -> Self {
+        Self {
+            layers: vec![Layer::default()],
+            clip_stack: Vec::new(),
+            scale,
+        }
+    }
+
+    pub fn clear(&mut self, scale: f32) {
+        self.layers.truncate(1);
+        self.layers[0].quads.clear();
+        self.layers[0].sprites.clear();
+        self.clip_stack.clear();
+        self.scale = scale;
+    }
+
+    /// Start a new layer that paints above everything submitted so far.
+    pub fn push_layer(&mut self) {
+        self.layers.push(Layer::default());
+    }
+
+    /// Clip subsequent primitives to `rect` (logical px), intersected with the
+    /// current clip.
+    pub fn push_clip(&mut self, rect: Rect) {
+        let clip = self.current_clip().intersect(&rect);
+        self.clip_stack.push(clip);
+    }
+
+    pub fn pop_clip(&mut self) {
+        self.clip_stack.pop();
+    }
+
+    pub fn current_clip(&self) -> Rect {
+        self.clip_stack.last().copied().unwrap_or(Rect::UNCLIPPED)
+    }
+
+    pub fn quad(&mut self, mut quad: Quad) {
+        quad.clip = quad.clip.intersect(&self.current_clip());
+        self.layers.last_mut().unwrap().quads.push(quad);
+    }
+
+    pub(crate) fn sprite(&mut self, sprite: Sprite) {
+        self.layers.last_mut().unwrap().sprites.push(sprite);
+    }
+
+    pub fn quad_count(&self) -> usize {
+        self.layers.iter().map(|l| l.quads.len()).sum()
+    }
+
+    pub fn sprite_count(&self) -> usize {
+        self.layers.iter().map(|l| l.sprites.len()).sum()
+    }
+}
