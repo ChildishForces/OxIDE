@@ -1,0 +1,34 @@
+//! Colors and metrics. Approximates the JetBrains Darcula theme until we can
+//! import `.theme.json` files (PLAN §2.7).
+
+use oxide_render::Color;
+
+pub const BG: Color = Color::hex(0x2b2b2b);
+pub const PANEL: Color = Color::hex(0x3c3f41);
+pub const GUTTER: Color = Color::hex(0x313335);
+pub const CURRENT_LINE: Color = Color::hex(0x323232);
+pub const BORDER: Color = Color::hex(0x515658);
+pub const TEXT: Color = Color::hex(0xa9b7c6);
+pub const TEXT_MUTED: Color = Color::hex(0x808080);
+pub const LINE_NUMBER: Color = Color::hex(0x606366);
+pub const KEYWORD: Color = Color::hex(0xcc7832);
+pub const STRING: Color = Color::hex(0x6a8759);
+pub const NUMBER: Color = Color::hex(0x6897bb);
+pub const COMMENT: Color = Color::hex(0x808080);
+pub const FUNCTION: Color = Color::hex(0xffc66d);
+pub const TYPE: Color = Color::hex(0x769aa5);
+/// Selection with keyboard focus.
+pub const SELECTION: Color = Color::hex(0x2f65ca);
+/// Selection without keyboard focus.
+pub const SELECTION_INACTIVE: Color = Color::hex(0x0d293e);
+/// Speed-search match background.
+pub const SEARCH_MATCH: Color = Color::hex(0x32593d);
+pub const SEARCH_NO_MATCH: Color = Color::hex(0x743a3a);
+pub const FOCUS_RING: Color = Color::hex(0x3d6185);
+pub const CARET: Color = Color::hex(0xbbbbbb);
+pub const DIRECTORY: Color = Color::hex(0x87939a);
+
+/// UI font stack and size (logical px).
+pub const UI_FONT: &str = "system-ui, Helvetica Neue, sans-serif";
+pub const UI_FONT_SIZE: f32 = 13.0;
+pub const MONO_FONT: &str = "JetBrains Mono, Menlo, monospace";

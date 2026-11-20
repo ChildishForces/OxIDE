@@ -14,7 +14,7 @@ This document explains `crates/oxide-render` end to end: what happens between "t
  │   1. upload new glyphs  ─────────────────────────┼──►│ R8 atlas texture    │
  │   2. write Globals uniform ──────────────────────┼──►│ uniform buffer      │
  │   3. flatten layers → instance buffers ──────────┼──►│ vertex buffers      │
- │   4. encode render pass: per layer, ≤2 draws ────┼──►│ quad.wgsl/sprite.wgsl
+ │   4. encode render pass: per layer, ≤3 draws ────┼──►│ quad/sprite shaders
  │   5. submit                                      │   │   → swapchain image │
  │ Queue::present ──────────────────────────────────┼──►│ displayed on vsync  │
  └──────────────────────────────────────────────────┘   └─────────────────────┘
@@ -115,6 +115,12 @@ Input: a string, color spans (byte ranges), a default color, a `TextStyle` (fami
 4. Each glyph run is walked and every glyph is recorded as a `ShapedGlyph`: font blob ID, font index within a collection, glyph ID, x/y in physical px, font size and color. The run's `FontData` (an `Arc`'d font blob) is stashed in `TextSystem::fonts` under its blob ID, so the rasterizer can find the font bytes later.
 
 Output: a `ShapedLine` holding the glyphs plus `width`, `baseline` and `height`, all in physical px.
+
+It also holds a cluster table, `(byte offset, x)` for each cluster plus an end entry (D-027):
+- `x_for_byte(byte)` places carets, selections and highlights;
+- `byte_for_x(x)` hit-tests clicks.
+
+Only left-to-right text is supported for now.
 
 **Cost:** shaping is the most expensive step per frame, at roughly 20–25 µs for a typical 60-character code line. **Callers must cache `ShapedLine`s.** The spike caches them per line index; the real editor will key on line content and version. A `ShapedLine` is only valid for the scale it was shaped at, so clear caches on `ScaleFactorChanged`.
 
@@ -235,7 +241,7 @@ That is why sprites are in physical px while quads stay logical: quads have anal
 
 ---
 
-## 6. The frame loop (render-spike; moving to `oxide-ui`)
+## 6. The frame loop (now in `oxide-ui`'s host; see [ui.md](ui.md))
 
 ```text
 winit event ──► state change ──► window.request_redraw()
@@ -251,7 +257,7 @@ about_to_wait ──► still animating? request_redraw() : sleep (ControlFlow::
 
 - **Presenting.** Present mode is `Fifo`, which syncs to the display. On ProMotion, presenting every frame drives the display at 120 Hz. Max frame latency is 2: at most one frame queued behind the one on screen.
 - **Redraw on demand.** Frames are requested only while something moves: a spring that hasn't settled, nonzero momentum, the benchmark, or an input event. Otherwise the loop sleeps, which is how idle CPU stays at 0%.
-- **Occlusion.** When the window is hidden, macOS reports `Occluded`. Both the surface and the window event stop the loop until the window is visible again.
+- **Occlusion.** When the window is hidden, macOS reports `Occluded`. The host then polls at 10 Hz until a frame succeeds (D-022; ui.md §1.3).
 - **Timing.** `get_current_texture()` blocks on vsync, so CPU time is measured as `build_scene` plus `Renderer::render`'s encode time, excluding the wait. Present intervals are measured between consecutive presents.
 
 ### 6.1 Animation primitives

@@ -1,0 +1,20 @@
+//! OxIDE UI layer (Phase 0).
+//!
+//! - [`host`]: window, surface, frame loop, redraw-on-demand, accessibility
+//!   adapter, snapshots.
+//! - [`anim`]: springs and momentum.
+//! - [`tree`]: virtualized file tree with speed search.
+//! - [`text_input`]: single-line input with IME composition.
+//!
+//! This is deliberately not a framework yet (DECISIONS.md D-020): views are
+//! plain structs with explicit layout. The spikes built on it tell us what
+//! the real `oxide-ui` needs.
+
+pub mod anim;
+pub mod host;
+pub mod stats;
+pub mod text_input;
+pub mod theme;
+pub mod tree;
+
+pub use host::{Cx, HostOptions, PaintCx, View, run};

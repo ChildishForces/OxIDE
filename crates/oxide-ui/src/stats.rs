@@ -2,6 +2,7 @@
 
 use std::time::{Duration, Instant};
 
+#[derive(Default)]
 pub struct FrameTimer {
     last_present: Option<Instant>,
     /// Interval between consecutive presents, ms.
@@ -12,11 +13,7 @@ pub struct FrameTimer {
 
 impl FrameTimer {
     pub fn new() -> Self {
-        Self {
-            last_present: None,
-            intervals: Vec::new(),
-            cpu: Vec::new(),
-        }
+        Self::default()
     }
 
     pub fn record(&mut self, cpu: Duration) {

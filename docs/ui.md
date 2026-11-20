@@ -1,0 +1,153 @@
+# How `oxide-ui` works (Phase 0)
+
+This is the companion to [`rendering.md`](rendering.md), which covers how a `Scene` becomes pixels. This file covers what sits above that: the window host, views, input, IME, accessibility, and the tree widget. The decisions are D-020 to D-028 in [`DECISIONS.md`](DECISIONS.md).
+
+`oxide-ui` is deliberately **not a framework yet** (D-020). Treat everything here as a working prototype, and expect the APIs to change at the end-of-Phase-0 framework decision.
+
+---
+
+## 1. The host (`host.rs`)
+
+`oxide_ui::run(view, HostOptions)` owns everything platform-related and drives one `View`:
+
+```text
+EventLoop<UiEvent>
+ └─ Host<V: View>
+     ├─ Gfx: GpuContext, Surface, SurfaceConfiguration, Renderer, TextSystem, Scene,
+     │       accesskit_winit::Adapter
+     ├─ Cx:  window, logical size, scale, cursor, FrameTimer, refresh rate,
+     │       + request flags (redraw / exit / accessibility-dirty)
+     └─ view: V
+```
+
+### 1.1 Startup
+
+1. Create the window **invisible**. AccessKit's adapter must be attached before the window is first shown.
+2. Create the AccessKit adapter. Its callbacks arrive as `UiEvent::Accessibility` user events through an `EventLoopProxy`.
+3. Create the surface, device and renderer, as in rendering.md §6.
+4. In snapshot mode, settle the view's animations (up to 240 simulated 60 Hz steps), render one frame offscreen, write the PNG, and exit. Otherwise, show and focus the window and request the first frame.
+
+### 1.2 The `View` trait
+
+| Method | Called | Contract |
+|---|---|---|
+| `update(cx, dt) -> bool` | At the start of every frame | Advance animations. Return true while anything moves; the host keeps producing frames until it returns false. |
+| `paint(pcx, cx)` | Every frame, after `update` | Push primitives into `pcx.scene`, using `pcx.text` for text. Logical px. |
+| `event(cx, &WindowEvent)` | For each winit window event except `RedrawRequested` | Handle input. Call `cx.request_redraw()` if something visible changed, and `cx.accessibility_changed()` if the accessibility tree changed (that also requests a redraw). |
+| `accessibility(cx) -> TreeUpdate` | When assistive technology attaches, and after any frame where `accessibility_changed()` was called | Return the **full** current tree. |
+| `accessibility_action(cx, request)` | When assistive technology asks for something (focus, click, expand…) | Apply it, then call `accessibility_changed()`. |
+
+`Cx` is shared between event handling and frames. Requests made on it (`request_redraw`, `exit`, `accessibility_changed`) are applied by `Host::flush` after each callback.
+
+### 1.3 Frame scheduling
+
+- **Normal operation:**
+  - `ControlFlow::Wait`; events wake the loop.
+  - After each callback, `flush` turns `cx.redraw` into `window.request_redraw()`.
+  - `about_to_wait` requests another frame while the last `update` returned true. This is "redraw on demand", which gives 0% CPU at idle.
+- **Occluded (D-022):**
+  - `get_current_texture` returning `Occluded` sets `occluded`.
+  - While it is set, `about_to_wait` switches to `WaitUntil(now + 100 ms)` and requests a frame, so the host *polls* visibility instead of waiting for an `Occluded(false)` event that may never arrive. The first successful frame clears it.
+  - **Gotcha:** when the screen is locked, every window is occluded, so windowed benchmarks can't run. Use `--bench-headless` instead.
+- **Timing:** CPU time is build + encode. The vsync wait inside `get_current_texture` is excluded. Present intervals are measured between presents, and `FrameTimer::pause()` stops idle gaps from counting as jank.
+
+---
+
+## 2. Text input and IME (`text_input.rs`)
+
+`TextInput` is a single-line field: `text`, a `caret` (byte offset, always on a char boundary), an optional `Preedit`, and the last painted `caret_rect`.
+
+### 2.1 Where text comes from on macOS (winit 0.30)
+
+| User action | Event received | `TextInput` does |
+|---|---|---|
+| Plain typing (`a`, `.`) | `KeyboardInput { text: Some("a") }` | Insert at caret |
+| Composing (Kana, Pinyin, dead keys) | `Ime::Preedit(text, cursor)` (repeated) | Store as preedit; display it inline, underlined; don't touch `text` |
+| Composition chosen | `Ime::Commit(text)` | Clear preedit, insert committed text |
+| Composition cancelled | `Ime::Preedit("")` or `Ime::Disabled` | Clear preedit |
+| Arrows / Backspace while composing | (handled by the input method) | Ignored, so the input method owns them |
+
+winit sends one of these per keystroke, never both. That was verified in winit's `view.rs` `insert_text` and `key_down`. So inserting on both `KeyboardInput.text` and `Ime::Commit` never double-inserts.
+
+### 2.2 Display and the candidate window
+
+- `display()` splices the preedit into the committed text at the caret. It returns the display string, the preedit byte range (for the underline) and the caret position, which is inside the preedit if the input method gave one.
+- `paint()` shapes that string and draws:
+  - the text;
+  - a 1 px underline under the preedit, located with `ShapedLine::x_for_byte`;
+  - the caret.
+
+  It records `caret_rect`.
+- The owning view passes `caret_rect` to `window.set_ime_cursor_area` whenever it changes, so the input method's candidate window appears next to the caret.
+- IME is enabled with `window.set_ime_allowed(true)` while a text-accepting widget has focus. In the spike that is the tree, because typing starts speed search.
+
+---
+
+## 3. The tree widget (`tree.rs`)
+
+### 3.1 Data
+
+```text
+FileTree.nodes: Vec<Node>       Node { name, parent, children: Vec<u32>, is_dir, depth }
+TreeView.expanded: Vec<bool>    per node
+TreeView.rows: Vec<u32>         visible node ids in display order (the "flattened" tree)
+```
+
+- **Expand row r:** `rows.splice(r+1..r+1, visible_descendants(node))`. The insert includes descendants that were already expanded, so re-expanding a parent restores its open subdirectories.
+- **Collapse row r:** find the first following row with `depth <= node.depth` and `drain` everything between. If the selection was inside the drained range, it moves to the collapsed row; if it was after the range, it shifts up.
+- **Expand/collapse all:** rebuild `rows` with one depth-first walk. 108k rows take 0.4 ms.
+
+### 3.2 Painting (virtualized)
+
+The row range drawn is `scroll / ROW_HEIGHT` to the end of the viewport, plus two rows. Per row:
+1. the selection background (active or inactive color, depending on focus);
+2. a disclosure triangle for directories;
+3. speed-search match backgrounds;
+4. the label.
+
+Labels are shaped once per node id and cached. The cache is pruned to rows near the viewport, and cleared when the scale changes. Painting therefore costs O(visible rows), whatever the tree size.
+
+### 3.3 Speed search
+
+- The first printable keystroke while the tree has focus opens the search field, a `TextInput` shown as "Search for: …" across the top of the tree. Later keystrokes and IME events go to it.
+- **After each edit** (`search_edited`):
+  1. Build a `Query` (lowercased once).
+  2. Scan rows from the selection, wrapping, with the allocation-free `Query::matches`.
+  3. Select the first hit and cache whether anything matched. The cached flag makes the field red without rescanning every frame.
+- **Painting** calls `match_ranges` only for visible rows, to get byte ranges for the green highlight. It prefers a contiguous match, then falls back to a greedy subsequence.
+- **Keys while open:**
+  - Up/Down: previous/next match, wrapping;
+  - Esc: close;
+  - Enter: toggle the row and close;
+  - Backspace to empty: close.
+
+### 3.4 Accessibility
+
+`TreeView::accessibility(scale)` returns nodes plus the focused node id. Node ids are:
+
+| Id | Node |
+|---|---|
+| `1` | the tree |
+| `2` | the search field |
+| `2^32 + node id` | a row (stable while the tree is unchanged, so AccessKit can diff updates) |
+
+The view wraps these under a `Window` root (id 0) and returns a `TreeUpdate`. Only rows within one page of the viewport are exposed (D-024). Bounds are physical px. Actions are routed back through `TreeView::accessibility_action`.
+
+---
+
+## 4. Running the spike
+
+```sh
+cargo run --release -p ui-spike                               # cargo registry (~108k nodes)
+cargo run --release -p ui-spike -- ~/some/project             # any directory
+cargo run --release -p ui-spike -- --bench                    # windowed scroll + search bench
+cargo run --release -p ui-spike -- --bench-headless           # same, offscreen (works when locked)
+cargo run --release -p ui-spike -- --snapshot t.png --expand-all --search mod.rs
+```
+
+Shortcuts:
+- `Cmd+E`: expand everything;
+- `Cmd+Shift+E`: collapse everything;
+- typing: speed search;
+- arrows, PgUp/PgDn, Home/End: navigation;
+- Enter: toggle the row.

@@ -1,0 +1,16 @@
+[package]
+name = "oxide-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+oxide-render.workspace = true
+wgpu.workspace = true
+winit.workspace = true
+pollster.workspace = true
+accesskit.workspace = true
+accesskit_winit.workspace = true
+png.workspace = true

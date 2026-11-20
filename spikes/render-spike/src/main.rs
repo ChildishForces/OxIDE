@@ -8,9 +8,7 @@
 //! Benchmark: `--bench [seconds]` auto-scrolls (steady, then random jumps)
 //! while toggling the tool window and popup, prints a report and exits.
 
-mod anim;
 mod doc;
-mod stats;
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -26,9 +24,9 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{Window, WindowId};
 
-use anim::{Momentum, Spring};
 use doc::palette;
-use stats::{FrameTimer, Summary};
+use oxide_ui::anim::{Momentum, Spring};
+use oxide_ui::stats::{self, FrameTimer, Summary};
 
 const FONT_SIZE: f32 = 13.0;
 const LINE_HEIGHT: f32 = 1.5;
@@ -516,7 +514,7 @@ impl App {
         let surface = instance
             .create_surface(window.clone())
             .expect("create surface");
-        let gpu = pollster::block_on(GpuContext::new(instance, &surface));
+        let gpu = pollster::block_on(GpuContext::new(instance, Some(&surface)));
 
         let size = window.inner_size();
         let mut config = surface

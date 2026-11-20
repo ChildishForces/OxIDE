@@ -45,12 +45,40 @@ struct ShapedGlyph {
 #[derive(Clone, Debug)]
 pub struct ShapedLine {
     glyphs: Vec<ShapedGlyph>,
+    /// `(byte offset, x)` at the start of every cluster, in byte order, plus
+    /// a final `(text.len(), width)` entry. Used for carets, selections and
+    /// hit testing. Assumes left-to-right text (bidi is future work).
+    clusters: Vec<(u32, f32)>,
     /// Physical px.
     pub width: f32,
     /// Physical px from the line top to the baseline.
     pub baseline: f32,
     /// Physical px.
     pub height: f32,
+}
+
+impl ShapedLine {
+    /// X offset (physical px) of the caret before `byte`. Bytes inside a
+    /// cluster map to the cluster's start.
+    pub fn x_for_byte(&self, byte: usize) -> f32 {
+        let i = self
+            .clusters
+            .partition_point(|&(b, _)| b as usize <= byte)
+            .saturating_sub(1);
+        self.clusters.get(i).map_or(0.0, |&(_, x)| x)
+    }
+
+    /// Byte offset of the cluster boundary nearest to `x` (physical px).
+    pub fn byte_for_x(&self, x: f32) -> usize {
+        let mut best = (f32::MAX, 0);
+        for &(b, cx) in &self.clusters {
+            let d = (cx - x).abs();
+            if d < best.0 {
+                best = (d, b as usize);
+            }
+        }
+        best.1
+    }
 }
 
 pub struct TextSystem {
@@ -135,6 +163,7 @@ impl TextSystem {
         layout.break_all_lines(None);
 
         let mut glyphs = Vec::new();
+        let mut clusters = Vec::new();
         let mut baseline = 0.0;
         let mut height = style.size * style.line_height * scale;
         if let Some(line) = layout.lines().next() {
@@ -149,6 +178,11 @@ impl TextSystem {
                 let font_id = font.data.id();
                 self.fonts.entry(font_id).or_insert_with(|| font.clone());
                 let size_px = run.run().font_size();
+                let mut cx = run.offset();
+                for cluster in run.run().visual_clusters() {
+                    clusters.push((cluster.text_range().start as u32, cx));
+                    cx += cluster.advance();
+                }
                 for glyph in run.positioned_glyphs() {
                     glyphs.push(ShapedGlyph {
                         font: font_id,
@@ -162,8 +196,11 @@ impl TextSystem {
                 }
             }
         }
+        clusters.sort_by_key(|&(byte, _)| byte);
+        clusters.push((text.len() as u32, layout.width()));
         ShapedLine {
             glyphs,
+            clusters,
             width: layout.width(),
             baseline,
             height,
@@ -330,6 +367,24 @@ mod tests {
         text.paint_line(&mut scene, &line, (0.0, 0.0));
         // 12 chars, 2 spaces produce no sprites.
         assert_eq!(scene.sprite_count(), 10);
+    }
+
+    #[test]
+    fn cluster_positions_for_carets() {
+        let mut text = TextSystem::new();
+        let line = text.shape_line("abc", &[], Color::hex(0xffffff), &style(), 1.0);
+        let (x0, x1, x3) = (line.x_for_byte(0), line.x_for_byte(1), line.x_for_byte(3));
+        assert_eq!(x0, 0.0);
+        assert!(x1 > 0.0 && x1 < x3);
+        assert_eq!(x3, line.width);
+        // Monospace: equal advances.
+        assert!((line.x_for_byte(2) - 2.0 * x1).abs() < 0.01);
+        assert_eq!(line.byte_for_x(x1 + 0.1), 1);
+        assert_eq!(line.byte_for_x(1.0e6), 3);
+        // Multi-byte: "é" is 2 bytes; the caret after it is at byte 2.
+        let line = text.shape_line("éa", &[], Color::hex(0xffffff), &style(), 1.0);
+        assert_eq!(line.x_for_byte(1), 0.0);
+        assert!(line.x_for_byte(2) > 0.0);
     }
 
     #[test]

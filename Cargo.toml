@@ -11,6 +11,7 @@ license = "LicenseRef-Proprietary"
 
 [workspace.dependencies]
 oxide-render = { path = "crates/oxide-render" }
+oxide-ui = { path = "crates/oxide-ui" }
 wgpu = "30"
 winit = "0.30"
 parley = "0.13"
@@ -18,6 +19,9 @@ swash = "0.2"
 etagere = "0.3"
 bytemuck = { version = "1", features = ["derive"] }
 pollster = "1"
+accesskit = "0.25"
+accesskit_winit = "0.34"
+png = "0.18"
 
 [profile.release]
 debug = "line-tables-only"

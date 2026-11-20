@@ -11,4 +11,5 @@ oxide-render.workspace = true
 wgpu.workspace = true
 winit.workspace = true
 pollster.workspace = true
-png = "0.18"
+png.workspace = true
+oxide-ui.workspace = true

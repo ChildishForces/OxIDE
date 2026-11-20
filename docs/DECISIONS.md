@@ -118,6 +118,86 @@ Grayscale antialiasing on a 2× Retina display already looks right (see snapshot
 
 ---
 
+## UI layer (spike 2)
+
+### D-020 · No UI framework yet: views are plain structs behind a `View` trait (provisional)
+- `oxide-ui` has a host that runs any `View`:
+  - `update(dt) -> animating`
+  - `paint(PaintCx)`
+  - `event(raw winit WindowEvent)`
+  - `accessibility() -> TreeUpdate`
+  - `accessibility_action()`
+- Layout is explicit rectangles and there is no element tree. Widgets (`TreeView`, `TextInput`) handle their own events and paint.
+- **Why:** choosing the framework model (a GPUI-style element tree, a retained widget tree, layout via taffy, focus and event routing) before we know what IDE widgets need would mean guessing. The spikes are there to find out.
+- **Revisit:** at the end of Phase 0, with an ADR choosing the framework model. That decision should come to Chris.
+
+### D-021 · Host structure
+- An `EventLoop<UiEvent>` whose user events carry AccessKit requests.
+- The window is created **invisible**, because AccessKit's adapter must exist before first show. It is shown once the GPU is ready.
+- The host owns the surface, renderer, text system and scene, and runs the frame loop from docs/rendering.md §6.
+- `HostOptions::snapshot` renders one settled frame offscreen to a PNG and exits.
+
+### D-022 · While occluded, poll at 10 Hz (supersedes the occlusion handling in D-015)
+- **Old behaviour:** spike 1 stopped drawing on `Occluded` and waited for `WindowEvent::Occluded(false)`.
+- **The bug:** wgpu checks `NSWindow.occlusionState` itself, and right after `set_visible(true)` it can briefly read "hidden" while winit never saw the window hidden. The event never came, and the app stayed blank forever.
+- **Now:** while the surface reports occluded, the host uses `ControlFlow::WaitUntil(+100 ms)` and retries. Any successful frame clears the state. Idle cost while hidden is about 10 cheap wakeups a second, with no rendering.
+- **Also found:** when the macOS screen is locked, every window is occluded, so windowed benchmarks can't run. Hence D-028.
+
+### D-023 · IME: allow when a text-accepting widget has focus; show the preedit inline
+- `window.set_ime_allowed(true)` while the tree has focus, because typing starts speed search.
+- **Input paths:**
+  - `KeyboardInput.text` inserts plain typing;
+  - `Ime::Commit` inserts composed text;
+  - `Ime::Preedit` is shown inline at the caret, underlined.
+
+  Checked against winit 0.30's macOS source: a keystroke takes one path or the other, never both.
+- While composing, key events belong to the input method (arrows and Backspace edit the preedit, not our text).
+- `set_ime_cursor_area` follows the painted caret, so the candidate window sits next to it.
+- **Status:** unit-tested, including preedit, commit and multi-byte carets. **Not yet tried with a real input method** (Japanese Kana, Pinyin), because the screen was locked during the spike.
+
+### D-024 · Accessibility: AccessKit 0.25 + accesskit_winit 0.34; virtualized trees expose rows near the viewport
+- **Structure:**
+  - Window → `Tree` → `TreeItem`s;
+  - a `SearchInput` appears while speed search is open.
+- **Each row exposes:**
+  - label;
+  - level;
+  - expanded state, for directories;
+  - selected state;
+  - bounds, in physical px;
+  - actions: Focus, Click, ScrollIntoView, Expand/Collapse.
+- **Focus** follows the selected row, or the search field while it is open.
+- **Virtualization:** only rows within one page of the viewport are exposed, about 150 nodes instead of 108k.
+  - **Trade-off:** a screen reader can't report "row 5,000 of 108,615". Fix later with `size_of_set`/`position_in_set`. Exposing all rows would cost about 10 ms per update, which is too slow.
+- **Status:** a unit test covers roles, labels, bounds, focus and actions. **Live VoiceOver testing is pending** (screen locked).
+
+### D-025 · Tree model: node arena + flattened visible rows
+- **`FileTree`:** a `Vec<Node>` with parent and children ids and a depth. Children are sorted directories first, then case-insensitively, like IntelliJ's Project view.
+- **`TreeView`:** keeps `rows: Vec<u32>`, the visible nodes.
+  - Expanding splices in the visible descendants and collapsing drains them, so both cost O(rows changed). Expanding all 108,615 rows takes 0.4 ms.
+  - Painting touches only rows in the viewport, and labels are shaped once per node and cached near the viewport.
+- **`FileTree::scan`** is a single-threaded `read_dir` walk: 108k entries in about 340 ms.
+- **Revisit:** this becomes the VFS-backed project model in Phase 1, with a parallel scan and file watching.
+
+### D-026 · Speed search follows IntelliJ semantics
+- Typing in a focused tree opens "Search for:" and jumps to the first match at or after the selection.
+- Matches are highlighted. Up/Down jump to the previous/next match, wrapping. Esc closes the search, and Enter toggles the row and closes it.
+- **Matching:** case-insensitive. A contiguous match is preferred for highlighting, with a greedy subsequence as fallback, so "trv" matches "TreeView".
+- **Speed:** existence checks use an allocation-free `Query::matches`. A test checks it accepts exactly what `match_ranges` accepts.
+  - A keystroke that matches nothing scans every row. With the allocating matcher that took 9.9 ms on average (17 ms worst), over the 8.3 ms budget. Now it takes 1.5 ms (2.3 ms worst).
+  - The field's "no match" red state is cached per edit, not recomputed per frame.
+
+### D-027 · `ShapedLine` records cluster positions
+- Shaping now records `(byte offset, x)` for every cluster.
+- `x_for_byte` places carets, selections and match highlights; `byte_for_x` handles hit testing.
+- Left-to-right text only. Bidi needs visual/logical mapping, which comes later with the editor.
+
+### D-028 · Headless benchmarks: `GpuContext::new` takes an optional surface
+- `ui-spike --bench-headless` renders frames into an offscreen texture as fast as it can, waiting for the GPU each frame. It measures CPU and CPU+GPU cost regardless of vsync or window visibility.
+- Windowed benches still measure real frame pacing.
+
+---
+
 ## Spike 1 results (2026-11-20, M4 Max, 2880×1800 @ 2×, 120 Hz)
 
 Scenario: a 100k-line file, plus a 260 px project-tree tool window, gutter, current-line highlight, status bar, and a popup with a blurred shadow. In `--bench 10` the tool window and popup toggle every 0.75 s.
@@ -138,10 +218,28 @@ Scenario: a 100k-line file, plus a 260 px project-tree tool window, gutter, curr
 
 **Conclusion so far:** the custom wgpu renderer clears PLAN §2.3's performance targets with a wide margin. That is the D-008 approach, built from wgpu, parley and swash, with no Skia or Vello.
 
+## Spike 2 results (2026-11-20, M4 Max, headless 2560×1800 @ 2×)
+
+The project tree is the real cargo registry source: 108,615 nodes, fully expanded. Run with `ui-spike --bench-headless`.
+
+| Metric | Result |
+|---|---|
+| Scan the filesystem | ~340 ms |
+| Expand all (108,615 rows) / collapse all | 0.4 ms / 0.01 ms |
+| Scroll 50 px/frame, 700 frames: CPU paint + encode, p50 / p99 / max | 0.05 / 0.14 / 0.26 ms |
+| Same, CPU + GPU, p50 / p99 / max | 0.21 / 0.76 / 2.6 ms |
+| Speed-search keystroke, with a match / matching nothing (full scan) | ~0.00 / 1.5 ms (2.3 ms worst) |
+| Next/previous match | < 0.01 ms |
+
+**Not measured yet:** the windowed benchmark (`ui-spike --bench`), a real input method, and VoiceOver. The screen was locked during the spike, and macOS reports every window as occluded then (D-022).
+
 ## Open Phase 0 items
 - [ ] Threading/snapshot model + salsa prototype (PLAN §2.1)
-- [ ] 50k-node virtualized tree with real scrolling and speed search
-- [ ] IME (winit `Ime` events, macOS marked text) and AccessKit tree
+- [x] 100k-node virtualized tree with real scrolling and speed search (D-025, D-026)
+- [x] IME plumbing (D-023) and AccessKit tree (D-024). Unit-tested.
+- [ ] Live verification: windowed `ui-spike --bench`, Japanese/Pinyin input method, VoiceOver
+- [ ] Framework-model ADR: element tree, layout, focus and event routing (D-020)
+- [ ] Caret blink without breaking 0% idle (timer-based wakeups)
 - [x] RGBA atlas for color emoji; atlas overflow handling (D-019)
 - [ ] Longer soak bench to explain sporadic dropped frames
 - [ ] Windows + Linux runs

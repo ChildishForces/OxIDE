@@ -9,13 +9,14 @@ pub struct GpuContext {
 }
 
 impl GpuContext {
-    /// Create a device compatible with `surface`.
-    pub async fn new(instance: wgpu::Instance, surface: &wgpu::Surface<'_>) -> Self {
+    /// Create a device, compatible with `surface` if given (headless
+    /// otherwise, e.g. for snapshots and benchmarks).
+    pub async fn new(instance: wgpu::Instance, surface: Option<&wgpu::Surface<'_>>) -> Self {
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::HighPerformance,
                 force_fallback_adapter: false,
-                compatible_surface: Some(surface),
+                compatible_surface: surface,
                 ..Default::default()
             })
             .await

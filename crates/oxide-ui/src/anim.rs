@@ -1,5 +1,5 @@
-//! Minimal animation primitives. These will move into `oxide-ui` once the
-//! spike settles on what's needed.
+//! Animation primitives: a retargetable critically damped spring and
+//! exponential momentum. See docs/rendering.md §6.1 and DECISIONS.md D-014.
 
 /// A critically damped spring. Retargeting mid-flight keeps the current
 /// velocity, so interrupted animations never jump.
