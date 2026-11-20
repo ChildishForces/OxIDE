@@ -89,6 +89,8 @@ pub struct Buffer {
     pub version: u64,
     /// Set by caret moves so the next edit starts a new undo group.
     break_group: bool,
+    /// `(version, chars)` of the longest line, computed lazily.
+    longest: std::cell::Cell<(u64, usize)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -118,6 +120,7 @@ impl Buffer {
             redo: Vec::new(),
             version: 0,
             break_group: true,
+            longest: std::cell::Cell::new((u64::MAX, 0)),
         }
     }
 
@@ -154,6 +157,21 @@ impl Buffer {
             n -= 1;
         }
         n
+    }
+
+    /// Length in chars of the longest line. O(lines) after an edit, cached
+    /// until the next one; only called when horizontal extent matters.
+    pub fn longest_line_chars(&self) -> usize {
+        let (version, chars) = self.longest.get();
+        if version == self.version {
+            return chars;
+        }
+        let chars = (0..self.line_count())
+            .map(|l| self.line_len(l))
+            .max()
+            .unwrap_or(0);
+        self.longest.set((self.version, chars));
+        chars
     }
 
     pub fn char_to_line_col(&self, at: usize) -> (usize, usize) {
@@ -647,6 +665,16 @@ mod tests {
         b.undo();
         b.undo();
         assert_eq!(b.text(), "a\nb\nc");
+    }
+
+    #[test]
+    fn longest_line_tracks_edits() {
+        let mut b = buf("ab\nabcd\n", 0);
+        assert_eq!(b.longest_line_chars(), 4);
+        b.insert("xxxxxx");
+        assert_eq!(b.longest_line_chars(), 8);
+        b.undo();
+        assert_eq!(b.longest_line_chars(), 4);
     }
 
     #[test]

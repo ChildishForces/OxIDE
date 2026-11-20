@@ -99,6 +99,15 @@ pub struct PaintCx<'a> {
     /// Logical px.
     pub size: (f32, f32),
     pub scale: f32,
+    /// Ask for another frame at this time without animating continuously
+    /// (e.g. caret blink). The earliest request wins.
+    pub redraw_at: Option<Instant>,
+}
+
+impl PaintCx<'_> {
+    pub fn redraw_at(&mut self, at: Instant) {
+        self.redraw_at = Some(self.redraw_at.map_or(at, |t| t.min(at)));
+    }
 }
 
 pub trait View: 'static {
@@ -142,6 +151,8 @@ struct Host<V: View> {
     last_frame: Instant,
     animating: bool,
     occluded: bool,
+    /// Timed redraw requested by the last paint (see `PaintCx::redraw_at`).
+    redraw_at: Option<Instant>,
 }
 
 /// Open a window and run `view` until it exits.
@@ -159,6 +170,7 @@ pub fn run<V: View>(view: V, options: HostOptions) {
         last_frame: Instant::now(),
         animating: true,
         occluded: false,
+        redraw_at: None,
     };
     event_loop.run_app(&mut host).expect("run app");
 }
@@ -246,6 +258,7 @@ impl<V: View> Host<V> {
             text: &mut gfx.text,
             size: cx.size,
             scale: cx.scale,
+            redraw_at: None,
         };
         self.view.paint(&mut pcx, cx);
         let size = (gfx.config.width, gfx.config.height);
@@ -280,8 +293,10 @@ impl<V: View> Host<V> {
             text: &mut gfx.text,
             size: cx.size,
             scale: cx.scale,
+            redraw_at: None,
         };
         self.view.paint(&mut pcx, cx);
+        self.redraw_at = pcx.redraw_at;
         let build = start.elapsed();
 
         // Blocks until a swapchain image is free (vsync); excluded from CPU time.
@@ -431,7 +446,21 @@ impl<V: View> ApplicationHandler<UiEvent> for Host<V> {
             }
             return;
         }
-        event_loop.set_control_flow(ControlFlow::Wait);
+        // Timed redraws (caret blink): sleep until due, then draw once.
+        match self.redraw_at {
+            Some(at) if !self.animating => {
+                if Instant::now() >= at {
+                    self.redraw_at = None;
+                    if let Some(cx) = self.cx.as_mut() {
+                        cx.redraw = true;
+                    }
+                    event_loop.set_control_flow(ControlFlow::Wait);
+                } else {
+                    event_loop.set_control_flow(ControlFlow::WaitUntil(at));
+                }
+            }
+            _ => event_loop.set_control_flow(ControlFlow::Wait),
+        }
         // Redraw on demand: keep producing frames only while animating.
         if self.animating
             && !self.occluded

@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use oxide_render::{Color, Quad, Rect, ShapedLine, TextStyle};
 use oxide_text::{Buffer, Motion};
@@ -28,6 +28,8 @@ const FONT_SIZE: f32 = 13.0;
 const ERROR: Color = Color::hex(0xbc3f3c);
 const ERROR_STRIPE: Color = Color::hex(0x9e2927);
 const SCROLLBAR: Color = Color::rgba(1.0, 1.0, 1.0, 0.12);
+/// IntelliJ's default caret blink period.
+const BLINK: Duration = Duration::from_millis(500);
 
 /// A problem to underline. Positions are byte offsets within the line.
 #[derive(Clone, Debug, PartialEq)]
@@ -66,6 +68,10 @@ pub struct EditorView {
     /// Caret rectangle from the last paint (logical px), for IME placement.
     pub caret_rect: Rect,
     pub status: Option<String>,
+    /// Caret blink phase starts here; reset by input so the caret is solid
+    /// while typing.
+    blink_epoch: Instant,
+    window_focused: bool,
 }
 
 fn hash(s: &str) -> u64 {
@@ -102,6 +108,8 @@ impl EditorView {
             clipboard: arboard::Clipboard::new().ok(),
             caret_rect: Rect::default(),
             status: None,
+            blink_epoch: Instant::now(),
+            window_focused: true,
         }
     }
 
@@ -131,9 +139,23 @@ impl EditorView {
         (self.buffer.line_count() as f32 * LINE_HEIGHT - self.bounds.h / 2.0).max(0.0)
     }
 
+    /// Width available to text, logical px (excludes gutter and scrollbar).
+    fn text_viewport_width(&self) -> f32 {
+        (self.bounds.w - self.gutter_width() - 8.0 - 16.0).max(0.0)
+    }
+
+    /// Horizontal scrolling only exists when the longest line overflows the
+    /// viewport, and stops a little past its end.
+    fn max_scroll_x(&self) -> f32 {
+        let widest = self.buffer.longest_line_chars() as f32 * self.char_w;
+        (widest + 2.0 * self.char_w - self.text_viewport_width()).max(0.0)
+    }
+
     fn scroll_by(&mut self, dx: f32, dy: f32) {
         self.scroll_y = (self.scroll_y + dy).clamp(0.0, self.max_scroll_y());
-        self.scroll_x = (self.scroll_x + dx).max(0.0);
+        if dx != 0.0 || self.scroll_x != 0.0 {
+            self.scroll_x = (self.scroll_x + dx).clamp(0.0, self.max_scroll_x());
+        }
     }
 
     /// Advance momentum scrolling; true while moving.
@@ -174,12 +196,13 @@ impl EditorView {
         }
         // Monospace approximation is fine for horizontal reveal.
         let x = col as f32 * self.char_w;
-        let visible = self.bounds.w - self.gutter_width() - 24.0;
+        let visible = self.text_viewport_width();
         if x < self.scroll_x {
-            self.scroll_x = (x - 40.0).max(0.0);
-        } else if x > self.scroll_x + visible {
+            self.scroll_x = x - 40.0;
+        } else if x > self.scroll_x + visible - self.char_w {
             self.scroll_x = x - visible + 40.0;
         }
+        self.scroll_x = self.scroll_x.clamp(0.0, self.max_scroll_x());
         self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll_y());
     }
 
@@ -234,7 +257,20 @@ impl EditorView {
 
     /// Handle input. Returns true if anything visible changed.
     pub fn event(&mut self, cx: &mut Cx, event: &WindowEvent) -> bool {
+        if matches!(
+            event,
+            WindowEvent::KeyboardInput { .. }
+                | WindowEvent::Ime(_)
+                | WindowEvent::MouseInput { .. }
+        ) {
+            self.blink_epoch = Instant::now();
+        }
         match event {
+            WindowEvent::Focused(focused) => {
+                self.window_focused = *focused;
+                self.blink_epoch = Instant::now();
+                true
+            }
             WindowEvent::ModifiersChanged(m) => {
                 self.modifiers = m.state();
                 false
@@ -422,6 +458,10 @@ impl EditorView {
             self.char_w = m.width / cx.scale / 10.0;
         }
         self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll_y());
+        // Re-clamp after resizes and edits that shorten the widest line.
+        if self.scroll_x != 0.0 {
+            self.scroll_x = self.scroll_x.clamp(0.0, self.max_scroll_x());
+        }
         let s = cx.scale;
         let gutter = self.gutter_width();
         let text_x = self.text_x();
@@ -535,7 +575,15 @@ impl EditorView {
                 };
                 let cxp = text_x + shaped.x_for_byte(caret_byte) / s;
                 self.caret_rect = Rect::new(cxp, y + 2.0, 2.0, LINE_HEIGHT - 4.0);
-                cx.scene.quad(Quad::fill(self.caret_rect, theme::CARET));
+                // Blink only while the window has focus. Each phase change
+                // is one timed redraw, so idle stays near 0% CPU.
+                if self.window_focused {
+                    let phase = self.blink_epoch.elapsed().as_millis() / BLINK.as_millis();
+                    if phase % 2 == 0 {
+                        cx.scene.quad(Quad::fill(self.caret_rect, theme::CARET));
+                    }
+                    cx.redraw_at(self.blink_epoch + BLINK * (phase as u32 + 1));
+                }
             }
             cx.scene.pop_clip();
         }
@@ -606,5 +654,41 @@ fn wavy(cx: &mut PaintCx, x0: f32, x1: f32, y: f32) {
             ERROR,
         ));
         x += step;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn editor(text: &str) -> EditorView {
+        let mut e = EditorView::new(text, None, Box::new(|_| Vec::new()));
+        e.bounds = Rect::new(0.0, 0.0, 800.0, 600.0);
+        e.char_w = 8.0;
+        e
+    }
+
+    #[test]
+    fn no_horizontal_scroll_when_lines_fit() {
+        let mut e = editor("short\nlines\n");
+        e.scroll_by(500.0, 0.0);
+        assert_eq!(e.scroll_x, 0.0);
+    }
+
+    #[test]
+    fn horizontal_scroll_stops_past_the_longest_line() {
+        let long = "x".repeat(200); // 1600 px at 8 px/char
+        let mut e = editor(&format!("short\n{long}\n"));
+        e.scroll_by(10_000.0, 0.0);
+        let max = e.max_scroll_x();
+        assert_eq!(e.scroll_x, max);
+        // The end of the longest line (plus margin) sits at the right edge.
+        let visible = e.text_viewport_width();
+        assert!((max + visible - (200.0 + 2.0) * 8.0).abs() < 0.01);
+        // Deleting the long line removes horizontal scrolling on next clamp.
+        e.buffer.select_line(1);
+        e.buffer.insert("");
+        e.scroll_by(1.0, 0.0);
+        assert_eq!(e.scroll_x, 0.0);
     }
 }

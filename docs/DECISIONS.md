@@ -282,6 +282,19 @@ This is how rust-analyzer's main loop relates to its client. Typing latency then
 - **Bug:** a parley `GlyphRun` is one *style span* of a shaped `Run`, but `run().visual_clusters()` iterates the whole Run. Recording clusters per GlyphRun duplicated entries at the wrong x positions, so carets and squiggles on multi-color lines were drawn far to the right.
 - **Fixed** by iterating each Run's clusters once. The `cluster_positions_across_styled_runs` test covers it.
 
+### D-039 · Horizontal scroll is bounded by the longest line
+- `max_scroll_x` is the longest line's width plus 2 columns, minus the text viewport. When every line fits, the editor doesn't scroll horizontally at all.
+- **Reported by Chris:** the demo could scroll right forever.
+- `Buffer::longest_line_chars()` is cached per buffer version and computed lazily, O(lines) after an edit and only when horizontal extent is needed.
+- **Width is approximate:** chars × monospace cell width, so wide CJK glyphs undercount.
+- **Revisit:** with soft wrap, which removes horizontal scrolling, or for very large files, which need an incrementally maintained maximum.
+
+### D-040 · Caret blink via timed redraws (`PaintCx::redraw_at`)
+- Paint can request a redraw at an instant. While nothing animates, the host sleeps with `ControlFlow::WaitUntil` until then.
+- The caret blinks at IntelliJ's default 500 ms, is solid while typing (input resets the phase), and stops blinking when the window loses focus.
+- **Idle cost:** two full repaints a second, about 0.7% CPU on the M4 Max (0.07 s of CPU per 10 s).
+- **Revisit:** partial redraw of just the caret rectangle would make that near zero, if battery profiling ever cares.
+
 ---
 
 ## Spike 1 results (2026-11-20, M4 Max, 2880×1800 @ 2×, 120 Hz)
@@ -369,7 +382,7 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - [x] Windowed `ui-spike --bench` at 120 Hz
 - [ ] Live verification: Japanese/Pinyin input method, VoiceOver / Accessibility Inspector (needs Chris, or Accessibility permission for the terminal)
 - [ ] Framework-model ADR: element tree, layout, focus and event routing (D-020)
-- [ ] Caret blink without breaking 0% idle (timer-based wakeups)
+- [x] Caret blink with timed wakeups (D-040)
 - [x] RGBA atlas for color emoji; atlas overflow handling (D-019)
 - [ ] Longer soak bench to explain sporadic dropped frames
 - [ ] Windows + Linux runs
