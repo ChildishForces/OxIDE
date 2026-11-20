@@ -579,7 +579,7 @@ impl EditorView {
                 // is one timed redraw, so idle stays near 0% CPU.
                 if self.window_focused {
                     let phase = self.blink_epoch.elapsed().as_millis() / BLINK.as_millis();
-                    if phase % 2 == 0 {
+                    if phase.is_multiple_of(2) {
                         cx.scene.quad(Quad::fill(self.caret_rect, theme::CARET));
                     }
                     cx.redraw_at(self.blink_epoch + BLINK * (phase as u32 + 1));
