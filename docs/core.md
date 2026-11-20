@@ -108,7 +108,9 @@ See DECISIONS.md, "Spike 3 results". Headlines for a 1.3M-line workspace:
 | Body edit → open file's diagnostics | 0.28 ms |
 | Memoized results | +78 MB |
 
-**Open (D-034):** after any edit, re-validating *all* memos costs about 15 ms per full sweep. Marking library inputs with `Durability::HIGH` should remove most of that in real projects. Not measured yet.
+**Revalidation (D-034, D-041, D-042).** After any edit, salsa must re-check memos from earlier revisions.
+- **Durability:** library inputs are `Durability::HIGH`. Queries that depend *only* on high-durability inputs skip the re-check entirely, and that "only" is strict: one read of a low-durability field anywhere in the chain disables it. With 95% of files as libraries, the full sweep fell from 10 ms to 1.3 ms.
+- **Immortal interning:** interned identifiers are never collected (`revisions = usize::MAX`), which avoids a low-durability dependency on every name read.
 
 ## 6. Running
 

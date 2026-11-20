@@ -18,6 +18,9 @@ pub struct SourceFile {
     pub path: String,
     #[returns(ref)]
     pub text: String,
+    /// Library (dependency/std) file: can only see other library files,
+    /// like a crate that can't depend on the workspace that uses it.
+    pub library: bool,
 }
 
 /// The set of files in the project. One per database.
@@ -25,10 +28,14 @@ pub struct SourceFile {
 pub struct Workspace {
     #[returns(ref)]
     pub files: Vec<SourceFile>,
+    /// The library subset of `files`, listed separately so library-only
+    /// queries never read a workspace file's (low-durability) fields.
+    #[returns(ref)]
+    pub libraries: Vec<SourceFile>,
 }
 
 /// An interned identifier, so `resolve` can be memoized per name.
-#[salsa::interned(debug)]
+#[salsa::interned(debug, revisions = usize::MAX)]
 pub struct Name<'db> {
     #[returns(ref)]
     pub text: String,
@@ -116,16 +123,43 @@ pub struct RootDatabase {
 
 impl RootDatabase {
     pub fn new(files: Vec<(String, String)>) -> Self {
+        let n = files.len();
+        Self::with_libraries(files, n)
+    }
+
+    /// Files from index `library_from` on are "libraries" (dependencies,
+    /// std): set with `Durability::HIGH`, because they almost never change.
+    /// salsa then skips re-verifying anything that depends only on
+    /// high-durability inputs when a low-durability (workspace) file is
+    /// edited (DECISIONS.md D-041).
+    pub fn with_libraries(files: Vec<(String, String)>, library_from: usize) -> Self {
+        use salsa::Durability;
         let mut db = Self {
             storage: Storage::default(),
             workspace: None,
             counts: Arc::default(),
         };
-        let files = files
+        let files: Vec<SourceFile> = files
             .into_iter()
-            .map(|(path, text)| SourceFile::new(&db, path, text))
+            .enumerate()
+            .map(|(i, (path, text))| {
+                let library = i >= library_from;
+                let durability = if library {
+                    Durability::HIGH
+                } else {
+                    Durability::LOW
+                };
+                SourceFile::builder(path, text, library)
+                    .durability(durability)
+                    .new(&db)
+            })
             .collect();
-        db.workspace = Some(Workspace::new(&db, files));
+        let libraries = files[library_from.min(files.len())..].to_vec();
+        db.workspace = Some(
+            Workspace::builder(files, libraries)
+                .durability(Durability::HIGH)
+                .new(&db),
+        );
         db
     }
 }
@@ -233,9 +267,26 @@ pub fn def_line(db: &dyn Db, def: Def) -> u32 {
 /// Name → definitions across the workspace.
 #[salsa::tracked(returns(ref))]
 pub fn symbol_index(db: &dyn Db, ws: Workspace) -> HashMap<String, Vec<Def>> {
+    build_index(db, ws, false)
+}
+
+/// Name → definitions across library files only. Depends only on
+/// high-durability inputs, so editing workspace code never invalidates it,
+/// nor anything that depends only on it (DECISIONS.md D-041).
+#[salsa::tracked(returns(ref))]
+pub fn library_index(db: &dyn Db, ws: Workspace) -> HashMap<String, Vec<Def>> {
+    build_index(db, ws, true)
+}
+
+fn build_index(db: &dyn Db, ws: Workspace, libraries_only: bool) -> HashMap<String, Vec<Def>> {
     count(db, |c| &c.symbol_index);
     let mut index: HashMap<String, Vec<Def>> = HashMap::new();
-    for &file in ws.files(db) {
+    let files = if libraries_only {
+        ws.libraries(db)
+    } else {
+        ws.files(db)
+    };
+    for &file in files {
         // A long, query-free loop: check for cancellation ourselves, or an
         // edit waits for the whole index to finish (DECISIONS.md D-032).
         db.unwind_if_revision_cancelled();
@@ -260,13 +311,28 @@ pub fn resolve<'db>(db: &'db dyn Db, name: Name<'db>) -> Option<Def> {
         .and_then(|defs| defs.first().copied())
 }
 
+/// Resolution as seen from a library file: library definitions only.
+#[salsa::tracked]
+pub fn resolve_in_libraries<'db>(db: &'db dyn Db, name: Name<'db>) -> Option<Def> {
+    count(db, |c| &c.resolve);
+    library_index(db, db.workspace())
+        .get(name.text(db))
+        .and_then(|defs| defs.first().copied())
+}
+
 #[salsa::tracked(returns(ref))]
 pub fn diagnostics(db: &dyn Db, file: SourceFile) -> Vec<Diagnostic> {
     count(db, |c| &c.diagnostics);
     let mut out = Vec::new();
     for f in &parse(db, file).fns {
         for call in &f.calls {
-            if resolve(db, Name::new(db, call.callee.clone())).is_none() {
+            let name = Name::new(db, call.callee.clone());
+            let def = if *file.library(db) {
+                resolve_in_libraries(db, name)
+            } else {
+                resolve(db, name)
+            };
+            if def.is_none() {
                 out.push(Diagnostic {
                     line: call.line,
                     start: call.start,

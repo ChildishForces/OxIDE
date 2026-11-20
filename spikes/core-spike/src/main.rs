@@ -239,6 +239,68 @@ fn main() {
     ] {
         typing_simulation(&mut host, mode);
     }
+
+    // 7. Durability: how much of the per-edit revalidation sweep disappears
+    //    when most files are high-durability libraries?
+    durability_comparison(&corpus);
+}
+
+/// Edit a function body in a workspace file, then re-query (a) diagnostics
+/// for every file and (b) only library-file data, with 0% vs 95% of files
+/// marked as high-durability libraries.
+fn durability_comparison(corpus: &[(String, String)]) {
+    use core_spike::db::parse;
+    println!("durability (body edit in a workspace file, then re-query):");
+    for library_pct in [0usize, 95] {
+        let library_from = corpus.len() * (100 - library_pct) / 100;
+        let mut host = AnalysisHost {
+            db: RootDatabase::with_libraries(corpus.to_vec(), library_from),
+        };
+        workspace_diagnostic_count(&host.db);
+        let files = host.db.workspace().files(&host.db).clone();
+        let mut sweep = Vec::new();
+        let mut lib_parse = Vec::new();
+        // The same 95% of files in both runs, so the comparison is fair.
+        let lib_files = &files[corpus.len() * 5 / 100..];
+        let f0 = host.file(0);
+        let mut text = f0.text(&host.db).clone();
+        for n in 0..20 {
+            text = edit_body(&text, 1000 + n);
+            host.set_file_text(f0, text.clone());
+            // (a) Diagnostics depend on the global index, which includes
+            // workspace files, so they stay low-durability.
+            host.db.counts.take();
+            let t = Instant::now();
+            for &f in &files[..corpus.len() * 5 / 100] {
+                diagnostics(&host.db, f);
+            }
+            let ws_part = ms(t.elapsed());
+            let t2 = Instant::now();
+            for &f in &files[corpus.len() * 5 / 100..] {
+                diagnostics(&host.db, f);
+            }
+            let lib_part = ms(t2.elapsed());
+            sweep.push(ws_part + lib_part);
+            if n == 19 {
+                println!(
+                    "    [{library_pct}% HIGH] first 5% of files {ws_part:.2} ms, other 95% {lib_part:.2} ms; {}",
+                    counts_line(host.db.counts.take())
+                );
+            }
+            // (b) Library-only data: every library file's parse.
+            let t = Instant::now();
+            for &f in lib_files {
+                parse(&host.db, f);
+            }
+            lib_parse.push(ms(t.elapsed()));
+        }
+        let (s50, _, _) = percentiles(sweep);
+        let (l50, _, _) = percentiles(lib_parse);
+        println!(
+            "    {library_pct:>2}% marked HIGH: whole-workspace diagnostics sweep p50 {s50:.2} ms · re-query {} untouched files' parses p50 {l50:.3} ms",
+            lib_files.len()
+        );
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

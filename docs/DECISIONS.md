@@ -240,10 +240,28 @@ The spike shows that even with fast cancellation, the thread applying edits sees
 
 This is how rust-analyzer's main loop relates to its client. Typing latency then depends only on the rope edit plus a repaint, regardless of analysis state.
 
-### D-034 · Open question: revalidation cost after any edit
+### D-034 · Revalidation cost after any edit (resolved by D-041, D-042)
 - After a body edit, re-querying all 2,000 files' diagnostics takes **15 ms** even though only 1 executes. salsa must deep-verify each memo's dependencies once per revision.
 - **The usual fix is durability:** library and SDK inputs are set with `Durability::HIGH`, so memos depending only on them skip verification. That covers most code in a real project (std plus dependencies).
 - **Not measured yet:** the spike corpus is all workspace code. This needs a test once there's a real project model with library roots.
+
+### D-041 · Durability works only if library-side queries read *nothing* low-durability
+- **Setup:** library files (std, dependencies) are inputs with `Durability::HIGH`. Workspace files are `LOW`. The `Workspace` input lists `libraries` separately from `files`.
+- **Resolution model:** library files resolve against a `library_index` built only from library files, the way a crate can't see the workspace that depends on it.
+- **The trap:** the first version had `library_index` skip workspace files by reading each file's `library` flag. Reading that flag on a workspace file is a LOW-durability read, so the whole library index, and every library file's diagnostics, became LOW. Durability then gave **zero** benefit: 14 ms to re-check 1,900 library files.
+- **Fixed** by listing library files directly in the input.
+- **Result** (95% of files libraries, body edit in a workspace file):
+  - re-checking all library files' diagnostics: **8.5 ms → 0.02 ms**;
+  - whole-workspace sweep: **10.2 ms → 1.3 ms**.
+- **The rule for the real project model** (PLAN §2.2): structure inputs so that anything library-derived reaches *only* library inputs. That means separate roots, separate file lists, and no shared flags or settings that live on workspace inputs.
+
+### D-042 · Identifier interning is immortal (`revisions = usize::MAX`)
+- salsa 0.28 garbage-collects interned values by default. Reading a collectible interned value adds a LOW-durability dependency and costs a verification step later.
+- **Making `Name` immortal:**
+  - cut the post-edit sweep from 15 ms to 10 ms even without durability;
+  - let the parallel background worker *finish* 230 of 241 whole-workspace passes while typing at 120 Hz (before: 1 of 241), with results fresh 8 ms after the last keystroke instead of 17–18 ms.
+- **Cost:** interned identifiers are never freed. Identifier sets are bounded by the code base, so that's acceptable.
+- **Revisit:** for interned values that churn, such as types built during inference.
 
 ---
 
@@ -375,7 +393,7 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 
 ## Open Phase 0 items
 - [x] Threading/snapshot model + salsa prototype (D-029 to D-033)
-- [ ] Durability for library inputs; measure revalidation cost (D-034)
+- [x] Durability for library inputs; revalidation cost measured and fixed (D-041, D-042)
 - [x] Wire the three-tier model (D-033) into a UI spike: `editor-spike` (D-035 to D-037)
 - [x] 100k-node virtualized tree with real scrolling and speed search (D-025, D-026)
 - [x] IME plumbing (D-023) and AccessKit tree (D-024). Unit-tested.
