@@ -231,13 +231,29 @@ The project tree is the real cargo registry source: 108,615 nodes, fully expande
 | Speed-search keystroke, with a match / matching nothing (full scan) | ~0.00 / 1.5 ms (2.3 ms worst) |
 | Next/previous match | < 0.01 ms |
 
-**Not measured yet:** the windowed benchmark (`ui-spike --bench`), a real input method, and VoiceOver. The screen was locked during the spike, and macOS reports every window as occluded then (D-022).
+**Windowed** (`ui-spike --bench`, 120 Hz, after the screen was unlocked):
+
+| Metric | Result |
+|---|---|
+| Scroll, 6 s | interval p50 8.33 / p99 9.55 ms; CPU p50 0.63 / p99 1.47 / max 2.05 ms |
+| Frames over 1.5× refresh | 2 / 703 |
+| No-match keystroke | 3.5 ms mean, 6.1 ms max |
+
+- **Dropped frames:** the 2 drops (33 ms) again coincided with idle CPU, the same signature as spike 1, so it's still on the soak-test list.
+- **Keystroke cost:** a no-match keystroke costs more windowed than headless, probably CPU frequency or cache effects while the window is active. It still fits within one frame, but it's the first thing to move off the UI thread once we have the threading model.
+
+A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
+
+**Still pending:**
+- **Live accessibility check:** querying the tree through System Events needs Accessibility permission for the terminal (`osascript is not allowed assistive access`).
+- **A real input method and VoiceOver:** both need a human at the keyboard.
 
 ## Open Phase 0 items
 - [ ] Threading/snapshot model + salsa prototype (PLAN §2.1)
 - [x] 100k-node virtualized tree with real scrolling and speed search (D-025, D-026)
 - [x] IME plumbing (D-023) and AccessKit tree (D-024). Unit-tested.
-- [ ] Live verification: windowed `ui-spike --bench`, Japanese/Pinyin input method, VoiceOver
+- [x] Windowed `ui-spike --bench` at 120 Hz
+- [ ] Live verification: Japanese/Pinyin input method, VoiceOver / Accessibility Inspector (needs Chris, or Accessibility permission for the terminal)
 - [ ] Framework-model ADR: element tree, layout, focus and event routing (D-020)
 - [ ] Caret blink without breaking 0% idle (timer-based wakeups)
 - [x] RGBA atlas for color emoji; atlas overflow handling (D-019)
