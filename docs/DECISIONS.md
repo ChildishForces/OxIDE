@@ -315,6 +315,42 @@ This is how rust-analyzer's main loop relates to its client. Typing latency then
 
 ---
 
+## Plugins (spike 5)
+
+### D-043 · Plugin ABI: WebAssembly components (WIT) on wasmtime
+This confirms PLAN §2.12. The interface is `wit/oxide-plugin.wit`, package `oxide:plugin@0.1.0`. Its first world, `inspection`, is the equivalent of an IntelliJ `LocalInspectionTool`:
+- exports: `name()`, `inspect(path, text) -> list<problem>`;
+- imports: `host.log`.
+
+**Guest side.** Plugins are ordinary Rust crates using `wit-bindgen`, built with `--target wasm32-wasip2`, which produces a component directly with no extra tooling. The example is `plugins/todo-inspection`: 63 KB.
+
+**Host side.** wasmtime 51 with `bindgen!` and `wasmtime-wasi` p2 for std support. Each plugin gets:
+- its own `Store`;
+- a WASI context with **no filesystem, network or environment access**;
+- an epoch deadline.
+
+**Measured on the M4 Max:**
+
+| Measure | Result |
+|---|---|
+| Startup | compile 37 ms; load precompiled 0.15 ms (cache the serialized artifact keyed by plugin hash + wasmtime version); instantiate 0.3 ms |
+| Call overhead | 1.5 µs per small `inspect` (native: 0.26 µs) |
+| Throughput on a 3.2 MB file | 11.7 ms vs 3.5 ms native (3.3×), including copying the text into the guest |
+| Isolation | an infinite loop is stopped by epoch interruption (10 ms ticks); the host keeps running, and a fresh instance takes 0.1 ms |
+| Memory | about 60 KB per live instance |
+
+**Rules that follow:**
+1. Plugin calls run on worker threads, never the UI thread.
+2. Never reuse an instance after it traps.
+3. Use shorter per-call budgets: the spike's 50 ticks fired at about 0.74 s because of sleep granularity. Use a tick count based on the operation.
+4. Avoid copying whole files into every plugin. The next API revision should expose **host resources** (WIT `resource`), such as a document or syntax-tree handle the plugin queries, instead of passing `text` by value.
+
+**Why not native dynamic libraries:** Rust has no stable ABI, a crash in a plugin would crash the IDE, and there'd be no sandbox. The 3× compute cost buys isolation, portability (one `.wasm` for every OS and architecture), and the ability to kill stuck plugins.
+
+**Toolchain:** `wasm32-wasip2` is now installed via rustup. wasmtime 51 needs Rust ≥ 1.97, so only `plugin-spike` declares that MSRV; the rest of the workspace stays at 1.92.
+
+---
+
 ## Spike 1 results (2026-11-20, M4 Max, 2880×1800 @ 2×, 120 Hz)
 
 Scenario: a 100k-line file, plus a 260 px project-tree tool window, gutter, current-line highlight, status bar, and a popup with a blurred shadow. In `--bench 10` the tool window and popup toggle every 0.75 s.
@@ -392,6 +428,7 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - Tail latencies of a few ms argue for keeping salsa off the UI thread entirely (D-033).
 
 ## Open Phase 0 items
+- [x] Plugin ABI decision: WASM components + WIT on wasmtime (D-043)
 - [x] Threading/snapshot model + salsa prototype (D-029 to D-033)
 - [x] Durability for library inputs; revalidation cost measured and fixed (D-041, D-042)
 - [x] Wire the three-tier model (D-033) into a UI spike: `editor-spike` (D-035 to D-037)

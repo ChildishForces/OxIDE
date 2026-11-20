@@ -1,0 +1,12 @@
+[package]
+name = "plugin-spike"
+version.workspace = true
+edition.workspace = true
+# wasmtime 51 needs a newer compiler than the rest of the workspace.
+rust-version = "1.97"
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+wasmtime = { version = "51", default-features = false, features = ["component-model", "cranelift", "runtime", "cache", "parallel-compilation", "std"] }
+wasmtime-wasi = "51"

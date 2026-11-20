@@ -1,0 +1,11 @@
+# plugin-spike
+
+Phase 0 spike for WebAssembly component plugins on wasmtime. It loads `plugins/todo-inspection` through the interface in `wit/oxide-plugin.wit` and measures startup time, call overhead, throughput, runaway-plugin interruption and memory.
+
+```sh
+rustup target add wasm32-wasip2   # once
+cargo build --release --target wasm32-wasip2 --manifest-path plugins/todo-inspection/Cargo.toml
+cargo run --release -p plugin-spike
+```
+
+Results and decisions: [`docs/DECISIONS.md`](../../docs/DECISIONS.md) D-043.
