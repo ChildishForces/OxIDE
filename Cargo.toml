@@ -12,6 +12,9 @@ license = "LicenseRef-Proprietary"
 [workspace.dependencies]
 oxide-render = { path = "crates/oxide-render" }
 oxide-ui = { path = "crates/oxide-ui" }
+oxide-text = { path = "crates/oxide-text" }
+oxide-editor = { path = "crates/oxide-editor" }
+core-spike = { path = "spikes/core-spike" }
 wgpu = "30"
 winit = "0.30"
 parley = "0.13"
@@ -24,6 +27,8 @@ accesskit_winit = "0.34"
 png = "0.18"
 salsa = "0.28"
 rayon = "1"
+ropey = "1.6"
+arboard = { version = "3", default-features = false }
 
 [profile.release]
 debug = "line-tables-only"

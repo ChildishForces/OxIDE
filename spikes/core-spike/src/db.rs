@@ -38,8 +38,17 @@ pub struct Name<'db> {
 pub struct FnItem {
     pub name: String,
     pub line: u32,
-    /// `(callee, line)` for every call in the body.
-    pub calls: Vec<(String, u32)>,
+    /// Every call in the body.
+    pub calls: Vec<Call>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, salsa::SalsaValue)]
+pub struct Call {
+    pub callee: String,
+    pub line: u32,
+    /// Byte range of the callee name within its line.
+    pub start: u32,
+    pub end: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, salsa::SalsaValue)]
@@ -51,6 +60,9 @@ pub struct Parsed {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, salsa::SalsaValue)]
 pub struct Diagnostic {
     pub line: u32,
+    /// Byte range within the line.
+    pub start: u32,
+    pub end: u32,
     pub message: String,
 }
 
@@ -187,7 +199,12 @@ pub fn parse(db: &dyn Db, file: SourceFile) -> Parsed {
                     && (start == 0 || !matches!(b[start - 1], b'.' | b':'))
                     && !b[start].is_ascii_digit()
                 {
-                    current.calls.push((line[start..i].to_string(), n as u32));
+                    current.calls.push(Call {
+                        callee: line[start..i].to_string(),
+                        line: n as u32,
+                        start: start as u32,
+                        end: i as u32,
+                    });
                 }
             } else {
                 i += 1;
@@ -248,11 +265,13 @@ pub fn diagnostics(db: &dyn Db, file: SourceFile) -> Vec<Diagnostic> {
     count(db, |c| &c.diagnostics);
     let mut out = Vec::new();
     for f in &parse(db, file).fns {
-        for (callee, line) in &f.calls {
-            if resolve(db, Name::new(db, callee.clone())).is_none() {
+        for call in &f.calls {
+            if resolve(db, Name::new(db, call.callee.clone())).is_none() {
                 out.push(Diagnostic {
-                    line: *line,
-                    message: format!("unresolved function `{callee}`"),
+                    line: call.line,
+                    start: call.start,
+                    end: call.end,
+                    message: format!("Unresolved function `{}`", call.callee),
                 });
             }
         }

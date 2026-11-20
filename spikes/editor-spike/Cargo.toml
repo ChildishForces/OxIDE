@@ -1,0 +1,18 @@
+[package]
+name = "editor-spike"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+oxide-render.workspace = true
+oxide-ui.workspace = true
+oxide-text.workspace = true
+oxide-editor.workspace = true
+core-spike.workspace = true
+salsa.workspace = true
+rayon.workspace = true
+winit.workspace = true
+accesskit.workspace = true

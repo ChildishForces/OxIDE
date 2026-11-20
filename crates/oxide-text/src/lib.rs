@@ -1,0 +1,670 @@
+//! Text buffer: a rope, one selection, and grouped undo/redo.
+//!
+//! Positions are **char indices** into the rope (ropey's native unit).
+//! Callers that need byte offsets within a line (shaping, carets) convert
+//! with [`Buffer::line_col_to_byte`].
+//!
+//! Undo groups follow IntelliJ's feel: consecutive typing merges into one
+//! step until you pause (1 s), move the caret, or type a newline;
+//! consecutive deletes merge the same way.
+
+use std::ops::Range;
+use std::time::{Duration, Instant};
+
+use ropey::Rope;
+
+pub const INDENT: usize = 4;
+const MERGE_WINDOW: Duration = Duration::from_secs(1);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Selection {
+    pub anchor: usize,
+    pub head: usize,
+}
+
+impl Selection {
+    pub fn caret(at: usize) -> Self {
+        Self {
+            anchor: at,
+            head: at,
+        }
+    }
+
+    pub fn range(&self) -> Range<usize> {
+        self.anchor.min(self.head)..self.anchor.max(self.head)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.anchor == self.head
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Motion {
+    Left,
+    Right,
+    Up,
+    Down,
+    WordLeft,
+    WordRight,
+    LineStart,
+    LineEnd,
+    DocStart,
+    DocEnd,
+    PageUp(usize),
+    PageDown(usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EditKind {
+    Typing,
+    Delete,
+    Other,
+}
+
+#[derive(Clone, Debug)]
+struct Edit {
+    at: usize,
+    removed: String,
+    inserted: String,
+}
+
+#[derive(Clone, Debug)]
+struct UndoGroup {
+    edits: Vec<Edit>,
+    before: Selection,
+    after: Selection,
+    kind: EditKind,
+    last: Instant,
+}
+
+pub struct Buffer {
+    rope: Rope,
+    pub sel: Selection,
+    /// Column the caret wants when moving vertically through short lines.
+    goal_col: Option<usize>,
+    undo: Vec<UndoGroup>,
+    redo: Vec<UndoGroup>,
+    /// Bumped on every text change.
+    pub version: u64,
+    /// Set by caret moves so the next edit starts a new undo group.
+    break_group: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CharClass {
+    Word,
+    Space,
+    Punct,
+}
+
+fn class(c: char) -> CharClass {
+    if c.is_alphanumeric() || c == '_' {
+        CharClass::Word
+    } else if c.is_whitespace() {
+        CharClass::Space
+    } else {
+        CharClass::Punct
+    }
+}
+
+impl Buffer {
+    pub fn new(text: &str) -> Self {
+        Self {
+            rope: Rope::from_str(text),
+            sel: Selection::default(),
+            goal_col: None,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            version: 0,
+            break_group: true,
+        }
+    }
+
+    pub fn rope(&self) -> &Rope {
+        &self.rope
+    }
+
+    pub fn text(&self) -> String {
+        self.rope.to_string()
+    }
+
+    pub fn len_chars(&self) -> usize {
+        self.rope.len_chars()
+    }
+
+    pub fn line_count(&self) -> usize {
+        self.rope.len_lines()
+    }
+
+    /// Line text without its line ending.
+    pub fn line(&self, line: usize) -> String {
+        let mut s = self.rope.line(line).to_string();
+        while s.ends_with('\n') || s.ends_with('\r') {
+            s.pop();
+        }
+        s
+    }
+
+    /// Length of a line in chars, excluding the line ending.
+    pub fn line_len(&self, line: usize) -> usize {
+        let slice = self.rope.line(line);
+        let mut n = slice.len_chars();
+        while n > 0 && matches!(slice.char(n - 1), '\n' | '\r') {
+            n -= 1;
+        }
+        n
+    }
+
+    pub fn char_to_line_col(&self, at: usize) -> (usize, usize) {
+        let line = self.rope.char_to_line(at);
+        (line, at - self.rope.line_to_char(line))
+    }
+
+    pub fn line_col_to_char(&self, line: usize, col: usize) -> usize {
+        let line = line.min(self.line_count() - 1);
+        self.rope.line_to_char(line) + col.min(self.line_len(line))
+    }
+
+    /// Byte offset of char column `col` within `line`'s text.
+    pub fn line_col_to_byte(&self, line: usize, col: usize) -> usize {
+        let slice = self.rope.line(line);
+        slice.char_to_byte(col.min(slice.len_chars()))
+    }
+
+    /// Char column of byte offset `byte` within `line`'s text.
+    pub fn line_byte_to_col(&self, line: usize, byte: usize) -> usize {
+        let slice = self.rope.line(line);
+        slice.byte_to_char(byte.min(slice.len_bytes()))
+    }
+
+    pub fn caret(&self) -> usize {
+        self.sel.head
+    }
+
+    pub fn selected_text(&self) -> String {
+        self.rope.slice(self.sel.range()).to_string()
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    // ── Selection ───────────────────────────────────────────────────────
+
+    pub fn set_caret(&mut self, at: usize, extend: bool) {
+        let at = at.min(self.len_chars());
+        self.sel = if extend {
+            Selection {
+                anchor: self.sel.anchor,
+                head: at,
+            }
+        } else {
+            Selection::caret(at)
+        };
+        self.goal_col = None;
+        self.break_group = true;
+    }
+
+    pub fn select_all(&mut self) {
+        self.sel = Selection {
+            anchor: 0,
+            head: self.len_chars(),
+        };
+        self.break_group = true;
+    }
+
+    /// Select the word (or run of punctuation/space) around `at`.
+    pub fn select_word(&mut self, at: usize) {
+        let (start, end) = self.word_bounds(at);
+        self.sel = Selection {
+            anchor: start,
+            head: end,
+        };
+        self.break_group = true;
+    }
+
+    pub fn select_line(&mut self, line: usize) {
+        let start = self.rope.line_to_char(line);
+        let end = if line + 1 < self.line_count() {
+            self.rope.line_to_char(line + 1)
+        } else {
+            self.len_chars()
+        };
+        self.sel = Selection {
+            anchor: start,
+            head: end,
+        };
+        self.break_group = true;
+    }
+
+    fn word_bounds(&self, at: usize) -> (usize, usize) {
+        let (line, col) = self.char_to_line_col(at.min(self.len_chars()));
+        let chars: Vec<char> = self.line(line).chars().collect();
+        if chars.is_empty() {
+            return (at, at);
+        }
+        let col = col.min(chars.len() - 1);
+        let c = class(chars[col]);
+        let mut s = col;
+        while s > 0 && class(chars[s - 1]) == c {
+            s -= 1;
+        }
+        let mut e = col;
+        while e < chars.len() && class(chars[e]) == c {
+            e += 1;
+        }
+        let base = self.rope.line_to_char(line);
+        (base + s, base + e)
+    }
+
+    pub fn move_caret(&mut self, motion: Motion, extend: bool) {
+        // Without shift, Left/Right collapse a selection to its edge.
+        if !extend && !self.sel.is_empty() && matches!(motion, Motion::Left | Motion::Right) {
+            let r = self.sel.range();
+            let at = if motion == Motion::Left {
+                r.start
+            } else {
+                r.end
+            };
+            self.set_caret(at, false);
+            return;
+        }
+        let head = self.sel.head;
+        let (line, col) = self.char_to_line_col(head);
+        let vertical = |this: &mut Self, target: isize| {
+            let goal = *this.goal_col.get_or_insert(col);
+            let last = this.line_count() as isize - 1;
+            if target < 0 {
+                return 0;
+            }
+            if target > last {
+                return this.len_chars();
+            }
+            this.line_col_to_char(target as usize, goal)
+        };
+        let new = match motion {
+            Motion::Left => head.saturating_sub(1),
+            Motion::Right => (head + 1).min(self.len_chars()),
+            Motion::Up => vertical(self, line as isize - 1),
+            Motion::Down => vertical(self, line as isize + 1),
+            Motion::PageUp(n) => vertical(self, line as isize - n as isize),
+            Motion::PageDown(n) => vertical(self, line as isize + n as isize),
+            Motion::LineStart => {
+                // Smart home: first non-space, then column 0.
+                let text = self.line(line);
+                let indent = text.chars().take_while(|c| *c == ' ' || *c == '\t').count();
+                let target = if col == indent { 0 } else { indent };
+                self.rope.line_to_char(line) + target
+            }
+            Motion::LineEnd => self.rope.line_to_char(line) + self.line_len(line),
+            Motion::DocStart => 0,
+            Motion::DocEnd => self.len_chars(),
+            Motion::WordLeft => {
+                let mut at = head;
+                // Skip spaces, then one run of the same class.
+                while at > 0 && class(self.rope.char(at - 1)) == CharClass::Space {
+                    at -= 1;
+                }
+                if at > 0 {
+                    let c = class(self.rope.char(at - 1));
+                    while at > 0 && class(self.rope.char(at - 1)) == c {
+                        at -= 1;
+                    }
+                }
+                at
+            }
+            Motion::WordRight => {
+                let n = self.len_chars();
+                let mut at = head;
+                if at < n {
+                    let c = class(self.rope.char(at));
+                    while at < n && class(self.rope.char(at)) == c {
+                        at += 1;
+                    }
+                }
+                while at < n
+                    && class(self.rope.char(at)) == CharClass::Space
+                    && self.rope.char(at) != '\n'
+                {
+                    at += 1;
+                }
+                at
+            }
+        };
+        let keep_goal = matches!(
+            motion,
+            Motion::Up | Motion::Down | Motion::PageUp(_) | Motion::PageDown(_)
+        );
+        let goal = self.goal_col;
+        self.set_caret(new, extend);
+        if keep_goal {
+            self.goal_col = goal;
+        }
+    }
+
+    // ── Editing ─────────────────────────────────────────────────────────
+
+    /// Replace `range` with `text`, recording undo. Leaves the caret after
+    /// the inserted text.
+    fn replace(&mut self, range: Range<usize>, text: &str, kind: EditKind) {
+        let before = self.sel;
+        let removed = self.rope.slice(range.clone()).to_string();
+        self.rope.remove(range.clone());
+        self.rope.insert(range.start, text);
+        let after = Selection::caret(range.start + text.chars().count());
+        self.sel = after;
+        self.goal_col = None;
+        self.version += 1;
+        self.redo.clear();
+
+        let edit = Edit {
+            at: range.start,
+            removed,
+            inserted: text.to_string(),
+        };
+        let now = Instant::now();
+        let merge = !self.break_group
+            && kind != EditKind::Other
+            && !text.contains('\n')
+            && self.undo.last().is_some_and(|g| {
+                g.kind == kind && now.duration_since(g.last) < MERGE_WINDOW && g.after == before
+            });
+        if merge {
+            let g = self.undo.last_mut().unwrap();
+            g.edits.push(edit);
+            g.after = after;
+            g.last = now;
+        } else {
+            self.undo.push(UndoGroup {
+                edits: vec![edit],
+                before,
+                after,
+                kind,
+                last: now,
+            });
+        }
+        self.break_group = text.contains('\n');
+    }
+
+    /// Type `text` over the selection.
+    pub fn insert(&mut self, text: &str) {
+        let kind = if self.sel.is_empty() {
+            EditKind::Typing
+        } else {
+            EditKind::Other
+        };
+        self.replace(self.sel.range(), text, kind);
+    }
+
+    /// Paste: like insert, but always its own undo step.
+    pub fn paste(&mut self, text: &str) {
+        self.replace(self.sel.range(), text, EditKind::Other);
+        self.break_group = true;
+    }
+
+    /// Enter: newline plus the current line's indent, one level deeper
+    /// after an opening brace.
+    pub fn newline(&mut self) {
+        let (line, col) = self.char_to_line_col(self.sel.range().start);
+        let text = self.line(line);
+        let indent: String = text.chars().take_while(|c| *c == ' ').collect();
+        let before: String = text.chars().take(col).collect();
+        let extra = if before.trim_end().ends_with('{') {
+            " ".repeat(INDENT)
+        } else {
+            String::new()
+        };
+        self.replace(
+            self.sel.range(),
+            &format!("\n{indent}{extra}"),
+            EditKind::Other,
+        );
+    }
+
+    /// Tab: indent to the next tab stop.
+    pub fn tab(&mut self) {
+        let (_, col) = self.char_to_line_col(self.sel.range().start);
+        let n = INDENT - col % INDENT;
+        self.replace(self.sel.range(), &" ".repeat(n), EditKind::Other);
+    }
+
+    pub fn backspace(&mut self) {
+        if !self.sel.is_empty() {
+            self.replace(self.sel.range(), "", EditKind::Other);
+            return;
+        }
+        let at = self.sel.head;
+        if at == 0 {
+            return;
+        }
+        // In leading whitespace, delete back to the previous tab stop.
+        let (line, col) = self.char_to_line_col(at);
+        let prefix: String = self.line(line).chars().take(col).collect();
+        let start = if col > 0 && prefix.chars().all(|c| c == ' ') {
+            at - ((col - 1) % INDENT + 1)
+        } else {
+            at - 1
+        };
+        self.replace(start..at, "", EditKind::Delete);
+    }
+
+    pub fn delete_forward(&mut self) {
+        if !self.sel.is_empty() {
+            self.replace(self.sel.range(), "", EditKind::Other);
+        } else if self.sel.head < self.len_chars() {
+            self.replace(self.sel.head..self.sel.head + 1, "", EditKind::Delete);
+        }
+    }
+
+    /// Delete from the caret back to the previous word boundary.
+    pub fn delete_word_left(&mut self) {
+        if self.sel.is_empty() {
+            let end = self.sel.head;
+            self.move_caret(Motion::WordLeft, true);
+            self.sel.anchor = end;
+        }
+        self.replace(self.sel.range(), "", EditKind::Other);
+    }
+
+    /// Delete the lines the selection touches (JetBrains: Cmd+Backspace).
+    pub fn delete_lines(&mut self) {
+        let r = self.sel.range();
+        let first = self.rope.char_to_line(r.start);
+        let last = self.rope.char_to_line(r.end);
+        let start = self.rope.line_to_char(first);
+        let end = if last + 1 < self.line_count() {
+            self.rope.line_to_char(last + 1)
+        } else {
+            self.len_chars()
+        };
+        // Deleting the final line also removes the newline before it.
+        let start = if end == self.len_chars() && start > 0 {
+            start - 1
+        } else {
+            start
+        };
+        self.replace(start..end, "", EditKind::Other);
+        let line = self.rope.char_to_line(self.sel.head.min(self.len_chars()));
+        self.set_caret(self.line_col_to_char(line, 0), false);
+    }
+
+    /// Duplicate the selection, or the caret's line (JetBrains: Cmd+D).
+    pub fn duplicate(&mut self) {
+        if self.sel.is_empty() {
+            let (line, col) = self.char_to_line_col(self.sel.head);
+            let text = self.line(line);
+            let end = self.rope.line_to_char(line) + self.line_len(line);
+            self.replace(end..end, &format!("\n{text}"), EditKind::Other);
+            let target = self.line_col_to_char(line + 1, col);
+            self.set_caret(target, false);
+        } else {
+            let r = self.sel.range();
+            let text = self.selected_text();
+            self.replace(r.end..r.end, &text, EditKind::Other);
+            self.sel = Selection {
+                anchor: r.end,
+                head: r.end + text.chars().count(),
+            };
+        }
+    }
+
+    pub fn undo(&mut self) -> bool {
+        let Some(group) = self.undo.pop() else {
+            return false;
+        };
+        for e in group.edits.iter().rev() {
+            let end = e.at + e.inserted.chars().count();
+            self.rope.remove(e.at..end);
+            self.rope.insert(e.at, &e.removed);
+        }
+        self.sel = group.before;
+        self.redo.push(group);
+        self.version += 1;
+        self.break_group = true;
+        true
+    }
+
+    pub fn redo(&mut self) -> bool {
+        let Some(group) = self.redo.pop() else {
+            return false;
+        };
+        for e in &group.edits {
+            let end = e.at + e.removed.chars().count();
+            self.rope.remove(e.at..end);
+            self.rope.insert(e.at, &e.inserted);
+        }
+        self.sel = group.after;
+        self.undo.push(group);
+        self.version += 1;
+        self.break_group = true;
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn buf(text: &str, caret: usize) -> Buffer {
+        let mut b = Buffer::new(text);
+        b.set_caret(caret, false);
+        b
+    }
+
+    #[test]
+    fn typing_merges_into_one_undo_step() {
+        let mut b = buf("", 0);
+        for c in ["h", "e", "l", "l", "o"] {
+            b.insert(c);
+        }
+        assert_eq!(b.text(), "hello");
+        b.undo();
+        assert_eq!(b.text(), "");
+        b.redo();
+        assert_eq!(b.text(), "hello");
+        assert_eq!(b.caret(), 5);
+    }
+
+    #[test]
+    fn caret_move_breaks_undo_group() {
+        let mut b = buf("", 0);
+        b.insert("ab");
+        b.move_caret(Motion::Left, false);
+        b.insert("X");
+        assert_eq!(b.text(), "aXb");
+        b.undo();
+        assert_eq!(b.text(), "ab");
+        b.undo();
+        assert_eq!(b.text(), "");
+    }
+
+    #[test]
+    fn newline_keeps_indent_and_indents_after_brace() {
+        let mut b = buf("    fn x() {", 12);
+        b.newline();
+        assert_eq!(b.text(), "    fn x() {\n        ");
+        assert_eq!(b.char_to_line_col(b.caret()), (1, 8));
+        b.insert("y");
+        b.newline();
+        assert_eq!(b.line(2), "        ");
+    }
+
+    #[test]
+    fn backspace_in_indent_deletes_to_tab_stop() {
+        let mut b = buf("        x", 8);
+        b.backspace();
+        assert_eq!(b.text(), "    x");
+        b.set_caret(2, false);
+        b.backspace();
+        assert_eq!(b.text(), "  x");
+    }
+
+    #[test]
+    fn vertical_motion_keeps_goal_column() {
+        let mut b = buf("long line here\nab\nanother long line", 10);
+        b.move_caret(Motion::Down, false);
+        assert_eq!(b.char_to_line_col(b.caret()), (1, 2));
+        b.move_caret(Motion::Down, false);
+        assert_eq!(b.char_to_line_col(b.caret()), (2, 10));
+    }
+
+    #[test]
+    fn word_motion_and_selection() {
+        let mut b = buf("let foo_bar = 42;", 0);
+        b.move_caret(Motion::WordRight, false);
+        assert_eq!(b.caret(), 4);
+        b.move_caret(Motion::WordRight, true);
+        assert_eq!(b.selected_text(), "foo_bar ");
+        b.select_word(6);
+        assert_eq!(b.selected_text(), "foo_bar");
+        b.set_caret(13, false);
+        b.move_caret(Motion::WordLeft, false);
+        assert_eq!(b.caret(), 12); // before "="
+    }
+
+    #[test]
+    fn smart_home_toggles_between_indent_and_column_zero() {
+        let mut b = buf("    code", 6);
+        b.move_caret(Motion::LineStart, false);
+        assert_eq!(b.caret(), 4);
+        b.move_caret(Motion::LineStart, false);
+        assert_eq!(b.caret(), 0);
+    }
+
+    #[test]
+    fn duplicate_and_delete_lines() {
+        let mut b = buf("a\nb\nc", 2);
+        b.duplicate();
+        assert_eq!(b.text(), "a\nb\nb\nc");
+        assert_eq!(b.char_to_line_col(b.caret()).0, 2);
+        b.delete_lines();
+        assert_eq!(b.text(), "a\nb\nc");
+        b.set_caret(4, false); // "c", last line
+        b.delete_lines();
+        assert_eq!(b.text(), "a\nb");
+        b.undo();
+        b.undo();
+        b.undo();
+        assert_eq!(b.text(), "a\nb\nc");
+    }
+
+    #[test]
+    fn unicode_columns_and_bytes() {
+        let b = Buffer::new("é日x\n");
+        assert_eq!(b.line_len(0), 3);
+        assert_eq!(b.line_col_to_byte(0, 2), 5);
+        assert_eq!(b.line_byte_to_col(0, 5), 2);
+    }
+
+    #[test]
+    fn selection_replaced_by_typing_and_undone_in_one_step() {
+        let mut b = buf("hello world", 0);
+        b.select_word(0);
+        b.insert("bye");
+        assert_eq!(b.text(), "bye world");
+        b.undo();
+        assert_eq!(b.text(), "hello world");
+        assert_eq!(b.selected_text(), "hello");
+    }
+}

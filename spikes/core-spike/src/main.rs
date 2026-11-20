@@ -16,8 +16,7 @@
 //! core-spike [--files N]     (default 2000 files ≈ 1.1M lines)
 //! ```
 
-mod corpus;
-mod db;
+use core_spike::{corpus, db};
 
 use std::panic::AssertUnwindSafe;
 use std::sync::mpsc;

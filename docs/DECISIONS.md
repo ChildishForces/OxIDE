@@ -247,6 +247,43 @@ This is how rust-analyzer's main loop relates to its client. Typing latency then
 
 ---
 
+## Editor demo (spike 4)
+
+### D-035 · Text buffer: ropey 1.6, char indices, one selection, grouped undo (`oxide-text`)
+- **Rope:** ropey 1.6, the stable line. 2.0 is still beta. Revisit when it's stable, or replace it with a SumTree if we need multi-cursor anchors that survive edits.
+- **Positions are char indices**, ropey's native unit. Shaping needs byte offsets within a line, which `line_col_to_byte` and `line_byte_to_col` convert.
+- **Undo** groups follow IntelliJ's behaviour:
+  - consecutive typing merges until a 1 s pause, a caret move, or a newline; deletes merge the same way;
+  - pastes and replacing a selection are always their own step.
+- **IntelliJ editing touches:**
+  - smart Home (first non-space character, then column 0);
+  - Backspace in leading whitespace deletes to the previous tab stop;
+  - Enter keeps the indent, plus one level after `{`;
+  - Cmd+D duplicates; Cmd+Backspace deletes the line;
+  - Cmd+C with no selection copies the line.
+- **Not yet:** multiple carets, column selection, and soft wrap.
+
+### D-036 · Editor prototype in `oxide-editor`; shaped lines cached by content hash
+- Lines are shaped once per distinct text, keyed by hash, so scrolling and caret moves reuse the cache.
+- The caret line is shaped fresh while an IME preedit is spliced into it.
+- Diagnostics are drawn as JetBrains-style wavy underlines (small quads), with marks in the error stripe on the scrollbar and a hover tooltip on a popup layer.
+- **Revisit:** when we add soft wrap and folding, layout must become per-visual-line, not per-buffer-line.
+
+### D-037 · The three tiers from D-033, implemented
+- **UI thread:** applies keystrokes to the rope and repaints, then sends `(version, full text)` to the analysis thread.
+- **Analysis thread:** owns the salsa DB. It coalesces bursts by keeping only the newest text, applies it with `set_text` (which cancels in-flight work), and spawns a rayon job on a snapshot.
+- **Workers:**
+  1. the open file's diagnostics, posted back immediately via `Waker`, a winit user event;
+  2. then the whole workspace, in parallel with the D-032 short-circuit.
+- The UI applies results tagged with a version at least as new as what it shows.
+- **Cost of sending full text per keystroke:** fine for typical files. Large files will need incremental edits (ranges) instead.
+
+### D-038 · `ShapedLine` cluster positions: record each shaped Run once
+- **Bug:** a parley `GlyphRun` is one *style span* of a shaped `Run`, but `run().visual_clusters()` iterates the whole Run. Recording clusters per GlyphRun duplicated entries at the wrong x positions, so carets and squiggles on multi-color lines were drawn far to the right.
+- **Fixed** by iterating each Run's clusters once. The `cluster_positions_across_styled_runs` test covers it.
+
+---
+
 ## Spike 1 results (2026-11-20, M4 Max, 2880×1800 @ 2×, 120 Hz)
 
 Scenario: a 100k-line file, plus a 260 px project-tree tool window, gutter, current-line highlight, status bar, and a popup with a blurred shadow. In `--bench 10` the tool window and popup toggle every 0.75 s.
@@ -326,7 +363,7 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 ## Open Phase 0 items
 - [x] Threading/snapshot model + salsa prototype (D-029 to D-033)
 - [ ] Durability for library inputs; measure revalidation cost (D-034)
-- [ ] Wire the three-tier model (D-033) into a UI spike: type in an editor and get diagnostics asynchronously
+- [x] Wire the three-tier model (D-033) into a UI spike: `editor-spike` (D-035 to D-037)
 - [x] 100k-node virtualized tree with real scrolling and speed search (D-025, D-026)
 - [x] IME plumbing (D-023) and AccessKit tree (D-024). Unit-tested.
 - [x] Windowed `ui-spike --bench` at 120 Hz

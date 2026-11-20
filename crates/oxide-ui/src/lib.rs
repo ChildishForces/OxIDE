@@ -17,4 +17,4 @@ pub mod text_input;
 pub mod theme;
 pub mod tree;
 
-pub use host::{Cx, HostOptions, PaintCx, View, run};
+pub use host::{Cx, HostOptions, PaintCx, View, Waker, run};

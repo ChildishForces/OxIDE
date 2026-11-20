@@ -23,6 +23,19 @@ use crate::stats::FrameTimer;
 #[derive(Debug)]
 pub enum UiEvent {
     Accessibility(accesskit_winit::Event),
+    /// A background thread has results for the view; see [`Waker`].
+    Wake,
+}
+
+/// Wakes the UI thread from any thread; the host then calls [`View::wake`].
+/// Use it to tell the view that results are waiting in a channel.
+#[derive(Clone)]
+pub struct Waker(EventLoopProxy<UiEvent>);
+
+impl Waker {
+    pub fn wake(&self) {
+        let _ = self.0.send_event(UiEvent::Wake);
+    }
 }
 
 impl From<accesskit_winit::Event> for UiEvent {
@@ -53,6 +66,7 @@ pub struct Cx {
     /// Frame timings (present intervals and CPU time).
     pub timer: FrameTimer,
     pub refresh_ms: f32,
+    proxy: EventLoopProxy<UiEvent>,
     redraw: bool,
     exit: bool,
     a11y_dirty: bool,
@@ -71,6 +85,10 @@ impl Cx {
 
     pub fn exit(&mut self) {
         self.exit = true;
+    }
+
+    pub fn waker(&self) -> Waker {
+        Waker(self.proxy.clone())
     }
 }
 
@@ -98,6 +116,11 @@ pub trait View: 'static {
 
     /// A request from assistive technology (focus, click, expand, …).
     fn accessibility_action(&mut self, cx: &mut Cx, request: accesskit::ActionRequest);
+
+    /// Called on the UI thread after a [`Waker::wake`] from another thread.
+    fn wake(&mut self, cx: &mut Cx) {
+        let _ = cx;
+    }
 }
 
 struct Gfx {
@@ -184,6 +207,7 @@ impl<V: View> Host<V> {
             cursor: None,
             timer: FrameTimer::new(),
             refresh_ms,
+            proxy: self.proxy.clone(),
             redraw: true,
             exit: false,
             a11y_dirty: true,
@@ -387,6 +411,7 @@ impl<V: View> ApplicationHandler<UiEvent> for Host<V> {
                 }
                 accesskit_winit::WindowEvent::AccessibilityDeactivated => {}
             },
+            UiEvent::Wake => self.view.wake(cx),
         }
         self.flush(event_loop);
     }

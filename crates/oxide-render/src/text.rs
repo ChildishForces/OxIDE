@@ -164,6 +164,7 @@ impl TextSystem {
 
         let mut glyphs = Vec::new();
         let mut clusters = Vec::new();
+        let mut last_run = None;
         let mut baseline = 0.0;
         let mut height = style.size * style.line_height * scale;
         if let Some(line) = layout.lines().next() {
@@ -178,10 +179,16 @@ impl TextSystem {
                 let font_id = font.data.id();
                 self.fonts.entry(font_id).or_insert_with(|| font.clone());
                 let size_px = run.run().font_size();
-                let mut cx = run.offset();
-                for cluster in run.run().visual_clusters() {
-                    clusters.push((cluster.text_range().start as u32, cx));
-                    cx += cluster.advance();
+                // A GlyphRun is one style span of a shaped Run, but
+                // `run().visual_clusters()` walks the *whole* Run. Record
+                // each Run's clusters once, starting at its first span.
+                if last_run != Some(run.run().index()) {
+                    last_run = Some(run.run().index());
+                    let mut cx = run.offset();
+                    for cluster in run.run().visual_clusters() {
+                        clusters.push((cluster.text_range().start as u32, cx));
+                        cx += cluster.advance();
+                    }
                 }
                 for glyph in run.positioned_glyphs() {
                     glyphs.push(ShapedGlyph {
@@ -385,6 +392,28 @@ mod tests {
         let line = text.shape_line("éa", &[], Color::hex(0xffffff), &style(), 1.0);
         assert_eq!(line.x_for_byte(1), 0.0);
         assert!(line.x_for_byte(2) > 0.0);
+    }
+
+    #[test]
+    fn cluster_positions_across_styled_runs() {
+        let mut text = TextSystem::new();
+        let red = Color::hex(0xff0000);
+        let line = text.shape_line(
+            "let abc = def(1);",
+            &[(0..3, red), (10..13, red), (15..16, red)],
+            Color::hex(0xffffff),
+            &style(),
+            1.0,
+        );
+        let w = line.x_for_byte(1);
+        for b in 0..=17 {
+            let x = line.x_for_byte(b);
+            assert!(
+                (x - b as f32 * w).abs() < 0.5,
+                "byte {b}: x {x} expected {}",
+                b as f32 * w
+            );
+        }
     }
 
     #[test]
