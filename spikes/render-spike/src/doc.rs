@@ -41,6 +41,7 @@ const TEMPLATES: &[&str] = &[
     "    pub const DEFAULT_TIMEOUT: u64 = 30_000; // Unicode: naïve café — ≠ ≤ ≥ → λ",
     "    pub fn new(name: impl Into<String>) -> Self { Self { retries: 3, timeout_ms: Self::DEFAULT_TIMEOUT, name: name.into() } }",
     "}",
+    "// status: ✅ shipped 🚀 — 日本語のコメント, emoji 👩‍💻 and CJK must render",
     "",
 ];
 

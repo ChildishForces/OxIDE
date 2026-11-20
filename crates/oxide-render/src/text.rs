@@ -12,7 +12,7 @@ use swash::FontRef;
 use swash::scale::{Render, ScaleContext, Source, StrikeWith, image::Content};
 use swash::zeno::{Format, Vector};
 
-use crate::atlas::{GlyphAtlas, GlyphKey};
+use crate::atlas::{Atlas, AtlasKind, GlyphEntry, GlyphKey};
 use crate::scene::{Color, Rect, Scene, Sprite};
 
 /// Horizontal subpixel positions per pixel. 4 is what most editors use:
@@ -59,7 +59,10 @@ pub struct TextSystem {
     scale_cx: ScaleContext,
     /// Font blobs seen during shaping, keyed by blob id, for rasterization.
     fonts: HashMap<u64, FontData>,
-    pub(crate) atlas: GlyphAtlas,
+    /// Rasterization cache. `None` = glyph has no pixels (e.g. space).
+    glyphs: HashMap<GlyphKey, Option<GlyphEntry>>,
+    pub(crate) mask_atlas: Atlas,
+    pub(crate) color_atlas: Atlas,
 }
 
 impl TextSystem {
@@ -69,8 +72,39 @@ impl TextSystem {
             layout_cx: LayoutContext::new(),
             scale_cx: ScaleContext::new(),
             fonts: HashMap::new(),
-            atlas: GlyphAtlas::new(2048),
+            glyphs: HashMap::new(),
+            mask_atlas: Atlas::new(2048, 1),
+            color_atlas: Atlas::new(1024, 4),
         }
+    }
+
+    /// Small atlases, to exercise overflow handling in tests.
+    #[doc(hidden)]
+    pub fn with_atlas_sizes(mask: u32, color: u32) -> Self {
+        let mut this = Self::new();
+        this.mask_atlas = Atlas::new(mask, 1);
+        this.color_atlas = Atlas::new(color, 4);
+        this
+    }
+
+    /// Called by the renderer after a frame is submitted. If an atlas filled
+    /// up during the frame, reset it so the next frame re-rasterizes only the
+    /// glyphs it actually uses. Returns true if the caller should redraw
+    /// (glyphs were missing from this frame).
+    pub(crate) fn end_frame(&mut self) -> bool {
+        let mut reset = false;
+        for kind in [AtlasKind::Mask, AtlasKind::Color] {
+            let atlas = match kind {
+                AtlasKind::Mask => &mut self.mask_atlas,
+                AtlasKind::Color => &mut self.color_atlas,
+            };
+            if atlas.overflowed {
+                atlas.clear();
+                self.glyphs.retain(|_, e| e.is_none_or(|e| e.kind != kind));
+                reset = true;
+            }
+        }
+        reset
     }
 
     /// Shape a single line. `spans` assigns colors to byte ranges; bytes not
@@ -175,27 +209,37 @@ impl TextSystem {
                 size_bits: g.size_px.to_bits(),
                 subpixel,
             };
-            let entry = match self.atlas.get(&key) {
-                Some(entry) => entry,
+            let entry = match self.glyphs.get(&key) {
+                Some(entry) => *entry,
                 None => self.rasterize(key, g.size_px),
             };
             let Some(entry) = entry else { continue };
             let y = oy + g.y.round();
-            scene.sprite(Sprite {
-                bounds: Rect::new(
-                    x_floor + entry.left as f32,
-                    y - entry.top as f32,
-                    entry.uv.w,
-                    entry.uv.h,
-                ),
-                clip: clip_px,
-                uv: entry.uv,
-                color: g.color.with_alpha(g.color.a * opacity),
-            });
+            // Color glyphs keep their own colors; only opacity applies.
+            let color = match entry.kind {
+                AtlasKind::Mask => g.color.with_alpha(g.color.a * opacity),
+                AtlasKind::Color => Color::rgba(1.0, 1.0, 1.0, opacity),
+            };
+            scene.sprite(
+                entry.kind,
+                Sprite {
+                    bounds: Rect::new(
+                        x_floor + entry.left as f32,
+                        y - entry.top as f32,
+                        entry.uv.w,
+                        entry.uv.h,
+                    ),
+                    clip: clip_px,
+                    uv: entry.uv,
+                    color,
+                },
+            );
         }
     }
 
-    fn rasterize(&mut self, key: GlyphKey, size_px: f32) -> Option<crate::atlas::GlyphEntry> {
+    /// Rasterize `key` and place it in the right atlas. Caches the result,
+    /// except when the atlas is full (so the glyph is retried after reset).
+    fn rasterize(&mut self, key: GlyphKey, size_px: f32) -> Option<GlyphEntry> {
         let font = self.fonts.get(&key.font)?;
         let font_ref = FontRef::from_index(font.data.data(), key.font_index as usize)?;
         let mut scaler = self
@@ -214,28 +258,106 @@ impl TextSystem {
         .offset(Vector::new(offset, 0.0))
         .render(&mut scaler, key.glyph as u16)?;
         let p = image.placement;
-        let data = match image.content {
-            Content::Mask => image.data,
-            // Color glyphs (emoji) need an RGBA atlas; until then draw their
-            // alpha as a mask so they at least show up.
-            Content::Color => image.data.as_chunks::<4>().0.iter().map(|px| px[3]).collect(),
-            Content::SubpixelMask => image.data.as_chunks::<4>().0.iter().map(|px| px[1]).collect(),
+        if p.width == 0 || p.height == 0 {
+            self.glyphs.insert(key, None);
+            return None;
+        }
+        let (kind, data) = match image.content {
+            Content::Mask => (AtlasKind::Mask, image.data),
+            Content::Color => (AtlasKind::Color, image.data),
+            // Not requested (we render Format::Alpha); keep the green channel.
+            Content::SubpixelMask => (
+                AtlasKind::Mask,
+                image
+                    .data
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|px| px[1])
+                    .collect(),
+            ),
         };
-        self.atlas
-            .insert(key, p.width, p.height, p.left, p.top, data)
+        let atlas = match kind {
+            AtlasKind::Mask => &mut self.mask_atlas,
+            AtlasKind::Color => &mut self.color_atlas,
+        };
+        let uv = atlas.allocate(p.width, p.height, data)?;
+        let entry = GlyphEntry {
+            kind,
+            uv,
+            left: p.left,
+            top: p.top,
+        };
+        self.glyphs.insert(key, Some(entry));
+        Some(entry)
     }
 
+    /// Number of cached glyph rasterizations (including empty glyphs).
     pub fn atlas_glyphs(&self) -> usize {
-        self.atlas.glyph_count()
+        self.glyphs.len()
     }
 
+    /// Mask atlas occupancy, `0.0..=1.0`.
     pub fn atlas_occupancy(&self) -> f32 {
-        self.atlas.occupancy()
+        self.mask_atlas.occupancy()
     }
 }
 
 impl Default for TextSystem {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn style() -> TextStyle {
+        TextStyle {
+            family: Cow::Borrowed("Menlo, monospace"),
+            size: 13.0,
+            line_height: 1.5,
+        }
+    }
+
+    #[test]
+    fn shapes_and_paints_ascii() {
+        let mut text = TextSystem::new();
+        let mut scene = Scene::new(2.0);
+        let line = text.shape_line("fn main() {}", &[], Color::hex(0xffffff), &style(), 2.0);
+        assert!(line.width > 0.0);
+        text.paint_line(&mut scene, &line, (0.0, 0.0));
+        // 12 chars, 2 spaces produce no sprites.
+        assert_eq!(scene.sprite_count(), 10);
+    }
+
+    #[test]
+    fn atlas_overflow_resets_after_frame() {
+        // 64x64 holds only a handful of 26px glyphs.
+        let mut text = TextSystem::with_atlas_sizes(64, 64);
+        let mut scene = Scene::new(2.0);
+        let line = text.shape_line(
+            "abcdefghijklmnopqrstuvwxyz",
+            &[],
+            Color::hex(0xffffff),
+            &style(),
+            2.0,
+        );
+        text.paint_line(&mut scene, &line, (0.0, 0.0));
+        let drawn = scene.sprite_count();
+        assert!(drawn < 26, "atlas should have overflowed, drew {drawn}");
+        assert!(text.mask_atlas.overflowed);
+
+        assert!(text.end_frame(), "overflow must request a redraw");
+        assert!(!text.mask_atlas.overflowed);
+        assert_eq!(text.mask_atlas.occupancy(), 0.0);
+
+        // A frame that needs fewer glyphs fits again.
+        let mut scene = Scene::new(2.0);
+        let short = text.shape_line("ab", &[], Color::hex(0xffffff), &style(), 2.0);
+        text.paint_line(&mut scene, &short, (0.0, 0.0));
+        assert_eq!(scene.sprite_count(), 2);
+        assert!(!text.end_frame());
     }
 }

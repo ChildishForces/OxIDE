@@ -4,6 +4,7 @@ use std::time::Instant;
 
 use bytemuck::{Pod, Zeroable};
 
+use crate::atlas::Atlas;
 use crate::gpu::GpuContext;
 use crate::scene::{Color, Quad, Scene, Sprite};
 use crate::text::TextSystem;
@@ -23,6 +24,9 @@ pub struct FrameStats {
     pub sprites: usize,
     pub draw_calls: usize,
     pub atlas_uploads: usize,
+    /// An atlas overflowed and was reset; some glyphs were missing from this
+    /// frame, so the caller should draw another one.
+    pub needs_redraw: bool,
     /// CPU time spent uploading and encoding, in milliseconds.
     pub encode_ms: f32,
 }
@@ -69,20 +73,97 @@ pub struct Renderer {
     format: wgpu::TextureFormat,
     globals: wgpu::Buffer,
     globals_bind_group: wgpu::BindGroup,
-    atlas_texture: wgpu::Texture,
-    atlas_bind_group: wgpu::BindGroup,
+    mask_atlas: AtlasTexture,
+    color_atlas: AtlasTexture,
     quad_pipeline: wgpu::RenderPipeline,
     sprite_pipeline: wgpu::RenderPipeline,
+    color_sprite_pipeline: wgpu::RenderPipeline,
     quad_instances: InstanceBuffer,
     sprite_instances: InstanceBuffer,
+    color_sprite_instances: InstanceBuffer,
     // Scratch, reused across frames.
     quad_data: Vec<Quad>,
     sprite_data: Vec<Sprite>,
+    color_sprite_data: Vec<Sprite>,
+}
+
+/// A GPU texture mirroring one CPU-side [`Atlas`].
+struct AtlasTexture {
+    texture: wgpu::Texture,
+    bind_group: wgpu::BindGroup,
+}
+
+impl AtlasTexture {
+    fn new(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        label: &str,
+        size: u32,
+        format: wgpu::TextureFormat,
+    ) -> Self {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d {
+                width: size,
+                height: size,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(label),
+            layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&view),
+            }],
+        });
+        Self {
+            texture,
+            bind_group,
+        }
+    }
+
+    /// Copy the atlas's pending uploads into the texture. Returns the count.
+    fn upload(&self, gpu: &GpuContext, atlas: &mut Atlas) -> usize {
+        let count = atlas.pending.len();
+        for up in atlas.pending.drain(..) {
+            gpu.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x: up.x,
+                        y: up.y,
+                        z: 0,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &up.data,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(up.w * atlas.bytes_per_pixel),
+                    rows_per_image: Some(up.h),
+                },
+                wgpu::Extent3d {
+                    width: up.w,
+                    height: up.h,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+        count
+    }
 }
 
 impl Renderer {
     pub fn new(gpu: &GpuContext, format: wgpu::TextureFormat, text: &TextSystem) -> Self {
-        let atlas_size = text.atlas.size;
         let device = &gpu.device;
 
         let globals = device.create_buffer(&wgpu::BufferDescriptor {
@@ -113,20 +194,6 @@ impl Renderer {
             }],
         });
 
-        let atlas_texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("glyph-atlas"),
-            size: wgpu::Extent3d {
-                width: atlas_size,
-                height: atlas_size,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::R8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
         let atlas_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("atlas"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -140,18 +207,25 @@ impl Renderer {
                 count: None,
             }],
         });
-        let atlas_view = atlas_texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let atlas_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("atlas"),
-            layout: &atlas_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(&atlas_view),
-            }],
-        });
+        let mask_atlas = AtlasTexture::new(
+            device,
+            &atlas_layout,
+            "mask-atlas",
+            text.mask_atlas.size,
+            wgpu::TextureFormat::R8Unorm,
+        );
+        let color_atlas = AtlasTexture::new(
+            device,
+            &atlas_layout,
+            "color-atlas",
+            text.color_atlas.size,
+            wgpu::TextureFormat::Rgba8Unorm,
+        );
 
         let quad_shader = device.create_shader_module(wgpu::include_wgsl!("shaders/quad.wgsl"));
         let sprite_shader = device.create_shader_module(wgpu::include_wgsl!("shaders/sprite.wgsl"));
+        let color_sprite_shader =
+            device.create_shader_module(wgpu::include_wgsl!("shaders/color_sprite.wgsl"));
 
         let quad_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("quad"),
@@ -198,18 +272,34 @@ impl Renderer {
             },
         );
 
+        let color_sprite_pipeline = create_pipeline(
+            device,
+            "color-sprite",
+            &sprite_layout,
+            &color_sprite_shader,
+            format,
+            wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<Sprite>() as u64,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &SPRITE_ATTRS,
+            },
+        );
+
         Self {
             format,
             globals,
             globals_bind_group,
-            atlas_texture,
-            atlas_bind_group,
+            mask_atlas,
+            color_atlas,
             quad_pipeline,
             sprite_pipeline,
+            color_sprite_pipeline,
             quad_instances: InstanceBuffer::new(device, "quad-instances"),
             sprite_instances: InstanceBuffer::new(device, "sprite-instances"),
+            color_sprite_instances: InstanceBuffer::new(device, "color-sprite-instances"),
             quad_data: Vec::new(),
             sprite_data: Vec::new(),
+            color_sprite_data: Vec::new(),
         }
     }
 
@@ -226,34 +316,10 @@ impl Renderer {
         let start = Instant::now();
         // Upload any glyphs rasterized while building this scene.
         let mut stats = FrameStats {
-            atlas_uploads: text.atlas.pending.len(),
+            atlas_uploads: self.mask_atlas.upload(gpu, &mut text.mask_atlas)
+                + self.color_atlas.upload(gpu, &mut text.color_atlas),
             ..Default::default()
         };
-        for up in text.atlas.pending.drain(..) {
-            gpu.queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &self.atlas_texture,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d {
-                        x: up.x,
-                        y: up.y,
-                        z: 0,
-                    },
-                    aspect: wgpu::TextureAspect::All,
-                },
-                &up.data,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(up.w),
-                    rows_per_image: Some(up.h),
-                },
-                wgpu::Extent3d {
-                    width: up.w,
-                    height: up.h,
-                    depth_or_array_layers: 1,
-                },
-            );
-        }
 
         gpu.queue.write_buffer(
             &self.globals,
@@ -269,23 +335,30 @@ impl Renderer {
         // each layer's range for ordered draws.
         self.quad_data.clear();
         self.sprite_data.clear();
+        self.color_sprite_data.clear();
         let mut ranges = Vec::with_capacity(scene.layers.len());
         for layer in &scene.layers {
             let q0 = self.quad_data.len() as u32;
             let s0 = self.sprite_data.len() as u32;
+            let c0 = self.color_sprite_data.len() as u32;
             self.quad_data.extend_from_slice(&layer.quads);
             self.sprite_data.extend_from_slice(&layer.sprites);
+            self.color_sprite_data
+                .extend_from_slice(&layer.color_sprites);
             ranges.push((
                 q0..self.quad_data.len() as u32,
                 s0..self.sprite_data.len() as u32,
+                c0..self.color_sprite_data.len() as u32,
             ));
         }
         stats.quads = self.quad_data.len();
-        stats.sprites = self.sprite_data.len();
+        stats.sprites = self.sprite_data.len() + self.color_sprite_data.len();
         self.quad_instances
             .write(gpu, bytemuck::cast_slice(&self.quad_data));
         self.sprite_instances
             .write(gpu, bytemuck::cast_slice(&self.sprite_data));
+        self.color_sprite_instances
+            .write(gpu, bytemuck::cast_slice(&self.color_sprite_data));
 
         let mut encoder = gpu
             .device
@@ -315,7 +388,7 @@ impl Renderer {
                 multiview_mask: None,
             });
             pass.set_bind_group(0, &self.globals_bind_group, &[]);
-            for (quads, sprites) in ranges {
+            for (quads, sprites, color_sprites) in ranges {
                 if !quads.is_empty() {
                     pass.set_pipeline(&self.quad_pipeline);
                     pass.set_vertex_buffer(0, self.quad_instances.buffer.slice(..));
@@ -324,14 +397,22 @@ impl Renderer {
                 }
                 if !sprites.is_empty() {
                     pass.set_pipeline(&self.sprite_pipeline);
-                    pass.set_bind_group(1, &self.atlas_bind_group, &[]);
+                    pass.set_bind_group(1, &self.mask_atlas.bind_group, &[]);
                     pass.set_vertex_buffer(0, self.sprite_instances.buffer.slice(..));
                     pass.draw(0..4, sprites);
+                    stats.draw_calls += 1;
+                }
+                if !color_sprites.is_empty() {
+                    pass.set_pipeline(&self.color_sprite_pipeline);
+                    pass.set_bind_group(1, &self.color_atlas.bind_group, &[]);
+                    pass.set_vertex_buffer(0, self.color_sprite_instances.buffer.slice(..));
+                    pass.draw(0..4, color_sprites);
                     stats.draw_calls += 1;
                 }
             }
         }
         gpu.queue.submit([encoder.finish()]);
+        stats.needs_redraw = text.end_frame();
         stats.encode_ms = start.elapsed().as_secs_f32() * 1000.0;
         stats
     }

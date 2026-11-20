@@ -2,6 +2,8 @@
 
 use bytemuck::{Pod, Zeroable};
 
+use crate::atlas::AtlasKind;
+
 /// Axis-aligned rectangle in logical pixels.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
@@ -108,7 +110,8 @@ impl Quad {
     }
 }
 
-/// A textured rectangle sampled from the glyph atlas (coverage mask).
+/// A textured rectangle sampled from a glyph atlas: a coverage mask tinted
+/// with `color`, or a color bitmap multiplied by `color` (white = as-is).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
 pub struct Sprite {
@@ -125,6 +128,7 @@ pub struct Sprite {
 pub(crate) struct Layer {
     pub quads: Vec<Quad>,
     pub sprites: Vec<Sprite>,
+    pub color_sprites: Vec<Sprite>,
 }
 
 /// One frame's worth of primitives, organised into back-to-front layers.
@@ -148,6 +152,7 @@ impl Scene {
         self.layers.truncate(1);
         self.layers[0].quads.clear();
         self.layers[0].sprites.clear();
+        self.layers[0].color_sprites.clear();
         self.clip_stack.clear();
         self.scale = scale;
     }
@@ -177,8 +182,12 @@ impl Scene {
         self.layers.last_mut().unwrap().quads.push(quad);
     }
 
-    pub(crate) fn sprite(&mut self, sprite: Sprite) {
-        self.layers.last_mut().unwrap().sprites.push(sprite);
+    pub(crate) fn sprite(&mut self, kind: AtlasKind, sprite: Sprite) {
+        let layer = self.layers.last_mut().unwrap();
+        match kind {
+            AtlasKind::Mask => layer.sprites.push(sprite),
+            AtlasKind::Color => layer.color_sprites.push(sprite),
+        }
     }
 
     pub fn quad_count(&self) -> usize {
@@ -186,6 +195,9 @@ impl Scene {
     }
 
     pub fn sprite_count(&self) -> usize {
-        self.layers.iter().map(|l| l.sprites.len()).sum()
+        self.layers
+            .iter()
+            .map(|l| l.sprites.len() + l.color_sprites.len())
+            .sum()
     }
 }

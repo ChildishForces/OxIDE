@@ -1,6 +1,6 @@
-//! Single-channel glyph atlas: CPU-side allocation plus deferred GPU uploads.
-
-use std::collections::HashMap;
+//! Texture atlas space management: CPU-side allocation plus deferred GPU
+//! uploads. One instance per atlas texture (coverage masks, color glyphs).
+//! The glyph → location cache lives in `TextSystem`; see docs/rendering.md §4.
 
 use etagere::{AtlasAllocator, size2};
 
@@ -18,10 +18,20 @@ pub(crate) struct GlyphKey {
     pub subpixel: u8,
 }
 
-/// Where a rasterized glyph lives in the atlas, and how to place it relative
-/// to the pen position.
+/// Which atlas texture a glyph lives in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AtlasKind {
+    /// R8 coverage; tinted with the text color.
+    Mask,
+    /// RGBA8 straight-alpha bitmap (emoji); drawn as-is.
+    Color,
+}
+
+/// Where a rasterized glyph lives, and how to place it relative to the pen.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct GlyphEntry {
+    pub kind: AtlasKind,
+    /// Source rectangle in texels.
     pub uv: Rect,
     pub left: i32,
     pub top: i32,
@@ -35,73 +45,60 @@ pub(crate) struct PendingUpload {
     pub data: Vec<u8>,
 }
 
-pub(crate) struct GlyphAtlas {
+pub(crate) struct Atlas {
     pub size: u32,
+    pub bytes_per_pixel: u32,
     allocator: AtlasAllocator,
-    /// `None` caches glyphs with no coverage (spaces) so we don't re-rasterize.
-    entries: HashMap<GlyphKey, Option<GlyphEntry>>,
     pub pending: Vec<PendingUpload>,
+    /// Set when an allocation failed this frame; the owner resets the atlas
+    /// after the frame is submitted (resetting mid-frame would let new
+    /// uploads overwrite texels that already-emitted sprites point at).
+    pub overflowed: bool,
 }
 
-/// Padding around each glyph so bilinear-free sampling never bleeds.
+/// Padding around each entry so neighbours can never bleed into each other,
+/// even if we later switch from texel loads to filtered sampling.
 const PAD: i32 = 1;
 
-impl GlyphAtlas {
-    pub fn new(size: u32) -> Self {
+impl Atlas {
+    pub fn new(size: u32, bytes_per_pixel: u32) -> Self {
         Self {
             size,
+            bytes_per_pixel,
             allocator: AtlasAllocator::new(size2(size as i32, size as i32)),
-            entries: HashMap::new(),
             pending: Vec::new(),
+            overflowed: false,
         }
     }
 
-    pub fn get(&self, key: &GlyphKey) -> Option<Option<GlyphEntry>> {
-        self.entries.get(key).copied()
-    }
-
-    /// Insert a rasterized coverage mask. Returns `None` (and caches the
-    /// miss) when the atlas is full; eviction is future work.
-    pub fn insert(
-        &mut self,
-        key: GlyphKey,
-        w: u32,
-        h: u32,
-        left: i32,
-        top: i32,
-        data: Vec<u8>,
-    ) -> Option<GlyphEntry> {
-        if w == 0 || h == 0 {
-            self.entries.insert(key, None);
-            return None;
-        }
-        let alloc = self
+    /// Reserve space for a `w`×`h` image and queue its upload. Returns the
+    /// texel rectangle, or `None` (and sets `overflowed`) if the atlas is full.
+    pub fn allocate(&mut self, w: u32, h: u32, data: Vec<u8>) -> Option<Rect> {
+        debug_assert_eq!(data.len() as u32, w * h * self.bytes_per_pixel);
+        let Some(alloc) = self
             .allocator
-            .allocate(size2(w as i32 + PAD * 2, h as i32 + PAD * 2));
-        let Some(alloc) = alloc else {
-            self.entries.insert(key, None);
+            .allocate(size2(w as i32 + PAD * 2, h as i32 + PAD * 2))
+        else {
+            self.overflowed = true;
             return None;
         };
         let x = (alloc.rectangle.min.x + PAD) as u32;
         let y = (alloc.rectangle.min.y + PAD) as u32;
         self.pending.push(PendingUpload { x, y, w, h, data });
-        let entry = GlyphEntry {
-            uv: Rect::new(x as f32, y as f32, w as f32, h as f32),
-            left,
-            top,
-        };
-        self.entries.insert(key, Some(entry));
-        Some(entry)
+        Some(Rect::new(x as f32, y as f32, w as f32, h as f32))
     }
 
-    pub fn glyph_count(&self) -> usize {
-        self.entries.len()
+    /// Forget every allocation. Stale texels stay in the texture but nothing
+    /// references them any more.
+    pub fn clear(&mut self) {
+        self.allocator.clear();
+        self.pending.clear();
+        self.overflowed = false;
     }
 
     /// Fraction of atlas area allocated, `0.0..=1.0`.
     pub fn occupancy(&self) -> f32 {
         let total = (self.size * self.size) as f32;
-        let free = self.allocator.free_space() as f32;
-        1.0 - free / total
+        1.0 - self.allocator.free_space() as f32 / total
     }
 }

@@ -4,6 +4,8 @@
 //! rectangles with soft shadows, and text glyphs rasterized into an atlas.
 //! Scenes are rebuilt every frame and drawn layer by layer, so later layers
 //! (popups, overlays) always paint over earlier ones.
+//!
+//! The full walkthrough is in `docs/rendering.md`.
 
 mod atlas;
 mod gpu;

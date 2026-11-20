@@ -1,0 +1,295 @@
+# How OxIDE draws a frame
+
+This document explains `crates/oxide-render` end to end: what happens between "the UI wants to show something" and "pixels are on the screen". Read it before changing the renderer. The decisions behind each choice are logged in [`DECISIONS.md`](DECISIONS.md) (D-007 to D-018); this file explains the mechanics.
+
+```
+ ┌──────────────── CPU, every frame ────────────────┐   ┌──────── GPU ────────┐
+ │ UI code                                          │   │                     │
+ │   └─ Scene::quad / TextSystem::paint_line  ──┐   │   │                     │
+ │         │ (cache miss)                       │   │   │                     │
+ │         ├─ parley: shape line → glyph runs   │   │   │                     │
+ │         └─ swash: rasterize glyph → atlas    │   │   │                     │
+ │                         (pending upload)     ▼   │   │                     │
+ │ Renderer::render                    Scene layers │   │                     │
+ │   1. upload new glyphs  ─────────────────────────┼──►│ R8 atlas texture    │
+ │   2. write Globals uniform ──────────────────────┼──►│ uniform buffer      │
+ │   3. flatten layers → instance buffers ──────────┼──►│ vertex buffers      │
+ │   4. encode render pass: per layer, ≤2 draws ────┼──►│ quad.wgsl/sprite.wgsl
+ │   5. submit                                      │   │   → swapchain image │
+ │ Queue::present ──────────────────────────────────┼──►│ displayed on vsync  │
+ └──────────────────────────────────────────────────┘   └─────────────────────┘
+```
+
+---
+
+## 1. Coordinate spaces
+
+The UI and the GPU use different units, and mixing them up is the most common way to get blurry or misplaced output. There are three spaces:
+
+| Space | Unit | Used by |
+|---|---|---|
+| **Logical px** | Device-independent points. 1 logical px = `scale` physical px (2.0 on Retina). | All UI code: `Rect`, `Quad`, `Scene::push_clip`, `paint_line` origins |
+| **Physical px** | Actual framebuffer pixels | Shaped glyph positions (`ShapedLine`), `Sprite` bounds and clips, the swapchain size |
+| **Clip space (NDC)** | −1..1, y up | Only inside the vertex shaders |
+
+- **Conversion.** `Scene::scale` holds the ratio. Quads stay logical all the way into the shader, and `quad.wgsl` multiplies by `globals.scale`. Glyphs are converted to physical px on the CPU in `paint_line`, because that is where they get pixel-snapped (§4.3).
+- **Origin and axes.** The origin is top-left and y points down. Both shaders map physical px to NDC with `pos / viewport * (2, -2) + (-1, 1)`.
+
+---
+
+## 2. The scene: what a frame is made of
+
+`Scene` (`scene.rs`) is plain data, rebuilt from scratch every frame. Nothing in it refers to GPU resources, so building it is cheap and can be tested without a GPU.
+
+```text
+Scene
+ ├─ scale: f32
+ ├─ clip_stack: Vec<Rect>        (logical px; the top entry is the current clip)
+ └─ layers: Vec<Layer>           (painted back to front)
+      └─ Layer { quads: Vec<Quad>, sprites: Vec<Sprite> }
+```
+
+### 2.1 Primitives
+
+There are only two primitive types. Everything an IDE draws reduces to one of them.
+
+**`Quad`** is a rectangle with optional rounded corners, border and blur. It is 80 bytes, five `vec4`s:
+
+| Field | Meaning |
+|---|---|
+| `bounds` | Position and size, logical px |
+| `clip` | The clip in effect when it was submitted, logical px |
+| `background` | Fill color, straight alpha |
+| `border_color`, `border_width` | Inner border; width 0 means no border |
+| `corner_radius` | Clamped to half the smaller side in the shader |
+| `blur` | When > 0, the quad becomes a **soft shadow** whose falloff spans `blur` px either side of the edge |
+
+Builder helpers keep call sites short: `Quad::fill(rect, color).rounded(8.0).border(1.0, c).blur(14.0)`.
+
+**`Sprite`** is a glyph. It is 64 bytes, four `vec4`s:
+
+| Field | Meaning |
+|---|---|
+| `bounds` | Destination, **physical px**, already snapped |
+| `clip` | Physical px |
+| `uv` | Source rect in atlas **texels**, not normalized |
+| `color` | Text color; its alpha is multiplied by the glyph's coverage |
+
+UI code never builds sprites directly. `TextSystem::paint_line` creates them.
+
+### 2.2 Layers: painter's order without a depth buffer
+
+Draw order is: all quads of layer 0, then its mask glyphs, then its color glyphs, then the quads of layer 1, and so on. Within a layer, text always paints over rectangles. That is the right default: backgrounds, highlights and selections go under text.
+
+When something must cover text that was already drawn (a popup, a tooltip, a drag image), call `scene.push_layer()` first. Everything submitted afterwards paints above everything submitted before. The spike's completion popup works this way.
+
+The cost is at most **3 draw calls per non-empty layer**: quads, mask glyphs, then color glyphs (emoji). A typical IDE frame has 1–4 layers, so 2–12 draw calls.
+
+### 2.3 Clipping
+
+- `push_clip(rect)` intersects `rect` with the current clip and pushes the result. `pop_clip()` restores the previous clip.
+- Every primitive records the current clip *at the time it is submitted*:
+  - `Scene::quad` intersects the quad's own clip with the current clip;
+  - `paint_line` converts the current clip to physical px for each sprite.
+- The fragment shaders `discard` pixels outside their primitive's clip.
+
+**Why per-instance clips instead of GPU scissor rects?** A scissor rect is render-pass state, so every clip change would split a batch into another draw call. A tree, a gutter and an editor each need their own clip, so that would mean dozens of draws per frame. A per-instance clip costs 16 bytes and one comparison per pixel, and batching stays intact. Nested clips are just rectangle intersections done on the CPU.
+
+`Rect::UNCLIPPED` is the "no clip" sentinel: ±1,000,000 px.
+
+---
+
+## 3. Text: from string to positioned glyphs
+
+Text goes through two stages with separate caches. Shaping turns a string into positioned glyph IDs. Rasterization turns a glyph ID into a coverage bitmap in the atlas.
+
+### 3.1 Shaping (`TextSystem::shape_line`, parley)
+
+Input: a string, color spans (byte ranges), a default color, a `TextStyle` (family list, size, line height), and the scale factor.
+
+1. `LayoutContext::ranged_builder(font_cx, text, scale, quantize = true)` lays out directly in physical px. `quantize` rounds metrics so lines land on whole pixels.
+2. Default styles are pushed: font family (a CSS-style list such as `"JetBrains Mono, Menlo, monospace"`), size, line height and default brush. Each color span is pushed as a `Brush` over its byte range. The brush type is our `Color`, so colors travel with the glyph runs.
+3. `build()` then `break_all_lines(None)`. With no width limit, each `ShapedLine` is one visual line.
+
+   **What parley does in this step:** itemizes the text by script and bidi level, resolves fonts through fontique (system fonts plus fallback for characters the primary font lacks, such as CJK or symbols), and shapes each run with HarfRust. Shaping applies kerning and ligatures; this is why `->` renders as a single arrow in JetBrains Mono.
+4. Each glyph run is walked and every glyph is recorded as a `ShapedGlyph`: font blob ID, font index within a collection, glyph ID, x/y in physical px, font size and color. The run's `FontData` (an `Arc`'d font blob) is stashed in `TextSystem::fonts` under its blob ID, so the rasterizer can find the font bytes later.
+
+Output: a `ShapedLine` holding the glyphs plus `width`, `baseline` and `height`, all in physical px.
+
+**Cost:** shaping is the most expensive step per frame, at roughly 20–25 µs for a typical 60-character code line. **Callers must cache `ShapedLine`s.** The spike caches them per line index; the real editor will key on line content and version. A `ShapedLine` is only valid for the scale it was shaped at, so clear caches on `ScaleFactorChanged`.
+
+### 3.2 Painting a line (`TextSystem::paint_line`)
+
+Painting is where glyphs become sprites. For each glyph:
+
+1. **Position.** `x = origin.x * scale + glyph.x`. The line's y origin is rounded to a whole physical pixel, so baselines are crisp, and each glyph's own y offset is rounded too.
+2. **Horizontal culling.** Glyphs fully outside the current clip are skipped before any atlas lookup. Long lines cost almost nothing when off screen.
+3. **Subpixel bin.** `subpixel = floor(fract(x) * 4)`. The glyph is drawn at `floor(x)` using a rasterization offset by `bin / 4` px. With 4 bins, the error is at most 1/8 px, invisible but enough to keep monospace advances even. Without bins, text "wobbles" as it scrolls horizontally.
+4. **Atlas lookup.** The cache key is `GlyphKey { font, font_index, glyph, size_bits, subpixel }`. A miss calls `rasterize()` (§3.3).
+5. **Sprite placement.** The glyph's bitmap carries a `left`/`top` bearing from the pen position, so the destination is `(floor(x) + left, baseline_y - top, w, h)`. Destination size equals bitmap size: one texel per pixel, no scaling.
+
+`paint_line_with_opacity` multiplies each glyph's alpha. The popup fade uses it, because colors are baked into the shaped runs.
+
+### 3.3 Rasterization (`TextSystem::rasterize`, swash)
+
+1. Look up the font bytes by blob ID, then build a `swash::FontRef` for the collection index.
+2. Build a scaler at the physical font size with **hinting on**. Hinting snaps outlines to the pixel grid, which matters most for small UI text on 1× displays.
+3. `Render::new(&[ColorOutline, ColorBitmap, Outline])` tries sources in order: COLR vector emoji, then bitmap emoji (e.g. Apple Color Emoji `sbix`), then ordinary outlines. Format is `Alpha` (8-bit coverage), with `.offset(bin / 4, 0)` for the subpixel bin.
+4. The resulting `Image` has `placement { left, top, width, height }`, data and a `content` kind:
+   - `Mask` (8-bit coverage) goes to the **mask atlas**;
+   - `Color` (straight-alpha RGBA, i.e. emoji) goes to the **color atlas**.
+5. `Atlas::allocate` packs it (§4.1), and the result is cached in `TextSystem::glyphs` as a `GlyphEntry { kind, uv, left, top }`. Empty glyphs such as spaces are cached as `None`, so they are never rasterized again and never produce sprites. A failed allocation is *not* cached, so the glyph is retried after the atlas reset (§4.2).
+
+`paint_line` routes each sprite by `entry.kind`:
+- mask glyphs go into `Layer::sprites`, tinted with the text color;
+- color glyphs go into `Layer::color_sprites`, with color `(1, 1, 1, opacity)` so the bitmap draws as-is.
+
+---
+
+## 4. The glyph atlas
+
+### 4.1 Allocation (`atlas.rs`)
+
+- There are two atlases, each an `Atlas` (CPU allocator) mirrored by an `AtlasTexture` (GPU) in the renderer:
+  - **mask:** 2048×2048 `R8Unorm` (4 MiB);
+  - **color:** 1024×1024 `Rgba8Unorm` (4 MiB).
+- Space is managed by `etagere::AtlasAllocator`, a shelf packer.
+- Each glyph gets 1 px of padding on every side. Sampling uses `textureLoad` (exact texels, §5.2), so padding isn't strictly needed for correctness, but it protects against neighbors bleeding in if we ever switch to filtered sampling (for example, scaled glyphs during zoom animations).
+- `allocate` doesn't touch the GPU. It records a `PendingUpload { x, y, w, h, data }`. `Renderer::render` drains these at the start of the next submit, with `bytes_per_row = w * bytes_per_pixel`.
+
+This split means rasterization can happen anywhere during scene building, and all uploads for a frame go to the GPU together with the frame's other data.
+
+### 4.2 Capacity
+
+The full 100k-line benchmark rasterized 380 glyph variants, using 3.4% of the mask atlas. A real session adds more scripts, sizes and UI fonts, but a 2048² atlas should comfortably hold a typical session.
+
+**Overflow (D-019).** When `allocate` fails:
+1. The atlas sets `overflowed` and the glyph is skipped for this frame.
+2. After submitting, `Renderer::render` calls `TextSystem::end_frame()`. That clears every overflowed atlas and drops its cache entries.
+3. `FrameStats::needs_redraw` is set, and the next frame re-rasterizes only what is on screen.
+
+The atlas is never cleared mid-frame. New uploads would overwrite texels that sprites emitted earlier in the same frame still reference.
+
+### 4.3 Why snapping happens on the CPU
+
+Glyph bitmaps are rasterized for an exact subpixel phase, so they must land exactly on pixel boundaries: any fractional destination would resample and blur them. Snapping in `paint_line` gives:
+- sprite bounds that are whole numbers;
+- a 1:1 texel-to-pixel mapping.
+
+That is why sprites are in physical px while quads stay logical: quads have analytic anti-aliasing (§5.1) and don't need snapping.
+
+---
+
+## 5. GPU side
+
+### 5.1 `quad.wgsl`: signed-distance-field rectangles
+
+**Vertex stage.** Each instance draws a 4-vertex triangle strip. The corner comes from `vertex_index` (`vi & 1`, `vi >> 1`), so **there is no vertex buffer, only the instance buffer**.
+
+- The geometry is expanded by `blur` px on each side, so a shadow's falloff isn't cut off at the rectangle's edge.
+- It outputs:
+  - `local`: the pixel position relative to the quad's center;
+  - `half_size`;
+  - colors and params converted to physical px;
+  - the clip as `x0, y0, x1, y1` in physical px.
+
+**Fragment stage.**
+
+1. **Clip:** `discard` if the fragment's pixel center is outside the clip.
+2. **Distance:** `d = sd_rounded_box(local, half_size, radius)` is the signed distance from the rounded-rectangle edge: negative inside, positive outside, in px.
+3. **Fill path** (`blur == 0`):
+   - `coverage = clamp(0.5 - d, 0, 1)` gives a 1-pixel-wide anti-aliased edge;
+   - the border is a second distance test, `d + border_width`, and `mix(border_color, background, inner)` blends across the inner edge of the border.
+4. **Shadow path** (`blur > 0`): `alpha = 1 - smoothstep(-blur, blur, d)`. This is a cheap approximation of a Gaussian-blurred rounded rectangle, and visually indistinguishable at UI shadow sizes. An exact erf-based blur is a drop-in replacement if needed.
+5. **Output** is premultiplied: `rgb * a, a`.
+
+### 5.2 `sprite.wgsl`: glyphs
+
+- **Vertex stage:** the same instance-only strip. Bounds are already physical px, and the texel coordinate is interpolated across `uv`.
+- **Fragment stage:**
+  1. clip test;
+  2. `coverage = textureLoad(atlas, floor(texel)).r`, an integer texel fetch with no sampler and no filtering;
+  3. output `color.rgb * a, a` with `a = color.a * coverage`.
+
+`color_sprite.wgsl` is identical except that it loads RGBA, multiplies by `color` (white × opacity), and premultiplies, because emoji bitmaps are straight alpha.
+
+### 5.3 Blending and color
+
+- Both pipelines use `BlendState::PREMULTIPLIED_ALPHA_BLENDING`: `dst = src + dst * (1 - src.a)`.
+- `Color` is straight-alpha sRGB. The shaders premultiply on output.
+- **The surface format is non-sRGB** (`Bgra8Unorm`), so blending happens on gamma-encoded values, as in browsers and native toolkits. This keeps light-on-dark text at its expected weight; D-009 has the full rationale and when to revisit it.
+
+### 5.4 `Renderer::render` step by step (`renderer.rs`)
+
+1. **Atlas uploads.** For both atlases, each `PendingUpload` becomes a `queue.write_texture` into its atlas rectangle. Rows are tightly packed; that is allowed for queue writes, whereas buffer-to-texture copies would need 256-byte row alignment.
+2. **Globals.** The viewport (physical px) and scale are written to a 16-byte uniform buffer, bound at group 0 for both pipelines.
+3. **Flatten.** All layers' quads are concatenated into `quad_data`, and all sprites into `sprite_data`, recording each layer's `(quad range, sprite range)`. The scratch `Vec`s are reused across frames, so steady-state frames don't allocate.
+4. **Instance buffers.** One `write_buffer` per kind. `InstanceBuffer` starts at 64 KiB and grows to the next power of two when a frame needs more. It never shrinks; the high-water mark is the IDE's worst frame, which is fine.
+5. **Encode** a single render pass that clears to the background color. For each layer:
+   - quads: `set_pipeline(quad)`, bind the instance buffer, `draw(0..4, quad_range)`;
+   - sprites: `set_pipeline(sprite)`, bind the mask atlas group, `draw(0..4, sprite_range)`;
+   - color sprites: `set_pipeline(color_sprite)`, bind the color atlas group, `draw(0..4, color_range)`.
+
+   Instance ranges index straight into the shared buffers, so there is no per-layer buffer and no rebinding cost.
+6. **Submit**, then `text.end_frame()` (overflow reset, §4.2). Return `FrameStats`: counts, uploads, `needs_redraw`, and CPU encode time.
+
+---
+
+## 6. The frame loop (render-spike; moving to `oxide-ui`)
+
+```text
+winit event ──► state change ──► window.request_redraw()
+                                        │
+RedrawRequested ─► update(dt): springs, momentum, scroll clamp
+                 ─► build_scene()            (CPU: ~0.5 ms steady, ~2.2 ms all-miss)
+                 ─► surface.get_current_texture()   ← blocks until a swapchain
+                 ─► renderer.render(...)               image is free (vsync)
+                 ─► window.pre_present_notify()
+                 ─► queue.present(texture)
+about_to_wait ──► still animating? request_redraw() : sleep (ControlFlow::Wait)
+```
+
+- **Presenting.** Present mode is `Fifo`, which syncs to the display. On ProMotion, presenting every frame drives the display at 120 Hz. Max frame latency is 2: at most one frame queued behind the one on screen.
+- **Redraw on demand.** Frames are requested only while something moves: a spring that hasn't settled, nonzero momentum, the benchmark, or an input event. Otherwise the loop sleeps, which is how idle CPU stays at 0%.
+- **Occlusion.** When the window is hidden, macOS reports `Occluded`. Both the surface and the window event stop the loop until the window is visible again.
+- **Timing.** `get_current_texture()` blocks on vsync, so CPU time is measured as `build_scene` plus `Renderer::render`'s encode time, excluding the wait. Present intervals are measured between consecutive presents.
+
+### 6.1 Animation primitives
+
+- **`Spring`** is critically damped. Its `target` can change mid-flight and it keeps its velocity, so reversing a tool-window slide halfway is smooth. It integrates in fixed 1 ms substeps, so behavior doesn't depend on frame rate.
+- **`Momentum`** is exponential velocity decay, used for kinetic scrolling with mouse wheels. Trackpads deliver their own momentum as pixel deltas, which are applied directly.
+
+---
+
+## 7. Snapshots and tests
+
+`Renderer::snapshot` renders a scene into an offscreen texture in the same format as the swapchain, then reads it back:
+1. `copy_texture_to_buffer`, with rows padded to `COPY_BYTES_PER_ROW_ALIGNMENT` (256 bytes);
+2. `map_async`;
+3. `device.poll(wait_indefinitely)`;
+4. un-pad the rows and swizzle BGRA → RGBA.
+
+`render-spike --snapshot out.png` writes this out as a PNG, without showing a window. This is the basis for golden-image tests: render a known scene and compare against a checked-in PNG with a small tolerance.
+
+---
+
+## 8. Limitations and planned work
+
+| Area | Today | Plan |
+|---|---|---|
+| Atlas full | Reset after the frame; one frame has missing glyphs (D-019) | Atlas pages if real workloads overflow repeatedly |
+| LCD subpixel AA | Grayscale only | With gamma-correct blending; matters on Windows/low-DPI Linux (D-009, D-016) |
+| Images/icons | None | RGBA atlas shared with color glyphs; SVG via resvg |
+| Shadows | smoothstep approximation | erf-based if designers notice |
+| Layer caching | Whole scene redrawn each frame | Render-to-texture for static layers if profiling demands it |
+| Clip shapes | Axis-aligned rectangles only | Rounded clips if needed for e.g. rounded popups with scrolling content |
+
+## 9. Adding a new primitive
+
+1. Add a `#[repr(C)] Pod` struct to `scene.rs`, made of `vec4`-sized fields to keep WGSL alignment trivial, and a `Vec` of it to `Layer`.
+2. Write `shaders/<name>.wgsl`. Use the same `Globals` at group 0, the instance-only triangle strip, and the clip test.
+3. In `Renderer`:
+   - add a pipeline via `create_pipeline` and an `InstanceBuffer`;
+   - flatten it in step 3;
+   - draw it in the layer loop at the right point in the order.
+4. Document it here.

@@ -2,7 +2,7 @@
 
 Every architectural or process decision, newest last. Each entry records what was decided, why, and what would make us revisit it. "User" means the decision was made by Chris; everything else was made during implementation and is open to challenge.
 
-The overall plan lives in [`PLAN.md`](../PLAN.md).
+The overall plan lives in [`PLAN.md`](../PLAN.md). How the renderer works is explained in [`rendering.md`](rendering.md).
 
 ---
 
@@ -104,6 +104,18 @@ Grayscale antialiasing on a 2× Retina display already looks right (see snapshot
   - bundle JetBrains Mono (OFL), so rendering doesn't depend on installed fonts and golden images are reproducible;
   - make ligatures a setting.
 
+### D-019 · Color glyphs get their own RGBA atlas and pipeline; full atlases reset after the frame (supersedes the to-dos in D-012)
+- **Two atlases:**
+  - mask: R8, 2048², tinted with the text color;
+  - color: RGBA8, 1024², straight alpha (swash decodes sbix PNGs unpremultiplied), drawn as-is with opacity applied.
+- **Pipelines:** a third pipeline (`color_sprite.wgsl`) handles the color atlas. Each layer now costs at most 3 draw calls.
+- **Overflow policy:** when an allocation fails, the atlas is flagged. After the frame is submitted, `TextSystem::end_frame` clears that atlas and its cache entries, and `FrameStats::needs_redraw` asks for another frame, which re-rasterizes only the glyphs actually on screen.
+  - Clearing mid-frame would let new uploads overwrite texels that sprites already emitted in the same frame still point at.
+  - The cost is one frame with missing glyphs on the rare overflow.
+- **Why not LRU:** "reset everything" is what WebRender and Zed both fall back to, it needs no per-glyph bookkeeping, and overflow essentially never happens at IDE glyph counts (spike: 3.4% occupancy).
+- **Revisit:** if a CJK-heavy or multi-size workload overflows repeatedly. The fix then is atlas pages, not LRU.
+- **Tested** by `atlas_overflow_resets_after_frame`, which uses a 64² atlas.
+
 ---
 
 ## Spike 1 results (2026-11-20, M4 Max, 2880×1800 @ 2×, 120 Hz)
@@ -130,7 +142,7 @@ Scenario: a 100k-line file, plus a 260 px project-tree tool window, gutter, curr
 - [ ] Threading/snapshot model + salsa prototype (PLAN §2.1)
 - [ ] 50k-node virtualized tree with real scrolling and speed search
 - [ ] IME (winit `Ime` events, macOS marked text) and AccessKit tree
-- [ ] RGBA atlas for color emoji; atlas eviction
+- [x] RGBA atlas for color emoji; atlas overflow handling (D-019)
 - [ ] Longer soak bench to explain sporadic dropped frames
 - [ ] Windows + Linux runs
 - [ ] Skia and Vello versions of the same scene for comparison (D-016)

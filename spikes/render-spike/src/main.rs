@@ -457,6 +457,9 @@ impl App {
             palette::BG,
         );
         let cpu = build + Duration::from_secs_f32(stats.encode_ms / 1000.0);
+        if stats.needs_redraw {
+            gfx.window.request_redraw();
+        }
         gfx.window.pre_present_notify();
         gfx.gpu.queue.present(texture);
         self.timer.record(cpu);
