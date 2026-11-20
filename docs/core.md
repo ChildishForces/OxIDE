@@ -1,0 +1,118 @@
+# Threading and incremental computation (Phase 0)
+
+This document explains `spikes/core-spike`: how OxIDE will compute derived data (parse trees, symbols, resolution, diagnostics) incrementally and concurrently without blocking typing. The decisions are D-029 to D-034 in [`DECISIONS.md`](DECISIONS.md).
+
+---
+
+## 1. The problem
+
+IntelliJ protects its model with a global read/write lock:
+- background readers hold read actions;
+- an edit needs the write lock, so it must wait for readers to reach a checkpoint;
+- caches are invalidated coarsely, by modification counters.
+
+That works, but it's the source of many "UI freeze" bugs, and it recomputes more than necessary.
+
+OxIDE uses **salsa** (D-029), the incremental engine under rust-analyzer, and rust-analyzer's **snapshot + cancellation** threading model (D-030).
+
+## 2. Salsa in one page
+
+| Concept | In the spike | Meaning |
+|---|---|---|
+| Input | `SourceFile { path, text }`, `Workspace { files }` | Set from outside (`file.set_text(&mut db).to(..)`). Setting one starts a new *revision*. |
+| Interned | `Name { text }` | A deduplicated value with a cheap ID, so queries can be keyed by it (`resolve(name)`). |
+| Tracked function | `parse`, `file_symbols`, `symbol_index`, `resolve`, `diagnostics` | Memoized. salsa records which inputs and queries each one read. |
+
+**Re-running after an edit.** In a new revision, asking for a memoized query first *verifies* it: has anything it read changed? If not, the memo is reused. If so, the query re-runs. If the re-run produces a value **equal** to the old one, the memo is *backdated*: dependents see "unchanged" and don't re-run either. Backdating is what makes this efficient.
+
+The spike's query graph:
+
+```text
+SourceFile.text ──► parse(file) ──► file_symbols(file) ─┐
+                         │                              ├─► symbol_index(ws) ──► resolve(name) ─┐
+Workspace.files ─────────┼──────────────────────────────┘                                       │
+                         └──────────────────────────────────────────────────────────────────────┴─► diagnostics(file)
+```
+
+### 2.1 What an edit recomputes
+
+| Edit | Re-executes | Why the rest is skipped |
+|---|---|---|
+| Change a function body | `parse(f)`, `file_symbols(f)` (same value, so backdated), `diagnostics(f)` | `file_symbols` didn't change, so `symbol_index`, every `resolve` and other files' diagnostics are reused |
+| Rename a function | the above, plus `symbol_index` and every `resolve` (cheap); then `diagnostics` only for files calling a name whose resolution **changed** (19 of 2,000) | `resolve(name)` backdates for every unaffected name |
+
+### 2.2 The rule this taught us (D-031)
+
+The first version stored line numbers in `file_symbols`. Every edit then shifted positions, the index changed, and everything downstream re-ran. **Data with many dependents must not contain positions.** Definitions are `(file, item index)`, and lines are computed on demand from the per-file parse. The real PSI and stub design must follow the same rule: stable item IDs, with offsets resolved lazily.
+
+---
+
+## 3. Snapshots and cancellation
+
+```rust
+struct AnalysisHost { db: RootDatabase }   // the only &mut; applies edits
+struct Analysis     { db: RootDatabase }   // a clone; Send; every query → Cancellable<T>
+```
+
+- `host.snapshot()` clones the database. The clones share storage, so this is cheap.
+- A snapshot can be sent to another thread and queried.
+- **Applying an edit** (`set_text` on the host):
+  1. sets the cancellation flag;
+  2. every snapshot's running query unwinds with `salsa::Cancelled` the next time it fetches or verifies a query, or calls `db.unwind_if_revision_cancelled()`;
+  3. the snapshots get dropped;
+  4. the edit **waits until it is the only clone left**, then bumps the revision.
+- `Cancelled::catch(|| ...)` turns that unwind into `Err(Cancelled)`.
+
+The time an edit blocks therefore equals how quickly every snapshot notices cancellation. Two rules keep that small (D-032):
+
+1. **Long loops that don't call queries must check for cancellation themselves.** `symbol_index` calls `db.unwind_if_revision_cancelled()` once per file.
+2. **Never let `Cancelled` escape a rayon parallel iterator.** Catch it per item and use a short-circuiting combinator (`try_reduce`). Otherwise rayon runs every remaining item, and each one panics too. With 2,000 files that blocked each edit for 11.7 ms; with the fix it is 0.19 ms (p50). See `Analysis::workspace_diagnostics_par`.
+
+Databases are `Send` but not `Sync`. To give each rayon worker its own clone, wrap the snapshot in a `Mutex` and clone inside `map_init`.
+
+---
+
+## 4. Where things run (D-033)
+
+The typing simulation measured what an edit costs the thread that applies it:
+
+| | p50 | p99 |
+|---|---|---|
+| Blocking from cancellation and revision bookkeeping | 0.02–0.2 ms | 1.3–2.2 ms |
+| Open-file diagnostics after a symbol-changing edit, if computed on that thread | — | 10–15 ms |
+
+Both are too much for the UI thread at 120 Hz (8.3 ms per frame), so OxIDE uses three tiers:
+
+```text
+ UI thread                    Analysis thread                 Worker pool (rayon)
+ ─────────                    ───────────────                 ───────────────────
+ rope buffers                 AnalysisHost (salsa db)          queries on snapshots
+ keystroke → rope edit  ───►  coalesce edits, apply ─────►    1. open file: highlight, diagnostics
+ repaint immediately          host.snapshot() ──────────►     2. workspace-wide work
+ apply results if current ◄── results tagged with revision ◄──
+```
+
+- Typing never waits on analysis. Results arrive asynchronously, tagged with the revision they were computed for, and results for an old revision are dropped.
+- **Freshness, measured:** the open file's diagnostics are ready about 0.2 ms after an edit is applied (p50). Whole-workspace diagnostics are fresh about 18 ms after the last keystroke.
+
+---
+
+## 5. Numbers
+
+See DECISIONS.md, "Spike 3 results". Headlines for a 1.3M-line workspace:
+
+| Measure | Result |
+|---|---|
+| Cold analysis | 87 ms with 16 threads |
+| Re-query with nothing changed | 0.02 ms |
+| Body edit → open file's diagnostics | 0.28 ms |
+| Memoized results | +78 MB |
+
+**Open (D-034):** after any edit, re-validating *all* memos costs about 15 ms per full sweep. Marking library inputs with `Durability::HIGH` should remove most of that in real projects. Not measured yet.
+
+## 6. Running
+
+```sh
+cargo run --release -p core-spike          # report; --files N to resize
+cargo test -p core-spike                   # incrementality tests (what re-executes after an edit)
+```

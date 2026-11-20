@@ -198,6 +198,55 @@ Grayscale antialiasing on a 2× Retina display already looks right (see snapshot
 
 ---
 
+## Core: threading and incremental computation (spike 3)
+
+### D-029 · Incremental engine: salsa 0.28
+- Every piece of derived data is a salsa query: parse, per-file symbols, the workspace index, resolution, diagnostics.
+- salsa gives:
+  - memoization;
+  - dependency tracking;
+  - "backdating", where a re-run query that returns an equal value doesn't invalidate its dependents;
+  - cooperative cancellation.
+
+  It is what rust-analyzer runs on, so it's proven at IDE scale, and PLAN §2.1 already named it.
+- **API notes for 0.28:**
+  - value types derive `salsa::SalsaValue`;
+  - databases are `Send` but **not `Sync`**, so share them by cloning, never by reference;
+  - `Cancelled::catch` turns cancellation unwinds into `Err`.
+
+### D-030 · Threading model: AnalysisHost and snapshots (rust-analyzer's model)
+- **`AnalysisHost`** owns the only mutable database and is the only thing that applies edits.
+- **`Analysis`** is a snapshot, i.e. a database clone. It is cheap, can be sent to any thread, and every query on it returns `Cancellable<T>`.
+- **Applying an edit** raises salsa's cancellation flag. In-flight queries on every snapshot unwind at their next query boundary, and the edit proceeds once all snapshots are dropped.
+- **No global read/write lock** (IntelliJ's model): readers never block writers for longer than it takes them to notice cancellation.
+
+### D-031 · Keep positions out of high fan-in queries
+- **The first version** had `file_symbols` return `(name, line)`. Inserting one line in a function body shifted every later function's line, so the symbol index changed, all 50,971 `resolve` queries re-ran, and diagnostics for 327 files re-ran. The open file's diagnostics took 3.3 ms.
+- **Now** symbols are names in item order. A definition is `(file, item index)`, and lines are computed on demand from that file's parse (`def_line`).
+- **Result:** a body edit re-runs 1 parse, 1 `file_symbols` and 1 `diagnostics`, and the open file's diagnostics take 0.28 ms.
+- **The rule:** anything many queries depend on must be insensitive to edits that don't change its meaning. In practice that means no offsets or lines; use stable IDs, as rust-analyzer does with item trees and AST id maps. This will shape the real PSI/stub design (PLAN §2.4–2.5).
+
+### D-032 · Long loops must check for cancellation; never let `Cancelled` escape a rayon iterator
+- **Cancellation latency is the time an edit blocks**, so every long loop that runs without calling queries must call `db.unwind_if_revision_cancelled()`, as `symbol_index` now does per file. salsa itself checks only when fetching or verifying a query.
+- **The rayon problem:** if a `Cancelled` panic escapes one rayon task, rayon still runs every remaining item, and each of them panics too. That meant about 2,000 panics, with the main thread blocked **11.7 ms per edit** (p50).
+- **The fix:** catch per item and use `try_reduce`, which short-circuits. That brought it to **0.19 ms** (p50).
+- Any parallel query driver in OxIDE must follow this pattern; it should become a helper in `oxide-core`.
+
+### D-033 · Neither the UI thread nor the database should block each other: three tiers
+The spike shows that even with fast cancellation, the thread applying edits sees p99 blocking of about 1.3–2.2 ms. That comes from cancellation plus salsa's revision bookkeeping and dropping stale memos. Computing the open file's diagnostics after a symbol change costs 10–15 ms (p99) when done on the calling thread. So:
+1. **UI thread.** Owns document buffers (ropes, PLAN §2.3) and applies keystrokes to them instantly. It never calls salsa.
+2. **Analysis thread.** Owns `AnalysisHost`. It receives edits (coalescing bursts), applies them, and hands out snapshots.
+3. **Worker pool.** Runs queries on snapshots: highlighting and diagnostics for the open file first, workspace-wide work after. Results are posted back to the UI with the revision they were computed for, and stale ones are dropped.
+
+This is how rust-analyzer's main loop relates to its client. Typing latency then depends only on the rope edit plus a repaint, regardless of analysis state.
+
+### D-034 · Open question: revalidation cost after any edit
+- After a body edit, re-querying all 2,000 files' diagnostics takes **15 ms** even though only 1 executes. salsa must deep-verify each memo's dependencies once per revision.
+- **The usual fix is durability:** library and SDK inputs are set with `Durability::HIGH`, so memos depending only on them skip verification. That covers most code in a real project (std plus dependencies).
+- **Not measured yet:** the spike corpus is all workspace code. This needs a test once there's a real project model with library roots.
+
+---
+
 ## Spike 1 results (2026-11-20, M4 Max, 2880×1800 @ 2×, 120 Hz)
 
 Scenario: a 100k-line file, plus a 260 px project-tree tool window, gutter, current-line highlight, status bar, and a popup with a blurred shadow. In `--bench 10` the tool window and popup toggle every 0.75 s.
@@ -248,8 +297,36 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Live accessibility check:** querying the tree through System Events needs Accessibility permission for the terminal (`osascript is not allowed assistive access`).
 - **A real input method and VoiceOver:** both need a human at the keyboard.
 
+## Spike 3 results (2026-11-20, M4 Max, 16 threads)
+
+**Workspace:** 2,000 generated files, 1.31M lines, 56 MB, about 51k distinct names, 3,871 unresolved-call diagnostics. Run with `core-spike`.
+
+| Scenario | Result |
+|---|---|
+| Cold analysis, 1 thread / 16 threads | 138 ms / 87 ms |
+| Memory after full analysis | 199 MB RSS (+78 MB for memoized results) |
+| Warm re-query, no change | 0.02 ms |
+| **Body edit:** set / open-file diagnostics / whole workspace | 0.012 ms / **0.28 ms** / 15.3 ms (only 1 parse + 1 diagnostics executed; the rest is revalidation, D-034) |
+| **Rename** (19 caller files): set / whole workspace | 0.057 ms / 27.4 ms (index rebuilt, all resolves re-run, only the 19 callers' diagnostics re-executed) |
+
+**Typing simulation:** 240 edits at 120 Hz, with every 30th edit renaming a symbol.
+
+| Background worker | Edit blocks, p50 / p99 / max | Open-file diagnostics, p50 / p99 | Workspace fresh after last key |
+|---|---|---|---|
+| None | 0.022 / 1.8 / 2.0 ms | 0.54 / 10.2 ms | n/a |
+| Sequential | 0.065 / 1.3 / 1.8 ms | 0.20 / 3.7 ms | 22 ms |
+| Parallel (rayon, D-032 fix) | 0.199 / 1.8 / 2.2 ms | 0.22 / 4.4 ms | 18 ms |
+| Parallel, before the D-032 fix | 11.7 / 14.1 / 23.1 ms | 0.19 / 4.0 ms | 19 ms |
+
+**Conclusions:**
+- salsa delivers what IntelliJ's caches do, with exact invalidation.
+- The snapshot and cancellation model keeps write latency low once long loops check for cancellation.
+- Tail latencies of a few ms argue for keeping salsa off the UI thread entirely (D-033).
+
 ## Open Phase 0 items
-- [ ] Threading/snapshot model + salsa prototype (PLAN §2.1)
+- [x] Threading/snapshot model + salsa prototype (D-029 to D-033)
+- [ ] Durability for library inputs; measure revalidation cost (D-034)
+- [ ] Wire the three-tier model (D-033) into a UI spike: type in an editor and get diagnostics asynchronously
 - [x] 100k-node virtualized tree with real scrolling and speed search (D-025, D-026)
 - [x] IME plumbing (D-023) and AccessKit tree (D-024). Unit-tested.
 - [x] Windowed `ui-spike --bench` at 120 Hz

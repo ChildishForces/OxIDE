@@ -22,6 +22,8 @@ pollster = "1"
 accesskit = "0.25"
 accesskit_winit = "0.34"
 png = "0.18"
+salsa = "0.28"
+rayon = "1"
 
 [profile.release]
 debug = "line-tables-only"

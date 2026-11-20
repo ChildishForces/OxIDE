@@ -1,0 +1,11 @@
+[package]
+name = "core-spike"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+salsa.workspace = true
+rayon.workspace = true
