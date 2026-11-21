@@ -1,0 +1,131 @@
+# OxIDE: working rules
+
+OxIDE is a JetBrains-class IDE written entirely in Rust: no webview, no JS, no JVM. The overall plan is in [`PLAN.md`](PLAN.md). We are in **Phase 0**: architecture spikes that end in recorded decisions.
+
+These rules apply to anyone (human or agent) working in this repo.
+
+## Process
+
+- **Log every non-trivial decision** in [`docs/DECISIONS.md`](docs/DECISIONS.md) as the next `D-NNN` entry: what was decided, why, and when to revisit. Mark decisions Chris made as `(user)`. Superseding a decision means a new entry that says so, not an edit of the old one.
+- **Big, hard-to-reverse choices get an ADR** in [`docs/adr/`](docs/adr/). Present options with a recommendation and **let Chris decide**: framework models, licensing, platform priorities, anything user-visible in product direction. Don't pick these yourself.
+- **Ask when a decision is genuinely Chris's.** Otherwise choose a sensible default, log it, and keep going.
+- **Keep the "Open Phase 0 items" checklist** at the end of `DECISIONS.md` current.
+- **Report honestly.** Give measured numbers, say what you couldn't verify and why, and include results that didn't go as hoped (see D-047).
+
+## Git
+
+- Work on the current phase branch (`phase-0`). **Commit at each working milestone. Never push.**
+- End commit messages with the co-author line from your harness instructions.
+- **Before every commit:**
+  ```sh
+  cargo fmt --all
+  cargo clippy --workspace --release --all-targets   # must be zero warnings
+  cargo test --workspace
+  ```
+  If you touched UI drawing or damage, also run the relevant `--verify-partial` (see Verification).
+
+## Licensing and dependencies
+
+- **License: proprietary for now** (D-002). There is no LICENSE file; crates declare `license = "LicenseRef-Proprietary"` and `publish = false`.
+- **Porting from IntelliJ CE (Apache-2.0) or `intellij-rust` (MIT) is allowed.** Keep their license and NOTICE text with the ported code and mark it as modified.
+- **Pure Rust.** A C/C++ dependency (e.g. Skia) needs a decision entry first. Platform bindings (objc2, etc.) are fine.
+- **macOS first, cross-platform by construction** (D-003). Only add dependencies that also support Windows and Linux. Put platform-specific code behind `cfg` in a `platform` module, with no-ops elsewhere.
+- **MSRV is 1.92** for the workspace. The exception is `spikes/plugin-spike`, which needs 1.97 for wasmtime.
+
+## Repository layout
+
+| Path | Contents |
+|---|---|
+| `crates/` | Product crates that will survive: `oxide-render`, `oxide-ui` (incl. `kit`), `oxide-text`, `oxide-editor` |
+| `spikes/` | Experiments that measure and verify things. Each has a README |
+| `plugins/` | WASM plugins, built for `wasm32-wasip2` in their own workspaces (excluded from the main workspace) |
+| `wit/` | The plugin interface (`oxide:plugin`) |
+| `docs/` | `DECISIONS.md`, `adr/`, and how-it-works docs |
+
+**Keep the how-it-works docs current when you change the code they describe:**
+- [`rendering.md`](docs/rendering.md): the renderer;
+- [`ui-kit.md`](docs/ui-kit.md): the widget framework;
+- [`ui.md`](docs/ui.md): the host, IME and the tree;
+- [`core.md`](docs/core.md): salsa and threading.
+
+## Architecture rules
+
+### Rendering (`oxide-render`)
+
+- **Coordinate spaces:** UI code works in **logical px**, while glyph sprites and scissors use **physical px**. Snap anything that must be pixel-exact (baselines, scroll offsets) to device pixels.
+- **Two primitives only:** instanced SDF quads and atlas glyph sprites. A new primitive follows the recipe in `rendering.md` §9.
+- **Blend in sRGB space:** the surface format is non-sRGB (D-009).
+
+### UI (`oxide-ui::kit`, ADR 0001)
+
+The framework is AppKit-style retained widgets, chosen by Chris. A SwiftUI-style declarative layer for simple views may come later.
+
+**Drawing and damage:**
+- **Invalidate the minimum.** Prefer `set_needs_display_in(rect)` over `set_needs_display()`.
+- **Scroll with `scroll_rect`** (`scrollRect:by:`), never by repainting everything.
+- **Widgets redraw their own focus indication** on `FocusGained`/`FocusLost`; the tree doesn't do it for you.
+- **Draw only inside `cx.bounds()`.**
+- **Avoid full-height or full-width damage strips.** They merge with every row repaint; use separate columns.
+- **Scroll offsets must be whole device pixels**, or blits won't match a fresh render.
+
+**Input and accessibility:**
+- **Every widget fills in `accessibility()`.** Virtualized widgets expose rows near the viewport as virtual children.
+- **Text-accepting widgets** return `accepts_text_input() = true` and an `ime_cursor_rect()`.
+
+**Energy:**
+- **Idle must stay near 0% CPU.** Use timed redraws (`set_needs_display_at` / `_in_at`), never polling animations.
+- **Never call `request_redraw()` from `about_to_wait` to wait for something.** It spins at 100% CPU (D-046).
+
+### Core and analysis (salsa, D-029 to D-042)
+
+- **Threading:**
+  - the UI thread never runs salsa queries or applies edits to the database;
+  - an analysis thread owns the database;
+  - workers run queries on snapshots (D-033).
+- **Cancellation:**
+  - long loops that call no queries must call `db.unwind_if_revision_cancelled()`;
+  - never let `Cancelled` escape a rayon iterator: catch it per item and use `try_reduce` (D-032).
+- **Query design:**
+  - keep positions (lines, offsets) out of queries with many dependents; use stable item IDs (D-031);
+  - library inputs get `Durability::HIGH`, and library-side queries must read **nothing** low-durability (D-041);
+  - identifier interning is immortal (D-042).
+
+### Plugins (D-043)
+
+- **Plugins are WASM components** described in WIT, run on wasmtime, each with its own `Store`, no filesystem or network access, and an epoch deadline.
+- **Calls run on worker threads.** Never reuse an instance that has trapped.
+
+## Performance budgets
+
+- **120 Hz:** a frame is 8.33 ms, and CPU per frame should stay well under it.
+- **Idle:** about 0% CPU, or about 0.7% with a blinking caret (D-040/D-047).
+- **Startup:** under 1 s to a usable window.
+- **Analysis:** an edit must never block typing. Open-file results should arrive within a few ms.
+- **Measure before and after** performance work, and put the numbers in the decision log.
+
+## Verification
+
+- **Unit tests** live next to the code; run them with `cargo test --workspace`.
+- **Pixel-exact damage checks.** Each one compares partial redraws, including blits, with full redraws; any differing pixel is a bug.
+  ```sh
+  cargo run --release -p editor-spike -- --verify-partial
+  cargo run --release -p ui-spike     -- --verify-partial
+  cargo run --release -p kit-spike    -- --verify-partial
+  ```
+- **Visual checks:** `--snapshot out.png` renders a headless PNG; read it to check visually.
+- **Benchmarks:**
+  - `render-spike --bench`
+  - `ui-spike --bench-headless`
+  - `core-spike`
+  - `plugin-spike` (build the plugin first; see its README)
+
+## Environment gotchas
+
+- **Screen locked:** when the Mac's screen is locked, every window is occluded and windowed benchmarks present no frames. Use the headless benchmarks and snapshots instead. Check with:
+  ```sh
+  ioreg -n Root -d1 -a | grep -A1 ScreenIsLocked
+  ```
+- **Window focus:** a window launched from a shell may need `focus_window()` to be considered visible.
+- **WASM target:** `wasm32-wasip2` is installed via rustup for plugins.
+- **`screencapture`** works only when screen recording is permitted and the screen is unlocked.
+- **Rebuild after host changes:** after changing `oxide-ui`'s host, rebuild **all** binaries (`cargo build --release --workspace`). Stale spikes keep old bugs.
