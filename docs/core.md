@@ -112,6 +112,10 @@ See DECISIONS.md, "Spike 3 results". Headlines for a 1.3M-line workspace:
 - **Durability:** library inputs are `Durability::HIGH`. Queries that depend *only* on high-durability inputs skip the re-check entirely, and that "only" is strict: one read of a low-durability field anywhere in the chain disables it. With 95% of files as libraries, the full sweep fell from 10 ms to 1.3 ms.
 - **Immortal interning:** interned identifiers are never collected (`revisions = usize::MAX`), which avoids a low-durability dependency on every name read.
 
+## 5.1 rust-analyzer in the same process (D-063)
+
+rust-analyzer's `ra_ap_*` crates (0.0.358) use the **same salsa (0.28)** as our core, so the build has one salsa crate and both databases live in one process: a core-spike query ran in 4.7 ms next to a live rust-analyzer database and snapshot (`ra-spike`). The same snapshot rule applies: **a write (`AnalysisHost::apply_change`) waits for every outstanding `Analysis` snapshot to be dropped**, so a snapshot held across an edit deadlocks. On this repo (450 crates): load 0.6–0.7 s, priming 3.1 s, diagnostics ~1 ms warm and 5–10 ms after an edit, completion 6–14 ms, and 3.5 GB resident (see D-063).
+
 ## 6. Running
 
 ```sh

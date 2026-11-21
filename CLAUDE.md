@@ -30,7 +30,7 @@ These rules apply to anyone (human or agent) working in this repo.
 - **Porting from IntelliJ CE (Apache-2.0) or `intellij-rust` (MIT) is allowed.** Keep their license and NOTICE text with the ported code and mark it as modified.
 - **Pure Rust.** A C/C++ dependency (e.g. Skia) needs a decision entry first. Platform bindings (objc2, etc.) are fine. Native Linux menus (GTK/KDE via muda) are approved (D-057).
 - **macOS first, cross-platform by construction** (D-003). Only add dependencies that also support Windows and Linux. Put platform-specific code behind `cfg` in a `platform` module, with no-ops elsewhere.
-- **MSRV is 1.92** for the workspace. The exception is `spikes/plugin-spike`, which needs 1.97 for wasmtime.
+- **MSRV is 1.92** for the workspace. Exceptions: `spikes/plugin-spike` needs 1.97 (wasmtime) and `spikes/ra-spike` needs 1.98 (`ra_ap_*` track the latest stable; Rust-mode crates will too).
 
 ## Repository layout
 
@@ -93,7 +93,8 @@ The framework is AppKit-style retained widgets, chosen by Chris. A SwiftUI-style
 - **Threading:**
   - the UI thread never runs salsa queries or applies edits to the database;
   - an analysis thread owns the database;
-  - workers run queries on snapshots (D-033).
+  - workers run queries on snapshots (D-033);
+  - drop every snapshot (ours or rust-analyzer's `Analysis`) before applying a change: a write waits for all of them, so a held one deadlocks (D-063).
 - **Cancellation:**
   - long loops that call no queries must call `db.unwind_if_revision_cancelled()`;
   - never let `Cancelled` escape a rayon iterator: catch it per item and use `try_reduce` (D-032).

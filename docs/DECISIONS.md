@@ -667,6 +667,43 @@ The result is **0 differing pixels of 3.6M**. Damage was 4 rects covering **4.5%
   - keep them dynamic (add/remove at runtime), not built once at startup.
 - **Next:** a Phase 0 exit spike embedding `ra_ap_ide` (load time, completion latency, diagnostics on edit, memory, salsa coexistence). The mode system gets its own ADR when the workbench exists (Phase 1).
 
+### D-063 · rust-analyzer in-process: it works, it's fast, it's big
+- **Spike:** `spikes/ra-spike` loads a Cargo workspace through `ra_ap_load-cargo` / `ra_ap_ide` 0.0.358 (all `ra_ap_*` pinned to `=0.0.358`). It measures load, priming, diagnostics, completion and typing, then runs a `core-spike` salsa query in the same process. Test target: this repo (450 crates including wgpu, winit and wasmtime; 15.5k files in the VFS), file `crates/oxide-editor/src/lib.rs` (1230 lines). Proc macros run in the toolchain's proc-macro server, a separate process as in rust-analyzer itself; build-script outputs are not loaded.
+- **Results** (16 threads, two or three runs each, ranges shown):
+
+  | | Result |
+  |---|---|
+  | Workspace load (cargo metadata, sysroot, VFS) | 0.6–1.0 s |
+  | Priming all 450 crates in parallel | 3.1 s |
+  | Diagnostics (cold) | 49 ms |
+  | Diagnostics (warm) | ~1 ms |
+  | Completion after `self.` (98 items) | 15 ms cold, 5.8 ms warm |
+  | Typing (5 edits): apply | 0.07–0.13 ms (first edit 9–16 ms) |
+  | Typing: diagnostics | 5–10 ms (first 33 ms) |
+  | Typing: completion | 7.4–14 ms |
+  | Resident memory | **3.5–3.6 GB** |
+
+  - Diagnostics are real, with no false errors: two "remove unnecessary else" hints and an inactive `#[cfg(test)]` block. After the edit, the inserted type error is found too.
+  - **Without priming,** the first diagnostics take **8.2 s** (on demand, one thread) and memory still reaches 2.6 GB. So priming in parallel at startup (as rust-analyzer does) is right, and most of the memory is the dependency closure itself.
+- **Coexistence:** `ra_ap_*` use **salsa 0.28.5, the same crate as our core**, and `cargo tree -d` shows no duplicate. A core-spike query (database of 50 files) ran in 4.7 ms with rust-analyzer's database and a snapshot alive, and rust-analyzer's next query took 1.26 ms. They're separate databases: rust-analyzer's `RootDatabase` is its own type, so our queries can't depend on its queries directly. Bridging is by value, on the analysis thread.
+- **Against the budgets:**
+  - "an edit never blocks typing" holds if, as planned, analysis runs off the UI thread;
+  - "open-file results within a few ms": warm diagnostics ~1 ms, after an edit 5–10 ms, completion 6–14 ms. Roughly a frame or two at 120 Hz;
+  - startup: the window is up long before rust-analyzer is ready. Load (~0.7 s) plus priming (~3 s) must run in the background, with the UI showing "indexing" as IntelliJ's dumb mode does.
+- **Problems found:**
+  1. **Deadlock:** `AnalysisHost::apply_change` waits until every `Analysis` snapshot is dropped. The spike held the one it primed with, so the first edit hung (and an earlier run sat at 0% CPU for 10 minutes). The same rule as our core; CLAUDE.md now says so for both.
+  2. **An empty priming scope primes nothing.** Pass `all_crates(db)`.
+  3. **Dependency skew:** `ra_ap_hir_def` pins `unicode-ident = 1.0.24` (Unicode 17), but `unicode-properties` resolved to 0.1.5 (Unicode 18), and `ra-ap-rustc_lexer` refuses to compile. Fixed by holding `unicode-properties` at 0.1.4 in `Cargo.lock`. Expect this kind of thing on every `ra_ap` upgrade.
+  4. **MSRV:** `ra_ap_*` need Rust **1.98** (the workspace is 1.92). The spike declares its own; Rust-mode crates will track latest stable.
+  5. **Build cost:** a clean release build of the `ra_ap_*` tree takes 41 s wall (432 s CPU on 16 cores).
+- **Memory is the risk to manage.** IntelliJ users accept GBs, but we should do better. To try:
+  - `AnalysisHost::update_lru_capacity`;
+  - priming only workspace members and what they actually use;
+  - per-query memory (`per_query_memory_usage`);
+  - excluding spikes from the analysed workspace;
+  - measure on a typical mid-size project, not one that depends on wgpu + wasmtime.
+- **Next:** wire this into `editor-spike` on the analysis thread: real rust-analyzer squiggles and completion in our editor, priming in the background with an "indexing" status.
+
 ---
 
 ## Plugins (spike 5)
@@ -805,7 +842,9 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - [x] Longer soak bench to explain sporadic dropped frames: compositor drawable waits, not CPU (D-060)
 - [x] Tool-window slide during 120 Hz scrolling over 100k lines (PLAN §2.7): CPU p99 ~1.5 ms, 1–2 compositor drops / 30 s (D-060)
 - [x] Flagship-language decision: Rust, as the first ecosystem mode (ADR 0004, D-062, user)
-- [ ] rust-analyzer (`ra_ap_ide`) in-process spike (ADR 0004 consequences)
+- [x] rust-analyzer (`ra_ap_ide`) in-process spike: fast (diagnostics ~1 ms warm, 5–10 ms after an edit), salsa shared, 3.5 GB on this repo (D-063)
+- [ ] rust-analyzer in `editor-spike`: real squiggles/completion on the analysis thread, background priming (D-063)
+- [ ] rust-analyzer memory: LRU, priming scope, measure on a mid-size project (D-063)
 - [ ] Later (Chris, D-062): ecosystem-mode system (an ADR, Phase 1)
 - [ ] Later (Chris, D-061): design system + public component API for plugins (an ADR)
 - [x] Native menu bar from actions with muda (D-057, user)

@@ -1,0 +1,19 @@
+[package]
+name = "ra-spike"
+version.workspace = true
+edition.workspace = true
+rust-version = "1.98" # ra_ap_* requires it
+publish.workspace = true
+license.workspace = true
+
+# rust-analyzer in-process (ADR 0004). All ra_ap_* crates pinned to one
+# rust-analyzer release; upstream publishes weekly with breaking changes.
+[dependencies]
+ra_ap_ide = "=0.0.358"
+ra_ap_ide_db = "=0.0.358"
+ra_ap_load-cargo = "=0.0.358"
+ra_ap_project_model = "=0.0.358"
+ra_ap_vfs = "=0.0.358"
+ra_ap_paths = "=0.0.358"
+# Our own salsa database, in the same process (coexistence check).
+core-spike.workspace = true
