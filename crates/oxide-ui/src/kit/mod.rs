@@ -36,6 +36,40 @@ pub struct Blit {
     pub dy: f32,
 }
 
+/// Where an overlay sits relative to its anchor rect.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Placement {
+    /// Below the anchor, left-aligned; flips above if there's no room.
+    Below,
+    /// Above the anchor, left-aligned; flips below if there's no room.
+    Above,
+}
+
+/// Options for [`WidgetTree::show_overlay`] (an `NSPanel`/`NSPopover`).
+#[derive(Clone, Copy, Debug)]
+pub struct OverlayOptions {
+    pub placement: Placement,
+    /// Gap between anchor and overlay, logical px.
+    pub gap: f32,
+    /// Key and IME events go to the overlay *before* the first responder
+    /// (IntelliJ's completion lookup: arrows/Enter go to the list while
+    /// the editor keeps focus). Unhandled keys continue to the focus.
+    pub takes_keys_first: bool,
+    /// Close when the user clicks outside it.
+    pub dismiss_on_outside_click: bool,
+}
+
+impl Default for OverlayOptions {
+    fn default() -> Self {
+        Self {
+            placement: Placement::Below,
+            gap: 2.0,
+            takes_keys_first: false,
+            dismiss_on_outside_click: true,
+        }
+    }
+}
+
 /// Stable handle to a widget. Generations make stale ids harmless.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct WidgetId {
@@ -160,6 +194,22 @@ impl EventCx<'_> {
     /// The accessibility tree should be rebuilt after this frame.
     pub fn accessibility_changed(&mut self) {
         self.tree.a11y_dirty = true;
+    }
+
+    /// Close an overlay (e.g. a popup closing itself on Escape).
+    pub fn close_overlay(&mut self, id: WidgetId) {
+        self.tree.pending_close.push(id);
+    }
+
+    /// Another widget without marking it dirty (it should invalidate what
+    /// it changes itself).
+    pub fn widget_mut_quiet<T: Widget>(&mut self, id: WidgetId) -> Option<&mut T> {
+        self.tree.get_mut_quiet::<T>(id)
+    }
+
+    /// Mark a rect dirty on behalf of another widget.
+    pub fn invalidate(&mut self, rect: Rect) {
+        self.tree.invalidate(rect);
     }
 
     /// Another widget, for target/action style wiring (the widget currently
@@ -331,6 +381,12 @@ pub trait Widget: Any {
     /// Extra px around the frame that still hit-tests to this widget, and
     /// takes priority over siblings (e.g. a 1 px split divider).
     fn hit_slop(&self) -> f32 {
+        0.0
+    }
+
+    /// Px this widget draws *outside* its frame (e.g. a popup's shadow),
+    /// so showing, moving or closing it repaints that area too.
+    fn overdraw(&self) -> f32 {
         0.0
     }
 

@@ -128,4 +128,5 @@ The framework is AppKit-style retained widgets, chosen by Chris. A SwiftUI-style
 - **Window focus:** a window launched from a shell may need `focus_window()` to be considered visible.
 - **WASM target:** `wasm32-wasip2` is installed via rustup for plugins.
 - **`screencapture`** works only when screen recording is permitted and the screen is unlocked.
+- **Scripted edits must check their anchor.** When editing files with scripts (e.g. Python string replacement), assert the anchor text exists. rustfmt reflows code, and a silently skipped replacement has caused two real bugs (D-052).
 - **Rebuild after host changes:** after changing `oxide-ui`'s host, rebuild **all** binaries (`cargo build --release --workspace`). Stale spikes keep old bugs.

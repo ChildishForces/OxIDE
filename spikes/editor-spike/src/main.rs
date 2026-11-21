@@ -8,7 +8,9 @@
 //! With no FILE, opens a demo module inside a generated 400-file workspace
 //! (so calls like `f12_3(...)` resolve across files).
 
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::Instant;
@@ -16,9 +18,10 @@ use std::time::Instant;
 use core_spike::corpus;
 use core_spike::db::{Db, RootDatabase, SourceFile, diagnostics};
 use oxide_editor::{EditorDiagnostic, EditorView, highlight};
+use oxide_render::Rect;
 use oxide_ui::kit::taffy::{AlignItems, Dimension, FlexDirection, LengthPercentage, Style};
-use oxide_ui::kit::widgets::{Label, Panel};
-use oxide_ui::kit::{KitWindow, WidgetId, WidgetTree, WindowDelegate};
+use oxide_ui::kit::widgets::{Label, Panel, Popup, PopupItem, PopupList};
+use oxide_ui::kit::{KitWindow, OverlayOptions, WidgetId, WidgetTree, WindowDelegate};
 use oxide_ui::{Cx, HostOptions, Waker, theme};
 use rayon::prelude::*;
 use salsa::{Cancelled, Setter};
@@ -39,6 +42,7 @@ const DEMO_HEADER: &str = "\
 //  - Cmd+Z / Cmd+Shift+Z, Cmd+D duplicate line, Cmd+Backspace delete line,
 //    Alt+arrows by word, Cmd+arrows to line/document edges, double/triple click.
 //  - IME: switch to a Japanese/Pinyin input method and type.
+//  - Completion: type `f12` — ↑↓ to choose, Enter/Tab to accept, Esc closes.
 
 ";
 
@@ -161,6 +165,132 @@ struct Demo {
     /// Snapshot mode: block until analysis lands, then scroll to the first
     /// problem, so the PNG shows the whole pipeline working.
     snapshot: bool,
+    completion: Completion,
+}
+
+/// IntelliJ-style completion lookup driven from the delegate: typing an
+/// identifier shows workspace function names starting with it; arrows and
+/// Enter go to the popup (it takes keys first), other keys keep typing.
+struct Completion {
+    /// (name, detail) for every function in the workspace.
+    names: Rc<Vec<(String, String)>>,
+    /// The open popup and its list.
+    open: Option<(WidgetId, WidgetId)>,
+    /// Labels currently shown, and where the typed prefix starts.
+    shown: Rc<RefCell<Vec<String>>>,
+    prefix_start: Rc<Cell<usize>>,
+    /// Set by accept so the edit it makes doesn't reopen the popup.
+    just_accepted: Rc<Cell<bool>>,
+    last: (u64, usize),
+}
+
+impl Completion {
+    fn new(names: Vec<(String, String)>) -> Self {
+        Self {
+            names: Rc::new(names),
+            open: None,
+            shown: Rc::default(),
+            prefix_start: Rc::default(),
+            just_accepted: Rc::default(),
+            last: (0, usize::MAX),
+        }
+    }
+
+    fn close(&mut self, tree: &mut WidgetTree) {
+        if let Some((popup, _)) = self.open.take() {
+            tree.close_overlay(popup);
+        }
+    }
+
+    /// Called every frame: open, refilter, move or close the popup to match
+    /// what the user just did in the editor.
+    fn sync(&mut self, tree: &mut WidgetTree, editor_id: WidgetId) {
+        if let Some((popup, _)) = self.open
+            && !tree.is_overlay(popup)
+        {
+            self.open = None; // closed itself (Escape, accept, outside click)
+        }
+        let editor = tree.get_mut_quiet::<EditorView>(editor_id).unwrap();
+        let state = (editor.buffer.version, editor.buffer.caret());
+        if state == self.last {
+            return;
+        }
+        let typed = state.0 != self.last.0;
+        self.last = state;
+        let word = editor.word_before_caret();
+        if !typed || self.just_accepted.replace(false) {
+            // Caret moved without typing (or we just accepted): close.
+            self.close(tree);
+            return;
+        }
+        let Some((start, prefix)) = word else {
+            self.close(tree);
+            return;
+        };
+        let lower = prefix.to_lowercase();
+        let mut matches: Vec<&(String, String)> = self
+            .names
+            .iter()
+            .filter(|(n, _)| n.len() > prefix.len() && n.to_lowercase().starts_with(&lower))
+            .collect();
+        if matches.is_empty() {
+            self.close(tree);
+            return;
+        }
+        matches.sort_by(|a, b| a.0.len().cmp(&b.0.len()).then(a.0.cmp(&b.0)));
+        matches.truncate(200);
+        let items: Vec<PopupItem> = matches
+            .iter()
+            .map(|(n, d)| PopupItem {
+                label: n.clone(),
+                detail: d.clone(),
+            })
+            .collect();
+        *self.shown.borrow_mut() = items.iter().map(|i| i.label.clone()).collect();
+        self.prefix_start.set(start);
+        // Anchor at the start of the word: the popup stays put while typing.
+        let editor = tree.get_mut_quiet::<EditorView>(editor_id).unwrap();
+        let cell = editor.char_rect(start);
+        let anchor = Rect::new(cell.x - 8.0, cell.y, cell.w, cell.h);
+        match self.open {
+            Some((popup, list)) => {
+                if let Some(l) = tree.get_mut::<PopupList>(list) {
+                    l.set_items(items, prefix.len());
+                }
+                tree.move_overlay(popup, anchor);
+            }
+            None => {
+                let popup = tree.show_overlay(
+                    Popup::default(),
+                    anchor,
+                    OverlayOptions {
+                        takes_keys_first: true,
+                        ..Default::default()
+                    },
+                );
+                let (shown, start, accepted) = (
+                    self.shown.clone(),
+                    self.prefix_start.clone(),
+                    self.just_accepted.clone(),
+                );
+                let mut list = PopupList::new(items, prefix.len()).on_accept(move |cx, i| {
+                    let Some(label) = shown.borrow().get(i).cloned() else {
+                        return;
+                    };
+                    if let Some(e) = cx.widget_mut_quiet::<EditorView>(editor_id) {
+                        let caret = e.buffer.caret();
+                        for r in e.replace_chars(start.get()..caret, &label) {
+                            cx.invalidate(r);
+                        }
+                        accepted.set(true);
+                    }
+                });
+                list.overlay = Some(popup);
+                let list = tree.add_child(popup, list);
+                self.open = Some((popup, list));
+            }
+        }
+    }
 }
 
 /// Set a label's text, marking it dirty only if the text changed.
@@ -285,9 +415,16 @@ impl WindowDelegate for Demo {
                     editor.buffer.set_caret(at, false);
                     editor.scroll_y = (line as f32 - 6.0).max(0.0) * oxide_editor::LINE_HEIGHT;
                 }
+                // Type an identifier so the snapshot shows the completion
+                // lookup too (the caret rect comes from a first layout).
+                tree.layout(cx.size, cx.scale, &mut oxide_render::TextSystem::new());
+                let editor = self.editor(tree);
+                editor.buffer.insert("f12_");
+                self.completion.sync(tree, self.editor);
                 tree.invalidate_all();
             }
         }
+        self.completion.sync(tree, self.editor);
         self.send_if_changed(tree);
         self.update_status(tree, cx);
     }
@@ -412,6 +549,14 @@ fn main() {
         compute_ms: 0.0,
         workspace: None,
         snapshot: snapshot.is_some(),
+        completion: Completion::new(
+            (0..WORKSPACE_FILES)
+                .flat_map(|f| {
+                    (0..corpus::FNS_PER_FILE)
+                        .map(move |i| (corpus::fn_name(f, i), format!("fn · m{f}.rs")))
+                })
+                .collect(),
+        ),
     };
     let title = match &path {
         Some(p) => format!("OxIDE — {}", p.display()),
@@ -476,6 +621,23 @@ mod verify {
             message: format!("Problem on line {}", line + 1),
         };
 
+        let items = |n: usize| -> Vec<oxide_ui::kit::widgets::PopupItem> {
+            (0..n)
+                .map(|i| oxide_ui::kit::widgets::PopupItem {
+                    label: format!("f12_{i}"),
+                    detail: format!("fn · m{}.rs", 12 + i),
+                })
+                .collect()
+        };
+        let popup_ids: std::rc::Rc<std::cell::Cell<Option<(WidgetId, WidgetId)>>> =
+            Default::default();
+        let (p1, p2, p3, p4, p5) = (
+            popup_ids.clone(),
+            popup_ids.clone(),
+            popup_ids.clone(),
+            popup_ids.clone(),
+            popup_ids.clone(),
+        );
         type Step = Box<dyn Fn(&mut WidgetTree)>;
         let steps: Vec<(&str, Step)> = vec![
             (
@@ -581,6 +743,74 @@ mod verify {
                     t.mouse_down((ef.x + 400.0, line_y(12.0)), MouseButton::Left, 1);
                     t.mouse_up((ef.x + 400.0, line_y(12.0)), MouseButton::Left);
                     t.key_event(&Event::Ime(Ime::Commit("\n".into())));
+                }),
+            ),
+            (
+                "show completion popup",
+                Box::new(move |t: &mut WidgetTree| {
+                    use oxide_ui::kit::widgets::{Popup, PopupList};
+                    let anchor =
+                        oxide_render::Rect::new(ef.x + 200.0, line_y(8.0) - 10.0, 2.0, 20.0);
+                    let popup = t.show_overlay(
+                        Popup::default(),
+                        anchor,
+                        oxide_ui::kit::OverlayOptions {
+                            takes_keys_first: true,
+                            ..Default::default()
+                        },
+                    );
+                    let mut list = PopupList::new(items(30), 3);
+                    list.overlay = Some(popup);
+                    let list = t.add_child(popup, list);
+                    p1.set(Some((popup, list)));
+                }),
+            ),
+            (
+                "refilter (popup shrinks)",
+                Box::new(move |t: &mut WidgetTree| {
+                    let (_, list) = p2.get().unwrap();
+                    t.get_mut::<oxide_ui::kit::widgets::PopupList>(list)
+                        .unwrap()
+                        .set_items(items(3), 4);
+                }),
+            ),
+            (
+                "move popup",
+                Box::new(move |t: &mut WidgetTree| {
+                    let (popup, _) = p3.get().unwrap();
+                    t.move_overlay(
+                        popup,
+                        oxide_render::Rect::new(ef.x + 260.0, line_y(9.0) - 10.0, 2.0, 20.0),
+                    );
+                }),
+            ),
+            (
+                "click item (accept, close)",
+                Box::new(move |t: &mut WidgetTree| {
+                    let (_, list) = p4.get().unwrap();
+                    let f = t.frame(list);
+                    t.mouse_down((f.x + 20.0, f.y + 5.0), MouseButton::Left, 1);
+                    t.mouse_up((f.x + 20.0, f.y + 5.0), MouseButton::Left);
+                    assert!(t.overlays().is_empty(), "accept closes the popup");
+                }),
+            ),
+            (
+                "reopen + outside click",
+                Box::new(move |t: &mut WidgetTree| {
+                    use oxide_ui::kit::widgets::{Popup, PopupList};
+                    let anchor =
+                        oxide_render::Rect::new(ef.x + 300.0, line_y(20.0) - 10.0, 2.0, 20.0);
+                    let popup = t.show_overlay(Popup::default(), anchor, Default::default());
+                    let list = t.add_child(popup, PopupList::new(items(5), 3));
+                    p5.set(Some((popup, list)));
+                }),
+            ),
+            (
+                "outside click dismisses",
+                Box::new(move |t: &mut WidgetTree| {
+                    t.mouse_down((ef.x + 700.0, line_y(3.0)), MouseButton::Left, 1);
+                    t.mouse_up((ef.x + 700.0, line_y(3.0)), MouseButton::Left);
+                    assert!(t.overlays().is_empty());
                 }),
             ),
             (

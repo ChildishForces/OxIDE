@@ -451,6 +451,29 @@ The result is **0 differing pixels of 3.6M**. Damage was 4 rects covering **4.5%
   - `AccessCx` now carries the widget's `bounds`, so accessibility doesn't depend on a previous draw;
   - `TextInput::paint` takes a scene and text system instead of the host's `PaintCx`, so `kit` widgets can use it.
 
+### D-052 · Overlays (popups) are a `kit` layer; completion lookup in the editor demo
+- **API:** `WidgetTree::show_overlay(widget, anchor, OverlayOptions)`, `move_overlay` and `close_overlay`, plus `EventCx::close_overlay` for popups that close themselves. This is the `NSPanel`/`NSPopover` role.
+- **Layout and placement:**
+  - each overlay is laid out at its intrinsic size inside an internal host node, the same taffy leaf-root issue as D-051;
+  - it's placed below or above the anchor, flips when there isn't room, and is clamped inside the window.
+- **Drawing and damage:**
+  - overlays draw on their own scene layer above everything and are hit-tested first;
+  - showing, moving, resizing or closing one repaints its old and new areas, including `Widget::overdraw` (the shadow).
+- **Input:**
+  - `takes_keys_first` gives keys to the overlay before the first responder, which is IntelliJ's lookup model: arrows and Enter go to the list, other keys keep typing in the editor;
+  - `dismiss_on_outside_click` closes the overlay, and the click still reaches what's underneath.
+- **Widgets:**
+  - `Popup`: rounded panel with border and shadow;
+  - `PopupList`: wrapping Up/Down, PageUp/Down, Enter/Tab accept, Escape closes, a click accepts, a selection change repaints two rows, and an accessibility list box.
+- **Editor demo:**
+  - typing an identifier opens a lookup of matching workspace functions (case-insensitive prefix, shortest first, at most 200);
+  - the lookup is anchored at the **start of the word**, as IntelliJ does, so it doesn't move while you type;
+  - moving the caret closes it, and accepting replaces the prefix as one undo step.
+- **Bug found:** overlays closed during dispatch were never removed. The edit that was meant to process pending closes in `apply_focus` had silently not applied, because rustfmt had reformatted its anchor text. Now covered by the editor verifier's accept step.
+- **Verified:**
+  - `editor-spike --verify-partial` is now 20 steps, including show, re-filter (resize), move, accept-and-close, and outside-click dismissal, all pixel-identical;
+  - unit tests cover placement, flipping, hit priority, dismissal and key routing.
+
 ---
 
 ## Plugins (spike 5)
@@ -580,7 +603,8 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - [x] Port the editor onto `kit` (D-049)
 - [x] Blit scrolling (D-050)
 - [x] Port the project tree onto `kit` (D-051)
-- [ ] Overlays/popups as `kit` layers; a scroll-view container; the SwiftUI-style declarative layer
+- [x] Overlays/popups as `kit` layers + editor completion lookup (D-052)
+- [ ] A scroll-view container; the SwiftUI-style declarative layer
 - [x] Caret blink with timed wakeups (D-040)
 - [x] RGBA atlas for color emoji; atlas overflow handling (D-019)
 - [ ] Longer soak bench to explain sporadic dropped frames

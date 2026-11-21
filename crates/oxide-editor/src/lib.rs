@@ -138,6 +138,51 @@ impl EditorView {
         }
     }
 
+    /// The identifier being typed: `(start char index, text)` of the word
+    /// ending at the caret, if any (and nothing is selected).
+    pub fn word_before_caret(&self) -> Option<(usize, String)> {
+        if !self.buffer.sel.is_empty() {
+            return None;
+        }
+        let caret = self.buffer.caret();
+        let (line, col) = self.buffer.char_to_line_col(caret);
+        let chars: Vec<char> = self.buffer.line(line).chars().take(col).collect();
+        let start = chars
+            .iter()
+            .rposition(|c| !(c.is_alphanumeric() || *c == '_'))
+            .map_or(0, |i| i + 1);
+        let word: String = chars[start..].iter().collect();
+        let first = word.chars().next()?;
+        (!first.is_ascii_digit()).then(|| (caret - (chars.len() - start), word))
+    }
+
+    /// Window rect (logical px) of the character cell at char index `at`,
+    /// from the current scroll position: for anchoring popups (completion
+    /// anchors at the start of the word, so it doesn't move while typing).
+    /// Uses the monospace cell width, which is exact for ASCII.
+    pub fn char_rect(&self, at: usize) -> Rect {
+        let (line, col) = self.buffer.char_to_line_col(at);
+        let x = self.text_x() + col as f32 * self.char_w;
+        let y = self.bounds.y + line as f32 * LINE_HEIGHT - self.scroll_y;
+        Rect::new(x, y, self.char_w, LINE_HEIGHT)
+    }
+
+    /// Replace chars `range` with `text` (e.g. accept a completion), as one
+    /// undo step. Returns the rects to repaint.
+    pub fn replace_chars(&mut self, range: std::ops::Range<usize>, text: &str) -> Vec<Rect> {
+        let before = (self.scroll_x, self.scroll_y);
+        let (line, _) = self.buffer.char_to_line_col(range.start);
+        self.buffer.set_caret(range.start, false);
+        self.buffer.set_caret(range.end, true);
+        self.buffer.paste(text);
+        self.reveal_caret();
+        if (self.scroll_x, self.scroll_y) != before {
+            vec![self.bounds]
+        } else {
+            vec![self.row_rect(line)]
+        }
+    }
+
     pub fn is_dirty(&self) -> bool {
         self.buffer.version != self.saved_version
     }
@@ -973,6 +1018,22 @@ mod tests {
         e.buffer.insert("");
         e.scroll_by(1.0, 0.0);
         assert_eq!(e.scroll_x, 0.0);
+    }
+
+    #[test]
+    fn word_before_caret_and_replace() {
+        let mut e = editor("let x = foo_ba(1);\n");
+        e.buffer.set_caret(14, false); // after "foo_ba"
+        assert_eq!(e.word_before_caret(), Some((8, "foo_ba".to_string())));
+        e.replace_chars(8..14, "foo_bar");
+        assert_eq!(e.buffer.line(0), "let x = foo_bar(1);");
+        assert_eq!(e.buffer.caret(), 15);
+        e.buffer.undo();
+        assert_eq!(e.buffer.line(0), "let x = foo_ba(1);");
+        e.buffer.set_caret(9, false); // "x = |" — no word? (after "x = f")
+        assert_eq!(e.word_before_caret(), Some((8, "f".to_string())));
+        e.buffer.set_caret(8, false);
+        assert_eq!(e.word_before_caret(), None, "empty word");
     }
 
     #[test]

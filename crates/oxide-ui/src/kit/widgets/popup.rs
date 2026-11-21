@@ -1,0 +1,303 @@
+//! Popup container and list (IntelliJ's lookup / `NSMenu`-style popups).
+//! Show them with `WidgetTree::show_overlay`.
+
+use std::ops::Range;
+
+use oxide_render::{Color, Quad, Rect, ShapedLine};
+use taffy::{FlexDirection, LengthPercentage, Style};
+use winit::keyboard::{Key, NamedKey};
+
+use crate::kit::widgets::basic::ui_style;
+use crate::kit::{AccessCx, DrawCx, Event, EventCx, MeasureCx, Widget};
+use crate::theme;
+
+const SHADOW: f32 = 14.0;
+const RADIUS: f32 = 6.0;
+pub const POPUP_ROW: f32 = 22.0;
+
+/// A rounded, bordered panel with a soft shadow, sized to its content.
+pub struct Popup {
+    pub padding: f32,
+}
+
+impl Default for Popup {
+    fn default() -> Self {
+        Self { padding: 4.0 }
+    }
+}
+
+impl Widget for Popup {
+    fn style(&self) -> Style {
+        let p = LengthPercentage::length(self.padding);
+        Style {
+            flex_direction: FlexDirection::Column,
+            padding: taffy::Rect {
+                left: p,
+                right: p,
+                top: p,
+                bottom: p,
+            },
+            ..Default::default()
+        }
+    }
+
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        cx.scene.quad(
+            Quad::fill(
+                Rect::new(b.x, b.y + 3.0, b.w, b.h),
+                Color::rgba(0.0, 0.0, 0.0, 0.45),
+            )
+            .rounded(RADIUS)
+            .blur(SHADOW * 0.7),
+        );
+        cx.scene.quad(
+            Quad::fill(b, theme::PANEL)
+                .rounded(RADIUS)
+                .border(1.0, theme::BORDER),
+        );
+    }
+
+    /// The shadow draws outside the frame.
+    fn clips_to_bounds(&self) -> bool {
+        false
+    }
+
+    fn overdraw(&self) -> f32 {
+        SHADOW + 4.0
+    }
+
+    crate::impl_as_any!();
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PopupItem {
+    pub label: String,
+    /// Right-aligned secondary text (type, location…).
+    pub detail: String,
+}
+
+pub type OnAccept = Box<dyn FnMut(&mut EventCx, usize)>;
+
+/// A keyboard-driven list for popups: Up/Down (wrapping), PageUp/Down,
+/// Enter/Tab accept, Escape closes the enclosing overlay. Other keys are
+/// not handled, so they continue to the focused widget (typing keeps
+/// filtering in the editor, like IntelliJ's lookup).
+pub struct PopupList {
+    items: Vec<PopupItem>,
+    /// Byte range of each label to highlight (the matched prefix).
+    highlight: usize,
+    pub selected: usize,
+    first: usize,
+    max_rows: usize,
+    width: f32,
+    on_accept: Option<OnAccept>,
+    /// The overlay to close on Escape/accept (the enclosing popup).
+    pub overlay: Option<crate::kit::WidgetId>,
+    shaped: Vec<(ShapedLine, ShapedLine)>,
+    shaped_scale: f32,
+}
+
+impl PopupList {
+    pub fn new(items: Vec<PopupItem>, highlight: usize) -> Self {
+        Self {
+            items,
+            highlight,
+            selected: 0,
+            first: 0,
+            max_rows: 10,
+            width: 0.0,
+            on_accept: None,
+            overlay: None,
+            shaped: Vec::new(),
+            shaped_scale: 0.0,
+        }
+    }
+
+    pub fn on_accept(mut self, f: impl FnMut(&mut EventCx, usize) + 'static) -> Self {
+        self.on_accept = Some(Box::new(f));
+        self
+    }
+
+    pub fn items(&self) -> &[PopupItem] {
+        &self.items
+    }
+
+    /// Replace the items (e.g. the filter changed). Resets the selection.
+    pub fn set_items(&mut self, items: Vec<PopupItem>, highlight: usize) {
+        self.items = items;
+        self.highlight = highlight;
+        self.selected = 0;
+        self.first = 0;
+        self.shaped.clear();
+    }
+
+    fn visible_rows(&self) -> usize {
+        self.items.len().min(self.max_rows)
+    }
+
+    fn row_rect(&self, b: Rect, row: usize) -> Rect {
+        Rect::new(
+            b.x,
+            b.y + (row - self.first.min(row)) as f32 * POPUP_ROW,
+            b.w,
+            POPUP_ROW,
+        )
+    }
+
+    fn select(&mut self, cx: &mut EventCx, row: usize) {
+        if self.items.is_empty() || row == self.selected {
+            return;
+        }
+        let b = cx.bounds();
+        let old = self.selected;
+        self.selected = row;
+        let first = self.first;
+        if row < self.first {
+            self.first = row;
+        } else if row >= self.first + self.max_rows {
+            self.first = row + 1 - self.max_rows;
+        }
+        if self.first != first {
+            cx.set_needs_display();
+        } else {
+            cx.set_needs_display_in(self.row_rect(b, old));
+            cx.set_needs_display_in(self.row_rect(b, row));
+        }
+        cx.accessibility_changed();
+    }
+
+    fn accept(&mut self, cx: &mut EventCx) {
+        if self.items.is_empty() {
+            return;
+        }
+        let i = self.selected;
+        if let Some(f) = &mut self.on_accept {
+            f(cx, i);
+        }
+        if let Some(o) = self.overlay {
+            cx.close_overlay(o);
+        }
+    }
+
+    fn shape(&mut self, text: &mut oxide_render::TextSystem, scale: f32) {
+        if self.shaped_scale == scale && self.shaped.len() == self.items.len() {
+            return;
+        }
+        let style = ui_style(theme::UI_FONT_SIZE);
+        let mono = oxide_render::TextStyle {
+            family: theme::MONO_FONT.into(),
+            size: theme::UI_FONT_SIZE,
+            line_height: 1.3,
+        };
+        self.shaped = self
+            .items
+            .iter()
+            .map(|it| {
+                let hl: Vec<(Range<usize>, Color)> = if self.highlight > 0 {
+                    vec![(0..self.highlight.min(it.label.len()), theme::KEYWORD)]
+                } else {
+                    Vec::new()
+                };
+                (
+                    text.shape_line(&it.label, &hl, theme::TEXT, &mono, scale),
+                    text.shape_line(&it.detail, &[], theme::TEXT_MUTED, &style, scale),
+                )
+            })
+            .collect();
+        self.shaped_scale = scale;
+        self.width = self
+            .shaped
+            .iter()
+            .map(|(l, d)| (l.width + d.width) / scale)
+            .fold(0.0, f32::max)
+            + 48.0;
+    }
+}
+
+impl Widget for PopupList {
+    fn measure(&mut self, cx: &mut MeasureCx, _width: Option<f32>) -> (f32, f32) {
+        self.shape(cx.text, cx.scale);
+        (
+            self.width.clamp(220.0, 640.0),
+            self.visible_rows() as f32 * POPUP_ROW,
+        )
+    }
+
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        let s = cx.scale;
+        self.shape(cx.text, s);
+        for row in self.first..(self.first + self.max_rows).min(self.items.len()) {
+            let r = self.row_rect(b, row);
+            if row == self.selected {
+                cx.scene.quad(Quad::fill(r, theme::SELECTION).rounded(4.0));
+            }
+            let (label, detail) = &self.shaped[row];
+            let y = r.y + (POPUP_ROW - label.height / s) / 2.0;
+            cx.text.paint_line(cx.scene, label, (r.x + 8.0, y));
+            let dx = r.x + r.w - 8.0 - detail.width / s;
+            cx.text.paint_line(cx.scene, detail, (dx, y));
+        }
+    }
+
+    fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
+        match event {
+            Event::KeyDown(k) => {
+                let n = self.items.len();
+                if n == 0 {
+                    return false;
+                }
+                match &k.logical_key {
+                    Key::Named(NamedKey::ArrowDown) => self.select(cx, (self.selected + 1) % n),
+                    Key::Named(NamedKey::ArrowUp) => self.select(cx, (self.selected + n - 1) % n),
+                    Key::Named(NamedKey::PageDown) => {
+                        self.select(cx, (self.selected + self.max_rows).min(n - 1))
+                    }
+                    Key::Named(NamedKey::PageUp) => {
+                        self.select(cx, self.selected.saturating_sub(self.max_rows))
+                    }
+                    Key::Named(NamedKey::Enter | NamedKey::Tab) => self.accept(cx),
+                    Key::Named(NamedKey::Escape) => {
+                        if let Some(o) = self.overlay {
+                            cx.close_overlay(o);
+                        }
+                    }
+                    _ => return false,
+                }
+                true
+            }
+            Event::MouseDown { pos, .. } => {
+                let b = cx.bounds();
+                let row = self.first + ((pos.1 - b.y) / POPUP_ROW).max(0.0) as usize;
+                if row < self.items.len() {
+                    self.select(cx, row);
+                    self.accept(cx);
+                }
+                true
+            }
+            Event::MouseUp { .. } | Event::MouseDragged { .. } => true,
+            _ => false,
+        }
+    }
+
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::ListBox);
+        cx.node.set_label("Completions");
+        cx.node.set_size_of_set(self.items.len());
+        let b = cx.bounds;
+        for row in self.first..(self.first + self.max_rows).min(self.items.len()) {
+            let mut n = accesskit::Node::new(accesskit::Role::ListBoxOption);
+            n.set_label(format!(
+                "{} {}",
+                self.items[row].label, self.items[row].detail
+            ));
+            n.set_selected(row == self.selected);
+            n.set_position_in_set(row + 1);
+            n.set_bounds(cx.rect(self.row_rect(b, row)));
+            cx.add_virtual_child(row as u32, n);
+        }
+    }
+
+    crate::impl_as_any!();
+}

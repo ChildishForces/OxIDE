@@ -18,6 +18,7 @@
 | target/action | closures (`Button::on_click`) that reach other widgets via `cx.widget_mut::<T>(id)` |
 | `NSAccessibility` | `Widget::accessibility()`; nodes are derived 1:1, plus virtual children for list rows |
 | `NSWindow` + delegate | `KitWindow<D: WindowDelegate>` |
+| `NSPanel` / `NSPopover` | `tree.show_overlay(widget, anchor, OverlayOptions)`: drawn above everything, placed (and flipped) at the anchor; optionally takes keys before the first responder (completion lookup); dismissed by an outside click (D-052) |
 | Quartz Debug "flash screen updates" | Cmd+Shift+F |
 
 ## 1. Writing a widget
@@ -102,10 +103,10 @@ Every widget becomes an AccessKit node, with bounds and children filled in autom
 | `TextField` | `TextInput` with IME preedit; the caret blink repaints only the field |
 | `ListView` | Virtualized; selection, hover and keyboard navigation repaint single rows |
 | `split_view` | Draggable 1 px divider with a 6 px grab strip (`hit_slop`) |
+| `Popup` + `PopupList` | Overlay panel with a shadow (`overdraw`) and a keyboard-driven list; used for code completion |
 
 ## 6. Not yet
 
 - **Scroll views** as a reusable container. Scrolling widgets currently call `scroll_rect` themselves; that already avoids repainting.
-- **Popups as overlay layers.**
 - **The SwiftUI-style declarative layer.**
 - **Porting the tree and editor demos onto `kit`.**

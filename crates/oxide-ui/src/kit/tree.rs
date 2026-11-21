@@ -11,7 +11,9 @@ use taffy::{AvailableSpace, TaffyTree};
 use winit::event::MouseButton;
 use winit::keyboard::ModifiersState;
 
-use super::{AccessCx, Blit, DrawCx, Event, EventCx, MeasureCx, Widget, WidgetId};
+use super::{
+    AccessCx, Blit, DrawCx, Event, EventCx, MeasureCx, OverlayOptions, Placement, Widget, WidgetId,
+};
 
 struct Node {
     /// `None` only while the widget is borrowed out for a callback.
@@ -21,6 +23,15 @@ struct Node {
     layout: taffy::NodeId,
     /// Window coordinates, logical px.
     frame: Rect,
+}
+
+struct Overlay {
+    id: WidgetId,
+    anchor: Rect,
+    options: OverlayOptions,
+    /// Internal layout node the overlay widget sits in, so leaf overlays
+    /// get their intrinsic size (taffy lays out a childless *root* at 0×0).
+    host: taffy::NodeId,
 }
 
 struct Slot {
@@ -53,6 +64,10 @@ pub struct WidgetTree {
     rect_timers: Vec<(Instant, Rect)>,
     /// Pixel moves to apply to the back buffer before this frame's damage.
     blits: Vec<Blit>,
+    /// Popups above the main tree, bottom to top.
+    overlays: Vec<Overlay>,
+    /// Overlays to close after the current dispatch.
+    pub(crate) pending_close: Vec<WidgetId>,
     pub(crate) animating: HashSet<WidgetId>,
     pub(crate) a11y_dirty: bool,
     pub(crate) window: Option<Arc<winit::window::Window>>,
@@ -109,6 +124,8 @@ impl WidgetTree {
             timers: Vec::new(),
             rect_timers: Vec::new(),
             blits: Vec::new(),
+            overlays: Vec::new(),
+            pending_close: Vec::new(),
             animating: HashSet::new(),
             a11y_dirty: true,
             window: None,
@@ -200,6 +217,12 @@ impl WidgetTree {
 
     /// Remove a widget and its descendants.
     pub fn remove(&mut self, id: WidgetId) {
+        if let Some(i) = self.overlays.iter().position(|o| o.id == id) {
+            let o = self.overlays.remove(i);
+            let r = self.overdraw_rect(id);
+            self.invalidate(r);
+            let _ = self.taffy.remove(o.host);
+        }
         let Some(node) = self.node(id) else { return };
         let children = node.children.clone();
         let parent = node.parent;
@@ -288,6 +311,166 @@ impl WidgetTree {
 
     pub fn invalidate_all(&mut self) {
         self.full_redraw = true;
+    }
+
+    // ── Overlays ────────────────────────────────────────────────────────
+
+    /// Show `widget` as a popup next to `anchor` (window px). It's laid out
+    /// at its intrinsic size, drawn above everything and hit-tested first.
+    pub fn show_overlay(
+        &mut self,
+        widget: impl Widget,
+        anchor: Rect,
+        options: OverlayOptions,
+    ) -> WidgetId {
+        let id = self.add(widget);
+        let host = self
+            .taffy
+            .new_leaf(taffy::Style::default())
+            .expect("taffy overlay host");
+        let layout = self.node(id).unwrap().layout;
+        let _ = self.taffy.set_children(host, &[layout]);
+        self.overlays.push(Overlay {
+            id,
+            anchor,
+            options,
+            host,
+        });
+        self.needs_layout = true;
+        self.a11y_dirty = true;
+        id
+    }
+
+    /// Move an overlay to a new anchor (e.g. the caret moved).
+    pub fn move_overlay(&mut self, id: WidgetId, anchor: Rect) {
+        if let Some(o) = self.overlays.iter_mut().find(|o| o.id == id)
+            && o.anchor != anchor
+        {
+            o.anchor = anchor;
+            self.needs_layout = true;
+        }
+    }
+
+    pub fn close_overlay(&mut self, id: WidgetId) {
+        if self.is_overlay(id) {
+            self.remove(id);
+        }
+    }
+
+    pub fn is_overlay(&self, id: WidgetId) -> bool {
+        self.overlays.iter().any(|o| o.id == id)
+    }
+
+    pub fn overlays(&self) -> Vec<WidgetId> {
+        self.overlays.iter().map(|o| o.id).collect()
+    }
+
+    fn apply_pending_close(&mut self) {
+        for id in std::mem::take(&mut self.pending_close) {
+            self.close_overlay(id);
+        }
+    }
+
+    /// A widget's frame grown by what it draws outside it.
+    fn overdraw_rect(&self, id: WidgetId) -> Rect {
+        let Some(n) = self.node(id) else {
+            return Rect::default();
+        };
+        let m = n.widget.as_ref().map_or(0.0, |w| w.overdraw());
+        let f = n.frame;
+        Rect::new(f.x - m, f.y - m, f.w + 2.0 * m, f.h + 2.0 * m)
+    }
+
+    /// Lay out overlays at their intrinsic size and place them at their
+    /// anchors. Changed overlays repaint their old and new areas.
+    fn layout_overlays(&mut self, text: &mut TextSystem, scale: f32) {
+        let (ww, wh) = self.size;
+        for i in 0..self.overlays.len() {
+            let (id, anchor, options, host) = {
+                let o = &self.overlays[i];
+                (o.id, o.anchor, o.options, o.host)
+            };
+            let Some(layout) = self.node(id).map(|n| n.layout) else {
+                continue;
+            };
+            let slots = &mut self.slots;
+            let _ = self.taffy.compute_layout_with_measure(
+                host,
+                taffy::Size {
+                    width: AvailableSpace::MaxContent,
+                    height: AvailableSpace::MaxContent,
+                },
+                |input, _node, ctx, _style| {
+                    let zero = taffy::LayoutOutput::from_outer_size(taffy::Size::ZERO);
+                    let Some(id) = ctx.copied() else { return zero };
+                    let Some(widget) = slots
+                        .get_mut(id.index as usize)
+                        .and_then(|s| s.node.as_mut())
+                        .and_then(|n| n.widget.as_mut())
+                    else {
+                        return zero;
+                    };
+                    let known = input.known_dimensions;
+                    let (w, h) = widget.measure(&mut MeasureCx { text, scale }, known.width);
+                    taffy::LayoutOutput::from_outer_size(taffy::Size {
+                        width: known.width.unwrap_or(w),
+                        height: known.height.unwrap_or(h),
+                    })
+                },
+            );
+            let size = self
+                .taffy
+                .layout(layout)
+                .map(|l| l.size)
+                .unwrap_or(taffy::Size::ZERO);
+            let (w, h) = (size.width.min(ww), size.height.min(wh));
+            let below = anchor.y + anchor.h + options.gap;
+            let above = anchor.y - options.gap - h;
+            let fits_below = below + h <= wh;
+            let fits_above = above >= 0.0;
+            let y = match options.placement {
+                Placement::Below if fits_below || !fits_above => below.min(wh - h).max(0.0),
+                Placement::Above if fits_above || !fits_below => above.max(0.0),
+                Placement::Below => above.max(0.0),
+                Placement::Above => below.min(wh - h).max(0.0),
+            };
+            let x = anchor.x.min(ww - w).max(0.0);
+            let old = self.overdraw_rect(id);
+            let moved = self.place_subtree(id, x, y);
+            if moved {
+                let new = self.overdraw_rect(id);
+                self.invalidate(old);
+                self.invalidate(new);
+                self.a11y_dirty = true;
+            }
+        }
+    }
+
+    /// Set absolute frames for a subtree whose root goes at `(x, y)`.
+    /// Returns whether anything moved.
+    fn place_subtree(&mut self, root: WidgetId, x: f32, y: f32) -> bool {
+        let mut changed = false;
+        let mut stack = vec![(root, x, y, true)];
+        while let Some((id, ox, oy, is_root)) = stack.pop() {
+            let Some(node) = self.node(id) else { continue };
+            let l = self.taffy.layout(node.layout).unwrap();
+            let (lx, ly) = if is_root {
+                (0.0, 0.0)
+            } else {
+                (l.location.x, l.location.y)
+            };
+            let frame = Rect::new(ox + lx, oy + ly, l.size.width, l.size.height);
+            let children = node.children.clone();
+            let node = self.node_mut(id).unwrap();
+            if node.frame != frame {
+                node.frame = frame;
+                changed = true;
+            }
+            for c in children {
+                stack.push((c, frame.x, frame.y, false));
+            }
+        }
+        changed
     }
 
     /// See [`EventCx::scroll_rect`].
@@ -451,14 +634,30 @@ impl WidgetTree {
             self.full_redraw = true;
             self.a11y_dirty = true;
         }
+        self.layout_overlays(text, scale);
     }
 
     // ── Hit testing & dispatch ──────────────────────────────────────────
 
     /// Deepest widget under `pos`.
     pub fn hit_test(&mut self, pos: (f32, f32)) -> Option<WidgetId> {
+        for id in self.overlays().into_iter().rev() {
+            if let Some(hit) = self.hit_node(id, pos) {
+                return Some(hit);
+            }
+        }
         let root = self.root?;
         self.hit_node(root, pos)
+    }
+
+    /// The overlay containing `id`, if any.
+    fn overlay_of(&self, mut id: WidgetId) -> Option<WidgetId> {
+        loop {
+            if self.is_overlay(id) {
+                return Some(id);
+            }
+            id = self.parent(id)?;
+        }
     }
 
     fn hit_node(&mut self, id: WidgetId, pos: (f32, f32)) -> Option<WidgetId> {
@@ -531,6 +730,18 @@ impl WidgetTree {
     }
 
     pub fn mouse_down(&mut self, pos: (f32, f32), button: MouseButton, click_count: u8) -> bool {
+        // Clicking outside a dismissable overlay closes it (and the click
+        // still goes to whatever is underneath, as in IntelliJ).
+        let hit_overlay = self.hit_test(pos).and_then(|h| self.overlay_of(h));
+        let dismiss: Vec<WidgetId> = self
+            .overlays
+            .iter()
+            .filter(|o| o.options.dismiss_on_outside_click && Some(o.id) != hit_overlay)
+            .map(|o| o.id)
+            .collect();
+        for id in dismiss {
+            self.close_overlay(id);
+        }
         let Some(hit) = self.hit_test(pos) else {
             return false;
         };
@@ -607,11 +818,31 @@ impl WidgetTree {
 
     /// Key and IME events go to the first responder, then up the chain.
     pub fn key_event(&mut self, event: &Event) -> bool {
+        // Overlays that take keys first (topmost first), e.g. a completion
+        // lookup; an overlay containing the focus already gets it below.
+        let firsts: Vec<WidgetId> = self
+            .overlays
+            .iter()
+            .rev()
+            .filter(|o| o.options.takes_keys_first)
+            .map(|o| o.id)
+            .collect();
+        for id in firsts {
+            if self.focus.and_then(|f| self.overlay_of(f)) == Some(id) {
+                continue;
+            }
+            if self.send(id, event) {
+                self.apply_focus();
+                self.apply_pending_close();
+                return true;
+            }
+        }
         let Some(focus) = self.focus.or(self.root) else {
             return false;
         };
         let handled = self.bubble(focus, event).is_some();
         self.apply_focus();
+        self.apply_pending_close();
         handled
     }
 
@@ -650,6 +881,10 @@ impl WidgetTree {
 
     /// Apply a focus change requested during dispatch.
     pub(crate) fn apply_focus(&mut self) {
+        // Overlays closed during dispatch (Escape, accept) go away now.
+        if !self.pending_close.is_empty() {
+            self.apply_pending_close();
+        }
         let Some(new) = self.pending_focus.take() else {
             return;
         };
@@ -752,6 +987,13 @@ impl WidgetTree {
         let mut timers = std::mem::take(&mut self.timers);
         let mut rect_timers = std::mem::take(&mut self.rect_timers);
         self.draw_node(root, &rects, scene, text, &mut timers, &mut rect_timers);
+        // Overlays paint above everything, each on its own layer.
+        for id in self.overlays() {
+            if rects.iter().any(|r| intersects(r, &self.overdraw_rect(id))) {
+                scene.push_layer();
+                self.draw_node(id, &rects, scene, text, &mut timers, &mut rect_timers);
+            }
+        }
         timers.append(&mut self.timers);
         self.timers = timers;
         rect_timers.append(&mut self.rect_timers);
@@ -824,8 +1066,13 @@ impl WidgetTree {
         let mut window = accesskit::Node::new(Role::Window);
         window.set_label(window_label);
         if let Some(root) = self.root {
-            window.set_children(vec![root.node_id()]);
+            let mut children = vec![root.node_id()];
             self.access_node(root, &mut nodes, &mut focus);
+            for id in self.overlays() {
+                children.push(id.node_id());
+                self.access_node(id, &mut nodes, &mut focus);
+            }
+            window.set_children(children);
         }
         nodes.push((window_id, window));
         TreeUpdate {
@@ -1008,6 +1255,77 @@ mod tests {
             log,
             text,
         }
+    }
+
+    #[test]
+    fn overlays_place_flip_hit_test_and_dismiss() {
+        use crate::kit::OverlayOptions;
+        let mut f = fixture();
+        let log = f.log.clone();
+        let popup = |log| Probe {
+            name: "popup",
+            size: Some((120.0, 80.0)),
+            focusable: false,
+            handles: true,
+            log,
+        };
+        // Below the anchor.
+        let p = f.tree.show_overlay(
+            popup(log.clone()),
+            Rect::new(50.0, 100.0, 10.0, 20.0),
+            OverlayOptions::default(),
+        );
+        f.tree.layout((400.0, 300.0), 1.0, &mut f.text);
+        assert_eq!(f.tree.frame(p), Rect::new(50.0, 122.0, 120.0, 80.0));
+        // Hit-tested before the main tree.
+        assert_eq!(f.tree.hit_test((60.0, 130.0)), Some(p));
+        // Near the bottom it flips above the anchor.
+        f.tree.move_overlay(p, Rect::new(350.0, 250.0, 10.0, 20.0));
+        f.tree.layout((400.0, 300.0), 1.0, &mut f.text);
+        assert_eq!(
+            f.tree.frame(p),
+            Rect::new(280.0, 168.0, 120.0, 80.0),
+            "flipped above, clamped right"
+        );
+        // A click outside dismisses it.
+        f.tree.mouse_down((10.0, 10.0), MouseButton::Left, 1);
+        assert!(f.tree.overlays().is_empty());
+        assert!(f.tree.widget_mut(p).is_none());
+    }
+
+    #[test]
+    fn overlay_taking_keys_first_sees_keys_before_focus() {
+        use crate::kit::OverlayOptions;
+        let mut f = fixture();
+        f.tree.set_focus(Some(f.a));
+        let log = f.log.clone();
+        let p = f.tree.show_overlay(
+            Probe {
+                name: "lookup",
+                size: Some((50.0, 50.0)),
+                focusable: false,
+                handles: true,
+                log,
+            },
+            Rect::new(0.0, 0.0, 1.0, 1.0),
+            OverlayOptions {
+                takes_keys_first: true,
+                ..Default::default()
+            },
+        );
+        f.tree.layout((400.0, 300.0), 1.0, &mut f.text);
+        f.log.borrow_mut().clear();
+        f.tree
+            .key_event(&Event::Ime(winit::event::Ime::Commit("x".into())));
+        // Probe ignores IME, so it falls through to the focused widget…
+        f.tree.key_event(&Event::FocusGained);
+        let log = f.log.borrow().clone();
+        assert_eq!(
+            log.first().map(String::as_str),
+            Some("focus+ lookup"),
+            "{log:?}"
+        );
+        let _ = p;
     }
 
     #[test]
