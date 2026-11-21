@@ -69,6 +69,8 @@ The framework is AppKit-style retained widgets, chosen by Chris. A SwiftUI-style
 - **Draw only inside `cx.bounds()`**, or inside the `overdraw()` margin you declare (focus rings, shadows). Clipping and culling use that margin.
 - **Avoid full-height or full-width damage strips.** They merge with every row repaint; use separate columns.
 - **Scroll offsets must be whole device pixels**, or blits won't match a fresh render.
+- **Change snapshots must cover everything drawing depends on.** If a widget diffs a "view state" to decide what to repaint, include every input to its drawing (the caret's offset, not just its line; D-067).
+- **Verifiers need the smallest steps too:** one character, one row, one pixel, not just big jumps. A bug that repaints nothing for small moves hides behind other damage (D-067).
 
 **Keys (ADR 0002):**
 - **Commands are actions.** Bind keys in the `Keymap` (IntelliJ macOS defaults) and handle them in `Widget::perform` / `validate`. Raw `Event::KeyDown` is only for inserting text.
@@ -128,7 +130,7 @@ The framework is AppKit-style retained widgets, chosen by Chris. A SwiftUI-style
   cargo run --release -p kit-spike    -- --verify-partial
   ```
 - **Visual checks:** `--snapshot out.png` renders a headless PNG; read it to check visually. `OXIDE_VERIFY_PNG_DIR=dir` saves each verifier step's frame (editor-spike, kit-spike); `OXIDE_VERIFY_DAMAGE=1` prints kit-spike's damage rects.
-- **Action log:** `OXIDE_LOG_ACTIONS=1` prints every keystroke, menu choice and action performed. Drive a live window with `osascript`: `click menu item` targets the spike's process and is safe.
+- **Action log:** `OXIDE_LOG_ACTIONS=1` prints every raw key event, keystroke, menu choice and action performed (and whether it was handled). Drive a live window with `osascript`: `click menu item` targets the spike's process and is safe.
 - **Never send System Events `keystroke`/`key code` without checking the frontmost app first.** Keystrokes go to whatever is frontmost, which may be Chris's own work (it happened once, D-060). Prefer menu clicks; if keys are needed, assert `name of first process whose frontmost is true` is the spike immediately before each one.
 - **Stalls and input lag:** `OXIDE_TRACE_STALLS=1` reports any UI-thread callback, swapchain wait or accessibility update over 20 ms, any input (key/mouse **press**) that takes over 25 ms to reach the screen, and an input → present summary at exit. `OXIDE_TRACE_FRAMES=1` logs every step (input, redraw request, frame and damage, present, timers, wakes) with timestamps.
 - **Action bench:** `OXIDE_BENCH_ACTIONS=moveRight,moveLeft OXIDE_BENCH_SECS=5` (any `KitWindow` app) performs those actions one per frame through the key path and prints frame stats plus a per-phase breakdown. `editor-spike --bench-drag` times drag selection headlessly.

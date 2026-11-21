@@ -797,6 +797,33 @@ The result is **0 differing pixels of 3.6M**. Damage was 4 rects covering **4.5%
   - stale binaries (run `cargo build --release --workspace` after host changes).
 - **Next:** Chris runs the case that lags with `OXIDE_TRACE_STALLS=1 OXIDE_TRACE_FRAMES=1` and shares the output.
 
+### D-067 · The "lag" was a damage bug: moves within a line repainted nothing (supersedes D-066's open question)
+- **Bug:** the editor decides what to repaint by comparing a `ViewState` snapshot before and after each event or action. The snapshot held the caret's **line** and the selection's **lines**, not the caret offset or the selection range. So moving the caret within a line, or extending a selection along a line, compared equal and **repainted nothing**:
+  - the screen kept the old caret and selection until something else repainted that area, usually the caret-blink timer, up to 500 ms later;
+  - several presses' movement appeared at once;
+  - vertical moves change the line, so they were fine.
+
+  That's exactly Chris's report: "lag", the caret "eventually" moving, and fewer places than presses.
+- **Fix:** `ViewState` also records the exact caret and selection (chars). The rows to repaint were already computed from the lines, so a move within a line now repaints that one row (1.8% of the window).
+- **Verified:**
+  - `editor-spike --verify-partial` gained 51 steps: a click, 20 × ⇧→, 20 × →, 10 × ←, each one frame. Before the fix those frames repainted **0 rects**, with 220 to 6000+ differing pixels building up; after it, all are pixel-exact;
+  - a unit test (`moves_within_a_line_count_as_visible_changes`) guards the snapshot.
+- **Why it took a while (honest account):**
+  - every timing tool reported a fast frame after each key, because there *was* damage: the status bar's `line:col` label. "A frame was presented quickly" isn't "the right pixels changed";
+  - the pixel verifier had no single-character horizontal steps;
+  - wrong theories, tested and abandoned (the experiment switches are removed again):
+    1. key releases and pointer moves counted as "inputs" made latency look like 85–500 ms;
+    2. key auto-repeat throttled by the input method: Chris was tapping, and there were no repeat events at all;
+    3. ProMotion idle refresh and present-in-transaction;
+  - what found it: Chris's physical-keyboard log (`OXIDE_LOG_ACTIONS`, which now also prints raw key events) showed every press reaching the editor and being **handled**. That moved the search from input to damage, where the verifier showed it at once.
+- **Kept from the investigation:**
+  - `OXIDE_TRACE_STALLS` (stalls; key-press → present now counts **key presses only**; auto-repeat intervals as delivered);
+  - `OXIDE_TRACE_FRAMES`;
+  - `OXIDE_BENCH_ACTIONS`;
+  - `editor-spike --bench-drag`;
+  - raw key logging.
+- **Rule:** a widget's change snapshot must contain *everything its drawing depends on*. Verifiers should include the smallest possible steps (one character, one pixel), not just big ones.
+
 ---
 
 ## Plugins (spike 5)
@@ -939,6 +966,7 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - [x] rust-analyzer over LSP measured: as fast as in-process for editing (D-065, user)
 - [ ] LSP client as the editor's analysis backend in `editor-spike` (rust-analyzer on the Axum fixture) (D-065)
 - [x] rust-analyzer memory on a typical project: ~1 GB (D-064, D-065)
+- [x] Editor "lag" on horizontal caret/selection moves: a damage bug, fixed (D-067)
 - [ ] Later (Chris, D-062): ecosystem-mode system (an ADR, Phase 1)
 - [ ] Later (Chris, D-061): design system + public component API for plugins (an ADR)
 - [x] Native menu bar from actions with muda (D-057, user)

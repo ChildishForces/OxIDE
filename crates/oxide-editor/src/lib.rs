@@ -56,6 +56,11 @@ struct ViewState {
     line_count: usize,
     caret_line: usize,
     sel_lines: Option<(usize, usize)>,
+    /// Exact caret and selection (chars). Lines alone miss moves within a
+    /// line: horizontal caret moves and selections along a line repainted
+    /// nothing (D-067).
+    caret: usize,
+    sel: (usize, usize),
     scroll: (f32, f32),
     preedit: Option<Preedit>,
     hover: Option<usize>,
@@ -317,6 +322,8 @@ impl EditorView {
             line_count: self.buffer.line_count(),
             caret_line: line(self.buffer.caret()),
             sel_lines: (!sel.is_empty()).then(|| (line(sel.start), line(sel.end))),
+            caret: self.buffer.caret(),
+            sel: (sel.start, sel.end),
             scroll: (self.scroll_x, self.scroll_y),
             preedit: self.preedit.clone(),
             hover: self.hover,
@@ -1082,6 +1089,22 @@ mod tests {
         e.bounds = Rect::new(0.0, 0.0, 800.0, 600.0);
         e.char_w = 8.0;
         e
+    }
+
+    #[test]
+    fn moves_within_a_line_count_as_visible_changes() {
+        // D-067: the change snapshot tracked lines only, so a horizontal
+        // caret move or a selection along one line repainted nothing.
+        let mut e = editor("let value = 42;\n");
+        let before = e.state();
+        e.command(&oxide_ui::kit::actions::MOVE_RIGHT);
+        assert!(e.state() != before, "caret moved within the line");
+        let before = e.state();
+        e.command(&oxide_ui::kit::actions::MOVE_RIGHT_SEL);
+        assert!(e.state() != before, "selection grew within the line");
+        let before = e.state();
+        e.command(&oxide_ui::kit::actions::MOVE_RIGHT_SEL);
+        assert!(e.state() != before, "selection grew again on the same line");
     }
 
     #[test]

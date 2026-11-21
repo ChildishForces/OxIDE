@@ -311,6 +311,21 @@ impl<D: WindowDelegate> View for KitWindow<D> {
     }
 
     fn event(&mut self, cx: &mut Cx, event: &WindowEvent) {
+        if self.log_actions {
+            match event {
+                WindowEvent::KeyboardInput {
+                    event: k,
+                    is_synthetic,
+                    ..
+                } => eprintln!(
+                    "raw {:?} {:?} {:?} repeat={} text={:?} synthetic={is_synthetic}",
+                    k.state, k.logical_key, k.physical_key, k.repeat, k.text
+                ),
+                WindowEvent::Ime(ime) => eprintln!("raw ime {ime:?}"),
+                WindowEvent::ModifiersChanged(m) => eprintln!("raw modifiers {:?}", m.state()),
+                _ => {}
+            }
+        }
         let handled = match event {
             WindowEvent::ModifiersChanged(m) => {
                 self.tree.modifiers = m.state();

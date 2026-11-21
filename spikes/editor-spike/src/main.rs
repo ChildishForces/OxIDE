@@ -1115,6 +1115,40 @@ mod verify {
                 }),
             ),
         ];
+        // Chris's report (D-067): runs of single-character caret and
+        // selection steps along a line, one frame each.
+        let mut steps = steps;
+        steps.push((
+            "click mid-line for the runs",
+            Box::new(move |t: &mut WidgetTree| {
+                t.mouse_down((ef.x + 120.0, line_y(8.0)), MouseButton::Left, 1);
+                t.mouse_up((ef.x + 120.0, line_y(8.0)), MouseButton::Left);
+            }),
+        ));
+        for _ in 0..20 {
+            steps.push((
+                "shift+right (run of 20)",
+                Box::new(|t: &mut WidgetTree| {
+                    t.perform_action(&oxide_ui::kit::actions::MOVE_RIGHT_SEL);
+                }),
+            ));
+        }
+        for _ in 0..20 {
+            steps.push((
+                "right (run of 20)",
+                Box::new(|t: &mut WidgetTree| {
+                    t.perform_action(&oxide_ui::kit::actions::MOVE_RIGHT);
+                }),
+            ));
+        }
+        for _ in 0..10 {
+            steps.push((
+                "left (run of 10)",
+                Box::new(|t: &mut WidgetTree| {
+                    t.perform_action(&oxide_ui::kit::actions::MOVE_LEFT);
+                }),
+            ));
+        }
 
         let mut ok = true;
         println!("== editor-spike partial-redraw verification ==");
