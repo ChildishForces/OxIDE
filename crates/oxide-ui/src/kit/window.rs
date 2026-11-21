@@ -83,6 +83,48 @@ pub struct KitWindow<D: WindowDelegate = ()> {
     ime_rect: Option<Rect>,
     /// `(when, rects)` of recent repaints (`None` = full), for stats.
     pub repaints: Vec<(Instant, Option<Vec<Rect>>)>,
+    /// `OXIDE_BENCH_ACTIONS`: performs actions every frame and profiles.
+    bench: Option<ActionBench>,
+}
+
+/// `OXIDE_BENCH_ACTIONS=moveRight,moveLeft OXIDE_BENCH_SECS=5`: perform
+/// the listed actions in turn, one per frame, through the same path as a
+/// key press (`perform_action` + `after_event`), then print frame stats
+/// and a per-phase breakdown and exit. For finding input lag without
+/// injecting keys into the OS.
+struct ActionBench {
+    actions: Vec<Action>,
+    next: usize,
+    secs: f32,
+    start: Option<Instant>,
+    skip: usize,
+    /// Per frame, ms: [action + after_event, will_draw, layout, paint].
+    phases: Vec<[f32; 4]>,
+    pending_action_ms: f32,
+}
+
+impl ActionBench {
+    fn from_env() -> Option<Self> {
+        let list = std::env::var("OXIDE_BENCH_ACTIONS").ok()?;
+        let actions: Vec<Action> = list
+            .split(',')
+            .filter(|s| !s.is_empty())
+            .map(|s| Action(s.trim().to_string().into()))
+            .collect();
+        let secs = std::env::var("OXIDE_BENCH_SECS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(5.0);
+        (!actions.is_empty()).then_some(Self {
+            actions,
+            next: 0,
+            secs,
+            start: None,
+            skip: 0,
+            phases: Vec::new(),
+            pending_action_ms: 0.0,
+        })
+    }
 }
 
 impl<D: WindowDelegate> KitWindow<D> {
@@ -102,6 +144,7 @@ impl<D: WindowDelegate> KitWindow<D> {
             ime_allowed: false,
             ime_rect: None,
             repaints: Vec::new(),
+            bench: ActionBench::from_env(),
         }
     }
 
@@ -210,7 +253,8 @@ impl<D: WindowDelegate> View for KitWindow<D> {
             self.validate_menu();
         }
         let driving = self.delegate.update(&mut self.tree, cx, dt);
-        let animating = self.tree.update(dt) || driving;
+        let benching = self.bench_step(cx);
+        let animating = self.tree.update(dt) || driving || benching;
         super::view::flush(&mut self.tree);
         self.sync_ime(cx);
         if self.tree.take_accessibility_dirty() {
@@ -220,12 +264,23 @@ impl<D: WindowDelegate> View for KitWindow<D> {
     }
 
     fn paint(&mut self, cx: &mut PaintCx, ui: &Cx) {
+        let t0 = Instant::now();
         self.delegate.will_draw(&mut self.tree, ui);
+        let t1 = Instant::now();
         if cx.full {
             self.tree.invalidate_all();
         }
         self.tree.layout(cx.size, cx.scale, cx.text);
+        let t2 = Instant::now();
         let regions = self.tree.paint(cx.scene, cx.text);
+        if let Some(b) = self.bench.as_mut()
+            && b.start.is_some()
+        {
+            let ms = |a: Instant, b: Instant| (b - a).as_secs_f32() * 1000.0;
+            let action = std::mem::take(&mut b.pending_action_ms);
+            b.phases
+                .push([action, ms(t0, t1), ms(t1, t2), ms(t2, Instant::now())]);
+        }
         let drew = regions.as_ref().is_none_or(|r| !r.is_empty());
         if drew {
             self.repaints.push((Instant::now(), regions.clone()));
@@ -380,6 +435,80 @@ impl<D: WindowDelegate> View for KitWindow<D> {
 }
 
 impl<D: WindowDelegate> KitWindow<D> {
+    /// One `OXIDE_BENCH_ACTIONS` step. Returns true while benching.
+    fn bench_step(&mut self, cx: &mut Cx) -> bool {
+        let Some(mut b) = self.bench.take() else {
+            return false;
+        };
+        let start = *b.start.get_or_insert_with(|| {
+            // A window launched from a shell isn't visible until focused.
+            cx.window.focus_window();
+            Instant::now()
+        });
+        if b.skip == 0 {
+            b.skip = cx.timer.intervals.len().max(1);
+        }
+        if start.elapsed().as_secs_f32() >= b.secs {
+            let iv = &cx.timer.intervals[b.skip.min(cx.timer.intervals.len())..];
+            let cpu = &cx.timer.cpu[b.skip.min(cx.timer.cpu.len())..];
+            let (i, c) = (
+                crate::stats::Summary::of(iv),
+                crate::stats::Summary::of(cpu),
+            );
+            println!(
+                "== action bench: {} for {:.0} s ==",
+                b.actions
+                    .iter()
+                    .map(Action::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                b.secs
+            );
+            println!(
+                "frames {} · interval p50 {:.2} p99 {:.2} max {:.2} ms · dropped {} (refresh {:.2} ms)",
+                i.count,
+                i.p50,
+                i.p99,
+                i.max,
+                crate::stats::dropped_frames(iv, cx.refresh_ms),
+                cx.refresh_ms
+            );
+            println!(
+                "frame CPU (build + encode): mean {:.2} p95 {:.2} p99 {:.2} max {:.2} ms",
+                c.mean, c.p95, c.p99, c.max
+            );
+            for (k, name) in [
+                "action + after_event",
+                "delegate will_draw",
+                "layout",
+                "paint (scene)",
+            ]
+            .iter()
+            .enumerate()
+            {
+                let v: Vec<f32> = b.phases.iter().map(|p| p[k]).collect();
+                let s = crate::stats::Summary::of(&v);
+                println!(
+                    "  {name:<22} mean {:.3} p95 {:.3} max {:.3} ms",
+                    s.mean, s.p95, s.max
+                );
+            }
+            cx.exit();
+            return false;
+        }
+        let action = b.actions[b.next % b.actions.len()].clone();
+        b.next += 1;
+        let t = Instant::now();
+        let handled = self.perform_action(cx, &action);
+        for a in self.tree.take_pending_actions() {
+            self.perform_action(cx, &a);
+        }
+        self.after_event(cx, handled);
+        b.pending_action_ms += t.elapsed().as_secs_f32() * 1000.0;
+        self.bench = Some(b);
+        true
+    }
+
     /// Bookkeeping after anything that may have changed state.
     fn after_event(&mut self, cx: &mut Cx, handled: bool) {
         // Declarative views whose state changed re-render now (ADR 0003),

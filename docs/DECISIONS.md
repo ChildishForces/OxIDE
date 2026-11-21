@@ -770,6 +770,33 @@ The result is **0 differing pixels of 3.6M**. Damage was 4 rects covering **4.5%
   - memory when several language servers run at once;
   - Windows (pipes, process lifetime).
 
+### D-066 · Investigating "lag when selecting text or moving the caret horizontally" (Chris): not reproduced yet; tooling added
+- **Report (Chris):** serious lag when selecting text or moving the caret horizontally.
+- **Tooling added:**
+  - `OXIDE_BENCH_ACTIONS` / `OXIDE_BENCH_SECS` in `KitWindow`: actions one per frame through the key path, with a per-phase profile;
+  - input → present latency in the host (`OXIDE_TRACE_STALLS`);
+  - a step-by-step frame trace (`OXIDE_TRACE_FRAMES`);
+  - accessibility updates are timed as possible stalls;
+  - `editor-spike --bench-drag`.
+- **Measured in `editor-spike` (this Mac, 120 Hz):**
+
+  | Path | Result |
+  |---|---|
+  | One action per frame, 4 s: caret right | frame CPU p99 1.5 ms, max 2.2 ms; layout mean 0.17 ms; paint mean 0.09 ms |
+  | Selection right | frame CPU p99 1.3 ms |
+  | Caret down | frame CPU p99 2.0 ms |
+  | Real key presses via System Events (guarded: frontmost checked before every key), 64 presses, 4 slow plus 60 shift+right at 50/s | input → present p50 0.9, p99 5.8, max 8.9 ms |
+  | Drag selection (headless, 300 events) | ~2 µs per event, ~2 µs layout + paint, mean repaint 0.1% |
+
+- **A false lead, corrected:** the first latency numbers (p95 85 ms) counted key **releases**, which draw nothing, so their latency ran until the next caret-blink frame. Only presses count now.
+- **Not yet covered:**
+  - a physical keyboard's auto-repeat;
+  - real mouse drags (not injected, to avoid moving Chris's pointer);
+  - other spikes (kit-spike's text fields);
+  - long lines that scroll horizontally;
+  - stale binaries (run `cargo build --release --workspace` after host changes).
+- **Next:** Chris runs the case that lags with `OXIDE_TRACE_STALLS=1 OXIDE_TRACE_FRAMES=1` and shares the output.
+
 ---
 
 ## Plugins (spike 5)

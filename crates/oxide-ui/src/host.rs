@@ -29,6 +29,21 @@ fn trace_stalls() -> bool {
     *ON.get_or_init(|| std::env::var_os("OXIDE_TRACE_STALLS").is_some())
 }
 
+/// `OXIDE_TRACE_FRAMES=1`: log each step of the frame loop with a
+/// timestamp (input, redraw request, frame, damage, present).
+fn trace_frames() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("OXIDE_TRACE_FRAMES").is_some())
+}
+
+fn trace(what: std::fmt::Arguments) {
+    if trace_frames() {
+        static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        let t = START.get_or_init(Instant::now).elapsed().as_secs_f64() * 1000.0;
+        eprintln!("{t:9.2} ms  {what}");
+    }
+}
+
 fn report_stall(what: &str, since: Instant) {
     let d = since.elapsed();
     if d > STALL && trace_stalls() {
@@ -226,6 +241,10 @@ struct Host<V: View> {
     /// An animating frame had nothing to present, so it didn't wait for
     /// vsync: don't start the next one before this (one refresh later).
     paced_until: Option<Instant>,
+    /// When the oldest input not yet shown on screen arrived, and the
+    /// input-to-present latencies measured so far (`OXIDE_TRACE_STALLS`).
+    input_at: Option<Instant>,
+    input_latency: Vec<f32>,
     /// Region re-rendered by the last presented frame (for stats/debug).
     pub(crate) last_damage: Option<Vec<oxide_render::Rect>>,
 }
@@ -249,6 +268,8 @@ pub fn run<V: View>(view: V, options: HostOptions) {
         backbuffer_valid: false,
         resizing_until: None,
         paced_until: None,
+        input_at: None,
+        input_latency: Vec::new(),
         last_damage: None,
     };
     event_loop.run_app(&mut host).expect("run app");
@@ -415,6 +436,7 @@ impl<V: View> Host<V> {
             None
         };
         let build = start.elapsed();
+        let damage_rects = damage.as_ref().map(Vec::len);
 
         // Retained views: re-render only the damaged region into the back
         // buffer. Nothing damaged and nothing pending means no GPU work and
@@ -475,6 +497,10 @@ impl<V: View> Host<V> {
                 gfx.present_pending = true;
                 self.last_damage = damage;
             }
+            trace(format_args!(
+                "frame: damage {:?}, present pending {}",
+                damage_rects, gfx.present_pending
+            ));
             if !gfx.present_pending {
                 // Nothing to show, so no vsync wait: pace the animation to
                 // the display instead of spinning (D-060).
@@ -544,13 +570,25 @@ impl<V: View> Host<V> {
         }
         cx.window.pre_present_notify();
         gfx.gpu.queue.present(texture);
+        trace(format_args!("present"));
         cx.timer
             .record(build + Duration::from_secs_f32(encode_ms / 1000.0));
+        if let Some(at) = self.input_at.take()
+            && trace_stalls()
+        {
+            let ms = at.elapsed().as_secs_f32() * 1000.0;
+            self.input_latency.push(ms);
+            if ms > 25.0 {
+                report_stall("input → present", at);
+            }
+        }
 
         if cx.a11y_dirty {
             cx.a11y_dirty = false;
             let view = &mut self.view;
+            let t = Instant::now();
             gfx.adapter.update_if_active(|| view.accessibility(cx));
+            report_stall("accessibility update", t);
         }
     }
 
@@ -563,6 +601,7 @@ impl<V: View> Host<V> {
         }
         if cx.redraw && !self.occluded {
             cx.redraw = false;
+            trace(format_args!("request_redraw"));
             cx.window.request_redraw();
         }
     }
@@ -577,6 +616,23 @@ impl<V: View> ApplicationHandler<UiEvent> for Host<V> {
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         let t = Instant::now();
+        // Inputs that should show on screen: presses, not releases.
+        let input = match &event {
+            WindowEvent::KeyboardInput { event: k, .. } => k.state.is_pressed(),
+            WindowEvent::MouseInput { state, .. } => state.is_pressed(),
+            WindowEvent::MouseWheel { .. } | WindowEvent::Ime(_) => true,
+            WindowEvent::CursorMoved { .. } => trace_stalls(),
+            _ => false,
+        };
+        if input && self.input_at.is_none() {
+            self.input_at = Some(t);
+        }
+        if input || matches!(event, WindowEvent::RedrawRequested) {
+            trace(format_args!(
+                "event {}",
+                format!("{event:?}").chars().take(60).collect::<String>()
+            ));
+        }
         let name =
             trace_stalls().then(|| format!("{event:?}").chars().take(40).collect::<String>());
         self.window_event_inner(event_loop, id, event);
@@ -587,6 +643,10 @@ impl<V: View> ApplicationHandler<UiEvent> for Host<V> {
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UiEvent) {
         let t = Instant::now();
+        trace(format_args!(
+            "user event {}",
+            format!("{event:?}").chars().take(40).collect::<String>()
+        ));
         let name =
             trace_stalls().then(|| format!("{event:?}").chars().take(40).collect::<String>());
         self.user_event_inner(event_loop, event);
@@ -601,6 +661,16 @@ impl<V: View> ApplicationHandler<UiEvent> for Host<V> {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.about_to_wait_inner(event_loop);
+    }
+
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        if trace_stalls() && !self.input_latency.is_empty() {
+            let s = crate::stats::Summary::of(&self.input_latency);
+            eprintln!(
+                "input → present: {} inputs, p50 {:.1} p95 {:.1} p99 {:.1} max {:.1} ms",
+                s.count, s.p50, s.p95, s.p99, s.max
+            );
+        }
     }
 }
 
@@ -738,6 +808,7 @@ impl<V: View> Host<V> {
         match self.redraw_at {
             Some(at) if !self.animating => {
                 if Instant::now() >= at {
+                    trace(format_args!("timed redraw due"));
                     self.redraw_at = None;
                     if let Some(cx) = self.cx.as_mut() {
                         cx.redraw = true;
@@ -757,6 +828,7 @@ impl<V: View> Host<V> {
             if let Some(at) = self.paced_until.take() {
                 event_loop.set_control_flow(ControlFlow::WaitUntil(at));
             } else if let Some(cx) = self.cx.as_mut() {
+                trace(format_args!("animating: next frame"));
                 cx.redraw = true;
             }
         }

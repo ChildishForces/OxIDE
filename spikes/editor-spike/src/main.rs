@@ -656,12 +656,14 @@ fn main() {
     let mut path = None;
     let mut snapshot = None;
     let mut verify = false;
+    let mut bench_drag = false;
     let mut bench_secs: Option<f32> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--snapshot" => snapshot = args.next().map(PathBuf::from),
             "--verify-partial" => verify = true,
+            "--bench-drag" => bench_drag = true,
             "--bench-slide" => {
                 bench_secs = Some(args.next().and_then(|s| s.parse().ok()).unwrap_or(10.0))
             }
@@ -709,6 +711,10 @@ fn main() {
         text.lines().count()
     );
     let ui = build_ui(editor, project);
+    if bench_drag {
+        drag_bench(ui.tree, ui.editor);
+        return;
+    }
     if verify {
         let ok = verify::run(ui.tree, ui.editor);
         std::process::exit(if ok { 0 } else { 1 });
@@ -1231,4 +1237,60 @@ mod verify {
         }
         ok
     }
+}
+
+/// `--bench-drag`: headless timing of mouse-drag selection through the
+/// tree (press, 300 drags along and across lines, release), each followed
+/// by layout and scene painting, as `KitWindow` does per event.
+fn drag_bench(mut tree: WidgetTree, editor: WidgetId) {
+    use oxide_render::{Scene, TextSystem};
+    use winit::event::MouseButton;
+    let mut text = TextSystem::new();
+    let mut scene = Scene::new(2.0);
+    let size = (1280.0, 860.0);
+    tree.layout(size, 2.0, &mut text);
+    tree.paint(&mut scene, &mut text);
+    let f = tree.frame(editor);
+    let (x0, y0) = (f.x + 80.0, f.y + 200.0);
+    tree.mouse_down((x0, y0), MouseButton::Left, 1);
+    let mut event_ms = Vec::new();
+    let mut frame_ms = Vec::new();
+    let mut damage_area = Vec::new();
+    for i in 0..300 {
+        let t = Instant::now();
+        // Mostly horizontal, drifting down a line every 50 events.
+        let pos = (
+            x0 + (i % 100) as f32 * 6.0,
+            y0 + (i / 50) as f32 * oxide_editor::LINE_HEIGHT,
+        );
+        tree.mouse_moved(pos);
+        oxide_ui::kit::view::flush(&mut tree);
+        event_ms.push(t.elapsed().as_secs_f32() * 1000.0);
+        let t = Instant::now();
+        tree.layout(size, 2.0, &mut text);
+        scene.clear(2.0);
+        let damage = tree.paint(&mut scene, &mut text);
+        frame_ms.push(t.elapsed().as_secs_f32() * 1000.0);
+        let area: f32 = damage.map_or(size.0 * size.1, |d| d.iter().map(|r| r.w * r.h).sum());
+        damage_area.push(area / (size.0 * size.1) * 100.0);
+    }
+    tree.mouse_up((x0, y0), MouseButton::Left);
+    let (e, f, a) = (
+        oxide_ui::stats::Summary::of(&event_ms),
+        oxide_ui::stats::Summary::of(&frame_ms),
+        oxide_ui::stats::Summary::of(&damage_area),
+    );
+    println!("== editor-spike drag bench (300 drag events, headless) ==");
+    println!(
+        "event handling: mean {:.3} p99 {:.3} max {:.3} ms",
+        e.mean, e.p99, e.max
+    );
+    println!(
+        "layout + paint: mean {:.3} p99 {:.3} max {:.3} ms",
+        f.mean, f.p99, f.max
+    );
+    println!(
+        "repainted area: mean {:.1}% p99 {:.1}% max {:.1}%",
+        a.mean, a.p99, a.max
+    );
 }
