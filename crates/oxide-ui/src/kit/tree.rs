@@ -222,6 +222,13 @@ impl WidgetTree {
         self.node_mut(id)?.widget.as_deref_mut()
     }
 
+    /// Typed access without marking anything dirty: for widgets that work
+    /// out their own damage (e.g. the editor, which repaints only the lines
+    /// whose diagnostics changed). Call `invalidate` with what changed.
+    pub fn get_mut_quiet<T: Widget>(&mut self, id: WidgetId) -> Option<&mut T> {
+        self.widget_mut(id)?.as_any_mut().downcast_mut::<T>()
+    }
+
     /// Typed access to a widget. Marks it as needing layout and display,
     /// since the caller is presumably about to change it.
     pub fn get_mut<T: Widget>(&mut self, id: WidgetId) -> Option<&mut T> {
@@ -671,9 +678,12 @@ impl WidgetTree {
         let bbox = rects.iter().copied().reduce(union).unwrap();
         scene.push_clip(bbox);
         let mut timers = std::mem::take(&mut self.timers);
-        self.draw_node(root, &rects, scene, text, &mut timers);
+        let mut rect_timers = std::mem::take(&mut self.rect_timers);
+        self.draw_node(root, &rects, scene, text, &mut timers, &mut rect_timers);
         timers.append(&mut self.timers);
         self.timers = timers;
+        rect_timers.append(&mut self.rect_timers);
+        self.rect_timers = rect_timers;
         scene.pop_clip();
         regions
     }
@@ -685,6 +695,7 @@ impl WidgetTree {
         scene: &mut Scene,
         text: &mut TextSystem,
         timers: &mut Vec<(Instant, WidgetId)>,
+        rect_timers: &mut Vec<(Instant, Rect)>,
     ) {
         let Some(node) = self.node_mut(id) else {
             return;
@@ -711,6 +722,7 @@ impl WidgetTree {
             window_focused: self.window_focused,
             id,
             timers,
+            rect_timers,
         };
         widget.draw(&mut cx);
         let children = {
@@ -719,7 +731,7 @@ impl WidgetTree {
             node.children.clone()
         };
         for c in children {
-            self.draw_node(c, regions, scene, text, timers);
+            self.draw_node(c, regions, scene, text, timers, rect_timers);
         }
         if clips {
             scene.pop_clip();

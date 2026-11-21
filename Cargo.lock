@@ -1044,8 +1044,10 @@ dependencies = [
  "oxide-render",
  "oxide-text",
  "oxide-ui",
+ "pollster",
  "rayon",
  "salsa",
+ "wgpu",
  "winit",
 ]
 
@@ -2490,10 +2492,12 @@ dependencies = [
 name = "oxide-editor"
 version = "0.0.0"
 dependencies = [
+ "accesskit",
  "arboard",
  "oxide-render",
  "oxide-text",
  "oxide-ui",
+ "taffy",
  "winit",
 ]
 

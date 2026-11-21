@@ -1,4 +1,4 @@
-//! The code editor component (Phase 0 prototype).
+//! The code editor component, as a `kit` widget (ADR 0001).
 //!
 //! Paints a [`Buffer`] with a gutter, syntax colors, selection, caret,
 //! inline IME preedit, diagnostics (wavy underlines, error stripe, hover
@@ -6,8 +6,13 @@
 //! shortcuts. Analysis results arrive from outside via
 //! [`EditorView::set_diagnostics`]; the view never runs analysis itself
 //! (DECISIONS.md D-033).
+//!
+//! Damage is precise (D-049): each event compares what it changed and
+//! invalidates only those rows. Typing repaints the edited line, moving the
+//! caret repaints two lines, the caret blink repaints only the caret, and
+//! new diagnostics repaint only the lines whose problems changed.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::path::PathBuf;
@@ -16,10 +21,11 @@ use std::time::{Duration, Instant};
 use oxide_render::{Color, Quad, Rect, ShapedLine, TextStyle};
 use oxide_text::{Buffer, Motion};
 use oxide_ui::anim::Momentum;
+use oxide_ui::kit::{AccessCx, DrawCx, Event, EventCx, MeasureCx, Widget};
 use oxide_ui::text_input::Preedit;
-use oxide_ui::{Cx, PaintCx, theme};
-use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
-use winit::keyboard::{Key, ModifiersState, NamedKey};
+use oxide_ui::theme;
+use winit::event::Ime;
+use winit::keyboard::{Key, NamedKey};
 
 pub mod highlight;
 
@@ -30,6 +36,8 @@ const ERROR_STRIPE: Color = Color::hex(0x9e2927);
 const SCROLLBAR: Color = Color::rgba(1.0, 1.0, 1.0, 0.12);
 /// IntelliJ's default caret blink period.
 const BLINK: Duration = Duration::from_millis(500);
+/// Width of the scrollbar / error-stripe track on the right.
+const TRACK: f32 = 12.0;
 
 /// A problem to underline. Positions are byte offsets within the line.
 #[derive(Clone, Debug, PartialEq)]
@@ -41,6 +49,18 @@ pub struct EditorDiagnostic {
 }
 
 pub type Highlighter = Box<dyn Fn(&str) -> Vec<(Range<usize>, Color)>>;
+
+/// What the view looked like, for working out what an event changed.
+#[derive(Clone, PartialEq)]
+struct ViewState {
+    version: u64,
+    line_count: usize,
+    caret_line: usize,
+    sel_lines: Option<(usize, usize)>,
+    scroll: (f32, f32),
+    preedit: Option<Preedit>,
+    hover: Option<usize>,
+}
 
 pub struct EditorView {
     pub buffer: Buffer,
@@ -61,9 +81,6 @@ pub struct EditorView {
     char_w: f32,
     preedit: Option<Preedit>,
     bounds: Rect,
-    modifiers: ModifiersState,
-    dragging: bool,
-    last_click: Option<(Instant, usize, u8)>,
     clipboard: Option<arboard::Clipboard>,
     /// Caret rectangle from the last paint (logical px), for IME placement.
     pub caret_rect: Rect,
@@ -71,7 +88,14 @@ pub struct EditorView {
     /// Caret blink phase starts here; reset by input so the caret is solid
     /// while typing.
     blink_epoch: Instant,
-    window_focused: bool,
+    /// Last mouse position over the editor (for diagnostic tooltips).
+    mouse: Option<(f32, f32)>,
+    /// Diagnostic hitboxes from the last paint: (underline rect, index).
+    diag_hitboxes: Vec<(Rect, usize)>,
+    /// Diagnostic whose tooltip is showing, and where it was drawn.
+    hover: Option<usize>,
+    tooltip_rect: Option<Rect>,
+    dragging: bool,
 }
 
 fn hash(s: &str) -> u64 {
@@ -102,14 +126,15 @@ impl EditorView {
             char_w: 7.8,
             preedit: None,
             bounds: Rect::default(),
-            modifiers: ModifiersState::empty(),
-            dragging: false,
-            last_click: None,
             clipboard: arboard::Clipboard::new().ok(),
             caret_rect: Rect::default(),
             status: None,
             blink_epoch: Instant::now(),
-            window_focused: true,
+            mouse: None,
+            diag_hitboxes: Vec::new(),
+            hover: None,
+            tooltip_rect: None,
+            dragging: false,
         }
     }
 
@@ -121,8 +146,38 @@ impl EditorView {
         &self.diagnostics
     }
 
-    pub fn set_diagnostics(&mut self, diagnostics: Vec<EditorDiagnostic>) {
+    /// Replace the diagnostics. Returns the rects that need repainting:
+    /// rows whose problems changed, plus the error stripe. Use with
+    /// `WidgetTree::get_mut_quiet` and `invalidate`.
+    pub fn set_diagnostics(&mut self, diagnostics: Vec<EditorDiagnostic>) -> Vec<Rect> {
+        let by_line = |ds: &[EditorDiagnostic]| {
+            let mut m: HashMap<usize, Vec<(usize, usize, String)>> = HashMap::new();
+            for d in ds {
+                m.entry(d.line)
+                    .or_default()
+                    .push((d.start, d.end, d.message.clone()));
+            }
+            m
+        };
+        let (old, new) = (by_line(&self.diagnostics), by_line(&diagnostics));
+        let changed: HashSet<usize> = old
+            .keys()
+            .chain(new.keys())
+            .copied()
+            .filter(|l| old.get(l) != new.get(l))
+            .collect();
+        let mut rects: Vec<Rect> = changed.iter().map(|&l| self.row_rect(l)).collect();
+        // Only the error-stripe marks for those lines, not the whole track:
+        // a full-height track rect would merge with every row rect.
+        rects.extend(changed.iter().map(|&l| self.stripe_mark(l)));
+        if !changed.is_empty() {
+            if let Some(t) = self.tooltip_rect.take() {
+                rects.push(t);
+            }
+            self.hover = None;
+        }
         self.diagnostics = diagnostics;
+        rects
     }
 
     fn gutter_width(&self) -> f32 {
@@ -145,7 +200,7 @@ impl EditorView {
     }
 
     /// Horizontal scrolling only exists when the longest line overflows the
-    /// viewport, and stops a little past its end.
+    /// viewport, and stops a little past its end (D-039).
     fn max_scroll_x(&self) -> f32 {
         let widest = self.buffer.longest_line_chars() as f32 * self.char_w;
         (widest + 2.0 * self.char_w - self.text_viewport_width()).max(0.0)
@@ -158,30 +213,99 @@ impl EditorView {
         }
     }
 
-    /// Advance momentum scrolling; true while moving.
-    pub fn update(&mut self, dt: f32) -> bool {
-        let d = self.momentum.step(dt);
-        self.scroll_by(0.0, d);
-        self.momentum.velocity != 0.0
+    /// The full-width row of `line` (window px). Full width because the
+    /// current-line highlight and selection run under the scrollbar track.
+    fn row_rect(&self, line: usize) -> Rect {
+        let b = self.bounds;
+        let y = b.y + line as f32 * LINE_HEIGHT - self.scroll_y;
+        Rect::new(b.x, y, b.w, LINE_HEIGHT).intersect(&b)
     }
 
-    fn shaped(&mut self, cx: &mut PaintCx, line: usize) -> ShapedLine {
-        let text = self.buffer.line(line);
-        let key = hash(&text);
-        if let Some(s) = self.lines.get(&key) {
-            return s.clone();
+    /// From `line`'s row to the bottom of the view.
+    fn rows_from(&self, line: usize) -> Rect {
+        let b = self.bounds;
+        let y = (b.y + line as f32 * LINE_HEIGHT - self.scroll_y).max(b.y);
+        Rect::new(b.x, y, b.w, (b.y + b.h - y).max(0.0))
+    }
+
+    /// The error-stripe mark for `line` (with a pixel of slack).
+    fn stripe_mark(&self, line: usize) -> Rect {
+        let track = self.track_rect();
+        let y = track.y + line as f32 / self.buffer.line_count() as f32 * track.h;
+        Rect::new(track.x, y - 1.0, TRACK, 5.0)
+    }
+
+    fn track_rect(&self) -> Rect {
+        let b = self.bounds;
+        Rect::new(b.x + b.w - TRACK, b.y, TRACK, b.h)
+    }
+
+    fn state(&self) -> ViewState {
+        let line = |c| self.buffer.char_to_line_col(c).0;
+        let sel = self.buffer.sel.range();
+        ViewState {
+            version: self.buffer.version,
+            line_count: self.buffer.line_count(),
+            caret_line: line(self.buffer.caret()),
+            sel_lines: (!sel.is_empty()).then(|| (line(sel.start), line(sel.end))),
+            scroll: (self.scroll_x, self.scroll_y),
+            preedit: self.preedit.clone(),
+            hover: self.hover,
         }
-        let spans = (self.highlight)(&text);
-        let shaped = cx
-            .text
-            .shape_line(&text, &spans, theme::TEXT, &self.style, cx.scale);
-        self.lines.insert(key, shaped.clone());
-        shaped
     }
 
-    /// Byte offset → x (logical px, relative to the text origin) on `line`.
-    fn x_at(&mut self, cx: &mut PaintCx, line: usize, byte: usize) -> f32 {
-        self.shaped(cx, line).x_for_byte(byte) / cx.scale
+    /// Invalidate exactly what changed between `before` and now.
+    fn invalidate_changes(&mut self, cx: &mut EventCx, before: &ViewState, edited_line: usize) {
+        let after = self.state();
+        if after == before.clone() {
+            return;
+        }
+        let digits = |n: usize| n.to_string().len().max(3);
+        if after.scroll != before.scroll || digits(after.line_count) != digits(before.line_count) {
+            // Everything moved (or the gutter changed width).
+            cx.set_needs_display();
+            return;
+        }
+        if after.line_count != before.line_count {
+            // Lines below the edit shifted, and the scrollbar/stripe moved.
+            let from = edited_line.min(before.caret_line).min(after.caret_line);
+            cx.set_needs_display_in(self.rows_from(from));
+            cx.set_needs_display_in(self.track_rect());
+        }
+        let mut rows: Vec<usize> = vec![before.caret_line, after.caret_line];
+        if after.version != before.version {
+            rows.push(edited_line);
+        }
+        for (a, b) in [before.sel_lines, after.sel_lines].into_iter().flatten() {
+            rows.extend(a..=b);
+        }
+        rows.sort_unstable();
+        rows.dedup();
+        for line in rows {
+            let r = self.row_rect(line);
+            cx.set_needs_display_in(r);
+        }
+        if after.hover != before.hover {
+            if let Some(t) = self.tooltip_rect.take() {
+                cx.set_needs_display_in(t);
+            }
+            if let Some(i) = after.hover {
+                cx.set_needs_display_in(self.tooltip_bounds(i));
+            }
+        }
+    }
+
+    /// Where the tooltip for diagnostic `i` will be drawn (estimated before
+    /// painting from the monospace cell width; generous on purpose).
+    fn tooltip_bounds(&self, i: usize) -> Rect {
+        let Some((r, _)) = self.diag_hitboxes.iter().find(|(_, j)| *j == i) else {
+            return Rect::default();
+        };
+        let msg = &self.diagnostics[i].message;
+        let w = msg.chars().count() as f32 * self.char_w * 1.1 + 40.0;
+        // Same placement as `draw`: below the underline, plus the shadow.
+        let y = r.y + LINE_HEIGHT + 4.0;
+        Rect::new(r.x - 12.0, y - 12.0, w + 24.0, LINE_HEIGHT + 12.0 + 24.0).intersect(&self.bounds)
     }
 
     /// Ensure the caret is inside the viewport.
@@ -255,116 +379,8 @@ impl EditorView {
         }
     }
 
-    /// Handle input. Returns true if anything visible changed.
-    pub fn event(&mut self, cx: &mut Cx, event: &WindowEvent) -> bool {
-        if matches!(
-            event,
-            WindowEvent::KeyboardInput { .. }
-                | WindowEvent::Ime(_)
-                | WindowEvent::MouseInput { .. }
-        ) {
-            self.blink_epoch = Instant::now();
-        }
-        match event {
-            WindowEvent::Focused(focused) => {
-                self.window_focused = *focused;
-                self.blink_epoch = Instant::now();
-                true
-            }
-            WindowEvent::ModifiersChanged(m) => {
-                self.modifiers = m.state();
-                false
-            }
-            WindowEvent::Ime(ime) => {
-                match ime {
-                    Ime::Preedit(text, cursor) => {
-                        if !text.is_empty() && !self.buffer.sel.is_empty() {
-                            self.buffer.insert("");
-                        }
-                        self.preedit = (!text.is_empty()).then(|| Preedit {
-                            text: text.clone(),
-                            cursor: *cursor,
-                        });
-                    }
-                    Ime::Commit(text) => {
-                        self.preedit = None;
-                        self.buffer.insert(text);
-                        self.reveal_caret();
-                    }
-                    Ime::Disabled => self.preedit = None,
-                    Ime::Enabled => {}
-                }
-                true
-            }
-            WindowEvent::KeyboardInput { event: key, .. } if key.state == ElementState::Pressed => {
-                if self.preedit.is_some() {
-                    return false; // the input method owns the keyboard
-                }
-                self.key(key)
-            }
-            WindowEvent::MouseWheel { delta, .. } => {
-                match delta {
-                    MouseScrollDelta::PixelDelta(p) => {
-                        self.scroll_by(-(p.x as f32) / cx.scale, -(p.y as f32) / cx.scale)
-                    }
-                    MouseScrollDelta::LineDelta(x, y) => {
-                        self.scroll_by(-x * self.char_w * 3.0, 0.0);
-                        self.momentum.velocity -= y * LINE_HEIGHT * 20.0;
-                    }
-                }
-                true
-            }
-            WindowEvent::MouseInput {
-                state,
-                button: MouseButton::Left,
-                ..
-            } => {
-                if *state == ElementState::Released {
-                    self.dragging = false;
-                    return false;
-                }
-                let Some((x, y)) = cx.cursor else {
-                    return false;
-                };
-                if x < self.bounds.x || y < self.bounds.y || y > self.bounds.y + self.bounds.h {
-                    return false;
-                }
-                let at = self.hit(x, y, cx.scale);
-                let now = Instant::now();
-                let count = match self.last_click {
-                    Some((t, pos, n)) if now.duration_since(t).as_millis() < 400 && pos == at => {
-                        n % 3 + 1
-                    }
-                    _ => 1,
-                };
-                self.last_click = Some((now, at, count));
-                match count {
-                    2 => self.buffer.select_word(at),
-                    3 => {
-                        let (line, _) = self.buffer.char_to_line_col(at);
-                        self.buffer.select_line(line);
-                    }
-                    _ => self.buffer.set_caret(at, self.modifiers.shift_key()),
-                }
-                self.dragging = count == 1;
-                true
-            }
-            WindowEvent::CursorMoved { .. } => {
-                if self.dragging
-                    && let Some((x, y)) = cx.cursor
-                {
-                    let at = self.hit(x, y, cx.scale);
-                    self.buffer.set_caret(at, true);
-                }
-                // Repaint for drag selection and diagnostic hover tooltips.
-                true
-            }
-            _ => false,
-        }
-    }
-
-    fn key(&mut self, key: &winit::event::KeyEvent) -> bool {
-        let m = self.modifiers;
+    fn key(&mut self, cx: &EventCx, key: &winit::event::KeyEvent) -> bool {
+        let m = cx.modifiers();
         let shift = m.shift_key();
         let cmd = m.super_key();
         let alt = m.alt_key();
@@ -446,32 +462,66 @@ impl EditorView {
         true
     }
 
-    pub fn paint(&mut self, cx: &mut PaintCx, bounds: Rect, mouse: Option<(f32, f32)>) {
-        self.bounds = bounds;
-        if self.cache_scale != cx.scale {
+    fn shaped(&mut self, cx: &mut DrawCx, line: usize) -> ShapedLine {
+        let text = self.buffer.line(line);
+        let key = hash(&text);
+        if let Some(s) = self.lines.get(&key) {
+            return s.clone();
+        }
+        let spans = (self.highlight)(&text);
+        let shaped = cx
+            .text
+            .shape_line(&text, &spans, theme::TEXT, &self.style, cx.scale);
+        self.lines.insert(key, shaped.clone());
+        shaped
+    }
+
+    fn measure_cell(&mut self, text: &mut oxide_render::TextSystem, scale: f32) {
+        if self.cache_scale != scale {
             self.lines.clear();
             self.numbers.clear();
-            self.cache_scale = cx.scale;
-            let m = cx
-                .text
-                .shape_line("0000000000", &[], theme::TEXT, &self.style, cx.scale);
-            self.char_w = m.width / cx.scale / 10.0;
+            self.cache_scale = scale;
+            let m = text.shape_line("0000000000", &[], theme::TEXT, &self.style, scale);
+            self.char_w = m.width / scale / 10.0;
         }
+    }
+}
+
+impl Widget for EditorView {
+    fn style(&self) -> taffy::Style {
+        taffy::Style {
+            flex_grow: 1.0,
+            min_size: taffy::Size {
+                width: taffy::LengthPercentageAuto::length(0.0),
+                height: taffy::LengthPercentageAuto::length(0.0),
+            },
+            ..Default::default()
+        }
+    }
+
+    fn measure(&mut self, cx: &mut MeasureCx, _width: Option<f32>) -> (f32, f32) {
+        self.measure_cell(cx.text, cx.scale);
+        (0.0, 0.0)
+    }
+
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let bounds = cx.bounds();
+        self.bounds = bounds;
+        self.measure_cell(cx.text, cx.scale);
         self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll_y());
-        // Re-clamp after resizes and edits that shorten the widest line.
         if self.scroll_x != 0.0 {
             self.scroll_x = self.scroll_x.clamp(0.0, self.max_scroll_x());
         }
         let s = cx.scale;
         let gutter = self.gutter_width();
         let text_x = self.text_x();
+        let focused = cx.is_focused() && cx.is_window_focused();
 
         cx.scene.quad(Quad::fill(bounds, theme::BG));
         cx.scene.quad(Quad::fill(
             Rect::new(bounds.x, bounds.y, gutter, bounds.h),
             theme::GUTTER,
         ));
-        cx.scene.push_clip(bounds);
 
         let (caret_line, caret_col) = self.buffer.char_to_line_col(self.buffer.caret());
         let sel = self.buffer.sel.range();
@@ -479,7 +529,7 @@ impl EditorView {
         let last = ((self.scroll_y + bounds.h) / LINE_HEIGHT) as usize + 1;
         let last = last.min(self.buffer.line_count());
         let text_clip = Rect::new(bounds.x + gutter, bounds.y, bounds.w - gutter, bounds.h);
-        let mut hover: Option<(f32, f32, String)> = None;
+        self.diag_hitboxes.clear();
 
         for line in first..last {
             let y = bounds.y + line as f32 * LINE_HEIGHT - self.scroll_y;
@@ -491,14 +541,10 @@ impl EditorView {
             }
 
             // Line number, right-aligned in the gutter.
+            let style = &self.style;
             let num = self.numbers.entry(line).or_insert_with(|| {
-                cx.text.shape_line(
-                    &(line + 1).to_string(),
-                    &[],
-                    theme::LINE_NUMBER,
-                    &self.style,
-                    s,
-                )
+                cx.text
+                    .shape_line(&(line + 1).to_string(), &[], theme::LINE_NUMBER, style, s)
             });
             let nx = bounds.x + gutter - 14.0 - num.width / s;
             cx.text.paint_line(cx.scene, num, (nx, y));
@@ -506,19 +552,24 @@ impl EditorView {
             cx.scene.push_clip(text_clip);
             let line_start = self.buffer.rope().line_to_char(line);
             let line_len = self.buffer.line_len(line);
+            let shaped_plain = self.shaped(cx, line);
 
             // Selection.
             if !sel.is_empty() && sel.start <= line_start + line_len && sel.end >= line_start {
                 let c0 = sel.start.saturating_sub(line_start).min(line_len);
                 let c1 = (sel.end - line_start).min(line_len);
-                let x0 = self.x_at(cx, line, self.buffer.line_col_to_byte(line, c0));
-                let mut x1 = self.x_at(cx, line, self.buffer.line_col_to_byte(line, c1));
+                let x0 = shaped_plain.x_for_byte(self.buffer.line_col_to_byte(line, c0)) / s;
+                let mut x1 = shaped_plain.x_for_byte(self.buffer.line_col_to_byte(line, c1)) / s;
                 if sel.end > line_start + line_len {
                     x1 += self.char_w; // show the selected newline
                 }
                 cx.scene.quad(Quad::fill(
                     Rect::new(text_x + x0, y, x1 - x0, LINE_HEIGHT),
-                    theme::SELECTION_INACTIVE.with_alpha(1.0),
+                    if focused {
+                        theme::SELECTION
+                    } else {
+                        theme::SELECTION_INACTIVE
+                    },
                 ));
             }
 
@@ -533,28 +584,25 @@ impl EditorView {
                     cx.text
                         .shape_line(&text, &spans, theme::TEXT, &self.style, s)
                 }
-                None => self.shaped(cx, line),
+                None => shaped_plain,
             };
             cx.text.paint_line(cx.scene, &shaped, (text_x, y));
 
             // Diagnostics: wavy underline under the byte range.
-            for d in self.diagnostics.iter().filter(|d| d.line == line) {
-                let text_len = self.buffer.line(line).len();
-                let (b0, b1) = (
-                    d.start.min(text_len),
-                    d.end.min(text_len).max(d.start.min(text_len)),
-                );
+            let text_len = self.buffer.line(line).len();
+            for (i, d) in self
+                .diagnostics
+                .iter()
+                .enumerate()
+                .filter(|(_, d)| d.line == line)
+            {
+                let b0 = d.start.min(text_len);
+                let b1 = d.end.min(text_len).max(b0);
                 let x0 = text_x + shaped.x_for_byte(b0) / s;
-                let x1 = text_x + shaped.x_for_byte(b1) / s;
-                wavy(cx, x0, x1.max(x0 + self.char_w), y + LINE_HEIGHT - 3.0);
-                if let Some((mx, my)) = mouse
-                    && mx >= x0
-                    && mx <= x1
-                    && my >= y
-                    && my < y + LINE_HEIGHT
-                {
-                    hover = Some((x0, y + LINE_HEIGHT, d.message.clone()));
-                }
+                let x1 = (text_x + shaped.x_for_byte(b1) / s).max(x0 + self.char_w);
+                wavy(cx, x0, x1, y + LINE_HEIGHT - 3.0);
+                self.diag_hitboxes
+                    .push((Rect::new(x0, y, x1 - x0, LINE_HEIGHT), i));
             }
 
             // Caret and preedit underline.
@@ -575,14 +623,18 @@ impl EditorView {
                 };
                 let cxp = text_x + shaped.x_for_byte(caret_byte) / s;
                 self.caret_rect = Rect::new(cxp, y + 2.0, 2.0, LINE_HEIGHT - 4.0);
-                // Blink only while the window has focus. Each phase change
-                // is one timed redraw, so idle stays near 0% CPU.
-                if self.window_focused {
+                // Blink while focused: each phase change repaints only the
+                // caret rectangle.
+                if focused {
                     let phase = self.blink_epoch.elapsed().as_millis() / BLINK.as_millis();
                     if phase.is_multiple_of(2) {
                         cx.scene.quad(Quad::fill(self.caret_rect, theme::CARET));
                     }
-                    cx.redraw_at(self.blink_epoch + BLINK * (phase as u32 + 1));
+                    let r = self.caret_rect;
+                    cx.set_needs_display_in_at(
+                        Rect::new(r.x - 1.0, r.y - 1.0, r.w + 2.0, r.h + 2.0),
+                        self.blink_epoch + BLINK * (phase as u32 + 1),
+                    );
                 }
             }
             cx.scene.pop_clip();
@@ -590,11 +642,11 @@ impl EditorView {
 
         // Right edge: error stripe + scrollbar.
         let total = (self.buffer.line_count() as f32 * LINE_HEIGHT).max(bounds.h);
-        let track = Rect::new(bounds.x + bounds.w - 12.0, bounds.y, 12.0, bounds.h);
+        let track = self.track_rect();
         for d in &self.diagnostics {
-            let y = track.y + d.line as f32 / self.buffer.line_count() as f32 * track.h;
+            let m = self.stripe_mark(d.line);
             cx.scene.quad(Quad::fill(
-                Rect::new(track.x + 3.0, y, 7.0, 3.0),
+                Rect::new(track.x + 3.0, m.y + 1.0, 7.0, 3.0),
                 ERROR_STRIPE,
             ));
         }
@@ -603,15 +655,28 @@ impl EditorView {
         cx.scene.quad(
             Quad::fill(Rect::new(track.x + 3.0, thumb_y, 7.0, thumb_h), SCROLLBAR).rounded(3.5),
         );
-        cx.scene.pop_clip();
 
         // Hover tooltip for a diagnostic, on its own layer.
-        if let Some((x, y, message)) = hover {
+        self.hover = self.mouse.and_then(|(mx, my)| {
+            self.diag_hitboxes
+                .iter()
+                .find(|(r, _)| mx >= r.x && mx <= r.x + r.w && my >= r.y && my < r.y + r.h)
+                .map(|(_, i)| *i)
+        });
+        if let Some(i) = self.hover
+            && let Some((r, _)) = self.diag_hitboxes.iter().find(|(_, j)| *j == i).copied()
+        {
             cx.scene.push_layer();
+            let message = &self.diagnostics[i].message;
             let line = cx
                 .text
-                .shape_line(&message, &[], theme::TEXT, &self.style, s);
-            let rect = Rect::new(x, y + 4.0, line.width / s + 20.0, LINE_HEIGHT + 12.0);
+                .shape_line(message, &[], theme::TEXT, &self.style, s);
+            let rect = Rect::new(
+                r.x,
+                r.y + LINE_HEIGHT + 4.0,
+                line.width / s + 20.0,
+                LINE_HEIGHT + 12.0,
+            );
             cx.scene.quad(
                 Quad::fill(rect, Color::rgba(0.0, 0.0, 0.0, 0.4))
                     .rounded(6.0)
@@ -624,9 +689,18 @@ impl EditorView {
             );
             cx.text
                 .paint_line(cx.scene, &line, (rect.x + 10.0, rect.y + 6.0));
+            // Including the shadow, so erasing it later is exact.
+            self.tooltip_rect = Some(Rect::new(
+                rect.x - 12.0,
+                rect.y - 12.0,
+                rect.w + 24.0,
+                rect.h + 24.0,
+            ));
+        } else {
+            self.tooltip_rect = None;
         }
 
-        // Bound the shaping cache.
+        // Bound the shaping caches.
         if self.lines.len() > 4096 {
             self.lines.clear();
         }
@@ -634,10 +708,151 @@ impl EditorView {
             self.numbers.clear();
         }
     }
+
+    fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
+        self.bounds = cx.bounds();
+        let before = self.state();
+        let edited_line = before.caret_line;
+        let handled = match event {
+            Event::Ime(ime) => {
+                self.blink_epoch = Instant::now();
+                match ime {
+                    Ime::Preedit(text, cursor) => {
+                        if !text.is_empty() && !self.buffer.sel.is_empty() {
+                            self.buffer.insert("");
+                        }
+                        self.preedit = (!text.is_empty()).then(|| Preedit {
+                            text: text.clone(),
+                            cursor: *cursor,
+                        });
+                    }
+                    Ime::Commit(text) => {
+                        self.preedit = None;
+                        self.buffer.insert(text);
+                        self.reveal_caret();
+                    }
+                    Ime::Disabled => self.preedit = None,
+                    Ime::Enabled => {}
+                }
+                true
+            }
+            Event::KeyDown(key) => {
+                if self.preedit.is_some() {
+                    return false; // the input method owns the keyboard
+                }
+                self.blink_epoch = Instant::now();
+                self.key(cx, key)
+            }
+            Event::Scroll { dx, dy, precise } => {
+                if *precise {
+                    self.scroll_by(*dx, *dy);
+                } else {
+                    self.scroll_by(*dx, 0.0);
+                    self.momentum.velocity += dy * 15.0;
+                    cx.request_animation();
+                }
+                true
+            }
+            Event::MouseDown {
+                pos, click_count, ..
+            } => {
+                self.blink_epoch = Instant::now();
+                let at = self.hit(pos.0, pos.1, cx.scale());
+                match click_count {
+                    2 => self.buffer.select_word(at),
+                    3 => {
+                        let (line, _) = self.buffer.char_to_line_col(at);
+                        self.buffer.select_line(line);
+                    }
+                    _ => self.buffer.set_caret(at, cx.modifiers().shift_key()),
+                }
+                self.dragging = *click_count == 1;
+                true
+            }
+            Event::MouseDragged { pos } => {
+                if self.dragging {
+                    let at = self.hit(pos.0, pos.1, cx.scale());
+                    self.buffer.set_caret(at, true);
+                    self.reveal_caret();
+                }
+                true
+            }
+            Event::MouseUp { .. } => {
+                self.dragging = false;
+                true
+            }
+            Event::MouseMoved { pos } => {
+                self.mouse = Some(*pos);
+                let hover = self
+                    .diag_hitboxes
+                    .iter()
+                    .find(|(r, _)| {
+                        pos.0 >= r.x && pos.0 <= r.x + r.w && pos.1 >= r.y && pos.1 < r.y + r.h
+                    })
+                    .map(|(_, i)| *i);
+                self.hover = hover;
+                true
+            }
+            Event::MouseExited => {
+                self.mouse = None;
+                self.hover = None;
+                true
+            }
+            Event::FocusGained | Event::FocusLost => {
+                self.blink_epoch = Instant::now();
+                // Caret and selection color depend on focus.
+                cx.set_needs_display_in(self.row_rect(before.caret_line));
+                if let Some((a, b)) = before.sel_lines {
+                    for l in a..=b {
+                        cx.set_needs_display_in(self.row_rect(l));
+                    }
+                }
+                true
+            }
+            _ => false,
+        };
+        self.invalidate_changes(cx, &before, edited_line);
+        if self.buffer.version != before.version {
+            cx.accessibility_changed();
+        }
+        handled
+    }
+
+    fn update(&mut self, cx: &mut EventCx, dt: f32) -> bool {
+        let d = self.momentum.step(dt);
+        if d != 0.0 {
+            self.scroll_by(0.0, d);
+            cx.set_needs_display();
+        }
+        self.momentum.velocity != 0.0
+    }
+
+    fn accepts_focus(&self) -> bool {
+        true
+    }
+
+    fn accepts_text_input(&self) -> bool {
+        true
+    }
+
+    fn ime_cursor_rect(&self) -> Option<Rect> {
+        Some(self.caret_rect)
+    }
+
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::MultilineTextInput);
+        cx.node.set_label(
+            self.path
+                .as_ref()
+                .map_or("Editor".to_string(), |p| p.display().to_string()),
+        );
+    }
+
+    oxide_ui::impl_as_any!();
 }
 
 /// JetBrains-style waved underline from `x0` to `x1` at baseline `y`.
-fn wavy(cx: &mut PaintCx, x0: f32, x1: f32, y: f32) {
+fn wavy(cx: &mut DrawCx, x0: f32, x1: f32, y: f32) {
     let step = 1.0;
     let mut x = x0;
     while x < x1 {
@@ -690,5 +905,23 @@ mod tests {
         e.buffer.insert("");
         e.scroll_by(1.0, 0.0);
         assert_eq!(e.scroll_x, 0.0);
+    }
+
+    #[test]
+    fn diagnostics_changes_dirty_only_affected_rows() {
+        let mut e = editor("a\nb\nc\nd\n");
+        let d = |line| EditorDiagnostic {
+            line,
+            start: 0,
+            end: 1,
+            message: "x".into(),
+        };
+        let rects = e.set_diagnostics(vec![d(1), d(3)]);
+        assert_eq!(rects.len(), 4, "rows 1 and 3 plus their error-stripe marks");
+        let rects = e.set_diagnostics(vec![d(1), d(3)]);
+        assert!(rects.is_empty(), "unchanged diagnostics repaint nothing");
+        let rects = e.set_diagnostics(vec![d(1)]);
+        assert_eq!(rects.len(), 2, "row 3 and its stripe mark");
+        assert_eq!(rects[0], e.row_rect(3));
     }
 }

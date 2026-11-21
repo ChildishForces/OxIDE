@@ -180,6 +180,7 @@ pub struct DrawCx<'a> {
     pub(crate) window_focused: bool,
     pub(crate) id: WidgetId,
     pub(crate) timers: &'a mut Vec<(Instant, WidgetId)>,
+    pub(crate) rect_timers: &'a mut Vec<(Instant, Rect)>,
 }
 
 impl DrawCx<'_> {
@@ -204,6 +205,13 @@ impl DrawCx<'_> {
     pub fn set_needs_display_at(&mut self, at: Instant) {
         if !self.timers.contains(&(at, self.id)) {
             self.timers.push((at, self.id));
+        }
+    }
+
+    /// Redraw just `rect` (logical px) at `at`, e.g. only the caret.
+    pub fn set_needs_display_in_at(&mut self, rect: Rect, at: Instant) {
+        if !self.rect_timers.contains(&(at, rect)) {
+            self.rect_timers.push((at, rect));
         }
     }
 }

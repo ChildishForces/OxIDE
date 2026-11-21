@@ -12,3 +12,5 @@ oxide-ui.workspace = true
 oxide-text.workspace = true
 winit.workspace = true
 arboard.workspace = true
+accesskit.workspace = true
+taffy.workspace = true

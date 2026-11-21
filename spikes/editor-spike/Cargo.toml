@@ -16,3 +16,5 @@ salsa.workspace = true
 rayon.workspace = true
 winit.workspace = true
 accesskit.workspace = true
+wgpu.workspace = true
+pollster.workspace = true

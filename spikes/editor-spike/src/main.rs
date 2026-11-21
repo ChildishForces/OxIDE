@@ -3,7 +3,7 @@
 //! three tiers: UI thread → analysis thread → worker pool).
 //!
 //! ```text
-//! editor-spike [FILE] [--snapshot out.png]
+//! editor-spike [FILE] [--snapshot out.png] [--verify-partial]
 //! ```
 //! With no FILE, opens a demo module inside a generated 400-file workspace
 //! (so calls like `f12_3(...)` resolve across files).
@@ -13,18 +13,16 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::Instant;
 
-use accesskit::{NodeId, Role, TreeId, TreeInfo, TreeUpdate};
 use core_spike::corpus;
 use core_spike::db::{Db, RootDatabase, SourceFile, diagnostics};
 use oxide_editor::{EditorDiagnostic, EditorView, highlight};
-use oxide_render::{Quad, Rect, TextStyle};
-use oxide_ui::{Cx, HostOptions, PaintCx, View, Waker, theme};
+use oxide_ui::kit::taffy::{AlignItems, Dimension, FlexDirection, LengthPercentage, Style};
+use oxide_ui::kit::widgets::{Label, Panel};
+use oxide_ui::kit::{KitWindow, WidgetId, WidgetTree, WindowDelegate};
+use oxide_ui::{Cx, HostOptions, Waker, theme};
 use rayon::prelude::*;
 use salsa::{Cancelled, Setter};
-use winit::dpi::{LogicalPosition, LogicalSize};
-use winit::event::WindowEvent;
 
-const STATUS: f32 = 26.0;
 const WORKSPACE_FILES: usize = 400;
 
 const DEMO_HEADER: &str = "\
@@ -145,40 +143,58 @@ fn analysis_thread(
 
 // ── UI tier ───────────────────────────────────────────────────────────────
 
+/// Window delegate: bridges the editor widget and the analysis thread, and
+/// keeps the status bar current.
 struct Demo {
-    editor: EditorView,
+    editor: WidgetId,
+    status_left: WidgetId,
+    status_right: WidgetId,
     edits: Sender<Edit>,
     results: Receiver<Result>,
-    /// Lazily started on the first update, once a Waker exists.
+    /// Lazily started on the first frame, once a Waker exists.
     pending_start: Option<(RootDatabase, SourceFile, Receiver<Edit>, Sender<Result>)>,
     sent_version: u64,
     diag_version: u64,
     analysis_ms: f32,
     compute_ms: f32,
     workspace: Option<(u64, usize, f32)>,
-    ime_rect: Rect,
-    style: TextStyle,
-    /// Snapshot mode: block until the first analysis lands, then scroll to
-    /// the first problem, so the PNG shows the full pipeline working.
+    /// Snapshot mode: block until analysis lands, then scroll to the first
+    /// problem, so the PNG shows the whole pipeline working.
     snapshot: bool,
 }
 
-impl Demo {
-    fn send_if_changed(&mut self) {
-        let v = self.editor.buffer.version;
-        if v != self.sent_version {
-            self.sent_version = v;
-            let _ = self.edits.send(Edit {
-                version: v,
-                text: self.editor.buffer.text(),
-                sent: Instant::now(),
-            });
-        }
+/// Set a label's text, marking it dirty only if the text changed.
+fn set_label(tree: &mut WidgetTree, id: WidgetId, text: String) {
+    if tree
+        .get_mut_quiet::<Label>(id)
+        .is_some_and(|l| l.text() != text)
+        && let Some(l) = tree.get_mut::<Label>(id)
+    {
+        l.set_text(text);
     }
 }
 
 impl Demo {
-    fn apply(&mut self, result: Result) {
+    fn editor<'a>(&self, tree: &'a mut WidgetTree) -> &'a mut EditorView {
+        tree.get_mut_quiet::<EditorView>(self.editor)
+            .expect("editor widget")
+    }
+
+    fn send_if_changed(&mut self, tree: &mut WidgetTree) {
+        let editor = self.editor(tree);
+        let v = editor.buffer.version;
+        if v != self.sent_version {
+            let text = editor.buffer.text();
+            self.sent_version = v;
+            let _ = self.edits.send(Edit {
+                version: v,
+                text,
+                sent: Instant::now(),
+            });
+        }
+    }
+
+    fn apply(&mut self, tree: &mut WidgetTree, result: Result) {
         match result {
             Result::File {
                 version,
@@ -187,11 +203,13 @@ impl Demo {
                 compute_ms,
             } => {
                 // Results for text that has since changed are still shown
-                // (lines rarely shift during typing) until the fresh ones
-                // land a millisecond later.
+                // (lines rarely shift during typing) until fresh ones land.
                 if version >= self.diag_version {
                     self.diag_version = version;
-                    self.editor.set_diagnostics(diagnostics);
+                    let dirty = self.editor(tree).set_diagnostics(diagnostics);
+                    for r in dirty {
+                        tree.invalidate(r);
+                    }
                     self.analysis_ms = sent.elapsed().as_secs_f32() * 1000.0;
                     self.compute_ms = compute_ms;
                 }
@@ -205,162 +223,151 @@ impl Demo {
             }
         }
     }
+
+    fn update_status(&mut self, tree: &mut WidgetTree, cx: &Cx) {
+        let editor = self.editor(tree);
+        let (line, col) = editor.buffer.char_to_line_col(editor.buffer.caret());
+        let version = editor.buffer.version;
+        let problems = editor.diagnostics().len();
+        let dirty = editor.is_dirty();
+        let status = editor.status.clone();
+        let fresh = self.diag_version == version;
+        let ws = match self.workspace {
+            Some((v, n, ms)) if v == version => {
+                format!("workspace: {n} unresolved in {WORKSPACE_FILES} files ({ms:.1} ms)")
+            }
+            Some((_, n, _)) => format!("workspace: {n} unresolved (updating…)"),
+            None => "workspace: analysing…".into(),
+        };
+        let left = status.unwrap_or_else(|| {
+            format!(
+                "{}:{}  {}  ·  {} problem{} {}  ·  file analysis {:.2} ms ({:.2} ms after keystroke)  ·  {ws}",
+                line + 1,
+                col + 1,
+                if dirty { "modified" } else { "saved" },
+                problems,
+                if problems == 1 { "" } else { "s" },
+                if fresh { "" } else { "(updating…)" },
+                self.compute_ms,
+                self.analysis_ms,
+            )
+        });
+        set_label(tree, self.status_left, left);
+        let right = format!("{:.0} Hz  ·  ⌘⇧F flashes repaints", 1000.0 / cx.refresh_ms);
+        set_label(tree, self.status_right, right);
+    }
 }
 
-impl View for Demo {
-    fn update(&mut self, cx: &mut Cx, dt: f32) -> bool {
+impl WindowDelegate for Demo {
+    fn will_draw(&mut self, tree: &mut WidgetTree, cx: &Cx) {
         if let Some((db, file, rx, tx)) = self.pending_start.take() {
             let waker = cx.waker();
             thread::Builder::new()
                 .name("analysis".into())
                 .spawn(move || analysis_thread(db, file, rx, tx, waker))
                 .expect("spawn analysis thread");
-            cx.window.set_ime_allowed(true);
-            // Analyse the initial text.
+            tree.set_focus(Some(self.editor));
             self.sent_version = u64::MAX;
-            self.send_if_changed();
             if self.snapshot {
+                self.send_if_changed(tree);
                 let deadline = Instant::now() + std::time::Duration::from_secs(10);
                 while self.workspace.is_none() && Instant::now() < deadline {
                     if let Ok(r) = self
                         .results
                         .recv_timeout(std::time::Duration::from_millis(50))
                     {
-                        self.apply(r);
+                        self.apply(tree, r);
                     }
                 }
-                if let Some(line) = self.editor.diagnostics().first().map(|d| d.line) {
-                    let at = self.editor.buffer.line_col_to_char(line, 0);
-                    self.editor.buffer.set_caret(at, false);
-                    self.editor.scroll_y = (line as f32 - 6.0).max(0.0) * oxide_editor::LINE_HEIGHT;
+                let editor = self.editor(tree);
+                if let Some(line) = editor.diagnostics().first().map(|d| d.line) {
+                    let at = editor.buffer.line_col_to_char(line, 0);
+                    editor.buffer.set_caret(at, false);
+                    editor.scroll_y = (line as f32 - 6.0).max(0.0) * oxide_editor::LINE_HEIGHT;
                 }
+                tree.invalidate_all();
             }
         }
-        if self.editor.caret_rect != self.ime_rect {
-            self.ime_rect = self.editor.caret_rect;
-            let r = self.ime_rect;
-            cx.window.set_ime_cursor_area(
-                LogicalPosition::new(r.x as f64, r.y as f64),
-                LogicalSize::new(r.w as f64, r.h as f64),
-            );
-        }
-        self.editor.update(dt)
+        self.send_if_changed(tree);
+        self.update_status(tree, cx);
     }
 
-    fn paint(&mut self, cx: &mut PaintCx, ui: &Cx) {
-        let (w, h) = cx.size;
-        let body = h - STATUS;
-        self.editor
-            .paint(cx, Rect::new(0.0, 0.0, w, body), ui.cursor);
-
-        // Status bar.
-        let s = cx.scale;
-        cx.scene
-            .quad(Quad::fill(Rect::new(0.0, body, w, STATUS), theme::PANEL));
-        cx.scene
-            .quad(Quad::fill(Rect::new(0.0, body, w, 1.0), theme::BORDER));
-        let (line, col) = self
-            .editor
-            .buffer
-            .char_to_line_col(self.editor.buffer.caret());
-        let problems = self.editor.diagnostics().len();
-        let fresh = self.diag_version == self.editor.buffer.version;
-        let ws = match self.workspace {
-            Some((v, n, ms)) if v == self.editor.buffer.version => {
-                format!("workspace: {n} unresolved in {WORKSPACE_FILES} files ({ms:.1} ms)")
-            }
-            Some((_, n, _)) => format!("workspace: {n} unresolved (updating…)"),
-            None => "workspace: analysing…".into(),
-        };
-        let (iv, cpu) = ui.timer.recent(120);
-        let left = format!(
-            "{}:{}  {}  ·  {} problem{} {}  ·  file analysis {:.2} ms ({:.2} ms after keystroke)  ·  {ws}",
-            line + 1,
-            col + 1,
-            if self.editor.is_dirty() {
-                "modified"
-            } else {
-                "saved"
-            },
-            problems,
-            if problems == 1 { "" } else { "s" },
-            if fresh { "" } else { "(updating…)" },
-            self.compute_ms,
-            self.analysis_ms,
-        );
-        let right = format!(
-            "{:.0} Hz  frame p50 {:.2} p99 {:.2} ms  cpu p99 {:.2} ms",
-            1000.0 / ui.refresh_ms,
-            iv.p50,
-            iv.p99,
-            cpu.p99
-        );
-        let left = self.editor.status.clone().unwrap_or(left);
-        for (text, right_align) in [(left, false), (right, true)] {
-            let line = cx
-                .text
-                .shape_line(&text, &[], theme::TEXT_MUTED, &self.style, s);
-            let x = if right_align {
-                w - 12.0 - line.width / s
-            } else {
-                12.0
-            };
-            cx.text.paint_line(
-                cx.scene,
-                &line,
-                (x, body + (STATUS - line.height / s) / 2.0),
-            );
-        }
-    }
-
-    fn event(&mut self, cx: &mut Cx, event: &WindowEvent) {
-        if matches!(event, WindowEvent::KeyboardInput { .. }) {
-            self.editor.status = None;
-        }
-        if self.editor.event(cx, event) {
-            cx.request_redraw();
-        }
-        self.send_if_changed();
-    }
-
-    fn wake(&mut self, cx: &mut Cx) {
+    fn wake(&mut self, tree: &mut WidgetTree, _cx: &mut Cx) {
         while let Ok(result) = self.results.try_recv() {
-            self.apply(result);
-        }
-        cx.request_redraw();
-    }
-
-    fn accessibility(&mut self, cx: &Cx) -> TreeUpdate {
-        let mut window = accesskit::Node::new(Role::Window);
-        window.set_label("OxIDE editor demo");
-        window.set_children(vec![NodeId(1)]);
-        let mut editor = accesskit::Node::new(Role::MultilineTextInput);
-        editor.set_label("Editor");
-        let (w, h) = cx.size;
-        editor.set_bounds(accesskit::Rect {
-            x0: 0.0,
-            y0: 0.0,
-            x1: (w * cx.scale) as f64,
-            y1: ((h - STATUS) * cx.scale) as f64,
-        });
-        TreeUpdate {
-            nodes: vec![(NodeId(0), window), (NodeId(1), editor)],
-            tree: Some(TreeInfo::new(NodeId(0))),
-            tree_id: TreeId::ROOT,
-            focus: NodeId(1),
+            self.apply(tree, result);
         }
     }
+}
 
-    fn accessibility_action(&mut self, _cx: &mut Cx, _request: accesskit::ActionRequest) {}
+struct Ui {
+    tree: WidgetTree,
+    editor: WidgetId,
+    status_left: WidgetId,
+    status_right: WidgetId,
+}
+
+fn build_ui(editor: EditorView) -> Ui {
+    let pad = |h: f32, v: f32| oxide_ui::kit::taffy::Rect {
+        left: LengthPercentage::length(h),
+        right: LengthPercentage::length(h),
+        top: LengthPercentage::length(v),
+        bottom: LengthPercentage::length(v),
+    };
+    let mut tree = WidgetTree::new();
+    let root = tree.add(
+        Panel::new(Style {
+            flex_direction: FlexDirection::Column,
+            ..Default::default()
+        })
+        .background(theme::BG),
+    );
+    tree.set_root(root);
+    let editor = tree.add_child(root, editor);
+    let status = tree.add_child(
+        root,
+        Panel::new(Style {
+            flex_direction: FlexDirection::Row,
+            align_items: AlignItems::CENTER,
+            flex_shrink: 0.0,
+            size: oxide_ui::kit::taffy::Size {
+                width: Dimension::percent(1.0),
+                height: Dimension::length(26.0),
+            },
+            padding: pad(12.0, 0.0),
+            ..Default::default()
+        })
+        .background(theme::PANEL)
+        .border(1.0, theme::BORDER)
+        .labeled("Status bar"),
+    );
+    let status_left = tree.add_child(
+        status,
+        Label::new("")
+            .color(theme::TEXT_MUTED)
+            .size(12.0)
+            .with_style(Style {
+                flex_grow: 1.0,
+                ..Default::default()
+            }),
+    );
+    let status_right = tree.add_child(status, Label::new("").color(theme::TEXT_MUTED).size(12.0));
+    Ui {
+        tree,
+        editor,
+        status_left,
+        status_right,
+    }
 }
 
 fn main() {
     let mut path = None;
     let mut snapshot = None;
+    let mut verify = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--snapshot" => snapshot = args.next().map(PathBuf::from),
+            "--verify-partial" => verify = true,
             _ => path = Some(PathBuf::from(a)),
         }
     }
@@ -374,11 +381,7 @@ fn main() {
         None => format!("{DEMO_HEADER}{}", files[0].1),
     };
     files[0].1 = text.clone();
-    let db = RootDatabase::new(files);
-    let file = db.workspace().files(&db)[0];
 
-    let (edit_tx, edit_rx) = mpsc::channel();
-    let (result_tx, result_rx) = mpsc::channel();
     let mut editor = EditorView::new(&text, path.clone(), Box::new(highlight::rust_like));
     // Start with the caret on the first function, below the header.
     if path.is_none() {
@@ -386,8 +389,20 @@ fn main() {
         let at = editor.buffer.line_col_to_char(line, 4);
         editor.buffer.set_caret(at, false);
     }
+    let ui = build_ui(editor);
+    if verify {
+        let ok = verify::run(ui.tree, ui.editor);
+        std::process::exit(if ok { 0 } else { 1 });
+    }
+
+    let db = RootDatabase::new(files);
+    let file = db.workspace().files(&db)[0];
+    let (edit_tx, edit_rx) = mpsc::channel();
+    let (result_tx, result_rx) = mpsc::channel();
     let demo = Demo {
-        editor,
+        editor: ui.editor,
+        status_left: ui.status_left,
+        status_right: ui.status_right,
         edits: edit_tx,
         results: result_rx,
         pending_start: Some((db, file, edit_rx, result_tx)),
@@ -396,20 +411,14 @@ fn main() {
         analysis_ms: 0.0,
         compute_ms: 0.0,
         workspace: None,
-        ime_rect: Rect::default(),
         snapshot: snapshot.is_some(),
-        style: TextStyle {
-            family: theme::UI_FONT.into(),
-            size: 12.0,
-            line_height: 1.3,
-        },
     };
     let title = match &path {
         Some(p) => format!("OxIDE — {}", p.display()),
         None => "OxIDE — editor demo".into(),
     };
     oxide_ui::run(
-        demo,
+        KitWindow::new(title.clone(), ui.tree, demo),
         HostOptions {
             title,
             size: (1280.0, 860.0),
@@ -417,4 +426,219 @@ fn main() {
             snapshot,
         },
     );
+}
+
+/// Headless check that the editor's precise damage is correct: after each
+/// interaction, re-rendering only the damage over the previous frame must
+/// match a from-scratch render exactly.
+mod verify {
+    use oxide_editor::{EditorDiagnostic, EditorView};
+    use oxide_render::{GpuContext, Rect, Renderer, Scene, TextSystem};
+    use oxide_ui::kit::{Event, WidgetId, WidgetTree};
+    use oxide_ui::theme;
+    use winit::event::{Ime, MouseButton};
+
+    pub fn run(mut tree: WidgetTree, editor: WidgetId) -> bool {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let gpu = pollster::block_on(GpuContext::new(instance, None));
+        let mut text = TextSystem::new();
+        let mut renderer = Renderer::new(&gpu, wgpu::TextureFormat::Bgra8Unorm, &text);
+        let mut scene = Scene::new(2.0);
+        let (logical, scale, px) = ((1280.0, 860.0), 2.0f32, (2560u32, 1720u32));
+        let (incremental, inc_view) = renderer.create_target(&gpu, px);
+        let (reference, ref_view) = renderer.create_target(&gpu, px);
+
+        tree.set_focus(Some(editor));
+        tree.layout(logical, scale, &mut text);
+        scene.clear(scale);
+        assert_eq!(
+            tree.paint(&mut scene, &mut text),
+            None,
+            "first paint is full"
+        );
+        renderer.render_region(
+            &gpu,
+            &scene,
+            &mut text,
+            &inc_view,
+            px,
+            Some(theme::BG),
+            None,
+        );
+
+        let ef = tree.frame(editor);
+        let line_y = move |line: f32| ef.y + (line + 0.5) * oxide_editor::LINE_HEIGHT;
+        let diag = |line, start, end| EditorDiagnostic {
+            line,
+            start,
+            end,
+            message: format!("Problem on line {}", line + 1),
+        };
+
+        type Step = Box<dyn Fn(&mut WidgetTree)>;
+        let steps: Vec<(&str, Step)> = vec![
+            (
+                "type",
+                Box::new(|t: &mut WidgetTree| {
+                    t.key_event(&Event::Ime(Ime::Commit("let x = 1;".into())));
+                }),
+            ),
+            (
+                "click caret elsewhere",
+                Box::new(move |t: &mut WidgetTree| {
+                    t.mouse_down((ef.x + 200.0, line_y(20.0)), MouseButton::Left, 1);
+                    t.mouse_up((ef.x + 200.0, line_y(20.0)), MouseButton::Left);
+                }),
+            ),
+            (
+                "drag-select 3 lines",
+                Box::new(move |t: &mut WidgetTree| {
+                    t.mouse_down((ef.x + 120.0, line_y(22.0)), MouseButton::Left, 1);
+                    t.mouse_moved((ef.x + 300.0, line_y(25.0)));
+                    t.mouse_up((ef.x + 300.0, line_y(25.0)), MouseButton::Left);
+                }),
+            ),
+            (
+                "newline (lines shift)",
+                Box::new(|t: &mut WidgetTree| {
+                    t.key_event(&Event::Ime(Ime::Commit("\n".into())));
+                }),
+            ),
+            (
+                "IME preedit",
+                Box::new(|t: &mut WidgetTree| {
+                    t.key_event(&Event::Ime(Ime::Preedit("にほ".into(), Some((6, 6)))));
+                }),
+            ),
+            (
+                "IME commit",
+                Box::new(|t: &mut WidgetTree| {
+                    t.key_event(&Event::Ime(Ime::Commit("日本".into())));
+                }),
+            ),
+            (
+                "diagnostics arrive",
+                Box::new(move |t: &mut WidgetTree| {
+                    let rects = t
+                        .get_mut_quiet::<EditorView>(editor)
+                        .unwrap()
+                        .set_diagnostics(vec![diag(16, 4, 12), diag(28, 8, 20)]);
+                    for r in rects {
+                        t.invalidate(r);
+                    }
+                }),
+            ),
+            (
+                "hover a squiggle",
+                Box::new(move |t: &mut WidgetTree| {
+                    t.mouse_moved((ef.x + 80.0 + 6.0 * 8.0, line_y(28.0)));
+                }),
+            ),
+            (
+                "move away",
+                Box::new(move |t: &mut WidgetTree| {
+                    t.mouse_moved((ef.x + 600.0, line_y(5.0)));
+                }),
+            ),
+            (
+                "diagnostics change",
+                Box::new(move |t: &mut WidgetTree| {
+                    let rects = t
+                        .get_mut_quiet::<EditorView>(editor)
+                        .unwrap()
+                        .set_diagnostics(vec![diag(28, 8, 20)]);
+                    for r in rects {
+                        t.invalidate(r);
+                    }
+                }),
+            ),
+        ];
+
+        let mut ok = true;
+        println!("== editor-spike partial-redraw verification ==");
+        for (name, step) in steps {
+            step(&mut tree);
+            tree.layout(logical, scale, &mut text);
+            scene.clear(scale);
+            let damage = tree.paint(&mut scene, &mut text);
+            let scissors: Option<Vec<[u32; 4]>> = damage.as_ref().map(|rects| {
+                rects
+                    .iter()
+                    .map(|r| {
+                        let (x0, y0) = ((r.x * scale).floor() as u32, (r.y * scale).floor() as u32);
+                        let (x1, y1) = (
+                            ((r.x + r.w) * scale).ceil() as u32,
+                            ((r.y + r.h) * scale).ceil() as u32,
+                        );
+                        [x0, y0, x1 - x0, y1 - y0]
+                    })
+                    .collect()
+            });
+            renderer.render_region(
+                &gpu,
+                &scene,
+                &mut text,
+                &inc_view,
+                px,
+                damage.is_none().then_some(theme::BG),
+                scissors.as_deref(),
+            );
+
+            tree.invalidate_all();
+            scene.clear(scale);
+            tree.paint(&mut scene, &mut text);
+            renderer.render_region(
+                &gpu,
+                &scene,
+                &mut text,
+                &ref_view,
+                px,
+                Some(theme::BG),
+                None,
+            );
+
+            let a = renderer.read_texture(&gpu, &incremental);
+            let b = renderer.read_texture(&gpu, &reference);
+            let mut differing = 0;
+            let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
+            for (i, (p, q)) in a
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(b.as_chunks::<4>().0)
+                .enumerate()
+            {
+                if p.iter().zip(q.iter()).any(|(x, y)| x.abs_diff(*y) > 1) {
+                    differing += 1;
+                    let (x, y) = (i as u32 % px.0, i as u32 / px.0);
+                    (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+                }
+            }
+            if differing > 0 {
+                println!(
+                    "    differing pixels within logical ({:.0},{:.0})–({:.0},{:.0}); damage: {:?}",
+                    x0 as f32 / scale,
+                    y0 as f32 / scale,
+                    x1 as f32 / scale,
+                    y1 as f32 / scale,
+                    damage
+                );
+            }
+            let area = match &damage {
+                None => 100.0,
+                Some(rects) => {
+                    rects.iter().map(|r: &Rect| r.w * r.h).sum::<f32>() / (logical.0 * logical.1)
+                        * 100.0
+                }
+            };
+            println!(
+                "{name:<24} repainted {:>5.1}% in {} rect(s) · {} differing pixels",
+                area,
+                damage.as_ref().map_or(1, |d| d.len()),
+                differing
+            );
+            ok &= differing == 0;
+        }
+        ok
+    }
 }

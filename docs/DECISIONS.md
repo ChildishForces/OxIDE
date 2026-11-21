@@ -386,6 +386,28 @@ The result is **0 differing pixels of 3.6M**. Damage was 4 rects covering **4.5%
   - a screenshot mid-resize shows content laid out at the current size, not stretched.
 - **Still needs Chris** to drag-resize by hand, since a programmatic resize isn't exactly AppKit's live-resize loop.
 
+### D-049 · The editor is a `kit` widget with precise, verified damage
+- **The port:** `oxide-editor`'s `EditorView` now implements `kit::Widget`, and `editor-spike` runs it in a `KitWindow`. The status bar is made of `Label`s, kept current by the window delegate; the analysis thread is unchanged.
+- **How damage is worked out:** each event snapshots the view state before and after (version, caret line, selection lines, scroll, preedit, hovered diagnostic) and invalidates only the difference:
+  - edited, caret and selection rows;
+  - everything below an edit that changes the line count;
+  - the whole editor only for scrolling or a gutter-width change.
+- **Caret blink** uses `DrawCx::set_needs_display_in_at`, which redraws only the caret's rect.
+- **Diagnostics:** `set_diagnostics` returns the rows whose problems changed plus their error-stripe marks. The delegate applies them through `WidgetTree::get_mut_quiet` + `invalidate`. A full-height stripe rect would merge with every row and repaint 97%.
+- **Rows are full width,** because the current-line highlight and the selection run under the scrollbar track.
+- **Verified** by `editor-spike --verify-partial`, which runs 10 scripted interactions through the real event paths. **Every step is pixel-identical to a full redraw.**
+
+| Interaction | Repainted |
+|---|---|
+| Typing, IME preedit, IME commit | 2.3% |
+| Click elsewhere | 4.7% |
+| 3-line drag select | 11.6% |
+| Diagnostics arrive / change | 4.7% / 2.3% |
+| Tooltip show / hide | 3.4% / 3.3% |
+| Newline | 97%, since every line below moves |
+
+- **Revisit:** for newlines and scrolling, a GPU blit of the shifted pixels (as `NSView` `scrollRect:by:` does) or layer-backed scrolling would cut the 97% to one or two rows.
+
 ---
 
 ## Plugins (spike 5)
@@ -512,7 +534,8 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - [x] Framework-model ADR: AppKit-style retained widgets (ADR 0001, D-044)
 - [x] `kit` core + basic widgets + dirty-rect redraw, pixel-verified (D-045, D-047)
 - [ ] Energy measurement with powermetrics (needs sudo), then remove the full back-buffer copy (D-047)
-- [ ] Layer-backed scrolling, overlays/popups, port tree and editor onto `kit`
+- [x] Port the editor onto `kit` (D-049)
+- [ ] Layer-backed scrolling / blit-scroll, overlays/popups, port the project tree onto `kit`
 - [x] Caret blink with timed wakeups (D-040)
 - [x] RGBA atlas for color emoji; atlas overflow handling (D-019)
 - [ ] Longer soak bench to explain sporadic dropped frames
