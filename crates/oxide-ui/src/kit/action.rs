@@ -94,6 +94,7 @@ pub mod actions {
     pub const EXPAND_ALL: Action = Action::new("tree.expandAll");
     pub const COLLAPSE_ALL: Action = Action::new("tree.collapseAll");
     pub const FLASH_REPAINTS: Action = Action::new("debug.flashRepaints");
+    pub const FIND_ACTION: Action = Action::new("ide.findAction");
 }
 
 /// A key plus modifiers, e.g. `cmd+shift+z`. `key` is the base key, without
@@ -192,6 +193,45 @@ impl Keystroke {
     /// A printable character with no Cmd/Ctrl: text, never a command.
     pub fn is_text(&self) -> bool {
         !self.cmd && !self.ctrl && self.key.chars().count() == 1
+    }
+}
+
+impl Keystroke {
+    /// macOS menu notation: `⌃⌥⇧⌘D`, `⌥←`, `⌘⌫`.
+    pub fn display_mac(&self) -> String {
+        let mut s = String::new();
+        for (on, sym) in [
+            (self.ctrl, '⌃'),
+            (self.alt, '⌥'),
+            (self.shift, '⇧'),
+            (self.cmd, '⌘'),
+        ] {
+            if on {
+                s.push(sym);
+            }
+        }
+        let key = match self.key.as_str() {
+            "up" => "↑",
+            "down" => "↓",
+            "left" => "←",
+            "right" => "→",
+            "home" => "↖",
+            "end" => "↘",
+            "pageup" => "⇞",
+            "pagedown" => "⇟",
+            "backspace" => "⌫",
+            "delete" => "⌦",
+            "enter" => "↩",
+            "tab" => "⇥",
+            "escape" => "⎋",
+            "space" => "Space",
+            other => {
+                s.push_str(&other.to_uppercase());
+                return s;
+            }
+        };
+        s.push_str(key);
+        s
     }
 }
 
@@ -302,11 +342,91 @@ impl Keymap {
             ("cmd+=", EXPAND_ALL),
             ("cmd+-", COLLAPSE_ALL),
             // OxIDE debugging (not in IntelliJ; Cmd+Shift+F is Find in Path).
+            ("cmd+shift+a", FIND_ACTION), // GotoAction
             ("cmd+alt+shift+f", FLASH_REPAINTS),
         ] {
             m.bind(keys, action);
         }
         m
+    }
+}
+
+/// What an action is called in the UI (Find Action, menus).
+#[derive(Clone, Debug)]
+pub struct ActionInfo {
+    pub action: Action,
+    pub title: &'static str,
+}
+
+/// Known actions and their titles, in IntelliJ's wording where it has one.
+#[derive(Clone, Debug, Default)]
+pub struct ActionRegistry {
+    pub entries: Vec<ActionInfo>,
+}
+
+impl ActionRegistry {
+    pub fn register(&mut self, action: Action, title: &'static str) {
+        self.entries.push(ActionInfo { action, title });
+    }
+
+    pub fn title(&self, action: &Action) -> Option<&'static str> {
+        self.entries
+            .iter()
+            .find(|e| e.action == *action)
+            .map(|e| e.title)
+    }
+
+    /// The standard actions.
+    pub fn standard() -> Self {
+        use actions::*;
+        let mut r = Self::default();
+        for (a, t) in [
+            (MOVE_UP, "Move Caret Up"),
+            (MOVE_DOWN, "Move Caret Down"),
+            (MOVE_LEFT, "Move Caret Left"),
+            (MOVE_RIGHT, "Move Caret Right"),
+            (MOVE_WORD_LEFT, "Move Caret to Previous Word"),
+            (MOVE_WORD_RIGHT, "Move Caret to Next Word"),
+            (MOVE_TO_BEGINNING_OF_LINE, "Move Caret to Line Start"),
+            (MOVE_TO_END_OF_LINE, "Move Caret to Line End"),
+            (MOVE_TO_BEGINNING_OF_DOCUMENT, "Move Caret to Text Start"),
+            (MOVE_TO_END_OF_DOCUMENT, "Move Caret to Text End"),
+            (PAGE_UP, "Move Page Up"),
+            (PAGE_DOWN, "Move Page Down"),
+            (
+                MOVE_WORD_LEFT_SEL,
+                "Move Caret to Previous Word with Selection",
+            ),
+            (
+                MOVE_WORD_RIGHT_SEL,
+                "Move Caret to Next Word with Selection",
+            ),
+            (
+                MOVE_TO_BEGINNING_OF_LINE_SEL,
+                "Move Caret to Line Start with Selection",
+            ),
+            (
+                MOVE_TO_END_OF_LINE_SEL,
+                "Move Caret to Line End with Selection",
+            ),
+            (DELETE_WORD_BACKWARD, "Delete to Word Start"),
+            (DELETE_LINE, "Delete Line"),
+            (DUPLICATE_LINE, "Duplicate Line or Selection"),
+            (SELECT_ALL, "Select All"),
+            (COPY, "Copy"),
+            (CUT, "Cut"),
+            (PASTE, "Paste"),
+            (UNDO, "Undo"),
+            (REDO, "Redo"),
+            (SAVE_ALL, "Save All"),
+            (EXPAND_ALL, "Expand All"),
+            (COLLAPSE_ALL, "Collapse All"),
+            (FIND_ACTION, "Find Action…"),
+            (FLASH_REPAINTS, "Flash Repainted Regions (Debug)"),
+        ] {
+            r.register(a, t);
+        }
+        r
     }
 }
 
@@ -337,6 +457,15 @@ mod tests {
         assert!(!k.is_text());
         assert!(Keystroke::parse("a").unwrap().is_text());
         assert!(!Keystroke::parse("cmd+a").unwrap().is_text());
+    }
+
+    #[test]
+    fn mac_notation() {
+        let show = |s: &str| Keystroke::parse(s).unwrap().display_mac();
+        assert_eq!(show("cmd+d"), "⌘D");
+        assert_eq!(show("alt+shift+left"), "⌥⇧←");
+        assert_eq!(show("cmd+backspace"), "⌘⌫");
+        assert_eq!(show("cmd+shift+a"), "⇧⌘A");
     }
 
     #[test]

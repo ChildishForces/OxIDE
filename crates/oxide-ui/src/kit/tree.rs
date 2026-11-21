@@ -69,6 +69,9 @@ pub struct WidgetTree {
     overlays: Vec<Overlay>,
     /// Overlays to close after the current dispatch.
     pub(crate) pending_close: Vec<WidgetId>,
+    /// Actions widgets asked the window to perform through the *whole*
+    /// chain (window + delegate included); drained by `KitWindow`.
+    pub(crate) pending_actions: Vec<Action>,
     pub(crate) animating: HashSet<WidgetId>,
     pub(crate) a11y_dirty: bool,
     pub(crate) window: Option<Arc<winit::window::Window>>,
@@ -127,6 +130,7 @@ impl WidgetTree {
             blits: Vec::new(),
             overlays: Vec::new(),
             pending_close: Vec::new(),
+            pending_actions: Vec::new(),
             animating: HashSet::new(),
             a11y_dirty: true,
             window: None,
@@ -356,6 +360,11 @@ impl WidgetTree {
         if self.is_overlay(id) {
             self.remove(id);
         }
+    }
+
+    /// Actions queued with `EventCx::dispatch_action`, in order.
+    pub fn take_pending_actions(&mut self) -> Vec<Action> {
+        std::mem::take(&mut self.pending_actions)
     }
 
     pub fn is_overlay(&self, id: WidgetId) -> bool {

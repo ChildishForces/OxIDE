@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use oxide_render::{Color, Quad, Rect, ShapedLine};
 use taffy::{Dimension, Style};
 
-use crate::kit::widgets::basic::{Action, ui_style};
+use crate::kit::widgets::basic::{Callback, ui_style};
 use crate::kit::{AccessCx, DrawCx, Event, EventCx, Widget};
 use crate::text_input::{InputResult, TextInput};
 use crate::theme;
@@ -17,7 +17,7 @@ const PAD: f32 = 8.0;
 pub struct TextField {
     pub input: TextInput,
     pub placeholder: String,
-    on_change: Option<Action>,
+    on_change: Option<Callback>,
     /// Shaped display text from the last draw, for click hit-testing.
     shaped: Option<(f32, ShapedLine)>,
     blink_epoch: Instant,

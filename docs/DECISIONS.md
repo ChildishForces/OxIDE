@@ -501,6 +501,24 @@ The result is **0 differing pixels of 3.6M**. Damage was 4 rects covering **4.5%
   - an application-level responder past the window delegate;
   - menus and Find Action built on `validate_action`.
 
+### D-055 · Find Action (⇧⌘A) on top of actions; action registry
+- **`ActionRegistry::standard()`:** titles for the implemented actions, in IntelliJ's wording ("Duplicate Line or Selection", "Move Caret to Line End with Selection").
+- **`Keystroke::display_mac()`:** shortcuts in menu notation, e.g. `⌘D`, `⌥⇧←`, `⇧⌘A`.
+- **`cmd+shift+a`** is bound to `ide.findAction`, as `GotoAction` is in IntelliJ.
+- **`widgets::FindAction`:**
+  - search field with IME;
+  - fuzzy matches via the tree's `match_ranges`: contiguous first, then enabled, then shorter titles;
+  - match highlighting, shortcuts, and greyed "not available" entries from `validate_action`;
+  - arrows, page keys, Enter and Escape as actions; height follows the number of results.
+- **Running the action:**
+  - accepting closes the popup, restores the previous focus (`EventCx::focus`), and queues the action with `EventCx::dispatch_action`;
+  - `KitWindow` runs queued actions after each event through its full `perform_action`, so window built-ins and the delegate are reachable, not just widgets.
+- **Rename:** `widgets::Action` (the button callback type) became `widgets::Callback`, so `Action` means only a command.
+- **Verified:**
+  - unit tests: filtering, shortcut text, Enter dispatching, disabled entries not running, Escape, arrows and Backspace;
+  - `editor-spike --verify-partial`, now 26 steps: open, type, Enter (**Duplicate Line actually runs in the editor, and focus returns**) and Escape, all pixel-identical;
+  - `OXIDE_VERIFY_PNG_DIR=dir` saves each step's frame for visual inspection.
+
 ---
 
 ## Plugins (spike 5)
@@ -632,7 +650,7 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - [x] Port the project tree onto `kit` (D-051)
 - [x] Overlays/popups as `kit` layers + editor completion lookup (D-052)
 - [x] Keymap + actions + responder chain (ADR 0002, D-054)
-- [ ] A scroll-view container; the SwiftUI-style declarative layer; menus / Find Action on top of actions
+- [ ] A scroll-view container; the SwiftUI-style declarative layer; menus on top of actions (Find Action done, D-055)
 - [x] Caret blink with timed wakeups (D-040)
 - [x] RGBA atlas for color emoji; atlas overflow handling (D-019)
 - [ ] Longer soak bench to explain sporadic dropped frames

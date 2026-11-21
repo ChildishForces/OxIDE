@@ -176,13 +176,14 @@ impl Widget for Label {
     crate::impl_as_any!();
 }
 
-pub type Action = Box<dyn FnMut(&mut EventCx)>;
+/// A widget callback (target/action), e.g. a button's click handler.
+pub type Callback = Box<dyn FnMut(&mut EventCx)>;
 
 /// A push button (`NSButton`). Click, Space or Enter fires `on_click`.
 pub struct Button {
     title: String,
     pub default: bool,
-    on_click: Option<Action>,
+    on_click: Option<Callback>,
     pressed: bool,
     shaped: Option<(f32, ShapedLine)>,
 }

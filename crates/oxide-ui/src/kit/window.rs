@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 use oxide_render::{Color, Quad, Rect};
 use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
 
-use super::{Action, Event, Keymap, Keystroke, WidgetTree};
+use super::widgets::find_action;
+use super::{Action, ActionRegistry, Event, Keymap, Keystroke, WidgetTree};
 use crate::host::{Cx, PaintCx, View};
 
 /// App-level hooks: the window's delegate / controller.
@@ -60,6 +61,8 @@ pub struct KitWindow<D: WindowDelegate = ()> {
     pub flash_repaints: bool,
     /// Keystroke → actions (ADR 0002). Defaults to IntelliJ's macOS keymap.
     pub keymap: Keymap,
+    /// Action titles for Find Action and menus.
+    pub registry: ActionRegistry,
     last_click: Option<(Instant, (f32, f32), u8)>,
     buttons_down: u8,
     ime_allowed: bool,
@@ -76,6 +79,7 @@ impl<D: WindowDelegate> KitWindow<D> {
             title: title.into(),
             flash_repaints: false,
             keymap: Keymap::default_macos(),
+            registry: ActionRegistry::standard(),
             last_click: None,
             buttons_down: 0,
             ime_allowed: false,
@@ -106,6 +110,15 @@ impl<D: WindowDelegate> KitWindow<D> {
                 self.flash_repaints = !self.flash_repaints;
                 true
             }
+            // ⇧⌘A: entries are validated against the current focus, before
+            // the popup takes it.
+            "ide.findAction" => {
+                let restore = self.tree.focused();
+                let entries =
+                    find_action::entries(&self.registry, &self.keymap, |a| self.validate_action(a));
+                find_action::open(&mut self.tree, entries, cx.size.0, restore);
+                true
+            }
             _ => false,
         };
         handled || self.delegate.perform_action(&mut self.tree, cx, action)
@@ -116,7 +129,7 @@ impl<D: WindowDelegate> KitWindow<D> {
         self.tree.validate_action(action).is_some()
             || matches!(
                 action.as_str(),
-                "insertTab" | "insertBacktab" | "debug.flashRepaints"
+                "insertTab" | "insertBacktab" | "debug.flashRepaints" | "ide.findAction"
             )
             || self.delegate.validate_action(action)
     }
@@ -277,6 +290,10 @@ impl<D: WindowDelegate> View for KitWindow<D> {
             }
             _ => false,
         };
+        // Actions widgets asked the window to run (e.g. Find Action).
+        for action in self.tree.take_pending_actions() {
+            self.perform_action(cx, &action);
+        }
         self.sync_ime(cx);
         if self.tree.take_accessibility_dirty() {
             cx.accessibility_changed();

@@ -43,6 +43,7 @@ const DEMO_HEADER: &str = "\
 //    Alt+arrows by word, Cmd+arrows to line/document edges, double/triple click.
 //  - IME: switch to a Japanese/Pinyin input method and type.
 //  - Completion: type `f12` — ↑↓ to choose, Enter/Tab to accept, Esc closes.
+//  - Find Action: ⇧⌘A, type a command (`dup`, `undo`), Enter runs it.
 
 ";
 
@@ -829,6 +830,64 @@ mod verify {
                 }),
             ),
             (
+                "find action: open",
+                Box::new(move |t: &mut WidgetTree| {
+                    use oxide_ui::kit::widgets::find_action;
+                    use oxide_ui::kit::{ActionRegistry, Keymap};
+                    let restore = t.focused();
+                    let entries = find_action::entries(
+                        &ActionRegistry::standard(),
+                        &Keymap::default_macos(),
+                        |a| t.validate_action(a).is_some(),
+                    );
+                    find_action::open(t, entries, ef.w, restore);
+                }),
+            ),
+            (
+                "find action: type \"dup\"",
+                Box::new(|t: &mut WidgetTree| {
+                    t.key_event(&Event::Ime(Ime::Commit("dup".into())));
+                }),
+            ),
+            (
+                "find action: ↵ (duplicates)",
+                Box::new(move |t: &mut WidgetTree| {
+                    let before = t
+                        .get_mut_quiet::<EditorView>(editor)
+                        .unwrap()
+                        .buffer
+                        .line_count();
+                    t.perform_action(&oxide_ui::kit::actions::INSERT_NEWLINE);
+                    // The window runs what Find Action dispatched.
+                    for a in t.take_pending_actions() {
+                        t.perform_action(&a);
+                    }
+                    let after = t
+                        .get_mut_quiet::<EditorView>(editor)
+                        .unwrap()
+                        .buffer
+                        .line_count();
+                    assert_eq!(after, before + 1, "Duplicate Line ran in the editor");
+                    assert_eq!(t.focused(), Some(editor), "focus came back");
+                }),
+            ),
+            (
+                "find action: reopen, ⎋",
+                Box::new(move |t: &mut WidgetTree| {
+                    use oxide_ui::kit::widgets::find_action;
+                    use oxide_ui::kit::{ActionRegistry, Keymap};
+                    let entries = find_action::entries(
+                        &ActionRegistry::standard(),
+                        &Keymap::default_macos(),
+                        |_| true,
+                    );
+                    let restore = t.focused();
+                    find_action::open(t, entries, ef.w, restore);
+                    t.perform_action(&oxide_ui::kit::actions::CANCEL);
+                    assert!(t.overlays().is_empty());
+                }),
+            ),
+            (
                 "join line (blit up)",
                 Box::new(move |t: &mut WidgetTree| {
                     t.mouse_down((ef.x + 300.0, line_y(18.0)), MouseButton::Left, 3);
@@ -840,7 +899,7 @@ mod verify {
 
         let mut ok = true;
         println!("== editor-spike partial-redraw verification ==");
-        for (name, step) in steps {
+        for (step_no, (name, step)) in steps.into_iter().enumerate() {
             step(&mut tree);
             tree.layout(logical, scale, &mut text);
             scene.clear(scale);
@@ -887,6 +946,16 @@ mod verify {
                 scissors.as_deref(),
             );
 
+            if let Ok(dir) = std::env::var("OXIDE_VERIFY_PNG_DIR") {
+                // Debug: save each step's incremental frame.
+                let rgba = renderer.read_texture(&gpu, &incremental);
+                let path = format!("{dir}/editor-{step_no:02}.png");
+                let file = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
+                let mut enc = png::Encoder::new(file, px.0, px.1);
+                enc.set_color(png::ColorType::Rgba);
+                enc.set_depth(png::BitDepth::Eight);
+                enc.write_header().unwrap().write_image_data(&rgba).unwrap();
+            }
             tree.invalidate_all();
             scene.clear(scale);
             tree.paint(&mut scene, &mut text);

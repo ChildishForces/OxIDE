@@ -91,6 +91,12 @@ KeyDown ─► Keystroke (base key + modifiers, e.g. "cmd+shift+z")
 - **Names:** action names follow AppKit's selectors (`kit::actions::*`); IDE commands are namespaced (`editor.duplicateLine`).
 - **Refusing focus:** `can_resign_focus() = false` refuses losing focus.
 
+**Find Action (⇧⌘A):**
+- **Opening:** `KitWindow` handles `ide.findAction` itself.
+  1. It builds entries from `ActionRegistry` (titles in IntelliJ's wording), the keymap (shortcuts in Mac notation, `Keystroke::display_mac`) and `validate_action` (enabled state), all taken against the *current* focus.
+  2. It shows `widgets::FindAction` as an overlay that takes focus.
+- **Accepting:** Enter closes the popup, restores focus, and calls `EventCx::dispatch_action`, so the window runs the action through the **whole** chain, including the window's built-ins and the delegate.
+
 **Testing:** actions are plain values, so drive widgets in tests with `tree.perform_action(&actions::MOVE_DOWN)`. winit's `KeyEvent` can't be constructed in tests; actions can.
 
 ## 4. How a frame works

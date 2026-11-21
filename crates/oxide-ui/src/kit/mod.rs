@@ -19,7 +19,7 @@ mod window;
 use std::any::Any;
 use std::time::Instant;
 
-pub use action::{Action, Keymap, Keystroke, actions};
+pub use action::{Action, ActionInfo, ActionRegistry, Keymap, Keystroke, actions};
 pub use taffy;
 pub use tree::WidgetTree;
 pub use window::{KitWindow, WindowDelegate};
@@ -196,6 +196,19 @@ impl EventCx<'_> {
     /// The accessibility tree should be rebuilt after this frame.
     pub fn accessibility_changed(&mut self) {
         self.tree.a11y_dirty = true;
+    }
+
+    /// Perform `action` through the whole responder chain, including the
+    /// window and its delegate, after this event (e.g. Find Action running
+    /// what the user picked).
+    pub fn dispatch_action(&mut self, action: Action) {
+        self.tree.pending_actions.push(action);
+    }
+
+    /// Make another widget first responder (e.g. restore focus when a popup
+    /// that took it closes).
+    pub fn focus(&mut self, id: WidgetId) {
+        self.tree.pending_focus = Some(Some(id));
     }
 
     /// Close an overlay (e.g. a popup closing itself on Escape).
