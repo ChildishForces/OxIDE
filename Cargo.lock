@@ -2929,6 +2929,7 @@ version = "0.0.0"
 dependencies = [
  "accesskit",
  "oxide-editor",
+ "oxide-lsp",
  "oxide-render",
  "oxide-text",
  "oxide-ui",

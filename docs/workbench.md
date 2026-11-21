@@ -85,6 +85,18 @@ The app activates every installed profile whose `detect` matches and merges thei
 
 **The boundary is enforced:** `crates/oxide-workbench/tests/profile_boundary.rs` fails if a platform crate's code names a language or its tools (`cargo`, `rust-analyzer`, `typescript`, …).
 
+## Language servers and completion (D-076)
+
+`Analysis` runs the language servers that profiles contribute (`LanguageServer`): one per (server, workspace root), started when its first matching document opens.
+- **Reconciled each frame** against the open documents: new ones get `didOpen` (and their buffer starts recording changes), closed ones get `didClose`.
+- **Edits** go out as one incremental `didChange` per frame with a new version, followed by a diagnostics pull. Results apply only to the version they were computed for.
+- **Completion** serves the active editor: requested after identifier characters, `.` or `::`, cancelling the previous request, and shown only if caret and version still match. Items are sorted by `sortText`, with signatures as detail. The lookup (`Completion`) takes arrows and Enter first.
+- **Status bar:** the active file's problem count, then each server's state (indexing progress, "ready in N s").
+
+## Saving
+
+As in IntelliJ, nothing asks to be saved and nothing is lost. The workbench saves modified files when a tab closes, when the window loses focus (switching apps) and when the app quits (`WindowDelegate::window_focus_changed`, `will_exit`). ⌘S saves all.
+
 ## The app
 
 ```sh

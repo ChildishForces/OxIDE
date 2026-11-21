@@ -56,6 +56,16 @@ pub trait WindowDelegate: 'static {
     fn wake(&mut self, tree: &mut WidgetTree, cx: &mut Cx) {
         let _ = (tree, cx);
     }
+
+    /// The window gained or lost focus (e.g. the user switched apps).
+    fn window_focus_changed(&mut self, tree: &mut WidgetTree, focused: bool) {
+        let _ = (tree, focused);
+    }
+
+    /// The app is about to exit: last chance to save.
+    fn will_exit(&mut self, tree: &mut WidgetTree) {
+        let _ = tree;
+    }
 }
 
 impl WindowDelegate for () {}
@@ -333,6 +343,7 @@ impl<D: WindowDelegate> View for KitWindow<D> {
             }
             WindowEvent::Focused(focused) => {
                 self.tree.window_focused = *focused;
+                self.delegate.window_focus_changed(&mut self.tree, *focused);
                 if let Some(f) = self.tree.focused() {
                     let frame = self.tree.frame(f);
                     self.tree.invalidate(frame);
@@ -435,6 +446,10 @@ impl<D: WindowDelegate> View for KitWindow<D> {
     fn wake(&mut self, cx: &mut Cx) {
         self.delegate.wake(&mut self.tree, cx);
         self.after_event(cx, false);
+    }
+
+    fn will_exit(&mut self) {
+        self.delegate.will_exit(&mut self.tree);
     }
 
     fn accessibility(&mut self, _cx: &Cx) -> accesskit::TreeUpdate {

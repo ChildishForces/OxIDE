@@ -17,6 +17,8 @@
 //! status segments are contributed: built-in generic ones (Project) by the
 //! app, language ones by Language Profiles.
 
+mod analysis;
+mod completion;
 mod editors;
 pub mod profile;
 mod stripe;
@@ -38,7 +40,8 @@ use oxide_ui::kit::{
 };
 use oxide_ui::{Cx, Waker, theme};
 
-use profile::BackgroundTask;
+use analysis::Analysis;
+use profile::{BackgroundTask, LanguageServer};
 
 pub use editors::{Document, EditorArea, TabRequest};
 use stripe::StripeButton;
@@ -146,6 +149,8 @@ pub struct Workbench {
     waker: Option<Waker>,
     /// Active profiles' names, shown in the status bar.
     pub profiles: Vec<&'static str>,
+    /// Language servers for open documents (D-076).
+    analysis: Analysis,
 }
 
 fn column(grow: bool) -> Style {
@@ -373,6 +378,7 @@ impl Workbench {
             tasks: Vec::new(),
             waker: None,
             profiles: Vec::new(),
+            analysis: Analysis::new(Vec::new()),
         };
         for action in to_open {
             wb.show_tool_window(tree, &action, false);
@@ -382,6 +388,27 @@ impl Workbench {
 
     pub fn handle(&self) -> WorkbenchHandle {
         self.handle.clone()
+    }
+
+    /// Language servers contributed by profiles (D-076).
+    pub fn set_language_servers(&mut self, specs: Vec<LanguageServer>) {
+        self.analysis = Analysis::new(specs);
+    }
+
+    /// Match documents to language servers, send edits, apply results.
+    fn run_analysis(&mut self, tree: &mut WidgetTree) {
+        let Some(waker) = self.waker.clone() else {
+            return;
+        };
+        let docs: Vec<(WidgetId, PathBuf)> = self
+            .editors
+            .docs
+            .iter()
+            .map(|d| (d.editor, d.path.clone()))
+            .collect();
+        let active = self.editors.active().map(|d| d.editor);
+        self.analysis.sync(tree, &docs, active, &waker);
+        self.analysis.poll(tree);
     }
 
     /// Add profile actions and background tasks (D-070).
@@ -585,7 +612,15 @@ impl Workbench {
             None => self.root_dir.display().to_string(),
         };
         set_label(tree, self.status_left, left);
-        let mut segments: Vec<String> = self.tasks.iter().filter_map(|(_, s)| s.clone()).collect();
+        let mut segments: Vec<String> = Vec::new();
+        if let Some(d) = self.editors.active() {
+            let n = Analysis::problems(tree, d.editor);
+            if n > 0 {
+                segments.push(format!("{n} problem{}", if n == 1 { "" } else { "s" }));
+            }
+        }
+        segments.extend(self.analysis.status());
+        segments.extend(self.tasks.iter().filter_map(|(_, s)| s.clone()));
         segments.extend(self.status_segments.iter().cloned());
         if !self.profiles.is_empty() {
             segments.push(self.profiles.join(" + "));
@@ -673,12 +708,27 @@ impl WindowDelegate for Workbench {
                 TabRequest::Close(i) => self.editors.close(tree, i),
             }
         }
+        self.run_analysis(tree);
         self.editors.sync_modified(tree);
         self.update_status(tree);
     }
 
+    /// IntelliJ saves when you switch to another app ("Save files when
+    /// switching to a different application", on by default).
+    fn window_focus_changed(&mut self, tree: &mut WidgetTree, focused: bool) {
+        if !focused {
+            self.editors.save_all(tree);
+        }
+    }
+
+    /// ...and never loses edits on quit.
+    fn will_exit(&mut self, tree: &mut WidgetTree) {
+        self.editors.save_all(tree);
+    }
+
     fn wake(&mut self, tree: &mut WidgetTree, _cx: &mut Cx) {
         self.run_tasks(tree, None);
+        self.analysis.poll(tree);
         self.update_status(tree);
     }
 }

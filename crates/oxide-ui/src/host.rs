@@ -204,6 +204,10 @@ pub trait View: 'static {
     fn menu_item(&mut self, cx: &mut Cx, id: &str) {
         let _ = (cx, id);
     }
+
+    /// The app is about to exit (window closed or Quit): last chance to
+    /// save.
+    fn will_exit(&mut self) {}
 }
 
 struct Gfx {
@@ -703,6 +707,7 @@ impl<V: View> ApplicationHandler<UiEvent> for Host<V> {
     }
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        self.view.will_exit();
         if trace_stalls() && !self.repeat_gaps.is_empty() {
             let g = crate::stats::Summary::of(&self.repeat_gaps);
             let d = crate::stats::Summary::of(&self.repeat_delays);

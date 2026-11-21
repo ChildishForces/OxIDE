@@ -1110,6 +1110,33 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - live: `oxide fixtures/axum-service` with two files. Rust highlighting comes from the profile, and View › Tool Windows › Cargo (a menu click) opens the Cargo tool window with `axum-service 0.1.0` and its `bin` target. The status bar reads "Cargo: 1 package synced (20 ms) · Rust";
   - all verifiers pixel-exact.
 
+### D-076 · Phase 1 milestone 1c: language servers in the workbench; autosave
+- **`Analysis` (workbench)** runs the language servers profiles contribute:
+  - one per (server, workspace root), started with the first matching document;
+  - documents are reconciled each frame (`didOpen` with change tracking, `didClose`);
+  - incremental `didChange` and diagnostic pulls per version;
+  - completion for the active editor, with cancellation and stale-answer checks;
+  - server status in the status bar.
+
+  It's the `editor-spike` glue (D-068), generalised to many documents and to any profile's server. The completion lookup moved from the spike into the workbench.
+- **Autosave, as in IntelliJ:** modified files save when a tab closes, when the window loses focus (switching apps) and on quit.
+  - New hooks: `View::will_exit` (from winit's `exiting`), and `WindowDelegate::window_focus_changed` / `will_exit`.
+  - Found because the live test showed quitting silently discarded edits.
+  - **Consequence for testing:** live typing tests must use a temporary copy of a fixture (CLAUDE.md).
+- **Verified live** (the real `oxide` app on `fixtures/axum-service`, guarded keys):
+  - rust-analyzer ready in 2.9 s;
+  - `fn oops() -> u32 { "no" }` underlined;
+  - completion after `s.` lists `create, delete, get, list, update` with signatures;
+  - the status bar shows "4 problems · rust-analyzer … ready in 2.9 s · Cargo: 1 package synced · Rust";
+  - the app was quit before the autosave existed, and the fixture is untouched;
+  - save-on-quit was checked separately on a temporary file: the typed text was on disk after Quit.
+- **Not yet:**
+  - Problems tool window contents (the status bar counts them);
+  - semantic tokens and tree-sitter (D-072);
+  - go to definition, hover, rename, format;
+  - restarting a crashed server;
+  - file watching (milestone 2).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
