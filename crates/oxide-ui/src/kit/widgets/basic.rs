@@ -140,6 +140,20 @@ impl Label {
         }
     }
 
+    pub fn set_color(&mut self, c: Color) {
+        if c != self.color {
+            self.color = c;
+            self.shaped = None;
+        }
+    }
+
+    pub fn set_size(&mut self, size: f32) {
+        if size != self.text_style.size {
+            self.text_style.size = size;
+            self.shaped = None;
+        }
+    }
+
     fn shaped(&mut self, text: &mut oxide_render::TextSystem, scale: f32) -> &ShapedLine {
         if self.shaped.as_ref().is_none_or(|(s, _)| *s != scale) {
             let line = text.shape_line(&self.text, &[], self.color, &self.text_style, scale);
@@ -210,6 +224,23 @@ impl Button {
         self
     }
 
+    pub fn set_on_click(&mut self, f: impl FnMut(&mut EventCx) + 'static) {
+        self.on_click = Some(Box::new(f));
+    }
+
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    /// Through `tree.get_mut` the button is repainted and re-measured.
+    pub fn set_title(&mut self, title: impl Into<String>) {
+        let title = title.into();
+        if title != self.title {
+            self.title = title;
+            self.shaped = None;
+        }
+    }
+
     fn click(&mut self, cx: &mut EventCx) {
         if let Some(f) = &mut self.on_click {
             f(cx);
@@ -236,6 +267,10 @@ impl Widget for Button {
             },
             ..Default::default()
         }
+    }
+
+    fn overdraw(&self) -> f32 {
+        3.0 // the focus ring
     }
 
     fn measure(&mut self, cx: &mut MeasureCx, _width: Option<f32>) -> (f32, f32) {

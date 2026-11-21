@@ -14,6 +14,7 @@
 pub mod action;
 pub mod menu;
 mod tree;
+pub mod view;
 pub mod widgets;
 mod window;
 

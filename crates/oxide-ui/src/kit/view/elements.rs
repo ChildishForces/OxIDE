@@ -1,0 +1,625 @@
+//! Declarative wrappers for kit widgets: `label`, `button`, `toggle`,
+//! `text_field`, stacks, `spacer`, `divider`, `embed`, and modifiers
+//! (`.padding`, `.frame`, `.background`, `.grow`, `.boxed`).
+//!
+//! Each `rebuild` compares the new value with the previous one and calls
+//! only the setters for what changed. Text and size changes go through
+//! `tree.get_mut` (the widget's frame + relayout); a toggle's value
+//! repaints only its box.
+
+use std::rc::Rc;
+
+use oxide_render::Color;
+use taffy::{AlignItems, Dimension, FlexDirection, LengthPercentage, Style};
+
+use super::{AnyView, BuildCx, State, View, ViewSeq};
+use crate::kit::widgets::{Button, Label, Panel, TextField, Toggle};
+use crate::kit::{Action, Widget, WidgetId};
+use crate::theme;
+
+// ── label ───────────────────────────────────────────────────────────────
+
+#[derive(Clone, PartialEq)]
+pub struct LabelView {
+    text: String,
+    color: Color,
+    size: f32,
+}
+
+/// Static text.
+pub fn label(text: impl Into<String>) -> LabelView {
+    LabelView {
+        text: text.into(),
+        color: theme::TEXT,
+        size: theme::UI_FONT_SIZE,
+    }
+}
+
+impl LabelView {
+    pub fn color(mut self, c: Color) -> Self {
+        self.color = c;
+        self
+    }
+
+    pub fn size(mut self, size: f32) -> Self {
+        self.size = size;
+        self
+    }
+
+    /// Secondary text (`.foregroundStyle(.secondary)`).
+    pub fn secondary(self) -> Self {
+        self.color(theme::TEXT_MUTED)
+    }
+}
+
+impl View for LabelView {
+    type State = WidgetId;
+
+    fn build(&self, cx: &mut BuildCx) -> WidgetId {
+        cx.insert(
+            Label::new(self.text.clone())
+                .color(self.color)
+                .size(self.size),
+        )
+    }
+
+    fn rebuild(&self, prev: &Self, id: &mut WidgetId, cx: &mut BuildCx) {
+        if self != prev
+            && let Some(l) = cx.tree.get_mut::<Label>(*id)
+        {
+            l.set_text(self.text.clone());
+            l.set_color(self.color);
+            l.set_size(self.size);
+        }
+        cx.skip();
+    }
+
+    fn teardown(&self, _id: &mut WidgetId) {}
+}
+
+// ── button ──────────────────────────────────────────────────────────────
+
+pub struct ButtonView {
+    title: String,
+    default: bool,
+    on_click: Option<Rc<dyn Fn()>>,
+    action: Option<Action>,
+}
+
+/// A push button. Give it `.on_click(..)` or `.action(..)` (sent along the
+/// responder chain, ADR 0002).
+pub fn button(title: impl Into<String>) -> ButtonView {
+    ButtonView {
+        title: title.into(),
+        default: false,
+        on_click: None,
+        action: None,
+    }
+}
+
+impl ButtonView {
+    pub fn on_click(mut self, f: impl Fn() + 'static) -> Self {
+        self.on_click = Some(Rc::new(f));
+        self
+    }
+
+    pub fn action(mut self, action: Action) -> Self {
+        self.action = Some(action);
+        self
+    }
+
+    /// The default button (blue, like a dialog's OK).
+    pub fn default_button(mut self) -> Self {
+        self.default = true;
+        self
+    }
+
+    fn install(&self, b: &mut Button) {
+        let (f, action) = (self.on_click.clone(), self.action.clone());
+        b.set_on_click(move |cx| {
+            if let Some(f) = &f {
+                f();
+            }
+            if let Some(a) = &action {
+                cx.dispatch_action(a.clone());
+            }
+        });
+    }
+}
+
+impl View for ButtonView {
+    type State = WidgetId;
+
+    fn build(&self, cx: &mut BuildCx) -> WidgetId {
+        let mut b = Button::new(self.title.clone());
+        b.default = self.default;
+        self.install(&mut b);
+        cx.insert(b)
+    }
+
+    fn rebuild(&self, prev: &Self, id: &mut WidgetId, cx: &mut BuildCx) {
+        if (self.title.as_str(), self.default) != (prev.title.as_str(), prev.default)
+            && let Some(b) = cx.tree.get_mut::<Button>(*id)
+        {
+            b.set_title(self.title.clone());
+            b.default = self.default;
+        }
+        // Closures can't be compared: always take the new ones (no repaint).
+        if let Some(b) = cx.tree.get_mut_quiet::<Button>(*id) {
+            self.install(b);
+        }
+        cx.skip();
+    }
+
+    fn teardown(&self, _id: &mut WidgetId) {}
+}
+
+// ── toggle ──────────────────────────────────────────────────────────────
+
+#[derive(Clone, PartialEq)]
+pub struct ToggleView {
+    title: String,
+    value: State<bool>,
+}
+
+/// A checkbox bound to `value` (SwiftUI's `Toggle(isOn: $value)`).
+pub fn toggle(title: impl Into<String>, value: State<bool>) -> ToggleView {
+    ToggleView {
+        title: title.into(),
+        value,
+    }
+}
+
+impl View for ToggleView {
+    type State = WidgetId;
+
+    fn build(&self, cx: &mut BuildCx) -> WidgetId {
+        let value = self.value;
+        cx.insert(
+            Toggle::new(self.title.clone(), value.get()).on_change(move |_, on| value.set(on)),
+        )
+    }
+
+    fn rebuild(&self, prev: &Self, id: &mut WidgetId, cx: &mut BuildCx) {
+        if self.title != prev.title
+            && let Some(t) = cx.tree.get_mut::<Toggle>(*id)
+        {
+            t.set_title(self.title.clone());
+        }
+        let on = self.value.get();
+        let value = self.value;
+        if let Some(t) = cx.tree.get_mut_quiet::<Toggle>(*id) {
+            let changed = t.is_on() != on;
+            t.set_on(on);
+            if self.value != prev.value {
+                t.set_on_change(move |_, on| value.set(on));
+            }
+            if changed {
+                let r = Toggle::box_rect(cx.tree.frame(*id));
+                cx.tree.invalidate(r);
+            }
+        }
+        cx.skip();
+    }
+
+    fn teardown(&self, _id: &mut WidgetId) {}
+}
+
+// ── text field ──────────────────────────────────────────────────────────
+
+#[derive(Clone, PartialEq)]
+pub struct TextFieldView {
+    placeholder: String,
+    text: State<String>,
+    width: Option<f32>,
+}
+
+/// A single-line text field bound to `text`.
+pub fn text_field(placeholder: impl Into<String>, text: State<String>) -> TextFieldView {
+    TextFieldView {
+        placeholder: placeholder.into(),
+        text,
+        width: None,
+    }
+}
+
+impl TextFieldView {
+    pub fn width(mut self, w: f32) -> Self {
+        self.width = Some(w);
+        self
+    }
+}
+
+impl View for TextFieldView {
+    type State = WidgetId;
+
+    fn build(&self, cx: &mut BuildCx) -> WidgetId {
+        let text = self.text;
+        let mut f =
+            TextField::new(self.placeholder.clone()).on_change(move |_, t| text.set(t.to_string()));
+        if let Some(w) = self.width {
+            f = f.width(w);
+        }
+        f.set_text(text.get());
+        cx.insert(f)
+    }
+
+    fn rebuild(&self, prev: &Self, id: &mut WidgetId, cx: &mut BuildCx) {
+        let value = self.text.get();
+        let differs = cx
+            .tree
+            .get_mut_quiet::<TextField>(*id)
+            .is_some_and(|f| f.text() != value);
+        // Typing already updated the field; only outside changes repaint it.
+        if (differs || self.placeholder != prev.placeholder || self.width != prev.width)
+            && let Some(f) = cx.tree.get_mut::<TextField>(*id)
+        {
+            f.set_text(value);
+            f.placeholder = self.placeholder.clone();
+            f.set_width(self.width);
+        }
+        if self.text != prev.text {
+            let text = self.text;
+            if let Some(f) = cx.tree.get_mut_quiet::<TextField>(*id) {
+                f.set_on_change(move |_, t| text.set(t.to_string()));
+            }
+        }
+        cx.skip();
+    }
+
+    fn teardown(&self, _id: &mut WidgetId) {}
+}
+
+// ── stacks ──────────────────────────────────────────────────────────────
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Alignment {
+    Leading,
+    Center,
+    Trailing,
+    Stretch,
+}
+
+pub struct Stack<S> {
+    direction: FlexDirection,
+    spacing: f32,
+    alignment: Alignment,
+    children: S,
+}
+
+/// Children top to bottom, 8 px apart, leading-aligned (IDE forms are;
+/// SwiftUI centers). Prefer the `vstack![..]` macro.
+pub fn vstack<S: ViewSeq>(children: S) -> Stack<S> {
+    Stack {
+        direction: FlexDirection::Column,
+        spacing: 8.0,
+        alignment: Alignment::Leading,
+        children,
+    }
+}
+
+/// Children left to right, 8 px apart, centered vertically. Prefer the
+/// `hstack![..]` macro.
+pub fn hstack<S: ViewSeq>(children: S) -> Stack<S> {
+    Stack {
+        direction: FlexDirection::Row,
+        spacing: 8.0,
+        alignment: Alignment::Center,
+        children,
+    }
+}
+
+impl<S> Stack<S> {
+    pub fn spacing(mut self, px: f32) -> Self {
+        self.spacing = px;
+        self
+    }
+
+    pub fn alignment(mut self, a: Alignment) -> Self {
+        self.alignment = a;
+        self
+    }
+
+    fn style(&self) -> Style {
+        let gap = LengthPercentage::length(self.spacing);
+        Style {
+            flex_direction: self.direction,
+            gap: taffy::Size {
+                width: gap,
+                height: gap,
+            },
+            align_items: match self.alignment {
+                Alignment::Leading => AlignItems::FLEX_START,
+                Alignment::Center => AlignItems::CENTER,
+                Alignment::Trailing => AlignItems::FLEX_END,
+                Alignment::Stretch => AlignItems::STRETCH,
+            },
+            flex_shrink: 0.0,
+            ..Default::default()
+        }
+    }
+}
+
+impl<S: ViewSeq> View for Stack<S> {
+    type State = (WidgetId, S::State);
+
+    fn build(&self, cx: &mut BuildCx) -> Self::State {
+        let id = cx.insert(Panel::new(self.style()));
+        let children = cx.children(id, |cx| self.children.build(cx));
+        (id, children)
+    }
+
+    fn rebuild(&self, prev: &Self, (id, children): &mut Self::State, cx: &mut BuildCx) {
+        if (self.direction, self.spacing, self.alignment)
+            != (prev.direction, prev.spacing, prev.alignment)
+            && let Some(p) = cx.tree.get_mut::<Panel>(*id)
+        {
+            p.style = self.style();
+        }
+        let id = *id;
+        cx.children(id, |cx| self.children.rebuild(&prev.children, children, cx));
+        cx.skip();
+    }
+
+    fn teardown(&self, (_, children): &mut Self::State) {
+        // The caller removes the widget subtree; release what's inside it.
+        self.children.release(children);
+    }
+}
+
+// ── spacer, divider ─────────────────────────────────────────────────────
+
+/// Takes up the free space in a stack (SwiftUI's `Spacer`).
+#[derive(Clone, Copy, PartialEq)]
+pub struct Spacer;
+
+pub fn spacer() -> Spacer {
+    Spacer
+}
+
+impl View for Spacer {
+    type State = WidgetId;
+
+    fn build(&self, cx: &mut BuildCx) -> WidgetId {
+        cx.insert(Panel::new(Style {
+            flex_grow: 1.0,
+            ..Default::default()
+        }))
+    }
+
+    fn rebuild(&self, _prev: &Self, _id: &mut WidgetId, cx: &mut BuildCx) {
+        cx.skip();
+    }
+
+    fn teardown(&self, _id: &mut WidgetId) {}
+}
+
+/// A 1 px separator line across the stack.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Divider;
+
+pub fn divider() -> Divider {
+    Divider
+}
+
+impl View for Divider {
+    type State = WidgetId;
+
+    fn build(&self, cx: &mut BuildCx) -> WidgetId {
+        cx.insert(
+            Panel::new(Style {
+                size: taffy::Size {
+                    width: Dimension::percent(1.0),
+                    height: Dimension::length(1.0),
+                },
+                flex_shrink: 0.0,
+                ..Default::default()
+            })
+            .background(theme::BORDER),
+        )
+    }
+
+    fn rebuild(&self, _prev: &Self, _id: &mut WidgetId, cx: &mut BuildCx) {
+        cx.skip();
+    }
+
+    fn teardown(&self, _id: &mut WidgetId) {}
+}
+
+// ── embedding imperative widgets ────────────────────────────────────────
+
+pub struct Embed<W, F> {
+    make: F,
+    _w: std::marker::PhantomData<fn() -> W>,
+}
+
+/// An imperative kit widget inside a declarative view: `make` runs once,
+/// when the view is first built; later rebuilds leave the widget alone.
+pub fn embed<W: Widget, F: Fn() -> W + 'static>(make: F) -> Embed<W, F> {
+    Embed {
+        make,
+        _w: std::marker::PhantomData,
+    }
+}
+
+impl<W: Widget, F: Fn() -> W + 'static> View for Embed<W, F> {
+    type State = WidgetId;
+
+    fn build(&self, cx: &mut BuildCx) -> WidgetId {
+        cx.insert((self.make)())
+    }
+
+    fn rebuild(&self, _prev: &Self, _id: &mut WidgetId, cx: &mut BuildCx) {
+        cx.skip();
+    }
+
+    fn teardown(&self, _id: &mut WidgetId) {}
+}
+
+// ── modifiers ───────────────────────────────────────────────────────────
+
+#[derive(Clone, Copy, PartialEq, Default, Debug)]
+pub struct Frame {
+    padding: f32,
+    width: Option<f32>,
+    height: Option<f32>,
+    grow: bool,
+    background: Option<Color>,
+    radius: f32,
+}
+
+/// A view wrapped in a container with padding, size, grow or background.
+pub struct Modified<V> {
+    inner: V,
+    frame: Frame,
+}
+
+impl Frame {
+    fn style(&self) -> Style {
+        let p = LengthPercentage::length(self.padding);
+        let len = |v: Option<f32>| v.map_or(Dimension::auto(), Dimension::length);
+        Style {
+            flex_direction: FlexDirection::Column,
+            padding: taffy::Rect {
+                left: p,
+                right: p,
+                top: p,
+                bottom: p,
+            },
+            size: taffy::Size {
+                width: len(self.width),
+                height: len(self.height),
+            },
+            flex_grow: if self.grow { 1.0 } else { 0.0 },
+            flex_shrink: 0.0,
+            ..Default::default()
+        }
+    }
+
+    fn panel(&self) -> Panel {
+        let mut p = Panel::new(self.style()).rounded(self.radius);
+        p.background = self.background;
+        p
+    }
+}
+
+/// Modifiers for every view (`.padding(16.0)`, `.frame(..)`, `.boxed()`).
+pub trait ViewExt: View + Sized {
+    fn padding(self, px: f32) -> Modified<Self> {
+        Modified {
+            inner: self,
+            frame: Frame {
+                padding: px,
+                ..Default::default()
+            },
+        }
+    }
+
+    fn frame(self, width: Option<f32>, height: Option<f32>) -> Modified<Self> {
+        Modified {
+            inner: self,
+            frame: Frame {
+                width,
+                height,
+                ..Default::default()
+            },
+        }
+    }
+
+    /// Fill the free space along the parent stack's axis.
+    fn grow(self) -> Modified<Self> {
+        Modified {
+            inner: self,
+            frame: Frame {
+                grow: true,
+                ..Default::default()
+            },
+        }
+    }
+
+    fn background(self, c: Color) -> Modified<Self> {
+        Modified {
+            inner: self,
+            frame: Frame {
+                background: Some(c),
+                ..Default::default()
+            },
+        }
+    }
+
+    /// Erase the type, e.g. for `if`/`else` arms of different types.
+    fn boxed(self) -> AnyView {
+        AnyView(Box::new(self))
+    }
+}
+
+impl<V: View> ViewExt for V {}
+
+impl<V> Modified<V> {
+    pub fn padding(mut self, px: f32) -> Self {
+        self.frame.padding = px;
+        self
+    }
+
+    pub fn frame(mut self, width: Option<f32>, height: Option<f32>) -> Self {
+        self.frame.width = width;
+        self.frame.height = height;
+        self
+    }
+
+    pub fn grow(mut self) -> Self {
+        self.frame.grow = true;
+        self
+    }
+
+    pub fn background(mut self, c: Color) -> Self {
+        self.frame.background = Some(c);
+        self
+    }
+
+    pub fn rounded(mut self, r: f32) -> Self {
+        self.frame.radius = r;
+        self
+    }
+}
+
+impl<V: View> View for Modified<V> {
+    type State = (WidgetId, V::State);
+
+    fn build(&self, cx: &mut BuildCx) -> Self::State {
+        let id = cx.insert(self.frame.panel());
+        let inner = cx.children(id, |cx| self.inner.build(cx));
+        (id, inner)
+    }
+
+    fn rebuild(&self, prev: &Self, (id, inner): &mut Self::State, cx: &mut BuildCx) {
+        if self.frame != prev.frame
+            && let Some(p) = cx.tree.get_mut::<Panel>(*id)
+        {
+            *p = self.frame.panel();
+        }
+        let id = *id;
+        cx.children(id, |cx| self.inner.rebuild(&prev.inner, inner, cx));
+        cx.skip();
+    }
+
+    fn teardown(&self, (_, inner): &mut Self::State) {
+        self.inner.teardown(inner);
+    }
+}
+
+/// `vstack![a, b, c]`: children top to bottom (see [`vstack`]).
+#[macro_export]
+macro_rules! vstack {
+    ($($child:expr),* $(,)?) => {
+        $crate::kit::view::vstack(($($child,)*))
+    };
+}
+
+/// `hstack![a, b, c]`: children left to right (see [`hstack`]).
+#[macro_export]
+macro_rules! hstack {
+    ($($child:expr),* $(,)?) => {
+        $crate::kit::view::hstack(($($child,)*))
+    };
+}

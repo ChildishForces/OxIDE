@@ -9,6 +9,7 @@
 | `drawRect:` | `Widget::draw(&mut self, cx: &mut DrawCx)` |
 | `setNeedsDisplay:` / `setNeedsDisplayInRect:` | `cx.set_needs_display()` / `cx.set_needs_display_in(rect)` |
 | `scrollRect:by:` | `cx.scroll_rect(rect, dx, dy)`: move drawn pixels, repaint only the exposed strip (D-050) |
+| SwiftUI `View` / `@State` / `NSHostingView` | `kit::view`: `Component::body`, `cx.state(..)`, `hosting(..)`; see §7 (ADR 0003) |
 | `NSScrollView` + document view | `widgets::scroll_view(tree, parent, style)` → `(ScrollView, Document)`; see §6.1 (D-056) |
 | `setNeedsLayout:` + Auto Layout | `cx.set_needs_layout()` + taffy flexbox/grid via `Widget::style()` |
 | `intrinsicContentSize` | `Widget::measure()` |
@@ -119,7 +120,7 @@ event ─► WidgetTree dispatch (hit test / responder chain)
            widgets call set_needs_display[_in] ─► damage: Vec<Rect>
                                                    (merged when overlapping, ≤ 8 rects)
 frame ─► tree.update(): fire timers (caret blink), animate
-      ─► tree.layout(): only if set_needs_layout / resize (changed frames → full redraw)
+      ─► tree.layout(): only if set_needs_layout / resize (moved widgets repaint old + new frames)
       ─► tree.paint(): draw only widgets intersecting a damage rect ─► Scene
       ─► host: render the Scene into the persistent back buffer:
               LoadOp::Load (keep last frame) + one scissor pass per damage rect
@@ -132,7 +133,7 @@ no damage ─► no render, no present: zero GPU work
   - The first frame, resizes and scale changes are full redraws (`PaintCx::full`).
   - Otherwise only the damage rects are re-rendered, each pass clipped to its rect with a GPU scissor, and the whole buffer is then copied into the swapchain image.
 - **Why copy?** Swapchain images rotate (double or triple buffering), so you can't draw incrementally into them directly. One GPU copy per presented frame is cheap.
-- **Correctness check.** `kit-spike --verify-partial` renders a frame, interacts through the real event paths (select a row, hover another, type into a field), re-renders only the damage over the old frame, and compares it with a full redraw. **Result: 0 differing pixels** for every step: select/hover/type (4.5% repainted), list scroll (blit + 5.3%), scroll view scroll (blit + 21.3%), reveal a far field, type in it, and scroll back.
+- **Correctness check.** `kit-spike --verify-partial` renders a frame, interacts through the real event paths (select a row, hover another, type into a field), re-renders only the damage over the old frame, and compares it with a full redraw. **Result: 0 differing pixels** for every step: select/hover/type (4.5% repainted), list scroll (blit + 5.3%), scroll view scroll (blit + 21.3%), reveal a far field, type in it, scroll back, and four declarative steps (font size + 0.9%, typing into a binding 1.6%, a toggle inserting/removing a row 68.2%).
 
 ## 5. Accessibility
 
@@ -150,6 +151,7 @@ Every widget becomes an AccessKit node, with bounds and children filled in autom
 | `split_view` | Draggable 1 px divider with a 6 px grab strip (`hit_slop`) |
 | `Popup` + `PopupList` | Overlay panel with a shadow (`overdraw`) and a keyboard-driven list; used for code completion |
 | `FindAction` | ⇧⌘A popup: fuzzy search over the action registry, shortcuts, greyed unavailable entries (D-055) |
+| `Toggle` | Checkbox; click/Space; only the box repaints (D-058) |
 | `ScrollView` + `Document` | Scrolls an ordinary widget subtree with blits and an overlay scrollbar; reveals focused children (§6.1, D-056) |
 
 ### 6.1 Scroll views
@@ -165,8 +167,50 @@ Every widget becomes an AccessKit node, with bounds and children filled in autom
 - **Offsets are snapped** to whole device pixels, or blits wouldn't match a fresh render.
 - **Bubbling.** If there's nothing to scroll, the scroll event bubbles to an ancestor.
 
-## 7. Not yet
+## 7. Declarative views (ADR 0003)
+
+For simple views (settings pages, dialogs, forms), `kit::view` adds SwiftUI's model on top of the widgets: **the view is a function of state**.
+
+```rust
+use oxide_ui::kit::view::{Component, View, ViewCx, ViewExt, button, label, toggle};
+use oxide_ui::{hstack, vstack};
+
+#[derive(Clone, PartialEq)]
+struct Appearance;                                  // fields are props
+
+impl Component for Appearance {
+    fn body(&self, cx: &mut ViewCx) -> impl View {
+        let size = cx.state(|| 13u32);              // @State
+        let wrap = cx.state(|| false);
+        vstack![
+            hstack![
+                button("+").on_click(move || size.update(|s| *s += 1)),
+                label(format!("{} pt", size.get())),
+            ],
+            toggle("Soft-wrap", wrap),              // a binding
+            wrap.get().then(|| label("Wraps at 120 columns").secondary()),
+        ]
+        .padding(16.0)
+    }
+}
+
+let host = hosting(&mut tree, parent, Appearance); // NSHostingView
+```
+
+- **When state changes,** only the components whose body read it run again (`State::get` subscribes). Their new view tree is **diffed** against the last one: unchanged values do nothing, changed ones call one widget setter, which repaints only that widget. Clicking `+` above repaints the "13 pt" label and the button, nothing else.
+- **Structure is plain Rust:** `cond.then(|| view)` for optional views, a `Vec` for repeated ones (matched by position), `.boxed()` when `if`/`else` arms have different types.
+- **State** lives with the component instance. It's dropped when the component goes away and starts fresh if it comes back. **Call `cx.state` unconditionally and in the same order every time** (hooks rule).
+- **Children re-run only when their props change** (`Component: PartialEq`) or their own state does.
+- **Actions:** `button("Save").action(actions::SAVE_ALL)` sends an action along the responder chain.
+- **Both directions:** `embed(|| EditorView::new(..))` puts an imperative widget in a declarative view; `hosting` puts a declarative view in an imperative tree.
+- **When it runs:** `KitWindow` calls `view::flush(&mut tree)` after every event. Tests call it after simulating input.
+- **Use it for** forms and dialogs. Big, hand-tuned widgets (the editor, the project tree, lists with 100k rows) stay imperative.
+
+Views so far: `label`, `button`, `toggle`, `text_field`, `vstack!`/`hstack!` (leading-aligned by default), `spacer`, `divider`, `embed`; modifiers `.padding`, `.frame`, `.grow`, `.background`, `.boxed`.
+
+## 8. Not yet
 
 - **Horizontal scrollbar thumb** and dragging the thumb (wheel/trackpad and reveal work on both axes).
 - **The SwiftUI-style declarative layer.**
 - **Context menus.**
+- **Declarative:** keyed `ForEach`, list/scroll/split wrappers, environment values, animated state changes.

@@ -1,0 +1,199 @@
+//! A checkbox (`NSButton` with the switch/checkbox style; IntelliJ's
+//! `JBCheckBox`). Click or Space toggles it; only the box repaints.
+
+use oxide_render::{Color, Quad, Rect, ShapedLine};
+use taffy::Style;
+use winit::keyboard::{Key, NamedKey};
+
+use crate::kit::widgets::basic::ui_style;
+use crate::kit::{AccessCx, DrawCx, Event, EventCx, MeasureCx, Widget};
+use crate::theme;
+
+const BOX: f32 = 14.0;
+const GAP: f32 = 6.0;
+const HEIGHT: f32 = 20.0;
+const CHECKED: Color = Color::hex(0x3574f0);
+
+/// Called with a toggle's new value.
+pub type ToggleCallback = Box<dyn FnMut(&mut EventCx, bool)>;
+
+pub struct Toggle {
+    title: String,
+    on: bool,
+    on_change: Option<ToggleCallback>,
+    shaped: Option<(f32, ShapedLine)>,
+}
+
+impl Toggle {
+    pub fn new(title: impl Into<String>, on: bool) -> Self {
+        Self {
+            title: title.into(),
+            on,
+            on_change: None,
+            shaped: None,
+        }
+    }
+
+    /// Called with the new value after the user toggles it.
+    pub fn on_change(mut self, f: impl FnMut(&mut EventCx, bool) + 'static) -> Self {
+        self.on_change = Some(Box::new(f));
+        self
+    }
+
+    pub fn set_on_change(&mut self, f: impl FnMut(&mut EventCx, bool) + 'static) {
+        self.on_change = Some(Box::new(f));
+    }
+
+    pub fn is_on(&self) -> bool {
+        self.on
+    }
+
+    /// The box's rect within `bounds`: all that changes when toggled.
+    pub fn box_rect(bounds: Rect) -> Rect {
+        Rect::new(bounds.x, bounds.y + (bounds.h - BOX) / 2.0, BOX, BOX)
+    }
+
+    /// Set the value without calling `on_change`. Use `tree.get_mut_quiet`
+    /// and invalidate [`Toggle::box_rect`] (the declarative layer does).
+    pub fn set_on(&mut self, on: bool) {
+        self.on = on;
+    }
+
+    /// Through `tree.get_mut`: repainted and re-measured.
+    pub fn set_title(&mut self, title: impl Into<String>) {
+        let title = title.into();
+        if title != self.title {
+            self.title = title;
+            self.shaped = None;
+        }
+    }
+
+    fn toggle(&mut self, cx: &mut EventCx) {
+        self.on = !self.on;
+        // The focus ring around the box changes nothing else.
+        let r = Self::box_rect(cx.bounds());
+        cx.set_needs_display_in(Rect::new(r.x - 3.0, r.y - 3.0, r.w + 6.0, r.h + 6.0));
+        cx.accessibility_changed();
+        let on = self.on;
+        if let Some(f) = &mut self.on_change {
+            f(cx, on);
+        }
+    }
+
+    fn shaped(&mut self, text: &mut oxide_render::TextSystem, scale: f32) -> &ShapedLine {
+        if self.shaped.as_ref().is_none_or(|(s, _)| *s != scale) {
+            let line = text.shape_line(
+                &self.title,
+                &[],
+                theme::TEXT,
+                &ui_style(theme::UI_FONT_SIZE),
+                scale,
+            );
+            self.shaped = Some((scale, line));
+        }
+        &self.shaped.as_ref().unwrap().1
+    }
+}
+
+impl Widget for Toggle {
+    fn style(&self) -> Style {
+        Style::default()
+    }
+
+    fn measure(&mut self, cx: &mut MeasureCx, _width: Option<f32>) -> (f32, f32) {
+        let scale = cx.scale;
+        let w = self.shaped(cx.text, scale).width / scale;
+        (BOX + GAP + w, HEIGHT)
+    }
+
+    fn overdraw(&self) -> f32 {
+        3.0 // the focus ring around the box
+    }
+
+    fn accepts_focus(&self) -> bool {
+        true
+    }
+
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        let r = Self::box_rect(b);
+        if cx.is_focused() && cx.is_window_focused() {
+            let ring = Rect::new(r.x - 2.0, r.y - 2.0, r.w + 4.0, r.h + 4.0);
+            cx.scene
+                .quad(Quad::fill(ring, theme::FOCUS_RING).rounded(5.0));
+        }
+        if self.on {
+            cx.scene.quad(Quad::fill(r, CHECKED).rounded(3.0));
+            // The check mark is a glyph: quads can't draw diagonals.
+            let scale = cx.scale;
+            let mark = cx
+                .text
+                .shape_line("✓", &[], Color::hex(0xffffff), &ui_style(11.0), scale);
+            let x = r.x + (r.w - mark.width / scale) / 2.0;
+            let y = r.y + (r.h - mark.height / scale) / 2.0;
+            cx.text.paint_line(cx.scene, &mark, (x, y));
+        } else {
+            cx.scene.quad(
+                Quad::fill(r, Color::hex(0x43494a))
+                    .rounded(3.0)
+                    .border(1.0, Color::hex(0x6b6b6b)),
+            );
+        }
+        let scale = cx.scale;
+        let line = self.shaped(cx.text, scale).clone();
+        let y = b.y + (b.h - line.height / scale) / 2.0;
+        cx.text.paint_line(cx.scene, &line, (b.x + BOX + GAP, y));
+    }
+
+    fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
+        match event {
+            Event::MouseDown { .. } => {
+                cx.request_focus();
+                true
+            }
+            Event::MouseUp { pos, .. } => {
+                let b = cx.bounds();
+                if pos.0 >= b.x && pos.0 < b.x + b.w && pos.1 >= b.y && pos.1 < b.y + b.h {
+                    self.toggle(cx);
+                }
+                true
+            }
+            Event::KeyDown(k) if matches!(k.logical_key, Key::Named(NamedKey::Space)) => {
+                self.toggle(cx);
+                true
+            }
+            Event::FocusGained | Event::FocusLost => {
+                let r = Self::box_rect(cx.bounds());
+                cx.set_needs_display_in(Rect::new(r.x - 3.0, r.y - 3.0, r.w + 6.0, r.h + 6.0));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::CheckBox);
+        cx.node.set_label(self.title.as_str());
+        cx.node.set_toggled(if self.on {
+            accesskit::Toggled::True
+        } else {
+            accesskit::Toggled::False
+        });
+        cx.node.add_action(accesskit::Action::Click);
+    }
+
+    fn accessibility_action(
+        &mut self,
+        cx: &mut EventCx,
+        action: accesskit::Action,
+        _virtual_child: Option<u32>,
+    ) -> bool {
+        if action == accesskit::Action::Click {
+            self.toggle(cx);
+            return true;
+        }
+        false
+    }
+
+    crate::impl_as_any!();
+}

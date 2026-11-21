@@ -203,6 +203,7 @@ impl<D: WindowDelegate> View for KitWindow<D> {
             self.validate_menu();
         }
         let animating = self.tree.update(dt);
+        super::view::flush(&mut self.tree);
         self.sync_ime(cx);
         if self.tree.take_accessibility_dirty() {
             cx.accessibility_changed();
@@ -373,6 +374,9 @@ impl<D: WindowDelegate> View for KitWindow<D> {
 impl<D: WindowDelegate> KitWindow<D> {
     /// Bookkeeping after anything that may have changed state.
     fn after_event(&mut self, cx: &mut Cx, handled: bool) {
+        // Declarative views whose state changed re-render now (ADR 0003),
+        // before menus validate against the result.
+        super::view::flush(&mut self.tree);
         self.validate_menu();
         self.sync_ime(cx);
         if self.tree.take_accessibility_dirty() {

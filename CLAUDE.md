@@ -44,7 +44,7 @@ These rules apply to anyone (human or agent) working in this repo.
 
 **Keep the how-it-works docs current when you change the code they describe:**
 - [`rendering.md`](docs/rendering.md): the renderer;
-- [`ui-kit.md`](docs/ui-kit.md): the widget framework;
+- [`ui-kit.md`](docs/ui-kit.md): the widget framework, including declarative views;
 - [`ui.md`](docs/ui.md): the host, IME and the tree;
 - [`core.md`](docs/core.md): salsa and threading.
 
@@ -73,6 +73,12 @@ The framework is AppKit-style retained widgets, chosen by Chris. A SwiftUI-style
 - **Test key behaviour by sending actions** (`tree.perform_action(&actions::MOVE_DOWN)`): winit's `KeyEvent` can't be constructed in tests.
 - **Don't take IntelliJ's shortcuts for anything else** (e.g. `cmd+shift+f` is Find in Path).
 - **Menu items are actions** (D-057): give a new command a title in the `ActionRegistry`, keys in the `Keymap`, and a place in the `MenuBar`. Never bind a plain key (no Cmd/Ctrl) as a menu key equivalent.
+
+**Declarative views (ADR 0003):**
+- **Use `kit::view` for forms, dialogs and settings;** keep big, hand-tuned widgets (editor, trees, long lists) imperative.
+- **Call `cx.state(..)` unconditionally and in the same order** on every body run.
+- **A view's `rebuild` calls only the setters for what changed,** and setters invalidate only their widget. New widgets used declaratively need such setters.
+- **After simulating input in tests or verifiers, call `view::flush(&mut tree)`** (as `KitWindow` does).
 
 **Input and accessibility:**
 - **Every widget fills in `accessibility()`.** Virtualized widgets expose rows near the viewport as virtual children.

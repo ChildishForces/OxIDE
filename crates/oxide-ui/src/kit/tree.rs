@@ -207,6 +207,24 @@ impl WidgetTree {
         self.a11y_dirty = true;
     }
 
+    /// Insert `child` (which has no parent) as `parent`'s `index`th child.
+    pub fn insert_at(&mut self, parent: WidgetId, index: usize, child: WidgetId) {
+        let (Some(p), Some(c)) = (
+            self.node(parent).map(|n| n.layout),
+            self.node(child).map(|n| n.layout),
+        ) else {
+            return;
+        };
+        let index = index.min(self.children(parent).len());
+        self.taffy
+            .insert_child_at_index(p, index, c)
+            .expect("taffy insert_child_at_index");
+        self.node_mut(child).unwrap().parent = Some(parent);
+        self.node_mut(parent).unwrap().children.insert(index, child);
+        self.needs_layout = true;
+        self.a11y_dirty = true;
+    }
+
     pub fn set_root(&mut self, root: WidgetId) {
         if let Some(layout) = self.node(root).map(|n| n.layout) {
             let _ = self.taffy.set_children(self.window_node, &[layout]);
@@ -635,9 +653,11 @@ impl WidgetTree {
             },
         );
 
-        // Absolute frames; any change means a full redraw (simple and rare:
-        // only resizes and structural changes move widgets).
+        // Absolute frames. A widget that moved or resized repaints its old
+        // and new areas (plus overdraw), so a label growing by a few px
+        // doesn't repaint the window (ADR 0003).
         let mut changed = false;
+        let mut moved: Vec<Rect> = Vec::new();
         let mut stack = vec![(root, 0.0f32, 0.0f32)];
         while let Some((id, ox, oy)) = stack.pop() {
             let node = self.node(id).unwrap();
@@ -653,8 +673,12 @@ impl WidgetTree {
                 .widget
                 .as_ref()
                 .map_or((0.0, 0.0), |w| w.content_offset());
+            let m = node.widget.as_ref().map_or(0.0, |w| w.overdraw());
             let node = self.node_mut(id).unwrap();
             if node.frame != frame {
+                let grow = |r: Rect| Rect::new(r.x - m, r.y - m, r.w + 2.0 * m, r.h + 2.0 * m);
+                moved.push(grow(node.frame));
+                moved.push(grow(frame));
                 node.frame = frame;
                 changed = true;
             }
@@ -663,7 +687,11 @@ impl WidgetTree {
             }
         }
         if changed {
-            self.full_redraw = true;
+            if !self.full_redraw {
+                for r in moved {
+                    self.invalidate(r);
+                }
+            }
             self.a11y_dirty = true;
         }
         self.layout_overlays(text, scale);

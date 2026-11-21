@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use oxide_render::{Color, Quad, Rect, ShapedLine};
 use taffy::{Dimension, Style};
 
-use crate::kit::widgets::basic::{Callback, ui_style};
+use crate::kit::widgets::basic::ui_style;
 use crate::kit::{AccessCx, DrawCx, Event, EventCx, Widget};
 use crate::text_input::{InputResult, TextInput};
 use crate::theme;
@@ -14,10 +14,13 @@ use crate::theme;
 const BLINK: Duration = Duration::from_millis(500);
 const PAD: f32 = 8.0;
 
+/// Called with the field's new text.
+pub type TextCallback = Box<dyn FnMut(&mut EventCx, &str)>;
+
 pub struct TextField {
     pub input: TextInput,
     pub placeholder: String,
-    on_change: Option<Callback>,
+    on_change: Option<TextCallback>,
     /// Shaped display text from the last draw, for click hit-testing.
     shaped: Option<(f32, ShapedLine)>,
     blink_epoch: Instant,
@@ -44,13 +47,35 @@ impl TextField {
         self
     }
 
-    pub fn on_change(mut self, f: impl FnMut(&mut EventCx) + 'static) -> Self {
+    /// `None` = natural width. Through `tree.get_mut` (relayout).
+    pub fn set_width(&mut self, w: Option<f32>) {
+        self.width = w.map_or(Dimension::auto(), Dimension::length);
+    }
+
+    /// Called with the new text after every edit.
+    pub fn on_change(mut self, f: impl FnMut(&mut EventCx, &str) + 'static) -> Self {
         self.on_change = Some(Box::new(f));
         self
     }
 
+    pub fn set_on_change(&mut self, f: impl FnMut(&mut EventCx, &str) + 'static) {
+        self.on_change = Some(Box::new(f));
+    }
+
     pub fn text(&self) -> &str {
         &self.input.text
+    }
+
+    /// Replace the text, caret at the end. Doesn't call `on_change`.
+    /// Through `tree.get_mut` the field is repainted.
+    pub fn set_text(&mut self, text: impl Into<String>) {
+        let text = text.into();
+        if text != self.input.text {
+            self.input.text = text;
+            self.input.caret = self.input.text.len();
+            self.input.preedit = None;
+            self.shaped = None;
+        }
     }
 
     fn text_origin(&self, b: Rect) -> (f32, f32) {
@@ -164,7 +189,7 @@ impl Widget for TextField {
                 if result == InputResult::Edited {
                     cx.accessibility_changed();
                     if let Some(f) = &mut self.on_change {
-                        f(cx);
+                        f(cx, &self.input.text);
                     }
                 }
                 true
@@ -188,7 +213,7 @@ impl Widget for TextField {
         if result == InputResult::Edited {
             cx.accessibility_changed();
             if let Some(f) = &mut self.on_change {
-                f(cx);
+                f(cx, &self.input.text);
             }
         }
         true

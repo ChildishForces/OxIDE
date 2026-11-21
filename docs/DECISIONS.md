@@ -560,6 +560,47 @@ The result is **0 differing pixels of 3.6M**. Damage was 4 rects covering **4.5%
   - the macOS app menu is named after the process until we have an app bundle;
   - a Settings… item (⌘,).
 
+### D-058 · The declarative layer: SwiftUI model, `macro_rules!` syntax (user)
+- **Decision (Chris), ADR 0003:** option A: a component's `body` re-runs when state it read changes, and the new view tree is diffed into the existing widgets. Syntax: `macro_rules!` sugar (`vstack![..]`, `hstack![..]`) over plain functions.
+- **Module `kit::view`:**
+  - `View` (`build` / `rebuild(prev)` / `teardown`): each view owns exactly one widget slot in its parent; `ViewSeq` covers tuples (up to 16), `Option` (`cond.then(|| ..)`) and `Vec` (by position);
+  - `Component: Clone + PartialEq` with `fn body(&self, cx: &mut ViewCx) -> impl View`; a blanket impl makes every component a view;
+  - `State<T>` (`Copy`, also the binding type) from `cx.state(|| init)`. Hooks are ordered, as in React;
+  - `AnyView` via `.boxed()` for `if`/`else` arms of different types (a type change replaces the widget);
+  - `hosting(tree, parent, component)` (`NSHostingView`) and `embed(|| widget)` go both ways between declarative and imperative;
+  - views: `label`, `button` (`.on_click`, `.action(Action)` through the responder chain), `toggle`, `text_field`, `vstack`/`hstack` (leading-aligned by default, since IDE forms are), `spacer`, `divider`; modifiers `.padding`, `.frame`, `.grow`, `.background`.
+- **Observation:** `State::get` while a body runs, or while its views are built, subscribes that component. `set` marks subscribers dirty (equal values are ignored). `view::flush(tree)` re-renders dirty components outermost first; `KitWindow` calls it after every event and in `update`. A child component re-runs only if its props changed (`!=`) or its own state did.
+- **Store:** thread-local; `State` handles are generational keys, so closures capture them by copy. State is dropped with its component (a hidden `Option` subtree starts fresh when shown again, as in SwiftUI).
+- **Layout damage changed (all of `kit`):** a frame change used to force a full redraw. Now the tree invalidates the old and new frames, plus overdraw, of each widget that moved. Without this a label changing width would repaint the window. `Button` and `Toggle` now declare `overdraw` (3 px focus ring).
+- **New kit widget:** `Toggle`, a checkbox. Click or Space toggles it; only the box repaints; it exposes the AccessKit `CheckBox` role and handles `Click`. The check mark is a glyph (quads can't draw diagonals).
+- **Widget setters added for the diff:** `Label::set_color` / `set_size`, `Button::set_title` / `set_on_click` / `title`, `TextField::set_text` / `set_width` / `set_on_change`. `TextField::on_change` now receives the new text.
+- **Verified:**
+  - unit tests (`kit/view/tests.rs`):
+    - a click re-runs exactly one body and repaints only the label and button, never the title;
+    - no change runs nothing and paints nothing;
+    - a child's state re-runs only the child;
+    - `Option` inserts and removes widgets, and state is dropped with them;
+    - typing into a bound field updates dependent labels and child props without resetting the field;
+    - lists grow and shrink; `.boxed()` swaps widget types;
+  - `kit-spike --verify-partial`, now 10 steps with a declarative Appearance section; all **0 differing pixels**:
+
+    | Step | Repainted |
+    |---|---|
+    | font size + | 0.9% |
+    | typing into the bound field | 1.6% |
+    | toggle inserting a row | 68.2% |
+    | toggle removing it | 68.2% |
+
+    The insert and remove figures are high because everything below the new row moves; blitting moved content is a possible later improvement;
+  - `editor-spike` and `ui-spike --verify-partial` are still 0 differing pixels with the new layout damage.
+- **Not yet:**
+  - keyed `ForEach` (lists match by position);
+  - declarative `list` / `scroll` / `split` wrappers;
+  - environment values (theme, fonts) passed down implicitly;
+  - animations on state change;
+  - a `#[derive]` for components with no props.
+- **Revisit** if bodies get expensive: memoize child views by value (`.equatable()`-style) before reaching for signals (option B).
+
 ---
 
 ## Plugins (spike 5)
@@ -692,7 +733,7 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - [x] Overlays/popups as `kit` layers + editor completion lookup (D-052)
 - [x] Keymap + actions + responder chain (ADR 0002, D-054)
 - [x] A scroll-view container (D-056)
-- [ ] The SwiftUI-style declarative layer
+- [x] The SwiftUI-style declarative layer (ADR 0003, D-058)
 - [x] Caret blink with timed wakeups (D-040)
 - [x] RGBA atlas for color emoji; atlas overflow handling (D-019)
 - [ ] Longer soak bench to explain sporadic dropped frames

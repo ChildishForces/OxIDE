@@ -5,7 +5,8 @@
 //! kit-spike [--bench] [--snapshot out.png]
 //! ```
 //! - Left: a 100k-row virtualized list of the cargo registry's files.
-//! - Right: details, a filter field and buttons (Tab cycles focus).
+//! - Right: a declarative Appearance section (ADR 0003), details, a filter
+//!   field and buttons (Tab cycles focus), and a long scrolling form.
 //! - Cmd+Alt+Shift+F flashes every repainted region: watch the caret blink
 //!   repaint only the text field, and a selection change repaint two rows.
 //! - `--bench` focuses the text field and idles for 10 s, then prints how
@@ -17,9 +18,13 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use oxide_ui::kit::taffy::{AlignItems, Dimension, FlexDirection, LengthPercentage, Style};
+use oxide_ui::kit::view::{
+    Component, View, ViewCx, ViewExt, button, hosting, label, text_field, toggle,
+};
 use oxide_ui::kit::widgets::{Button, Label, ListView, Panel, TextField, scroll_view, split_view};
 use oxide_ui::kit::{KitWindow, WidgetId, WidgetTree, WindowDelegate};
 use oxide_ui::{Cx, HostOptions, theme};
+use oxide_ui::{hstack, vstack};
 
 fn files() -> Vec<String> {
     let home = std::env::var_os("HOME")
@@ -117,8 +122,54 @@ impl WindowDelegate for Delegate {
     }
 }
 
+/// A declarative section (ADR 0003): its body is a function of its state,
+/// and a state change repaints only the widgets whose values changed.
+#[derive(Clone, PartialEq)]
+struct Appearance;
+
+impl Component for Appearance {
+    fn body(&self, cx: &mut ViewCx) -> impl View {
+        let size = cx.state(|| 13u32);
+        let wrap = cx.state(|| false);
+        let whitespace = cx.state(|| true);
+        let scheme = cx.state(|| String::from("Darcula"));
+        let caption = |s: &str| label(s).secondary().frame(Some(110.0), None);
+        vstack![
+            label("Appearance (declarative)").size(15.0),
+            hstack![
+                caption("Font size"),
+                button("−").on_click(move || size.update(|s| *s = (*s - 1).max(8))),
+                label(format!("{} pt", size.get())),
+                button("+").on_click(move || size.update(|s| *s = (*s + 1).min(32))),
+            ],
+            toggle("Soft-wrap editor lines", wrap),
+            wrap.get()
+                .then(|| label("Wraps at the right margin (120 columns)").secondary()),
+            toggle("Show whitespace", whitespace),
+            hstack![
+                caption("Scheme"),
+                text_field("Scheme name", scheme).width(240.0),
+            ],
+            label(format!(
+                "Preview: {} at {} pt{}{}",
+                scheme.get(),
+                size.get(),
+                if wrap.get() { ", wrapped" } else { "" },
+                if whitespace.get() {
+                    ", whitespace shown"
+                } else {
+                    ""
+                },
+            ))
+            .secondary(),
+        ]
+        .spacing(10.0)
+    }
+}
+
 struct Ids {
     field: WidgetId,
+    appearance: WidgetId,
     list: WidgetId,
     detail_scroll: WidgetId,
     far_field: WidgetId,
@@ -186,6 +237,7 @@ fn build_ui(all: Rc<Vec<String>>) -> (WidgetTree, Ids) {
             ..Default::default()
         },
     );
+    let appearance = hosting(&mut tree, detail, Appearance);
     tree.add_child(
         detail,
         Label::new("Selected file")
@@ -336,6 +388,7 @@ fn build_ui(all: Rc<Vec<String>>) -> (WidgetTree, Ids) {
         tree,
         Ids {
             field,
+            appearance,
             list,
             detail_scroll,
             far_field,
@@ -464,6 +517,29 @@ fn verify_partial(tree: &mut WidgetTree, ids: &Ids) -> bool {
     let lf = tree.frame(ids.list);
     let sf = tree.frame(ids.detail_scroll);
     let (field, far_field, detail_scroll) = (ids.field, ids.far_field, ids.detail_scroll);
+    let appearance = ids.appearance;
+    // Widgets the declarative section built, found by type and title.
+    fn find<T: oxide_ui::kit::Widget>(
+        t: &mut WidgetTree,
+        under: WidgetId,
+        pred: impl Fn(&mut T) -> bool,
+    ) -> WidgetId {
+        let mut stack = vec![under];
+        while let Some(id) = stack.pop() {
+            if t.get_mut_quiet::<T>(id).is_some_and(&pred) {
+                return id;
+            }
+            stack.extend(t.children(id).iter().rev());
+        }
+        panic!("not found")
+    }
+    fn click(t: &mut WidgetTree, id: WidgetId) {
+        let f = t.frame(id);
+        let p = (f.x + 6.0, f.y + f.h / 2.0);
+        t.mouse_down(p, MouseButton::Left, 1);
+        t.mouse_up(p, MouseButton::Left);
+    }
+    use oxide_ui::kit::widgets::Toggle;
     type Step = Box<dyn Fn(&mut WidgetTree)>;
     let steps: Vec<(&str, Step)> = vec![
         (
@@ -516,6 +592,35 @@ fn verify_partial(tree: &mut WidgetTree, ids: &Ids) -> bool {
                 );
             }),
         ),
+        (
+            "declarative: toggle inserts a row",
+            Box::new(move |t: &mut WidgetTree| {
+                let wrap = find::<Toggle>(t, appearance, |w| !w.is_on());
+                click(t, wrap);
+            }),
+        ),
+        (
+            "declarative: font size +",
+            Box::new(move |t: &mut WidgetTree| {
+                let plus = find::<Button>(t, appearance, |b| b.title() == "+");
+                click(t, plus);
+            }),
+        ),
+        (
+            "declarative: type into binding",
+            Box::new(move |t: &mut WidgetTree| {
+                let f = find::<TextField>(t, appearance, |_| true);
+                t.set_focus(Some(f));
+                t.key_event(&Event::Ime(Ime::Commit(" Dark".into())));
+            }),
+        ),
+        (
+            "declarative: toggle removes it",
+            Box::new(move |t: &mut WidgetTree| {
+                let wrap = find::<Toggle>(t, appearance, |w| w.is_on());
+                click(t, wrap);
+            }),
+        ),
     ];
 
     let to_px = |r: oxide_render::Rect, round: bool| {
@@ -540,6 +645,8 @@ fn verify_partial(tree: &mut WidgetTree, ids: &Ids) -> bool {
     println!("== kit-spike partial-redraw verification ==");
     for (name, step) in steps {
         step(tree);
+        // As KitWindow does after each event.
+        oxide_ui::kit::view::flush(tree);
         tree.layout(logical, scale, &mut text);
         scene.clear(scale);
         let damage = tree.paint(&mut scene, &mut text);
