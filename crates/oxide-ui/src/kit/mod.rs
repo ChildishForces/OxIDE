@@ -41,6 +41,9 @@ pub struct Blit {
     pub dy: f32,
 }
 
+/// How far overlays keep from the window's edges (logical px).
+pub const OVERLAY_INSET: f32 = 12.0;
+
 /// Where an overlay sits relative to its anchor rect.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Placement {

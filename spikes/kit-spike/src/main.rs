@@ -787,7 +787,8 @@ fn verify_partial(tree: &mut WidgetTree, ids: &Ids) -> bool {
         steps.push(("search: Escape closes", pressed(actions::CANCEL, 1)));
     }
     // Documentation popup (D-085): wrapped Markdown, code blocks, a
-    // scroll by one pixel and by more, Escape.
+    // scroll by one pixel and by more, a wide example scrolled sideways,
+    // Escape.
     {
         use oxide_ui::kit::Placement;
         use oxide_ui::kit::actions;
@@ -799,7 +800,7 @@ fn verify_partial(tree: &mut WidgetTree, ids: &Ids) -> bool {
         steps.push((
             "docs: show",
             Box::new(move |t: &mut WidgetTree| {
-                let md = "```rust\npub struct Router<S = ()> {\n    inner: Arc<RouterInner<S>>,\n}\n```\n\n---\n\nThe router type for composing **handlers** and *services*, with `inline code` and a [link](x).\n\n- one\n- two\n\n".repeat(4);
+                let md = "```rust\npub struct Router<S = ()> {\n    inner: Arc<RouterInner<S>>, // shared by every clone of the router, so cloning is cheap and the routes stay in one place\n}\n```\n\n---\n\nThe router type for composing **handlers** and *services*, with `inline code` and a [link](x).\n\n- one\n- two\n\n".repeat(4);
                 let anchor = oxide_render::Rect::new(320.0, 140.0, 8.0, 18.0);
                 p.set(Some(doc_popup::show(t, &md, None, None, anchor, Placement::Below)));
             }),
@@ -835,6 +836,24 @@ fn verify_partial(tree: &mut WidgetTree, ids: &Ids) -> bool {
                 Box::new(move |t: &mut WidgetTree| {
                     let f = t.frame(p.get().unwrap());
                     t.scroll((f.x + 40.0, f.y + 40.0), 0.0, dy, true);
+                }),
+            ));
+        }
+        for (name, dx) in [
+            ("docs: example sideways 1 px", 1.0),
+            ("docs: example sideways 45 px", 45.0),
+            ("docs: example sideways to the end", 5000.0),
+            ("docs: example sideways back", -5000.0),
+        ] {
+            let p = popup.clone();
+            steps.push((
+                name,
+                Box::new(move |t: &mut WidgetTree| {
+                    let f = t.frame(p.get().unwrap());
+                    // Over the first code block.
+                    let at = (f.x + 60.0, f.y + 30.0);
+                    t.mouse_moved(at);
+                    t.scroll(at, dx, 0.0, true);
                 }),
             ));
         }

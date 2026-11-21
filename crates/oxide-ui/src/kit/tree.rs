@@ -12,8 +12,8 @@ use winit::event::MouseButton;
 use winit::keyboard::ModifiersState;
 
 use super::{
-    AccessCx, Action, Blit, DrawCx, Event, EventCx, MeasureCx, OverlayOptions, Placement, Widget,
-    WidgetId,
+    AccessCx, Action, Blit, DrawCx, Event, EventCx, MeasureCx, OVERLAY_INSET, OverlayOptions,
+    Placement, Widget, WidgetId,
 };
 
 struct Node {
@@ -504,7 +504,6 @@ impl WidgetTree {
             let Some(layout) = self.node(id).map(|n| n.layout) else {
                 continue;
             };
-            // Beside another overlay: as wide as the larger side's room.
             // Beside another overlay: as wide as the larger side's room, and
             // no taller than the room below the other's top (it must not
             // rise over what the other is for, e.g. the line being typed).
@@ -512,11 +511,14 @@ impl WidgetTree {
                 Placement::Beside(other) => {
                     let f = self.frame(other);
                     if let Ok(mut style) = self.taffy.style(layout).cloned() {
-                        style.max_size.height = taffy::style_helpers::length((wh - f.y).max(120.0));
+                        style.max_size.height =
+                            taffy::style_helpers::length((wh - OVERLAY_INSET - f.y).max(120.0));
                         let _ = self.taffy.set_style(layout, style);
                     }
                     // Whole px: sizes round up, and must still fit.
-                    Some(((ww - f.x - f.w).max(f.x) - options.gap).floor())
+                    let right = ww - OVERLAY_INSET - (f.x + f.w);
+                    let left = f.x - OVERLAY_INSET;
+                    Some((right.max(left) - options.gap).floor())
                 }
                 _ => None,
             };
@@ -552,6 +554,11 @@ impl WidgetTree {
                 .map(|l| l.size)
                 .unwrap_or(taffy::Size::ZERO);
             let (w, h) = (size.width.min(ww), size.height.min(wh));
+            // The window's edges, inset: overlays keep clear of them.
+            let (x0, y0) = (OVERLAY_INSET, OVERLAY_INSET);
+            let (x1, y1) = (ww - OVERLAY_INSET, wh - OVERLAY_INSET);
+            let clamp_x = |x: f32| x.min(x1 - w).max(x0.min(x1 - w).max(0.0));
+            let clamp_y = |y: f32| y.min(y1 - h).max(y0.min(y1 - h).max(0.0));
             if let Placement::Beside(other) = options.placement {
                 // Overlays lay out in order, so `other` (shown first) is
                 // already placed.
@@ -559,20 +566,19 @@ impl WidgetTree {
                 let g = options.gap;
                 let (right, left) = (f.x + f.w + g, f.x - g - w);
                 let (below, above) = (f.y + f.h + g, f.y - g - h);
-                let side_y = f.y.min(wh - h).max(0.0);
-                let flush_x = f.x.min(ww - w).max(0.0);
+                let (side_y, flush_x) = (clamp_y(f.y), clamp_x(f.x));
                 // To the right, else the left, else below, else above;
                 // overlapping it only if nothing fits.
-                let (x, y) = if right + w <= ww {
+                let (x, y) = if right + w <= x1 {
                     (right, side_y)
-                } else if left >= 0.0 {
+                } else if left >= x0 {
                     (left, side_y)
-                } else if below + h <= wh {
+                } else if below + h <= y1 {
                     (flush_x, below)
-                } else if above >= 0.0 {
+                } else if above >= y0 {
                     (flush_x, above)
                 } else {
-                    (left.max(0.0), side_y)
+                    (clamp_x(left), side_y)
                 };
                 let old = self.overdraw_rect(id);
                 if self.place_subtree(id, x, y) {
@@ -585,16 +591,16 @@ impl WidgetTree {
             }
             let below = anchor.y + anchor.h + options.gap;
             let above = anchor.y - options.gap - h;
-            let fits_below = below + h <= wh;
-            let fits_above = above >= 0.0;
+            let fits_below = below + h <= y1;
+            let fits_above = above >= y0;
             let y = match options.placement {
-                Placement::Below if fits_below || !fits_above => below.min(wh - h).max(0.0),
-                Placement::Above if fits_above || !fits_below => above.max(0.0),
-                Placement::Below => above.max(0.0),
-                Placement::Above => below.min(wh - h).max(0.0),
+                Placement::Below if fits_below || !fits_above => clamp_y(below),
+                Placement::Above if fits_above || !fits_below => clamp_y(above),
+                Placement::Below => clamp_y(above),
+                Placement::Above => clamp_y(below),
                 Placement::Beside(_) => unreachable!(),
             };
-            let x = anchor.x.min(ww - w).max(0.0);
+            let x = clamp_x(anchor.x);
             let old = self.overdraw_rect(id);
             let moved = self.place_subtree(id, x, y);
             if moved {
@@ -1663,8 +1669,8 @@ mod tests {
         f.tree.layout((400.0, 300.0), 1.0, &mut f.text);
         assert_eq!(
             f.tree.frame(p),
-            Rect::new(280.0, 168.0, 120.0, 80.0),
-            "flipped above, clamped right"
+            Rect::new(268.0, 168.0, 120.0, 80.0),
+            "flipped above, kept 12 px from the right edge"
         );
         // A click outside dismisses it.
         f.tree.mouse_down((10.0, 10.0), MouseButton::Left, 1);
@@ -1706,7 +1712,7 @@ mod tests {
         f.tree.layout((400.0, 300.0), 1.0, &mut f.text);
         let l = f.tree.frame(lookup);
         assert_eq!(l, Rect::new(260.0, 162.0, 100.0, 60.0));
-        assert_eq!(f.tree.frame(doc), Rect::new(136.0, 162.0, 120.0, 138.0));
+        assert_eq!(f.tree.frame(doc), Rect::new(136.0, 162.0, 120.0, 126.0));
     }
 
     #[test]

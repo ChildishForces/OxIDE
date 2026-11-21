@@ -1447,6 +1447,22 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Fixed on the way:** in the lookup, a long `(use …)` label detail ran into the right-aligned type; it's now clipped 12 px short of it.
 - **Verified:** unit tests (the current parameter is bold; `Beside` placement on both sides with the height cap), the rust-analyzer end-to-end test (signature help on `.route(` gives `method_router` as the active parameter, `self` not listed), and headless snapshots: ⌘P in `Router::new().route("/", ` and `Vec::with_c` completion with `with_capacity`'s docs beside the lookup (wrapped to the left side's room, not covering the line). Verifiers pixel-exact (editor 90, ui 8, kit 32). **Not verified live:** typing with the popups open.
 
+### D-091 · Popups keep clear of the window's edges; documentation scrolls edge to edge
+- **Asked by Chris:**
+  - **Popups keep 12 px from the window's edges.** `OVERLAY_INSET` applies in kit's overlay layout to every placement, including `Beside`'s room and height cap.
+  - **A documentation popup's padding scrolls with its content.** Content clips just inside the border, so it runs to the edges instead of stopping at a fixed inner margin.
+  - **Wide examples clip and scroll sideways.** Each code block has its own horizontal offset, moved by a trackpad or ⇧-wheel over it, in whole device pixels. ⌘-click hit-testing and the link underline follow the offset.
+- **Blits stay clear of rounded corners** (D-085's rule):
+  - A vertical scroll blits only the rows clear of the popup's corners and repaints the two strips level with them, since content now reaches into those rows.
+  - A sideways scroll blits only where the block's text is drawn: inside its 2 px inner margin, and clear of its own and the popup's corners.
+  - The first version blitted the block's full width. The new kit-spike steps caught it: 61 differing pixels, with glyphs dragged into the margin.
+- **Verified:**
+  - unit tests: the inset in both overlay placement tests; a wide example scrolls only with the mouse over it, clamps at its end, and hit-tests the scrolled word;
+  - kit-spike: four new steps (sideways by 1 px, by 45 px, to the end, back);
+  - all verifiers pixel-exact (editor 90, ui 8, kit 36);
+  - a headless snapshot: the completion documentation 12 px from the window's left and bottom edges.
+- **Not verified live:** real trackpad and ⇧-wheel input. A plain mouse wheel without ⇧ has no sideways delta, and macOS turns ⇧-wheel into one.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

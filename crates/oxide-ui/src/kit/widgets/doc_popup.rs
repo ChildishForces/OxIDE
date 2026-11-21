@@ -25,6 +25,7 @@ const GAP: f32 = 7.0;
 const SHADOW: f32 = 16.0;
 const RADIUS: f32 = 8.0;
 const CODE_PAD: f32 = 6.0;
+const CODE_RADIUS: f32 = 4.0;
 const LINK: Color = Color::hex(0x589df6);
 const BG: Color = Color::hex(0x2b2d30);
 const CODE_BG: Color = Color::hex(0x1e1f22);
@@ -278,6 +279,11 @@ enum Laid {
         y: f32,
         h: f32,
         lines: Vec<ShapedLine>,
+        /// The widest line (logical px).
+        text_w: f32,
+        /// Scrolled horizontally by (logical px): wide examples clip and
+        /// scroll on their own.
+        scroll_x: f32,
         /// Index into `blocks`.
         block: usize,
     },
@@ -324,6 +330,9 @@ pub struct DocPopup {
     pub on_word: Option<OnLink>,
     /// The identifier under the mouse while ⌘ is held (underlined).
     cmd_word: Option<WordAt>,
+    /// Where the mouse last was (window px): sideways scrolling goes to
+    /// the code block under it.
+    mouse: (f32, f32),
     laid: Vec<Laid>,
     laid_scale: f32,
     /// The widest it may be (the room it's given, up to `MAX_WIDTH`).
@@ -402,6 +411,7 @@ impl DocPopup {
             on_link: None,
             on_word: None,
             cmd_word: None,
+            mouse: (0.0, 0.0),
             laid: Vec::new(),
             laid_scale: 0.0,
             max_w: MAX_WIDTH,
@@ -482,13 +492,14 @@ impl DocPopup {
                         .collect();
                     let lh = mono.size * mono.line_height;
                     let h = lines.len() as f32 * lh + 2.0 * CODE_PAD;
-                    w = w.max(
-                        shaped.iter().map(|l| l.width / scale).fold(0.0, f32::max) + 2.0 * CODE_PAD,
-                    );
+                    let text_w = shaped.iter().map(|l| l.width / scale).fold(0.0, f32::max);
+                    w = w.max(text_w + 2.0 * CODE_PAD);
                     self.laid.push(Laid::Code {
                         y,
                         h,
                         lines: shaped,
+                        text_w,
+                        scroll_x: 0.0,
                         block: i,
                     });
                     y += h;
@@ -510,8 +521,6 @@ impl DocPopup {
         )
     }
 
-    /// What scrolls: inside the border and clear of the rounded corners,
-    /// so blits never carry them (the padding is wider than the radius).
     /// The link target at a window point, if any.
     pub fn link_at(&self, pos: (f32, f32)) -> Option<&str> {
         let s = self.laid_scale;
@@ -558,16 +567,27 @@ impl DocPopup {
                     });
                     return in_code.then_some((i, None, r));
                 }
-                Laid::Code { y, h, lines, block } => {
+                Laid::Code {
+                    y,
+                    h,
+                    lines,
+                    scroll_x,
+                    block,
+                    ..
+                } => {
                     if pos.1 < oy + y || pos.1 >= oy + y + h {
                         continue;
+                    }
+                    let br = self.code_rect(*y, *h);
+                    if pos.0 < br.x || pos.0 >= br.x + br.w {
+                        return None;
                     }
                     let n = ((pos.1 - oy - y - CODE_PAD) / code_line_h()).floor();
                     if n < 0.0 || n as usize >= lines.len() {
                         return None;
                     }
                     let n = n as usize;
-                    let at = lines[n].byte_for_x((pos.0 - ox - CODE_PAD) * s);
+                    let at = lines[n].byte_for_x((pos.0 - ox - CODE_PAD + scroll_x) * s);
                     let Block::Code { lines: text, .. } = &self.blocks[*block] else {
                         return None;
                     };
@@ -603,7 +623,7 @@ impl DocPopup {
             ),
             _ => Rect::default(),
         };
-        row.intersect(&self.content_rect())
+        row.intersect(&self.clip_rect())
     }
 
     /// The text of an identifier found by `word_at`.
@@ -619,9 +639,90 @@ impl DocPopup {
         }
     }
 
-    fn content_rect(&self) -> Rect {
+    /// What content is clipped to: inside the border. The padding
+    /// scrolls with the content, so it runs right to the edges.
+    fn clip_rect(&self) -> Rect {
+        let b = self.bounds;
+        Rect::new(b.x + 1.0, b.y + 1.0, b.w - 2.0, b.h - 2.0)
+    }
+
+    /// What a vertical scroll blits: the clip rect without the strips
+    /// level with the rounded corners (blits must not carry them), which
+    /// repaint instead.
+    fn blit_rect(&self) -> Rect {
         let b = self.bounds;
         Rect::new(b.x + 1.0, b.y + RADIUS, b.w - 2.0, b.h - 2.0 * RADIUS)
+    }
+
+    /// The clip rect's strips level with the rounded corners.
+    fn corner_strips(&self) -> [Rect; 2] {
+        let b = self.bounds;
+        [
+            Rect::new(b.x + 1.0, b.y + 1.0, b.w - 2.0, RADIUS - 1.0),
+            Rect::new(b.x + 1.0, b.y + b.h - RADIUS, b.w - 2.0, RADIUS - 1.0),
+        ]
+    }
+
+    /// A code block's background (window px), from its laid `y` and `h`.
+    fn code_rect(&self, y: f32, h: f32) -> Rect {
+        let (ox, oy) = (self.bounds.x + PAD, self.bounds.y + PAD - self.scroll);
+        Rect::new(ox - 2.0, oy + y, self.content_w + 4.0, h)
+    }
+
+    /// Where a code block's text is drawn: wide lines clip inside its
+    /// background.
+    fn text_clip(block: Rect) -> Rect {
+        Rect::new(block.x + 2.0, block.y, block.w - 4.0, block.h)
+    }
+
+    /// Scroll the code block under the mouse sideways by `dx`, if it's
+    /// wider than the popup.
+    fn scroll_code(&mut self, cx: &mut EventCx, dx: f32) {
+        let s = cx.scale();
+        let (mx, my) = self.mouse;
+        let Some(i) = self.laid.iter().position(|l| match l {
+            Laid::Code { y, h, .. } => {
+                let r = self.code_rect(*y, *h);
+                my >= r.y && my < r.y + r.h && mx >= r.x && mx < r.x + r.w
+            }
+            _ => false,
+        }) else {
+            return;
+        };
+        let content_w = self.content_w;
+        let Laid::Code {
+            y,
+            h,
+            text_w,
+            scroll_x,
+            ..
+        } = &mut self.laid[i]
+        else {
+            return;
+        };
+        let max = (*text_w + 2.0 * CODE_PAD - content_w).max(0.0);
+        let target = (((*scroll_x + dx) * s).round() / s).clamp(0.0, max);
+        if target == *scroll_x {
+            return;
+        }
+        let d = *scroll_x - target;
+        *scroll_x = target;
+        let (y, h) = (*y, *h);
+        let full = self.code_rect(y, h);
+        let br = full.intersect(&self.clip_rect());
+        // Blit only where text is drawn (`text_clip`), clear of the block's
+        // rounded corners and the popup's.
+        let t = Self::text_clip(full);
+        let blit = Rect::new(t.x, t.y + CODE_RADIUS, t.w, t.h - 2.0 * CODE_RADIUS)
+            .intersect(&self.blit_rect());
+        cx.scroll_rect(blit, d, 0.0);
+        let strips = [
+            Rect::new(full.x, full.y, full.w, CODE_RADIUS),
+            Rect::new(full.x, full.y + full.h - CODE_RADIUS, full.w, CODE_RADIUS),
+        ];
+        for r in strips.into_iter().chain(self.corner_strips()) {
+            cx.set_needs_display_in(r.intersect(&br));
+        }
     }
 }
 
@@ -662,26 +763,29 @@ impl Widget for DocPopup {
         );
         cx.scene
             .quad(Quad::fill(b, BG).rounded(RADIUS).border(1.0, theme::BORDER));
-        cx.scene.push_clip(self.content_rect());
+        cx.scene.push_clip(self.clip_rect());
         let (ox, oy) = (b.x + PAD, b.y + PAD - self.scroll);
         for l in &self.laid {
             match l {
                 Laid::Text { y, x, line, .. } => {
                     cx.text.paint_line(cx.scene, line, (ox + x, oy + y));
                 }
-                Laid::Code { y, h, lines, .. } => {
-                    cx.scene.quad(
-                        Quad::fill(
-                            Rect::new(ox - 2.0, oy + y, self.content_w + 4.0, *h),
-                            CODE_BG,
-                        )
-                        .rounded(4.0),
-                    );
-                    let lh = (theme::UI_FONT_SIZE - 0.5) * 1.35;
+                Laid::Code {
+                    y,
+                    h,
+                    lines,
+                    scroll_x,
+                    ..
+                } => {
+                    let br = self.code_rect(*y, *h);
+                    cx.scene.quad(Quad::fill(br, CODE_BG).rounded(CODE_RADIUS));
+                    cx.scene.push_clip(Self::text_clip(br));
                     for (n, line) in lines.iter().enumerate() {
-                        let ly = oy + y + CODE_PAD + n as f32 * lh;
-                        cx.text.paint_line(cx.scene, line, (ox + CODE_PAD, ly));
+                        let ly = oy + y + CODE_PAD + n as f32 * code_line_h();
+                        cx.text
+                            .paint_line(cx.scene, line, (ox + CODE_PAD - scroll_x, ly));
                     }
+                    cx.scene.pop_clip();
                 }
                 Laid::Rule { y } => {
                     cx.scene.quad(Quad::fill(
@@ -702,12 +806,23 @@ impl Widget for DocPopup {
                         oy + y + bottom / s - 2.0,
                     )
                 }
-                (Laid::Code { y, lines, .. }, Some(n)) => {
+                (
+                    Laid::Code {
+                        y,
+                        h,
+                        lines,
+                        scroll_x,
+                        ..
+                    },
+                    Some(n),
+                ) => {
                     let l = &lines[*n];
                     let top = oy + y + CODE_PAD + *n as f32 * code_line_h();
+                    let br = self.code_rect(*y, *h);
+                    let x = ox + CODE_PAD - scroll_x;
                     (
-                        ox + CODE_PAD + l.x_for_byte(r.start) / s,
-                        ox + CODE_PAD + l.x_for_byte(r.end) / s,
+                        (x + l.x_for_byte(r.start) / s).max(br.x + 2.0),
+                        (x + l.x_for_byte(r.end) / s).min(br.x + br.w - 2.0),
                         top + code_line_h() - 2.0,
                     )
                 }
@@ -727,7 +842,10 @@ impl Widget for DocPopup {
     fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
         self.bounds = cx.bounds();
         match event {
-            Event::Scroll { dy, .. } => {
+            Event::Scroll { dx, dy, .. } => {
+                if *dx != 0.0 {
+                    self.scroll_code(cx, *dx);
+                }
                 let max = (self.content_h + 2.0 * PAD - self.bounds.h).max(0.0);
                 let s = cx.scale();
                 let target = ((self.scroll + dy) * s).round() / s;
@@ -735,7 +853,10 @@ impl Widget for DocPopup {
                 if target != self.scroll {
                     let d = self.scroll - target;
                     self.scroll = target;
-                    cx.scroll_rect(self.content_rect(), 0.0, d);
+                    cx.scroll_rect(self.blit_rect(), 0.0, d);
+                    for r in self.corner_strips() {
+                        cx.set_needs_display_in(r);
+                    }
                 }
                 true
             }
@@ -751,6 +872,7 @@ impl Widget for DocPopup {
                 true
             }
             Event::MouseMoved { pos } => {
+                self.mouse = *pos;
                 let w = if cx.modifiers().super_key() {
                     self.word_at(*pos)
                 } else {
@@ -974,6 +1096,64 @@ mod tests {
         }
         tree.mouse_down(target.unwrap(), winit::event::MouseButton::Left, 1);
         assert_eq!(words.borrow().as_slice(), ["AppError"]);
+    }
+
+    #[test]
+    fn wide_examples_scroll_sideways_on_their_own() {
+        let mut tree = WidgetTree::new();
+        let root = tree.add(crate::kit::widgets::Panel::new(Style::default()));
+        tree.set_root(root);
+        let wide = format!("let {} = done;", "very_long_name_".repeat(12));
+        let md = format!("```rust\n{wide}\n```\n\nProse.");
+        let id = show(
+            &mut tree,
+            &md,
+            None,
+            None,
+            Rect::new(20.0, 20.0, 8.0, 16.0),
+            Placement::Below,
+        );
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((1000.0, 800.0), 2.0, &mut text);
+        let f = tree.frame(id);
+        assert!(f.w <= MAX_WIDTH, "the example doesn't widen the popup");
+        let scroll_x = |tree: &mut WidgetTree| {
+            let p = tree.get_mut_quiet::<DocPopup>(id).unwrap();
+            match &p.laid[0] {
+                Laid::Code { scroll_x, .. } => *scroll_x,
+                _ => unreachable!(),
+            }
+        };
+        // Over the prose: nothing scrolls sideways.
+        let prose = (f.x + 40.0, f.y + f.h - 14.0);
+        tree.mouse_moved(prose);
+        tree.scroll(prose, 30.0, 0.0, true);
+        assert_eq!(scroll_x(&mut tree), 0.0);
+        // Over the example: it does, by whole device pixels, up to its end.
+        let code = (f.x + 40.0, f.y + 20.0);
+        tree.mouse_moved(code);
+        tree.scroll(code, 30.25, 0.0, true);
+        assert_eq!(scroll_x(&mut tree), 30.5);
+        tree.scroll(code, 1e6, 0.0, true);
+        let p = tree.get_mut_quiet::<DocPopup>(id).unwrap();
+        let Laid::Code {
+            y,
+            h,
+            text_w,
+            scroll_x,
+            ..
+        } = &p.laid[0]
+        else {
+            unreachable!()
+        };
+        assert_eq!(*scroll_x, text_w + 2.0 * CODE_PAD - p.content_w);
+        // Hit-testing follows the scroll: the last word sits at the block's
+        // right edge (before the `;`).
+        let br = p.code_rect(*y, *h);
+        let at = p
+            .word_at((br.x + br.w - 2.0 - CODE_PAD - 14.0, code.1))
+            .unwrap();
+        assert_eq!(p.word_text(&at).as_deref(), Some("done"));
     }
 
     #[test]
