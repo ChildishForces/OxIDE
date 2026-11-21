@@ -1137,6 +1137,45 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - restarting a crashed server;
   - file watching (milestone 2).
 
+### D-077 · tree-sitter highlighting: `oxide-syntax`, background parsing, curated queries (implements ADR 0005 / D-072)
+- **Measured first** (release, M4 Max):
+
+  | Rust file | Full parse | Re-parse per keystroke (max) | Highlight 60 rows |
+  |---|---|---|---|
+  | 1.3k lines | 19.5 ms | 0.2–1.1 ms | 0.26–0.36 ms |
+  | 10k lines | 30–34 ms | 0.85–0.92 ms | 0.16–0.28 ms |
+  | 100k lines | 171–209 ms | 8.1–8.7 ms | 0.17–0.19 ms |
+
+  Highlighting a screen is cheap enough for the UI thread; parsing a big file isn't.
+- **Design:**
+  - **`oxide-syntax`** (platform):
+    - `Grammar` (a language plus its compiled highlights query);
+    - `SyntaxDoc` (parse straight from the rope's chunks, no copy; incremental `edit` returning the changed rows, including `changed_ranges` such as an opened block comment);
+    - highlight spans for a row range, by capture name;
+  - **`SyntaxService`:** one thread for all documents. It coalesces bursts of edits into one parse and returns cheap `Tree` clones.
+  - **`DocSyntax`** (UI side): applies local edits to its tree with `Tree::edit` at once, so positions stay aligned while a parse is in flight. It re-applies newer edits to an older parse and refuses out-of-date ones.
+  - **Files ≤ 5,000 lines parse at open** on the UI thread (≤ ~20 ms, once), so they're coloured on the first frame with no flash of plain text; the tree is handed to the service (`adopt`).
+  - **The editor pulls colours** for exactly the rows it draws, through a new `LineColors` trait. A first version that pushed spans for "visible rows" from the workbench broke, because before the first layout the editor's frame is empty and only row 0 got colours.
+  - **The shaping cache key includes the spans,** and spans shift with inserted or deleted lines, so the line-shift blit stays valid.
+  - **One change log, drained once per frame** by the workbench and shared by the language server and the syntax layer. `TextChange` gained byte offsets and points for tree-sitter.
+- **Queries: curated per profile; first match wins.**
+  - The engine follows tree-sitter-highlight: the first pattern that captures a node wins, and inner nodes win over outer ones.
+  - tree-sitter-rust 0.24's own query has a broken ALL_CAPS constant regex (a stray `'`), and its generic `@property` and `@comment` rules come *before* the method-call and doc-comment rules, so under that rule method calls were coloured as fields and doc comments as plain comments. This was seen live.
+  - Like Zed and Helix, the Rust profile ships its **own** `queries/highlights.scm`: upstream's, MIT, credited and marked modified, with the regex fixed and the generic rules moved last.
+- **Exception scope, clarified:** the tree-sitter runtime is in `oxide-syntax`; each grammar crate (C) is a dependency of its profile crate (`oxide-profile-rust` → `tree-sitter-rust`), not of the platform. This keeps the platform language-free; `oxide-syntax` is now in the boundary test.
+- **Theme:** `syntax_theme` maps standard capture names to IntelliJ Darcula colours, with prefix fallback (`function.method.call` → `function`).
+- **Verified:**
+  - unit tests: captures on real Rust (keywords, functions, types, strings, an escape inside a string wins, comments, constants via `#match?`); an incrementally edited tree highlights identically to a fresh parse (block comment opened, edits with emoji, undo); the service path with in-flight edits; the curated query (fields vs method calls, doc comments, constants); capture-name fallback;
+  - `editor-spike --verify-partial`, four new steps using the real grammar through the same pull-and-invalidate path. Opening `/*` in a function re-parses rows 46–669; closing it recolours them back; undo restores. All 0 differing pixels.
+  - Those steps first failed (76k–150k pixels): the step moved the caret by calling `buffer.set_caret` directly, which skips the editor's damage. A test bug, found by saving the reference frames too (`OXIDE_VERIFY_PNG_DIR` now writes `-ref.png`). The steps now click, as a user would;
+  - live capture of `state.rs` in `oxide` with the correct colours (taken before the screen locked; the post-fix check is headless via `--snapshot`, which shows colours on the first frame).
+- **Not yet:**
+  - injections (e.g. SQL in strings, doc-comment Markdown);
+  - LSP semantic tokens layered on top (ADR 0005);
+  - the TypeScript grammar (with that profile);
+  - user grammars as WASM;
+  - bracket matching, folding and extend-selection from the tree.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

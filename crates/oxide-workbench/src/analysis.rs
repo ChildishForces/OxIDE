@@ -111,6 +111,7 @@ impl Analysis {
         &mut self,
         tree: &mut WidgetTree,
         open_docs: &[(WidgetId, PathBuf)],
+        changes: &HashMap<WidgetId, Vec<oxide_text::TextChange>>,
         active: Option<WidgetId>,
         waker: &Waker,
     ) {
@@ -139,7 +140,6 @@ impl Analysis {
                 continue;
             };
             let uri = path_to_uri(path);
-            editor.buffer.track_changes();
             let spec = self.servers[server].spec;
             if let Some(c) = &self.servers[server].client {
                 c.did_open(&uri, self.specs[spec].language_id, 0, &editor.buffer.text());
@@ -160,14 +160,18 @@ impl Analysis {
             let Some(editor) = tree.get_mut_quiet::<EditorView>(*id) else {
                 continue;
             };
+            // A document opened this frame was sent its current text, so
+            // this frame's changes are already in it.
             if editor.buffer.version == doc.sent_version {
                 continue;
             }
-            let changes = editor.buffer.take_changes();
+            let Some(changes) = changes.get(id) else {
+                continue;
+            };
             doc.sent_version = editor.buffer.version;
             doc.doc_version += 1;
             if let Some(c) = &self.servers[doc.server].client {
-                c.did_change(&doc.uri, doc.doc_version, &changes);
+                c.did_change(&doc.uri, doc.doc_version, changes);
                 if let Some(p) = doc.pull.take() {
                     c.cancel(p);
                 }

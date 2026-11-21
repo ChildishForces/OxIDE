@@ -125,6 +125,7 @@ fn main() {
     );
     wb.add_profile_work(contributions.actions, contributions.tasks);
     wb.set_language_servers(contributions.language_servers);
+    wb.set_grammars(contributions.grammars);
     wb.profiles = active;
     for file in paths.iter().filter(|p| p.is_file()) {
         if let Err(e) = wb.open(&mut tree, file) {

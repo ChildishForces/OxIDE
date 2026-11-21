@@ -10,6 +10,7 @@ const PLATFORM: &[&str] = &[
     "oxide-text",
     "oxide-editor",
     "oxide-lsp",
+    "oxide-syntax",
     "oxide-workbench",
 ];
 const FORBIDDEN: &[&str] = &[

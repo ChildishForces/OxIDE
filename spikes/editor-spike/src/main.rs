@@ -853,7 +853,71 @@ fn main() {
 /// interaction, re-rendering only the damage over the previous frame must
 /// match a from-scratch render exactly.
 mod verify {
-    use oxide_editor::{EditorDiagnostic, EditorView};
+    use std::cell::RefCell;
+    use std::ops::Range;
+    use std::rc::Rc;
+
+    use oxide_editor::{EditorDiagnostic, EditorView, LineColors};
+    use oxide_syntax::{Rope, SyntaxDoc};
+
+    /// The workbench's colour path (D-077), synchronously: the editor pulls
+    /// colours for the rows it draws; a re-parse repaints the rows it
+    /// changed.
+    struct Colors(Rc<RefCell<SyntaxDoc>>);
+
+    impl LineColors for Colors {
+        fn line_colors(
+            &self,
+            rope: &Rope,
+            rows: Range<usize>,
+        ) -> Vec<Vec<(Range<usize>, oxide_render::Color)>> {
+            let doc = self.0.borrow();
+            let names = doc.grammar().capture_names();
+            doc.highlight_lines(rope, rows)
+                .into_iter()
+                .map(|l| {
+                    l.into_iter()
+                        .filter_map(|s| {
+                            oxide_workbench::syntax_theme::capture_color(names[s.capture as usize])
+                                .map(|c| (s.bytes, c))
+                        })
+                        .collect()
+                })
+                .collect()
+        }
+    }
+
+    /// Re-parse after an edit and repaint the rows whose colours changed.
+    /// Returns how many rows that was.
+    fn reparse(t: &mut WidgetTree, editor: WidgetId, doc: &Rc<RefCell<SyntaxDoc>>) -> usize {
+        let e = t.get_mut_quiet::<EditorView>(editor).unwrap();
+        let changes = e.buffer.take_changes();
+        let rows = doc.borrow_mut().edit(&changes, e.buffer.rope());
+        let n = rows.len();
+        let r = e.rows_rect(rows.clone());
+        if std::env::var_os("VERIFY_SYNTAX_DEBUG").is_some() {
+            eprintln!(
+                "  reparse rows {rows:?} visible {:?} scroll {} → rect {r:?}",
+                e.visible_lines(),
+                e.scroll_y
+            );
+        }
+        t.invalidate(r);
+        n
+    }
+
+    /// The first visible line that starts a function (real code, not a
+    /// comment).
+    fn code_line(t: &mut WidgetTree, editor: WidgetId) -> usize {
+        let e = t.get_mut_quiet::<EditorView>(editor).unwrap();
+        let rows = e.visible_lines();
+        rows.clone()
+            .find(|&l| {
+                e.buffer.line(l).trim_start().starts_with("pub fn ")
+                    || e.buffer.line(l).trim_start().starts_with("fn ")
+            })
+            .unwrap_or(rows.start)
+    }
     use oxide_render::{GpuContext, Rect, Renderer, Scene, TextSystem};
     use oxide_ui::kit::{Event, WidgetId, WidgetTree};
     use oxide_ui::theme;
@@ -1191,9 +1255,76 @@ mod verify {
                 }),
             ),
         ];
+        // tree-sitter colours (D-077): opening a block comment recolours
+        // the rows below the edit, which the editor's own damage doesn't
+        // cover; the re-parse's changed rows must.
+        let syntax: Rc<RefCell<Option<Rc<RefCell<SyntaxDoc>>>>> = Rc::default();
+        let mut steps = steps;
+        {
+            let syntax = syntax.clone();
+            steps.push((
+                "tree-sitter colours on",
+                Box::new(move |t: &mut WidgetTree| {
+                    let e = t.get_mut_quiet::<EditorView>(editor).unwrap();
+                    e.buffer.track_changes();
+                    let grammar = oxide_syntax::Grammar::new(
+                        "Rust",
+                        tree_sitter_rust::LANGUAGE.into(),
+                        oxide_profile_rust::RUST_HIGHLIGHTS,
+                    )
+                    .unwrap();
+                    let doc = Rc::new(RefCell::new(SyntaxDoc::new(
+                        std::sync::Arc::new(grammar),
+                        e.buffer.rope(),
+                    )));
+                    e.set_line_colors(Rc::new(Colors(doc.clone())));
+                    *syntax.borrow_mut() = Some(doc);
+                    let f = t.frame(editor);
+                    t.invalidate(f);
+                }),
+            ));
+        }
+        for (name, text) in [
+            ("type `/*` (recolours rows below)", "/*"),
+            ("close it: `*/`", "*/"),
+        ] {
+            let syntax = syntax.clone();
+            steps.push((
+                name,
+                Box::new(move |t: &mut WidgetTree| {
+                    // `/*` at the start of a function: everything below
+                    // becomes comment; `*/` three lines later ends it.
+                    let line = code_line(t, editor) + if text == "*/" { 3 } else { 0 };
+                    // Click into the row, as a user would (the editor
+                    // repaints the row the caret leaves).
+                    let row = t
+                        .get_mut_quiet::<EditorView>(editor)
+                        .unwrap()
+                        .rows_rect(line..line + 1);
+                    let p = (ef.x + 120.0, row.y + row.h / 2.0);
+                    t.mouse_down(p, MouseButton::Left, 1);
+                    t.mouse_up(p, MouseButton::Left);
+                    t.key_event(&Event::Ime(Ime::Commit(text.into())));
+                    let doc = syntax.borrow().clone().unwrap();
+                    let rows = reparse(t, editor, &doc);
+                    assert!(rows > 3, "{text} recolours the rows below it ({rows} rows)");
+                }),
+            ));
+        }
+        {
+            let syntax = syntax.clone();
+            steps.push((
+                "undo both (colours restored)",
+                Box::new(move |t: &mut WidgetTree| {
+                    t.perform_action(&oxide_ui::kit::actions::UNDO);
+                    t.perform_action(&oxide_ui::kit::actions::UNDO);
+                    let doc = syntax.borrow().clone().unwrap();
+                    reparse(t, editor, &doc);
+                }),
+            ));
+        }
         // Chris's report (D-067): runs of single-character caret and
         // selection steps along a line, one frame each.
-        let mut steps = steps;
         steps.push((
             "click mid-line for the runs",
             Box::new(move |t: &mut WidgetTree| {
@@ -1300,6 +1431,15 @@ mod verify {
 
             let a = renderer.read_texture(&gpu, &incremental);
             let b = renderer.read_texture(&gpu, &reference);
+            if let Ok(dir) = std::env::var("OXIDE_VERIFY_PNG_DIR") {
+                // Debug: the reference (full redraw) too.
+                let path = format!("{dir}/editor-{step_no:02}-ref.png");
+                let file = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
+                let mut enc = png::Encoder::new(file, px.0, px.1);
+                enc.set_color(png::ColorType::Rgba);
+                enc.set_depth(png::BitDepth::Eight);
+                enc.write_header().unwrap().write_image_data(&b).unwrap();
+            }
             let mut differing = 0;
             let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
             for (i, (p, q)) in a

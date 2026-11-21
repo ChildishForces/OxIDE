@@ -18,6 +18,7 @@ oxide-ui = { path = "crates/oxide-ui" }
 oxide-text = { path = "crates/oxide-text" }
 oxide-editor = { path = "crates/oxide-editor" }
 oxide-lsp = { path = "crates/oxide-lsp" }
+oxide-syntax = { path = "crates/oxide-syntax" }
 oxide-workbench = { path = "crates/oxide-workbench" }
 oxide-profile-rust = { path = "crates/oxide-profile-rust" }
 core-spike = { path = "spikes/core-spike" }

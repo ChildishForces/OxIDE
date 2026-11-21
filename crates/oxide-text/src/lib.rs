@@ -78,14 +78,20 @@ struct UndoGroup {
     last: Instant,
 }
 
-/// One text change in LSP terms: replace `start..end` (line, UTF-16 column,
-/// in the text as it was just before this change) with `text`. Changes
-/// apply in order, like LSP `contentChanges`.
+/// One text change: replace a range of the text as it was just before
+/// this change with `text`. Changes apply in order. The range is given two
+/// ways: LSP's (line, UTF-16 column) for language servers, and bytes plus
+/// (row, byte column) points for tree-sitter's incremental parsing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TextChange {
     pub start: (u32, u32),
     pub end: (u32, u32),
     pub text: String,
+    pub start_byte: usize,
+    pub old_end_byte: usize,
+    /// (row, byte column).
+    pub start_point: (usize, usize),
+    pub old_end_point: (usize, usize),
 }
 
 pub struct Buffer {
@@ -182,10 +188,21 @@ impl Buffer {
     /// if tracking. All text mutation goes through here.
     fn splice(&mut self, range: Range<usize>, text: &str) {
         // Positions are computed on the text before this change.
+        let point = |at: usize| {
+            let line = self.rope.char_to_line(at);
+            (
+                line,
+                self.rope.char_to_byte(at) - self.rope.line_to_byte(line),
+            )
+        };
         let change = self.changes.is_some().then(|| TextChange {
             start: self.utf16_position(range.start),
             end: self.utf16_position(range.end),
             text: text.to_string(),
+            start_byte: self.rope.char_to_byte(range.start),
+            old_end_byte: self.rope.char_to_byte(range.end),
+            start_point: point(range.start),
+            old_end_point: point(range.end),
         });
         if let (Some(changes), Some(change)) = (&mut self.changes, change) {
             changes.push(change);

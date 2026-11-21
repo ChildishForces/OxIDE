@@ -26,12 +26,22 @@ pub trait LanguageProfile {
 /// File extensions (without the dot) and the highlighter for them.
 pub type HighlighterContribution = (Vec<&'static str>, fn() -> Highlighter);
 
+/// A tree-sitter grammar for some file extensions (D-077). `make` loads it
+/// (compiling its highlight query) the first time a matching file opens.
+pub struct GrammarContribution {
+    pub extensions: Vec<&'static str>,
+    pub make: fn() -> Result<oxide_syntax::Grammar, String>,
+}
+
 /// What a profile adds to the workbench.
 #[derive(Default)]
 pub struct Contributions {
     pub tool_windows: Vec<ToolWindow>,
-    /// File extensions (without the dot) → highlighter.
+    /// File extensions (without the dot) → highlighter (a line-based
+    /// fallback for languages without a grammar).
     pub highlighters: Vec<HighlighterContribution>,
+    /// tree-sitter grammars (preferred over `highlighters`).
+    pub grammars: Vec<GrammarContribution>,
     /// Language servers to run for matching files (used from D-075 on).
     pub language_servers: Vec<LanguageServer>,
     /// Actions with a title and optional keys; handled by a task's
@@ -80,6 +90,7 @@ pub fn activate(
         let c = p.activate(root);
         all.tool_windows.extend(c.tool_windows);
         all.highlighters.extend(c.highlighters);
+        all.grammars.extend(c.grammars);
         all.language_servers.extend(c.language_servers);
         all.actions.extend(c.actions);
         all.tasks.extend(c.tasks);

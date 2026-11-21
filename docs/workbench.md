@@ -93,6 +93,16 @@ The app activates every installed profile whose `detect` matches and merges thei
 - **Completion** serves the active editor: requested after identifier characters, `.` or `::`, cancelling the previous request, and shown only if caret and version still match. Items are sorted by `sortText`, with signatures as detail. The lookup (`Completion`) takes arrows and Enter first.
 - **Status bar:** the active file's problem count, then each server's state (indexing progress, "ready in N s").
 
+## Syntax highlighting (D-077)
+
+Profiles contribute grammars (`GrammarContribution`: extensions, plus a loader for the tree-sitter language and its highlights query). The workbench's `Syntax`:
+- **opens each matching document:** files up to 5,000 lines are parsed at once (≤ ~20 ms), so they're coloured on the first frame; bigger ones parse on `oxide-syntax`'s thread;
+- **gives the editor a `LineColors`:** the editor pulls colours for exactly the rows it draws;
+- **feeds each frame's edits** (the same drained change log the language server gets) to the document's tree with `Tree::edit` at once, and to the syntax thread for a re-parse;
+- **adopts each finished parse** and repaints only the rows it changed.
+
+Capture names map to Darcula colours in `syntax_theme` (`keyword`, `string`, `comment`, `comment.documentation`, `function`, `function.method`, `function.macro`, `type`, `constant`, `property`, `attribute`, `lifetime`, …), falling back by prefix.
+
 ## Saving
 
 As in IntelliJ, nothing asks to be saved and nothing is lost. The workbench saves modified files when a tab closes, when the window loses focus (switching apps) and when the app quits (`WindowDelegate::window_focus_changed`, `will_exit`). ⌘S saves all.

@@ -111,10 +111,10 @@ impl EditorArea {
             return Ok(i);
         }
         let text = std::fs::read_to_string(path)?;
-        let editor = tree.add_child(
-            self.deck,
-            EditorView::new(&text, Some(path.to_path_buf()), highlighter),
-        );
+        let mut view = EditorView::new(&text, Some(path.to_path_buf()), highlighter);
+        // Language servers and the syntax layer read its edits (D-076/77).
+        view.buffer.track_changes();
+        let editor = tree.add_child(self.deck, view);
         self.docs.push(Document {
             path: path.to_path_buf(),
             editor,

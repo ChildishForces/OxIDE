@@ -1,0 +1,262 @@
+//! Parsing off the UI thread (D-077). A 100k-line file takes ~200 ms to
+//! parse and up to ~9 ms to re-parse per keystroke, too much for a frame.
+//!
+//! - **The syntax thread** owns each document's parser and tree. It
+//!   receives edits with a rope snapshot (`Rope::clone` is O(1)),
+//!   coalesces a burst of them into one parse, and sends back the new
+//!   tree (also a cheap clone) with its version and the changed rows.
+//! - **The UI side** (`DocSyntax`) keeps the latest tree and applies each
+//!   local edit to it at once with `Tree::edit` (microseconds), so
+//!   positions stay aligned while a parse is in flight. Highlight queries
+//!   run on the UI thread: ~0.3 ms per screenful.
+
+use std::collections::HashMap;
+use std::ops::Range;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+
+use oxide_text::TextChange;
+use ropey::Rope;
+use tree_sitter::Tree;
+
+use crate::{Grammar, Span, SyntaxDoc};
+
+/// A document's id, chosen by the caller.
+pub type DocId = u64;
+
+enum Job {
+    Open {
+        doc: DocId,
+        grammar: Arc<Grammar>,
+        rope: Rope,
+        version: u64,
+    },
+    /// Already parsed on the caller's side: adopt the tree.
+    Adopt {
+        doc: DocId,
+        grammar: Arc<Grammar>,
+        tree: Tree,
+    },
+    Edit {
+        doc: DocId,
+        version: u64,
+        changes: Vec<TextChange>,
+        rope: Rope,
+    },
+    Close {
+        doc: DocId,
+    },
+}
+
+/// A finished parse.
+pub struct Parsed {
+    pub doc: DocId,
+    pub version: u64,
+    pub tree: Tree,
+    /// Rows whose highlighting may have changed.
+    pub rows: Range<usize>,
+    pub ms: f32,
+}
+
+/// The syntax thread and its queues.
+pub struct SyntaxService {
+    jobs: Sender<Job>,
+    results: Receiver<Parsed>,
+}
+
+impl SyntaxService {
+    /// Start the thread. `wake` is called (on it) when a parse finishes.
+    pub fn new(wake: impl Fn() + Send + 'static) -> Self {
+        let (jobs, job_rx) = channel::<Job>();
+        let (done, results) = channel();
+        std::thread::Builder::new()
+            .name("syntax".into())
+            .spawn(move || {
+                let mut docs: HashMap<DocId, SyntaxDoc> = HashMap::new();
+                while let Ok(first) = job_rx.recv() {
+                    // Coalesce: take everything queued, merging each
+                    // document's edits into one parse.
+                    let mut batch = vec![first];
+                    batch.extend(job_rx.try_iter());
+                    let mut pending: HashMap<DocId, (u64, Vec<TextChange>, Rope)> = HashMap::new();
+                    for job in batch {
+                        match job {
+                            Job::Open {
+                                doc,
+                                grammar,
+                                rope,
+                                version,
+                            } => {
+                                let t = std::time::Instant::now();
+                                let d = SyntaxDoc::new(grammar, &rope);
+                                let rows = 0..rope.len_lines();
+                                if let Some(tree) = d.tree.clone() {
+                                    let ms = t.elapsed().as_secs_f32() * 1000.0;
+                                    let _ = done.send(Parsed {
+                                        doc,
+                                        version,
+                                        tree,
+                                        rows,
+                                        ms,
+                                    });
+                                }
+                                docs.insert(doc, d);
+                                pending.remove(&doc);
+                            }
+                            Job::Adopt { doc, grammar, tree } => {
+                                docs.insert(doc, SyntaxDoc::with_tree(grammar, tree));
+                                pending.remove(&doc);
+                            }
+                            Job::Edit {
+                                doc,
+                                version,
+                                changes,
+                                rope,
+                            } => {
+                                let e = pending.entry(doc).or_insert((
+                                    version,
+                                    Vec::new(),
+                                    rope.clone(),
+                                ));
+                                e.0 = version;
+                                e.1.extend(changes);
+                                e.2 = rope;
+                            }
+                            Job::Close { doc } => {
+                                docs.remove(&doc);
+                                pending.remove(&doc);
+                            }
+                        }
+                    }
+                    for (doc, (version, changes, rope)) in pending {
+                        let Some(d) = docs.get_mut(&doc) else {
+                            continue;
+                        };
+                        let t = std::time::Instant::now();
+                        let rows = d.edit(&changes, &rope);
+                        if let Some(tree) = d.tree.clone() {
+                            let ms = t.elapsed().as_secs_f32() * 1000.0;
+                            let _ = done.send(Parsed {
+                                doc,
+                                version,
+                                tree,
+                                rows,
+                                ms,
+                            });
+                        }
+                    }
+                    wake();
+                }
+            })
+            .expect("spawn syntax thread");
+        Self { jobs, results }
+    }
+
+    pub fn open(&self, doc: DocId, grammar: Arc<Grammar>, rope: Rope, version: u64) {
+        let _ = self.jobs.send(Job::Open {
+            doc,
+            grammar,
+            rope,
+            version,
+        });
+    }
+
+    /// Register a document parsed by the caller (see [`DocSyntax::parse_now`]).
+    pub fn adopt(&self, doc: DocId, grammar: Arc<Grammar>, tree: Tree) {
+        let _ = self.jobs.send(Job::Adopt { doc, grammar, tree });
+    }
+
+    pub fn edit(&self, doc: DocId, version: u64, changes: Vec<TextChange>, rope: Rope) {
+        let _ = self.jobs.send(Job::Edit {
+            doc,
+            version,
+            changes,
+            rope,
+        });
+    }
+
+    pub fn close(&self, doc: DocId) {
+        let _ = self.jobs.send(Job::Close { doc });
+    }
+
+    /// Finished parses since the last call (never blocks).
+    pub fn results(&self) -> Vec<Parsed> {
+        self.results.try_iter().collect()
+    }
+}
+
+/// The UI thread's view of one document's syntax.
+pub struct DocSyntax {
+    grammar: Arc<Grammar>,
+    /// The latest tree, with local edits since its parse applied.
+    tree: Option<Tree>,
+    tree_version: u64,
+    /// Edits made after `tree_version`, to re-apply to an older parse.
+    pending: Vec<(u64, Vec<TextChange>)>,
+}
+
+impl DocSyntax {
+    pub fn new(grammar: Arc<Grammar>) -> Self {
+        Self {
+            grammar,
+            tree: None,
+            tree_version: 0,
+            pending: Vec::new(),
+        }
+    }
+
+    pub fn grammar(&self) -> &Arc<Grammar> {
+        &self.grammar
+    }
+
+    /// Parse right now, on this thread, and return the tree (to hand to
+    /// the service with [`SyntaxService::adopt`]). For small files on open:
+    /// colours on the first frame instead of a flash of plain text.
+    pub fn parse_now(&mut self, rope: &Rope, version: u64) -> Option<Tree> {
+        let doc = SyntaxDoc::new(self.grammar.clone(), rope);
+        let tree = doc.tree?;
+        self.tree = Some(tree.clone());
+        self.tree_version = version;
+        Some(tree)
+    }
+
+    /// Whether a tree has arrived yet.
+    pub fn ready(&self) -> bool {
+        self.tree.is_some()
+    }
+
+    /// A local edit at buffer `version`: keep the tree's positions aligned
+    /// until the re-parse arrives.
+    pub fn edited(&mut self, version: u64, changes: &[TextChange]) {
+        if let Some(tree) = &mut self.tree {
+            for c in changes {
+                tree.edit(&crate::input_edit(c));
+            }
+        }
+        self.pending.push((version, changes.to_vec()));
+    }
+
+    /// A parse arrived. Returns false if it's older than one already held.
+    pub fn parsed(&mut self, version: u64, mut tree: Tree) -> bool {
+        if self.tree.is_some() && version < self.tree_version {
+            return false;
+        }
+        self.pending.retain(|(v, _)| *v > version);
+        for (_, changes) in &self.pending {
+            for c in changes {
+                tree.edit(&crate::input_edit(c));
+            }
+        }
+        self.tree = Some(tree);
+        self.tree_version = version;
+        true
+    }
+
+    /// Highlight spans for `rows` (see [`SyntaxDoc::highlight_lines`]).
+    pub fn highlight_lines(&self, rope: &Rope, rows: Range<usize>) -> Vec<Vec<Span>> {
+        match &self.tree {
+            Some(tree) => crate::highlight(&self.grammar, tree, rope, rows),
+            None => vec![Vec::new(); rows.len()],
+        }
+    }
+}

@@ -21,7 +21,9 @@ use oxide_ui::kit::taffy::{Dimension, FlexDirection, LengthPercentage, Style};
 use oxide_ui::kit::widgets::{Label, Panel, scroll_view};
 use oxide_ui::kit::{Action, WidgetId, WidgetTree};
 use oxide_ui::theme;
-use oxide_workbench::profile::{BackgroundTask, Contributions, LanguageProfile, LanguageServer};
+use oxide_workbench::profile::{
+    BackgroundTask, Contributions, GrammarContribution, LanguageProfile, LanguageServer,
+};
 use oxide_workbench::{Anchor, ToolWindow};
 use serde_json::json;
 
@@ -47,7 +49,11 @@ impl LanguageProfile for RustProfile {
         let list: Rc<Cell<Option<WidgetId>>> = Rc::default();
         let slot = list.clone();
         Contributions {
-            highlighters: vec![(vec!["rs"], rust_highlighter)],
+            grammars: vec![GrammarContribution {
+                extensions: vec!["rs"],
+                make: rust_grammar,
+            }],
+            highlighters: Vec::new(),
             language_servers: vec![LanguageServer {
                 language_id: "rust",
                 extensions: vec!["rs"],
@@ -124,7 +130,16 @@ pub fn cargo_root(file: &Path) -> Option<PathBuf> {
     found
 }
 
-fn rust_highlighter() -> Highlighter {
+/// The highlights query: tree-sitter-rust's, curated for OxIDE (see the
+/// header of `queries/highlights.scm`; MIT, licence alongside).
+pub const RUST_HIGHLIGHTS: &str = include_str!("../queries/highlights.scm");
+
+fn rust_grammar() -> Result<oxide_syntax::Grammar, String> {
+    oxide_syntax::Grammar::new("Rust", tree_sitter_rust::LANGUAGE.into(), RUST_HIGHLIGHTS)
+}
+
+/// The interim line highlighter (kept for the editor spike).
+pub fn rust_highlighter() -> Highlighter {
     Box::new(highlight::rust_like)
 }
 
@@ -292,7 +307,10 @@ mod tests {
             fixture
         );
         assert_eq!(c.tool_windows[0].anchor, Anchor::Right);
-        assert!(c.highlighters[0].0.contains(&"rs"));
+        assert!(c.grammars[0].extensions.contains(&"rs"));
+        let g = (c.grammars[0].make)().expect("the Rust grammar and query load");
+        assert!(g.capture_names().contains(&"keyword"));
+        assert!(RUST_HIGHLIGHTS.contains("(field_identifier) @property"));
     }
 
     #[test]
@@ -319,5 +337,56 @@ mod tests {
             [("bin".to_string(), "axum-service".to_string())]
         );
         assert!(parse_metadata("not json").is_err());
+    }
+}
+
+#[cfg(test)]
+mod highlight_tests {
+    use super::*;
+    use oxide_syntax::SyntaxDoc;
+
+    /// (text, capture) for each span on `row` of `src`.
+    fn spans(src: &str, row: usize) -> Vec<(String, String)> {
+        let rope = oxide_syntax::Rope::from_str(src);
+        let doc = SyntaxDoc::new(std::sync::Arc::new(rust_grammar().unwrap()), &rope);
+        let line = rope.line(row).to_string();
+        doc.highlight_lines(&rope, row..row + 1)[0]
+            .iter()
+            .map(|s| {
+                (
+                    line[s.bytes.clone()].to_string(),
+                    doc.grammar().capture_names()[s.capture as usize].to_string(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_curated_query_colours_like_intellij() {
+        let src =
+            "/// Docs\nfn f(s: &S) {\n    s.items.read().unwrap();\n    let x = MAX_LEN;\n}\n";
+        let l2 = spans(src, 2);
+        assert!(
+            l2.contains(&("items".into(), "property".into())),
+            "a field: {l2:?}"
+        );
+        assert!(
+            l2.contains(&("read".into(), "function.method".into())),
+            "a method call: {l2:?}"
+        );
+        assert!(
+            l2.contains(&("unwrap".into(), "function.method".into())),
+            "{l2:?}"
+        );
+        let l0 = spans(src, 0);
+        assert!(
+            l0.iter().any(|(_, c)| c == "comment.documentation"),
+            "doc comment: {l0:?}"
+        );
+        let l3 = spans(src, 3);
+        assert!(
+            l3.contains(&("MAX_LEN".into(), "constant".into())),
+            "{l3:?}"
+        );
     }
 }

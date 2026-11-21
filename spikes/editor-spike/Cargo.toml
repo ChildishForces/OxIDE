@@ -21,4 +21,7 @@ pollster.workspace = true
 png.workspace = true
 oxide-lsp.workspace = true
 oxide-profile-rust.workspace = true
+oxide-syntax.workspace = true
+oxide-workbench.workspace = true
+tree-sitter-rust = "0.24"
 serde_json = "1"

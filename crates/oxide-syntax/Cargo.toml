@@ -1,0 +1,20 @@
+[package]
+name = "oxide-syntax"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# tree-sitter syntax layer (ADR 0005, D-072). The tree-sitter runtime is C
+# (MIT), the one approved exception to "pure Rust" for this layer. Grammars
+# come from Language Profiles.
+[dependencies]
+tree-sitter = "0.27"
+streaming-iterator = "0.1"
+oxide-text.workspace = true
+ropey.workspace = true
+
+[dev-dependencies]
+# Test-only grammar: profiles supply grammars in the product.
+tree-sitter-rust = "0.24"

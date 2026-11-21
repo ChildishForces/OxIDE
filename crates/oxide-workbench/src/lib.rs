@@ -22,6 +22,8 @@ mod completion;
 mod editors;
 pub mod profile;
 mod stripe;
+mod syntax;
+pub mod syntax_theme;
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -41,7 +43,8 @@ use oxide_ui::kit::{
 use oxide_ui::{Cx, Waker, theme};
 
 use analysis::Analysis;
-use profile::{BackgroundTask, LanguageServer};
+use profile::{BackgroundTask, GrammarContribution, LanguageServer};
+use syntax::Syntax;
 
 pub use editors::{Document, EditorArea, TabRequest};
 use stripe::StripeButton;
@@ -151,6 +154,8 @@ pub struct Workbench {
     pub profiles: Vec<&'static str>,
     /// Language servers for open documents (D-076).
     analysis: Analysis,
+    /// Syntax highlighting for open documents (D-077).
+    syntax: Syntax,
 }
 
 fn column(grow: bool) -> Style {
@@ -379,6 +384,7 @@ impl Workbench {
             waker: None,
             profiles: Vec::new(),
             analysis: Analysis::new(Vec::new()),
+            syntax: Syntax::new(Vec::new()),
         };
         for action in to_open {
             wb.show_tool_window(tree, &action, false);
@@ -388,6 +394,11 @@ impl Workbench {
 
     pub fn handle(&self) -> WorkbenchHandle {
         self.handle.clone()
+    }
+
+    /// Grammars contributed by profiles (D-077).
+    pub fn set_grammars(&mut self, grammars: Vec<GrammarContribution>) {
+        self.syntax = Syntax::new(grammars);
     }
 
     /// Language servers contributed by profiles (D-076).
@@ -407,7 +418,19 @@ impl Workbench {
             .map(|d| (d.editor, d.path.clone()))
             .collect();
         let active = self.editors.active().map(|d| d.editor);
-        self.analysis.sync(tree, &docs, active, &waker);
+        // Each document's change log is drained once per frame and shared
+        // by the language server and the syntax layer.
+        let mut changes = std::collections::HashMap::new();
+        for (id, _) in &docs {
+            if let Some(e) = tree.get_mut_quiet::<EditorView>(*id) {
+                let c = e.buffer.take_changes();
+                if !c.is_empty() {
+                    changes.insert(*id, c);
+                }
+            }
+        }
+        self.syntax.sync(tree, &docs, &changes, &waker);
+        self.analysis.sync(tree, &docs, &changes, active, &waker);
         self.analysis.poll(tree);
     }
 
@@ -729,6 +752,7 @@ impl WindowDelegate for Workbench {
     fn wake(&mut self, tree: &mut WidgetTree, _cx: &mut Cx) {
         self.run_tasks(tree, None);
         self.analysis.poll(tree);
+        self.syntax.poll(tree);
         self.update_status(tree);
     }
 }

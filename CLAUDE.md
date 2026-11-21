@@ -28,7 +28,7 @@ These rules apply to anyone (human or agent) working in this repo.
 
 - **License: proprietary for now** (D-002). There is no LICENSE file; crates declare `license = "LicenseRef-Proprietary"` and `publish = false`.
 - **Porting from IntelliJ CE (Apache-2.0) or `intellij-rust` (MIT) is allowed.** Keep their license and NOTICE text with the ported code and mark it as modified.
-- **Pure Rust.** A C/C++ dependency (e.g. Skia) needs a decision entry first. Platform bindings (objc2, etc.) are fine. Approved exceptions: native Linux menus (GTK/KDE via muda, D-057), fontconfig on Linux (D-071), and the tree-sitter runtime and grammars, confined to `oxide-syntax` (D-072).
+- **Pure Rust.** A C/C++ dependency (e.g. Skia) needs a decision entry first. Platform bindings (objc2, etc.) are fine. Approved exceptions: native Linux menus (GTK/KDE via muda, D-057), fontconfig on Linux (D-071), and tree-sitter: its runtime in `oxide-syntax`, each grammar crate in its profile crate (D-072, D-077).
 - **macOS first, cross-platform by construction** (D-003). Only add dependencies that also support Windows and Linux. Put platform-specific code behind `cfg` in a `platform` module, with no-ops elsewhere.
 - **MSRV is 1.92** for the workspace. Exceptions: `spikes/plugin-spike` needs 1.97 (wasmtime) and `spikes/ra-spike` needs 1.98 (`ra_ap_*` track the latest stable).
 - **rust-analyzer runs out of process, over LSP** (the user's rustup binary; D-065). Don't add `ra_ap_*` to product crates.
@@ -39,6 +39,13 @@ These rules apply to anyone (human or agent) working in this repo.
 - **Language features are contributions** from a `LanguageProfile`: actions/menus, tool windows, project importers and sync, language servers, grammars and queries, run configurations, settings pages, templates.
 - **Registries stay dynamic:** switching profile removes one set of contributions and adds another. The Rust profile is first, TypeScript next.
 - **One crate per profile** (`oxide-profile-<language>`) implementing `oxide_workbench::profile::LanguageProfile`. `tests/profile_boundary.rs` in `oxide-workbench` fails the build if a platform crate names a language or tool.
+
+### Syntax highlighting (`oxide-syntax`, D-077)
+
+- **Parsing never blocks typing:** files over 5,000 lines parse on the syntax thread; smaller ones parse when they open (colours on the first frame). Local edits are applied to the UI's tree with `Tree::edit` until the re-parse lands.
+- **The editor pulls colours** for the rows it draws (`LineColors`); a finished parse repaints only the rows it changed.
+- **Highlight queries are curated per profile** (standard `.scm`, upstream credited), and the **first** pattern that captures a node wins (tree-sitter-highlight's rule): put specific patterns before generic ones.
+- **Capture names map to theme colours** in the workbench (`syntax_theme`), falling back by prefix.
 
 ### Language servers (`oxide-lsp`, D-068)
 
@@ -51,7 +58,7 @@ These rules apply to anyone (human or agent) working in this repo.
 
 | Path | Contents |
 |---|---|
-| `crates/` | Product crates. Platform: `oxide-render`, `oxide-ui` (incl. `kit`), `oxide-text`, `oxide-editor`, `oxide-lsp`, `oxide-workbench`. Language Profiles: `oxide-profile-rust`. App: `oxide-app` (the `oxide` binary) |
+| `crates/` | Product crates. Platform: `oxide-render`, `oxide-ui` (incl. `kit`), `oxide-text`, `oxide-editor`, `oxide-lsp`, `oxide-syntax`, `oxide-workbench`. Language Profiles: `oxide-profile-rust`. App: `oxide-app` (the `oxide` binary) |
 | `spikes/` | Experiments that measure and verify things. Each has a README |
 | `plugins/` | WASM plugins, built for `wasm32-wasip2` in their own workspaces (excluded from the main workspace) |
 | `wit/` | The plugin interface (`oxide:plugin`) |

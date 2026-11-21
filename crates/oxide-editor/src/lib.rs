@@ -47,6 +47,17 @@ pub struct EditorDiagnostic {
 
 pub type Highlighter = Box<dyn Fn(&str) -> Vec<(Range<usize>, Color)>>;
 
+/// Colours for rows of the document, pulled by the editor for exactly the
+/// rows it draws (the syntax layer implements it, D-077). Byte ranges are
+/// within each line.
+pub trait LineColors {
+    fn line_colors(
+        &self,
+        rope: &ropey::Rope,
+        rows: Range<usize>,
+    ) -> Vec<Vec<(Range<usize>, Color)>>;
+}
+
 /// What the view looked like, for working out what an event changed.
 #[derive(Clone, PartialEq)]
 struct ViewState {
@@ -71,6 +82,10 @@ pub struct EditorView {
     saved_version: u64,
     diagnostics: Vec<EditorDiagnostic>,
     highlight: Highlighter,
+    /// Colours for rows, pulled from `colors` when drawing (D-077),
+    /// overriding `highlight`.
+    line_spans: HashMap<usize, Vec<(Range<usize>, Color)>>,
+    colors: Option<std::rc::Rc<dyn LineColors>>,
     style: TextStyle,
     pub scroll_y: f32,
     pub scroll_x: f32,
@@ -106,7 +121,45 @@ fn hash(s: &str) -> u64 {
     h.finish()
 }
 
+fn hash_with_spans(s: &str, spans: &[(Range<usize>, Color)]) -> u64 {
+    let mut h = DefaultHasher::new();
+    s.hash(&mut h);
+    for (r, c) in spans {
+        r.hash(&mut h);
+        for v in [c.r, c.g, c.b, c.a] {
+            v.to_bits().hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
 impl EditorView {
+    /// Rows currently on screen (from the last layout or event).
+    pub fn visible_lines(&self) -> Range<usize> {
+        let first = (self.scroll_y / LINE_HEIGHT) as usize;
+        let last = ((self.scroll_y + self.bounds.h) / LINE_HEIGHT) as usize + 1;
+        first.min(self.buffer.line_count())..last.min(self.buffer.line_count())
+    }
+
+    /// Take row colours from `colors` (the syntax layer) from now on.
+    pub fn set_line_colors(&mut self, colors: std::rc::Rc<dyn LineColors>) {
+        self.colors = Some(colors);
+        self.line_spans.clear();
+    }
+
+    /// The window rect covering `rows` (clipped to the view), e.g. to
+    /// repaint rows whose colours changed.
+    pub fn rows_rect(&self, rows: Range<usize>) -> Rect {
+        if rows.is_empty() {
+            return Rect::default();
+        }
+        let a = self.row_rect(rows.start);
+        let b = self.row_rect(rows.end - 1);
+        let y0 = a.y.min(b.y);
+        let y1 = (a.y + a.h).max(b.y + b.h);
+        Rect::new(a.x, y0, a.w.max(b.w), (y1 - y0).max(0.0))
+    }
+
     pub fn new(text: &str, path: Option<PathBuf>, highlight: Highlighter) -> Self {
         Self {
             buffer: Buffer::new(text),
@@ -114,6 +167,8 @@ impl EditorView {
             saved_version: 0,
             diagnostics: Vec::new(),
             highlight,
+            line_spans: HashMap::new(),
+            colors: None,
             style: TextStyle {
                 family: theme::MONO_FONT.into(),
                 size: FONT_SIZE,
@@ -367,6 +422,21 @@ impl EditorView {
                     d.line = (d.line as isize + delta).max(0) as usize;
                 }
             }
+            // Syntax spans move with their lines too, so shifted rows keep
+            // matching and the blit below stays valid.
+            let shifted: HashMap<usize, Vec<(Range<usize>, Color)>> = self
+                .line_spans
+                .drain()
+                .filter_map(|(l, sp)| {
+                    if l < first_shift {
+                        Some((l, sp))
+                    } else {
+                        let to = l as isize + delta;
+                        (to >= first_shift as isize).then_some((to as usize, sp))
+                    }
+                })
+                .collect();
+            self.line_spans = shifted;
             let near = before.caret_line.abs_diff(after.caret_line) <= 1;
             if delta.abs() == 1 && near && after.scroll == before.scroll {
                 // One line inserted or removed: move the text below it
@@ -601,11 +671,17 @@ impl EditorView {
 
     fn shaped(&mut self, cx: &mut DrawCx, line: usize) -> ShapedLine {
         let text = self.buffer.line(line);
-        let key = hash(&text);
+        // The cache key covers the colours too: a line's text can stay the
+        // same while its highlighting changes (an opened block comment).
+        let spans = self.line_spans.get(&line).cloned();
+        let key = match &spans {
+            Some(sp) => hash_with_spans(&text, sp),
+            None => hash(&text),
+        };
         if let Some(s) = self.lines.get(&key) {
             return s.clone();
         }
-        let spans = (self.highlight)(&text);
+        let spans = spans.unwrap_or_else(|| (self.highlight)(&text));
         let shaped = cx
             .text
             .shape_line(&text, &spans, theme::TEXT, &self.style, cx.scale);
@@ -665,6 +741,16 @@ impl Widget for EditorView {
         let first = (self.scroll_y / LINE_HEIGHT) as usize;
         let last = ((self.scroll_y + bounds.h) / LINE_HEIGHT) as usize + 1;
         let last = last.min(self.buffer.line_count());
+        // Pull colours for exactly the rows being drawn.
+        if let Some(colors) = self.colors.clone() {
+            let rows = colors.line_colors(self.buffer.rope(), first..last);
+            for (i, spans) in rows.into_iter().enumerate() {
+                self.line_spans.insert(first + i, spans);
+            }
+            if self.line_spans.len() > 2048 {
+                self.line_spans.retain(|l, _| (first..last).contains(l));
+            }
+        }
         let text_clip = self.text_rect();
         self.diag_hitboxes.clear();
 
