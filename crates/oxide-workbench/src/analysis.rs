@@ -128,6 +128,10 @@ fn semantic_style(capture: &str, modifiers: &[&str]) -> Option<Highlight> {
     Some(h)
 }
 
+/// A hover answer: editor, the char asked about, Markdown, and the range
+/// it's about (chars).
+pub type HoverResult = (WidgetId, usize, Option<String>, Option<Range<usize>>);
+
 /// Fresh semantic tokens for an editor, as styled byte ranges per row.
 pub struct SemanticUpdate {
     pub editor: WidgetId,
@@ -198,7 +202,7 @@ pub struct Analysis {
     hover_pending: Option<(usize, RequestId, WidgetId, u64, usize)>,
     /// Its answer, for the text on screen: (editor, char, Markdown, the
     /// range it's about in chars).
-    pub hover_result: Option<(WidgetId, usize, Option<String>, Option<Range<usize>>)>,
+    pub hover_result: Option<HoverResult>,
 }
 
 impl Analysis {
