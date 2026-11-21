@@ -9,6 +9,7 @@
 | `drawRect:` | `Widget::draw(&mut self, cx: &mut DrawCx)` |
 | `setNeedsDisplay:` / `setNeedsDisplayInRect:` | `cx.set_needs_display()` / `cx.set_needs_display_in(rect)` |
 | `scrollRect:by:` | `cx.scroll_rect(rect, dx, dy)`: move drawn pixels, repaint only the exposed strip (D-050) |
+| `NSScrollView` + document view | `widgets::scroll_view(tree, parent, style)` → `(ScrollView, Document)`; see §6.1 (D-056) |
 | `setNeedsLayout:` + Auto Layout | `cx.set_needs_layout()` + taffy flexbox/grid via `Widget::style()` |
 | `intrinsicContentSize` | `Widget::measure()` |
 | first responder, responder chain | `accepts_focus()`; actions and raw keys bubble from the focused widget to its ancestors, then the window and its `WindowDelegate` |
@@ -119,7 +120,7 @@ no damage ─► no render, no present: zero GPU work
   - The first frame, resizes and scale changes are full redraws (`PaintCx::full`).
   - Otherwise only the damage rects are re-rendered, each pass clipped to its rect with a GPU scissor, and the whole buffer is then copied into the swapchain image.
 - **Why copy?** Swapchain images rotate (double or triple buffering), so you can't draw incrementally into them directly. One GPU copy per presented frame is cheap.
-- **Correctness check.** `kit-spike --verify-partial` renders a frame, interacts through the real event paths (select a row, hover another, type into a field), re-renders only the damage over the old frame, and compares it with a full redraw. **Result: 0 differing pixels.** The damage was 4 rects covering 4.5% of the window.
+- **Correctness check.** `kit-spike --verify-partial` renders a frame, interacts through the real event paths (select a row, hover another, type into a field), re-renders only the damage over the old frame, and compares it with a full redraw. **Result: 0 differing pixels** for every step: select/hover/type (4.5% repainted), list scroll (blit + 5.3%), scroll view scroll (blit + 21.3%), reveal a far field, type in it, and scroll back.
 
 ## 5. Accessibility
 
@@ -136,9 +137,24 @@ Every widget becomes an AccessKit node, with bounds and children filled in autom
 | `ListView` | Virtualized; selection, hover and keyboard navigation repaint single rows |
 | `split_view` | Draggable 1 px divider with a 6 px grab strip (`hit_slop`) |
 | `Popup` + `PopupList` | Overlay panel with a shadow (`overdraw`) and a keyboard-driven list; used for code completion |
+| `FindAction` | ⇧⌘A popup: fuzzy search over the action registry, shortcuts, greyed unavailable entries (D-055) |
+| `ScrollView` + `Document` | Scrolls an ordinary widget subtree with blits and an overlay scrollbar; reveals focused children (§6.1, D-056) |
+
+### 6.1 Scroll views
+
+`scroll_view(tree, parent, document_style)` adds a `ScrollView` with a `Document` column inside it. Put content in the document; it keeps its natural height and the scroll view clips it.
+
+- **Content offset.** `Widget::content_offset()` returns the scroll position. The tree subtracts it when it places children, in layout and in `place_subtree`, so frames, hit testing and accessibility bounds are all in window coordinates.
+- **Scrolling doesn't re-run layout.** `scroll_to` calls `cx.content_scrolled(dx, dy)`, which shifts the descendants' frames, then `cx.scroll_rect(content_rect, -dx, -dy)` to blit the pixels. Only the exposed strip and the scrollbar column are repainted.
+- **The scrollbar column** (10 px on the right) is excluded from the blit and repainted on its own, so it never merges with content repaints.
+- **`Widget::draw_over`** draws after the children: the overlay thumb sits above the content.
+- **Document size.** `DrawCx::child_frames()` gives the document's frame from layout, so the thumb is right from the very first frame, not only after an event.
+- **Reveal on focus.** On `FocusGained` the tree calls `scroll_to_reveal(rect)` on each ancestor (`WidgetTree::reveal`), so Tab into an off-screen field scrolls it into view, as `NSScrollView` does.
+- **Offsets are snapped** to whole device pixels, or blits wouldn't match a fresh render.
+- **Bubbling.** If there's nothing to scroll, the scroll event bubbles to an ancestor.
 
 ## 7. Not yet
 
-- **Scroll views** as a reusable container. Scrolling widgets currently call `scroll_rect` themselves; that already avoids repainting.
+- **Horizontal scrollbar thumb** and dragging the thumb (wheel/trackpad and reveal work on both axes).
 - **The SwiftUI-style declarative layer.**
-- **Porting the tree and editor demos onto `kit`.**
+- **Menus** on top of actions.

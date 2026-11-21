@@ -148,6 +148,16 @@ impl EventCx<'_> {
         self.tree.scale
     }
 
+    /// This widget's children.
+    pub fn children(&self) -> Vec<WidgetId> {
+        self.tree.children(self.id).to_vec()
+    }
+
+    /// Another widget's frame (window px).
+    pub fn frame_of(&self, id: WidgetId) -> Rect {
+        self.tree.frame(id)
+    }
+
     pub fn modifiers(&self) -> ModifiersState {
         self.tree.modifiers
     }
@@ -165,6 +175,13 @@ impl EventCx<'_> {
     /// Redraw part of the window (logical px), e.g. just a caret.
     pub fn set_needs_display_in(&mut self, rect: Rect) {
         self.tree.invalidate(rect);
+    }
+
+    /// This widget's `content_offset` changed by `(dx, dy)`: move every
+    /// descendant's frame by `(-dx, -dy)` without re-running layout. Pair
+    /// it with `scroll_rect` so the pixels move too.
+    pub fn content_scrolled(&mut self, dx: f32, dy: f32) {
+        self.tree.shift_descendants(self.id, -dx, -dy);
     }
 
     /// Scroll the pixels already drawn in `rect` by `(dx, dy)` and mark only
@@ -263,6 +280,7 @@ pub struct DrawCx<'a> {
     pub(crate) id: WidgetId,
     pub(crate) timers: &'a mut Vec<(Instant, WidgetId)>,
     pub(crate) rect_timers: &'a mut Vec<(Instant, Rect)>,
+    pub(crate) child_frames: Vec<Rect>,
 }
 
 impl DrawCx<'_> {
@@ -281,6 +299,12 @@ impl DrawCx<'_> {
 
     pub fn is_window_focused(&self) -> bool {
         self.window_focused
+    }
+
+    /// The children's frames (window px), e.g. for a scroll view's
+    /// document size.
+    pub fn child_frames(&self) -> &[Rect] {
+        &self.child_frames
     }
 
     /// Redraw this widget at `at` (e.g. the next caret blink phase).
@@ -418,6 +442,26 @@ pub trait Widget: Any {
     /// takes priority over siblings (e.g. a 1 px split divider).
     fn hit_slop(&self) -> f32 {
         0.0
+    }
+
+    /// How far this widget's children are scrolled (`NSClipView`
+    /// bounds origin): children are placed at their layout position minus
+    /// this offset. Only scroll containers return non-zero.
+    fn content_offset(&self) -> (f32, f32) {
+        (0.0, 0.0)
+    }
+
+    /// Draw *above* the children (e.g. a scroll view's overlay scrollbars).
+    fn draw_over(&mut self, cx: &mut DrawCx) {
+        let _ = cx;
+    }
+
+    /// Scroll so that `rect` (window px, a descendant's frame) is visible,
+    /// like `scrollRectToVisible:`. Called on ancestors of a widget that
+    /// gains focus. Return true if this widget scrolled.
+    fn scroll_to_reveal(&mut self, cx: &mut EventCx, rect: Rect) -> bool {
+        let _ = (cx, rect);
+        false
     }
 
     /// Px this widget draws *outside* its frame (e.g. a popup's shadow),

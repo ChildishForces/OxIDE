@@ -17,7 +17,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use oxide_ui::kit::taffy::{AlignItems, Dimension, FlexDirection, LengthPercentage, Style};
-use oxide_ui::kit::widgets::{Button, Label, ListView, Panel, TextField, split_view};
+use oxide_ui::kit::widgets::{Button, Label, ListView, Panel, TextField, scroll_view, split_view};
 use oxide_ui::kit::{KitWindow, WidgetId, WidgetTree, WindowDelegate};
 use oxide_ui::{Cx, HostOptions, theme};
 
@@ -120,6 +120,8 @@ impl WindowDelegate for Delegate {
 struct Ids {
     field: WidgetId,
     list: WidgetId,
+    detail_scroll: WidgetId,
+    far_field: WidgetId,
 }
 
 fn build_ui(all: Rc<Vec<String>>) -> (WidgetTree, Ids) {
@@ -160,16 +162,29 @@ fn build_ui(all: Rc<Vec<String>>) -> (WidgetTree, Ids) {
         .labeled("Files"),
     );
 
-    let detail = tree.add(
+    // The detail pane scrolls (NSScrollView): controls at the top, then a
+    // long settings form.
+    let detail_pane = tree.add(
         Panel::new(Style {
             flex_grow: 1.0,
             flex_direction: FlexDirection::Column,
-            padding: pad(20.0),
-            gap: gap(12.0),
+            min_size: oxide_ui::kit::taffy::Size {
+                width: oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0),
+                height: oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0),
+            },
             ..Default::default()
         })
         .background(theme::BG)
         .labeled("Details"),
+    );
+    let (detail_scroll, detail) = scroll_view(
+        &mut tree,
+        detail_pane,
+        Style {
+            padding: pad(20.0),
+            gap: gap(12.0),
+            ..Default::default()
+        },
     );
     tree.add_child(
         detail,
@@ -262,7 +277,36 @@ fn build_ui(all: Rc<Vec<String>>) -> (WidgetTree, Ids) {
             });
     }
 
-    split_view(&mut tree, content, list, detail, 380.0, 160.0);
+    // A long settings form below, to scroll through.
+    tree.add_child(detail, Label::new("Settings").size(15.0));
+    let mut far_field = field;
+    for i in 1..=40 {
+        let row = tree.add_child(
+            detail,
+            Panel::new(Style {
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::CENTER,
+                flex_shrink: 0.0,
+                gap: gap(12.0),
+                ..Default::default()
+            }),
+        );
+        tree.add_child(
+            row,
+            Label::new(format!("Setting {i}"))
+                .color(theme::TEXT_MUTED)
+                .with_style(Style {
+                    size: oxide_ui::kit::taffy::Size {
+                        width: Dimension::length(110.0),
+                        height: Dimension::auto(),
+                    },
+                    ..Default::default()
+                }),
+        );
+        far_field = tree.add_child(row, TextField::new(format!("Value {i}")).width(240.0));
+    }
+
+    split_view(&mut tree, content, list, detail_pane, 380.0, 160.0);
 
     // Status bar.
     let status = tree.add_child(
@@ -288,7 +332,15 @@ fn build_ui(all: Rc<Vec<String>>) -> (WidgetTree, Ids) {
             .size(12.0),
     );
 
-    (tree, Ids { field, list })
+    (
+        tree,
+        Ids {
+            field,
+            list,
+            detail_scroll,
+            far_field,
+        },
+    )
 }
 
 fn main() {
@@ -381,7 +433,7 @@ impl oxide_ui::View for BenchWindow {
 fn verify_partial(tree: &mut WidgetTree, ids: &Ids) -> bool {
     use oxide_render::{GpuContext, Renderer, Scene, TextSystem};
     use oxide_ui::kit::Event;
-    use oxide_ui::kit::widgets::ROW_HEIGHT;
+    use oxide_ui::kit::widgets::{ROW_HEIGHT, ScrollView};
     use winit::event::{Ime, MouseButton};
 
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
@@ -389,118 +441,186 @@ fn verify_partial(tree: &mut WidgetTree, ids: &Ids) -> bool {
     let mut text = TextSystem::new();
     let mut renderer = Renderer::new(&gpu, wgpu::TextureFormat::Bgra8Unorm, &text);
     let mut scene = Scene::new(2.0);
-    let (logical, scale) = ((1200.0, 760.0), 2.0);
+    let (logical, scale) = ((1200.0, 760.0), 2.0f32);
     let px = (2400, 1520);
-
-    let paint = |tree: &mut WidgetTree, scene: &mut Scene, text: &mut TextSystem| {
-        tree.layout(logical, scale, text);
-        scene.clear(scale);
-        tree.paint(scene, text)
-    };
-
-    // 1. Full frame.
     let (incremental, inc_view) = renderer.create_target(&gpu, px);
-    let (scratch, _) = renderer.create_target(&gpu, px);
-    assert_eq!(paint(tree, &mut scene, &mut text), None);
-    renderer.render_region(
-        &gpu,
-        &scene,
-        &mut text,
-        &inc_view,
-        px,
-        Some(theme::BG),
-        None,
-    );
-
-    // 2. Interact through the real event paths.
-    let lf = tree.frame(ids.list);
-    let row_pos = (lf.x + 40.0, lf.y + 3.5 * ROW_HEIGHT);
-    tree.mouse_down(row_pos, MouseButton::Left, 1);
-    tree.mouse_up(row_pos, MouseButton::Left);
-    tree.mouse_moved((lf.x + 40.0, lf.y + 6.5 * ROW_HEIGHT));
-    tree.set_focus(Some(ids.field));
-    tree.key_event(&Event::Ime(Ime::Commit("mod.rs".into())));
-
-    // Scroll the list by a non-integral amount (snapped to device pixels).
-    tree.scroll((lf.x + 40.0, lf.y + 100.0), 0.0, 5.3 * ROW_HEIGHT, true);
-
-    // 3. Partial re-render of just the damage, over the old frame.
-    let damage = paint(tree, &mut scene, &mut text).expect("partial damage");
-    let blits = tree.take_blits();
-    for b in &blits {
-        let r = b.rect;
-        let (x0, y0) = ((r.x * scale).round() as u32, (r.y * scale).round() as u32);
-        let (x1, y1) = (
-            ((r.x + r.w) * scale).round() as u32,
-            ((r.y + r.h) * scale).round() as u32,
-        );
-        renderer.blit(
-            &gpu,
-            &incremental,
-            &scratch,
-            [x0, y0, x1 - x0, y1 - y0],
-            (b.dx * scale).round() as i32,
-            (b.dy * scale).round() as i32,
-        );
-    }
-    let s = scale;
-    let scissors: Vec<[u32; 4]> = damage
-        .iter()
-        .map(|r| {
-            let (x0, y0) = ((r.x * s).floor() as u32, (r.y * s).floor() as u32);
-            let (x1, y1) = (
-                ((r.x + r.w) * s).ceil() as u32,
-                ((r.y + r.h) * s).ceil() as u32,
-            );
-            [x0, y0, x1 - x0, y1 - y0]
-        })
-        .collect();
-    renderer.render_region(
-        &gpu,
-        &scene,
-        &mut text,
-        &inc_view,
-        px,
-        None,
-        Some(&scissors),
-    );
-
-    // 4. Reference: everything from scratch.
-    tree.invalidate_all();
     let (reference, ref_view) = renderer.create_target(&gpu, px);
-    assert_eq!(paint(tree, &mut scene, &mut text), None);
+    let (scratch, _) = renderer.create_target(&gpu, px);
+
+    // First frame, in full.
+    tree.layout(logical, scale, &mut text);
+    scene.clear(scale);
+    assert_eq!(tree.paint(&mut scene, &mut text), None);
     renderer.render_region(
         &gpu,
         &scene,
         &mut text,
-        &ref_view,
+        &inc_view,
         px,
         Some(theme::BG),
         None,
     );
 
-    let a = renderer.read_texture(&gpu, &incremental);
-    let b = renderer.read_texture(&gpu, &reference);
-    let differing = a
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .zip(b.as_chunks::<4>().0)
-        .filter(|(p, q)| p.iter().zip(q.iter()).any(|(x, y)| x.abs_diff(*y) > 1))
-        .count();
-    let area: f32 = damage.iter().map(|r| r.w * r.h).sum::<f32>() / (logical.0 * logical.1) * 100.0;
+    let lf = tree.frame(ids.list);
+    let sf = tree.frame(ids.detail_scroll);
+    let (field, far_field, detail_scroll) = (ids.field, ids.far_field, ids.detail_scroll);
+    type Step = Box<dyn Fn(&mut WidgetTree)>;
+    let steps: Vec<(&str, Step)> = vec![
+        (
+            "select, hover, type",
+            Box::new(move |t: &mut WidgetTree| {
+                let row_pos = (lf.x + 40.0, lf.y + 3.5 * ROW_HEIGHT);
+                t.mouse_down(row_pos, MouseButton::Left, 1);
+                t.mouse_up(row_pos, MouseButton::Left);
+                t.mouse_moved((lf.x + 40.0, lf.y + 6.5 * ROW_HEIGHT));
+                t.set_focus(Some(field));
+                t.key_event(&Event::Ime(Ime::Commit("mod.rs".into())));
+            }),
+        ),
+        (
+            "list scroll 5.3 rows",
+            Box::new(move |t: &mut WidgetTree| {
+                t.scroll((lf.x + 40.0, lf.y + 100.0), 0.0, 5.3 * ROW_HEIGHT, true);
+            }),
+        ),
+        (
+            "scroll view: scroll 230.3 px",
+            Box::new(move |t: &mut WidgetTree| {
+                assert!(t.scroll((sf.x + 200.0, sf.y + 200.0), 0.0, 230.3, true));
+            }),
+        ),
+        (
+            "focus far field (reveal)",
+            Box::new(move |t: &mut WidgetTree| {
+                t.set_focus(Some(far_field));
+                let f = t.frame(far_field);
+                assert!(f.y >= sf.y && f.y + f.h <= sf.y + sf.h, "revealed: {f:?}");
+            }),
+        ),
+        (
+            "type in revealed field",
+            Box::new(|t: &mut WidgetTree| {
+                t.key_event(&Event::Ime(Ime::Commit("42".into())));
+            }),
+        ),
+        (
+            "scroll view: back to top",
+            Box::new(move |t: &mut WidgetTree| {
+                t.scroll((sf.x + 200.0, sf.y + 200.0), 0.0, -100_000.0, true);
+                assert_eq!(
+                    t.get_mut_quiet::<ScrollView>(detail_scroll)
+                        .unwrap()
+                        .offset()
+                        .1,
+                    0.0
+                );
+            }),
+        ),
+    ];
+
+    let to_px = |r: oxide_render::Rect, round: bool| {
+        let f = |v: f32, up: bool| {
+            if round {
+                (v * scale).round()
+            } else if up {
+                (v * scale).ceil()
+            } else {
+                (v * scale).floor()
+            }
+        };
+        let (x0, y0, x1, y1) = (
+            f(r.x, false),
+            f(r.y, false),
+            f(r.x + r.w, true),
+            f(r.y + r.h, true),
+        );
+        [x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32]
+    };
+    let mut ok = true;
     println!("== kit-spike partial-redraw verification ==");
-    println!(
-        "damage after select + hover + typing + scroll: {} rects + {} blit(s), {area:.1}% of the window",
-        damage.len(),
-        blits.len()
-    );
-    for r in &damage {
-        println!("    {:.0}x{:.0} at ({:.0},{:.0})", r.w, r.h, r.x, r.y);
+    for (name, step) in steps {
+        step(tree);
+        tree.layout(logical, scale, &mut text);
+        scene.clear(scale);
+        let damage = tree.paint(&mut scene, &mut text);
+        let blits = tree.take_blits();
+        if damage.is_some() {
+            for b in &blits {
+                renderer.blit(
+                    &gpu,
+                    &incremental,
+                    &scratch,
+                    to_px(b.rect, true),
+                    (b.dx * scale).round() as i32,
+                    (b.dy * scale).round() as i32,
+                );
+            }
+        }
+        let scissors: Option<Vec<[u32; 4]>> = damage
+            .as_ref()
+            .map(|rects| rects.iter().map(|r| to_px(*r, false)).collect());
+        renderer.render_region(
+            &gpu,
+            &scene,
+            &mut text,
+            &inc_view,
+            px,
+            damage.is_none().then_some(theme::BG),
+            scissors.as_deref(),
+        );
+        tree.invalidate_all();
+        scene.clear(scale);
+        tree.paint(&mut scene, &mut text);
+        renderer.render_region(
+            &gpu,
+            &scene,
+            &mut text,
+            &ref_view,
+            px,
+            Some(theme::BG),
+            None,
+        );
+
+        let a = renderer.read_texture(&gpu, &incremental);
+        let b = renderer.read_texture(&gpu, &reference);
+        let mut differing = 0;
+        let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
+        for (i, (p, q)) in a
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(b.as_chunks::<4>().0)
+            .enumerate()
+        {
+            if p.iter().zip(q.iter()).any(|(x, y)| x.abs_diff(*y) > 1) {
+                differing += 1;
+                let (x, y) = (i as u32 % px.0, i as u32 / px.0);
+                (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+            }
+        }
+        if differing > 0 {
+            println!(
+                "    differing within logical ({:.0},{:.0})–({:.0},{:.0}); damage {:?}",
+                x0 as f32 / scale,
+                y0 as f32 / scale,
+                x1 as f32 / scale,
+                y1 as f32 / scale,
+                damage
+            );
+        }
+        let area = match &damage {
+            None => 100.0,
+            Some(r) => r.iter().map(|r| r.w * r.h).sum::<f32>() / (logical.0 * logical.1) * 100.0,
+        };
+        println!(
+            "{name:<30} repainted {area:>5.1}%{} · {differing} differing pixels",
+            if blits.is_empty() {
+                String::new()
+            } else {
+                format!(" + {} blit(s)", blits.len())
+            }
+        );
+        ok &= differing == 0;
     }
-    println!(
-        "incremental vs full render: {differing} differing pixels of {}",
-        px.0 * px.1
-    );
-    differing == 0
+    ok
 }

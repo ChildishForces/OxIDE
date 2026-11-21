@@ -471,16 +471,34 @@ impl WidgetTree {
             };
             let frame = Rect::new(ox + lx, oy + ly, l.size.width, l.size.height);
             let children = node.children.clone();
+            let off = node
+                .widget
+                .as_ref()
+                .map_or((0.0, 0.0), |w| w.content_offset());
             let node = self.node_mut(id).unwrap();
             if node.frame != frame {
                 node.frame = frame;
                 changed = true;
             }
             for c in children {
-                stack.push((c, frame.x, frame.y, false));
+                stack.push((c, frame.x - off.0, frame.y - off.1, false));
             }
         }
         changed
+    }
+
+    /// Move the frames of every descendant of `id` (not `id` itself) by
+    /// `(dx, dy)`: a scroll container's content moved.
+    pub fn shift_descendants(&mut self, id: WidgetId, dx: f32, dy: f32) {
+        let mut stack: Vec<WidgetId> = self.children(id).to_vec();
+        while let Some(c) = stack.pop() {
+            if let Some(n) = self.node_mut(c) {
+                n.frame.x += dx;
+                n.frame.y += dy;
+                stack.extend(n.children.iter().copied());
+            }
+        }
+        self.a11y_dirty = true;
     }
 
     /// See [`EventCx::scroll_rect`].
@@ -631,13 +649,17 @@ impl WidgetTree {
                 l.size.height,
             );
             let children = node.children.clone();
+            let off = node
+                .widget
+                .as_ref()
+                .map_or((0.0, 0.0), |w| w.content_offset());
             let node = self.node_mut(id).unwrap();
             if node.frame != frame {
                 node.frame = frame;
                 changed = true;
             }
             for c in children {
-                stack.push((c, frame.x, frame.y));
+                stack.push((c, frame.x - off.0, frame.y - off.1));
             }
         }
         if changed {
@@ -1023,8 +1045,20 @@ impl WidgetTree {
         self.focus = new;
         if let Some(new) = new {
             self.send(new, &Event::FocusGained);
+            self.reveal(new);
         }
         self.a11y_dirty = true;
+    }
+
+    /// Scroll every scroll container above `id` so it's visible
+    /// (`scrollRectToVisible:` up the hierarchy).
+    pub fn reveal(&mut self, id: WidgetId) {
+        let mut cur = self.parent(id);
+        while let Some(anc) = cur {
+            let rect = self.frame(id);
+            self.call(anc, |w, cx| w.scroll_to_reveal(cx, rect));
+            cur = self.parent(anc);
+        }
     }
 
     /// The first responder accepts text input (so IME should be enabled).
@@ -1120,6 +1154,17 @@ impl WidgetTree {
         regions
     }
 
+    fn child_frames(&self, id: WidgetId) -> Vec<Rect> {
+        self.node(id)
+            .map(|n| {
+                n.children
+                    .iter()
+                    .filter_map(|&c| self.node(c).map(|n| n.frame))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     fn draw_node(
         &mut self,
         id: WidgetId,
@@ -1144,6 +1189,7 @@ impl WidgetTree {
         if clips {
             scene.push_clip(frame);
         }
+        let child_frames = self.child_frames(id);
         let mut cx = DrawCx {
             scene,
             text,
@@ -1155,6 +1201,7 @@ impl WidgetTree {
             id,
             timers,
             rect_timers,
+            child_frames,
         };
         widget.draw(&mut cx);
         let children = {
@@ -1164,6 +1211,25 @@ impl WidgetTree {
         };
         for c in children {
             self.draw_node(c, regions, scene, text, timers, rect_timers);
+        }
+        // Above the children (overlay scrollbars).
+        if let Some(mut widget) = self.node_mut(id).and_then(|n| n.widget.take()) {
+            let child_frames = self.child_frames(id);
+            let mut cx = DrawCx {
+                scene,
+                text,
+                scale: self.scale,
+                bounds: frame,
+                focused: self.focus == Some(id),
+                hovered: self.hover == Some(id),
+                window_focused: self.window_focused,
+                id,
+                timers,
+                rect_timers,
+                child_frames,
+            };
+            widget.draw_over(&mut cx);
+            self.node_mut(id).unwrap().widget = Some(widget);
         }
         if clips {
             scene.pop_clip();

@@ -519,6 +519,22 @@ The result is **0 differing pixels of 3.6M**. Damage was 4 rects covering **4.5%
   - `editor-spike --verify-partial`, now 26 steps: open, type, Enter (**Duplicate Line actually runs in the editor, and focus returns**) and Escape, all pixel-identical;
   - `OXIDE_VERIFY_PNG_DIR=dir` saves each step's frame for visual inspection.
 
+### D-056 · A reusable scroll view (`NSScrollView`)
+- **`widgets::ScrollView` + `Document`**, built with `scroll_view(tree, parent, style)`. Any widget subtree can now scroll; widgets no longer have to virtualize just to scroll.
+- **New `Widget` hooks:**
+  - `content_offset()`: the tree subtracts it when placing children (layout and `place_subtree`), so frames stay in window coordinates and hit testing and accessibility need no changes;
+  - `draw_over()`: drawn after the children (overlay scrollbar);
+  - `scroll_to_reveal(rect)`: called on ancestors when a widget gains focus (`WidgetTree::reveal`).
+- **New context calls:** `EventCx::content_scrolled(dx, dy)` shifts descendant frames without re-running layout; `EventCx::children` / `frame_of`; `DrawCx::child_frames()`.
+- **Damage:** scrolling blits the content rect and repaints the exposed strip plus a separate 10 px scrollbar column (never merged with rows, per the damage rules). Offsets snap to device pixels.
+- **Layout fix:** the scroll view is a flex *column*. As a row, the document was stretched to the viewport on the cross axis and there was nothing to scroll.
+- **Bug found by the verifier:** the thumb was missing from incremental frames because the scroll view only learned its document size in `event`; the first paint had size 0. `DrawCx::child_frames()` fixes it. Cost: one small `Vec` per drawn widget per paint; revisit if paint profiles show it.
+- **Verified:**
+  - unit tests: scrolling moves frames, records one blit excluding the bar, hit testing follows, clamps at the end; focusing an off-screen field reveals it;
+  - `kit-spike --verify-partial`, now 6 steps (the detail pane is a scroll view of 40 settings rows): all 0 differing pixels. Revealing a far field repaints 65.9% because the jump is larger than the viewport, so there's nothing to blit;
+  - `editor-spike` and `ui-spike --verify-partial` unchanged: 0 differing pixels.
+- **Revisit:** horizontal thumb and thumb dragging; animate reveal; elastic overscroll.
+
 ---
 
 ## Plugins (spike 5)
@@ -650,7 +666,8 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - [x] Port the project tree onto `kit` (D-051)
 - [x] Overlays/popups as `kit` layers + editor completion lookup (D-052)
 - [x] Keymap + actions + responder chain (ADR 0002, D-054)
-- [ ] A scroll-view container; the SwiftUI-style declarative layer; menus on top of actions (Find Action done, D-055)
+- [x] A scroll-view container (D-056)
+- [ ] The SwiftUI-style declarative layer; menus on top of actions (Find Action done, D-055)
 - [x] Caret blink with timed wakeups (D-040)
 - [x] RGBA atlas for color emoji; atlas overflow handling (D-019)
 - [ ] Longer soak bench to explain sporadic dropped frames

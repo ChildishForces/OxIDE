@@ -1,0 +1,335 @@
+//! `ScrollView` (`NSScrollView`): shows a larger child (the document) through
+//! a scrollable viewport.
+//!
+//! Scrolling changes the content offset, moves the document's frames
+//! without re-running layout (`content_scrolled`), moves the drawn pixels
+//! (`scroll_rect`) and repaints only the exposed strip plus the scrollbar
+//! column (D-056). Focusing a widget scrolled out of view reveals it
+//! (`scroll_to_reveal`).
+
+use oxide_render::{Color, Quad, Rect};
+use taffy::{Dimension, LengthPercentageAuto, Overflow, Style};
+
+use crate::anim::Momentum;
+use crate::kit::{AccessCx, DrawCx, Event, EventCx, Widget, WidgetId, WidgetTree};
+
+/// The overlay scrollbar column (excluded from blits, so its repaints
+/// never merge with content repaints).
+const BAR: f32 = 10.0;
+const THUMB: Color = Color::rgba(1.0, 1.0, 1.0, 0.18);
+
+pub struct ScrollView {
+    offset: (f32, f32),
+    /// Document size, from the child's frame.
+    content: (f32, f32),
+    momentum: Momentum,
+    bounds: Rect,
+    scale: f32,
+    pub style: Style,
+}
+
+impl Default for ScrollView {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ScrollView {
+    pub fn new() -> Self {
+        Self {
+            offset: (0.0, 0.0),
+            content: (0.0, 0.0),
+            momentum: Momentum { velocity: 0.0 },
+            bounds: Rect::default(),
+            scale: 1.0,
+            style: Style {
+                // Column: the document's height is the main axis, where it
+                // keeps its natural size (a row would stretch it to fit).
+                flex_direction: taffy::FlexDirection::Column,
+                flex_grow: 1.0,
+                min_size: taffy::Size {
+                    width: LengthPercentageAuto::length(0.0),
+                    height: LengthPercentageAuto::length(0.0),
+                },
+                size: taffy::Size {
+                    width: Dimension::percent(1.0),
+                    height: Dimension::auto(),
+                },
+                overflow: taffy::Point {
+                    x: Overflow::Scroll,
+                    y: Overflow::Scroll,
+                },
+                scrollbar_width: 0.0,
+                ..Default::default()
+            },
+        }
+    }
+
+    pub fn offset(&self) -> (f32, f32) {
+        self.offset
+    }
+
+    fn max_offset(&self) -> (f32, f32) {
+        (
+            (self.content.0 - self.bounds.w).max(0.0),
+            (self.content.1 - self.bounds.h).max(0.0),
+        )
+    }
+
+    /// The part of the viewport content moves in (everything but the
+    /// scrollbar column).
+    fn content_rect(&self) -> Rect {
+        let b = self.bounds;
+        Rect::new(b.x, b.y, (b.w - BAR).max(0.0), b.h)
+    }
+
+    fn bar_rect(&self) -> Rect {
+        let b = self.bounds;
+        Rect::new(b.x + b.w - BAR, b.y, BAR, b.h)
+    }
+
+    fn sync(&mut self, cx: &EventCx) {
+        self.bounds = cx.bounds();
+        self.scale = cx.scale();
+    }
+
+    /// Scroll to `offset` (clamped, snapped to device pixels).
+    fn scroll_to(&mut self, cx: &mut EventCx, x: f32, y: f32) {
+        let (mx, my) = self.max_offset();
+        let s = self.scale.max(1.0);
+        let snap = |v: f32, max: f32| (v.clamp(0.0, max) * s).round() / s;
+        let new = (snap(x, mx), snap(y, my));
+        let (dx, dy) = (new.0 - self.offset.0, new.1 - self.offset.1);
+        if dx == 0.0 && dy == 0.0 {
+            return;
+        }
+        self.offset = new;
+        cx.content_scrolled(dx, dy);
+        cx.scroll_rect(self.content_rect(), -dx, -dy);
+        cx.set_needs_display_in(self.bar_rect());
+        cx.accessibility_changed();
+    }
+}
+
+impl Widget for ScrollView {
+    fn style(&self) -> Style {
+        self.style.clone()
+    }
+
+    fn content_offset(&self) -> (f32, f32) {
+        self.offset
+    }
+
+    fn draw(&mut self, cx: &mut DrawCx) {
+        self.bounds = cx.bounds();
+        self.scale = cx.scale;
+        // The document's size comes from layout: know it from the very
+        // first frame, not just after the first event.
+        if let Some(f) = cx.child_frames().first() {
+            self.content = (f.w, f.h);
+        }
+    }
+
+    fn draw_over(&mut self, cx: &mut DrawCx) {
+        // macOS-style overlay scrollbar, only when there's something to
+        // scroll.
+        let b = cx.bounds();
+        if self.content.1 > b.h + 0.5 {
+            let track = self.bar_rect();
+            let h = (b.h / self.content.1 * b.h).max(24.0);
+            let max = self.max_offset().1.max(1.0);
+            let y = track.y + 2.0 + (self.offset.1 / max) * (track.h - h - 4.0);
+            cx.scene.quad(
+                Quad::fill(Rect::new(track.x + 2.0, y, BAR - 4.0, h), THUMB)
+                    .rounded((BAR - 4.0) / 2.0),
+            );
+        }
+    }
+
+    fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
+        self.sync(cx);
+        // The document's size comes from layout; read it on every event.
+        if let Some(&child) = cx.children().first() {
+            let f = cx.frame_of(child);
+            self.content = (f.w, f.h);
+        }
+        match event {
+            Event::Scroll { dx, dy, precise } => {
+                let (mx, my) = self.max_offset();
+                if mx == 0.0 && my == 0.0 {
+                    return false; // nothing to scroll: let an ancestor try
+                }
+                if *precise {
+                    let (x, y) = (self.offset.0 + dx, self.offset.1 + dy);
+                    self.scroll_to(cx, x, y);
+                } else {
+                    self.momentum.velocity += dy * 15.0;
+                    cx.request_animation();
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn update(&mut self, cx: &mut EventCx, dt: f32) -> bool {
+        self.sync(cx);
+        let d = self.momentum.step(dt);
+        if d != 0.0 {
+            let (x, y) = (self.offset.0, self.offset.1 + d);
+            self.scroll_to(cx, x, y);
+        }
+        self.momentum.velocity != 0.0
+    }
+
+    fn scroll_to_reveal(&mut self, cx: &mut EventCx, rect: Rect) -> bool {
+        self.sync(cx);
+        if let Some(&child) = cx.children().first() {
+            let f = cx.frame_of(child);
+            self.content = (f.w, f.h);
+        }
+        let view = self.content_rect();
+        let margin = 8.0;
+        let (mut x, mut y) = self.offset;
+        if rect.y < view.y {
+            y -= view.y - rect.y + margin;
+        } else if rect.y + rect.h > view.y + view.h {
+            y += rect.y + rect.h - (view.y + view.h) + margin;
+        }
+        if rect.x < view.x {
+            x -= view.x - rect.x + margin;
+        } else if rect.x + rect.w > view.x + view.w {
+            x += rect.x + rect.w - (view.x + view.w) + margin;
+        }
+        let before = self.offset;
+        self.scroll_to(cx, x, y);
+        self.offset != before
+    }
+
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::ScrollView);
+        cx.node.set_scroll_y(self.offset.1 as f64);
+        cx.node.set_scroll_y_max(self.max_offset().1 as f64);
+    }
+
+    crate::impl_as_any!();
+}
+
+/// The scrolled document: a column that keeps its natural height (it must
+/// not shrink to the viewport, or there'd be nothing to scroll).
+pub struct Document {
+    pub style: Style,
+}
+
+impl Widget for Document {
+    fn style(&self) -> Style {
+        self.style.clone()
+    }
+
+    fn draw(&mut self, _cx: &mut DrawCx) {}
+
+    fn clips_to_bounds(&self) -> bool {
+        // It's taller than the viewport; the ScrollView clips.
+        false
+    }
+
+    crate::impl_as_any!();
+}
+
+/// Add a scroll view under `parent` with a document column inside it.
+/// Add content to the returned document id. `document_style` is merged
+/// over the defaults (column, full width, never shrinks).
+pub fn scroll_view(
+    tree: &mut WidgetTree,
+    parent: WidgetId,
+    document_style: Style,
+) -> (WidgetId, WidgetId) {
+    let scroll = tree.add_child(parent, ScrollView::new());
+    let style = Style {
+        flex_direction: taffy::FlexDirection::Column,
+        flex_shrink: 0.0,
+        size: taffy::Size {
+            width: Dimension::percent(1.0),
+            height: Dimension::auto(),
+        },
+        ..document_style
+    };
+    let doc = tree.add_child(scroll, Document { style });
+    (scroll, doc)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::kit::widgets::{Panel, TextField};
+
+    fn boxed(h: f32) -> Panel {
+        Panel::new(Style {
+            flex_shrink: 0.0,
+            size: taffy::Size {
+                width: Dimension::percent(1.0),
+                height: Dimension::length(h),
+            },
+            ..Default::default()
+        })
+    }
+
+    /// root (column) → scroll view → document with 30 rows of 40 px and a
+    /// text field at the end. Window 400×300.
+    fn fixture() -> (WidgetTree, WidgetId, Vec<WidgetId>, WidgetId) {
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Panel::new(Style {
+            flex_direction: taffy::FlexDirection::Column,
+            ..Default::default()
+        }));
+        tree.set_root(root);
+        let (scroll, doc) = scroll_view(&mut tree, root, Style::default());
+        let rows: Vec<WidgetId> = (0..30).map(|_| tree.add_child(doc, boxed(40.0))).collect();
+        let field = tree.add_child(doc, TextField::new("last"));
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((400.0, 300.0), 1.0, &mut text);
+        let mut scene = oxide_render::Scene::new(1.0);
+        tree.paint(&mut scene, &mut text);
+        (tree, scroll, rows, field)
+    }
+
+    #[test]
+    fn document_overflows_and_scrolling_moves_frames_and_pixels() {
+        let (mut tree, scroll, rows, _) = fixture();
+        assert_eq!(tree.frame(scroll).h, 300.0);
+        assert_eq!(tree.frame(rows[5]).y, 200.0);
+        assert!(tree.scroll((100.0, 100.0), 0.0, 100.0, true));
+        assert_eq!(
+            tree.frame(rows[5]).y,
+            100.0,
+            "children moved without relayout"
+        );
+        let blits = tree.take_blits();
+        assert_eq!(blits.len(), 1);
+        assert_eq!(blits[0].dy, -100.0);
+        assert_eq!(
+            blits[0].rect.w,
+            400.0 - BAR,
+            "the scrollbar column isn't blitted"
+        );
+        // Hit testing follows the moved frames.
+        assert_eq!(tree.hit_test((50.0, 110.0)), Some(rows[5]));
+        // Can't scroll past the end.
+        tree.scroll((100.0, 100.0), 0.0, 10_000.0, true);
+        let last = tree.frame(*rows.last().unwrap());
+        assert!(
+            last.y + last.h <= 300.0 + 0.5,
+            "bottom reached, not past it"
+        );
+    }
+
+    #[test]
+    fn focusing_an_offscreen_widget_reveals_it() {
+        let (mut tree, scroll, _, field) = fixture();
+        assert!(tree.frame(field).y > 300.0, "starts out of view");
+        tree.set_focus(Some(field));
+        let f = tree.frame(field);
+        assert!(f.y >= 0.0 && f.y + f.h <= 300.0, "revealed: {f:?}");
+        assert!(tree.get_mut_quiet::<ScrollView>(scroll).unwrap().offset().1 > 0.0);
+    }
+}
