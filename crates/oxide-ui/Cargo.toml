@@ -15,3 +15,8 @@ accesskit.workspace = true
 accesskit_winit.workspace = true
 png.workspace = true
 taffy.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Same version wgpu-hal uses, so these are the same CAMetalLayer types.
+objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "CALayer", "CAMetalLayer", "objc2-core-foundation"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString"] }

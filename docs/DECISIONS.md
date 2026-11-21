@@ -373,6 +373,19 @@ The result is **0 differing pixels of 3.6M**. Damage was 4 rects covering **4.5%
 - remove the full copy, for example with a `CAMetalLayer` that keeps its contents (`presentsWithTransaction` / platform layer), as Core Animation does for AppKit, or by blinking the caret in a separate small layer;
 - for caret blink specifically, a GPU-composited caret layer would avoid scene work altogether.
 
+### D-048 · Artifact-free live resize on macOS (reported by Chris)
+- **The symptom:** while a window is being resized, its content momentarily shrinks or grows.
+- **The cause:** AppKit applies the new window size immediately, but our frame for that size arrived later, via `RedrawRequested`. In between, Core Animation shows the *previous* drawable **scaled** to the new size.
+- **The fix, as in Zed/GPUI:**
+  1. **Contents gravity top-left** on the `CAMetalLayer`, set once at startup. A stale drawable is pinned at its real size and never scaled.
+  2. **Draw synchronously inside `WindowEvent::Resized`**, rather than waiting for a redraw request.
+  3. **`presentsWithTransaction = true` during a live resize**, so the frame drawn in the resize event is presented in the same Core Animation transaction as the window's new size. It switches back off 200 ms after the last `Resized`, because it adds latency (wgpu waits until the frame is scheduled).
+- **Access:** the layer is reached through `wgpu::Surface::as_hal::<Metal>()`, in `crates/oxide-ui/src/platform/macos.rs`, using the same objc2-quartz-core 0.3.2 as wgpu-hal. Other platforms get no-ops.
+- **Verified:**
+  - `kit-spike --resize-test` resizes its own window continuously for 3 s with no errors;
+  - a screenshot mid-resize shows content laid out at the current size, not stretched.
+- **Still needs Chris** to drag-resize by hand, since a programmatic resize isn't exactly AppKit's live-resize loop.
+
 ---
 
 ## Plugins (spike 5)

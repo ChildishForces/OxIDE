@@ -13,6 +13,7 @@
 pub mod anim;
 pub mod host;
 pub mod kit;
+mod platform;
 pub mod stats;
 pub mod text_input;
 pub mod theme;

@@ -67,6 +67,8 @@ fn gap(v: f32) -> oxide_ui::kit::taffy::Size<LengthPercentage> {
 
 struct Delegate {
     bench: Option<Instant>,
+    /// `--resize-test`: resize our own window continuously for 3 s.
+    resize_test: Option<Instant>,
     field: WidgetId,
     focused_once: bool,
     frames: usize,
@@ -78,6 +80,28 @@ impl WindowDelegate for Delegate {
         if !self.focused_once {
             self.focused_once = true;
             tree.set_focus(Some(self.field));
+        }
+        if let Some(start) = self.resize_test {
+            let t = start.elapsed().as_secs_f32();
+            if t > 3.0 {
+                println!(
+                    "resize test: {} frames drawn during 3 s of continuous resizing",
+                    self.frames
+                );
+                std::process::exit(0);
+            }
+            let w = 1200.0 + 300.0 * (t * 4.0).sin() as f64;
+            let h = 760.0 + 150.0 * (t * 3.0).cos() as f64;
+            let _ = cx
+                .window
+                .request_inner_size(winit::dpi::LogicalSize::new(w, h));
+            // Keep frames coming while the test runs.
+            let root = tree.root().unwrap();
+            let f = tree.frame(root);
+            tree.invalidate_at(
+                oxide_render::Rect::new(0.0, 0.0, f.w.min(1.0), 1.0),
+                Instant::now() + std::time::Duration::from_millis(8),
+            );
         }
         let Some(start) = self.bench else { return };
         let _ = cx;
@@ -269,6 +293,7 @@ fn build_ui(all: Rc<Vec<String>>) -> (WidgetTree, Ids) {
 
 fn main() {
     let mut bench = false;
+    let mut resize_test = false;
     let mut verify = false;
     let mut snapshot = None;
     let mut args = std::env::args().skip(1);
@@ -276,6 +301,7 @@ fn main() {
         match a.as_str() {
             "--bench" => bench = true,
             "--verify-partial" => verify = true,
+            "--resize-test" => resize_test = true,
             "--snapshot" => snapshot = args.next().map(PathBuf::from),
             _ => {}
         }
@@ -290,6 +316,7 @@ fn main() {
     }
     let delegate = Delegate {
         bench: bench.then(Instant::now),
+        resize_test: resize_test.then(Instant::now),
         field: ids.field,
         focused_once: false,
         frames: 0,

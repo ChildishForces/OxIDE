@@ -49,6 +49,7 @@ EventLoop<UiEvent>
   - `get_current_texture` returning `Occluded` sets `occluded`.
   - While it is set, `about_to_wait` switches to `WaitUntil(now + 100 ms)` and requests a frame, so the host *polls* visibility instead of waiting for an `Occluded(false)` event that may never arrive. The first successful frame clears it.
   - **Gotcha:** when the screen is locked, every window is occluded, so windowed benchmarks can't run. Use `--bench-headless` instead.
+- **Live resize (macOS, D-048):** the layer's contents gravity is top-left, so frames are never stretched. On `Resized`, the host reconfigures the surface and draws a frame *synchronously*, with `presentsWithTransaction` on until resize events stop for 200 ms. The frame and the new window size then appear together.
 - **Timing:** CPU time is build + encode. The vsync wait inside `get_current_texture` is excluded. Present intervals are measured between presents, and `FrameTimer::pause()` stops idle gaps from counting as jank.
 
 ---

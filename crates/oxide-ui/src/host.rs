@@ -19,6 +19,9 @@ use winit::window::{Window, WindowId};
 
 use crate::stats::FrameTimer;
 
+/// A resize with no further `Resized` events for this long is over.
+const RESIZE_SETTLE: Duration = Duration::from_millis(200);
+
 /// Events delivered to the event loop from other threads.
 #[derive(Debug)]
 pub enum UiEvent {
@@ -173,6 +176,9 @@ struct Host<V: View> {
     redraw_at: Option<Instant>,
     /// The back buffer holds a complete frame (retained views).
     backbuffer_valid: bool,
+    /// While set, a live resize is (probably) in progress: presents are
+    /// synchronized with Core Animation until this time passes.
+    resizing_until: Option<Instant>,
     /// Region re-rendered by the last presented frame (for stats/debug).
     pub(crate) last_damage: Option<Vec<oxide_render::Rect>>,
 }
@@ -194,6 +200,7 @@ pub fn run<V: View>(view: V, options: HostOptions) {
         occluded: false,
         redraw_at: None,
         backbuffer_valid: false,
+        resizing_until: None,
         last_damage: None,
     };
     event_loop.run_app(&mut host).expect("run app");
@@ -231,6 +238,7 @@ impl<V: View> Host<V> {
             config.usage |= wgpu::TextureUsages::COPY_DST;
         }
         surface.configure(&gpu.device, &config);
+        crate::platform::configure_layer(&surface);
 
         let text = TextSystem::new();
         let renderer = Renderer::new(&gpu, config.format, &text);
@@ -496,6 +504,7 @@ impl<V: View> ApplicationHandler<UiEvent> for Host<V> {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        let mut resized = false;
         let (Some(cx), Some(gfx)) = (self.cx.as_mut(), self.gfx.as_mut()) else {
             return;
         };
@@ -511,6 +520,14 @@ impl<V: View> ApplicationHandler<UiEvent> for Host<V> {
                     gfx.config.height as f32 / cx.scale,
                 );
                 cx.accessibility_changed();
+                // Live resize (D-048): present in Core Animation's
+                // transaction while resizing, and draw synchronously below,
+                // so the new size and the new frame appear together.
+                if self.resizing_until.is_none() {
+                    crate::platform::set_presents_with_transaction(&gfx.surface, true);
+                }
+                self.resizing_until = Some(Instant::now() + RESIZE_SETTLE);
+                resized = true;
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 cx.scale = *scale_factor as f32;
@@ -539,6 +556,11 @@ impl<V: View> ApplicationHandler<UiEvent> for Host<V> {
             && let Some(cx) = self.cx.as_mut()
         {
             self.view.event(cx, &event);
+        }
+        if resized && !self.occluded {
+            // Don't wait for RedrawRequested: by then AppKit has already
+            // shown the resized window with the old (stretched) frame.
+            self.frame();
         }
         self.flush(event_loop);
     }
@@ -587,6 +609,21 @@ impl<V: View> ApplicationHandler<UiEvent> for Host<V> {
                 Instant::now() + Duration::from_millis(100),
             ));
             return;
+        }
+        // Leave live-resize mode once resize events stop. Returning early
+        // here keeps the WaitUntil below from being overwritten, and the
+        // blink/animation logic resumes next time round.
+        if let Some(until) = self.resizing_until {
+            if Instant::now() >= until {
+                self.resizing_until = None;
+                if let Some(gfx) = self.gfx.as_ref() {
+                    crate::platform::set_presents_with_transaction(&gfx.surface, false);
+                }
+            } else {
+                event_loop.set_control_flow(ControlFlow::WaitUntil(until));
+                self.flush(event_loop);
+                return;
+            }
         }
         // Timed redraws (caret blink): sleep until due, then draw once.
         match self.redraw_at {
