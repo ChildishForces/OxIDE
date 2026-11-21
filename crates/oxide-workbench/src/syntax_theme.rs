@@ -21,6 +21,10 @@ pub struct Highlight {
     pub italic: bool,
     pub underline: bool,
     pub strikethrough: bool,
+    /// Layers above can't change it: plain comments, so semantic tokens
+    /// a step behind an edit (a newly opened `/*`) never colour words
+    /// inside a comment.
+    pub protect: bool,
 }
 
 impl Highlight {
@@ -31,18 +35,24 @@ impl Highlight {
             italic: false,
             underline: false,
             strikethrough: false,
+            protect: false,
         }
     }
 
-    /// `self` painted over `below`: colour if it has one, styles combined.
+    /// `self` painted over `below`: colour if it has one, styles combined
+    /// (unless `below` is protected).
     pub fn over(self, below: Option<Highlight>) -> Highlight {
         let Some(b) = below else { return self };
+        if b.protect {
+            return b;
+        }
         Highlight {
             color: self.color.or(b.color),
             bold: self.bold || b.bold,
             italic: self.italic || b.italic,
             underline: self.underline || b.underline,
             strikethrough: self.strikethrough || b.strikethrough,
+            protect: self.protect,
         }
     }
 
@@ -105,7 +115,10 @@ fn exact(name: &str) -> Option<Option<Highlight>> {
         "keyword" | "variable.builtin" | "escape" | "storageclass" | "conditional" | "repeat"
         | "include" => Some(Highlight::color(theme::KEYWORD)),
         "string" | "character" => Some(Highlight::color(theme::STRING)),
-        "comment" => Some(Highlight::color(theme::COMMENT)),
+        "comment" => Some(Highlight {
+            protect: true,
+            ..Highlight::color(theme::COMMENT)
+        }),
         "comment.documentation" => c(0x629755),
         "number" | "float" | "constant.builtin" | "boolean" => {
             Some(Highlight::color(theme::NUMBER))
@@ -190,6 +203,16 @@ mod tests {
         assert_eq!(capture_color("something.unknown"), None);
         assert!(capture_style("variable.mutable").unwrap().underline);
         assert_eq!(capture_style("variable.parameter"), None);
+    }
+
+    #[test]
+    fn plain_comments_keep_their_colour_under_other_layers() {
+        let comment = capture_style("comment");
+        let keyword = capture_style("keyword").unwrap();
+        assert_eq!(keyword.over(comment), comment.unwrap());
+        // Doc comments stay open (doctests are coloured over them).
+        let doc = capture_style("comment.documentation");
+        assert_eq!(keyword.over(doc).color, keyword.color);
     }
 
     #[test]

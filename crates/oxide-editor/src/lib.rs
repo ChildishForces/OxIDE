@@ -127,9 +127,12 @@ pub struct EditorView {
     dragging: bool,
     /// Scroll the caret to the top third on the next draw (`go_to`).
     center_caret: bool,
-    /// ⌘ held over a word: (line, byte columns), underlined as a link
-    /// (⌘-click goes to its declaration).
+    /// ⌘ held over a word that resolves: (line, byte columns), underlined
+    /// as a link (⌘-click goes to its declaration).
     link: Option<(usize, Range<usize>)>,
+    /// ⌘ held over a word not yet known to resolve: (line, byte columns,
+    /// its chars). Whoever knows the language confirms it (`confirm_link`).
+    link_candidate: Option<(usize, Range<usize>, Range<usize>)>,
     /// A snippet being filled in (D-083): its tab stops as buffer
     /// markers, in Tab order, and the current one.
     snippet: Option<(Vec<usize>, usize)>,
@@ -215,6 +218,7 @@ impl EditorView {
             styles: None,
             center_caret: false,
             link: None,
+            link_candidate: None,
             snippet: None,
             style: TextStyle {
                 family: theme::MONO_FONT.into(),
@@ -584,8 +588,9 @@ impl EditorView {
         Some(a..b)
     }
 
-    /// The link under the mouse while ⌘ is held: (line, byte columns).
-    fn link_at(&self, pos: (f32, f32), scale: f32) -> Option<(usize, Range<usize>)> {
+    /// The word under the mouse while ⌘ is held: (line, byte columns,
+    /// chars).
+    fn link_at(&self, pos: (f32, f32), scale: f32) -> Option<(usize, Range<usize>, Range<usize>)> {
         if pos.0 < self.text_x() {
             return None;
         }
@@ -596,7 +601,29 @@ impl EditorView {
         Some((
             line,
             self.buffer.line_col_to_byte(line, a)..self.buffer.line_col_to_byte(line, b),
+            w,
         ))
+    }
+
+    /// A ⌘-hovered word waiting to be confirmed as a link: a char in it
+    /// (ask whether it resolves there).
+    pub fn link_probe(&self) -> Option<usize> {
+        let (line, bytes, chars) = self.link_candidate.as_ref()?;
+        if self.link.as_ref() == Some(&(*line, bytes.clone())) {
+            return None;
+        }
+        Some(chars.start)
+    }
+
+    /// The word at char `at` resolves: underline it if it's still the one
+    /// under the mouse. Returns the row to repaint.
+    pub fn confirm_link(&mut self, at: usize) -> Option<Rect> {
+        let (line, bytes, chars) = self.link_candidate.clone()?;
+        if !chars.contains(&at) {
+            return None;
+        }
+        self.link = Some((line, bytes));
+        Some(self.row_rect(line))
     }
 
     /// Scrolling: move the already-drawn pixels instead of repainting
@@ -1317,6 +1344,7 @@ impl Widget for EditorView {
                 if cx.modifiers().super_key() && *click_count == 1 {
                     self.buffer.set_caret(at, false);
                     self.link = None;
+                    self.link_candidate = None;
                     cx.dispatch_action(oxide_ui::kit::actions::GOTO_DECLARATION);
                     self.invalidate_changes(cx, &before, edited_line);
                     return true;
@@ -1346,11 +1374,21 @@ impl Widget for EditorView {
             }
             Event::MouseMoved { pos } => {
                 self.mouse = Some(*pos);
-                self.link = if cx.modifiers().super_key() {
+                // ⌘ over a word: a candidate; it's underlined once it
+                // resolves (not words in comments, strings, prose).
+                self.link_candidate = if cx.modifiers().super_key() {
                     self.link_at(*pos, cx.scale())
                 } else {
                     None
                 };
+                let still = |l: &(usize, Range<usize>)| {
+                    self.link_candidate
+                        .as_ref()
+                        .is_some_and(|(line, bytes, _)| (*line, bytes.clone()) == *l)
+                };
+                if !self.link.as_ref().is_some_and(still) {
+                    self.link = None;
+                }
                 let hover = self
                     .diag_hitboxes
                     .iter()
@@ -1365,6 +1403,7 @@ impl Widget for EditorView {
                 self.mouse = None;
                 self.hover = None;
                 self.link = None;
+                self.link_candidate = None;
                 true
             }
             Event::FocusGained | Event::FocusLost => {
@@ -1612,6 +1651,37 @@ mod tests {
         tree.perform_action(&UNDO);
         let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
         assert_eq!(e.buffer.text(), "fn main() {\n    let v = Vec::ne;\n}\n");
+    }
+
+    #[test]
+    fn cmd_hover_underlines_only_confirmed_words() {
+        let (mut tree, id) = in_tree("let value = other_name;\n");
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        let x = |col: f32| e.text_x() + (col + 0.5) * e.char_w;
+        let (x_value, x_other) = (x(5.0), x(13.0));
+        let y = e.bounds.y + LINE_HEIGHT / 2.0;
+        tree.set_modifiers(winit::keyboard::ModifiersState::SUPER);
+        tree.mouse_moved((x_value, y));
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        let at = e.link_probe().expect("asks about `value`");
+        assert!(e.link().is_none(), "not underlined until it resolves");
+        // Moved on to another word before the answer: it's ignored.
+        tree.mouse_moved((x_other, y));
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert!(e.confirm_link(at).is_none());
+        let at = e.link_probe().unwrap();
+        assert!(e.confirm_link(at).is_some());
+        assert_eq!(e.link(), Some((0, 12..22)));
+        assert_eq!(e.link_probe(), None, "already confirmed");
+        // ⌘ released: gone.
+        tree.set_modifiers(winit::keyboard::ModifiersState::empty());
+        tree.mouse_moved((x_other, y));
+        assert!(
+            tree.get_mut_quiet::<EditorView>(id)
+                .unwrap()
+                .link()
+                .is_none()
+        );
     }
 
     #[test]

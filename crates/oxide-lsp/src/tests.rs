@@ -329,6 +329,20 @@ fn rust_analyzer_diagnostics_and_completion() {
         "an import edit: {additional:?}"
     );
 
+    // A word in a comment resolves to nothing (so ⌘-hover won't underline
+    // it), even when it names a real type.
+    b.insert("// Todo and router are mentioned here\n");
+    client.did_change(&uri, 3, &b.take_changes());
+    let row = b.line_count() as u32 - 2;
+    assert!(b.line(row as usize).starts_with("// Todo"));
+    let id = client.goto(Goto::Definition, &uri, (row, 4));
+    let Some(LspEvent::Locations { locations, .. }) =
+        wait(&mut |e| matches!(e, LspEvent::Locations { id: i, .. } if *i == id))
+    else {
+        panic!("definition answered");
+    };
+    assert!(locations.is_empty(), "a comment word: {locations:?}");
+
     // A cancelled request's answer is never delivered (the id is
     // forgotten whether or not the server answers before the cancel).
     let id = client.completion(&uri, b.utf16_position(at_char), Some('.'));

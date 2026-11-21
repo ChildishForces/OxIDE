@@ -166,6 +166,8 @@ pub struct Workbench {
     nav: navigation::Navigation,
     /// A go-to asked for this frame, sent after the frame's edits.
     pending_goto: Option<(oxide_lsp::Goto, WidgetId)>,
+    /// The last ⌘-hover word asked about (editor, char).
+    last_probe: Option<(WidgetId, usize)>,
     /// A message for the status bar (e.g. nothing to go to), until the
     /// next action.
     notice: Option<String>,
@@ -402,6 +404,7 @@ impl Workbench {
             search: search::Search::new(root_dir_for_search),
             nav: navigation::Navigation::default(),
             pending_goto: None,
+            last_probe: None,
             notice: None,
         };
         for action in to_open {
@@ -454,6 +457,19 @@ impl Workbench {
             && !self.analysis.goto(tree, kind, editor)
         {
             self.notice = Some("No language server for this file".into());
+        }
+        // ⌘-hover: ask whether the word under the mouse resolves.
+        if let Some(d) = self.editors.active() {
+            let editor = d.editor;
+            let probe = tree
+                .get_mut_quiet::<EditorView>(editor)
+                .and_then(|e| e.link_probe());
+            if let Some(at) = probe
+                && self.last_probe != Some((editor, at))
+            {
+                self.analysis.probe(tree, editor, at);
+            }
+            self.last_probe = probe.map(|at| (editor, at));
         }
         self.analysis.poll(tree);
         self.apply_semantic(tree);
@@ -512,6 +528,12 @@ impl Workbench {
 
     /// Act on go-to results and the target chooser.
     fn run_navigation(&mut self, tree: &mut WidgetTree) {
+        if let Some((editor, at)) = self.analysis.probe_result.take()
+            && let Some(e) = tree.get_mut_quiet::<EditorView>(editor)
+            && let Some(r) = e.confirm_link(at)
+        {
+            tree.invalidate(r);
+        }
         if let Some((editor, locations)) = self.analysis.goto_result.take() {
             let mut places: Vec<navigation::Place> = locations
                 .iter()

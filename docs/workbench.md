@@ -59,7 +59,7 @@ The IDE frame, built on `kit` (D-074). It never names a language: tool windows, 
 
 - **Go to Declaration / Implementation / Type Declaration** ask the active editor's language server (`textDocument/definition`, `implementation`, `typeDefinition`). The request is queued by the action and sent after the frame's `didChange`, so the server has the text on screen. The answer is used only if the caret and text haven't changed since.
 - **One target:** jump to it. **Several:** a chooser under the caret (one row per line: its code and `file:line`). **None:** "Cannot find declaration to go to" in the status bar until the next action.
-- **⌘-click** goes to the declaration. **⌘ over a word** underlines it as a link; the window re-sends hover when modifiers change, so the underline follows ⌘ without a mouse move.
+- **⌘-click** goes to the declaration. **⌘ over a word** underlines it as a link once it's known to resolve (D-084): the editor proposes the word (`link_probe`), the workbench asks the server for its definition, and `confirm_link` underlines it if the mouse is still there. Words in comments, strings and prose never get it. The window re-sends hover when modifiers change, so the underline follows ⌘ without a mouse move.
 - **Back / Forward** (⌘[ / ⌘]): every jump (go-to, Search Everywhere) remembers where it left, up to 100 places; a new jump clears Forward.
 - **Files outside the project** (library sources) open **read-only** (`Buffer::read_only`; the status bar says so, and autosave can't touch them). They're served by the project's running language server rather than starting one of their own.
 

@@ -1361,6 +1361,12 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - linked (mirrored) tab stops;
   - choices as a popup.
 
+### D-084 · Links only where something resolves; plain comments protected from semantic colours
+- **Reported by Chris after a manual test:** ⌘-hover underlined words in comments as links, and comments seemed to have keywords coloured. Hover documentation doing nothing is expected: it isn't built yet (Quick Documentation is next).
+- **Links:** the editor underlined any word under ⌘. IntelliJ underlines only what navigates. Now the editor offers the word as a candidate, the workbench sends a `definition` probe (cancelling the previous one), and the underline appears only if it resolves and the mouse is still on that word. The end-to-end test confirms rust-analyzer resolves nothing for a type's name inside a comment.
+- **Comments:** I could not reproduce keywords coloured inside comments. A snapshot of every kind (line, block, doc, inner doc, trailing, inside a macro call) is correct, and so is opening a `/*` above code once it settles. One way it could happen: semantic tokens are a step behind an edit, and rows below a newly opened `/*` keep their old tokens until rust-analyzer answers (or keep them longer if that request is cancelled). Plain comment captures are now `protect`ed: no layer above can change them (`Highlight::over`). Doc comments stay open, because doctest code is coloured over them.
+- **Still open:** if Chris sees wrongly coloured comments again, the file and text will tell whether it's this or something else.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

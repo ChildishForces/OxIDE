@@ -1440,6 +1440,14 @@ mod verify {
                     });
                     t.mouse_moved((ef.x + x, line_y(8.0)));
                     t.set_modifiers(winit::keyboard::ModifiersState::empty());
+                    // The workbench asks the language server; here every
+                    // word resolves.
+                    let e = t.get_mut_quiet::<EditorView>(editor).unwrap();
+                    if let Some(at) = e.link_probe()
+                        && let Some(r) = e.confirm_link(at)
+                    {
+                        t.invalidate(r);
+                    }
                     let link = t.get_mut_quiet::<EditorView>(editor).unwrap().link();
                     assert_eq!(link.is_some(), cmd, "{name}: {link:?}");
                 }),

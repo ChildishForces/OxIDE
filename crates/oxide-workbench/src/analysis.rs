@@ -190,6 +190,10 @@ pub struct Analysis {
     goto_pending: Option<(usize, RequestId, WidgetId, u64, usize)>,
     /// Its answer, if still for the text and caret on screen.
     pub goto_result: Option<(WidgetId, Vec<Location>)>,
+    /// A ⌘-hover link check in flight: server, id, editor, version, char.
+    probe_pending: Option<(usize, RequestId, WidgetId, u64, usize)>,
+    /// Its answer: (editor, char) resolves.
+    pub probe_result: Option<(WidgetId, usize)>,
 }
 
 impl Analysis {
@@ -209,6 +213,8 @@ impl Analysis {
             symbol_results: Vec::new(),
             goto_pending: None,
             goto_result: None,
+            probe_pending: None,
+            probe_result: None,
         }
     }
 
@@ -449,6 +455,27 @@ impl Analysis {
         true
     }
 
+    /// Does the word at char `at` in `editor` resolve (⌘-hover)? Asks
+    /// for its definition; a hit lands in `probe_result`.
+    pub fn probe(&mut self, tree: &mut WidgetTree, editor: WidgetId, at: usize) {
+        let Some(doc) = self.docs.get(&editor) else {
+            return;
+        };
+        let Some(c) = &self.servers[doc.server].client else {
+            return;
+        };
+        let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+            return;
+        };
+        if let Some((s, id, ..)) = self.probe_pending.take()
+            && let Some(old) = &self.servers[s].client
+        {
+            old.cancel(id);
+        }
+        let id = c.goto(Goto::Definition, &doc.uri, e.buffer.utf16_position(at));
+        self.probe_pending = Some((doc.server, id, editor, e.buffer.version, at));
+    }
+
     pub fn cancel_symbols(&mut self) {
         for (s, id) in self.symbol_requests.drain(..) {
             if let Some(c) = &self.servers[s].client {
@@ -660,6 +687,20 @@ impl Analysis {
                         tree.invalidate(r);
                     }
                     self.completion.edited_for_user(tree, editor_id);
+                }
+            }
+            LspEvent::Locations { id, locations, .. }
+                if self
+                    .probe_pending
+                    .is_some_and(|(srv, r, ..)| srv == s && r == id) =>
+            {
+                let (_, _, editor, version, at) = self.probe_pending.take().unwrap();
+                if !locations.is_empty()
+                    && tree
+                        .get_mut_quiet::<EditorView>(editor)
+                        .is_some_and(|e| e.buffer.version == version)
+                {
+                    self.probe_result = Some((editor, at));
                 }
             }
             LspEvent::Locations { id, locations, .. } => {
