@@ -1202,6 +1202,28 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - injections;
   - TypeScript's mapping, which will come with its profile.
 
+### D-079 · Text styles: bold, italic, underline and strikethrough in the editor
+- **What:** highlighting can now style text as well as colour it, so the editor follows IntelliJ's conventions:
+  - statics in italics;
+  - mutable bindings underlined;
+  - deprecated items struck through (LSP's standard `deprecated` modifier);
+  - Markdown emphasis and headings, for the injections that come next.
+- **Renderer:** `SpanStyle` and `TextSystem::shape_line_styled`. Bold and italic are font faces chosen by parley/fontique; synthetic italic (skew) and bold (embolden) are used when a family lacks the face, and both are in the glyph cache key. Underline and strikethrough use the font's own metrics and are drawn as whole-pixel quads by `paint_line`. `shape_line` (colours only) remains for every other caller.
+- **Editor:** `LineColors` became `LineStyles` (spans carry a `SpanStyle`). The shaping cache key includes the style flags.
+- **Theme:** `syntax_theme::Highlight` has an optional colour. Layers merge with `Highlight::over` instead of replacing, so a colourless style (italic emphasis inside a doc comment) keeps the colour below it. Semantic tokens always carry a colour, because they are the server's word on what the text is.
+- **Mapping changes:**
+  - `standard_semantic_capture` now uses modifiers: `static` variables and properties map to `constant.static`, `readonly` variables to `constant`;
+  - semantic `comment` tokens are dropped, so they don't hide what the grammar and injections colour inside comments;
+  - the Rust profile maps `static` to `constant.static`.
+- **Verified:**
+  - render tests: underline and strikethrough span exactly the styled bytes, sit below and above the baseline, and paint as two quads; italic and bold pick Menlo's real faces (no synthesis);
+  - theme test: emphasis over a doc comment keeps its colour;
+  - `overlay` merge tests;
+  - **editor-spike's verifier now styles text in every step** (italic types, underlined functions, struck-through macros): all 81 steps pixel-exact, including typing, scroll blits and background re-parses. Frames checked visually;
+  - headless `oxide` snapshot of a sample file in a temporary copy of the fixture, with rust-analyzer: `HITS` purple italic, `let mut total` and its uses underlined, `old_count` struck through at its definition and call, and the doctest code coloured.
+- **Differs from IntelliJ:** rust-analyzer also marks `&mut` bindings as mutable (`items: &mut Vec<_>`, the `item` from `iter_mut()`), so those are underlined too. That matches rust-analyzer in VS Code; IntelliJ's Rust plugin underlined only `mut` bindings. Revisit if it reads as noise.
+- **Found on the way:** opening a file whose folder has no `.git` takes the file's folder as the project root, so a `Cargo.toml` one level up doesn't activate the Rust profile (opening the folder works). Profile-agnostic root detection is a project-model task (milestone 2).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

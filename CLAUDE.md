@@ -43,7 +43,8 @@ These rules apply to anyone (human or agent) working in this repo.
 ### Syntax highlighting (`oxide-syntax`, D-077)
 
 - **Parsing never blocks typing:** files over 5,000 lines parse on the syntax thread; smaller ones parse when they open (colours on the first frame). Local edits are applied to the UI's tree with `Tree::edit` until the re-parse lands.
-- **The editor pulls colours** for the rows it draws (`LineColors`); a finished parse repaints only the rows it changed.
+- **The editor pulls styles** (colour, bold, italic, underline, strikethrough) for the rows it draws (`LineStyles`); a finished parse repaints only the rows it changed.
+- **Layers merge, they don't replace:** grammar, then injections, then semantic tokens. A capture whose style has no colour keeps the colour below it (`Highlight::over`).
 - **Highlight queries are curated per profile** (standard `.scm`, upstream credited), and the **first** pattern that captures a node wins (tree-sitter-highlight's rule): put specific patterns before generic ones.
 - **Capture names map to theme colours** in the workbench (`syntax_theme`), falling back by prefix.
 

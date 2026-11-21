@@ -857,7 +857,7 @@ mod verify {
     use std::ops::Range;
     use std::rc::Rc;
 
-    use oxide_editor::{EditorDiagnostic, EditorView, LineColors};
+    use oxide_editor::{EditorDiagnostic, EditorView, LineStyles, SpanStyle};
     use oxide_syntax::{Rope, SyntaxDoc};
 
     /// The workbench's colour path (D-077), synchronously: the editor pulls
@@ -865,12 +865,12 @@ mod verify {
     /// changed.
     struct Colors(Rc<RefCell<SyntaxDoc>>);
 
-    impl LineColors for Colors {
-        fn line_colors(
+    impl LineStyles for Colors {
+        fn line_styles(
             &self,
             rope: &Rope,
             rows: Range<usize>,
-        ) -> Vec<Vec<(Range<usize>, oxide_render::Color)>> {
+        ) -> Vec<Vec<(Range<usize>, SpanStyle)>> {
             let doc = self.0.borrow();
             let names = doc.grammar().capture_names();
             doc.highlight_lines(rope, rows)
@@ -878,8 +878,16 @@ mod verify {
                 .map(|l| {
                     l.into_iter()
                         .filter_map(|s| {
-                            oxide_workbench::syntax_theme::capture_color(names[s.capture as usize])
-                                .map(|c| (s.bytes, c))
+                            let name = names[s.capture as usize];
+                            let mut style =
+                                oxide_workbench::syntax_theme::capture_style(name)?.span_style();
+                            // Exercise styled text in every step (D-079):
+                            // italic types, underlined and struck-through
+                            // functions.
+                            style.italic |= name.starts_with("type");
+                            style.underline |= name.starts_with("function");
+                            style.strikethrough |= name == "function.macro";
+                            Some((s.bytes, style))
                         })
                         .collect()
                 })
@@ -1277,7 +1285,7 @@ mod verify {
                         std::sync::Arc::new(grammar),
                         e.buffer.rope(),
                     )));
-                    e.set_line_colors(Rc::new(Colors(doc.clone())));
+                    e.set_line_styles(Rc::new(Colors(doc.clone())));
                     *syntax.borrow_mut() = Some(doc);
                     let f = t.frame(editor);
                     t.invalidate(f);

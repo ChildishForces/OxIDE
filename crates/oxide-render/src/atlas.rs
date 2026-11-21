@@ -18,6 +18,10 @@ pub(crate) struct GlyphKey {
     pub subpixel: u8,
     /// Outline dilation in 1/256 physical px (D-069).
     pub dilate: u16,
+    /// Synthetic italic, degrees.
+    pub skew: i8,
+    /// Synthetic bold.
+    pub embolden: bool,
 }
 
 /// Which atlas texture a glyph lives in.

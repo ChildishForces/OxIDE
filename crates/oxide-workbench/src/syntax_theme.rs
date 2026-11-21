@@ -1,41 +1,133 @@
-//! Syntax colours by tree-sitter capture name (D-077), IntelliJ Darcula.
-//! Names are the tree-sitter convention, shared by every grammar, so this
-//! names no language. A longer name falls back to its prefix
+//! Syntax styles by tree-sitter capture name (D-077, D-079), IntelliJ
+//! Darcula. Names are the tree-sitter convention, shared by every grammar,
+//! so this names no language. A longer name falls back to its prefix
 //! (`function.method` → `function`); unknown captures use the default text
-//! colour. Semantic tokens from language servers map to the same names
+//! style. Semantic tokens from language servers map to the same names
 //! (`LanguageServer::semantic_capture`).
+//!
+//! A style's colour may be `None`: it keeps the colour of the layer below
+//! (markdown emphasis inside a doc comment stays doc-comment green, in
+//! italics).
 
+use oxide_editor::SpanStyle;
 use oxide_render::Color;
 use oxide_ui::theme;
 
+/// A capture's look. `color: None` inherits.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Highlight {
+    pub color: Option<Color>,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub strikethrough: bool,
+}
+
+impl Highlight {
+    const fn color(c: Color) -> Self {
+        Self {
+            color: Some(c),
+            bold: false,
+            italic: false,
+            underline: false,
+            strikethrough: false,
+        }
+    }
+
+    /// `self` painted over `below`: colour if it has one, styles combined.
+    pub fn over(self, below: Option<Highlight>) -> Highlight {
+        let Some(b) = below else { return self };
+        Highlight {
+            color: self.color.or(b.color),
+            bold: self.bold || b.bold,
+            italic: self.italic || b.italic,
+            underline: self.underline || b.underline,
+            strikethrough: self.strikethrough || b.strikethrough,
+        }
+    }
+
+    pub fn span_style(self) -> SpanStyle {
+        SpanStyle {
+            color: self.color.unwrap_or(theme::TEXT),
+            bold: self.bold,
+            italic: self.italic,
+            underline: self.underline,
+            strikethrough: self.strikethrough,
+        }
+    }
+}
+
+/// The capture's colour, if it has its own.
 pub fn capture_color(name: &str) -> Option<Color> {
+    capture_style(name).and_then(|h| h.color)
+}
+
+/// The capture's style; `None` for names with no style (default text).
+pub fn capture_style(name: &str) -> Option<Highlight> {
     let mut n = name;
     loop {
-        if let Some(c) = exact(n) {
-            return c;
+        if let Some(h) = exact(n) {
+            return h;
         }
         n = &n[..n.rfind('.')?];
     }
 }
 
-/// `Some(None)`: known, default colour. `None`: unknown name.
-fn exact(name: &str) -> Option<Option<Color>> {
+/// `Some(None)`: known, default style. `None`: unknown name.
+fn exact(name: &str) -> Option<Option<Highlight>> {
+    let c = |hex| Some(Highlight::color(Color::hex(hex)));
     Some(match name {
         "keyword" | "variable.builtin" | "escape" | "storageclass" | "conditional" | "repeat"
-        | "include" => Some(theme::KEYWORD),
-        "string" | "character" => Some(theme::STRING),
-        "comment" => Some(theme::COMMENT),
-        "comment.documentation" => Some(Color::hex(0x629755)),
-        "number" | "float" | "constant.builtin" | "boolean" => Some(theme::NUMBER),
-        "function" | "function.method" | "method" => Some(theme::FUNCTION),
-        "function.macro" | "macro" => Some(Color::hex(0x4eade5)),
-        "type" | "type.builtin" | "constructor" => Some(theme::TYPE),
-        "constant" | "property" | "field" => Some(Color::hex(0x9876aa)),
-        "attribute" | "annotation" => Some(Color::hex(0xbbb529)),
-        "label" | "lifetime" | "type.parameter" => Some(Color::hex(0x20999d)),
+        | "include" => Some(Highlight::color(theme::KEYWORD)),
+        "string" | "character" => Some(Highlight::color(theme::STRING)),
+        "comment" => Some(Highlight::color(theme::COMMENT)),
+        "comment.documentation" => c(0x629755),
+        "number" | "float" | "constant.builtin" | "boolean" => {
+            Some(Highlight::color(theme::NUMBER))
+        }
+        "function" | "function.method" | "method" => Some(Highlight::color(theme::FUNCTION)),
+        "function.macro" | "macro" => c(0x4eade5),
+        "type" | "type.builtin" | "constructor" => Some(Highlight::color(theme::TYPE)),
+        "constant" | "property" | "field" => c(0x9876aa),
+        // IntelliJ: statics in italics.
+        "constant.static" => Some(Highlight {
+            italic: true,
+            ..Highlight::color(Color::hex(0x9876aa))
+        }),
+        "attribute" | "annotation" => c(0xbbb529),
+        "label" | "lifetime" | "type.parameter" => c(0x20999d),
         // Unresolved references and invalid escapes (Darcula's red).
-        "error" => Some(Color::hex(0xbc3f3c)),
-        "punctuation" | "operator" | "variable" | "variable.parameter" | "module" => None,
+        "error" => c(0xbc3f3c),
+        // IntelliJ underlines mutable bindings.
+        "variable.mutable" => Some(Highlight {
+            underline: true,
+            ..Highlight::default()
+        }),
+        // Markup, e.g. Markdown in doc comments.
+        "markup.heading" => Some(Highlight {
+            bold: true,
+            ..Highlight::default()
+        }),
+        "markup.italic" => Some(Highlight {
+            italic: true,
+            ..Highlight::default()
+        }),
+        "markup.strong" => Some(Highlight {
+            bold: true,
+            ..Highlight::default()
+        }),
+        "markup.strikethrough" => Some(Highlight {
+            strikethrough: true,
+            ..Highlight::default()
+        }),
+        "markup.raw" => c(0xa9b7c6),
+        "markup.link" | "markup.link.url" => c(0x287bde),
+        "markup.link.label" | "markup.link.text" => Some(Highlight {
+            underline: true,
+            ..Highlight::default()
+        }),
+        "punctuation" | "operator" | "variable" | "variable.parameter" | "module" | "markup"
+        | "none" => None,
         _ => return None,
     })
 }
@@ -50,5 +142,21 @@ mod tests {
         assert_eq!(capture_color("keyword"), Some(theme::KEYWORD));
         assert_eq!(capture_color("punctuation.bracket"), None, "default colour");
         assert_eq!(capture_color("something.unknown"), None);
+        assert!(capture_style("variable.mutable").unwrap().underline);
+        assert_eq!(capture_style("variable.parameter"), None);
+    }
+
+    #[test]
+    fn styles_layer_over_inherited_colours() {
+        let doc = capture_style("comment.documentation");
+        let emphasis = capture_style("markup.italic").unwrap().over(doc);
+        assert_eq!(
+            emphasis.color,
+            doc.unwrap().color,
+            "keeps the comment colour"
+        );
+        assert!(emphasis.italic);
+        assert_eq!(emphasis.span_style().color, Color::hex(0x629755));
+        assert_eq!(Highlight::default().span_style().color, theme::TEXT);
     }
 }

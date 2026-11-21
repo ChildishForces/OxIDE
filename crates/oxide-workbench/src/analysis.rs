@@ -29,6 +29,7 @@ use oxide_ui::kit::{WidgetId, WidgetTree};
 
 use crate::completion::Completion;
 use crate::profile::LanguageServer;
+use crate::syntax_theme::{Highlight, capture_style};
 
 struct Server {
     root: PathBuf,
@@ -40,8 +41,8 @@ struct Server {
     started: Instant,
     ready_after: Option<f32>,
     legend: Option<SemanticLegend>,
-    /// Captures by (token type, modifier bits), as the profile maps them.
-    captures: HashMap<(u32, u32), Option<&'static str>>,
+    /// Styles by (token type, modifier bits), as the profile maps them.
+    captures: HashMap<(u32, u32), Option<Highlight>>,
 }
 
 impl Server {
@@ -52,10 +53,21 @@ impl Server {
     }
 }
 
-/// Fresh semantic tokens for an editor, as captured byte ranges per row.
+/// A semantic token's look: its capture's style, always with a colour (a
+/// token is the server's word on what the text is, so it replaces the
+/// grammar's colour), struck through if deprecated (LSP's standard
+/// modifier).
+fn semantic_style(capture: &str, modifiers: &[&str]) -> Option<Highlight> {
+    let mut h = capture_style(capture).unwrap_or_default();
+    h.color = Some(h.color.unwrap_or(oxide_ui::theme::TEXT));
+    h.strikethrough |= modifiers.contains(&"deprecated");
+    Some(h)
+}
+
+/// Fresh semantic tokens for an editor, as styled byte ranges per row.
 pub struct SemanticUpdate {
     pub editor: WidgetId,
-    pub rows: Vec<Vec<(Range<usize>, &'static str)>>,
+    pub rows: Vec<Vec<(Range<usize>, Highlight)>>,
     pub ms: f32,
 }
 
@@ -380,7 +392,7 @@ impl Analysis {
                                 .filter(|(i, _)| *i < 32 && mods & (1 << i) != 0)
                                 .map(|(_, m)| m.as_str())
                                 .collect();
-                            map(ty, &mods)
+                            semantic_style(map(ty, &mods)?, &mods)
                         })
                     });
                 self.semantic.push(SemanticUpdate {

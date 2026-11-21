@@ -2,7 +2,7 @@
 //! Language Profiles, parsed by `oxide-syntax`, coloured by the theme.
 //!
 //! The editor **pulls** colours for exactly the rows it draws
-//! (`LineColors`). Small files are parsed when they open, so they're
+//! (`LineStyles`). Small files are parsed when they open, so they're
 //! coloured on the first frame; bigger ones parse on the syntax thread.
 //! When a background parse lands, only the rows it changed are repainted.
 //!
@@ -16,16 +16,15 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use oxide_editor::{EditorView, LineColors};
-use oxide_render::Color;
+use oxide_editor::{EditorView, LineStyles, SpanStyle};
 use oxide_syntax::{DocSyntax, Grammar, Rope, SyntaxService};
 use oxide_text::TextChange;
+use oxide_ui::Waker;
 use oxide_ui::kit::{WidgetId, WidgetTree};
-use oxide_ui::{Waker, theme};
 
 use crate::profile::GrammarContribution;
 use crate::semantic::{self, Rows};
-use crate::syntax_theme::capture_color;
+use crate::syntax_theme::{Highlight, capture_style};
 
 /// Files up to this many lines are parsed on the UI thread when they open
 /// (~20 ms or less), so they're coloured on the first frame. Bigger ones
@@ -34,38 +33,47 @@ const PARSE_NOW_LINES: usize = 5_000;
 
 /// A document's highlighting, shared with its editor: the grammar's
 /// (if it has one) with semantic tokens on top.
-struct Colors {
+struct Styles {
     syntax: Option<Rc<RefCell<DocSyntax>>>,
     semantic: Rc<RefCell<Rows>>,
 }
 
-impl LineColors for Colors {
-    fn line_colors(&self, rope: &Rope, rows: Range<usize>) -> Vec<Vec<(Range<usize>, Color)>> {
-        let mut out = match &self.syntax {
-            Some(syntax) => {
-                let syntax = syntax.borrow();
-                let names = syntax.grammar().capture_names();
-                syntax
-                    .highlight_lines(rope, rows.clone())
-                    .into_iter()
-                    .map(|line| {
-                        line.into_iter()
-                            .filter_map(|s| {
-                                capture_color(names[s.capture as usize]).map(|c| (s.bytes, c))
-                            })
-                            .collect()
-                    })
-                    .collect()
-            }
-            None => vec![Vec::new(); rows.len()],
+impl Styles {
+    /// The grammar's styles for `rows`.
+    fn grammar(&self, rope: &Rope, rows: Range<usize>) -> Rows {
+        let Some(syntax) = &self.syntax else {
+            return vec![Vec::new(); rows.len()];
         };
+        let syntax = syntax.borrow();
+        let names = syntax.grammar().capture_names();
+        syntax
+            .highlight_lines(rope, rows)
+            .into_iter()
+            .map(|line| {
+                line.into_iter()
+                    .filter_map(|s| capture_style(names[s.capture as usize]).map(|h| (s.bytes, h)))
+                    .collect()
+            })
+            .collect()
+    }
+}
+
+impl LineStyles for Styles {
+    fn line_styles(&self, rope: &Rope, rows: Range<usize>) -> Vec<Vec<(Range<usize>, SpanStyle)>> {
         let semantic = self.semantic.borrow();
-        for (line, row) in out.iter_mut().zip(rows) {
-            if let Some(top) = semantic.get(row) {
-                *line = semantic::overlay(std::mem::take(line), top);
-            }
-        }
-        out
+        self.grammar(rope, rows.clone())
+            .into_iter()
+            .zip(rows)
+            .map(|(line, row)| {
+                let line = match semantic.get(row) {
+                    Some(top) => semantic::overlay(&line, top, |below, top| top.over(below)),
+                    None => line,
+                };
+                line.into_iter()
+                    .map(|(r, h): (Range<usize>, Highlight)| (r, h.span_style()))
+                    .collect()
+            })
+            .collect()
     }
 }
 
@@ -163,7 +171,7 @@ impl Syntax {
                 (doc_id, Rc::new(RefCell::new(syntax)))
             });
             let semantic = Rc::new(RefCell::new(Rows::new()));
-            editor.set_line_colors(Rc::new(Colors {
+            editor.set_line_styles(Rc::new(Styles {
                 syntax: parse.as_ref().map(|(_, s)| s.clone()),
                 semantic: semantic.clone(),
             }));
@@ -216,24 +224,11 @@ impl Syntax {
 
     /// New semantic tokens for an editor's document, matching its current
     /// text. Repaints only the rows whose colours changed.
-    pub fn set_semantic(
-        &mut self,
-        tree: &mut WidgetTree,
-        editor: WidgetId,
-        rows: Vec<Vec<(Range<usize>, &'static str)>>,
-    ) {
+    pub fn set_semantic(&mut self, tree: &mut WidgetTree, editor: WidgetId, rows: Rows) {
         let Some(doc) = self.docs.get(&editor) else {
             return;
         };
-        let new: Rows = rows
-            .into_iter()
-            .map(|row| {
-                row.into_iter()
-                    .map(|(r, name)| (r, capture_color(name).unwrap_or(theme::TEXT)))
-                    .collect()
-            })
-            .collect();
-        let old = std::mem::replace(&mut *doc.semantic.borrow_mut(), new);
+        let old = std::mem::replace(&mut *doc.semantic.borrow_mut(), rows);
         let new = doc.semantic.borrow();
         let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
             return;

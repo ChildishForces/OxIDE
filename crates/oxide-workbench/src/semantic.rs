@@ -10,26 +10,29 @@
 //! - **Edits** drop the tokens on the rows they touch (tree-sitter's colours
 //!   show there until fresh tokens arrive) and shift the rows below.
 //! - Where a token has a capture it overrides the grammar's colour; a
-//!   capture with no theme colour means the plain text colour.
+//!   capture with no theme colour means the plain text colour. Styles
+//!   (underline for mutable bindings, strikethrough for deprecated items)
+//!   add to the grammar's (D-079).
 
 use std::ops::Range;
 
 use oxide_lsp::SemanticToken;
-use oxide_render::Color;
 use oxide_syntax::Rope;
 use oxide_text::TextChange;
 
-/// Coloured byte ranges per row.
-pub type Rows = Vec<Vec<(Range<usize>, Color)>>;
+use crate::syntax_theme::Highlight;
 
-/// Convert tokens (sorted, as servers send them) to captured byte ranges
-/// per row of `rope`. `capture` gives a token's capture from its type and
-/// modifier bits; tokens without one are dropped.
-pub fn token_rows(
+/// Styled byte ranges per row.
+pub type Rows = Vec<Vec<(Range<usize>, Highlight)>>;
+
+/// Convert tokens (sorted, as servers send them) to styled byte ranges per
+/// row of `rope`. `style` gives a token's look from its type and modifier
+/// bits; tokens without one are dropped.
+pub fn token_rows<T: Clone>(
     rope: &Rope,
     tokens: &[SemanticToken],
-    mut capture: impl FnMut(u32, u32) -> Option<&'static str>,
-) -> Vec<Vec<(Range<usize>, &'static str)>> {
+    mut style: impl FnMut(u32, u32) -> Option<T>,
+) -> Vec<Vec<(Range<usize>, T)>> {
     let lines = rope.len_lines();
     let mut out = vec![Vec::new(); lines];
     let mut i = 0;
@@ -40,7 +43,7 @@ pub fn token_rows(
             end += 1;
         }
         if row < lines {
-            out[row] = line_tokens(rope, row, &tokens[i..end], &mut capture);
+            out[row] = line_tokens(rope, row, &tokens[i..end], &mut style);
         }
         i = end;
     }
@@ -49,12 +52,12 @@ pub fn token_rows(
 
 /// One row's tokens (sorted by start) as byte ranges, walking the line's
 /// characters once.
-fn line_tokens(
+fn line_tokens<T>(
     rope: &Rope,
     row: usize,
     tokens: &[SemanticToken],
-    capture: &mut impl FnMut(u32, u32) -> Option<&'static str>,
-) -> Vec<(Range<usize>, &'static str)> {
+    style: &mut impl FnMut(u32, u32) -> Option<T>,
+) -> Vec<(Range<usize>, T)> {
     let line = rope.line(row);
     let mut chars = line.chars().take_while(|&c| c != '\n' && c != '\r');
     let (mut u16, mut byte) = (0u32, 0usize);
@@ -69,7 +72,7 @@ fn line_tokens(
     };
     let mut out = Vec::new();
     for t in tokens {
-        let Some(name) = capture(t.ty, t.mods) else {
+        let Some(name) = style(t.ty, t.mods) else {
             advance(t.start + t.length);
             continue;
         };
@@ -99,42 +102,46 @@ pub fn edited(rows: &mut Rows, changes: &[TextChange]) {
     }
 }
 
-/// `top` painted over `base` (both sorted and non-overlapping): base spans
-/// are cut where top spans cover them.
-pub fn overlay(
-    base: Vec<(Range<usize>, Color)>,
-    top: &[(Range<usize>, Color)],
-) -> Vec<(Range<usize>, Color)> {
+/// `top` painted over `base` (each sorted and non-overlapping): where
+/// both cover a byte, `merge(Some(base), top)`; where only `top` does,
+/// `merge(None, top)`. Equal neighbours are joined.
+pub fn overlay<T: Copy + PartialEq>(
+    base: &[(Range<usize>, T)],
+    top: &[(Range<usize>, T)],
+    merge: impl Fn(Option<T>, T) -> T,
+) -> Vec<(Range<usize>, T)> {
     if top.is_empty() {
-        return base;
+        return base.to_vec();
     }
-    let mut out = Vec::with_capacity(base.len() + top.len());
-    let mut t = 0;
-    for (range, color) in base {
-        let mut start = range.start;
-        // Skip top spans that end before this one starts.
-        while t < top.len() && top[t].0.end <= start {
+    let mut cuts: Vec<usize> = base
+        .iter()
+        .chain(top)
+        .flat_map(|(r, _)| [r.start, r.end])
+        .collect();
+    cuts.sort_unstable();
+    cuts.dedup();
+    let mut out: Vec<(Range<usize>, T)> = Vec::with_capacity(base.len() + top.len());
+    let (mut b, mut t) = (0, 0);
+    for w in cuts.windows(2) {
+        let (a, z) = (w[0], w[1]);
+        while b < base.len() && base[b].0.end <= a {
+            b += 1;
+        }
+        while t < top.len() && top[t].0.end <= a {
             t += 1;
         }
-        let mut k = t;
-        while start < range.end {
-            match top.get(k) {
-                Some((r, _)) if r.start < range.end => {
-                    if r.start > start {
-                        out.push((start..r.start, color));
-                    }
-                    start = start.max(r.end);
-                    k += 1;
-                }
-                _ => {
-                    out.push((start..range.end, color));
-                    break;
-                }
-            }
+        let under = base.get(b).filter(|(r, _)| r.start <= a).map(|(_, v)| *v);
+        let over = top.get(t).filter(|(r, _)| r.start <= a).map(|(_, v)| *v);
+        let v = match (under, over) {
+            (u, Some(o)) => merge(u, o),
+            (Some(u), None) => u,
+            (None, None) => continue,
+        };
+        match out.last_mut() {
+            Some((r, last)) if r.end == a && *last == v => r.end = z,
+            _ => out.push((a..z, v)),
         }
     }
-    out.extend(top.iter().cloned());
-    out.sort_by_key(|(r, _)| r.start);
     out
 }
 
@@ -142,8 +149,17 @@ pub fn overlay(
 mod tests {
     use super::*;
 
-    const A: Color = Color::hex(0x111111);
-    const B: Color = Color::hex(0x222222);
+    use oxide_render::Color;
+
+    const A: u32 = 1;
+    const B: u32 = 2;
+
+    fn h(hex: u32) -> Highlight {
+        Highlight {
+            color: Some(Color::hex(hex)),
+            ..Highlight::default()
+        }
+    }
 
     fn tok(line: u32, start: u32, length: u32, ty: u32) -> SemanticToken {
         SemanticToken {
@@ -183,7 +199,7 @@ mod tests {
 
     #[test]
     fn edits_clear_touched_rows_and_shift_the_rest() {
-        let mut rows: Rows = (0..4).map(|i| vec![(0..1, Color::hex(i))]).collect();
+        let mut rows: Rows = (0..4).map(|i| vec![(0..1, h(i))]).collect();
         // Insert "x\ny" on row 1: row 1 splits into two touched rows.
         edited(
             &mut rows,
@@ -198,9 +214,9 @@ mod tests {
             }],
         );
         assert_eq!(rows.len(), 5);
-        assert_eq!(rows[0], vec![(0..1, Color::hex(0))]);
+        assert_eq!(rows[0], vec![(0..1, h(0))]);
         assert!(rows[1].is_empty() && rows[2].is_empty());
-        assert_eq!(rows[3], vec![(0..1, Color::hex(2))]);
+        assert_eq!(rows[3], vec![(0..1, h(2))]);
         // Delete rows 0..=2 down to one row.
         edited(
             &mut rows,
@@ -216,15 +232,16 @@ mod tests {
         );
         assert_eq!(rows.len(), 3);
         assert!(rows[0].is_empty());
-        assert_eq!(rows[1], vec![(0..1, Color::hex(2))]);
+        assert_eq!(rows[1], vec![(0..1, h(2))]);
     }
 
     #[test]
     fn overlay_cuts_base_spans() {
+        let replace = |_: Option<u32>, t: u32| t;
         let base = vec![(0..10, A), (12..14, A)];
         let top = [(2..4, B), (6..7, B), (9..13, B)];
         assert_eq!(
-            overlay(base, &top),
+            overlay(&base, &top, replace),
             vec![
                 (0..2, A),
                 (2..4, B),
@@ -235,7 +252,25 @@ mod tests {
                 (13..14, A),
             ]
         );
-        assert_eq!(overlay(vec![(0..3, A)], &[(0..3, B)]), vec![(0..3, B)]);
-        assert_eq!(overlay(vec![], &[(1..2, B)]), vec![(1..2, B)]);
+        assert_eq!(
+            overlay(&[(0..3, A)], &[(0..3, B)], replace),
+            vec![(0..3, B)]
+        );
+        assert_eq!(overlay(&[], &[(1..2, B)], replace), vec![(1..2, B)]);
+    }
+
+    #[test]
+    fn overlay_merges_where_both_cover() {
+        // Sum where both cover, to see which parts merged.
+        let add = |u: Option<u32>, t: u32| u.unwrap_or(0) * 10 + t;
+        assert_eq!(
+            overlay(&[(0..4, A)], &[(2..6, B)], add),
+            vec![(0..2, A), (2..4, 12), (4..6, B)]
+        );
+        // Adjacent equal results join.
+        assert_eq!(
+            overlay(&[(0..2, A), (2..4, A)], &[(1..3, A)], |_, t| t),
+            vec![(0..4, A)]
+        );
     }
 }

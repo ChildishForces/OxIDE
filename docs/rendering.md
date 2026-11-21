@@ -122,6 +122,11 @@ It also holds a cluster table, `(byte offset, x)` for each cluster plus an end e
 
 Only left-to-right text is supported for now.
 
+**Styled spans** (`shape_line_styled`, D-079): a `SpanStyle` adds bold, italic, underline and strikethrough to a span's colour.
+- Bold and italic are pushed as parley `FontWeight`/`FontStyle`, so fontique picks the family's real faces (JetBrains Mono and Menlo have them).
+- If a family has no such face, parley reports a synthesis per run. Each glyph then records a skew (degrees) and an embolden flag. Both are part of the `GlyphKey`, and the rasterizer applies them through swash (`Transform::skew`, extra `embolden` of size/24).
+- Underlines and strikethroughs come from the run's font metrics (`underline_offset`/`size`, `strikethrough_offset`/`size`). They are stored on the `ShapedLine` as decorations spanning the run, and `paint_line` draws them as quads: whole device pixels thick, on whole pixels.
+
 **Cost:** shaping is the most expensive step per frame, at roughly 20–25 µs for a typical 60-character code line. **Callers must cache `ShapedLine`s.** The spike caches them per line index; the real editor will key on line content and version. A `ShapedLine` is only valid for the scale it was shaped at, so clear caches on `ScaleFactorChanged`.
 
 ### 3.2 Painting a line (`TextSystem::paint_line`)

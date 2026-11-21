@@ -97,7 +97,7 @@ The app activates every installed profile whose `detect` matches and merges thei
 
 Profiles contribute grammars (`GrammarContribution`: extensions, plus a loader for the tree-sitter language and its highlights query). The workbench's `Syntax`:
 - **opens each matching document:** files up to 5,000 lines are parsed at once (≤ ~20 ms), so they're coloured on the first frame; bigger ones parse on `oxide-syntax`'s thread;
-- **gives the editor a `LineColors`:** the editor pulls colours for exactly the rows it draws;
+- **gives the editor a `LineStyles`:** the editor pulls styles for exactly the rows it draws;
 - **feeds each frame's edits** (the same drained change log the language server gets) to the document's tree with `Tree::edit` at once, and to the syntax thread for a re-parse;
 - **adopts each finished parse** and repaints only the rows it changed.
 
@@ -111,7 +111,8 @@ The language server's semantic tokens are painted over the grammar's colours (`s
 - **Mapping:** each token's type and modifiers become a capture name through the server's `LanguageServer::semantic_capture` (cached per type/modifier pair). Profiles map their server's own types and fall back to `standard_semantic_capture` (LSP's standard types). `None` keeps the grammar's colour (punctuation, operators); a capture with no theme colour means the plain text colour (a local variable that the grammar guessed was a type).
 - **Edits:** rows an edit touches drop their tokens, so the grammar's colours show there until fresh tokens arrive (~8 ms warm), and the rows below shift with the edit.
 - **Repaint:** only visible rows whose colours changed.
-- Documents without a grammar still get a `LineColors`, so semantic tokens alone colour them.
+- Documents without a grammar still get a `LineStyles`, so semantic tokens alone colour them.
+- **Styles** (D-079): `syntax_theme` maps captures to a `Highlight` (colour or none, bold, italic, underline, strikethrough). Layers merge with `Highlight::over`: a colourless style keeps the colour below. Semantic tokens always set a colour, and LSP's `deprecated` modifier adds a strikethrough. IntelliJ's conventions: statics in italics (`constant.static`), mutable bindings underlined (`variable.mutable`), deprecated items struck through.
 
 ## Saving
 

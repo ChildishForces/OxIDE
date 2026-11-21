@@ -18,6 +18,7 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+pub use oxide_render::SpanStyle;
 use oxide_render::{Color, Quad, Rect, ShapedLine, TextStyle};
 use oxide_text::{Buffer, Motion};
 use oxide_ui::anim::Momentum;
@@ -47,15 +48,15 @@ pub struct EditorDiagnostic {
 
 pub type Highlighter = Box<dyn Fn(&str) -> Vec<(Range<usize>, Color)>>;
 
-/// Colours for rows of the document, pulled by the editor for exactly the
-/// rows it draws (the syntax layer implements it, D-077). Byte ranges are
-/// within each line.
-pub trait LineColors {
-    fn line_colors(
+/// Styles (colour, bold, italic, underline, strikethrough) for rows of the
+/// document, pulled by the editor for exactly the rows it draws (the syntax
+/// layer implements it, D-077, D-079). Byte ranges are within each line.
+pub trait LineStyles {
+    fn line_styles(
         &self,
         rope: &ropey::Rope,
         rows: Range<usize>,
-    ) -> Vec<Vec<(Range<usize>, Color)>>;
+    ) -> Vec<Vec<(Range<usize>, SpanStyle)>>;
 }
 
 /// What the view looked like, for working out what an event changed.
@@ -82,10 +83,10 @@ pub struct EditorView {
     saved_version: u64,
     diagnostics: Vec<EditorDiagnostic>,
     highlight: Highlighter,
-    /// Colours for rows, pulled from `colors` when drawing (D-077),
+    /// Styles for rows, pulled from `styles` when drawing (D-077),
     /// overriding `highlight`.
-    line_spans: HashMap<usize, Vec<(Range<usize>, Color)>>,
-    colors: Option<std::rc::Rc<dyn LineColors>>,
+    line_spans: HashMap<usize, Vec<(Range<usize>, SpanStyle)>>,
+    styles: Option<std::rc::Rc<dyn LineStyles>>,
     style: TextStyle,
     pub scroll_y: f32,
     pub scroll_x: f32,
@@ -121,14 +122,16 @@ fn hash(s: &str) -> u64 {
     h.finish()
 }
 
-fn hash_with_spans(s: &str, spans: &[(Range<usize>, Color)]) -> u64 {
+fn hash_with_spans(s: &str, spans: &[(Range<usize>, SpanStyle)]) -> u64 {
     let mut h = DefaultHasher::new();
     s.hash(&mut h);
-    for (r, c) in spans {
+    for (r, st) in spans {
         r.hash(&mut h);
+        let c = st.color;
         for v in [c.r, c.g, c.b, c.a] {
             v.to_bits().hash(&mut h);
         }
+        [st.bold, st.italic, st.underline, st.strikethrough].hash(&mut h);
     }
     h.finish()
 }
@@ -141,9 +144,9 @@ impl EditorView {
         first.min(self.buffer.line_count())..last.min(self.buffer.line_count())
     }
 
-    /// Take row colours from `colors` (the syntax layer) from now on.
-    pub fn set_line_colors(&mut self, colors: std::rc::Rc<dyn LineColors>) {
-        self.colors = Some(colors);
+    /// Take row styles from `styles` (the syntax layer) from now on.
+    pub fn set_line_styles(&mut self, styles: std::rc::Rc<dyn LineStyles>) {
+        self.styles = Some(styles);
         self.line_spans.clear();
     }
 
@@ -168,7 +171,7 @@ impl EditorView {
             diagnostics: Vec::new(),
             highlight,
             line_spans: HashMap::new(),
-            colors: None,
+            styles: None,
             style: TextStyle {
                 family: theme::MONO_FONT.into(),
                 size: FONT_SIZE,
@@ -424,7 +427,7 @@ impl EditorView {
             }
             // Syntax spans move with their lines too, so shifted rows keep
             // matching and the blit below stays valid.
-            let shifted: HashMap<usize, Vec<(Range<usize>, Color)>> = self
+            let shifted: HashMap<usize, Vec<(Range<usize>, SpanStyle)>> = self
                 .line_spans
                 .drain()
                 .filter_map(|(l, sp)| {
@@ -681,10 +684,17 @@ impl EditorView {
         if let Some(s) = self.lines.get(&key) {
             return s.clone();
         }
-        let spans = spans.unwrap_or_else(|| (self.highlight)(&text));
-        let shaped = cx
-            .text
-            .shape_line(&text, &spans, theme::TEXT, &self.style, cx.scale);
+        let shaped = match spans {
+            Some(spans) => {
+                cx.text
+                    .shape_line_styled(&text, &spans, theme::TEXT, &self.style, cx.scale)
+            }
+            None => {
+                let spans = (self.highlight)(&text);
+                cx.text
+                    .shape_line(&text, &spans, theme::TEXT, &self.style, cx.scale)
+            }
+        };
         self.lines.insert(key, shaped.clone());
         shaped
     }
@@ -741,9 +751,9 @@ impl Widget for EditorView {
         let first = (self.scroll_y / LINE_HEIGHT) as usize;
         let last = ((self.scroll_y + bounds.h) / LINE_HEIGHT) as usize + 1;
         let last = last.min(self.buffer.line_count());
-        // Pull colours for exactly the rows being drawn.
-        if let Some(colors) = self.colors.clone() {
-            let rows = colors.line_colors(self.buffer.rope(), first..last);
+        // Pull styles for exactly the rows being drawn.
+        if let Some(styles) = self.styles.clone() {
+            let rows = styles.line_styles(self.buffer.rope(), first..last);
             for (i, spans) in rows.into_iter().enumerate() {
                 self.line_spans.insert(first + i, spans);
             }

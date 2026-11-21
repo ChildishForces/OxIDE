@@ -5,12 +5,12 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use parley::{
-    FontContext, FontData, FontFamily, LayoutContext, LineHeight, PositionedLayoutItem,
-    StyleProperty,
+    FontContext, FontData, FontFamily, FontStyle, FontWeight, LayoutContext, LineHeight,
+    PositionedLayoutItem, StyleProperty,
 };
 use swash::FontRef;
 use swash::scale::{Render, ScaleContext, Source, StrikeWith, image::Content};
-use swash::zeno::{Format, Vector};
+use swash::zeno::{Angle, Format, Transform, Vector};
 
 use crate::atlas::{Atlas, AtlasKind, GlyphEntry, GlyphKey};
 use crate::scene::{Color, Rect, Scene, Sprite};
@@ -29,6 +29,36 @@ pub struct TextStyle {
     pub line_height: f32,
 }
 
+/// How a range of text looks: colour, font style and decorations.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SpanStyle {
+    pub color: Color,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub strikethrough: bool,
+}
+
+impl From<Color> for SpanStyle {
+    fn from(color: Color) -> Self {
+        Self {
+            color,
+            ..Self::default()
+        }
+    }
+}
+
+/// An underline or strikethrough, physical px relative to the line origin.
+#[derive(Clone, Copy, Debug)]
+struct Decoration {
+    x0: f32,
+    x1: f32,
+    /// Centre of the stroke.
+    y: f32,
+    size: f32,
+    color: Color,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct ShapedGlyph {
     font: u64,
@@ -39,6 +69,10 @@ struct ShapedGlyph {
     y: f32,
     size_px: f32,
     color: Color,
+    /// Synthetic italic (degrees) when the family has no italic face.
+    skew: i8,
+    /// Synthetic bold when the family has no bold face.
+    embolden: bool,
 }
 
 /// One line of shaped text, in physical pixels at the scale it was shaped for.
@@ -51,6 +85,7 @@ pub struct ShapedLine {
     /// a final `(text.len(), width)` entry. Used for carets, selections and
     /// hit testing. Assumes left-to-right text (bidi is future work).
     clusters: Vec<(u32, f32)>,
+    decorations: Vec<Decoration>,
     /// Physical px.
     pub width: f32,
     /// Physical px from the line top to the baseline.
@@ -181,6 +216,24 @@ impl TextSystem {
         style: &TextStyle,
         scale: f32,
     ) -> ShapedLine {
+        let spans: Vec<_> = spans
+            .iter()
+            .map(|(r, c)| (r.clone(), (*c).into()))
+            .collect();
+        self.shape_line_styled(text, &spans, default_color, style, scale)
+    }
+
+    /// Like [`shape_line`](Self::shape_line), with bold, italic and
+    /// decorations too. A family without a bold or italic face gets
+    /// synthetic ones.
+    pub fn shape_line_styled(
+        &mut self,
+        text: &str,
+        spans: &[(Range<usize>, SpanStyle)],
+        default_color: Color,
+        style: &TextStyle,
+        scale: f32,
+    ) -> ShapedLine {
         let mut builder = self
             .layout_cx
             .ranged_builder(&mut self.font_cx, text, scale, true);
@@ -192,14 +245,27 @@ impl TextSystem {
             style.line_height,
         )));
         builder.push_default(StyleProperty::Brush(default_color));
-        for (range, color) in spans {
-            builder.push(StyleProperty::Brush(*color), range.clone());
+        for (range, s) in spans {
+            builder.push(StyleProperty::Brush(s.color), range.clone());
+            if s.bold {
+                builder.push(StyleProperty::FontWeight(FontWeight::BOLD), range.clone());
+            }
+            if s.italic {
+                builder.push(StyleProperty::FontStyle(FontStyle::Italic), range.clone());
+            }
+            if s.underline {
+                builder.push(StyleProperty::Underline(true), range.clone());
+            }
+            if s.strikethrough {
+                builder.push(StyleProperty::Strikethrough(true), range.clone());
+            }
         }
         let mut layout = builder.build(text);
         layout.break_all_lines(None);
 
         let mut glyphs = Vec::new();
         let mut clusters = Vec::new();
+        let mut decorations = Vec::new();
         let mut last_run = None;
         let mut baseline = 0.0;
         let mut height = style.size * style.line_height * scale;
@@ -215,6 +281,35 @@ impl TextSystem {
                 let font_id = font.data.id();
                 self.fonts.entry(font_id).or_insert_with(|| font.clone());
                 let size_px = run.run().font_size();
+                let synthesis = run.run().synthesis();
+                let skew = synthesis.skew().unwrap_or(0.0).round() as i8;
+                let embolden = synthesis.embolden();
+                let metrics = run.run().font_metrics();
+                let run_style = run.style();
+                for (d, offset, size) in [
+                    (
+                        &run_style.underline,
+                        metrics.underline_offset,
+                        metrics.underline_size,
+                    ),
+                    (
+                        &run_style.strikethrough,
+                        metrics.strikethrough_offset,
+                        metrics.strikethrough_size,
+                    ),
+                ] {
+                    if let Some(d) = d {
+                        let offset = d.offset.unwrap_or(offset);
+                        let size = d.size.unwrap_or(size).max(1.0);
+                        decorations.push(Decoration {
+                            x0: run.offset(),
+                            x1: run.offset() + run.advance(),
+                            y: run.baseline() - offset,
+                            size,
+                            color: d.brush,
+                        });
+                    }
+                }
                 // A GlyphRun is one style span of a shaped Run, but
                 // `run().visual_clusters()` walks the *whole* Run. Record
                 // each Run's clusters once, starting at its first span.
@@ -235,6 +330,8 @@ impl TextSystem {
                         y: glyph.y,
                         size_px,
                         color,
+                        skew,
+                        embolden,
                     });
                 }
             }
@@ -245,6 +342,7 @@ impl TextSystem {
             glyphs,
             scale,
             clusters,
+            decorations,
             width: layout.width(),
             baseline,
             height,
@@ -276,6 +374,21 @@ impl TextSystem {
         let ox = origin.0 * scale;
         // Snap the line vertically so baselines land on whole pixels.
         let oy = (origin.1 * scale).round();
+        // Decorations: whole device pixels thick, on whole pixels.
+        for d in &line.decorations {
+            let size = d.size.round().max(1.0);
+            let y = (oy + d.y - size / 2.0).round();
+            let color = d.color.with_alpha(d.color.a * opacity);
+            scene.quad(crate::scene::Quad::fill(
+                Rect::new(
+                    (ox + d.x0) / scale,
+                    y / scale,
+                    (d.x1 - d.x0) / scale,
+                    size / scale,
+                ),
+                color,
+            ));
+        }
         for g in &line.glyphs {
             let x = ox + g.x;
             if x > clip_px.x + clip_px.w || x + g.size_px * 2.0 < clip_px.x {
@@ -290,6 +403,8 @@ impl TextSystem {
                 size_bits: g.size_px.to_bits(),
                 subpixel,
                 dilate: (self.rendering.dilate * line.scale * 256.0).round() as u16,
+                skew: g.skew,
+                embolden: g.embolden,
             };
             let entry = match self.glyphs.get(&key) {
                 Some(entry) => *entry,
@@ -325,7 +440,8 @@ impl TextSystem {
         let font = self.fonts.get(&key.font)?;
         let font_ref = FontRef::from_index(font.data.data(), key.font_index as usize)?;
         let hint = self.rendering.hint;
-        let embolden = key.dilate as f32 / 256.0;
+        // Synthetic bold: about 1/24 of the size, as browsers do.
+        let embolden = key.dilate as f32 / 256.0 + if key.embolden { size_px / 24.0 } else { 0.0 };
         let mut scaler = self
             .scale_cx
             .builder(font_ref)
@@ -340,6 +456,12 @@ impl TextSystem {
         ])
         .format(Format::Alpha)
         .offset(Vector::new(offset, 0.0))
+        .transform((key.skew != 0).then(|| {
+            Transform::skew(
+                Angle::from_degrees(key.skew as f32),
+                Angle::from_degrees(0.0),
+            )
+        }))
         .embolden(embolden)
         .render(&mut scaler, key.glyph as u16)?;
         let p = image.placement;
@@ -404,6 +526,64 @@ mod tests {
             size: 13.0,
             line_height: 1.5,
         }
+    }
+
+    #[test]
+    fn underline_and_strikethrough_paint_quads_under_their_range() {
+        let mut text = TextSystem::new();
+        let white = Color::hex(0xffffff);
+        let styled = SpanStyle {
+            color: white,
+            underline: true,
+            strikethrough: true,
+            ..SpanStyle::default()
+        };
+        let line =
+            text.shape_line_styled("let mut x = 1;", &[(4..7, styled)], white, &style(), 2.0);
+        assert_eq!(line.decorations.len(), 2);
+        let (x0, x1) = (line.x_for_byte(4), line.x_for_byte(7));
+        for d in &line.decorations {
+            assert_eq!((d.x0, d.x1), (x0, x1), "spans exactly `mut`");
+        }
+        let (under, strike) = (line.decorations[0], line.decorations[1]);
+        assert!(under.y > line.baseline, "underline below the baseline");
+        assert!(strike.y < line.baseline, "strikethrough above it");
+        let mut scene = Scene::new(2.0);
+        text.paint_line(&mut scene, &line, (0.0, 0.0));
+        assert_eq!(scene.quad_count(), 2);
+    }
+
+    #[test]
+    fn italic_and_bold_use_their_faces() {
+        let mut text = TextSystem::new();
+        let c = Color::hex(0xffffff);
+        let fonts = |text: &mut TextSystem, s: SpanStyle| {
+            let line = text.shape_line_styled("abc", &[(0..3, s)], c, &style(), 2.0);
+            (
+                line.glyphs[0].font,
+                line.glyphs[0].font_index,
+                line.glyphs[0].skew,
+            )
+        };
+        let regular = fonts(&mut text, c.into());
+        let italic = fonts(
+            &mut text,
+            SpanStyle {
+                italic: true,
+                ..c.into()
+            },
+        );
+        let bold = fonts(
+            &mut text,
+            SpanStyle {
+                bold: true,
+                ..c.into()
+            },
+        );
+        // Menlo has real italic and bold faces: no synthesis.
+        assert_ne!(regular, italic);
+        assert_ne!(regular, bold);
+        assert_eq!(italic.2, 0);
     }
 
     #[test]

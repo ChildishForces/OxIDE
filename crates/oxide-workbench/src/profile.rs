@@ -69,10 +69,14 @@ pub struct LanguageServer {
     pub semantic_capture: fn(ty: &str, modifiers: &[&str]) -> Option<&'static str>,
 }
 
-/// Captures for LSP's standard semantic token types (LSP 3.17). Operators
-/// and unknown types keep the grammar's colour.
+/// Captures for LSP's standard semantic token types and modifiers (LSP
+/// 3.17). Operators and unknown types keep the grammar's colour.
 pub fn standard_semantic_capture(ty: &str, modifiers: &[&str]) -> Option<&'static str> {
+    let has = |m| modifiers.contains(&m);
     Some(match ty {
+        // Static members in italics, read-only variables as constants.
+        "variable" | "property" if has("static") => "constant.static",
+        "variable" if has("readonly") => "constant",
         "namespace" => "module",
         "type" | "class" | "enum" | "struct" => "type",
         "interface" => "type.interface",
@@ -85,8 +89,10 @@ pub fn standard_semantic_capture(ty: &str, modifiers: &[&str]) -> Option<&'stati
         "method" => "function.method",
         "macro" => "function.macro",
         "keyword" | "modifier" => "keyword",
-        "comment" if modifiers.contains(&"documentation") => "comment.documentation",
-        "comment" => "comment",
+        // The grammar colours comments, and injections their contents
+        // (Markdown in doc comments); a token over the whole comment would
+        // hide those.
+        "comment" => return None,
         "string" => "string",
         "regexp" => "string.regexp",
         "number" => "number",
