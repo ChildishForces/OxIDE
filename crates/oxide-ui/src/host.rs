@@ -102,6 +102,13 @@ pub struct PaintCx<'a> {
     /// Ask for another frame at this time without animating continuously
     /// (e.g. caret blink). The earliest request wins.
     pub redraw_at: Option<Instant>,
+    /// Retained views only (see [`View::retained_backbuffer`]): the back
+    /// buffer has no valid contents, so the whole window must be drawn.
+    pub full: bool,
+    /// Retained views only: the rects this paint covered (logical px).
+    /// `None` = everything; empty = nothing changed, so the host skips
+    /// rendering *and* presenting.
+    pub damage: Option<Vec<oxide_render::Rect>>,
 }
 
 impl PaintCx<'_> {
@@ -126,6 +133,13 @@ pub trait View: 'static {
     /// A request from assistive technology (focus, click, expand, …).
     fn accessibility_action(&mut self, cx: &mut Cx, request: accesskit::ActionRequest);
 
+    /// Opt into partial redraw: the host keeps a persistent back buffer,
+    /// re-renders only `PaintCx::damage` into it, and copies it to the
+    /// window. Views that repaint everything every frame leave this false.
+    fn retained_backbuffer(&self) -> bool {
+        false
+    }
+
     /// Called on the UI thread after a [`Waker::wake`] from another thread.
     fn wake(&mut self, cx: &mut Cx) {
         let _ = cx;
@@ -140,6 +154,10 @@ struct Gfx {
     text: TextSystem,
     scene: Scene,
     adapter: accesskit_winit::Adapter,
+    /// Persistent back buffer for retained views (partial redraw).
+    backbuffer: Option<(wgpu::Texture, wgpu::TextureView)>,
+    /// The back buffer holds a frame not yet shown (acquire failed).
+    present_pending: bool,
 }
 
 struct Host<V: View> {
@@ -153,6 +171,10 @@ struct Host<V: View> {
     occluded: bool,
     /// Timed redraw requested by the last paint (see `PaintCx::redraw_at`).
     redraw_at: Option<Instant>,
+    /// The back buffer holds a complete frame (retained views).
+    backbuffer_valid: bool,
+    /// Region re-rendered by the last presented frame (for stats/debug).
+    pub(crate) last_damage: Option<Vec<oxide_render::Rect>>,
 }
 
 /// Open a window and run `view` until it exits.
@@ -171,6 +193,8 @@ pub fn run<V: View>(view: V, options: HostOptions) {
         animating: true,
         occluded: false,
         redraw_at: None,
+        backbuffer_valid: false,
+        last_damage: None,
     };
     event_loop.run_app(&mut host).expect("run app");
 }
@@ -202,6 +226,10 @@ impl<V: View> Host<V> {
         config.format = config.format.remove_srgb_suffix();
         config.present_mode = wgpu::PresentMode::Fifo;
         config.desired_maximum_frame_latency = 2;
+        if self.view.retained_backbuffer() {
+            // The back buffer is copied into the swapchain image.
+            config.usage |= wgpu::TextureUsages::COPY_DST;
+        }
         surface.configure(&gpu.device, &config);
 
         let text = TextSystem::new();
@@ -232,6 +260,8 @@ impl<V: View> Host<V> {
             text,
             scene: Scene::new(scale),
             adapter,
+            backbuffer: None,
+            present_pending: false,
         });
 
         if let Some(path) = self.options.snapshot.clone() {
@@ -259,6 +289,8 @@ impl<V: View> Host<V> {
             size: cx.size,
             scale: cx.scale,
             redraw_at: None,
+            full: true,
+            damage: None,
         };
         self.view.paint(&mut pcx, cx);
         let size = (gfx.config.width, gfx.config.height);
@@ -288,16 +320,94 @@ impl<V: View> Host<V> {
         let start = Instant::now();
         self.animating = self.view.update(cx, dt);
         gfx.scene.clear(cx.scale);
+        let retained = self.view.retained_backbuffer();
+        let size = (gfx.config.width, gfx.config.height);
+        if retained
+            && gfx
+                .backbuffer
+                .as_ref()
+                .is_none_or(|(t, _)| (t.width(), t.height()) != size)
+        {
+            let texture = gfx.gpu.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("backbuffer"),
+                size: wgpu::Extent3d {
+                    width: size.0,
+                    height: size.1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: gfx.config.format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            gfx.backbuffer = Some((texture, view));
+            gfx.present_pending = false;
+            self.backbuffer_valid = false;
+        }
         let mut pcx = PaintCx {
             scene: &mut gfx.scene,
             text: &mut gfx.text,
             size: cx.size,
             scale: cx.scale,
             redraw_at: None,
+            full: !retained || !self.backbuffer_valid,
+            damage: None,
         };
         self.view.paint(&mut pcx, cx);
         self.redraw_at = pcx.redraw_at;
+        let damage = if retained && self.backbuffer_valid {
+            pcx.damage.take()
+        } else {
+            None
+        };
         let build = start.elapsed();
+
+        // Retained views: re-render only the damaged region into the back
+        // buffer. Nothing damaged and nothing pending means no GPU work and
+        // no present at all.
+        let mut encode_ms = 0.0;
+        if retained {
+            let (_, back) = gfx.backbuffer.as_ref().unwrap();
+            let s = cx.scale;
+            let scissors: Option<Vec<[u32; 4]>> = damage.as_ref().map(|rects| {
+                rects
+                    .iter()
+                    .map(|r| {
+                        let x0 = (r.x * s).floor().max(0.0) as u32;
+                        let y0 = (r.y * s).floor().max(0.0) as u32;
+                        let x1 = ((r.x + r.w) * s).ceil().max(0.0) as u32;
+                        let y1 = ((r.y + r.h) * s).ceil().max(0.0) as u32;
+                        [x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0)]
+                    })
+                    .filter(|[_, _, w, h]| *w > 0 && *h > 0)
+                    .collect()
+            });
+            let empty = scissors.as_ref().is_some_and(|v| v.is_empty());
+            if !empty {
+                let stats = gfx.renderer.render_region(
+                    &gfx.gpu,
+                    &gfx.scene,
+                    &mut gfx.text,
+                    back,
+                    size,
+                    damage.is_none().then_some(self.options.background),
+                    scissors.as_deref(),
+                );
+                encode_ms = stats.encode_ms;
+                if stats.needs_redraw {
+                    cx.redraw = true;
+                }
+                self.backbuffer_valid = true;
+                gfx.present_pending = true;
+                self.last_damage = damage;
+            }
+            if !gfx.present_pending {
+                return;
+            }
+        }
 
         // Blocks until a swapchain image is free (vsync); excluded from CPU time.
         let texture = match gfx.surface.get_current_texture() {
@@ -316,24 +426,46 @@ impl<V: View> Host<V> {
             _ => return,
         };
         self.occluded = false;
-        let view = texture
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
-        let stats = gfx.renderer.render(
-            &gfx.gpu,
-            &gfx.scene,
-            &mut gfx.text,
-            &view,
-            (gfx.config.width, gfx.config.height),
-            self.options.background,
-        );
+        if retained {
+            let (back, _) = gfx.backbuffer.as_ref().unwrap();
+            let mut encoder =
+                gfx.gpu
+                    .device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("present-copy"),
+                    });
+            encoder.copy_texture_to_texture(
+                back.as_image_copy(),
+                texture.texture.as_image_copy(),
+                wgpu::Extent3d {
+                    width: size.0,
+                    height: size.1,
+                    depth_or_array_layers: 1,
+                },
+            );
+            gfx.gpu.queue.submit([encoder.finish()]);
+            gfx.present_pending = false;
+        } else {
+            let view = texture
+                .texture
+                .create_view(&wgpu::TextureViewDescriptor::default());
+            let stats = gfx.renderer.render(
+                &gfx.gpu,
+                &gfx.scene,
+                &mut gfx.text,
+                &view,
+                size,
+                self.options.background,
+            );
+            encode_ms = stats.encode_ms;
+            if stats.needs_redraw {
+                cx.redraw = true;
+            }
+        }
         cx.window.pre_present_notify();
         gfx.gpu.queue.present(texture);
         cx.timer
-            .record(build + Duration::from_secs_f32(stats.encode_ms / 1000.0));
-        if stats.needs_redraw {
-            cx.redraw = true;
-        }
+            .record(build + Duration::from_secs_f32(encode_ms / 1000.0));
 
         if cx.a11y_dirty {
             cx.a11y_dirty = false;
@@ -431,6 +563,16 @@ impl<V: View> ApplicationHandler<UiEvent> for Host<V> {
         self.flush(event_loop);
     }
 
+    fn new_events(&mut self, _event_loop: &ActiveEventLoop, cause: winit::event::StartCause) {
+        // Occlusion poll: retry a frame each time the 100 ms timer fires.
+        if self.occluded
+            && matches!(cause, winit::event::StartCause::ResumeTimeReached { .. })
+            && let Some(cx) = self.cx.as_ref()
+        {
+            cx.window.request_redraw();
+        }
+    }
+
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         // wgpu reports `Occluded` from the window's occlusion state, which can
         // be briefly "hidden" right after the window is shown, and winit only
@@ -438,12 +580,12 @@ impl<V: View> ApplicationHandler<UiEvent> for Host<V> {
         // while occluded, poll at 10 Hz instead of waiting for an event that
         // may never come (DECISIONS.md D-022).
         if self.occluded {
+            // Sleep 100 ms; `new_events` requests the retry when the timer
+            // fires. (Requesting a redraw here would be delivered at once,
+            // ignoring `WaitUntil`, and spin at 100% CPU.)
             event_loop.set_control_flow(ControlFlow::WaitUntil(
                 Instant::now() + Duration::from_millis(100),
             ));
-            if let Some(cx) = self.cx.as_ref() {
-                cx.window.request_redraw();
-            }
             return;
         }
         // Timed redraws (caret blink): sleep until due, then draw once.

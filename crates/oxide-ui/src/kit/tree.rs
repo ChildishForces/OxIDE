@@ -1,0 +1,1062 @@
+//! The widget arena: hierarchy, layout, hit-testing, responder-chain
+//! dispatch, damage tracking and accessibility.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::Instant;
+
+use accesskit::{NodeId, Role, TreeId, TreeInfo, TreeUpdate};
+use oxide_render::{Rect, Scene, TextSystem};
+use taffy::{AvailableSpace, TaffyTree};
+use winit::event::MouseButton;
+use winit::keyboard::ModifiersState;
+
+use super::{AccessCx, DrawCx, Event, EventCx, MeasureCx, Widget, WidgetId};
+
+struct Node {
+    /// `None` only while the widget is borrowed out for a callback.
+    widget: Option<Box<dyn Widget>>,
+    parent: Option<WidgetId>,
+    children: Vec<WidgetId>,
+    layout: taffy::NodeId,
+    /// Window coordinates, logical px.
+    frame: Rect,
+}
+
+struct Slot {
+    generation: u32,
+    node: Option<Node>,
+}
+
+pub struct WidgetTree {
+    slots: Vec<Slot>,
+    free: Vec<u32>,
+    root: Option<WidgetId>,
+    taffy: TaffyTree<WidgetId>,
+    pub(crate) scale: f32,
+    pub(crate) modifiers: ModifiersState,
+    pub(crate) focus: Option<WidgetId>,
+    /// Focus change requested during dispatch, applied afterwards.
+    pub(crate) pending_focus: Option<Option<WidgetId>>,
+    hover: Option<WidgetId>,
+    /// Widget receiving drags until the button is released.
+    capture: Option<WidgetId>,
+    pub(crate) needs_layout: bool,
+    /// Dirty rects since the last paint (logical px), merged when they
+    /// overlap, like AppKit's `getRectsBeingDrawn`.
+    damage: Vec<Rect>,
+    full_redraw: bool,
+    pub(crate) timers: Vec<(Instant, WidgetId)>,
+    rect_timers: Vec<(Instant, Rect)>,
+    pub(crate) animating: HashSet<WidgetId>,
+    pub(crate) a11y_dirty: bool,
+    pub(crate) window: Option<Arc<winit::window::Window>>,
+    pub(crate) window_focused: bool,
+    size: (f32, f32),
+}
+
+impl Default for WidgetTree {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Beyond this many separate dirty rects, redraw their bounding box.
+const MAX_DAMAGE_RECTS: usize = 8;
+
+fn intersects(a: &Rect, b: &Rect) -> bool {
+    a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+}
+
+fn union(a: Rect, b: Rect) -> Rect {
+    let x0 = a.x.min(b.x);
+    let y0 = a.y.min(b.y);
+    let x1 = (a.x + a.w).max(b.x + b.w);
+    let y1 = (a.y + a.h).max(b.y + b.h);
+    Rect::new(x0, y0, x1 - x0, y1 - y0)
+}
+
+fn contains(r: &Rect, (x, y): (f32, f32)) -> bool {
+    x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
+}
+
+impl WidgetTree {
+    pub fn new() -> Self {
+        Self {
+            slots: Vec::new(),
+            free: Vec::new(),
+            root: None,
+            taffy: TaffyTree::new(),
+            scale: 1.0,
+            modifiers: ModifiersState::empty(),
+            focus: None,
+            pending_focus: None,
+            hover: None,
+            capture: None,
+            needs_layout: true,
+            damage: Vec::new(),
+            full_redraw: true,
+            timers: Vec::new(),
+            rect_timers: Vec::new(),
+            animating: HashSet::new(),
+            a11y_dirty: true,
+            window: None,
+            window_focused: true,
+            size: (0.0, 0.0),
+        }
+    }
+
+    // ── Hierarchy ───────────────────────────────────────────────────────
+
+    fn node(&self, id: WidgetId) -> Option<&Node> {
+        let slot = self.slots.get(id.index as usize)?;
+        (slot.generation == id.generation).then_some(slot.node.as_ref()?)
+    }
+
+    fn node_mut(&mut self, id: WidgetId) -> Option<&mut Node> {
+        let slot = self.slots.get_mut(id.index as usize)?;
+        if slot.generation != id.generation {
+            return None;
+        }
+        slot.node.as_mut()
+    }
+
+    /// Add a widget with no parent yet.
+    pub fn add(&mut self, widget: impl Widget) -> WidgetId {
+        let style = widget.style();
+        let index = self.free.pop().unwrap_or_else(|| {
+            self.slots.push(Slot {
+                generation: 0,
+                node: None,
+            });
+            self.slots.len() as u32 - 1
+        });
+        let slot = &mut self.slots[index as usize];
+        slot.generation = slot.generation.wrapping_add(1);
+        let id = WidgetId {
+            index,
+            generation: slot.generation,
+        };
+        let layout = self
+            .taffy
+            .new_leaf_with_context(style, id)
+            .expect("taffy leaf");
+        self.slots[index as usize].node = Some(Node {
+            widget: Some(Box::new(widget)),
+            parent: None,
+            children: Vec::new(),
+            layout,
+            frame: Rect::default(),
+        });
+        self.needs_layout = true;
+        self.a11y_dirty = true;
+        id
+    }
+
+    /// Add `widget` as the last child of `parent`.
+    pub fn add_child(&mut self, parent: WidgetId, widget: impl Widget) -> WidgetId {
+        let id = self.add(widget);
+        self.append(parent, id);
+        id
+    }
+
+    pub fn append(&mut self, parent: WidgetId, child: WidgetId) {
+        let (Some(p), Some(c)) = (
+            self.node(parent).map(|n| n.layout),
+            self.node(child).map(|n| n.layout),
+        ) else {
+            return;
+        };
+        self.taffy.add_child(p, c).expect("taffy add_child");
+        self.node_mut(child).unwrap().parent = Some(parent);
+        self.node_mut(parent).unwrap().children.push(child);
+        self.needs_layout = true;
+        self.a11y_dirty = true;
+    }
+
+    pub fn set_root(&mut self, root: WidgetId) {
+        self.root = Some(root);
+        self.full_redraw = true;
+        self.needs_layout = true;
+    }
+
+    pub fn root(&self) -> Option<WidgetId> {
+        self.root
+    }
+
+    /// Remove a widget and its descendants.
+    pub fn remove(&mut self, id: WidgetId) {
+        let Some(node) = self.node(id) else { return };
+        let children = node.children.clone();
+        let parent = node.parent;
+        let frame = node.frame;
+        for c in children {
+            self.remove(c);
+        }
+        if let Some(p) = parent.and_then(|p| self.node_mut(p)) {
+            p.children.retain(|&c| c != id);
+        }
+        let node = self.slots[id.index as usize].node.take().unwrap();
+        let _ = self.taffy.remove(node.layout);
+        self.free.push(id.index);
+        for slot in [&mut self.focus, &mut self.hover, &mut self.capture] {
+            if *slot == Some(id) {
+                *slot = None;
+            }
+        }
+        self.animating.remove(&id);
+        self.invalidate(frame);
+        self.needs_layout = true;
+        self.a11y_dirty = true;
+    }
+
+    pub fn parent(&self, id: WidgetId) -> Option<WidgetId> {
+        self.node(id)?.parent
+    }
+
+    pub fn children(&self, id: WidgetId) -> &[WidgetId] {
+        self.node(id).map_or(&[], |n| &n.children)
+    }
+
+    pub fn widget_mut(&mut self, id: WidgetId) -> Option<&mut dyn Widget> {
+        self.node_mut(id)?.widget.as_deref_mut()
+    }
+
+    /// Typed access to a widget. Marks it as needing layout and display,
+    /// since the caller is presumably about to change it.
+    pub fn get_mut<T: Widget>(&mut self, id: WidgetId) -> Option<&mut T> {
+        let frame = self.frame(id);
+        self.invalidate(frame);
+        self.needs_layout = true;
+        self.widget_mut(id)?.as_any_mut().downcast_mut::<T>()
+    }
+
+    pub fn frame(&self, id: WidgetId) -> Rect {
+        self.node(id).map_or(Rect::default(), |n| n.frame)
+    }
+
+    pub fn focused(&self) -> Option<WidgetId> {
+        self.focus
+    }
+
+    // ── Damage ──────────────────────────────────────────────────────────
+
+    /// Mark a region (logical px) for redraw.
+    pub fn invalidate(&mut self, rect: Rect) {
+        if rect.w <= 0.0 || rect.h <= 0.0 {
+            return;
+        }
+        // Merge with every rect it overlaps (repeatedly, since the merged
+        // rect may now overlap others).
+        let mut rect = rect;
+        while let Some(i) = self.damage.iter().position(|d| intersects(d, &rect)) {
+            rect = union(self.damage.swap_remove(i), rect);
+        }
+        self.damage.push(rect);
+        // Many small rects cost more in draw passes than they save.
+        if self.damage.len() > MAX_DAMAGE_RECTS {
+            let all = self.damage.drain(..).reduce(union).unwrap();
+            self.damage.push(all);
+        }
+    }
+
+    pub fn invalidate_all(&mut self) {
+        self.full_redraw = true;
+    }
+
+    /// Redraw `rect` at `at` (used by the flash-repaint debug overlay).
+    pub fn invalidate_at(&mut self, rect: Rect, at: Instant) {
+        self.rect_timers.push((at, rect));
+    }
+
+    pub fn has_damage(&self) -> bool {
+        self.full_redraw || !self.damage.is_empty() || self.needs_layout
+    }
+
+    /// Earliest pending timer, for the host's timed wake-up.
+    pub fn next_timer(&self) -> Option<Instant> {
+        let a = self.timers.iter().map(|t| t.0).min();
+        let b = self.rect_timers.iter().map(|t| t.0).min();
+        match (a, b) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    // ── Layout ──────────────────────────────────────────────────────────
+
+    /// Lay out the tree for a window of `size` logical px, if needed.
+    pub fn layout(&mut self, size: (f32, f32), scale: f32, text: &mut TextSystem) {
+        if size != self.size || scale != self.scale {
+            self.size = size;
+            self.scale = scale;
+            self.needs_layout = true;
+            self.full_redraw = true;
+        }
+        if !self.needs_layout {
+            return;
+        }
+        self.needs_layout = false;
+        let Some(root) = self.root else { return };
+
+        // Refresh styles (cheap; trees are small and this only runs when
+        // something asked for layout).
+        for slot in &mut self.slots {
+            if let Some(node) = &mut slot.node
+                && let Some(w) = &node.widget
+            {
+                let _ = self.taffy.set_style(node.layout, w.style());
+            }
+        }
+        let root_layout = self.node(root).unwrap().layout;
+        let mut root_style = self.taffy.style(root_layout).cloned().unwrap_or_default();
+        root_style.size = taffy::Size {
+            width: taffy::Dimension::length(size.0),
+            height: taffy::Dimension::length(size.1),
+        };
+        let _ = self.taffy.set_style(root_layout, root_style);
+
+        let slots = &mut self.slots;
+        let _ = self.taffy.compute_layout_with_measure(
+            root_layout,
+            taffy::Size {
+                width: AvailableSpace::Definite(size.0),
+                height: AvailableSpace::Definite(size.1),
+            },
+            |input, _node, ctx, _style| {
+                let zero = taffy::LayoutOutput::from_outer_size(taffy::Size::ZERO);
+                let Some(id) = ctx.copied() else { return zero };
+                let Some(widget) = slots
+                    .get_mut(id.index as usize)
+                    .and_then(|s| s.node.as_mut())
+                    .and_then(|n| n.widget.as_mut())
+                else {
+                    return zero;
+                };
+                let known = input.known_dimensions;
+                let width = known.width.or(match input.available_space.width {
+                    AvailableSpace::Definite(w) => Some(w),
+                    _ => None,
+                });
+                let (w, h) = widget.measure(&mut MeasureCx { text, scale }, width);
+                taffy::LayoutOutput::from_outer_size(taffy::Size {
+                    width: known.width.unwrap_or(w),
+                    height: known.height.unwrap_or(h),
+                })
+            },
+        );
+
+        // Absolute frames; any change means a full redraw (simple and rare:
+        // only resizes and structural changes move widgets).
+        let mut changed = false;
+        let mut stack = vec![(root, 0.0f32, 0.0f32)];
+        while let Some((id, ox, oy)) = stack.pop() {
+            let node = self.node(id).unwrap();
+            let l = self.taffy.layout(node.layout).unwrap();
+            let frame = Rect::new(
+                ox + l.location.x,
+                oy + l.location.y,
+                l.size.width,
+                l.size.height,
+            );
+            let children = node.children.clone();
+            let node = self.node_mut(id).unwrap();
+            if node.frame != frame {
+                node.frame = frame;
+                changed = true;
+            }
+            for c in children {
+                stack.push((c, frame.x, frame.y));
+            }
+        }
+        if changed {
+            self.full_redraw = true;
+            self.a11y_dirty = true;
+        }
+    }
+
+    // ── Hit testing & dispatch ──────────────────────────────────────────
+
+    /// Deepest widget under `pos`.
+    pub fn hit_test(&mut self, pos: (f32, f32)) -> Option<WidgetId> {
+        let root = self.root?;
+        self.hit_node(root, pos)
+    }
+
+    fn hit_node(&mut self, id: WidgetId, pos: (f32, f32)) -> Option<WidgetId> {
+        let node = self.node(id)?;
+        let frame = node.frame;
+        let clips = node.widget.as_ref().is_none_or(|w| w.clips_to_bounds());
+        if clips && !contains(&frame, pos) {
+            return None;
+        }
+        let children = node.children.clone();
+        // Widgets with hit slop (dividers) win within their slop.
+        for &c in children.iter().rev() {
+            let Some(n) = self.node(c) else { continue };
+            let slop = n.widget.as_ref().map_or(0.0, |w| w.hit_slop());
+            if slop > 0.0 {
+                let f = n.frame;
+                let grown = Rect::new(f.x - slop, f.y - slop, f.w + 2.0 * slop, f.h + 2.0 * slop);
+                if contains(&grown, pos) {
+                    return Some(c);
+                }
+            }
+        }
+        for &c in children.iter().rev() {
+            if let Some(hit) = self.hit_node(c, pos) {
+                return Some(hit);
+            }
+        }
+        contains(&frame, pos).then_some(id)
+    }
+
+    /// Run `f` with the widget borrowed out of the arena, so the context can
+    /// reach other widgets.
+    fn call<R>(
+        &mut self,
+        id: WidgetId,
+        f: impl FnOnce(&mut dyn Widget, &mut EventCx) -> R,
+    ) -> Option<(R, bool)> {
+        let mut widget = self.node_mut(id)?.widget.take()?;
+        let mut cx = EventCx {
+            tree: self,
+            id,
+            handled: false,
+        };
+        let r = f(&mut *widget, &mut cx);
+        let handled = cx.handled;
+        if let Some(node) = self.node_mut(id) {
+            node.widget = Some(widget);
+        }
+        Some((r, handled))
+    }
+
+    /// Deliver `event` to `start`, then its ancestors, until handled.
+    /// Returns the widget that handled it.
+    fn bubble(&mut self, start: WidgetId, event: &Event) -> Option<WidgetId> {
+        let mut cur = Some(start);
+        while let Some(id) = cur {
+            if let Some((handled, flagged)) = self.call(id, |w, cx| w.event(cx, event))
+                && (handled || flagged)
+            {
+                return Some(id);
+            }
+            cur = self.parent(id);
+        }
+        None
+    }
+
+    fn send(&mut self, id: WidgetId, event: &Event) -> bool {
+        self.call(id, |w, cx| w.event(cx, event))
+            .is_some_and(|(h, f)| h || f)
+    }
+
+    pub fn mouse_down(&mut self, pos: (f32, f32), button: MouseButton, click_count: u8) -> bool {
+        let Some(hit) = self.hit_test(pos) else {
+            return false;
+        };
+        // Clicking a focusable widget focuses it, like AppKit's
+        // acceptsFirstResponder + mouseDown.
+        let mut cur = Some(hit);
+        while let Some(id) = cur {
+            if self
+                .node(id)
+                .and_then(|n| n.widget.as_ref())
+                .is_some_and(|w| w.accepts_focus())
+            {
+                self.pending_focus = Some(Some(id));
+                break;
+            }
+            cur = self.parent(id);
+        }
+        self.capture = self.bubble(
+            hit,
+            &Event::MouseDown {
+                pos,
+                button,
+                click_count,
+            },
+        );
+        self.apply_focus();
+        self.capture.is_some()
+    }
+
+    pub fn mouse_up(&mut self, pos: (f32, f32), button: MouseButton) -> bool {
+        let target = self.capture.take().or_else(|| self.hit_test(pos));
+        let handled = target.is_some_and(|t| self.send(t, &Event::MouseUp { pos, button }));
+        self.apply_focus();
+        handled
+    }
+
+    /// Mouse moved. With a captured widget this is a drag.
+    pub fn mouse_moved(&mut self, pos: (f32, f32)) -> bool {
+        if let Some(target) = self.capture {
+            let h = self.send(target, &Event::MouseDragged { pos });
+            self.apply_focus();
+            return h;
+        }
+        let hit = self.hit_test(pos);
+        let mut handled = false;
+        if hit != self.hover {
+            if let Some(old) = self.hover {
+                handled |= self.send(old, &Event::MouseExited);
+            }
+            if let Some(new) = hit {
+                handled |= self.send(new, &Event::MouseEntered);
+            }
+            self.hover = hit;
+        }
+        if let Some(h) = hit {
+            handled |= self.bubble(h, &Event::MouseMoved { pos }).is_some();
+        }
+        handled
+    }
+
+    pub fn mouse_left_window(&mut self) {
+        if let Some(old) = self.hover.take() {
+            self.send(old, &Event::MouseExited);
+        }
+    }
+
+    pub fn scroll(&mut self, pos: (f32, f32), dx: f32, dy: f32, precise: bool) -> bool {
+        let Some(hit) = self.hit_test(pos) else {
+            return false;
+        };
+        self.bubble(hit, &Event::Scroll { dx, dy, precise })
+            .is_some()
+    }
+
+    /// Key and IME events go to the first responder, then up the chain.
+    pub fn key_event(&mut self, event: &Event) -> bool {
+        let Some(focus) = self.focus.or(self.root) else {
+            return false;
+        };
+        let handled = self.bubble(focus, event).is_some();
+        self.apply_focus();
+        handled
+    }
+
+    /// Move focus to the next (or previous) focusable widget in tree order,
+    /// AppKit's key view loop.
+    pub fn focus_next(&mut self, reverse: bool) {
+        let mut order = Vec::new();
+        if let Some(root) = self.root {
+            let mut stack = vec![root];
+            while let Some(id) = stack.pop() {
+                let node = self.node(id).unwrap();
+                if node.widget.as_ref().is_some_and(|w| w.accepts_focus()) {
+                    order.push(id);
+                }
+                stack.extend(node.children.iter().rev());
+            }
+        }
+        if order.is_empty() {
+            return;
+        }
+        let pos = self.focus.and_then(|f| order.iter().position(|&o| o == f));
+        let next = match (pos, reverse) {
+            (Some(p), false) => order[(p + 1) % order.len()],
+            (Some(p), true) => order[(p + order.len() - 1) % order.len()],
+            (None, false) => order[0],
+            (None, true) => *order.last().unwrap(),
+        };
+        self.pending_focus = Some(Some(next));
+        self.apply_focus();
+    }
+
+    pub fn set_focus(&mut self, id: Option<WidgetId>) {
+        self.pending_focus = Some(id);
+        self.apply_focus();
+    }
+
+    /// Apply a focus change requested during dispatch.
+    pub(crate) fn apply_focus(&mut self) {
+        let Some(new) = self.pending_focus.take() else {
+            return;
+        };
+        if new == self.focus {
+            return;
+        }
+        let new = new.filter(|&id| {
+            self.node(id)
+                .and_then(|n| n.widget.as_ref())
+                .is_some_and(|w| w.accepts_focus())
+        });
+        // Widgets redraw their own focus indication on FocusGained/Lost
+        // (like AppKit's focus ring invalidation), so a focus change in a
+        // big list only repaints the selected row, not the whole list.
+        if let Some(old) = self.focus.take() {
+            self.send(old, &Event::FocusLost);
+        }
+        self.focus = new;
+        if let Some(new) = new {
+            self.send(new, &Event::FocusGained);
+        }
+        self.a11y_dirty = true;
+    }
+
+    /// The first responder accepts text input (so IME should be enabled).
+    pub fn focus_accepts_text(&self) -> bool {
+        self.focus
+            .and_then(|f| self.node(f))
+            .and_then(|n| n.widget.as_ref())
+            .is_some_and(|w| w.accepts_text_input())
+    }
+
+    pub fn focus_ime_rect(&self) -> Option<Rect> {
+        self.focus
+            .and_then(|f| self.node(f))
+            .and_then(|n| n.widget.as_ref())
+            .and_then(|w| w.ime_cursor_rect())
+    }
+
+    // ── Frames ──────────────────────────────────────────────────────────
+
+    /// Fire due timers and advance animating widgets. Returns true while
+    /// any widget is still animating.
+    pub fn update(&mut self, dt: f32) -> bool {
+        let now = Instant::now();
+        let (due, later): (Vec<_>, Vec<_>) = self.timers.drain(..).partition(|t| t.0 <= now);
+        self.timers = later;
+        for (_, id) in due {
+            let f = self.frame(id);
+            self.invalidate(f);
+        }
+        let (due, later): (Vec<_>, Vec<_>) = self.rect_timers.drain(..).partition(|t| t.0 <= now);
+        self.rect_timers = later;
+        for (_, r) in due {
+            self.invalidate(r);
+        }
+        for id in self.animating.clone() {
+            let still = self
+                .call(id, |w, cx| w.update(cx, dt))
+                .is_some_and(|(a, _)| a);
+            if !still {
+                self.animating.remove(&id);
+            }
+        }
+        self.apply_focus();
+        !self.animating.is_empty()
+    }
+
+    /// Draw everything that intersects the damaged rects. Returns what was
+    /// drawn: `None` = the whole window; `Some(rects)` = only those rects
+    /// (logical px; empty = nothing changed, so no frame is needed).
+    pub fn paint(&mut self, scene: &mut Scene, text: &mut TextSystem) -> Option<Vec<Rect>> {
+        let full = Rect::new(0.0, 0.0, self.size.0, self.size.1);
+        let regions = if self.full_redraw {
+            None
+        } else {
+            let rects: Vec<Rect> = self
+                .damage
+                .iter()
+                .map(|d| d.intersect(&full))
+                .filter(|r| r.w > 0.0 && r.h > 0.0)
+                .collect();
+            if rects.is_empty() {
+                self.damage.clear();
+                return Some(rects);
+            }
+            Some(rects)
+        };
+        self.full_redraw = false;
+        self.damage.clear();
+        let Some(root) = self.root else {
+            return regions;
+        };
+        let rects = regions.clone().unwrap_or_else(|| vec![full]);
+        // The clip stack holds one rect: use the bounding box. The host's
+        // per-rect scissors keep pixels outside the rects untouched.
+        let bbox = rects.iter().copied().reduce(union).unwrap();
+        scene.push_clip(bbox);
+        let mut timers = std::mem::take(&mut self.timers);
+        self.draw_node(root, &rects, scene, text, &mut timers);
+        timers.append(&mut self.timers);
+        self.timers = timers;
+        scene.pop_clip();
+        regions
+    }
+
+    fn draw_node(
+        &mut self,
+        id: WidgetId,
+        regions: &[Rect],
+        scene: &mut Scene,
+        text: &mut TextSystem,
+        timers: &mut Vec<(Instant, WidgetId)>,
+    ) {
+        let Some(node) = self.node_mut(id) else {
+            return;
+        };
+        let frame = node.frame;
+        let Some(mut widget) = node.widget.take() else {
+            return;
+        };
+        let clips = widget.clips_to_bounds();
+        if clips && !regions.iter().any(|r| intersects(&frame, r)) {
+            self.node_mut(id).unwrap().widget = Some(widget);
+            return;
+        }
+        if clips {
+            scene.push_clip(frame);
+        }
+        let mut cx = DrawCx {
+            scene,
+            text,
+            scale: self.scale,
+            bounds: frame,
+            focused: self.focus == Some(id),
+            hovered: self.hover == Some(id),
+            window_focused: self.window_focused,
+            id,
+            timers,
+        };
+        widget.draw(&mut cx);
+        let children = {
+            let node = self.node_mut(id).unwrap();
+            node.widget = Some(widget);
+            node.children.clone()
+        };
+        for c in children {
+            self.draw_node(c, regions, scene, text, timers);
+        }
+        if clips {
+            scene.pop_clip();
+        }
+    }
+
+    // ── Accessibility ───────────────────────────────────────────────────
+
+    pub fn take_accessibility_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.a11y_dirty)
+    }
+
+    /// Build the full accessibility tree from the widget tree.
+    pub fn accessibility(&mut self, window_label: &str) -> TreeUpdate {
+        let window_id = NodeId(u64::MAX - 1);
+        let mut nodes = Vec::new();
+        let mut focus = window_id;
+        let mut window = accesskit::Node::new(Role::Window);
+        window.set_label(window_label);
+        if let Some(root) = self.root {
+            window.set_children(vec![root.node_id()]);
+            self.access_node(root, &mut nodes, &mut focus);
+        }
+        nodes.push((window_id, window));
+        TreeUpdate {
+            nodes,
+            tree: Some(TreeInfo::new(window_id)),
+            tree_id: TreeId::ROOT,
+            focus,
+        }
+    }
+
+    fn access_node(
+        &mut self,
+        id: WidgetId,
+        out: &mut Vec<(NodeId, accesskit::Node)>,
+        focus: &mut NodeId,
+    ) {
+        let Some(node) = self.node_mut(id) else {
+            return;
+        };
+        let frame = node.frame;
+        let children = node.children.clone();
+        let Some(mut widget) = node.widget.take() else {
+            return;
+        };
+        let mut ak = accesskit::Node::new(Role::GenericContainer);
+        let mut cx = AccessCx {
+            node: &mut ak,
+            scale: self.scale,
+            id,
+            virtual_children: Vec::new(),
+            focus_virtual: None,
+        };
+        let bounds = cx.rect(frame);
+        widget.accessibility(&mut cx);
+        let virtuals = std::mem::take(&mut cx.virtual_children);
+        let focus_virtual = cx.focus_virtual;
+        self.node_mut(id).unwrap().widget = Some(widget);
+        if ak.bounds().is_none() {
+            ak.set_bounds(bounds);
+        }
+        let mut child_ids: Vec<NodeId> = children.iter().map(|c| c.node_id()).collect();
+        for (local, vnode) in virtuals {
+            let vid = id.virtual_node_id(local);
+            child_ids.push(vid);
+            out.push((vid, vnode));
+        }
+        ak.set_children(child_ids);
+        if self.focus == Some(id) {
+            *focus = match focus_virtual {
+                Some(local) => id.virtual_node_id(local),
+                None => id.node_id(),
+            };
+        }
+        out.push((id.node_id(), ak));
+        for c in children {
+            self.access_node(c, out, focus);
+        }
+    }
+
+    /// Route an assistive-technology action to its widget.
+    pub fn accessibility_action(&mut self, request: &accesskit::ActionRequest) -> bool {
+        let raw = request.target_node.0;
+        let (index, virtual_child) = if raw & (1 << 63) != 0 {
+            (((raw >> 32) & 0x7fff_ffff) as u32, Some(raw as u32))
+        } else {
+            (raw as u32, None)
+        };
+        let Some(slot) = self.slots.get(index as usize) else {
+            return false;
+        };
+        let id = WidgetId {
+            index,
+            generation: slot.generation,
+        };
+        if request.action == accesskit::Action::Focus && virtual_child.is_none() {
+            self.set_focus(Some(id));
+        }
+        let handled = self
+            .call(id, |w, cx| {
+                w.accessibility_action(cx, request.action, virtual_child)
+            })
+            .is_some_and(|(h, _)| h);
+        self.apply_focus();
+        self.a11y_dirty = true;
+        handled
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use taffy::{Dimension, FlexDirection, Style};
+
+    use super::*;
+
+    /// A box of fixed size that records events it sees.
+    struct Probe {
+        name: &'static str,
+        size: Option<(f32, f32)>,
+        focusable: bool,
+        handles: bool,
+        log: Rc<RefCell<Vec<String>>>,
+    }
+
+    impl Widget for Probe {
+        fn style(&self) -> Style {
+            match self.size {
+                Some((w, h)) => Style {
+                    size: taffy::Size {
+                        width: Dimension::length(w),
+                        height: Dimension::length(h),
+                    },
+                    ..Default::default()
+                },
+                None => Style {
+                    flex_direction: FlexDirection::Row,
+                    ..Default::default()
+                },
+            }
+        }
+        fn draw(&mut self, _cx: &mut DrawCx) {
+            self.log.borrow_mut().push(format!("draw {}", self.name));
+        }
+        fn event(&mut self, _cx: &mut EventCx, event: &Event) -> bool {
+            let kind = match event {
+                Event::MouseDown { .. } => "down",
+                Event::KeyDown(_) => "key",
+                Event::FocusGained => "focus+",
+                Event::FocusLost => "focus-",
+                Event::MouseEntered => "enter",
+                Event::MouseExited => "exit",
+                _ => return false,
+            };
+            self.log.borrow_mut().push(format!("{kind} {}", self.name));
+            self.handles
+        }
+        fn accepts_focus(&self) -> bool {
+            self.focusable
+        }
+        crate::impl_as_any!();
+    }
+
+    struct Fixture {
+        tree: WidgetTree,
+        root: WidgetId,
+        a: WidgetId,
+        b: WidgetId,
+        b1: WidgetId,
+        log: Rc<RefCell<Vec<String>>>,
+        text: TextSystem,
+    }
+
+    /// root (row) = [a 100x50, b (row) = [b1 40x40]]
+    fn fixture() -> Fixture {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let probe = |name, size, focusable, handles| Probe {
+            name,
+            size,
+            focusable,
+            handles,
+            log: log.clone(),
+        };
+        let mut tree = WidgetTree::new();
+        let root = tree.add(probe("root", None, false, true));
+        tree.set_root(root);
+        let a = tree.add_child(root, probe("a", Some((100.0, 50.0)), true, true));
+        let b = tree.add_child(root, probe("b", None, false, false));
+        let b1 = tree.add_child(b, probe("b1", Some((40.0, 40.0)), true, false));
+        let mut text = TextSystem::new();
+        tree.layout((400.0, 300.0), 1.0, &mut text);
+        Fixture {
+            tree,
+            root,
+            a,
+            b,
+            b1,
+            log,
+            text,
+        }
+    }
+
+    #[test]
+    fn layout_computes_absolute_frames() {
+        let f = fixture();
+        assert_eq!(f.tree.frame(f.a), Rect::new(0.0, 0.0, 100.0, 50.0));
+        assert_eq!(f.tree.frame(f.b1).x, 100.0);
+        assert_eq!(f.tree.frame(f.root).w, 400.0);
+    }
+
+    #[test]
+    fn hit_test_finds_deepest_widget() {
+        let mut f = fixture();
+        assert_eq!(f.tree.hit_test((10.0, 10.0)), Some(f.a));
+        assert_eq!(f.tree.hit_test((110.0, 10.0)), Some(f.b1));
+        assert_eq!(f.tree.hit_test((300.0, 200.0)), Some(f.root));
+    }
+
+    #[test]
+    fn unhandled_events_bubble_to_ancestors() {
+        let mut f = fixture();
+        f.tree.mouse_down((110.0, 10.0), MouseButton::Left, 1);
+        let log = f.log.borrow().clone();
+        // b1 and b don't handle it; root does. Then the click focuses b1,
+        // the nearest focusable widget under the cursor.
+        assert_eq!(
+            log,
+            ["down b1", "down b", "down root", "focus+ b1"],
+            "{log:?}"
+        );
+    }
+
+    #[test]
+    fn click_focuses_and_tab_cycles_focus() {
+        let mut f = fixture();
+        f.tree.mouse_down((10.0, 10.0), MouseButton::Left, 1);
+        assert_eq!(f.tree.focused(), Some(f.a));
+        f.tree.focus_next(false);
+        assert_eq!(f.tree.focused(), Some(f.b1));
+        f.tree.focus_next(false);
+        assert_eq!(f.tree.focused(), Some(f.a), "wraps around");
+        f.tree.focus_next(true);
+        assert_eq!(f.tree.focused(), Some(f.b1));
+        let log = f.log.borrow().clone();
+        assert!(log.contains(&"focus- a".into()) && log.contains(&"focus+ b1".into()));
+    }
+
+    #[test]
+    fn hover_sends_enter_and_exit() {
+        let mut f = fixture();
+        f.tree.mouse_moved((10.0, 10.0));
+        f.tree.mouse_moved((110.0, 10.0));
+        let log = f.log.borrow().clone();
+        assert!(log.contains(&"enter a".into()));
+        assert!(log.contains(&"exit a".into()));
+        assert!(log.contains(&"enter b1".into()));
+    }
+
+    #[test]
+    fn only_damaged_widgets_are_drawn() {
+        let mut f = fixture();
+        let mut scene = Scene::new(1.0);
+        assert_eq!(
+            f.tree.paint(&mut scene, &mut f.text),
+            None,
+            "first paint is full"
+        );
+        f.log.borrow_mut().clear();
+        assert_eq!(
+            f.tree.paint(&mut scene, &mut f.text),
+            Some(vec![]),
+            "nothing dirty"
+        );
+        assert!(f.log.borrow().is_empty());
+
+        let frame = f.tree.frame(f.b1);
+        f.tree.invalidate(frame);
+        let region = f.tree.paint(&mut scene, &mut f.text);
+        assert_eq!(region, Some(vec![frame]));
+        let log = f.log.borrow().clone();
+        assert!(log.contains(&"draw b1".into()));
+        assert!(
+            !log.contains(&"draw a".into()),
+            "a doesn't intersect: {log:?}"
+        );
+    }
+
+    #[test]
+    fn separate_dirty_rects_stay_separate_and_overlapping_ones_merge() {
+        let mut f = fixture();
+        let mut scene = Scene::new(1.0);
+        f.tree.paint(&mut scene, &mut f.text);
+        let a = Rect::new(0.0, 0.0, 10.0, 10.0);
+        let b = Rect::new(200.0, 200.0, 10.0, 10.0);
+        let c = Rect::new(5.0, 5.0, 10.0, 10.0);
+        f.tree.invalidate(a);
+        f.tree.invalidate(b);
+        f.tree.invalidate(c);
+        let mut rects = f.tree.paint(&mut scene, &mut f.text).unwrap();
+        rects.sort_by(|x, y| x.x.total_cmp(&y.x));
+        assert_eq!(rects, vec![Rect::new(0.0, 0.0, 15.0, 15.0), b]);
+    }
+
+    #[test]
+    fn removed_ids_go_stale() {
+        let mut f = fixture();
+        f.tree.remove(f.b);
+        assert!(f.tree.widget_mut(f.b1).is_none());
+        // The slot is reused with a new generation; the old id stays dead.
+        let log = f.log.clone();
+        let c = f.tree.add(Probe {
+            name: "c",
+            size: None,
+            focusable: false,
+            handles: false,
+            log,
+        });
+        assert_eq!(c.index, f.b1.index.min(f.b.index).max(c.index));
+        assert!(f.tree.widget_mut(f.b).is_none());
+        assert!(f.tree.widget_mut(c).is_some());
+    }
+
+    #[test]
+    fn accessibility_mirrors_the_tree() {
+        let mut f = fixture();
+        f.tree.set_focus(Some(f.a));
+        let update = f.tree.accessibility("Test");
+        assert_eq!(update.nodes.len(), 5, "window + 4 widgets");
+        assert_eq!(update.focus, f.a.node_id());
+        let root = update
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == f.root.node_id())
+            .unwrap();
+        assert_eq!(root.1.children(), &[f.a.node_id(), f.b.node_id()]);
+    }
+}

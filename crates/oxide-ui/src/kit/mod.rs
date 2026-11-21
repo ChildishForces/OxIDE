@@ -1,0 +1,339 @@
+//! `kit`: an AppKit-style retained widget framework (ADR 0001, D-044).
+//!
+//! - Widgets live in a [`WidgetTree`] arena, addressed by [`WidgetId`].
+//! - Layout is flexbox/grid via taffy ([`Widget::style`], [`Widget::measure`]).
+//! - [`Widget::draw`] is `drawRect`: immediate-mode drawing into the scene,
+//!   called only for widgets that intersect the damaged region.
+//! - Input follows AppKit's responder chain: keys and IME go to the first
+//!   responder and bubble to ancestors; mouse events go to the widget under
+//!   the cursor (bubbling until handled), which then captures the drag.
+//! - `set_needs_display` marks a widget's frame dirty; only the union of
+//!   dirty rects is redrawn into a persistent back buffer (docs/ui-kit.md).
+//! - Accessibility nodes are derived from widgets, 1:1.
+
+mod tree;
+pub mod widgets;
+mod window;
+
+use std::any::Any;
+use std::time::Instant;
+
+pub use taffy;
+pub use tree::WidgetTree;
+pub use window::{KitWindow, WindowDelegate};
+
+use oxide_render::{Rect, Scene, TextSystem};
+use winit::event::{Ime, KeyEvent, MouseButton};
+use winit::keyboard::ModifiersState;
+
+/// Stable handle to a widget. Generations make stale ids harmless.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct WidgetId {
+    pub(crate) index: u32,
+    pub(crate) generation: u32,
+}
+
+impl WidgetId {
+    pub(crate) fn node_id(self) -> accesskit::NodeId {
+        accesskit::NodeId(((self.generation as u64) << 32) | self.index as u64)
+    }
+
+    /// Id for the `local`-th virtual accessibility child of this widget
+    /// (e.g. a row of a virtualized list).
+    pub(crate) fn virtual_node_id(self, local: u32) -> accesskit::NodeId {
+        accesskit::NodeId((1 << 63) | ((self.index as u64) << 32) | local as u64)
+    }
+}
+
+/// Input delivered to widgets. Positions are window coordinates in logical
+/// px; compare with `cx.bounds()`.
+#[derive(Clone, Debug)]
+pub enum Event {
+    MouseDown {
+        pos: (f32, f32),
+        button: MouseButton,
+        click_count: u8,
+    },
+    MouseUp {
+        pos: (f32, f32),
+        button: MouseButton,
+    },
+    /// Mouse moved with a button held; delivered to the widget that
+    /// handled the `MouseDown`.
+    MouseDragged {
+        pos: (f32, f32),
+    },
+    MouseMoved {
+        pos: (f32, f32),
+    },
+    MouseEntered,
+    MouseExited,
+    /// Logical px; positive `dy` scrolls content up (towards the end).
+    Scroll {
+        dx: f32,
+        dy: f32,
+        precise: bool,
+    },
+    KeyDown(KeyEvent),
+    Ime(Ime),
+    /// Became / stopped being first responder. Redraw whatever shows
+    /// focus (focus ring, selection color); the tree doesn't do it for you.
+    FocusGained,
+    FocusLost,
+}
+
+/// Everything a widget may need while handling an event or updating.
+pub struct EventCx<'a> {
+    pub(crate) tree: &'a mut WidgetTree,
+    pub(crate) id: WidgetId,
+    pub(crate) handled: bool,
+}
+
+impl EventCx<'_> {
+    pub fn id(&self) -> WidgetId {
+        self.id
+    }
+
+    pub fn bounds(&self) -> Rect {
+        self.tree.frame(self.id)
+    }
+
+    pub fn scale(&self) -> f32 {
+        self.tree.scale
+    }
+
+    pub fn modifiers(&self) -> ModifiersState {
+        self.tree.modifiers
+    }
+
+    pub fn is_focused(&self) -> bool {
+        self.tree.focus == Some(self.id)
+    }
+
+    /// Redraw this widget's frame.
+    pub fn set_needs_display(&mut self) {
+        let f = self.bounds();
+        self.tree.invalidate(f);
+    }
+
+    /// Redraw part of the window (logical px), e.g. just a caret.
+    pub fn set_needs_display_in(&mut self, rect: Rect) {
+        self.tree.invalidate(rect);
+    }
+
+    pub fn set_needs_layout(&mut self) {
+        self.tree.needs_layout = true;
+    }
+
+    /// Become first responder (if this widget accepts focus).
+    pub fn request_focus(&mut self) {
+        self.tree.pending_focus = Some(Some(self.id));
+    }
+
+    /// Mark this widget's frame dirty at `at` (caret blink etc.).
+    pub fn set_needs_display_at(&mut self, at: Instant) {
+        self.tree.timers.push((at, self.id));
+    }
+
+    /// Call [`Widget::update`] every frame until it returns false.
+    pub fn request_animation(&mut self) {
+        self.tree.animating.insert(self.id);
+    }
+
+    /// The accessibility tree should be rebuilt after this frame.
+    pub fn accessibility_changed(&mut self) {
+        self.tree.a11y_dirty = true;
+    }
+
+    /// Another widget, for target/action style wiring (the widget currently
+    /// handling the event is not reachable this way).
+    pub fn widget_mut<T: Widget>(&mut self, id: WidgetId) -> Option<&mut T> {
+        let w = self.tree.widget_mut(id)?;
+        if w.as_any_mut().is::<T>() {
+            // Mark the target dirty: it's about to change.
+            let f = self.tree.frame(id);
+            self.tree.invalidate(f);
+            self.tree.widget_mut(id)?.as_any_mut().downcast_mut::<T>()
+        } else {
+            None
+        }
+    }
+
+    /// Stop the event bubbling further up the responder chain.
+    pub fn set_handled(&mut self) {
+        self.handled = true;
+    }
+
+    pub fn window(&self) -> Option<&winit::window::Window> {
+        self.tree.window.as_deref()
+    }
+}
+
+/// Drawing context: `drawRect`'s graphics context.
+pub struct DrawCx<'a> {
+    pub scene: &'a mut Scene,
+    pub text: &'a mut TextSystem,
+    pub scale: f32,
+    pub(crate) bounds: Rect,
+    pub(crate) focused: bool,
+    pub(crate) hovered: bool,
+    pub(crate) window_focused: bool,
+    pub(crate) id: WidgetId,
+    pub(crate) timers: &'a mut Vec<(Instant, WidgetId)>,
+}
+
+impl DrawCx<'_> {
+    pub fn bounds(&self) -> Rect {
+        self.bounds
+    }
+
+    /// This widget is the first responder.
+    pub fn is_focused(&self) -> bool {
+        self.focused
+    }
+
+    pub fn is_hovered(&self) -> bool {
+        self.hovered
+    }
+
+    pub fn is_window_focused(&self) -> bool {
+        self.window_focused
+    }
+
+    /// Redraw this widget at `at` (e.g. the next caret blink phase).
+    pub fn set_needs_display_at(&mut self, at: Instant) {
+        if !self.timers.contains(&(at, self.id)) {
+            self.timers.push((at, self.id));
+        }
+    }
+}
+
+/// Context for intrinsic-size measurement.
+pub struct MeasureCx<'a> {
+    pub text: &'a mut TextSystem,
+    pub scale: f32,
+}
+
+/// Accessibility node construction.
+pub struct AccessCx<'a> {
+    pub node: &'a mut accesskit::Node,
+    pub scale: f32,
+    pub(crate) id: WidgetId,
+    pub(crate) virtual_children: Vec<(u32, accesskit::Node)>,
+    pub(crate) focus_virtual: Option<u32>,
+}
+
+impl AccessCx<'_> {
+    /// Physical-px accesskit rect for a logical rect.
+    pub fn rect(&self, r: Rect) -> accesskit::Rect {
+        accesskit::Rect {
+            x0: (r.x * self.scale) as f64,
+            y0: (r.y * self.scale) as f64,
+            x1: ((r.x + r.w) * self.scale) as f64,
+            y1: ((r.y + r.h) * self.scale) as f64,
+        }
+    }
+
+    /// Expose a child that isn't a widget (a list row, a tree item).
+    /// `local` must be stable for the same logical item.
+    pub fn add_virtual_child(&mut self, local: u32, node: accesskit::Node) {
+        self.virtual_children.push((local, node));
+    }
+
+    /// When this widget is focused, report this virtual child as focused.
+    pub fn set_virtual_focus(&mut self, local: u32) {
+        self.focus_virtual = Some(local);
+    }
+
+    pub fn virtual_node_id(&self, local: u32) -> accesskit::NodeId {
+        self.id.virtual_node_id(local)
+    }
+}
+
+/// An AppKit-style view. Only `draw` is required.
+pub trait Widget: Any {
+    /// Layout style (size, flex, padding…). Called when layout is needed.
+    fn style(&self) -> taffy::Style {
+        taffy::Style::default()
+    }
+
+    /// Intrinsic content size for leaf widgets (logical px). `width` is the
+    /// available width, if known.
+    fn measure(&mut self, cx: &mut MeasureCx, width: Option<f32>) -> (f32, f32) {
+        let _ = (cx, width);
+        (0.0, 0.0)
+    }
+
+    /// Draw within `cx.bounds()`. Called only when the widget intersects the
+    /// region being redrawn; everything outside that region is clipped.
+    fn draw(&mut self, cx: &mut DrawCx);
+
+    /// Handle an event; return true if handled (stops bubbling).
+    fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
+        let _ = (cx, event);
+        false
+    }
+
+    /// Advance animations; called each frame after `cx.request_animation()`
+    /// until it returns false.
+    fn update(&mut self, cx: &mut EventCx, dt: f32) -> bool {
+        let _ = (cx, dt);
+        false
+    }
+
+    /// Can become first responder (keyboard focus, Tab loop).
+    fn accepts_focus(&self) -> bool {
+        false
+    }
+
+    /// Accepts text input while focused (enables IME).
+    fn accepts_text_input(&self) -> bool {
+        false
+    }
+
+    /// Where the IME candidate window should go (logical px).
+    fn ime_cursor_rect(&self) -> Option<Rect> {
+        None
+    }
+
+    /// Clip children (and this widget's drawing) to the frame.
+    fn clips_to_bounds(&self) -> bool {
+        true
+    }
+
+    /// Extra px around the frame that still hit-tests to this widget, and
+    /// takes priority over siblings (e.g. a 1 px split divider).
+    fn hit_slop(&self) -> f32 {
+        0.0
+    }
+
+    /// Fill in this widget's accessibility node (role defaults to
+    /// `GenericContainer`; bounds and children are filled in for you).
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        let _ = cx;
+    }
+
+    /// An assistive-technology action on this widget, or on one of its
+    /// virtual children (`virtual_child = Some(local)`).
+    fn accessibility_action(
+        &mut self,
+        cx: &mut EventCx,
+        action: accesskit::Action,
+        virtual_child: Option<u32>,
+    ) -> bool {
+        let _ = (cx, action, virtual_child);
+        false
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any;
+}
+
+/// Implements `as_any_mut` for a widget type.
+#[macro_export]
+macro_rules! impl_as_any {
+    () => {
+        fn as_any_mut(&mut self) -> &mut dyn ::std::any::Any {
+            self
+        }
+    };
+}

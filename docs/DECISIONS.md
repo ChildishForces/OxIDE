@@ -329,6 +329,50 @@ This is how rust-analyzer's main loop relates to its client. Typing latency then
   - a SwiftUI-style declarative layer for simple views later.
 - **Chosen for:** developer experience (Chris knows AppKit well) and energy, since only changed regions redraw.
 
+### D-045 · `kit` core implementation choices
+Full walkthrough in `docs/ui-kit.md`.
+- **Arena with generational `WidgetId`s.** During a callback the widget is *taken out* of its slot, so `EventCx::widget_mut` can reach other widgets safely: target/action without `Rc<RefCell>`.
+- **Responder chain:**
+  - keys and IME bubble from the first responder to its ancestors, then to `WindowDelegate::key_down`;
+  - a mouse-down bubbles from the hit widget, and whichever widget handles it captures the drag;
+  - clicking focuses the nearest focusable ancestor;
+  - Tab and Shift-Tab walk the key-view loop in tree order.
+- **Widgets own their focus redraw.** The tree doesn't invalidate whole frames on focus changes. Doing so made a click in the 100k-row list repaint the entire list; now only the selected row repaints.
+- **Damage is a list of rects**, like AppKit's `getRectsBeingDrawn`:
+  - overlapping rects merge, and beyond 8 rects they collapse to a bounding box;
+  - the scene is built only for widgets that intersect a rect, under the rects' bounding-box clip;
+  - the renderer draws one scissor pass per rect.
+- **Persistent back buffer** (`View::retained_backbuffer`):
+  - damage is rendered with `LoadOp::Load` and then copied whole into the swapchain image;
+  - with no damage there's no render and no present.
+- **Hit slop:** `Widget::hit_slop` gives the 1 px split divider a 6 px grab strip that takes priority over its neighbours.
+- **Debug:** Cmd+Shift+F flashes repainted regions, like Quartz Debug.
+
+### D-046 · Occlusion polling must not request redraws from `about_to_wait` (fixes D-022)
+- **The bug:** D-022's "poll at 10 Hz while occluded" called `request_redraw()` in `about_to_wait`. winit delivers that immediately, ignoring `WaitUntil`, so a hidden window (for example with the screen locked) **spun at 100% CPU**.
+- **Fixed** by requesting the retry from `new_events` only when the cause is `ResumeTimeReached`.
+- **Measured** with the screen locked: 0.06 s of CPU per 8 s.
+- Every binary built before this fix still has the bug, so `cargo build --workspace` after pulling.
+
+### D-047 · Dirty rects: correct and precise; idle CPU unchanged (fixed per-frame overhead dominates)
+**Correctness.** `kit-spike --verify-partial` does three things:
+1. renders a full frame;
+2. interacts through the real event paths: selects a row, hovers another, types into the focused field;
+3. re-renders only the damage over the old frame and compares it with a from-scratch render.
+
+The result is **0 differing pixels of 3.6M**. Damage was 4 rects covering **4.5% of the window**: two list rows, the path label and the field.
+
+**Idle with the caret blinking:**
+- 2 repaints a second, each about 0.9% of the window.
+- CPU is about **0.7%**, the same as the full-repaint editor demo (0.7%).
+- The cost of a blink frame is dominated by fixed overhead: the event-loop wake-up, acquiring the swapchain image, a **full 14.6 MB back-buffer copy**, present, and the compositor. Drawing is no longer the cost.
+- The GPU now shades about 1% of the pixels per blink instead of 100%, which should show up as GPU energy rather than CPU time.
+
+**Next steps:**
+- measure energy with `sudo powermetrics --samplers gpu_power,cpu_power`, which Chris needs to run;
+- remove the full copy, for example with a `CAMetalLayer` that keeps its contents (`presentsWithTransaction` / platform layer), as Core Animation does for AppKit, or by blinking the caret in a separate small layer;
+- for caret blink specifically, a GPU-composited caret layer would avoid scene work altogether.
+
 ---
 
 ## Plugins (spike 5)
@@ -453,6 +497,9 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - [x] Windowed `ui-spike --bench` at 120 Hz
 - [ ] Live verification: Japanese/Pinyin input method, VoiceOver / Accessibility Inspector (needs Chris, or Accessibility permission for the terminal)
 - [x] Framework-model ADR: AppKit-style retained widgets (ADR 0001, D-044)
+- [x] `kit` core + basic widgets + dirty-rect redraw, pixel-verified (D-045, D-047)
+- [ ] Energy measurement with powermetrics (needs sudo), then remove the full back-buffer copy (D-047)
+- [ ] Layer-backed scrolling, overlays/popups, port tree and editor onto `kit`
 - [x] Caret blink with timed wakeups (D-040)
 - [x] RGBA atlas for color emoji; atlas overflow handling (D-019)
 - [ ] Longer soak bench to explain sporadic dropped frames

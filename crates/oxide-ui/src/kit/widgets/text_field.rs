@@ -1,0 +1,201 @@
+//! Single-line editable text field (`NSTextField`), with IME and a blinking
+//! caret that redraws only itself.
+
+use std::time::{Duration, Instant};
+
+use oxide_render::{Color, Quad, Rect, ShapedLine};
+use taffy::{Dimension, Style};
+
+use crate::kit::widgets::basic::{Action, ui_style};
+use crate::kit::{AccessCx, DrawCx, Event, EventCx, Widget};
+use crate::text_input::{InputResult, TextInput};
+use crate::theme;
+
+const BLINK: Duration = Duration::from_millis(500);
+const PAD: f32 = 8.0;
+
+pub struct TextField {
+    pub input: TextInput,
+    pub placeholder: String,
+    on_change: Option<Action>,
+    /// Shaped display text from the last draw, for click hit-testing.
+    shaped: Option<(f32, ShapedLine)>,
+    blink_epoch: Instant,
+    /// Logical px; set by draw.
+    caret_rect: Option<Rect>,
+    width: Dimension,
+}
+
+impl TextField {
+    pub fn new(placeholder: impl Into<String>) -> Self {
+        Self {
+            input: TextInput::default(),
+            placeholder: placeholder.into(),
+            on_change: None,
+            shaped: None,
+            blink_epoch: Instant::now(),
+            caret_rect: None,
+            width: Dimension::auto(),
+        }
+    }
+
+    pub fn width(mut self, w: f32) -> Self {
+        self.width = Dimension::length(w);
+        self
+    }
+
+    pub fn on_change(mut self, f: impl FnMut(&mut EventCx) + 'static) -> Self {
+        self.on_change = Some(Box::new(f));
+        self
+    }
+
+    pub fn text(&self) -> &str {
+        &self.input.text
+    }
+
+    fn text_origin(&self, b: Rect) -> (f32, f32) {
+        (b.x + PAD, b.y)
+    }
+}
+
+impl Widget for TextField {
+    fn style(&self) -> Style {
+        Style {
+            size: taffy::Size {
+                width: self.width,
+                height: Dimension::length(28.0),
+            },
+            flex_shrink: 1.0,
+            ..Default::default()
+        }
+    }
+
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        let s = cx.scale;
+        let focused = cx.is_focused() && cx.is_window_focused();
+        cx.scene
+            .quad(Quad::fill(b, Color::hex(0x45494a)).rounded(4.0).border(
+                if focused { 2.0 } else { 1.0 },
+                if focused {
+                    theme::FOCUS_RING
+                } else {
+                    Color::hex(0x646464)
+                },
+            ));
+        let style = ui_style(theme::UI_FONT_SIZE);
+        let (display, preedit, caret) = self.input.display();
+        let (ox, _) = self.text_origin(b);
+        cx.scene
+            .push_clip(Rect::new(b.x + 2.0, b.y, b.w - 4.0, b.h));
+        let line = if display.is_empty() && !focused {
+            let l = cx
+                .text
+                .shape_line(&self.placeholder, &[], theme::TEXT_MUTED, &style, s);
+            let y = b.y + (b.h - l.height / s) / 2.0;
+            cx.text.paint_line(cx.scene, &l, (ox, y));
+            None
+        } else {
+            let l = cx.text.shape_line(&display, &[], theme::TEXT, &style, s);
+            let y = b.y + (b.h - l.height / s) / 2.0;
+            cx.text.paint_line(cx.scene, &l, (ox, y));
+            if let Some(r) = preedit {
+                let x0 = ox + l.x_for_byte(r.start) / s;
+                let x1 = ox + l.x_for_byte(r.end) / s;
+                cx.scene.quad(Quad::fill(
+                    Rect::new(x0, b.y + b.h - 7.0, x1 - x0, 1.0),
+                    theme::TEXT,
+                ));
+            }
+            Some(l)
+        };
+        if let Some(l) = &line {
+            let x = ox + l.x_for_byte(caret) / s;
+            let caret_rect = Rect::new(x, b.y + 6.0, 1.5, b.h - 12.0);
+            self.caret_rect = Some(caret_rect);
+            if focused {
+                // Blink: draw in even phases, and ask to redraw just the
+                // caret at the next phase change.
+                let phase = self.blink_epoch.elapsed().as_millis() / BLINK.as_millis();
+                if phase.is_multiple_of(2) {
+                    cx.scene.quad(Quad::fill(caret_rect, theme::CARET));
+                }
+                cx.set_needs_display_at(self.blink_epoch + BLINK * (phase as u32 + 1));
+            }
+        }
+        cx.scene.pop_clip();
+        self.shaped = line.map(|l| (s, l));
+    }
+
+    fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
+        match event {
+            Event::MouseDown {
+                pos, click_count, ..
+            } => {
+                if *click_count >= 2 {
+                    self.input.caret = self.input.text.len();
+                } else if let Some((scale, line)) = &self.shaped {
+                    let (ox, _) = self.text_origin(cx.bounds());
+                    let byte = line.byte_for_x((pos.0 - ox) * scale);
+                    if self.input.preedit.is_none() {
+                        self.input.caret = byte.min(self.input.text.len());
+                    }
+                }
+                self.blink_epoch = Instant::now();
+                cx.set_needs_display();
+                true
+            }
+            Event::KeyDown(_) | Event::Ime(_) => {
+                let we = match event {
+                    Event::KeyDown(k) => winit::event::WindowEvent::KeyboardInput {
+                        device_id: winit::event::DeviceId::dummy(),
+                        event: k.clone(),
+                        is_synthetic: false,
+                    },
+                    Event::Ime(i) => winit::event::WindowEvent::Ime(i.clone()),
+                    _ => unreachable!(),
+                };
+                let result = self.input.handle(&we);
+                if result == InputResult::Ignored {
+                    return false;
+                }
+                self.blink_epoch = Instant::now();
+                cx.set_needs_display();
+                if result == InputResult::Edited {
+                    cx.accessibility_changed();
+                    if let Some(f) = &mut self.on_change {
+                        f(cx);
+                    }
+                }
+                true
+            }
+            Event::FocusGained | Event::FocusLost => {
+                self.blink_epoch = Instant::now();
+                cx.set_needs_display();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn accepts_focus(&self) -> bool {
+        true
+    }
+
+    fn accepts_text_input(&self) -> bool {
+        true
+    }
+
+    fn ime_cursor_rect(&self) -> Option<Rect> {
+        self.caret_rect
+    }
+
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::TextInput);
+        cx.node.set_label(self.placeholder.as_str());
+        cx.node.set_value(self.input.text.as_str());
+        cx.node.add_action(accesskit::Action::Focus);
+    }
+
+    crate::impl_as_any!();
+}

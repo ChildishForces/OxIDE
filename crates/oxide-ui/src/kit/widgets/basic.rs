@@ -1,0 +1,364 @@
+//! Panel, Label and Button.
+
+use std::borrow::Cow;
+
+use oxide_render::{Color, Quad, ShapedLine, TextStyle};
+use taffy::{Dimension, Style};
+use winit::keyboard::{Key, NamedKey};
+
+use crate::kit::{AccessCx, DrawCx, Event, EventCx, MeasureCx, Widget};
+use crate::theme;
+
+pub fn ui_style(size: f32) -> TextStyle {
+    TextStyle {
+        family: Cow::Borrowed(theme::UI_FONT),
+        size,
+        line_height: 1.3,
+    }
+}
+
+/// A container with an optional background and border (`NSView` / `NSBox`).
+pub struct Panel {
+    pub style: Style,
+    pub background: Option<Color>,
+    pub border: Option<(f32, Color)>,
+    pub radius: f32,
+    pub label: Option<String>,
+}
+
+impl Panel {
+    pub fn new(style: Style) -> Self {
+        Self {
+            style,
+            background: None,
+            border: None,
+            radius: 0.0,
+            label: None,
+        }
+    }
+
+    pub fn background(mut self, c: Color) -> Self {
+        self.background = Some(c);
+        self
+    }
+
+    pub fn border(mut self, width: f32, c: Color) -> Self {
+        self.border = Some((width, c));
+        self
+    }
+
+    pub fn rounded(mut self, r: f32) -> Self {
+        self.radius = r;
+        self
+    }
+
+    /// Accessibility label (panels are otherwise anonymous groups).
+    pub fn labeled(mut self, label: impl Into<String>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+}
+
+impl Widget for Panel {
+    fn style(&self) -> Style {
+        self.style.clone()
+    }
+
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        if let Some(bg) = self.background {
+            let mut q = Quad::fill(b, bg).rounded(self.radius);
+            if let Some((w, c)) = self.border {
+                q = q.border(w, c);
+            }
+            cx.scene.quad(q);
+        } else if let Some((w, c)) = self.border {
+            cx.scene.quad(
+                Quad::fill(b, Color::TRANSPARENT)
+                    .rounded(self.radius)
+                    .border(w, c),
+            );
+        }
+    }
+
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        if let Some(l) = &self.label {
+            cx.node.set_role(accesskit::Role::Group);
+            cx.node.set_label(l.as_str());
+        }
+    }
+
+    crate::impl_as_any!();
+}
+
+/// Static text (`NSTextField` as a label).
+pub struct Label {
+    text: String,
+    pub color: Color,
+    pub text_style: TextStyle,
+    pub style: Style,
+    shaped: Option<(f32, ShapedLine)>,
+}
+
+impl Label {
+    pub fn new(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            color: theme::TEXT,
+            text_style: ui_style(theme::UI_FONT_SIZE),
+            style: Style::default(),
+            shaped: None,
+        }
+    }
+
+    pub fn color(mut self, c: Color) -> Self {
+        self.color = c;
+        self
+    }
+
+    pub fn size(mut self, size: f32) -> Self {
+        self.text_style.size = size;
+        self
+    }
+
+    pub fn with_style(mut self, style: Style) -> Self {
+        self.style = style;
+        self
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Change the text. Through `tree.get_mut` / `cx.widget_mut` the widget
+    /// is marked dirty automatically.
+    pub fn set_text(&mut self, text: impl Into<String>) {
+        let text = text.into();
+        if text != self.text {
+            self.text = text;
+            self.shaped = None;
+        }
+    }
+
+    fn shaped(&mut self, text: &mut oxide_render::TextSystem, scale: f32) -> &ShapedLine {
+        if self.shaped.as_ref().is_none_or(|(s, _)| *s != scale) {
+            let line = text.shape_line(&self.text, &[], self.color, &self.text_style, scale);
+            self.shaped = Some((scale, line));
+        }
+        &self.shaped.as_ref().unwrap().1
+    }
+}
+
+impl Widget for Label {
+    fn style(&self) -> Style {
+        self.style.clone()
+    }
+
+    fn measure(&mut self, cx: &mut MeasureCx, _width: Option<f32>) -> (f32, f32) {
+        let scale = cx.scale;
+        let line = self.shaped(cx.text, scale);
+        (line.width / scale, line.height / scale)
+    }
+
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        let scale = cx.scale;
+        let line = self.shaped(cx.text, scale).clone();
+        let y = b.y + (b.h - line.height / scale) / 2.0;
+        cx.text.paint_line(cx.scene, &line, (b.x, y));
+    }
+
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::Label);
+        cx.node.set_value(self.text.as_str());
+    }
+
+    crate::impl_as_any!();
+}
+
+pub type Action = Box<dyn FnMut(&mut EventCx)>;
+
+/// A push button (`NSButton`). Click, Space or Enter fires `on_click`.
+pub struct Button {
+    title: String,
+    pub default: bool,
+    on_click: Option<Action>,
+    pressed: bool,
+    shaped: Option<(f32, ShapedLine)>,
+}
+
+impl Button {
+    pub fn new(title: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            default: false,
+            on_click: None,
+            pressed: false,
+            shaped: None,
+        }
+    }
+
+    /// The default button (blue, like a dialog's OK).
+    pub fn default_button(mut self) -> Self {
+        self.default = true;
+        self
+    }
+
+    pub fn on_click(mut self, f: impl FnMut(&mut EventCx) + 'static) -> Self {
+        self.on_click = Some(Box::new(f));
+        self
+    }
+
+    fn click(&mut self, cx: &mut EventCx) {
+        if let Some(f) = &mut self.on_click {
+            f(cx);
+        }
+    }
+}
+
+impl Widget for Button {
+    fn style(&self) -> Style {
+        Style {
+            size: taffy::Size {
+                width: Dimension::auto(),
+                height: Dimension::length(28.0),
+            },
+            min_size: taffy::Size {
+                width: taffy::LengthPercentageAuto::length(72.0),
+                height: taffy::LengthPercentageAuto::auto(),
+            },
+            padding: taffy::Rect {
+                left: taffy::LengthPercentage::length(14.0),
+                right: taffy::LengthPercentage::length(14.0),
+                top: taffy::LengthPercentage::length(0.0),
+                bottom: taffy::LengthPercentage::length(0.0),
+            },
+            ..Default::default()
+        }
+    }
+
+    fn measure(&mut self, cx: &mut MeasureCx, _width: Option<f32>) -> (f32, f32) {
+        let line = cx.text.shape_line(
+            &self.title,
+            &[],
+            theme::TEXT,
+            &ui_style(theme::UI_FONT_SIZE),
+            cx.scale,
+        );
+        (line.width / cx.scale, 28.0)
+    }
+
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        let (bg, border) = match (self.default, self.pressed, cx.is_hovered()) {
+            (true, true, _) => (Color::hex(0x2b4a70), Color::hex(0x4c708c)),
+            (true, false, true) => (Color::hex(0x3d6489), Color::hex(0x4c708c)),
+            (true, false, false) => (Color::hex(0x365880), Color::hex(0x4c708c)),
+            (false, true, _) => (Color::hex(0x3c3f41), Color::hex(0x5e6060)),
+            (false, false, true) => (Color::hex(0x55595b), Color::hex(0x6b6d6e)),
+            (false, false, false) => (Color::hex(0x4c5052), Color::hex(0x5e6060)),
+        };
+        if cx.is_focused() && cx.is_window_focused() {
+            let ring = oxide_render::Rect::new(b.x - 2.0, b.y - 2.0, b.w + 4.0, b.h + 4.0);
+            cx.scene
+                .quad(Quad::fill(ring, theme::FOCUS_RING).rounded(6.0));
+        }
+        cx.scene
+            .quad(Quad::fill(b, bg).rounded(4.0).border(1.0, border));
+        let scale = cx.scale;
+        if self.shaped.as_ref().is_none_or(|(s, _)| *s != scale) {
+            let style = ui_style(theme::UI_FONT_SIZE);
+            let line = cx
+                .text
+                .shape_line(&self.title, &[], Color::hex(0xdfe1e5), &style, scale);
+            self.shaped = Some((scale, line));
+        }
+        let line = &self.shaped.as_ref().unwrap().1;
+        let x = b.x + (b.w - line.width / scale) / 2.0;
+        let y = b.y + (b.h - line.height / scale) / 2.0;
+        cx.text.paint_line(cx.scene, line, (x, y));
+    }
+
+    fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
+        let inside = |cx: &EventCx, (x, y): (f32, f32)| {
+            let b = cx.bounds();
+            x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h
+        };
+        match event {
+            Event::MouseEntered | Event::MouseExited => {
+                cx.set_needs_display();
+                true
+            }
+            Event::MouseDown { .. } => {
+                self.pressed = true;
+                cx.set_needs_display();
+                true
+            }
+            Event::MouseDragged { pos } => {
+                let p = inside(cx, *pos);
+                if p != self.pressed {
+                    self.pressed = p;
+                    cx.set_needs_display();
+                }
+                true
+            }
+            Event::MouseUp { pos, .. } => {
+                self.pressed = false;
+                cx.set_needs_display();
+                if inside(cx, *pos) {
+                    self.click(cx);
+                }
+                true
+            }
+            Event::KeyDown(k)
+                if matches!(k.logical_key, Key::Named(NamedKey::Space | NamedKey::Enter)) =>
+            {
+                self.click(cx);
+                true
+            }
+            Event::FocusGained | Event::FocusLost => {
+                // The focus ring extends 2 px outside the frame.
+                let b = cx.bounds();
+                cx.set_needs_display_in(oxide_render::Rect::new(
+                    b.x - 3.0,
+                    b.y - 3.0,
+                    b.w + 6.0,
+                    b.h + 6.0,
+                ));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn accepts_focus(&self) -> bool {
+        true
+    }
+
+    fn clips_to_bounds(&self) -> bool {
+        // The focus ring draws outside the frame.
+        false
+    }
+
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::Button);
+        cx.node.set_label(self.title.as_str());
+        cx.node.add_action(accesskit::Action::Click);
+        cx.node.add_action(accesskit::Action::Focus);
+    }
+
+    fn accessibility_action(
+        &mut self,
+        cx: &mut EventCx,
+        action: accesskit::Action,
+        _virtual_child: Option<u32>,
+    ) -> bool {
+        if action == accesskit::Action::Click {
+            self.click(cx);
+            return true;
+        }
+        false
+    }
+
+    crate::impl_as_any!();
+}

@@ -1,0 +1,110 @@
+# `kit`: OxIDE's AppKit-style widget framework
+
+`oxide_ui::kit` is the retained widget framework chosen in [ADR 0001](adr/0001-ui-framework-model.md) (D-044). If you know AppKit, you already know its shape:
+
+| AppKit | kit |
+|---|---|
+| `NSView` | a type implementing [`Widget`] |
+| view hierarchy | [`WidgetTree`]: an arena of widgets addressed by `WidgetId` |
+| `drawRect:` | `Widget::draw(&mut self, cx: &mut DrawCx)` |
+| `setNeedsDisplay:` / `setNeedsDisplayInRect:` | `cx.set_needs_display()` / `cx.set_needs_display_in(rect)` |
+| `setNeedsLayout:` + Auto Layout | `cx.set_needs_layout()` + taffy flexbox/grid via `Widget::style()` |
+| `intrinsicContentSize` | `Widget::measure()` |
+| first responder, responder chain | `accepts_focus()`; key and IME events bubble from the focused widget to its ancestors, then to the `WindowDelegate` |
+| `mouseDown:` / `mouseDragged:` / `mouseUp:` | `Event::MouseDown` / `MouseDragged` / `MouseUp` (the widget that handles the down event receives the drag) |
+| tracking areas | `Event::MouseEntered` / `MouseExited` / `MouseMoved` |
+| key view loop | Tab / Shift-Tab (`WidgetTree::focus_next`) |
+| target/action | closures (`Button::on_click`) that reach other widgets via `cx.widget_mut::<T>(id)` |
+| `NSAccessibility` | `Widget::accessibility()`; nodes are derived 1:1, plus virtual children for list rows |
+| `NSWindow` + delegate | `KitWindow<D: WindowDelegate>` |
+| Quartz Debug "flash screen updates" | Cmd+Shift+F |
+
+## 1. Writing a widget
+
+```rust
+struct Swatch { color: Color, hovered: bool }
+
+impl Widget for Swatch {
+    fn style(&self) -> taffy::Style {                     // layout
+        Style { size: Size { width: length(40.0), height: length(40.0) }, ..Default::default() }
+    }
+    fn draw(&mut self, cx: &mut DrawCx) {                 // drawRect
+        let c = if cx.is_hovered() { self.color.with_alpha(0.8) } else { self.color };
+        cx.scene.quad(Quad::fill(cx.bounds(), c).rounded(6.0));
+    }
+    fn event(&mut self, cx: &mut EventCx, e: &Event) -> bool {
+        match e {
+            Event::MouseEntered | Event::MouseExited => { cx.set_needs_display(); true }
+            _ => false,                                   // let it bubble
+        }
+    }
+    oxide_ui::impl_as_any!();
+}
+```
+
+**Rules:**
+- **Only draw inside `cx.bounds()`.** Anything outside the damaged area is clipped anyway.
+- **Return `true` from `event` to stop bubbling.**
+- **Redraw your own focus indication** on `FocusGained`/`FocusLost`, using the smallest rect that changed. The tree deliberately doesn't invalidate whole frames on focus changes, which is what keeps a focus change in a 100k-row list to one row.
+- **Invalidate the minimum.** Changing a list selection invalidates two row rects, not the list. Caret blink uses `cx.set_needs_display_at(next_phase)` from `draw`.
+
+## 2. Building a window
+
+```rust
+let mut tree = WidgetTree::new();
+let root = tree.add(Panel::new(column()).background(theme::BG));
+tree.set_root(root);
+let list = tree.add(ListView::new(n, move |row| names[row].clone()));
+let detail = tree.add(Panel::new(column_with_padding()));
+let label = tree.add_child(detail, Label::new("Nothing selected"));
+split_view(&mut tree, root, list, detail, 380.0, 160.0);
+tree.get_mut::<ListView>(list).unwrap()
+    .set_on_select(move |cx, row| cx.widget_mut::<Label>(label).unwrap().set_text(names[row].clone()));
+oxide_ui::run(KitWindow::new("Title", tree, ()), HostOptions { .. });
+```
+
+**Ownership.** During a callback, the widget handling the event is temporarily *taken out* of the arena, so `cx.widget_mut` can safely reach any *other* widget. This is the Rust equivalent of target/action without `Rc<RefCell>`.
+
+## 3. How a frame works
+
+```text
+event ─► WidgetTree dispatch (hit test / responder chain)
+           widgets call set_needs_display[_in] ─► damage: Vec<Rect>
+                                                   (merged when overlapping, ≤ 8 rects)
+frame ─► tree.update(): fire timers (caret blink), animate
+      ─► tree.layout(): only if set_needs_layout / resize (changed frames → full redraw)
+      ─► tree.paint(): draw only widgets intersecting a damage rect ─► Scene
+      ─► host: render the Scene into the persistent back buffer:
+              LoadOp::Load (keep last frame) + one scissor pass per damage rect
+      ─► copy the back buffer to the swapchain image, present
+no damage ─► no render, no present: zero GPU work
+```
+
+- **Back buffer.** `View::retained_backbuffer() = true`, which `KitWindow` sets, makes the host keep a persistent texture the size of the window.
+  - The first frame, resizes and scale changes are full redraws (`PaintCx::full`).
+  - Otherwise only the damage rects are re-rendered, each pass clipped to its rect with a GPU scissor, and the whole buffer is then copied into the swapchain image.
+- **Why copy?** Swapchain images rotate (double or triple buffering), so you can't draw incrementally into them directly. One GPU copy per presented frame is cheap.
+- **Correctness check.** `kit-spike --verify-partial` renders a frame, interacts through the real event paths (select a row, hover another, type into a field), re-renders only the damage over the old frame, and compares it with a full redraw. **Result: 0 differing pixels.** The damage was 4 rects covering 4.5% of the window.
+
+## 4. Accessibility
+
+Every widget becomes an AccessKit node, with bounds and children filled in automatically. Widgets set their role, label and value in `accessibility()`. Virtualized widgets call `cx.add_virtual_child(local, node)` for rows near the viewport and `set_virtual_focus` for the selected one. Actions from assistive technology are routed back through `accessibility_action`, with the virtual child index when relevant.
+
+## 5. Widgets so far
+
+| Widget | Notes |
+|---|---|
+| `Panel` | Container with background, border, radius and optional accessibility label |
+| `Label` | Text with cached shaping and intrinsic size |
+| `Button` | Hover, pressed and focus ring; Space/Enter; `on_click` |
+| `TextField` | `TextInput` with IME preedit; the caret blink repaints only the field |
+| `ListView` | Virtualized; selection, hover and keyboard navigation repaint single rows |
+| `split_view` | Draggable 1 px divider with a 6 px grab strip (`hit_slop`) |
+
+## 6. Not yet
+
+- **Layer-backed widgets**: scrolling currently repaints the whole list frame.
+- **Scroll views.**
+- **Popups as overlay layers.**
+- **The SwiftUI-style declarative layer.**
+- **Porting the tree and editor demos onto `kit`.**

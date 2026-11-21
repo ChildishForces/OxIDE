@@ -1,0 +1,316 @@
+//! Virtualized list (`NSTableView` with one column). Draws only visible
+//! rows; selection and hover changes redraw only the affected rows.
+
+use std::collections::HashMap;
+
+use oxide_render::{Quad, Rect, ShapedLine};
+use taffy::{Dimension, Style};
+use winit::keyboard::{Key, NamedKey};
+
+use crate::anim::Momentum;
+use crate::kit::widgets::basic::ui_style;
+use crate::kit::{AccessCx, DrawCx, Event, EventCx, Widget};
+use crate::theme;
+
+pub const ROW_HEIGHT: f32 = 24.0;
+
+pub type RowText = Box<dyn Fn(usize) -> String>;
+pub type OnSelect = Box<dyn FnMut(&mut EventCx, usize)>;
+
+pub struct ListView {
+    rows: usize,
+    row_text: RowText,
+    on_select: Option<OnSelect>,
+    pub selected: Option<usize>,
+    hover: Option<usize>,
+    pub scroll: f32,
+    momentum: Momentum,
+    labels: HashMap<usize, ShapedLine>,
+    label_scale: f32,
+    label: String,
+}
+
+impl ListView {
+    pub fn new(rows: usize, row_text: impl Fn(usize) -> String + 'static) -> Self {
+        Self {
+            rows,
+            row_text: Box::new(row_text),
+            on_select: None,
+            selected: None,
+            hover: None,
+            scroll: 0.0,
+            momentum: Momentum { velocity: 0.0 },
+            labels: HashMap::new(),
+            label_scale: 0.0,
+            label: "List".into(),
+        }
+    }
+
+    pub fn labeled(mut self, label: impl Into<String>) -> Self {
+        self.label = label.into();
+        self
+    }
+
+    pub fn on_select(mut self, f: impl FnMut(&mut EventCx, usize) + 'static) -> Self {
+        self.on_select = Some(Box::new(f));
+        self
+    }
+
+    /// Set the selection handler after construction (e.g. once the widgets
+    /// it updates exist).
+    pub fn set_on_select(&mut self, f: impl FnMut(&mut EventCx, usize) + 'static) {
+        self.on_select = Some(Box::new(f));
+    }
+
+    /// Replace the data: `rows` rows, text from the same `row_text`
+    /// closure (which typically reads shared, now-updated data).
+    pub fn set_rows(&mut self, rows: usize) {
+        self.rows = rows;
+        self.labels.clear();
+        self.selected = None;
+        self.hover = None;
+        self.scroll = 0.0;
+    }
+
+    pub fn rows(&self) -> usize {
+        self.rows
+    }
+
+    fn row_rect(&self, b: Rect, row: usize) -> Rect {
+        Rect::new(
+            b.x,
+            b.y + row as f32 * ROW_HEIGHT - self.scroll,
+            b.w,
+            ROW_HEIGHT,
+        )
+    }
+
+    fn row_at(&self, b: Rect, y: f32) -> Option<usize> {
+        let row = ((y - b.y + self.scroll) / ROW_HEIGHT).floor();
+        (row >= 0.0 && (row as usize) < self.rows).then_some(row as usize)
+    }
+
+    fn max_scroll(&self, b: Rect) -> f32 {
+        (self.rows as f32 * ROW_HEIGHT - b.h).max(0.0)
+    }
+
+    fn scroll_to(&mut self, cx: &mut EventCx, y: f32) {
+        let b = cx.bounds();
+        let y = y.clamp(0.0, self.max_scroll(b));
+        if y != self.scroll {
+            self.scroll = y;
+            // Scrolling moves everything (until layer-backed scrolling).
+            cx.set_needs_display();
+            cx.accessibility_changed();
+        }
+    }
+
+    fn select(&mut self, cx: &mut EventCx, row: usize) {
+        let b = cx.bounds();
+        let row = row.min(self.rows.saturating_sub(1));
+        if self.selected == Some(row) {
+            return;
+        }
+        // Only the old and new rows change.
+        if let Some(old) = self.selected {
+            cx.set_needs_display_in(self.row_rect(b, old));
+        }
+        cx.set_needs_display_in(self.row_rect(b, row));
+        self.selected = Some(row);
+        // Keep it visible.
+        let top = row as f32 * ROW_HEIGHT;
+        if top < self.scroll {
+            self.scroll_to(cx, top);
+        } else if top + ROW_HEIGHT > self.scroll + b.h {
+            self.scroll_to(cx, top + ROW_HEIGHT - b.h);
+        }
+        cx.accessibility_changed();
+        if let Some(f) = &mut self.on_select {
+            f(cx, row);
+        }
+    }
+
+    fn set_hover(&mut self, cx: &mut EventCx, row: Option<usize>) {
+        if row != self.hover {
+            let b = cx.bounds();
+            for r in [self.hover, row].into_iter().flatten() {
+                cx.set_needs_display_in(self.row_rect(b, r));
+            }
+            self.hover = row;
+        }
+    }
+}
+
+impl Widget for ListView {
+    fn style(&self) -> Style {
+        Style {
+            flex_grow: 1.0,
+            size: taffy::Size {
+                width: Dimension::percent(1.0),
+                height: Dimension::auto(),
+            },
+            min_size: taffy::Size {
+                width: taffy::LengthPercentageAuto::length(0.0),
+                height: taffy::LengthPercentageAuto::length(0.0),
+            },
+            ..Default::default()
+        }
+    }
+
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        let s = cx.scale;
+        if self.label_scale != s {
+            self.labels.clear();
+            self.label_scale = s;
+        }
+        cx.scene.quad(Quad::fill(b, theme::PANEL));
+        let first = (self.scroll / ROW_HEIGHT) as usize;
+        let count = (b.h / ROW_HEIGHT) as usize + 2;
+        let style = ui_style(theme::UI_FONT_SIZE);
+        for row in first..(first + count).min(self.rows) {
+            let r = self.row_rect(b, row);
+            if self.selected == Some(row) {
+                let color = if cx.is_focused() && cx.is_window_focused() {
+                    theme::SELECTION
+                } else {
+                    theme::SELECTION_INACTIVE
+                };
+                cx.scene.quad(Quad::fill(r, color));
+            } else if self.hover == Some(row) {
+                cx.scene.quad(Quad::fill(
+                    r,
+                    oxide_render::Color::rgba(1.0, 1.0, 1.0, 0.05),
+                ));
+            }
+            let row_text = &self.row_text;
+            let line = self.labels.entry(row).or_insert_with(|| {
+                cx.text
+                    .shape_line(&row_text(row), &[], theme::TEXT, &style, s)
+            });
+            let y = r.y + (ROW_HEIGHT - line.height / s) / 2.0;
+            cx.text.paint_line(cx.scene, line, (r.x + 12.0, y));
+        }
+        if self.labels.len() > 4 * count + 128 {
+            self.labels
+                .retain(|&k, _| k + 2 * count >= first && k <= first + 3 * count);
+        }
+    }
+
+    fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
+        let b = cx.bounds();
+        match event {
+            Event::MouseDown { pos, .. } => {
+                if let Some(row) = self.row_at(b, pos.1) {
+                    self.select(cx, row);
+                }
+                true
+            }
+            Event::MouseDragged { pos } => {
+                if let Some(row) = self.row_at(b, pos.1.clamp(b.y, b.y + b.h - 1.0)) {
+                    self.select(cx, row);
+                }
+                true
+            }
+            Event::MouseUp { .. } => true,
+            Event::MouseMoved { pos } => {
+                let row = self.row_at(b, pos.1);
+                self.set_hover(cx, row);
+                true
+            }
+            Event::MouseExited => {
+                self.set_hover(cx, None);
+                true
+            }
+            Event::Scroll { dy, precise, .. } => {
+                if *precise {
+                    self.scroll_to(cx, self.scroll + dy);
+                } else {
+                    self.momentum.velocity += dy * 20.0;
+                    cx.request_animation();
+                }
+                true
+            }
+            Event::KeyDown(k) => {
+                let page = ((b.h / ROW_HEIGHT) as usize).max(1);
+                let last = self.rows.saturating_sub(1);
+                let cur = self.selected.unwrap_or(0);
+                let target = match k.logical_key {
+                    Key::Named(NamedKey::ArrowDown) => (cur + 1).min(last),
+                    Key::Named(NamedKey::ArrowUp) => cur.saturating_sub(1),
+                    Key::Named(NamedKey::PageDown) => (cur + page).min(last),
+                    Key::Named(NamedKey::PageUp) => cur.saturating_sub(page),
+                    Key::Named(NamedKey::Home) => 0,
+                    Key::Named(NamedKey::End) => last,
+                    _ => return false,
+                };
+                self.select(cx, target);
+                true
+            }
+            Event::FocusGained | Event::FocusLost => {
+                if let Some(r) = self.selected {
+                    cx.set_needs_display_in(self.row_rect(b, r));
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn update(&mut self, cx: &mut EventCx, dt: f32) -> bool {
+        let d = self.momentum.step(dt);
+        if d != 0.0 {
+            self.scroll_to(cx, self.scroll + d);
+        }
+        self.momentum.velocity != 0.0
+    }
+
+    fn accepts_focus(&self) -> bool {
+        true
+    }
+
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::ListBox);
+        cx.node.set_label(self.label.as_str());
+        cx.node.set_size_of_set(self.rows);
+        cx.node.add_action(accesskit::Action::Focus);
+        // Rows on screen, plus the selection, as virtual children.
+        let first = (self.scroll / ROW_HEIGHT) as usize;
+        let mut rows: Vec<usize> = (first..(first + 60).min(self.rows)).collect();
+        if let Some(s) = self.selected
+            && !rows.contains(&s)
+        {
+            rows.push(s);
+        }
+        for row in rows {
+            let mut n = accesskit::Node::new(accesskit::Role::ListBoxOption);
+            n.set_label((self.row_text)(row));
+            n.set_selected(self.selected == Some(row));
+            n.set_position_in_set(row + 1);
+            n.set_size_of_set(self.rows);
+            n.add_action(accesskit::Action::Click);
+            cx.add_virtual_child(row as u32, n);
+        }
+        if let Some(s) = self.selected {
+            cx.set_virtual_focus(s as u32);
+        }
+    }
+
+    fn accessibility_action(
+        &mut self,
+        cx: &mut EventCx,
+        action: accesskit::Action,
+        virtual_child: Option<u32>,
+    ) -> bool {
+        match (action, virtual_child) {
+            (accesskit::Action::Click | accesskit::Action::Focus, Some(row)) => {
+                cx.request_focus();
+                self.select(cx, row as usize);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    crate::impl_as_any!();
+}

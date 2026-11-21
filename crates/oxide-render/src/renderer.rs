@@ -313,6 +313,24 @@ impl Renderer {
         size: (u32, u32),
         clear: Color,
     ) -> FrameStats {
+        self.render_region(gpu, scene, text, target, size, Some(clear), None)
+    }
+
+    /// Like [`render`](Self::render), for partial redraw into a persistent
+    /// target: `clear: None` keeps the target's existing pixels, and each
+    /// scissor rect (physical px `x, y, w, h`) gets the scene drawn into it,
+    /// leaving everything else untouched. See docs/ui-kit.md.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_region(
+        &mut self,
+        gpu: &GpuContext,
+        scene: &Scene,
+        text: &mut TextSystem,
+        target: &wgpu::TextureView,
+        size: (u32, u32),
+        clear: Option<Color>,
+        scissors: Option<&[[u32; 4]]>,
+    ) -> FrameStats {
         let start = Instant::now();
         // Upload any glyphs rasterized while building this scene.
         let mut stats = FrameStats {
@@ -373,12 +391,15 @@ impl Renderer {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: clear.r as f64,
-                            g: clear.g as f64,
-                            b: clear.b as f64,
-                            a: clear.a as f64,
-                        }),
+                        load: match clear {
+                            Some(c) => wgpu::LoadOp::Clear(wgpu::Color {
+                                r: c.r as f64,
+                                g: c.g as f64,
+                                b: c.b as f64,
+                                a: c.a as f64,
+                            }),
+                            None => wgpu::LoadOp::Load,
+                        },
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -387,27 +408,37 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_bind_group(0, &self.globals_bind_group, &[]);
-            for (quads, sprites, color_sprites) in ranges {
-                if !quads.is_empty() {
-                    pass.set_pipeline(&self.quad_pipeline);
-                    pass.set_vertex_buffer(0, self.quad_instances.buffer.slice(..));
-                    pass.draw(0..4, quads);
-                    stats.draw_calls += 1;
+            let full = [[0, 0, size.0, size.1]];
+            for &[x, y, w, h] in scissors.unwrap_or(&full) {
+                let x = x.min(size.0);
+                let y = y.min(size.1);
+                let (w, h) = (w.min(size.0 - x), h.min(size.1 - y));
+                if w == 0 || h == 0 {
+                    continue;
                 }
-                if !sprites.is_empty() {
-                    pass.set_pipeline(&self.sprite_pipeline);
-                    pass.set_bind_group(1, &self.mask_atlas.bind_group, &[]);
-                    pass.set_vertex_buffer(0, self.sprite_instances.buffer.slice(..));
-                    pass.draw(0..4, sprites);
-                    stats.draw_calls += 1;
-                }
-                if !color_sprites.is_empty() {
-                    pass.set_pipeline(&self.color_sprite_pipeline);
-                    pass.set_bind_group(1, &self.color_atlas.bind_group, &[]);
-                    pass.set_vertex_buffer(0, self.color_sprite_instances.buffer.slice(..));
-                    pass.draw(0..4, color_sprites);
-                    stats.draw_calls += 1;
+                pass.set_scissor_rect(x, y, w, h);
+                pass.set_bind_group(0, &self.globals_bind_group, &[]);
+                for (quads, sprites, color_sprites) in ranges.iter().cloned() {
+                    if !quads.is_empty() {
+                        pass.set_pipeline(&self.quad_pipeline);
+                        pass.set_vertex_buffer(0, self.quad_instances.buffer.slice(..));
+                        pass.draw(0..4, quads);
+                        stats.draw_calls += 1;
+                    }
+                    if !sprites.is_empty() {
+                        pass.set_pipeline(&self.sprite_pipeline);
+                        pass.set_bind_group(1, &self.mask_atlas.bind_group, &[]);
+                        pass.set_vertex_buffer(0, self.sprite_instances.buffer.slice(..));
+                        pass.draw(0..4, sprites);
+                        stats.draw_calls += 1;
+                    }
+                    if !color_sprites.is_empty() {
+                        pass.set_pipeline(&self.color_sprite_pipeline);
+                        pass.set_bind_group(1, &self.color_atlas.bind_group, &[]);
+                        pass.set_vertex_buffer(0, self.color_sprite_instances.buffer.slice(..));
+                        pass.draw(0..4, color_sprites);
+                        stats.draw_calls += 1;
+                    }
                 }
             }
         }
@@ -446,7 +477,38 @@ impl Renderer {
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         self.render(gpu, scene, text, &view, size, clear);
+        self.read_texture(gpu, &texture)
+    }
 
+    /// An offscreen render target in the renderer's format, readable with
+    /// [`read_texture`](Self::read_texture).
+    pub fn create_target(
+        &self,
+        gpu: &GpuContext,
+        size: (u32, u32),
+    ) -> (wgpu::Texture, wgpu::TextureView) {
+        let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("offscreen-target"),
+            size: wgpu::Extent3d {
+                width: size.0,
+                height: size.1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        (texture, view)
+    }
+
+    /// Read a texture (created with `COPY_SRC`) back as tightly packed RGBA8.
+    /// Blocks on the GPU.
+    pub fn read_texture(&self, gpu: &GpuContext, texture: &wgpu::Texture) -> Vec<u8> {
+        let (w, h) = (texture.width(), texture.height());
         let row = (w * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("snapshot-readback"),
@@ -459,7 +521,7 @@ impl Renderer {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
-                texture: &texture,
+                texture,
                 mip_level: 0,
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
