@@ -20,7 +20,7 @@ use std::time::Instant;
 
 use core_spike::corpus;
 use core_spike::db::{Db, RootDatabase, SourceFile, diagnostics};
-use oxide_editor::{EditorDiagnostic, EditorView, highlight};
+use oxide_editor::{EditorDiagnostic, EditorView};
 use oxide_render::Rect;
 use oxide_ui::kit::taffy::{AlignItems, Dimension, FlexDirection, LengthPercentage, Style};
 use oxide_ui::kit::widgets::{
@@ -753,7 +753,11 @@ fn main() {
     };
     files[0].1 = text.clone();
 
-    let mut editor = EditorView::new(&text, path.clone(), Box::new(highlight::rust_like));
+    let mut editor = EditorView::new(
+        &text,
+        path.clone(),
+        Box::new(oxide_profile_rust::highlight::rust_like),
+    );
     // Start with the caret on the first function, below the header.
     if path.is_none() && bench_secs.is_none() {
         let line = DEMO_HEADER.lines().count() + 3;
@@ -767,7 +771,7 @@ fn main() {
     let cwd = path
         .as_deref()
         .and_then(|p| std::fs::canonicalize(p).ok())
-        .and_then(|p| oxide_lsp::cargo_root(&p))
+        .and_then(|p| oxide_profile_rust::cargo_root(&p))
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
     let project = FileTree::scan_with(&cwd, &["target", ".git"])
         .unwrap_or_else(|_| FileTree::scan_with(std::path::Path::new("."), &[]).expect("scan"));

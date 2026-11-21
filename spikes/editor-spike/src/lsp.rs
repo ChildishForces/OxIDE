@@ -57,7 +57,7 @@ pub struct LspMode {
 /// server is installed.
 pub fn detect(path: &Path) -> Option<LspMode> {
     let path = std::fs::canonicalize(path).ok()?;
-    let root = oxide_lsp::cargo_root(&path)?;
+    let root = oxide_profile_rust::cargo_root(&path)?;
     if !oxide_lsp::available("rust-analyzer") {
         eprintln!("rust-analyzer not found: using the demo analysis");
         return None;

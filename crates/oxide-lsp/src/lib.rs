@@ -625,26 +625,7 @@ fn handle(
     }
 }
 
-/// The nearest enclosing Cargo workspace root of `file`: the outermost
-/// directory with a `Cargo.toml` (a workspace's members have their own).
-pub fn cargo_root(file: &Path) -> Option<PathBuf> {
-    let mut found = None;
-    let mut dir = file.parent();
-    while let Some(d) = dir {
-        let manifest = d.join("Cargo.toml");
-        if manifest.is_file() {
-            found = Some(d.to_path_buf());
-            // A `[workspace]` table ends the search: that's the root.
-            if std::fs::read_to_string(&manifest).is_ok_and(|t| t.contains("[workspace]")) {
-                break;
-            }
-        }
-        dir = d.parent();
-    }
-    found
-}
-
-/// Whether `command` can be run (e.g. `rust-analyzer --version`).
+/// Whether `command` can be run (`command --version` succeeds).
 pub fn available(command: &str) -> bool {
     Command::new(command)
         .arg("--version")

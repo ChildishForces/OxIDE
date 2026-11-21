@@ -1,0 +1,100 @@
+//! Language Profiles (D-070): everything language-specific reaches the
+//! workbench as a contribution from a profile. The platform never names a
+//! language; the Rust profile is the first implementation, TypeScript next.
+
+use std::path::{Path, PathBuf};
+
+use oxide_editor::Highlighter;
+use oxide_ui::Waker;
+use oxide_ui::kit::{Action, WidgetTree};
+
+use crate::ToolWindow;
+
+/// A language profile: detects whether it fits a project and contributes
+/// features for it.
+pub trait LanguageProfile {
+    /// Stable id, e.g. `"rust"`.
+    fn id(&self) -> &'static str;
+    /// Shown in the profile switcher, e.g. `"Rust"`.
+    fn name(&self) -> &'static str;
+    /// Does this profile fit the project at `root`?
+    fn detect(&self, root: &Path) -> bool;
+    /// Contributions for that project, made when the profile is activated.
+    fn activate(&self, root: &Path) -> Contributions;
+}
+
+/// File extensions (without the dot) and the highlighter for them.
+pub type HighlighterContribution = (Vec<&'static str>, fn() -> Highlighter);
+
+/// What a profile adds to the workbench.
+#[derive(Default)]
+pub struct Contributions {
+    pub tool_windows: Vec<ToolWindow>,
+    /// File extensions (without the dot) → highlighter.
+    pub highlighters: Vec<HighlighterContribution>,
+    /// Language servers to run for matching files (used from D-075 on).
+    pub language_servers: Vec<LanguageServer>,
+    /// Actions with a title and optional keys; handled by a task's
+    /// `perform`.
+    pub actions: Vec<(Action, String, Option<String>)>,
+    /// Background work (e.g. project sync), started on the first frame.
+    pub tasks: Vec<Box<dyn BackgroundTask>>,
+}
+
+/// A language server a profile provides.
+pub struct LanguageServer {
+    /// LSP `languageId`, e.g. `"rust"`.
+    pub language_id: &'static str,
+    pub extensions: Vec<&'static str>,
+    /// Executable, e.g. `"rust-analyzer"`.
+    pub command: String,
+    pub settings: serde_json::Value,
+    /// The server's workspace root for a file (e.g. its Cargo workspace).
+    pub root_for: fn(&Path) -> Option<PathBuf>,
+}
+
+/// Work a profile runs off the UI thread (e.g. `cargo metadata`).
+pub trait BackgroundTask {
+    /// Start, on the first frame. Call `waker.wake()` when results are
+    /// ready; `poll` then runs on the UI thread.
+    fn start(&mut self, waker: Waker);
+    /// Apply results to the UI (UI thread). Returns status-bar text, if
+    /// the task has some to show.
+    fn poll(&mut self, tree: &mut WidgetTree) -> Option<String>;
+    /// Handle one of the profile's actions. Returns true if handled.
+    fn perform(&mut self, action: &Action, waker: &Waker) -> bool {
+        let _ = (action, waker);
+        false
+    }
+}
+
+/// Pick the profiles that fit `root`, and merge their contributions.
+pub fn activate(
+    profiles: &[Box<dyn LanguageProfile>],
+    root: &Path,
+) -> (Vec<&'static str>, Contributions) {
+    let mut ids = Vec::new();
+    let mut all = Contributions::default();
+    for p in profiles.iter().filter(|p| p.detect(root)) {
+        ids.push(p.name());
+        let c = p.activate(root);
+        all.tool_windows.extend(c.tool_windows);
+        all.highlighters.extend(c.highlighters);
+        all.language_servers.extend(c.language_servers);
+        all.actions.extend(c.actions);
+        all.tasks.extend(c.tasks);
+    }
+    (ids, all)
+}
+
+/// The highlighter for `path` from contributions, or plain text.
+pub fn highlighter_for(highlighters: &[HighlighterContribution], path: &Path) -> Highlighter {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    highlighters
+        .iter()
+        .find(|(exts, _)| exts.contains(&ext))
+        .map_or_else(
+            || Box::new(|_: &str| Vec::new()) as Highlighter,
+            |(_, make)| make(),
+        )
+}

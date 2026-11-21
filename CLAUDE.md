@@ -38,6 +38,7 @@ These rules apply to anyone (human or agent) working in this repo.
 - **Platform crates never name a language or tool.** No `rust`, `cargo` or `rust-analyzer` in `oxide-ui`, `oxide-editor`, `oxide-lsp`, `oxide-syntax` or the workbench.
 - **Language features are contributions** from a `LanguageProfile`: actions/menus, tool windows, project importers and sync, language servers, grammars and queries, run configurations, settings pages, templates.
 - **Registries stay dynamic:** switching profile removes one set of contributions and adds another. The Rust profile is first, TypeScript next.
+- **One crate per profile** (`oxide-profile-<language>`) implementing `oxide_workbench::profile::LanguageProfile`. `tests/profile_boundary.rs` in `oxide-workbench` fails the build if a platform crate names a language or tool.
 
 ### Language servers (`oxide-lsp`, D-068)
 
@@ -50,7 +51,7 @@ These rules apply to anyone (human or agent) working in this repo.
 
 | Path | Contents |
 |---|---|
-| `crates/` | Product crates: `oxide-render`, `oxide-ui` (incl. `kit`), `oxide-text`, `oxide-editor`, `oxide-lsp`, `oxide-workbench`, and `oxide-app` (the `oxide` binary) |
+| `crates/` | Product crates. Platform: `oxide-render`, `oxide-ui` (incl. `kit`), `oxide-text`, `oxide-editor`, `oxide-lsp`, `oxide-workbench`. Language Profiles: `oxide-profile-rust`. App: `oxide-app` (the `oxide` binary) |
 | `spikes/` | Experiments that measure and verify things. Each has a README |
 | `plugins/` | WASM plugins, built for `wasm32-wasip2` in their own workspaces (excluded from the main workspace) |
 | `wit/` | The plugin interface (`oxide:plugin`) |

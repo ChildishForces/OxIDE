@@ -18,6 +18,7 @@
 //! app, language ones by Language Profiles.
 
 mod editors;
+pub mod profile;
 mod stripe;
 
 use std::cell::RefCell;
@@ -35,7 +36,9 @@ use oxide_ui::kit::{
     Action, ActionRegistry, Keymap, MenuBar, MenuItem, WidgetId, WidgetTree, WindowDelegate,
     actions,
 };
-use oxide_ui::{Cx, theme};
+use oxide_ui::{Cx, Waker, theme};
+
+use profile::BackgroundTask;
 
 pub use editors::{Document, EditorArea, TabRequest};
 use stripe::StripeButton;
@@ -135,6 +138,14 @@ pub struct Workbench {
     highlighter_for: HighlighterFor,
     /// Tool windows to register as actions/keys/menu items in `install`.
     registered: Vec<(Action, String, Option<String>)>,
+    /// Profile actions (registered in `install`, handled by `tasks`).
+    profile_actions: Vec<(Action, String, Option<String>)>,
+    /// Profile background tasks, their latest status text, and the waker
+    /// they were started with (first frame).
+    tasks: Vec<(Box<dyn BackgroundTask>, Option<String>)>,
+    waker: Option<Waker>,
+    /// Active profiles' names, shown in the status bar.
+    pub profiles: Vec<&'static str>,
 }
 
 fn column(grow: bool) -> Style {
@@ -358,6 +369,10 @@ impl Workbench {
             handle,
             highlighter_for,
             registered,
+            profile_actions: Vec::new(),
+            tasks: Vec::new(),
+            waker: None,
+            profiles: Vec::new(),
         };
         for action in to_open {
             wb.show_tool_window(tree, &action, false);
@@ -367,6 +382,35 @@ impl Workbench {
 
     pub fn handle(&self) -> WorkbenchHandle {
         self.handle.clone()
+    }
+
+    /// Add profile actions and background tasks (D-070).
+    pub fn add_profile_work(
+        &mut self,
+        actions: Vec<(Action, String, Option<String>)>,
+        tasks: Vec<Box<dyn BackgroundTask>>,
+    ) {
+        self.profile_actions.extend(actions);
+        self.tasks.extend(tasks.into_iter().map(|t| (t, None)));
+    }
+
+    /// Start tasks once a waker exists, then apply their results.
+    fn run_tasks(&mut self, tree: &mut WidgetTree, waker: Option<Waker>) {
+        if self.waker.is_none()
+            && let Some(w) = waker
+        {
+            for (t, _) in &mut self.tasks {
+                t.start(w.clone());
+            }
+            self.waker = Some(w);
+        }
+        if self.waker.is_some() {
+            for (t, status) in &mut self.tasks {
+                if let Some(s) = t.poll(tree) {
+                    *status = Some(s);
+                }
+            }
+        }
     }
 
     /// Register the workbench's actions, keys and menu items on a window.
@@ -393,7 +437,7 @@ impl Workbench {
                 registry.register_owned(action, title.to_string());
             }
         }
-        for (action, title, keys) in &self.registered {
+        for (action, title, keys) in self.registered.iter().chain(&self.profile_actions) {
             if let Some(k) = keys
                 && keymap
                     .lookup(&oxide_ui::kit::Keystroke::parse(k).unwrap())
@@ -541,7 +585,12 @@ impl Workbench {
             None => self.root_dir.display().to_string(),
         };
         set_label(tree, self.status_left, left);
-        let right = self.status_segments.join("  ·  ");
+        let mut segments: Vec<String> = self.tasks.iter().filter_map(|(_, s)| s.clone()).collect();
+        segments.extend(self.status_segments.iter().cloned());
+        if !self.profiles.is_empty() {
+            segments.push(self.profiles.join(" + "));
+        }
+        let right = segments.join("  ·  ");
         set_label(tree, self.status_right, right);
     }
 }
@@ -560,6 +609,11 @@ pub fn set_label(tree: &mut WidgetTree, id: WidgetId, text: String) {
 impl Workbench {
     /// The workbench's own actions (no host context needed).
     pub fn perform_action_without_cx(&mut self, tree: &mut WidgetTree, action: &Action) -> bool {
+        if let Some(w) = &self.waker
+            && self.tasks.iter_mut().any(|(t, _)| t.perform(action, w))
+        {
+            return true;
+        }
         if self.find_tool_window(action).is_some() {
             self.toggle_tool_window(tree, action);
             return true;
@@ -594,12 +648,14 @@ impl WindowDelegate for Workbench {
 
     fn validate_action(&self, action: &Action) -> bool {
         self.find_tool_window(action).is_some()
+            || self.profile_actions.iter().any(|(a, _, _)| a == action)
             || [HIDE_ALL_TOOL_WINDOWS, actions::SAVE_ALL].contains(action)
             || ([CLOSE_TAB, NEXT_TAB, PREVIOUS_TAB].contains(action)
                 && !self.editors.docs.is_empty())
     }
 
-    fn will_draw(&mut self, tree: &mut WidgetTree, _cx: &Cx) {
+    fn will_draw(&mut self, tree: &mut WidgetTree, cx: &Cx) {
+        self.run_tasks(tree, Some(cx.waker()));
         let queued: Vec<PathBuf> = self.handle.open_queue.borrow_mut().drain(..).collect();
         for path in queued {
             if let Err(e) = self.open(tree, &path) {
@@ -618,6 +674,11 @@ impl WindowDelegate for Workbench {
             }
         }
         self.editors.sync_modified(tree);
+        self.update_status(tree);
+    }
+
+    fn wake(&mut self, tree: &mut WidgetTree, _cx: &mut Cx) {
+        self.run_tasks(tree, None);
         self.update_status(tree);
     }
 }

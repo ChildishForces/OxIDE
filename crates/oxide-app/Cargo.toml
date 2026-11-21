@@ -14,3 +14,4 @@ path = "src/main.rs"
 oxide-ui.workspace = true
 oxide-editor.workspace = true
 oxide-workbench.workspace = true
+oxide-profile-rust.workspace = true

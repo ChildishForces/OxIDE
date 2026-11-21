@@ -58,14 +58,6 @@ fn fixture() -> PathBuf {
         .unwrap()
 }
 
-#[test]
-fn cargo_root_stops_at_the_workspace() {
-    let root = fixture();
-    // The fixture declares its own `[workspace]`, so OxIDE's root (which
-    // also has a Cargo.toml further up) isn't chosen.
-    assert_eq!(cargo_root(&root.join("src/routes/todos.rs")), Some(root));
-}
-
 /// End to end against the real rust-analyzer on the Axum fixture. Skipped
 /// when `rust-analyzer` isn't installed.
 #[test]

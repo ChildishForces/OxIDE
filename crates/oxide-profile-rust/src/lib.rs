@@ -1,0 +1,323 @@
+//! The Rust Language Profile (D-070, D-075): RustRover's Rust support as
+//! contributions. Detects Cargo projects and adds:
+//! - highlighting for `.rs` (the interim line highlighter until tree-sitter,
+//!   D-072);
+//! - rust-analyzer as the language server, rooted at the Cargo workspace;
+//! - a **Cargo** tool window (packages and targets) on the right;
+//! - **Cargo sync**: `cargo metadata` on a worker thread, automatically on
+//!   start and on demand (Sync Cargo Project).
+
+pub mod highlight;
+
+use std::cell::Cell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::mpsc::{Receiver, channel};
+use std::time::Instant;
+
+use oxide_editor::Highlighter;
+use oxide_ui::Waker;
+use oxide_ui::kit::taffy::{Dimension, FlexDirection, LengthPercentage, Style};
+use oxide_ui::kit::widgets::{Label, Panel, scroll_view};
+use oxide_ui::kit::{Action, WidgetId, WidgetTree};
+use oxide_ui::theme;
+use oxide_workbench::profile::{BackgroundTask, Contributions, LanguageProfile, LanguageServer};
+use oxide_workbench::{Anchor, ToolWindow};
+use serde_json::json;
+
+/// RustRover's "Refresh Cargo Project".
+pub const SYNC: Action = Action::new("cargo.sync");
+
+pub struct RustProfile;
+
+impl LanguageProfile for RustProfile {
+    fn id(&self) -> &'static str {
+        "rust"
+    }
+
+    fn name(&self) -> &'static str {
+        "Rust"
+    }
+
+    fn detect(&self, root: &Path) -> bool {
+        root.join("Cargo.toml").is_file()
+    }
+
+    fn activate(&self, root: &Path) -> Contributions {
+        let list: Rc<Cell<Option<WidgetId>>> = Rc::default();
+        let slot = list.clone();
+        Contributions {
+            highlighters: vec![(vec!["rs"], rust_highlighter)],
+            language_servers: vec![LanguageServer {
+                language_id: "rust",
+                extensions: vec!["rs"],
+                command: "rust-analyzer".into(),
+                settings: json!({
+                    "cachePriming": { "enable": true },
+                    "checkOnSave": false,
+                    "diagnostics": { "experimental": { "enable": false } },
+                }),
+                root_for: cargo_root,
+            }],
+            tool_windows: vec![ToolWindow {
+                id: "cargo".into(),
+                title: "Cargo".into(),
+                anchor: Anchor::Right,
+                stripe_label: "Ca".into(),
+                keys: None,
+                open: false,
+                content: Box::new(move |tree: &mut WidgetTree, _| {
+                    let host = tree.add(Panel::new(Style {
+                        flex_direction: FlexDirection::Column,
+                        flex_grow: 1.0,
+                        size: oxide_ui::kit::taffy::Size {
+                            width: Dimension::percent(1.0),
+                            height: Dimension::auto(),
+                        },
+                        ..Default::default()
+                    }));
+                    let pad = LengthPercentage::length(10.0);
+                    let (_, doc) = scroll_view(
+                        tree,
+                        host,
+                        Style {
+                            padding: oxide_ui::kit::taffy::Rect {
+                                left: pad,
+                                right: pad,
+                                top: pad,
+                                bottom: pad,
+                            },
+                            gap: oxide_ui::kit::taffy::Size {
+                                width: pad,
+                                height: LengthPercentage::length(4.0),
+                            },
+                            ..Default::default()
+                        },
+                    );
+                    tree.add_child(doc, Label::new("Syncing…").color(theme::TEXT_MUTED));
+                    slot.set(Some(doc));
+                    host
+                }),
+            }],
+            actions: vec![(SYNC, "Sync Cargo Project".into(), None)],
+            tasks: vec![Box::new(CargoSync::new(root.to_path_buf(), list))],
+        }
+    }
+}
+
+/// The nearest enclosing Cargo workspace root of `file`: the outermost
+/// directory with a `Cargo.toml` (a workspace's members have their own).
+pub fn cargo_root(file: &Path) -> Option<PathBuf> {
+    let mut found = None;
+    let mut dir = file.parent();
+    while let Some(d) = dir {
+        let manifest = d.join("Cargo.toml");
+        if manifest.is_file() {
+            found = Some(d.to_path_buf());
+            // A `[workspace]` table ends the search: that's the root.
+            if std::fs::read_to_string(&manifest).is_ok_and(|t| t.contains("[workspace]")) {
+                break;
+            }
+        }
+        dir = d.parent();
+    }
+    found
+}
+
+fn rust_highlighter() -> Highlighter {
+    Box::new(highlight::rust_like)
+}
+
+/// A package from `cargo metadata`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Package {
+    pub name: String,
+    pub version: String,
+    /// `(kind, name)`, e.g. `("bin", "oxide")`.
+    pub targets: Vec<(String, String)>,
+}
+
+/// Parse `cargo metadata --format-version 1 --no-deps` output: the
+/// workspace members, sorted by name.
+pub fn parse_metadata(json: &str) -> Result<Vec<Package>, String> {
+    let v: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    let mut packages: Vec<Package> = v["packages"]
+        .as_array()
+        .ok_or("no packages in cargo metadata")?
+        .iter()
+        .map(|p| Package {
+            name: p["name"].as_str().unwrap_or("?").to_string(),
+            version: p["version"].as_str().unwrap_or("").to_string(),
+            targets: p["targets"]
+                .as_array()
+                .map(|ts| {
+                    ts.iter()
+                        .map(|t| {
+                            let kind = t["kind"]
+                                .as_array()
+                                .and_then(|k| k.first())
+                                .and_then(|k| k.as_str())
+                                .unwrap_or("");
+                            (
+                                kind.to_string(),
+                                t["name"].as_str().unwrap_or("").to_string(),
+                            )
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+        })
+        .collect();
+    packages.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(packages)
+}
+
+type SyncResult = (Result<Vec<Package>, String>, f32);
+
+/// Runs `cargo metadata` off the UI thread and fills the Cargo tool window.
+struct CargoSync {
+    root: PathBuf,
+    list: Rc<Cell<Option<WidgetId>>>,
+    rx: Option<Receiver<SyncResult>>,
+}
+
+impl CargoSync {
+    fn new(root: PathBuf, list: Rc<Cell<Option<WidgetId>>>) -> Self {
+        Self {
+            root,
+            list,
+            rx: None,
+        }
+    }
+
+    fn spawn(&mut self, waker: Waker) {
+        let (tx, rx) = channel();
+        let root = self.root.clone();
+        std::thread::Builder::new()
+            .name("cargo-metadata".into())
+            .spawn(move || {
+                let t = Instant::now();
+                let out = std::process::Command::new("cargo")
+                    .args(["metadata", "--format-version", "1", "--no-deps"])
+                    .current_dir(&root)
+                    .output();
+                let result = match out {
+                    Ok(o) if o.status.success() => {
+                        parse_metadata(&String::from_utf8_lossy(&o.stdout))
+                    }
+                    Ok(o) => Err(String::from_utf8_lossy(&o.stderr)
+                        .lines()
+                        .next()
+                        .unwrap_or("cargo metadata failed")
+                        .to_string()),
+                    Err(e) => Err(format!("can't run cargo: {e}")),
+                };
+                let _ = tx.send((result, t.elapsed().as_secs_f32() * 1000.0));
+                waker.wake();
+            })
+            .expect("spawn cargo-metadata");
+        self.rx = Some(rx);
+    }
+}
+
+impl BackgroundTask for CargoSync {
+    fn start(&mut self, waker: Waker) {
+        self.spawn(waker);
+    }
+
+    fn poll(&mut self, tree: &mut WidgetTree) -> Option<String> {
+        let (result, ms) = self.rx.as_ref()?.try_recv().ok()?;
+        self.rx = None;
+        let list = self.list.get()?;
+        for c in tree.children(list).to_vec() {
+            tree.remove(c);
+        }
+        match result {
+            Ok(packages) => {
+                for p in &packages {
+                    tree.add_child(list, Label::new(format!("{}  {}", p.name, p.version)));
+                    for (kind, name) in &p.targets {
+                        tree.add_child(
+                            list,
+                            Label::new(format!("    {kind}: {name}"))
+                                .color(theme::TEXT_MUTED)
+                                .size(12.0),
+                        );
+                    }
+                }
+                let n = packages.len();
+                Some(format!(
+                    "Cargo: {n} package{} synced ({ms:.0} ms)",
+                    if n == 1 { "" } else { "s" }
+                ))
+            }
+            Err(e) => {
+                tree.add_child(
+                    list,
+                    Label::new(format!("Cargo sync failed: {e}")).color(theme::TEXT_MUTED),
+                );
+                Some("Cargo sync failed".into())
+            }
+        }
+    }
+
+    fn perform(&mut self, action: &Action, waker: &Waker) -> bool {
+        if *action == SYNC {
+            self.spawn(waker.clone());
+            return true;
+        }
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_cargo_projects_and_contributes_rust_features() {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/axum-service")
+            .canonicalize()
+            .unwrap();
+        assert!(RustProfile.detect(&fixture));
+        assert!(
+            !RustProfile.detect(&fixture.join("src")),
+            "no Cargo.toml there"
+        );
+        let c = RustProfile.activate(&fixture);
+        assert_eq!(c.language_servers[0].command, "rust-analyzer");
+        assert_eq!(
+            (c.language_servers[0].root_for)(&fixture.join("src/main.rs")).unwrap(),
+            fixture
+        );
+        assert_eq!(c.tool_windows[0].anchor, Anchor::Right);
+        assert!(c.highlighters[0].0.contains(&"rs"));
+    }
+
+    #[test]
+    fn cargo_root_stops_at_the_workspace() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/axum-service")
+            .canonicalize()
+            .unwrap();
+        // The fixture declares its own `[workspace]`, so OxIDE's root (which
+        // also has a Cargo.toml further up) isn't chosen.
+        assert_eq!(cargo_root(&root.join("src/routes/todos.rs")), Some(root));
+    }
+
+    #[test]
+    fn parses_cargo_metadata() {
+        let json = r#"{"packages":[
+            {"name":"zeta","version":"0.1.0","targets":[{"kind":["lib"],"name":"zeta"}]},
+            {"name":"axum-service","version":"0.1.0","targets":[{"kind":["bin"],"name":"axum-service"}]}
+        ]}"#;
+        let p = parse_metadata(json).unwrap();
+        assert_eq!(p[0].name, "axum-service", "sorted");
+        assert_eq!(
+            p[0].targets,
+            [("bin".to_string(), "axum-service".to_string())]
+        );
+        assert!(parse_metadata("not json").is_err());
+    }
+}

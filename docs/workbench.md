@@ -53,10 +53,42 @@ The IDE frame, built on `kit` (D-074). It never names a language: tool windows, 
 
 Tool-window content gets a `WorkbenchHandle`. `handle.open(path)` queues a file, and the workbench opens it in `will_draw`, on the next frame. The Project view (`TreeView::on_open`) uses it: Enter or a double-click on a file opens it; on a folder, they expand it.
 
+## Language Profiles (D-070, D-075)
+
+`oxide_workbench::profile` holds the contract:
+
+```rust
+trait LanguageProfile {
+    fn id(&self) -> &'static str;           // "rust"
+    fn name(&self) -> &'static str;         // "Rust"
+    fn detect(&self, root: &Path) -> bool;  // does it fit this project?
+    fn activate(&self, root: &Path) -> Contributions;
+}
+```
+
+`Contributions` holds:
+- tool windows;
+- highlighters by file extension;
+- language servers (command, settings, workspace root per file);
+- actions with titles and keys;
+- **background tasks**.
+
+A task is started on the first frame with a `Waker` and does its work on its own thread. It's polled on the UI thread when woken (and each frame) to apply results and report status-bar text, and it handles the profile's actions.
+
+The app activates every installed profile whose `detect` matches and merges their contributions. Each language is one crate:
+- **`oxide-profile-rust`** detects `Cargo.toml` and contributes:
+  - the Rust line highlighter (interim, until tree-sitter, D-072);
+  - rust-analyzer rooted at the Cargo workspace (`cargo_root`);
+  - the **Cargo** tool window (right): packages and targets;
+  - **Cargo sync** (`cargo metadata` on a worker thread, at start and via *Sync Cargo Project*).
+- TypeScript is next.
+
+**The boundary is enforced:** `crates/oxide-workbench/tests/profile_boundary.rs` fails if a platform crate's code names a language or its tools (`cargo`, `rust-analyzer`, `typescript`, …).
+
 ## The app
 
 ```sh
-cargo run --release -p oxide-app -- [DIR | FILE] [--snapshot out.png]
+cargo run --release -p oxide-app -- [DIR | FILE] [FILE…] [--snapshot out.png]
 ```
 
-The project root is the folder, or the nearest folder above the file with `.git`. The Project view excludes `.git`, `target`, `node_modules` and `.idea`.
+The project root is the folder, or the nearest folder above the file with `.git`. Further files open in tabs. The Project view excludes `.git`, `target`, `node_modules` and `.idea`.

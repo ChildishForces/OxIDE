@@ -1,5 +1,6 @@
-//! A tiny lexical highlighter for Rust-like text. Stands in for real
-//! syntax highlighting (tree-sitter / semantic tokens) until Phase 1.
+//! A tiny lexical highlighter for Rust. Stands in for real syntax
+//! highlighting (tree-sitter + semantic tokens, D-072). Moved here from
+//! `oxide-editor`: language code belongs in its profile (D-070).
 
 use std::ops::Range;
 

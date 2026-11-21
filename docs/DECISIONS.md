@@ -1089,6 +1089,27 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - 1b: the `LanguageProfile` contract and the Rust profile (detect Cargo, rust-analyzer, Cargo tool window and sync, highlighter);
   - 1c: LSP per open document in the workbench.
 
+### D-075 · Phase 1 milestone 1b: the Language Profile contract and the Rust profile
+- **Contract** (`oxide_workbench::profile`):
+  - `LanguageProfile { id, name, detect(root), activate(root) -> Contributions }`;
+  - `Contributions` holds tool windows, highlighters by extension, language servers (command, settings, `root_for(file)`), actions, and **background tasks**;
+  - a `BackgroundTask` is started on the first frame with a `Waker`, works off-thread, and is polled on the UI thread to apply results, report status text and handle its actions.
+
+  The app activates every profile whose `detect` matches and merges their contributions. Dynamic switching (removing contributions) comes with the profile-switcher ADR.
+- **`oxide-profile-rust`:**
+  - detects `Cargo.toml`;
+  - contributes the Rust line highlighter (moved out of `oxide-editor`) and rust-analyzer (rooted by `cargo_root`, moved out of `oxide-lsp`); the workbench starts using the server in 1c;
+  - a **Cargo** tool window (right, like RustRover) listing packages and targets;
+  - **Cargo sync**: `cargo metadata --no-deps` on a worker thread at start and via *Sync Cargo Project*.
+
+  Syncing when `Cargo.toml` changes needs file watching (milestone 2).
+- **The boundary had already slipped twice:** `oxide-lsp::cargo_root` and `oxide-editor::highlight` were language code in platform crates. Both moved, and `oxide-workbench/tests/profile_boundary.rs` now fails if a platform crate's code names a language or tool. It was checked with a planted violation.
+- **App:** `oxide DIR FILE…` opens a folder as the project, plus files in tabs.
+- **Verified:**
+  - unit tests: detection, contributions, `cargo_root` stops at a `[workspace]`, metadata parsing;
+  - live: `oxide fixtures/axum-service` with two files. Rust highlighting comes from the profile, and View › Tool Windows › Cargo (a menu click) opens the Cargo tool window with `axum-service 0.1.0` and its `bin` target. The status bar reads "Cargo: 1 package synced (20 ms) · Rust";
+  - all verifiers pixel-exact.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

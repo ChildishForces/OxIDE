@@ -1155,6 +1155,7 @@ dependencies = [
  "core-spike",
  "oxide-editor",
  "oxide-lsp",
+ "oxide-profile-rust",
  "oxide-render",
  "oxide-text",
  "oxide-ui",
@@ -2849,6 +2850,7 @@ name = "oxide-app"
 version = "0.0.0"
 dependencies = [
  "oxide-editor",
+ "oxide-profile-rust",
  "oxide-ui",
  "oxide-workbench",
 ]
@@ -2871,6 +2873,18 @@ name = "oxide-lsp"
 version = "0.0.0"
 dependencies = [
  "oxide-text",
+ "serde_json",
+]
+
+[[package]]
+name = "oxide-profile-rust"
+version = "0.0.0"
+dependencies = [
+ "oxide-editor",
+ "oxide-lsp",
+ "oxide-render",
+ "oxide-ui",
+ "oxide-workbench",
  "serde_json",
 ]
 
@@ -2918,6 +2932,7 @@ dependencies = [
  "oxide-render",
  "oxide-text",
  "oxide-ui",
+ "serde_json",
  "winit",
 ]
 

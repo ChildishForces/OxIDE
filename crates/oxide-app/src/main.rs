@@ -1,10 +1,11 @@
 //! OxIDE.
 //!
 //! ```text
-//! oxide [DIR | FILE]
+//! oxide [DIR | FILE] [FILE…] [--snapshot out.png]
 //! ```
 //! Opens a folder as the project, or a file inside its project (the
-//! nearest folder above it with `.git`, else its folder).
+//! nearest folder above it with `.git`, else its folder). Further files
+//! open in tabs.
 
 use std::path::{Path, PathBuf};
 
@@ -13,7 +14,13 @@ use oxide_ui::kit::widgets::{Label, Panel};
 use oxide_ui::kit::{KitWindow, WidgetTree};
 use oxide_ui::tree::{FileTree, TreeView};
 use oxide_ui::{HostOptions, theme};
+use oxide_workbench::profile::{self, LanguageProfile};
 use oxide_workbench::{Anchor, ToolWindow, Workbench};
+
+/// Installed Language Profiles (D-070). TypeScript is next.
+fn profiles() -> Vec<Box<dyn LanguageProfile>> {
+    vec![Box::new(oxide_profile_rust::RustProfile)]
+}
 
 /// The project root for `path`: itself if a folder, else the nearest
 /// ancestor with `.git`, else the file's folder.
@@ -91,30 +98,37 @@ fn problems_tool_window() -> ToolWindow {
 
 fn main() {
     let mut args = std::env::args().skip(1);
-    let mut path = None;
+    let mut paths = Vec::new();
     let mut snapshot = None;
     while let Some(a) = args.next() {
         match a.as_str() {
             "--snapshot" => snapshot = args.next().map(PathBuf::from),
-            _ => path = Some(PathBuf::from(a)),
+            _ => paths.extend(std::fs::canonicalize(&a).ok()),
         }
     }
-    let start = path
-        .as_deref()
-        .and_then(|p| std::fs::canonicalize(p).ok())
+    let start = paths
+        .first()
+        .cloned()
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
     let root = project_root(&start);
+    // Profiles that fit this project contribute their features.
+    let (active, contributions) = profile::activate(&profiles(), &root);
+    let mut tool_windows = vec![project_tool_window(root.clone()), problems_tool_window()];
+    tool_windows.extend(contributions.tool_windows);
+    let highlighters = contributions.highlighters;
     let mut tree = WidgetTree::new();
     let mut wb = Workbench::build(
         &mut tree,
         root.clone(),
-        vec![project_tool_window(root.clone()), problems_tool_window()],
-        Box::new(|_| Box::new(|_| Vec::new())),
+        tool_windows,
+        Box::new(move |path| profile::highlighter_for(&highlighters, path)),
     );
-    if start.is_file()
-        && let Err(e) = wb.open(&mut tree, &start)
-    {
-        eprintln!("can't open {}: {e}", start.display());
+    wb.add_profile_work(contributions.actions, contributions.tasks);
+    wb.profiles = active;
+    for file in paths.iter().filter(|p| p.is_file()) {
+        if let Err(e) = wb.open(&mut tree, file) {
+            eprintln!("can't open {}: {e}", file.display());
+        }
     }
     let name = root.file_name().map_or_else(
         || root.display().to_string(),
