@@ -210,6 +210,23 @@ impl WidgetTree {
         self.a11y_dirty = true;
     }
 
+    /// Take `id` (and its subtree) out of its parent without destroying it
+    /// (`removeFromSuperview`, keeping the view), to attach elsewhere.
+    pub fn detach(&mut self, id: WidgetId) {
+        let Some(node) = self.node(id) else { return };
+        let (layout, frame) = (node.layout, node.frame);
+        let Some(parent) = node.parent else { return };
+        if let Some(p) = self.node_mut(parent) {
+            p.children.retain(|&c| c != id);
+            let pl = p.layout;
+            let _ = self.taffy.remove_child(pl, layout);
+        }
+        self.node_mut(id).unwrap().parent = None;
+        self.invalidate(frame);
+        self.needs_layout = true;
+        self.a11y_dirty = true;
+    }
+
     /// Insert `child` (which has no parent) as `parent`'s `index`th child.
     pub fn insert_at(&mut self, parent: WidgetId, index: usize, child: WidgetId) {
         let (Some(p), Some(c)) = (

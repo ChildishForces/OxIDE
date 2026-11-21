@@ -18,6 +18,7 @@ oxide-ui = { path = "crates/oxide-ui" }
 oxide-text = { path = "crates/oxide-text" }
 oxide-editor = { path = "crates/oxide-editor" }
 oxide-lsp = { path = "crates/oxide-lsp" }
+oxide-workbench = { path = "crates/oxide-workbench" }
 core-spike = { path = "spikes/core-spike" }
 wgpu = "30"
 winit = "0.30"

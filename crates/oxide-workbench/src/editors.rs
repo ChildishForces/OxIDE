@@ -1,0 +1,253 @@
+//! The editor area: a tab bar over one editor per open document. Only the
+//! selected editor is shown (`set_hidden`), so switching tabs keeps each
+//! editor's caret, scroll and undo history.
+
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use oxide_editor::{EditorView, Highlighter};
+use oxide_ui::kit::taffy::{Dimension, FlexDirection, LengthPercentageAuto, Style};
+use oxide_ui::kit::widgets::{Panel, TabBar, TabItem};
+use oxide_ui::kit::{WidgetId, WidgetTree};
+use oxide_ui::theme;
+
+/// An open document.
+pub struct Document {
+    pub path: PathBuf,
+    pub editor: WidgetId,
+}
+
+/// Tab clicks, queued by the tab bar's callbacks for the workbench.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabRequest {
+    Select(usize),
+    Close(usize),
+}
+
+pub struct EditorArea {
+    pub container: WidgetId,
+    pub tab_bar: WidgetId,
+    deck: WidgetId,
+    /// Shown when no document is open.
+    empty: WidgetId,
+    pub docs: Vec<Document>,
+    pub selected: Option<usize>,
+    pub requests: Rc<RefCell<Vec<TabRequest>>>,
+}
+
+fn fill_column() -> Style {
+    Style {
+        flex_direction: FlexDirection::Column,
+        flex_grow: 1.0,
+        min_size: oxide_ui::kit::taffy::Size {
+            width: LengthPercentageAuto::length(0.0),
+            height: LengthPercentageAuto::length(0.0),
+        },
+        size: oxide_ui::kit::taffy::Size {
+            width: Dimension::percent(1.0),
+            height: Dimension::auto(),
+        },
+        ..Default::default()
+    }
+}
+
+impl EditorArea {
+    /// Build the area (not yet attached to a parent).
+    pub fn new(tree: &mut WidgetTree) -> Self {
+        let requests: Rc<RefCell<Vec<TabRequest>>> = Rc::default();
+        let container = tree.add(Panel::new(fill_column()).background(theme::BG).clipping());
+        let (sel, close) = (requests.clone(), requests.clone());
+        let tab_bar = tree.add_child(
+            container,
+            TabBar::new()
+                .on_select(move |_, i| sel.borrow_mut().push(TabRequest::Select(i)))
+                .on_close(move |_, i| close.borrow_mut().push(TabRequest::Close(i))),
+        );
+        tree.set_hidden(tab_bar, true);
+        let deck = tree.add_child(container, Panel::new(fill_column()));
+        let empty = tree.add_child(
+            deck,
+            oxide_ui::kit::widgets::Label::new("Open a file from the Project tool window (⌘1)")
+                .color(theme::TEXT_MUTED)
+                .with_style(Style {
+                    margin: oxide_ui::kit::taffy::Rect {
+                        left: LengthPercentageAuto::auto(),
+                        right: LengthPercentageAuto::auto(),
+                        top: LengthPercentageAuto::auto(),
+                        bottom: LengthPercentageAuto::auto(),
+                    },
+                    ..Default::default()
+                }),
+        );
+        Self {
+            container,
+            tab_bar,
+            deck,
+            empty,
+            docs: Vec::new(),
+            selected: None,
+            requests,
+        }
+    }
+
+    pub fn active(&self) -> Option<&Document> {
+        self.selected.and_then(|i| self.docs.get(i))
+    }
+
+    pub fn position(&self, path: &Path) -> Option<usize> {
+        self.docs.iter().position(|d| d.path == path)
+    }
+
+    /// Open `path` (or select it if already open). Returns its index.
+    pub fn open(
+        &mut self,
+        tree: &mut WidgetTree,
+        path: &Path,
+        highlighter: Highlighter,
+    ) -> std::io::Result<usize> {
+        if let Some(i) = self.position(path) {
+            self.select(tree, i);
+            return Ok(i);
+        }
+        let text = std::fs::read_to_string(path)?;
+        let editor = tree.add_child(
+            self.deck,
+            EditorView::new(&text, Some(path.to_path_buf()), highlighter),
+        );
+        self.docs.push(Document {
+            path: path.to_path_buf(),
+            editor,
+        });
+        let i = self.docs.len() - 1;
+        self.refresh_tabs(tree);
+        self.select(tree, i);
+        Ok(i)
+    }
+
+    /// Show document `i`, hide the others, and focus its editor.
+    pub fn select(&mut self, tree: &mut WidgetTree, i: usize) {
+        if i >= self.docs.len() {
+            return;
+        }
+        for (j, d) in self.docs.iter().enumerate() {
+            tree.set_hidden(d.editor, j != i);
+        }
+        tree.set_hidden(self.empty, true);
+        self.selected = Some(i);
+        if let Some(bar) = tree.get_mut_quiet::<TabBar>(self.tab_bar) {
+            let rects = bar.set_selected(Some(i));
+            for r in rects {
+                tree.invalidate(r);
+            }
+        }
+        tree.set_focus(Some(self.docs[i].editor));
+    }
+
+    /// Close document `i`, saving it first (IntelliJ autosaves; closing
+    /// never loses edits). Selects a neighbour.
+    pub fn close(&mut self, tree: &mut WidgetTree, i: usize) {
+        if i >= self.docs.len() {
+            return;
+        }
+        let doc = self.docs.remove(i);
+        if let Some(e) = tree.get_mut_quiet::<EditorView>(doc.editor)
+            && e.is_dirty()
+        {
+            e.save();
+        }
+        tree.remove(doc.editor);
+        self.refresh_tabs(tree);
+        if self.docs.is_empty() {
+            self.selected = None;
+            tree.set_hidden(self.empty, false);
+        } else {
+            let next = match self.selected {
+                Some(s) if s > i => s - 1,
+                Some(s) if s == i => i.min(self.docs.len() - 1),
+                Some(s) => s,
+                None => 0,
+            };
+            self.selected = None;
+            self.select(tree, next);
+        }
+    }
+
+    /// Select the next (or previous) tab, wrapping around.
+    pub fn cycle(&mut self, tree: &mut WidgetTree, forward: bool) {
+        let n = self.docs.len();
+        if n == 0 {
+            return;
+        }
+        let s = self.selected.unwrap_or(0);
+        let next = if forward {
+            (s + 1) % n
+        } else {
+            (s + n - 1) % n
+        };
+        self.select(tree, next);
+    }
+
+    /// Rebuild the tab list (after open/close).
+    fn refresh_tabs(&mut self, tree: &mut WidgetTree) {
+        let items = self.tab_items(tree);
+        tree.set_hidden(self.tab_bar, items.is_empty());
+        if let Some(bar) = tree.get_mut_quiet::<TabBar>(self.tab_bar) {
+            let r = bar.set_tabs(items, self.selected);
+            tree.invalidate(r);
+        }
+    }
+
+    fn tab_items(&self, tree: &mut WidgetTree) -> Vec<TabItem> {
+        // Same-named files get their parent folder appended, like IntelliJ.
+        let name = |p: &Path| {
+            p.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        };
+        self.docs
+            .iter()
+            .map(|d| {
+                let mut title = name(&d.path);
+                if self.docs.iter().filter(|o| name(&o.path) == title).count() > 1
+                    && let Some(parent) = d.path.parent().and_then(|p| p.file_name())
+                {
+                    title = format!("{title} — {}", parent.to_string_lossy());
+                }
+                let modified = tree
+                    .get_mut_quiet::<EditorView>(d.editor)
+                    .is_some_and(|e| e.is_dirty());
+                TabItem { title, modified }
+            })
+            .collect()
+    }
+
+    /// Each frame: keep the tabs' modified dots current (repaints only a
+    /// tab whose state changed).
+    pub fn sync_modified(&mut self, tree: &mut WidgetTree) {
+        let items = self.tab_items(tree);
+        let mut damage = Vec::new();
+        if let Some(bar) = tree.get_mut_quiet::<TabBar>(self.tab_bar) {
+            for (i, item) in items.into_iter().enumerate() {
+                let r = bar.set_tab(i, item);
+                if r.w > 0.0 {
+                    damage.push(r);
+                }
+            }
+        }
+        for r in damage {
+            tree.invalidate(r);
+        }
+    }
+
+    /// Save every modified document (⌘S, Save All).
+    pub fn save_all(&mut self, tree: &mut WidgetTree) {
+        for d in &self.docs {
+            if let Some(e) = tree.get_mut_quiet::<EditorView>(d.editor)
+                && e.is_dirty()
+            {
+                e.save();
+            }
+        }
+    }
+}

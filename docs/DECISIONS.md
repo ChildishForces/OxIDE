@@ -1057,6 +1057,38 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - unit tests: a hidden subtree takes no space, loses focus, isn't hit or tabbed to and is absent from accessibility; a vertical split sizes, collapses and restores its bottom pane; the existing slide test is unchanged;
   - all `--verify-partial` runs are pixel-exact.
 
+### D-074 · Phase 1 milestone 1a: the workbench frame and the `oxide` app
+- **New crates:**
+  - `oxide-workbench`: the IDE frame;
+  - `oxide-app`: the real `oxide` binary, separate from the spikes.
+
+  How it works: docs/workbench.md.
+- **Contribution-based from the start (D-070):** tool windows are `ToolWindow` contributions (id, title, anchor, stripe label, keys, `open`, content builder), and highlighting comes from a `highlighter_for(path)` hook. The workbench names no language; the app contributes only generic tool windows (Project, Problems placeholder).
+- **Frame:**
+  - left, bottom and right docking areas as nested collapsible splits (D-073);
+  - stripes with a button per tool window (bottom ones at the foot of the left stripe; empty stripes hidden);
+  - tool-window headers;
+  - an IntelliJ-style toggle (show and focus; again while focused hides and returns to the editor);
+  - ⌘⇧F12 hides all;
+  - View › Tool Windows lists every tool window.
+- **Editor area:**
+  - a `TabBar` (new kit widget) over one hidden-or-shown `EditorView` per document;
+  - ⌘W closes and autosaves; ⌃→/⌃← and ⌘⇧]/⌘⇧[ cycle tabs; ⌘S saves all;
+  - re-opening selects the existing tab; duplicate names show their folder.
+- **Kit additions:**
+  - `TabBar`;
+  - `TreeView::on_open` (Enter or double-click on a file; folders still expand);
+  - `WidgetTree::detach`;
+  - `ActionRegistry::register_owned` (runtime titles);
+  - `EditorView::save` is public.
+- **Verified:**
+  - unit tests: TabBar clicks, close button and two-tab repaint; TreeView opens files and expands folders; workbench tabs open, re-select, cycle, wrap, close (autosaving to disk) and keep exactly one editor shown and focused; tool windows toggle as in IntelliJ, and bottom areas and hide-all work;
+  - live: `oxide fixtures/axum-service/src/routes/todos.rs`, with View › Tool Windows › Problems and Project clicked via process-targeted menu clicks (both handled) and the window captured;
+  - all `--verify-partial` runs pixel-exact.
+- **Next:**
+  - 1b: the `LanguageProfile` contract and the Rust profile (detect Cargo, rust-analyzer, Cargo tool window and sync, highlighter);
+  - 1c: LSP per open document in the workbench.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

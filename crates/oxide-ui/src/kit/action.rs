@@ -357,7 +357,7 @@ impl Keymap {
 #[derive(Clone, Debug)]
 pub struct ActionInfo {
     pub action: Action,
-    pub title: &'static str,
+    pub title: Cow<'static, str>,
 }
 
 /// Known actions and their titles, in IntelliJ's wording where it has one.
@@ -368,14 +368,26 @@ pub struct ActionRegistry {
 
 impl ActionRegistry {
     pub fn register(&mut self, action: Action, title: &'static str) {
-        self.entries.push(ActionInfo { action, title });
+        self.entries.push(ActionInfo {
+            action,
+            title: Cow::Borrowed(title),
+        });
     }
 
-    pub fn title(&self, action: &Action) -> Option<&'static str> {
+    /// Register with a title made at runtime (e.g. a contributed tool
+    /// window's name).
+    pub fn register_owned(&mut self, action: Action, title: String) {
+        self.entries.push(ActionInfo {
+            action,
+            title: Cow::Owned(title),
+        });
+    }
+
+    pub fn title(&self, action: &Action) -> Option<&str> {
         self.entries
             .iter()
             .find(|e| e.action == *action)
-            .map(|e| e.title)
+            .map(|e| e.title.as_ref())
     }
 
     /// The standard actions.

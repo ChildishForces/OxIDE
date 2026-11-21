@@ -6,6 +6,7 @@ mod list;
 mod popup;
 mod scroll;
 mod split;
+mod tabs;
 mod text_field;
 mod toggle;
 
@@ -18,5 +19,6 @@ pub use split::{
     Axis, Side, SplitOptions, is_leading_visible, is_pane_visible, set_leading_visible,
     set_pane_visible, split, split_view,
 };
+pub use tabs::{TAB_BAR_HEIGHT, TabBar, TabCallback, TabItem};
 pub use text_field::TextField;
 pub use toggle::Toggle;

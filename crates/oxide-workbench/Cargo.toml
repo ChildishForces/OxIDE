@@ -1,0 +1,17 @@
+[package]
+name = "oxide-workbench"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# The IDE frame: tool windows, editor tabs, status bar (D-074). Never names
+# a language: profiles contribute language features (D-070).
+[dependencies]
+oxide-render.workspace = true
+oxide-ui.workspace = true
+oxide-editor.workspace = true
+oxide-text.workspace = true
+winit.workspace = true
+accesskit.workspace = true

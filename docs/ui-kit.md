@@ -154,6 +154,7 @@ Every widget becomes an AccessKit node, with bounds and children filled in autom
 | `Popup` + `PopupList` | Overlay panel with a shadow (`overdraw`) and a keyboard-driven list; used for code completion |
 | `FindAction` | ⇧⌘A popup: fuzzy search over the action registry, shortcuts, greyed unavailable entries (D-055) |
 | `Toggle` | Checkbox; click/Space; only the box repaints (D-058) |
+| `TabBar` | Editor tabs: modified dot, close button on hover/selection, accent underline, horizontal scroll; `on_select`/`on_close`; selection repaints two tabs (D-074) |
 | `ScrollView` + `Document` | Scrolls an ordinary widget subtree with blits and an overlay scrollbar; reveals focused children (§6.1, D-056) |
 
 ### 6.1 Scroll views

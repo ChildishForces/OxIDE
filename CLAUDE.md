@@ -50,7 +50,7 @@ These rules apply to anyone (human or agent) working in this repo.
 
 | Path | Contents |
 |---|---|
-| `crates/` | Product crates that will survive: `oxide-render`, `oxide-ui` (incl. `kit`), `oxide-text`, `oxide-editor`, `oxide-lsp` |
+| `crates/` | Product crates: `oxide-render`, `oxide-ui` (incl. `kit`), `oxide-text`, `oxide-editor`, `oxide-lsp`, `oxide-workbench`, and `oxide-app` (the `oxide` binary) |
 | `spikes/` | Experiments that measure and verify things. Each has a README |
 | `plugins/` | WASM plugins, built for `wasm32-wasip2` in their own workspaces (excluded from the main workspace) |
 | `wit/` | The plugin interface (`oxide:plugin`) |
@@ -62,7 +62,8 @@ These rules apply to anyone (human or agent) working in this repo.
 - [`rendering.md`](docs/rendering.md): the renderer;
 - [`ui-kit.md`](docs/ui-kit.md): the widget framework, including declarative views;
 - [`ui.md`](docs/ui.md): the host, IME and the tree;
-- [`core.md`](docs/core.md): salsa and threading.
+- [`core.md`](docs/core.md): salsa, threading and language servers;
+- [`workbench.md`](docs/workbench.md): the IDE frame, tool windows, editor tabs and the app.
 
 ## Architecture rules
 

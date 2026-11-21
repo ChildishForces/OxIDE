@@ -1,0 +1,95 @@
+//! A tool-window stripe button: a short label in a rounded square,
+//! highlighted while its tool window is shown. Clicking sends the tool
+//! window's toggle action along the responder chain.
+
+use oxide_render::{Color, Quad};
+use oxide_ui::kit::taffy::{Dimension, Style};
+use oxide_ui::kit::widgets::ui_style;
+use oxide_ui::kit::{AccessCx, Action, DrawCx, Event, EventCx, Widget};
+use oxide_ui::theme;
+
+const SIZE: f32 = 28.0;
+
+pub struct StripeButton {
+    label: String,
+    title: String,
+    action: Action,
+    pub selected: bool,
+}
+
+impl StripeButton {
+    pub fn new(label: &str, title: &str, action: Action) -> Self {
+        Self {
+            label: label.to_string(),
+            title: title.to_string(),
+            action,
+            selected: false,
+        }
+    }
+}
+
+impl Widget for StripeButton {
+    fn style(&self) -> Style {
+        Style {
+            flex_shrink: 0.0,
+            size: oxide_ui::kit::taffy::Size {
+                width: Dimension::length(SIZE),
+                height: Dimension::length(SIZE),
+            },
+            ..Default::default()
+        }
+    }
+
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        let bg = if self.selected {
+            Some(Color::hex(0x4e5254))
+        } else if cx.is_hovered() {
+            Some(Color::hex(0x45494a))
+        } else {
+            None
+        };
+        if let Some(bg) = bg {
+            cx.scene.quad(Quad::fill(b, bg).rounded(6.0));
+        }
+        let color = if self.selected {
+            theme::TEXT
+        } else {
+            theme::TEXT_MUTED
+        };
+        let s = cx.scale;
+        let line = cx
+            .text
+            .shape_line(&self.label, &[], color, &ui_style(11.0), s);
+        let x = b.x + (b.w - line.width / s) / 2.0;
+        let y = b.y + (b.h - line.height / s) / 2.0;
+        cx.text
+            .paint_line(cx.scene, &line, ((x * s).round() / s, y));
+    }
+
+    fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
+        match event {
+            Event::MouseEntered | Event::MouseExited => {
+                cx.set_needs_display();
+                true
+            }
+            Event::MouseDown { .. } => {
+                cx.dispatch_action(self.action.clone());
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::Button);
+        cx.node.set_label(self.title.as_str());
+        cx.node.set_toggled(if self.selected {
+            accesskit::Toggled::True
+        } else {
+            accesskit::Toggled::False
+        });
+    }
+
+    oxide_ui::impl_as_any!();
+}

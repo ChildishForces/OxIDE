@@ -1,0 +1,759 @@
+//! The IDE frame (D-074): tool-window stripes and docking areas, the
+//! editor area with tabs, and the status bar.
+//!
+//! ```text
+//! ┌──┬───────────┬──────────────────────────┬───────────┬──┐
+//! │  │           │ tabs                     │           │  │
+//! │s │  left     │ editor                   │  right    │s │
+//! │t │  tool     │                          │  tool     │t │
+//! │r │  windows  ├──────────────────────────┤  windows  │r │
+//! │i │           │ bottom tool windows      │           │i │
+//! ├──┴───────────┴──────────────────────────┴───────────┴──┤
+//! │ status bar                                              │
+//! └─────────────────────────────────────────────────────────┘
+//! ```
+//!
+//! Nothing here names a language (D-070). Tool windows, highlighters and
+//! status segments are contributed: built-in generic ones (Project) by the
+//! app, language ones by Language Profiles.
+
+mod editors;
+mod stripe;
+
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use oxide_editor::{EditorView, Highlighter};
+use oxide_ui::kit::taffy::{
+    AlignItems, Dimension, FlexDirection, LengthPercentage, LengthPercentageAuto, Style,
+};
+use oxide_ui::kit::widgets::{
+    Axis, Label, Panel, Side, SplitOptions, is_pane_visible, set_pane_visible, split,
+};
+use oxide_ui::kit::{
+    Action, ActionRegistry, Keymap, MenuBar, MenuItem, WidgetId, WidgetTree, WindowDelegate,
+    actions,
+};
+use oxide_ui::{Cx, theme};
+
+pub use editors::{Document, EditorArea, TabRequest};
+use stripe::StripeButton;
+
+/// Workbench actions, with IntelliJ's macOS keys (bound in
+/// [`Workbench::install`]).
+pub mod workbench_actions {
+    use oxide_ui::kit::Action;
+    /// IntelliJ `CloseContent` (⌘W).
+    pub const CLOSE_TAB: Action = Action::new("editor.closeTab");
+    /// IntelliJ `NextTab` (⌃→, ⌘⇧]).
+    pub const NEXT_TAB: Action = Action::new("editor.nextTab");
+    /// IntelliJ `PreviousTab` (⌃←, ⌘⇧[).
+    pub const PREVIOUS_TAB: Action = Action::new("editor.previousTab");
+    /// IntelliJ `HideAllWindows` (⌘⇧F12).
+    pub const HIDE_ALL_TOOL_WINDOWS: Action = Action::new("toolwindow.hideAll");
+}
+use workbench_actions::*;
+
+/// Where a tool window docks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Anchor {
+    Left,
+    Bottom,
+    Right,
+}
+
+impl Anchor {
+    fn index(self) -> usize {
+        match self {
+            Anchor::Left => 0,
+            Anchor::Bottom => 1,
+            Anchor::Right => 2,
+        }
+    }
+}
+
+/// Builds a tool window's content (an unparented widget), once.
+pub type ToolWindowContent = Box<dyn FnOnce(&mut WidgetTree, &WorkbenchHandle) -> WidgetId>;
+
+/// A tool window contribution.
+pub struct ToolWindow {
+    /// Stable id, e.g. `"project"`. Its toggle action is `toolwindow.<id>`.
+    pub id: String,
+    pub title: String,
+    pub anchor: Anchor,
+    /// Short label on the stripe button (until icons arrive).
+    pub stripe_label: String,
+    /// Keys for the toggle action, e.g. `"cmd+1"`.
+    pub keys: Option<String>,
+    /// Shown when the workbench opens.
+    pub open: bool,
+    /// Builds the content (an unparented widget) once.
+    pub content: ToolWindowContent,
+}
+
+impl ToolWindow {
+    pub fn action(&self) -> Action {
+        Action(format!("toolwindow.{}", self.id).into())
+    }
+}
+
+/// Shared with tool-window content: lets a widget ask the workbench to
+/// open a file (e.g. the Project view's `on_open`).
+#[derive(Clone, Default)]
+pub struct WorkbenchHandle {
+    open_queue: Rc<RefCell<Vec<PathBuf>>>,
+}
+
+impl WorkbenchHandle {
+    /// Open a file in the editor area (on the next frame).
+    pub fn open(&self, path: PathBuf) {
+        self.open_queue.borrow_mut().push(path);
+    }
+}
+
+/// One docking area: its split, the tool windows in it, which one shows.
+struct Area {
+    split: WidgetId,
+    deck: WidgetId,
+    windows: Vec<(Action, WidgetId, WidgetId)>, // (toggle action, content, stripe button)
+    shown: Option<usize>,
+}
+
+/// Chooses a highlighter for a file (contributed by profiles).
+pub type HighlighterFor = Box<dyn Fn(&Path) -> Highlighter>;
+
+pub struct Workbench {
+    pub root_dir: PathBuf,
+    pub editors: EditorArea,
+    areas: [Area; 3],
+    status_left: WidgetId,
+    status_right: WidgetId,
+    /// Extra right-hand status text (e.g. a language server's state).
+    pub status_segments: Vec<String>,
+    handle: WorkbenchHandle,
+    highlighter_for: HighlighterFor,
+    /// Tool windows to register as actions/keys/menu items in `install`.
+    registered: Vec<(Action, String, Option<String>)>,
+}
+
+fn column(grow: bool) -> Style {
+    Style {
+        flex_direction: FlexDirection::Column,
+        flex_grow: if grow { 1.0 } else { 0.0 },
+        min_size: oxide_ui::kit::taffy::Size {
+            width: LengthPercentageAuto::length(0.0),
+            height: LengthPercentageAuto::length(0.0),
+        },
+        size: oxide_ui::kit::taffy::Size {
+            width: Dimension::percent(1.0),
+            height: Dimension::percent(1.0),
+        },
+        ..Default::default()
+    }
+}
+
+fn stripe_style() -> Style {
+    let p = LengthPercentage::length(6.0);
+    Style {
+        flex_direction: FlexDirection::Column,
+        align_items: AlignItems::CENTER,
+        flex_shrink: 0.0,
+        gap: oxide_ui::kit::taffy::Size {
+            width: p,
+            height: p,
+        },
+        padding: oxide_ui::kit::taffy::Rect {
+            left: p,
+            right: p,
+            top: p,
+            bottom: p,
+        },
+        size: oxide_ui::kit::taffy::Size {
+            width: Dimension::length(40.0),
+            height: Dimension::percent(1.0),
+        },
+        ..Default::default()
+    }
+}
+
+impl Workbench {
+    /// Build the frame as `tree`'s root, with these tool windows.
+    pub fn build(
+        tree: &mut WidgetTree,
+        root_dir: PathBuf,
+        tool_windows: Vec<ToolWindow>,
+        highlighter_for: HighlighterFor,
+    ) -> Self {
+        let root = tree.add(Panel::new(column(false)).background(theme::BG));
+        tree.set_root(root);
+        let main = tree.add_child(
+            root,
+            Panel::new(Style {
+                flex_direction: FlexDirection::Row,
+                ..column(true)
+            }),
+        );
+        let left_stripe = tree.add_child(main, Panel::new(stripe_style()).background(theme::PANEL));
+        // The bottom tool windows' buttons sit at the bottom of the left
+        // stripe, as in IntelliJ's new UI.
+        let spacer = Panel::new(Style {
+            flex_grow: 1.0,
+            ..Default::default()
+        });
+
+        // left | (center: editor / bottom) | right
+        let decks: Vec<WidgetId> = (0..3)
+            .map(|_| tree.add(Panel::new(column(true)).background(theme::PANEL).clipping()))
+            .collect();
+        let editors = EditorArea::new(tree);
+        let center = split(
+            tree,
+            main,
+            editors.container,
+            decks[1],
+            SplitOptions {
+                min: 60.0,
+                ..SplitOptions::new(Axis::Vertical, Side::Trailing, 220.0)
+            },
+        );
+        // `split` attached `center` to `main`; re-parent it into the
+        // horizontal splits instead.
+        tree.detach(center);
+        let inner = split(
+            tree,
+            main,
+            center,
+            decks[2],
+            SplitOptions::new(Axis::Horizontal, Side::Trailing, 300.0),
+        );
+        tree.detach(inner);
+        let outer = split(
+            tree,
+            main,
+            decks[0],
+            inner,
+            SplitOptions::new(Axis::Horizontal, Side::Leading, 260.0),
+        );
+        let right_stripe =
+            tree.add_child(main, Panel::new(stripe_style()).background(theme::PANEL));
+        let _ = outer;
+        let splits = [outer, center, inner];
+
+        // Status bar.
+        let status = tree.add_child(
+            root,
+            Panel::new(Style {
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::CENTER,
+                flex_shrink: 0.0,
+                size: oxide_ui::kit::taffy::Size {
+                    width: Dimension::percent(1.0),
+                    height: Dimension::length(26.0),
+                },
+                padding: oxide_ui::kit::taffy::Rect {
+                    left: LengthPercentage::length(12.0),
+                    right: LengthPercentage::length(12.0),
+                    top: LengthPercentage::length(0.0),
+                    bottom: LengthPercentage::length(0.0),
+                },
+                ..Default::default()
+            })
+            .background(theme::PANEL)
+            .border(1.0, theme::BORDER)
+            .labeled("Status bar"),
+        );
+        let status_left = tree.add_child(
+            status,
+            Label::new("")
+                .color(theme::TEXT_MUTED)
+                .size(12.0)
+                .with_style(Style {
+                    flex_grow: 1.0,
+                    ..Default::default()
+                }),
+        );
+        let status_right =
+            tree.add_child(status, Label::new("").color(theme::TEXT_MUTED).size(12.0));
+
+        let mut areas: [Area; 3] = [0, 1, 2].map(|i| Area {
+            split: splits[i],
+            deck: decks[i],
+            windows: Vec::new(),
+            shown: None,
+        });
+        let handle = WorkbenchHandle::default();
+        let mut registered = Vec::new();
+        let mut bottom_buttons = Vec::new();
+        let mut to_open = Vec::new();
+        for tw in tool_windows {
+            let action = tw.action();
+            let a = tw.anchor.index();
+            let stripe_parent = if tw.anchor == Anchor::Right {
+                right_stripe
+            } else {
+                left_stripe
+            };
+            let button = StripeButton::new(&tw.stripe_label, &tw.title, action.clone());
+            let button = if tw.anchor == Anchor::Bottom {
+                let b = tree.add(button);
+                bottom_buttons.push(b);
+                b
+            } else {
+                tree.add_child(stripe_parent, button)
+            };
+            // Header (title) over the content, as IntelliJ's tool windows.
+            let content = tree.add_child(
+                areas[a].deck,
+                Panel::new(column(true)).labeled(tw.title.clone()),
+            );
+            let header = tree.add_child(
+                content,
+                Panel::new(Style {
+                    flex_direction: FlexDirection::Row,
+                    align_items: AlignItems::CENTER,
+                    flex_shrink: 0.0,
+                    size: oxide_ui::kit::taffy::Size {
+                        width: Dimension::percent(1.0),
+                        height: Dimension::length(30.0),
+                    },
+                    padding: oxide_ui::kit::taffy::Rect {
+                        left: LengthPercentage::length(12.0),
+                        right: LengthPercentage::length(12.0),
+                        top: LengthPercentage::length(0.0),
+                        bottom: LengthPercentage::length(0.0),
+                    },
+                    ..Default::default()
+                }),
+            );
+            tree.add_child(header, Label::new(tw.title.clone()).size(12.0));
+            let body = (tw.content)(tree, &handle);
+            tree.append(content, body);
+            tree.set_hidden(content, true);
+            areas[a].windows.push((action.clone(), content, button));
+            registered.push((action.clone(), tw.title.clone(), tw.keys.clone()));
+            if tw.open {
+                to_open.push(action);
+            }
+        }
+        tree.add_child(left_stripe, spacer);
+        // IntelliJ hides a stripe with no tool windows.
+        if tree.children(right_stripe).is_empty() {
+            tree.set_hidden(right_stripe, true);
+        }
+        for b in bottom_buttons {
+            tree.append(left_stripe, b);
+        }
+        // Areas start collapsed; tool windows marked `open` show.
+        for area in &areas {
+            set_pane_visible(tree, area.split, false, false);
+        }
+        let mut wb = Self {
+            root_dir,
+            editors,
+            areas,
+            status_left,
+            status_right,
+            status_segments: Vec::new(),
+            handle,
+            highlighter_for,
+            registered,
+        };
+        for action in to_open {
+            wb.show_tool_window(tree, &action, false);
+        }
+        wb
+    }
+
+    pub fn handle(&self) -> WorkbenchHandle {
+        self.handle.clone()
+    }
+
+    /// Register the workbench's actions, keys and menu items on a window.
+    pub fn install(
+        &self,
+        keymap: &mut Keymap,
+        registry: &mut ActionRegistry,
+        menu: &mut Option<MenuBar>,
+    ) {
+        for (keys, action, title) in [
+            ("cmd+w", CLOSE_TAB, "Close Tab"),
+            ("ctrl+right", NEXT_TAB, "Select Next Tab"),
+            ("cmd+shift+]", NEXT_TAB, "Select Next Tab"),
+            ("ctrl+left", PREVIOUS_TAB, "Select Previous Tab"),
+            ("cmd+shift+[", PREVIOUS_TAB, "Select Previous Tab"),
+            (
+                "cmd+shift+f12",
+                HIDE_ALL_TOOL_WINDOWS,
+                "Hide All Tool Windows",
+            ),
+        ] {
+            keymap.bind(keys, action.clone());
+            if registry.title(&action).is_none() {
+                registry.register_owned(action, title.to_string());
+            }
+        }
+        for (action, title, keys) in &self.registered {
+            if let Some(k) = keys
+                && keymap
+                    .lookup(&oxide_ui::kit::Keystroke::parse(k).unwrap())
+                    .is_empty()
+            {
+                keymap.bind(k, action.clone());
+            }
+            if registry.title(action).is_none() {
+                registry.register_owned(action.clone(), title.clone());
+            }
+        }
+        if let Some(bar) = menu {
+            // View › Tool Windows lists every tool window.
+            for m in &mut bar.menus {
+                if m.title != "View" {
+                    continue;
+                }
+                for item in &mut m.items {
+                    if let MenuItem::Submenu(sub) = item
+                        && sub.title == "Tool Windows"
+                    {
+                        sub.items = self
+                            .registered
+                            .iter()
+                            .map(|(a, _, _)| MenuItem::Action(a.clone()))
+                            .collect();
+                    }
+                }
+            }
+        }
+    }
+
+    fn find_tool_window(&self, action: &Action) -> Option<(usize, usize)> {
+        self.areas.iter().enumerate().find_map(|(a, area)| {
+            area.windows
+                .iter()
+                .position(|(act, _, _)| act == action)
+                .map(|w| (a, w))
+        })
+    }
+
+    /// The first focusable widget in `id`'s subtree.
+    fn first_focusable(tree: &mut WidgetTree, id: WidgetId) -> Option<WidgetId> {
+        let mut stack = vec![id];
+        while let Some(n) = stack.pop() {
+            if tree.widget_mut(n).is_some_and(|w| w.accepts_focus()) {
+                return Some(n);
+            }
+            stack.extend(tree.children(n).iter().rev());
+        }
+        None
+    }
+
+    fn set_button_selected(tree: &mut WidgetTree, button: WidgetId, selected: bool) {
+        if let Some(b) = tree.get_mut_quiet::<StripeButton>(button)
+            && b.selected != selected
+        {
+            b.selected = selected;
+            let f = tree.frame(button);
+            tree.invalidate(f);
+        }
+    }
+
+    fn show_tool_window(&mut self, tree: &mut WidgetTree, action: &Action, focus: bool) {
+        let Some((a, w)) = self.find_tool_window(action) else {
+            return;
+        };
+        let area = &mut self.areas[a];
+        for (i, (_, content, button)) in area.windows.iter().enumerate() {
+            tree.set_hidden(*content, i != w);
+            Self::set_button_selected(tree, *button, i == w);
+        }
+        area.shown = Some(w);
+        if !is_pane_visible(tree, area.split) {
+            set_pane_visible(tree, area.split, true, true);
+        }
+        if focus {
+            let content = area.windows[w].1;
+            if let Some(f) = Self::first_focusable(tree, content) {
+                tree.set_focus(Some(f));
+            }
+        }
+    }
+
+    fn hide_area(&mut self, tree: &mut WidgetTree, a: usize) {
+        let area = &mut self.areas[a];
+        if let Some(w) = area.shown.take() {
+            Self::set_button_selected(tree, area.windows[w].2, false);
+        }
+        set_pane_visible(tree, area.split, false, true);
+        self.focus_editor(tree);
+    }
+
+    fn focus_editor(&self, tree: &mut WidgetTree) {
+        if let Some(d) = self.editors.active() {
+            tree.set_focus(Some(d.editor));
+        }
+    }
+
+    /// IntelliJ's tool-window toggle: show and focus it; if it's already
+    /// focused, hide it and go back to the editor.
+    pub fn toggle_tool_window(&mut self, tree: &mut WidgetTree, action: &Action) {
+        let Some((a, w)) = self.find_tool_window(action) else {
+            return;
+        };
+        let area = &self.areas[a];
+        let content = area.windows[w].1;
+        let showing = area.shown == Some(w) && is_pane_visible(tree, area.split);
+        let focused_inside = tree
+            .focused()
+            .is_some_and(|f| tree.is_descendant_or_self(f, content));
+        if showing && focused_inside {
+            self.hide_area(tree, a);
+        } else {
+            self.show_tool_window(tree, action, true);
+        }
+    }
+
+    /// Open a file in a tab (or select its tab).
+    pub fn open(&mut self, tree: &mut WidgetTree, path: &Path) -> std::io::Result<usize> {
+        let h = (self.highlighter_for)(path);
+        self.editors.open(tree, path, h)
+    }
+
+    fn update_status(&mut self, tree: &mut WidgetTree) {
+        let left = match self.editors.active() {
+            Some(d) => {
+                let path = d
+                    .path
+                    .strip_prefix(&self.root_dir)
+                    .unwrap_or(&d.path)
+                    .display()
+                    .to_string();
+                let editor = tree.get_mut_quiet::<EditorView>(d.editor);
+                match editor {
+                    Some(e) => {
+                        let (l, c) = e.buffer.char_to_line_col(e.buffer.caret());
+                        e.status
+                            .clone()
+                            .unwrap_or_else(|| format!("{path}  ·  {}:{}", l + 1, c + 1))
+                    }
+                    None => path,
+                }
+            }
+            None => self.root_dir.display().to_string(),
+        };
+        set_label(tree, self.status_left, left);
+        let right = self.status_segments.join("  ·  ");
+        set_label(tree, self.status_right, right);
+    }
+}
+
+/// Set a label's text, marking it dirty only if it changed.
+pub fn set_label(tree: &mut WidgetTree, id: WidgetId, text: String) {
+    if tree
+        .get_mut_quiet::<Label>(id)
+        .is_some_and(|l| l.text() != text)
+        && let Some(l) = tree.get_mut::<Label>(id)
+    {
+        l.set_text(text);
+    }
+}
+
+impl Workbench {
+    /// The workbench's own actions (no host context needed).
+    pub fn perform_action_without_cx(&mut self, tree: &mut WidgetTree, action: &Action) -> bool {
+        if self.find_tool_window(action).is_some() {
+            self.toggle_tool_window(tree, action);
+            return true;
+        }
+        if *action == CLOSE_TAB {
+            if let Some(i) = self.editors.selected {
+                self.editors.close(tree, i);
+            }
+        } else if *action == NEXT_TAB {
+            self.editors.cycle(tree, true);
+        } else if *action == PREVIOUS_TAB {
+            self.editors.cycle(tree, false);
+        } else if *action == HIDE_ALL_TOOL_WINDOWS {
+            for a in 0..3 {
+                if self.areas[a].shown.is_some() {
+                    self.hide_area(tree, a);
+                }
+            }
+        } else if *action == actions::SAVE_ALL {
+            self.editors.save_all(tree);
+        } else {
+            return false;
+        }
+        true
+    }
+}
+
+impl WindowDelegate for Workbench {
+    fn perform_action(&mut self, tree: &mut WidgetTree, _cx: &mut Cx, action: &Action) -> bool {
+        self.perform_action_without_cx(tree, action)
+    }
+
+    fn validate_action(&self, action: &Action) -> bool {
+        self.find_tool_window(action).is_some()
+            || [HIDE_ALL_TOOL_WINDOWS, actions::SAVE_ALL].contains(action)
+            || ([CLOSE_TAB, NEXT_TAB, PREVIOUS_TAB].contains(action)
+                && !self.editors.docs.is_empty())
+    }
+
+    fn will_draw(&mut self, tree: &mut WidgetTree, _cx: &Cx) {
+        let queued: Vec<PathBuf> = self.handle.open_queue.borrow_mut().drain(..).collect();
+        for path in queued {
+            if let Err(e) = self.open(tree, &path) {
+                set_label(
+                    tree,
+                    self.status_left,
+                    format!("Can't open {}: {e}", path.display()),
+                );
+            }
+        }
+        let requests: Vec<TabRequest> = self.editors.requests.borrow_mut().drain(..).collect();
+        for r in requests {
+            match r {
+                TabRequest::Select(i) => self.editors.select(tree, i),
+                TabRequest::Close(i) => self.editors.close(tree, i),
+            }
+        }
+        self.editors.sync_modified(tree);
+        self.update_status(tree);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oxide_ui::kit::actions::PROJECT_TOOL_WINDOW;
+
+    fn files() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "oxide-wb-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (n, t) in [
+            ("a.txt", "alpha\n"),
+            ("b.txt", "beta\n"),
+            ("c.txt", "gamma\n"),
+        ] {
+            std::fs::write(dir.join(n), t).unwrap();
+        }
+        dir
+    }
+
+    fn tool(id: &str, anchor: Anchor, open: bool) -> ToolWindow {
+        ToolWindow {
+            id: id.into(),
+            title: id.into(),
+            anchor,
+            stripe_label: id[..1].into(),
+            keys: None,
+            open,
+            content: Box::new(|tree: &mut WidgetTree, _| {
+                tree.add(oxide_ui::kit::widgets::TextField::new("focusable"))
+            }),
+        }
+    }
+
+    fn bench() -> (WidgetTree, Workbench, PathBuf) {
+        let dir = files();
+        let mut tree = WidgetTree::new();
+        let wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            vec![
+                tool("project", Anchor::Left, true),
+                tool("problems", Anchor::Bottom, false),
+            ],
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((1200.0, 800.0), 1.0, &mut text);
+        (tree, wb, dir)
+    }
+
+    fn perform(wb: &mut Workbench, tree: &mut WidgetTree, a: &Action) {
+        // As KitWindow does: the tree's responder chain, then the delegate.
+        if tree.perform_action(a).is_none() {
+            assert!(wb.perform_action_without_cx(tree, a), "{a} handled");
+        }
+    }
+
+    #[test]
+    fn tabs_open_switch_and_close_keeping_one_editor_shown() {
+        let (mut tree, mut wb, dir) = bench();
+        for n in ["a.txt", "b.txt", "c.txt"] {
+            wb.open(&mut tree, &dir.join(n)).unwrap();
+        }
+        assert_eq!(wb.editors.docs.len(), 3);
+        assert_eq!(wb.editors.selected, Some(2));
+        let shown = |tree: &WidgetTree, wb: &Workbench| {
+            wb.editors
+                .docs
+                .iter()
+                .filter(|d| !tree.is_hidden(d.editor))
+                .count()
+        };
+        assert_eq!(shown(&tree, &wb), 1);
+        // Re-opening selects the existing tab.
+        wb.open(&mut tree, &dir.join("a.txt")).unwrap();
+        assert_eq!((wb.editors.docs.len(), wb.editors.selected), (3, Some(0)));
+        perform(&mut wb, &mut tree, &NEXT_TAB);
+        assert_eq!(wb.editors.selected, Some(1));
+        perform(&mut wb, &mut tree, &PREVIOUS_TAB);
+        perform(&mut wb, &mut tree, &PREVIOUS_TAB);
+        assert_eq!(wb.editors.selected, Some(2), "wraps around");
+        assert_eq!(
+            tree.focused(),
+            Some(wb.editors.docs[2].editor),
+            "the shown editor has focus"
+        );
+        // Edit, then close: autosaved.
+        tree.get_mut::<EditorView>(wb.editors.docs[2].editor)
+            .unwrap()
+            .buffer
+            .insert("edited ");
+        perform(&mut wb, &mut tree, &CLOSE_TAB);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("c.txt")).unwrap(),
+            "edited gamma\n"
+        );
+        assert_eq!(wb.editors.docs.len(), 2);
+        assert_eq!(shown(&tree, &wb), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tool_windows_toggle_intellij_style() {
+        let (mut tree, mut wb, dir) = bench();
+        wb.open(&mut tree, &dir.join("a.txt")).unwrap();
+        let editor = wb.editors.docs[0].editor;
+        let project = Action::new("toolwindow.project");
+        assert_eq!(
+            project, PROJECT_TOOL_WINDOW,
+            "the menu's Project item drives it"
+        );
+        // Open at start but not focused: the first toggle focuses it.
+        perform(&mut wb, &mut tree, &project);
+        let content = wb.areas[0].windows[0].1;
+        let focused = tree.focused().expect("focus moved");
+        assert!(
+            tree.is_descendant_or_self(focused, content),
+            "focus is inside the tool window"
+        );
+        assert!(is_pane_visible(&mut tree, wb.areas[0].split));
+        // Focused: the toggle hides it and returns to the editor.
+        perform(&mut wb, &mut tree, &project);
+        assert!(!is_pane_visible(&mut tree, wb.areas[0].split));
+        assert_eq!(tree.focused(), Some(editor));
+        // A bottom tool window opens its own area.
+        perform(&mut wb, &mut tree, &Action::new("toolwindow.problems"));
+        assert!(is_pane_visible(&mut tree, wb.areas[1].split));
+        perform(&mut wb, &mut tree, &HIDE_ALL_TOOL_WINDOWS);
+        assert!(!is_pane_visible(&mut tree, wb.areas[1].split));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -224,7 +224,15 @@ pub struct TreeView {
     pub bounds: Rect,
     style: TextStyle,
     label: String,
+    /// Called with a file's absolute path when it's opened (Enter or
+    /// double-click on a file; folders expand instead).
+    on_open: Option<OpenCallback>,
+    /// A file to open, set by `command` (which has no `EventCx`).
+    pending_open: Option<u32>,
 }
+
+/// Called with a file's absolute path when the user opens it.
+pub type OpenCallback = Box<dyn FnMut(&mut EventCx, PathBuf)>;
 
 /// What the view looked like, to work out what an event changed.
 #[derive(Clone, PartialEq)]
@@ -260,10 +268,28 @@ impl TreeView {
                 line_height: 1.3,
             },
             label: "Project".into(),
+            on_open: None,
+            pending_open: None,
         };
         view.rows = view.visible_descendants(0);
         view.rows.insert(0, 0);
         view
+    }
+
+    /// Open files with Enter or a double-click: `f` gets the absolute path.
+    pub fn on_open(mut self, f: impl FnMut(&mut EventCx, PathBuf) + 'static) -> Self {
+        self.on_open = Some(Box::new(f));
+        self
+    }
+
+    /// Hand a pending open to the callback.
+    fn flush_open(&mut self, cx: &mut EventCx) {
+        if let Some(node) = self.pending_open.take() {
+            let path = self.tree.root.join(self.tree.path(node));
+            if let Some(f) = &mut self.on_open {
+                f(cx, path);
+            }
+        }
     }
 
     pub fn row_count(&self) -> usize {
@@ -571,9 +597,14 @@ impl TreeView {
             self.select(last);
         } else if *a == INSERT_NEWLINE {
             let row = self.selected;
-            let expanded = self.is_expanded(row);
-            self.set_expanded(row, !expanded);
-            changed_from = Some(row);
+            let node = self.rows.get(row).copied().unwrap_or(0);
+            if self.tree.nodes[node as usize].is_dir {
+                let expanded = self.is_expanded(row);
+                self.set_expanded(row, !expanded);
+                changed_from = Some(row);
+            } else {
+                self.pending_open = Some(node);
+            }
         } else if *a == EXPAND_ALL {
             self.expand_all();
             let sel = self.selected;
@@ -770,10 +801,16 @@ impl Widget for TreeView {
                 };
                 let depth = self.tree.nodes[self.rows[row] as usize].depth as f32;
                 let arrow_x = self.bounds.x + 8.0 + depth * INDENT;
-                if *click_count == 2 || (pos.0 >= arrow_x - 4.0 && pos.0 < arrow_x + 14.0) {
+                let node = self.rows[row];
+                let is_dir = self.tree.nodes[node as usize].is_dir;
+                if is_dir
+                    && (*click_count == 2 || (pos.0 >= arrow_x - 4.0 && pos.0 < arrow_x + 14.0))
+                {
                     let expanded = self.is_expanded(row);
                     self.set_expanded(row, !expanded);
                     changed_from = Some(row);
+                } else if !is_dir && *click_count == 2 {
+                    self.pending_open = Some(node);
                 }
                 self.select(row);
                 true
@@ -791,6 +828,7 @@ impl Widget for TreeView {
         if self.state(changed_from) != before {
             cx.accessibility_changed();
         }
+        self.flush_open(cx);
         handled
     }
 
@@ -804,6 +842,7 @@ impl Widget for TreeView {
                 cx.accessibility_changed();
             }
         }
+        self.flush_open(cx);
         handled
     }
 
@@ -993,6 +1032,33 @@ mod tests {
         // Re-expanding restores "a"'s children only.
         v.set_expanded(1, true);
         assert_eq!(v.rows, vec![0, 1, 4, 5, 2, 6, 3]);
+    }
+
+    #[test]
+    fn enter_on_a_file_opens_it_and_on_a_folder_expands() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let root = std::env::temp_dir().join(format!("oxide-tree-open-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/main.rs"), "fn main() {}").unwrap();
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let o = opened.clone();
+        let view = TreeView::new(FileTree::scan(&root).unwrap())
+            .on_open(move |_, p| o.borrow_mut().push(p));
+        let mut tree = crate::kit::WidgetTree::new();
+        let id = tree.add(view);
+        tree.set_root(id);
+        tree.set_focus(Some(id));
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((400.0, 300.0), 1.0, &mut text);
+        // Row 0 is the root (expanded), row 1 is `src` (collapsed).
+        tree.perform_action(&crate::kit::actions::MOVE_DOWN);
+        tree.perform_action(&crate::kit::actions::INSERT_NEWLINE);
+        assert!(opened.borrow().is_empty(), "a folder expands, doesn't open");
+        tree.perform_action(&crate::kit::actions::MOVE_DOWN);
+        tree.perform_action(&crate::kit::actions::INSERT_NEWLINE);
+        assert_eq!(*opened.borrow(), [root.join("src/main.rs")]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

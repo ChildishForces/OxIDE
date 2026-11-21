@@ -1,0 +1,16 @@
+[package]
+name = "oxide-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "oxide"
+path = "src/main.rs"
+
+[dependencies]
+oxide-ui.workspace = true
+oxide-editor.workspace = true
+oxide-workbench.workspace = true

@@ -482,7 +482,8 @@ impl EditorView {
         }
     }
 
-    fn save(&mut self) {
+    /// Write the buffer to its file (if it has one).
+    pub fn save(&mut self) {
         let Some(path) = &self.path else {
             self.status = Some("No file to save to (start with a path to edit a file)".into());
             return;
