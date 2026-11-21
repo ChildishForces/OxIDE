@@ -88,6 +88,9 @@ pub struct ShapedLine {
     /// a final `(text.len(), width)` entry. Used for carets, selections and
     /// hit testing. Assumes left-to-right text (bidi is future work).
     clusters: Vec<(u32, f32)>,
+    /// For wrapped blocks: each line's first byte and its top and bottom
+    /// (physical px), for hit testing.
+    rows: Vec<(u32, f32, f32)>,
     decorations: Vec<Decoration>,
     /// Physical px.
     pub width: f32,
@@ -106,6 +109,28 @@ impl ShapedLine {
             .partition_point(|&(b, _)| b as usize <= byte)
             .saturating_sub(1);
         self.clusters.get(i).map_or(0.0, |&(_, x)| x)
+    }
+
+    /// The byte under `(x, y)` (physical px from the block's origin) in a
+    /// wrapped block: the line at `y`, then the cluster nearest `x`.
+    pub fn byte_at(&self, x: f32, y: f32) -> usize {
+        let row = self
+            .rows
+            .iter()
+            .position(|&(_, top, bottom)| y >= top && y < bottom)
+            .unwrap_or(self.rows.len().saturating_sub(1));
+        let start = self.rows.get(row).map_or(0, |r| r.0);
+        let end = self.rows.get(row + 1).map_or(u32::MAX, |r| r.0);
+        let mut best = (f32::MAX, start as usize);
+        for &(b, cx) in &self.clusters {
+            if b >= start && b < end {
+                let d = (cx - x).abs();
+                if d < best.0 {
+                    best = (d, b as usize);
+                }
+            }
+        }
+        best.1
     }
 
     /// Byte offset of the cluster boundary nearest to `x` (physical px).
@@ -309,7 +334,9 @@ impl TextSystem {
         let mut glyphs = Vec::new();
         let mut clusters = Vec::new();
         let mut decorations = Vec::new();
-        let mut last_run = None;
+        let mut rows = Vec::new();
+        let mut top = 0.0f32;
+        let mut last_run;
         let mut baseline = 0.0;
         let mut height = style.size * style.line_height * scale;
         for (n, line) in layout.lines().enumerate() {
@@ -317,6 +344,12 @@ impl TextSystem {
                 baseline = line.metrics().baseline;
                 height = line.metrics().line_height;
             }
+            let lh = line.metrics().line_height;
+            rows.push((line.text_range().start as u32, top, top + lh));
+            top += lh;
+            // A run wrapped over lines shows up on each with the same
+            // index: record its clusters once per line.
+            last_run = None;
             for item in line.items() {
                 let PositionedLayoutItem::GlyphRun(run) = item else {
                     continue;
@@ -390,6 +423,7 @@ impl TextSystem {
             glyphs,
             scale,
             clusters,
+            rows,
             decorations,
             width: layout.width(),
             baseline,
@@ -617,6 +651,12 @@ mod tests {
         let a = text.shape_line_styled("code", &[], c, &style(), 2.0);
         let b = text.shape_line_styled("code", &[(0..4, mono)], c, &style(), 2.0);
         assert_ne!(a.glyphs[0].font, b.glyphs[0].font, "another family");
+        // Hit testing a wrapped block: the last word is on a later line.
+        let last = words.rfind("again").unwrap();
+        let x = block.x_for_byte(last) + 2.0;
+        let y = block.height - 5.0;
+        assert_eq!(block.byte_at(x, y), last);
+        assert!(block.byte_at(2.0, 2.0) < 4, "the first line's start");
     }
 
     #[test]

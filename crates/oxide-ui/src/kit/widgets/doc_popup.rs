@@ -40,6 +40,8 @@ enum Block {
         spans: Vec<(Range<usize>, SpanStyle)>,
         indent: f32,
         heading: bool,
+        /// Link text (bytes) and where it goes.
+        links: Vec<(Range<usize>, String)>,
     },
     Code {
         lines: Vec<String>,
@@ -53,12 +55,15 @@ fn parse(markdown: &str, styler: Option<&CodeStyler>) -> Vec<Block> {
     let mut blocks = Vec::new();
     let (mut text, mut spans) = (String::new(), Vec::new());
     let (mut bold, mut italic, mut link) = (0, 0, 0);
+    let mut links: Vec<(Range<usize>, String)> = Vec::new();
+    let mut url = String::new();
     let mut lists: Vec<Option<u64>> = Vec::new();
     let mut heading = false;
     let mut code: Option<(String, String)> = None; // (language, text)
     let flush = |blocks: &mut Vec<Block>,
                  text: &mut String,
                  spans: &mut Vec<(Range<usize>, SpanStyle)>,
+                 links: &mut Vec<(Range<usize>, String)>,
                  indent: f32,
                  heading: bool| {
         let t = text.trim_end().to_string();
@@ -69,21 +74,34 @@ fn parse(markdown: &str, styler: Option<&CodeStyler>) -> Vec<Block> {
                 .filter(|(r, _)| r.start < len)
                 .map(|(r, s)| (r.start..r.end.min(len), s))
                 .collect();
+            let links = std::mem::take(links)
+                .into_iter()
+                .filter(|(r, _)| r.start < len)
+                .collect();
             blocks.push(Block::Text {
                 text: t,
                 spans,
                 indent,
                 heading,
+                links,
             });
         }
         text.clear();
         spans.clear();
+        links.clear();
     };
     let indent = |lists: &Vec<Option<u64>>| lists.len() as f32 * 14.0;
     for event in Parser::new_ext(markdown, Options::ENABLE_STRIKETHROUGH) {
         match event {
             Md::Start(Tag::CodeBlock(kind)) => {
-                flush(&mut blocks, &mut text, &mut spans, indent(&lists), heading);
+                flush(
+                    &mut blocks,
+                    &mut text,
+                    &mut spans,
+                    &mut links,
+                    indent(&lists),
+                    heading,
+                );
                 let lang = match kind {
                     CodeBlockKind::Fenced(l) => {
                         l.split(',').next().unwrap_or("").trim().to_string()
@@ -104,23 +122,58 @@ fn parse(markdown: &str, styler: Option<&CodeStyler>) -> Vec<Block> {
             }
             Md::Text(t) if code.is_some() => code.as_mut().unwrap().1.push_str(&t),
             Md::Start(Tag::Heading { .. }) => {
-                flush(&mut blocks, &mut text, &mut spans, indent(&lists), heading);
+                flush(
+                    &mut blocks,
+                    &mut text,
+                    &mut spans,
+                    &mut links,
+                    indent(&lists),
+                    heading,
+                );
                 heading = true;
             }
             Md::End(TagEnd::Heading(_)) => {
-                flush(&mut blocks, &mut text, &mut spans, indent(&lists), true);
+                flush(
+                    &mut blocks,
+                    &mut text,
+                    &mut spans,
+                    &mut links,
+                    indent(&lists),
+                    true,
+                );
                 heading = false;
             }
             Md::Start(Tag::List(start)) => {
-                flush(&mut blocks, &mut text, &mut spans, indent(&lists), heading);
+                flush(
+                    &mut blocks,
+                    &mut text,
+                    &mut spans,
+                    &mut links,
+                    indent(&lists),
+                    heading,
+                );
                 lists.push(start);
             }
             Md::End(TagEnd::List(_)) => {
-                flush(&mut blocks, &mut text, &mut spans, indent(&lists), heading);
+                flush(
+                    &mut blocks,
+                    &mut text,
+                    &mut spans,
+                    &mut links,
+                    indent(&lists),
+                    heading,
+                );
                 lists.pop();
             }
             Md::Start(Tag::Item) => {
-                flush(&mut blocks, &mut text, &mut spans, indent(&lists), heading);
+                flush(
+                    &mut blocks,
+                    &mut text,
+                    &mut spans,
+                    &mut links,
+                    indent(&lists),
+                    heading,
+                );
                 let bullet = match lists.last_mut() {
                     Some(Some(n)) => {
                         *n += 1;
@@ -133,17 +186,34 @@ fn parse(markdown: &str, styler: Option<&CodeStyler>) -> Vec<Block> {
             Md::Start(Tag::Paragraph) => {
                 // A list item's text continues after its bullet.
                 if !text.ends_with(". ") && !text.ends_with("• ") {
-                    flush(&mut blocks, &mut text, &mut spans, indent(&lists), heading);
+                    flush(
+                        &mut blocks,
+                        &mut text,
+                        &mut spans,
+                        &mut links,
+                        indent(&lists),
+                        heading,
+                    );
                 }
             }
             Md::End(TagEnd::Paragraph | TagEnd::Item) => {
-                flush(&mut blocks, &mut text, &mut spans, indent(&lists), heading);
+                flush(
+                    &mut blocks,
+                    &mut text,
+                    &mut spans,
+                    &mut links,
+                    indent(&lists),
+                    heading,
+                );
             }
             Md::Start(Tag::Strong) => bold += 1,
             Md::End(TagEnd::Strong) => bold -= 1,
             Md::Start(Tag::Emphasis) => italic += 1,
             Md::End(TagEnd::Emphasis) => italic -= 1,
-            Md::Start(Tag::Link { .. }) => link += 1,
+            Md::Start(Tag::Link { dest_url, .. }) => {
+                link += 1;
+                url = dest_url.to_string();
+            }
             Md::End(TagEnd::Link) => link -= 1,
             Md::Text(ref t) | Md::Code(ref t) => {
                 let is_code = matches!(event, Md::Code(_));
@@ -163,18 +233,35 @@ fn parse(markdown: &str, styler: Option<&CodeStyler>) -> Vec<Block> {
                     family: is_code.then_some(theme::MONO_FONT),
                     ..SpanStyle::default()
                 };
+                if link > 0 {
+                    links.push((start..text.len(), url.clone()));
+                }
                 spans.push((start..text.len(), style));
             }
             Md::SoftBreak => text.push(' '),
             Md::HardBreak => text.push('\n'),
             Md::Rule => {
-                flush(&mut blocks, &mut text, &mut spans, indent(&lists), heading);
+                flush(
+                    &mut blocks,
+                    &mut text,
+                    &mut spans,
+                    &mut links,
+                    indent(&lists),
+                    heading,
+                );
                 blocks.push(Block::Rule);
             }
             _ => {}
         }
     }
-    flush(&mut blocks, &mut text, &mut spans, indent(&lists), heading);
+    flush(
+        &mut blocks,
+        &mut text,
+        &mut spans,
+        &mut links,
+        indent(&lists),
+        heading,
+    );
     blocks
 }
 
@@ -184,6 +271,8 @@ enum Laid {
         y: f32,
         x: f32,
         line: ShapedLine,
+        /// Index into `blocks`.
+        block: usize,
     },
     Code {
         y: f32,
@@ -195,8 +284,12 @@ enum Laid {
     },
 }
 
+/// Called with a link's target when it's clicked.
+pub type OnLink = Rc<dyn Fn(&str)>;
+
 pub struct DocPopup {
     blocks: Vec<Block>,
+    on_link: Option<OnLink>,
     laid: Vec<Laid>,
     laid_scale: f32,
     content_w: f32,
@@ -211,11 +304,14 @@ pub fn show(
     tree: &mut WidgetTree,
     markdown: &str,
     styler: Option<&CodeStyler>,
+    on_link: Option<OnLink>,
     anchor: Rect,
     placement: Placement,
 ) -> WidgetId {
+    let mut popup = DocPopup::new(markdown, styler);
+    popup.on_link = on_link;
     tree.show_overlay(
-        DocPopup::new(markdown, styler),
+        popup,
         anchor,
         OverlayOptions {
             placement,
@@ -230,6 +326,7 @@ impl DocPopup {
     pub fn new(markdown: &str, styler: Option<&CodeStyler>) -> Self {
         Self {
             blocks: parse(markdown, styler),
+            on_link: None,
             laid: Vec::new(),
             laid_scale: 0.0,
             content_w: 0.0,
@@ -277,6 +374,7 @@ impl DocPopup {
                     spans,
                     indent,
                     heading: h,
+                    ..
                 } => {
                     let style = if *h { &heading } else { &prose };
                     let line = text.shape_block(
@@ -293,6 +391,7 @@ impl DocPopup {
                         y,
                         x: *indent,
                         line,
+                        block: i,
                     });
                     y += lh;
                 }
@@ -336,6 +435,30 @@ impl DocPopup {
 
     /// What scrolls: inside the border and clear of the rounded corners,
     /// so blits never carry them (the padding is wider than the radius).
+    /// The link target at a window point, if any.
+    pub fn link_at(&self, pos: (f32, f32)) -> Option<&str> {
+        let s = self.laid_scale;
+        let (ox, oy) = (self.bounds.x + PAD, self.bounds.y + PAD - self.scroll);
+        for l in &self.laid {
+            let Laid::Text { y, x, line, block } = l else {
+                continue;
+            };
+            let (top, left) = (oy + y, ox + x);
+            if pos.1 < top || pos.1 >= top + line.height / s || pos.0 < left {
+                continue;
+            }
+            let at = line.byte_at((pos.0 - left) * s, (pos.1 - top) * s);
+            let Block::Text { links, .. } = &self.blocks[*block] else {
+                continue;
+            };
+            return links
+                .iter()
+                .find(|(r, _)| r.contains(&at))
+                .map(|(_, u)| u.as_str());
+        }
+        None
+    }
+
     fn content_rect(&self) -> Rect {
         let b = self.bounds;
         Rect::new(b.x + 1.0, b.y + RADIUS, b.w - 2.0, b.h - 2.0 * RADIUS)
@@ -377,7 +500,7 @@ impl Widget for DocPopup {
         let (ox, oy) = (b.x + PAD, b.y + PAD - self.scroll);
         for l in &self.laid {
             match l {
-                Laid::Text { y, x, line } => {
+                Laid::Text { y, x, line, .. } => {
                     cx.text.paint_line(cx.scene, line, (ox + x, oy + y));
                 }
                 Laid::Code { y, h, lines } => {
@@ -420,7 +543,13 @@ impl Widget for DocPopup {
                 }
                 true
             }
-            Event::MouseDown { .. } | Event::MouseUp { .. } | Event::MouseDragged { .. } => true,
+            Event::MouseDown { pos, .. } => {
+                if let (Some(url), Some(f)) = (self.link_at(*pos), &self.on_link) {
+                    f(url);
+                }
+                true
+            }
+            Event::MouseUp { .. } | Event::MouseDragged { .. } => true,
             _ => false,
         }
     }
@@ -498,6 +627,12 @@ mod tests {
         };
         assert!(style_of("todo").bold);
         assert!(style_of("Uuid").underline, "a link");
+        let Block::Text { links, .. } = &blocks[3] else {
+            unreachable!()
+        };
+        assert_eq!(links.len(), 1);
+        assert_eq!(&text[links[0].0.clone()], "Uuid");
+        assert_eq!(links[0].1, "https://docs.rs");
         assert_eq!(style_of("code").family, Some(theme::MONO_FONT));
         let texts: Vec<&str> = blocks[4..]
             .iter()
@@ -507,6 +642,51 @@ mod tests {
             })
             .collect();
         assert_eq!(texts, ["• one", "• two items", "1. first", "2. second"]);
+    }
+
+    #[test]
+    fn clicking_a_link_reports_its_target() {
+        use std::cell::RefCell;
+        let mut tree = WidgetTree::new();
+        let root = tree.add(crate::kit::widgets::Panel::new(Style::default()));
+        tree.set_root(root);
+        let clicked: Rc<RefCell<Vec<String>>> = Rc::default();
+        let c = clicked.clone();
+        let id = show(
+            &mut tree,
+            "Long prose that wraps over a couple of lines before we reach the [target link](https://example.com/x) at the end.",
+            None,
+            Some(Rc::new(move |u: &str| c.borrow_mut().push(u.to_string()))),
+            Rect::new(10.0, 10.0, 8.0, 16.0),
+            Placement::Below,
+        );
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((1000.0, 800.0), 2.0, &mut text);
+        let mut scene = oxide_render::Scene::new(2.0);
+        tree.paint(&mut scene, &mut text);
+        // Find the link's position by scanning the popup.
+        let f = tree.frame(id);
+        let p = tree.get_mut_quiet::<DocPopup>(id).unwrap();
+        let mut hit = None;
+        'scan: for yy in 0..(f.h as i32) {
+            for xx in 0..(f.w as i32) {
+                let pos = (f.x + xx as f32, f.y + yy as f32);
+                if p.link_at(pos).is_some() {
+                    hit = Some(pos);
+                    break 'scan;
+                }
+            }
+        }
+        let pos = hit.expect("the link is somewhere");
+        tree.mouse_down(pos, winit::event::MouseButton::Left, 1);
+        assert_eq!(clicked.borrow().as_slice(), ["https://example.com/x"]);
+        // Prose isn't a link.
+        assert!(
+            tree.get_mut_quiet::<DocPopup>(id)
+                .unwrap()
+                .link_at((f.x + 12.0, f.y + 12.0))
+                .is_none()
+        );
     }
 
     #[test]

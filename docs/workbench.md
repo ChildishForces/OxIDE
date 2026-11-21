@@ -68,7 +68,8 @@ The IDE frame, built on `kit` (D-074). It never names a language: tool windows, 
 - **Hover:** the editor notes the word under the mouse and when the mouse came to rest there; after `HOVER_DELAY` (500 ms) it wakes with a one-cell timed repaint, and `hover_request` gives the char to ask about, once per rest. Not while dragging, nor over a problem (it has its own tooltip).
 - **Quick Documentation** (F1, View menu) asks at the caret (or just before it, after typing a word). "No documentation found" goes to the status bar.
 - `hover.rs` asks the server (`textDocument/hover`) and shows the Markdown in kit's `DocPopup` under the word, with code blocks highlighted by the contributed grammars (`Syntax::code_styler`).
-- **The popup closes** when the text, caret or scroll changes, when the mouse moves to another word (moving into the popup keeps it), on Escape and on a click elsewhere.
+- **The popup closes** when the text, caret or scroll changes, on Escape and on a click elsewhere. Moving the mouse off the word closes it only after 300 ms off both the word and the popup (`GRACE`), and never while the mouse is over it: the way to the popup crosses other words (D-086). A one-pixel timed repaint wakes the check if the mouse then stops.
+- **Links in the popup:** web links (`http`/`https`) open in the browser (`oxide_ui::open_url`); `file://` links (with `#L12`) open in the editor.
 
 ## Search Everywhere (D-081)
 

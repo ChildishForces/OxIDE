@@ -383,6 +383,11 @@ impl WidgetTree {
         self.modifiers
     }
 
+    /// The widget under the mouse, if any.
+    pub fn hovered(&self) -> Option<WidgetId> {
+        self.hover
+    }
+
     /// Set the held modifiers (the window does this; tests and verifiers
     /// simulate ⌘-hover and the like).
     pub fn set_modifiers(&mut self, m: ModifiersState) {

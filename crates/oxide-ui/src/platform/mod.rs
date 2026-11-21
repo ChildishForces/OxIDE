@@ -5,6 +5,23 @@ mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::*;
 
+/// Open a web page in the user's browser. Only `http`/`https` (links in
+/// documentation popups); anything else is refused.
+pub fn open_url(url: &str) -> bool {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return false;
+    }
+    #[cfg(target_os = "macos")]
+    let r = std::process::Command::new("open").arg(url).spawn();
+    #[cfg(target_os = "windows")]
+    let r = std::process::Command::new("cmd")
+        .args(["/C", "start", "", url])
+        .spawn();
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let r = std::process::Command::new("xdg-open").arg(url).spawn();
+    r.is_ok()
+}
+
 /// No-ops elsewhere.
 #[cfg(not(target_os = "macos"))]
 mod other {

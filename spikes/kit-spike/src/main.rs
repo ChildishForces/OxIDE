@@ -801,7 +801,7 @@ fn verify_partial(tree: &mut WidgetTree, ids: &Ids) -> bool {
             Box::new(move |t: &mut WidgetTree| {
                 let md = "```rust\npub struct Router<S = ()> {\n    inner: Arc<RouterInner<S>>,\n}\n```\n\n---\n\nThe router type for composing **handlers** and *services*, with `inline code` and a [link](x).\n\n- one\n- two\n\n".repeat(4);
                 let anchor = oxide_render::Rect::new(320.0, 140.0, 8.0, 18.0);
-                p.set(Some(doc_popup::show(t, &md, None, anchor, Placement::Below)));
+                p.set(Some(doc_popup::show(t, &md, None, None, anchor, Placement::Below)));
             }),
         ));
         for (name, dy) in [

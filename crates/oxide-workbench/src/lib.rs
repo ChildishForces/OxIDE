@@ -538,6 +538,9 @@ impl Workbench {
         if let Some(msg) = self.hover.run(tree, &mut self.analysis, &styler, active) {
             self.notice = Some(msg);
         }
+        if let Some((path, line)) = self.hover.navigate.take() {
+            self.jump(tree, &path, line.map(|l| (l, 0)));
+        }
     }
 
     /// Act on go-to results and the target chooser.

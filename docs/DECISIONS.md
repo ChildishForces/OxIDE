@@ -1392,6 +1392,17 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - following links in the popup;
   - IntelliJ's merged problem-and-docs popup (problems keep their own tooltip).
 
+### D-086 · Hover popups: room to reach them, and links that work
+- **Reported by Chris:** moving the mouse to the hover popup closed it (the way there crosses other words), so its links couldn't be used.
+- **Grace:** a mouse hover popup now closes only after the mouse has been off both its word and the popup for 300 ms, and never while it's over the popup (`WidgetTree::hovered`). A one-pixel timed repaint wakes the check if the mouse stops moving. Text, caret or scroll changes, Escape and clicks elsewhere still close it at once.
+- **Links:** `DocPopup` keeps each link's target and hit-tests clicks: new `ShapedLine::byte_at` for wrapped blocks, from each line's first byte and extent. Clicks go to an `OnLink` callback. The workbench opens `http(s)` links in the browser (`oxide_ui::open_url`: `open`, `xdg-open` or `start`; other schemes are refused) and `file://` links (`#L12`) in the editor.
+- **Found on the way:** wrapped text recorded cluster positions for its first line only. A run wrapped over lines has the same run index on each line, and the "already recorded" check skipped the rest. It now resets per line (a render test covers hit testing on a later line).
+- **Verified:**
+  - unit tests: link parsing; clicking a link reports its target (found by scanning the popup), prose isn't a link; the grace period (crossing another word keeps it, entering the popup stops the clock, away past the grace closes it); typing closes at once; block hit testing;
+  - verifiers unchanged and pixel-exact (editor 90, ui 8, kit 30).
+- **Not verified live:** the mouse path and a real browser launch; neither can be driven headlessly.
+- **Not yet:** a pointing-hand cursor over links (kit has no cursor shapes yet).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
