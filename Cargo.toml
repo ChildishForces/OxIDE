@@ -30,6 +30,7 @@ png = "0.18"
 salsa = "0.28"
 rayon = "1"
 ropey = "1.6"
+taffy = "0.15"
 arboard = { version = "3", default-features = false }
 
 [profile.release]

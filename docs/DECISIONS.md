@@ -315,6 +315,22 @@ This is how rust-analyzer's main loop relates to its client. Typing latency then
 
 ---
 
+## UI framework
+
+### D-044 · AppKit-style retained widget tree (user, 2026-11-21)
+- **Supersedes D-020's "no framework yet".** Full rationale and design are in `docs/adr/0001-ui-framework-model.md`.
+- **The design:**
+  - a retained widget tree in an arena;
+  - taffy layout;
+  - drawRect-style immediate drawing per widget;
+  - a responder chain;
+  - dirty-rect redraw into a persistent back buffer;
+  - layer-backed widgets later;
+  - a SwiftUI-style declarative layer for simple views later.
+- **Chosen for:** developer experience (Chris knows AppKit well) and energy, since only changed regions redraw.
+
+---
+
 ## Plugins (spike 5)
 
 ### D-043 · Plugin ABI: WebAssembly components (WIT) on wasmtime
@@ -436,7 +452,7 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - [x] IME plumbing (D-023) and AccessKit tree (D-024). Unit-tested.
 - [x] Windowed `ui-spike --bench` at 120 Hz
 - [ ] Live verification: Japanese/Pinyin input method, VoiceOver / Accessibility Inspector (needs Chris, or Accessibility permission for the terminal)
-- [ ] Framework-model ADR: element tree, layout, focus and event routing (D-020)
+- [x] Framework-model ADR: AppKit-style retained widgets (ADR 0001, D-044)
 - [x] Caret blink with timed wakeups (D-040)
 - [x] RGBA atlas for color emoji; atlas overflow handling (D-019)
 - [ ] Longer soak bench to explain sporadic dropped frames

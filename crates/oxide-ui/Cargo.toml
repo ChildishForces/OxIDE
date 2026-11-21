@@ -14,3 +14,4 @@ pollster.workspace = true
 accesskit.workspace = true
 accesskit_winit.workspace = true
 png.workspace = true
+taffy.workspace = true

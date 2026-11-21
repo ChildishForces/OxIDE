@@ -1,7 +1,7 @@
 # ADR 0001: UI framework model
 
-- **Status:** proposed. Awaiting Chris's decision (D-020 deferred this to the end of Phase 0).
-- **Date:** 2026-11-20
+- **Status:** **accepted: Option B, AppKit-style retained widgets** (Chris, 2026-11-21). See "Decision" at the end; it supersedes the recommendation below.
+- **Date:** 2026-11-20 (proposed); 2026-11-21 (accepted)
 
 ## Context
 
@@ -96,3 +96,28 @@ A view function builds a view tree from app state. The framework diffs it agains
    - AccessKit derivation.
 2. Port the tree and editor spikes onto it as the acceptance test. Both must keep their current frame times.
 3. Then add tabs, splitters, tool windows and an action/keymap system.
+
+## Decision (2026-11-21)
+
+**Option B, modelled on AppKit**, chosen by Chris. He knows AppKit well, it gives a good developer experience, and it has the best performance and energy profile on macOS. The recommendation for A above is superseded.
+
+**Why B is the energy-efficient choice.** The retained-versus-immediate question has two parts. How state is structured barely affects energy, and both models sleep at 0% when idle. **How much is redrawn when something changes** is what matters. Under A, our current full-window repaints cost about 0.7% CPU just to blink the caret. Under B, each widget knows it's dirty, so redrawing only dirty rectangles and caching widgets as textures come naturally, which is exactly where AppKit's efficiency comes from.
+
+**The model:**
+- **Retained widget tree in an arena.** Widgets are addressed by `WidgetId`, not `Rc<RefCell>`. Each has `needs_layout` / `needs_display` flags, like `NSView`.
+- **Layout** with taffy (flexbox and grid). Leaf widgets provide intrinsic sizes through a measure callback.
+- **`draw(&mut self, cx, bounds)`**, the equivalent of `drawRect`: immediate-mode drawing into our existing `Scene` primitives. The renderer is unchanged.
+- **Responder chain:**
+  - key and IME events go to the first responder, then its ancestors, then the window's action and keymap layer;
+  - mouse events hit-test to the deepest widget, which captures the mouse during a drag;
+  - hover is tracked with entered/exited events.
+- **Dirty-rect redraw.** Changed regions are re-encoded into a persistent back buffer with a scissor rect, then copied to the swapchain image, and the rest of the frame is reused. A debug mode flashes repainted regions.
+- **Layer-backed widgets** (second milestone): opted-in widgets cache their drawing in a texture, so scrolling and animating move textures instead of redrawing.
+- **Accessibility** maps 1:1 from widgets, as `NSAccessibility` does. Virtualized widgets add their visible rows.
+- **Later:** a SwiftUI-style declarative DSL for simple views (settings pages, dialogs) that builds and updates retained widgets underneath. Complex views such as the editor and trees stay hand-written widgets, as in AppKit.
+
+**First milestone:**
+1. The framework core.
+2. Basic widgets: panel, label, button, text field, split view, virtualized list.
+3. A demo window that proves dirty-rect redraw. Caret blink must redraw only the field.
+4. Measured idle and blink costs against the editor demo's 0.7%.
