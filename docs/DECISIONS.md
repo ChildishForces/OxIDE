@@ -1014,6 +1014,38 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - The snapshot and cancellation model keeps write latency low once long loops check for cancellation.
 - Tail latencies of a few ms argue for keeping salsa off the UI thread entirely (D-033).
 
+## Phase 1 decisions
+
+### D-070 · Phase 1 order agreed; everything language-specific lives in a selectable **Language Profile** (user; refines D-062)
+- **Chris:** the proposed Phase 1 order stands:
+  1. workbench shell;
+  2. project model and VFS;
+  3. editor completeness;
+  4. the profile and design-system ADRs;
+  5. terminal and Git.
+
+  But Rust must not be integrated in a way that's painful to turn into a focus switcher later. **Rust tooling (automatic Cargo sync, the Cargo tool window, run configurations, …) sits behind a profile that can be selected. TypeScript is the next profile.**
+- **What this means for the code, from the start of Phase 1:**
+  - the platform crates (`oxide-ui`, `oxide-editor`, `oxide-lsp`, the workbench) **never name a language or tool**;
+  - a `LanguageProfile` *contributes* things through registries: actions and menus, tool windows, project importers and sync (e.g. `cargo metadata`), language-server commands per file type, grammars and highlight queries (D-072), run configuration types, settings pages and new-project templates;
+  - registries stay dynamic, so switching profile removes one set of contributions and adds another (D-062);
+  - the Rust profile is the first implementation and the test of that boundary; TypeScript is the second.
+- **Name:** "Language Profile" replaces D-062's "ecosystem mode". The profile ADR (D-062) is written when the workbench exists to shape it.
+
+### D-071 · Linux font discovery uses fontconfig via parley/fontique (user)
+- **Chris:** accepted. It's a C library, but it's the system's font configuration on Linux, so using it is how Linux apps find fonts and follow user settings.
+- Logged as an approved exception to "pure Rust" alongside GTK menus (D-057).
+
+### D-072 · Syntax highlighting: tree-sitter for syntax, LSP semantic tokens for meaning, user grammars as WASM (user, ADR 0005)
+- **Chris's requirements:** IntelliJ-level quality, extensible by users (their own LSP plus highlighting), existing standards first, lean towards Rust, and no hand-written lexers.
+- **Decision (Chris):** ADR 0005 option A.
+  - **tree-sitter** (the de facto standard) gives incremental syntax trees, colouring by its standard `highlights.scm` queries, and also folding, extend-selection, indentation and outline;
+  - **LSP semantic tokens** layer meaning on top;
+  - **user grammars load as WASM** (tree-sitter's `wasm` feature, wasmtime), so third parties ship no native code;
+  - each Language Profile contributes its grammar, queries and server.
+- **Exception to "pure Rust":** the tree-sitter runtime and built-in grammars are C (MIT), confined to the syntax layer (a new `oxide-syntax` crate).
+- **First step:** a spike measuring parse and incremental re-parse time, highlight latency per keystroke, memory and WASM-grammar load time, on large Rust and TypeScript files.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

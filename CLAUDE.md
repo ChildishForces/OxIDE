@@ -1,6 +1,6 @@
 # OxIDE: working rules
 
-OxIDE is a JetBrains-class IDE written entirely in Rust: no webview, no JS, no JVM. The overall plan is in [`PLAN.md`](PLAN.md). We are in **Phase 0**: architecture spikes that end in recorded decisions.
+OxIDE is a JetBrains-class IDE written entirely in Rust: no webview, no JS, no JVM. The overall plan is in [`PLAN.md`](PLAN.md). **Phase 0** (architecture spikes) is done; see [`docs/PHASE0-REPORT.md`](docs/PHASE0-REPORT.md). We are in **Phase 1**: a Rust IDE usable daily, built so every language-specific feature lives in a **Language Profile** (D-070).
 
 These rules apply to anyone (human or agent) working in this repo.
 
@@ -14,7 +14,7 @@ These rules apply to anyone (human or agent) working in this repo.
 
 ## Git
 
-- Work on the current phase branch (`phase-0`). **Commit at each working milestone. Never push.**
+- Work on the current phase branch (`phase-1`; `phase-0` is kept as it ended). **Commit at each working milestone. Never push.**
 - End commit messages with the co-author line from your harness instructions.
 - **Before every commit:**
   ```sh
@@ -28,10 +28,16 @@ These rules apply to anyone (human or agent) working in this repo.
 
 - **License: proprietary for now** (D-002). There is no LICENSE file; crates declare `license = "LicenseRef-Proprietary"` and `publish = false`.
 - **Porting from IntelliJ CE (Apache-2.0) or `intellij-rust` (MIT) is allowed.** Keep their license and NOTICE text with the ported code and mark it as modified.
-- **Pure Rust.** A C/C++ dependency (e.g. Skia) needs a decision entry first. Platform bindings (objc2, etc.) are fine. Native Linux menus (GTK/KDE via muda) are approved (D-057).
+- **Pure Rust.** A C/C++ dependency (e.g. Skia) needs a decision entry first. Platform bindings (objc2, etc.) are fine. Approved exceptions: native Linux menus (GTK/KDE via muda, D-057), fontconfig on Linux (D-071), and the tree-sitter runtime and grammars, confined to `oxide-syntax` (D-072).
 - **macOS first, cross-platform by construction** (D-003). Only add dependencies that also support Windows and Linux. Put platform-specific code behind `cfg` in a `platform` module, with no-ops elsewhere.
 - **MSRV is 1.92** for the workspace. Exceptions: `spikes/plugin-spike` needs 1.97 (wasmtime) and `spikes/ra-spike` needs 1.98 (`ra_ap_*` track the latest stable).
 - **rust-analyzer runs out of process, over LSP** (the user's rustup binary; D-065). Don't add `ra_ap_*` to product crates.
+
+### Language Profiles (D-070)
+
+- **Platform crates never name a language or tool.** No `rust`, `cargo` or `rust-analyzer` in `oxide-ui`, `oxide-editor`, `oxide-lsp`, `oxide-syntax` or the workbench.
+- **Language features are contributions** from a `LanguageProfile`: actions/menus, tool windows, project importers and sync, language servers, grammars and queries, run configurations, settings pages, templates.
+- **Registries stay dynamic:** switching profile removes one set of contributions and adds another. The Rust profile is first, TypeScript next.
 
 ### Language servers (`oxide-lsp`, D-068)
 
