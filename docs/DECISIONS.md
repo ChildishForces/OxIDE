@@ -824,6 +824,50 @@ The result is **0 differing pixels of 3.6M**. Damage was 4 rects covering **4.5%
   - raw key logging.
 - **Rule:** a widget's change snapshot must contain *everything its drawing depends on*. Verifiers should include the smallest possible steps (one character, one pixel), not just big ones.
 
+### D-068 · The editor's analysis backend: rust-analyzer over LSP via `oxide-lsp`
+- **New product crate `oxide-lsp`:**
+  - a language-server client that never blocks the UI thread: writer and reader threads, requests return ids, results arrive as `LspEvent`s plus a wake callback;
+  - it answers the server's requests, supports `$/cancelRequest`, and decodes diagnostics, completion (lists, `TextEdit`/`InsertReplaceEdit`), progress and rust-analyzer's `serverStatus`;
+  - `cargo_root` finds the workspace (it stops at a `[workspace]` manifest).
+
+  How it works: docs/core.md §5.2.
+- **`oxide-text`:**
+  - `Buffer::track_changes` / `take_changes` record every edit as an LSP change (line, UTF-16 column, before the change), including undo and redo, for **incremental `didChange`**;
+  - `utf16_position` / `char_at_utf16` convert positions;
+  - a test replays the recorded changes onto the original text, emoji included, and gets the buffer's text.
+- **Diagnostics are pulled, not pushed.**
+  - With push only, rust-analyzer 1.98 published the initial empty list and then **nothing** after edits: no diagnostics and no status for 15 s, seen in the raw trace (`OXIDE_LSP_TRACE=1`).
+  - So we pull (`textDocument/diagnostic`) after each change, on `workspace/diagnostic/refresh`, and once the server is quiescent. Results apply only to the document version they were computed for.
+- **`editor-spike` integration** (`src/lsp.rs`):
+  - a file inside a Cargo workspace, with `rust-analyzer` on PATH, uses it; otherwise the demo's salsa analysis;
+  - completion is requested after identifier characters, `.` and `::`, cancels the previous request, is used only if caret and version still match, and is sorted by `sortText` with signatures as detail;
+  - the status bar shows indexing, readiness, error counts and latencies;
+  - the Project tool window shows the workspace root;
+  - the completion popup code is now shared by both sources (`Completion::present`).
+- **Verified:**
+  - `oxide-lsp` tests: framing, decoding, URIs, workspace root. End to end against rust-analyzer on `fixtures/axum-service`: ready, completion after `state.` contains `list`/`create`, an incremental edit's type error is diagnosed on the right line, and a cancelled request is never delivered. 5 s; skipped without rust-analyzer;
+  - **live**, `editor-spike fixtures/axum-service/src/routes/todos.rs`, typed with guarded System Events keys, results below;
+  - the window capture shows the squiggle and the popup;
+  - the fixture on disk is untouched.
+
+  | | Result |
+  |---|---|
+  | Ready | **2.85 s** |
+  | `fn oops() -> u32 { "no" }` | "expected u32, found &'static str" on line 45; first check after the edit 59 ms, then 3–4 ms |
+  | Completion after `s.` (an `AppState`) | 11 items, `create, delete, get, list, update` first, 10.4 ms |
+  | Completion after `cr` | `create`, 8.1 ms |
+  | Key press → present throughout | p50 2.4, p99 13 ms |
+
+- **Not yet:**
+  - severity styling (warnings draw like errors);
+  - hover, go to definition, find usages, rename, formatting;
+  - `cargo check` / clippy on save;
+  - several open files;
+  - restarting a crashed server;
+  - completion that needs additional edits (auto-imports) or resolve;
+  - using the server's replace range instead of the word before the caret;
+  - debouncing pulls while typing fast.
+
 ---
 
 ## Plugins (spike 5)
@@ -964,7 +1008,7 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - [x] Flagship-language decision: Rust, as the first ecosystem mode (ADR 0004, D-062, user)
 - [x] rust-analyzer (`ra_ap_ide`) in-process spike: fast (diagnostics ~1 ms warm, 5–10 ms after an edit), salsa shared, 3.5 GB on this repo (D-063)
 - [x] rust-analyzer over LSP measured: as fast as in-process for editing (D-065, user)
-- [ ] LSP client as the editor's analysis backend in `editor-spike` (rust-analyzer on the Axum fixture) (D-065)
+- [x] LSP client as the editor's analysis backend in `editor-spike` (rust-analyzer on the Axum fixture) (D-068)
 - [x] rust-analyzer memory on a typical project: ~1 GB (D-064, D-065)
 - [x] Editor "lag" on horizontal caret/selection moves: a damage bug, fixed (D-067)
 - [ ] Later (Chris, D-062): ecosystem-mode system (an ADR, Phase 1)

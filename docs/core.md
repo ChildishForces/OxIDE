@@ -116,6 +116,15 @@ See DECISIONS.md, "Spike 3 results". Headlines for a 1.3M-line workspace:
 
 rust-analyzer's `ra_ap_*` crates (0.0.358) use the **same salsa (0.28)** as our core, so the build has one salsa crate and both databases live in one process: a core-spike query ran in 4.7 ms next to a live rust-analyzer database and snapshot (`ra-spike`). The same snapshot rule applies: **a write (`AnalysisHost::apply_change`) waits for every outstanding `Analysis` snapshot to be dropped**, so a snapshot held across an edit deadlocks. On this repo (450 crates): load 0.6–0.7 s, priming 3.1 s, diagnostics ~1 ms warm and 5–10 ms after an edit, completion 6–14 ms, and 3.5 GB resident (see D-063).
 
+## 5.2 Language servers: `oxide-lsp` (D-068)
+
+rust-analyzer runs out of process (D-065). `oxide-lsp::LspClient` keeps the UI thread free:
+- **Threads:** a writer thread owns the server's stdin and a reader thread parses its stdout. Client calls only queue a message (`did_change`, `completion`, `pull_diagnostics`, `cancel`) and return, with request ids where there's an answer to come.
+- **Events:** answers, diagnostics, progress and status arrive as `LspEvent`s. The reader calls a wake callback (the host's `Waker`), and the UI thread drains them in `wake`. Server-to-client requests (`workspace/configuration`, progress tokens, `workspace/diagnostic/refresh`) are answered on the reader thread.
+- **Sync:** `oxide_text::Buffer::track_changes` records every edit (including undo and redo) as an LSP change in lines and UTF-16 columns. Each frame with a new buffer version sends them as one incremental `didChange`.
+- **Diagnostics are pulled** (`textDocument/diagnostic`) after each change and when the server asks (refresh, or once quiescent). rust-analyzer 1.98 didn't push diagnostics after edits. A result is applied only if it's for the document version on screen.
+- **Cancellation:** a newer completion cancels the older one (`$/cancelRequest`); a cancelled id is forgotten, so a late answer is dropped. A completion answer is used only if the caret and version are still the ones it was asked for.
+
 ## 6. Running
 
 ```sh

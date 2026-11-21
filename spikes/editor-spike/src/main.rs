@@ -34,6 +34,8 @@ use oxide_ui::{Cx, HostOptions, Waker, theme};
 use rayon::prelude::*;
 use salsa::{Cancelled, Setter};
 
+mod lsp;
+
 const WORKSPACE_FILES: usize = 400;
 
 const DEMO_HEADER: &str = "\
@@ -179,6 +181,9 @@ struct SlideBench {
 const WARMUP: f32 = 1.5;
 
 struct Demo {
+    /// rust-analyzer over LSP when the file is in a Cargo workspace (D-068);
+    /// otherwise the demo's own salsa analysis.
+    lsp: Option<lsp::LspMode>,
     editor: WidgetId,
     split: WidgetId,
     project: WidgetId,
@@ -236,7 +241,10 @@ impl Completion {
 
     /// Called every frame: open, refilter, move or close the popup to match
     /// what the user just did in the editor.
-    fn sync(&mut self, tree: &mut WidgetTree, editor_id: WidgetId) {
+    /// What the user just did, if completion should react: `None` = the
+    /// caret didn't move. Closes the popup when the caret moved without
+    /// typing, or right after an accept.
+    fn changed(&mut self, tree: &mut WidgetTree, editor_id: WidgetId) -> Option<bool> {
         if let Some((popup, _)) = self.open
             && !tree.is_overlay(popup)
         {
@@ -245,17 +253,25 @@ impl Completion {
         let editor = tree.get_mut_quiet::<EditorView>(editor_id).unwrap();
         let state = (editor.buffer.version, editor.buffer.caret());
         if state == self.last {
-            return;
+            return None;
         }
         let typed = state.0 != self.last.0;
         self.last = state;
-        let word = editor.word_before_caret();
         if !typed || self.just_accepted.replace(false) {
-            // Caret moved without typing (or we just accepted): close.
             self.close(tree);
+            return Some(false);
+        }
+        Some(true)
+    }
+
+    /// Local source (the demo): workspace function names starting with the
+    /// word before the caret. Called every frame.
+    fn sync(&mut self, tree: &mut WidgetTree, editor_id: WidgetId) {
+        if self.changed(tree, editor_id) != Some(true) {
             return;
         }
-        let Some((start, prefix)) = word else {
+        let editor = tree.get_mut_quiet::<EditorView>(editor_id).unwrap();
+        let Some((start, prefix)) = editor.word_before_caret() else {
             self.close(tree);
             return;
         };
@@ -265,20 +281,35 @@ impl Completion {
             .iter()
             .filter(|(n, _)| n.len() > prefix.len() && n.to_lowercase().starts_with(&lower))
             .collect();
-        if matches.is_empty() {
+        matches.sort_by(|a, b| a.0.len().cmp(&b.0.len()).then(a.0.cmp(&b.0)));
+        matches.truncate(200);
+        let items = matches
+            .iter()
+            .map(|(n, d)| (n.clone(), d.clone(), n.clone()))
+            .collect();
+        self.present(tree, editor_id, start, prefix.len(), items);
+    }
+
+    /// Show (or update, or close if empty) the popup: `items` are
+    /// (label, detail, text to insert), anchored at `start`, the first char
+    /// of the typed prefix (`prefix_len` chars are highlighted).
+    fn present(
+        &mut self,
+        tree: &mut WidgetTree,
+        editor_id: WidgetId,
+        start: usize,
+        prefix_len: usize,
+        items: Vec<(String, String, String)>,
+    ) {
+        if items.is_empty() {
             self.close(tree);
             return;
         }
-        matches.sort_by(|a, b| a.0.len().cmp(&b.0.len()).then(a.0.cmp(&b.0)));
-        matches.truncate(200);
-        let items: Vec<PopupItem> = matches
-            .iter()
-            .map(|(n, d)| PopupItem {
-                label: n.clone(),
-                detail: d.clone(),
-            })
+        *self.shown.borrow_mut() = items.iter().map(|i| i.2.clone()).collect();
+        let items: Vec<PopupItem> = items
+            .into_iter()
+            .map(|(label, detail, _)| PopupItem { label, detail })
             .collect();
-        *self.shown.borrow_mut() = items.iter().map(|i| i.label.clone()).collect();
         self.prefix_start.set(start);
         // Anchor at the start of the word: the popup stays put while typing.
         let editor = tree.get_mut_quiet::<EditorView>(editor_id).unwrap();
@@ -287,7 +318,7 @@ impl Completion {
         match self.open {
             Some((popup, list)) => {
                 if let Some(l) = tree.get_mut::<PopupList>(list) {
-                    l.set_items(items, prefix.len());
+                    l.set_items(items, prefix_len);
                 }
                 tree.move_overlay(popup, anchor);
             }
@@ -305,13 +336,13 @@ impl Completion {
                     self.prefix_start.clone(),
                     self.just_accepted.clone(),
                 );
-                let mut list = PopupList::new(items, prefix.len()).on_accept(move |cx, i| {
-                    let Some(label) = shown.borrow().get(i).cloned() else {
+                let mut list = PopupList::new(items, prefix_len).on_accept(move |cx, i| {
+                    let Some(insert) = shown.borrow().get(i).cloned() else {
                         return;
                     };
                     if let Some(e) = cx.widget_mut_quiet::<EditorView>(editor_id) {
                         let caret = e.buffer.caret();
-                        for r in e.replace_chars(start.get()..caret, &label) {
+                        for r in e.replace_chars(start.get()..caret, &insert) {
                             cx.invalidate(r);
                         }
                         accepted.set(true);
@@ -401,6 +432,22 @@ impl Demo {
             Some((_, n, _)) => format!("workspace: {n} unresolved (updating…)"),
             None => "workspace: analysing…".into(),
         };
+        if let Some(lsp) = &self.lsp {
+            let left = status.unwrap_or_else(|| {
+                format!(
+                    "{}:{}  {}  ·  {}",
+                    line + 1,
+                    col + 1,
+                    if dirty { "modified" } else { "saved" },
+                    lsp.status()
+                )
+            });
+            let _ = (problems, fresh, ws);
+            set_label(tree, self.status_left, left);
+            let right = format!("{:.0} Hz  ·  ⌘⌥⇧F flashes repaints", 1000.0 / cx.refresh_ms);
+            set_label(tree, self.status_right, right);
+            return;
+        }
         let left = status.unwrap_or_else(|| {
             format!(
                 "{}:{}  {}  ·  {} problem{} {}  ·  file analysis {:.2} ms ({:.2} ms after keystroke)  ·  {ws}",
@@ -527,6 +574,17 @@ impl WindowDelegate for Demo {
     }
 
     fn will_draw(&mut self, tree: &mut WidgetTree, cx: &Cx) {
+        if let Some(lsp) = self.lsp.as_mut() {
+            if self.pending_start.take().is_some() {
+                let waker = cx.waker();
+                let editor = tree.get_mut_quiet::<EditorView>(self.editor).unwrap();
+                lsp.start(editor, waker);
+                tree.set_focus(Some(self.editor));
+            }
+            lsp.sync(tree, self.editor, &mut self.completion);
+            self.update_status(tree, cx);
+            return;
+        }
         if let Some((db, file, rx, tx)) = self.pending_start.take() {
             let waker = cx.waker();
             thread::Builder::new()
@@ -567,6 +625,10 @@ impl WindowDelegate for Demo {
     }
 
     fn wake(&mut self, tree: &mut WidgetTree, _cx: &mut Cx) {
+        if let Some(lsp) = self.lsp.as_mut() {
+            lsp.wake(tree, self.editor, &mut self.completion);
+            return;
+        }
         while let Ok(result) = self.results.try_recv() {
             self.apply(tree, result);
         }
@@ -701,7 +763,12 @@ fn main() {
     // The Project tool window shows the current directory, without the
     // folders IntelliJ excludes by default.
     let t0 = Instant::now();
-    let cwd = std::env::current_dir().unwrap_or_default();
+    // The opened file's Cargo workspace, else the current directory.
+    let cwd = path
+        .as_deref()
+        .and_then(|p| std::fs::canonicalize(p).ok())
+        .and_then(|p| oxide_lsp::cargo_root(&p))
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
     let project = FileTree::scan_with(&cwd, &["target", ".git"])
         .unwrap_or_else(|_| FileTree::scan_with(std::path::Path::new("."), &[]).expect("scan"));
     eprintln!(
@@ -724,7 +791,12 @@ fn main() {
     let file = db.workspace().files(&db)[0];
     let (edit_tx, edit_rx) = mpsc::channel();
     let (result_tx, result_rx) = mpsc::channel();
+    let lsp_mode = path.as_deref().and_then(lsp::detect);
+    if let Some(m) = &lsp_mode {
+        eprintln!("analysis: rust-analyzer over LSP ({})", m.root_display());
+    }
     let demo = Demo {
+        lsp: lsp_mode,
         editor: ui.editor,
         split: ui.split,
         project: ui.project,

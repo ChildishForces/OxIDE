@@ -33,11 +33,18 @@ These rules apply to anyone (human or agent) working in this repo.
 - **MSRV is 1.92** for the workspace. Exceptions: `spikes/plugin-spike` needs 1.97 (wasmtime) and `spikes/ra-spike` needs 1.98 (`ra_ap_*` track the latest stable).
 - **rust-analyzer runs out of process, over LSP** (the user's rustup binary; D-065). Don't add `ra_ap_*` to product crates.
 
+### Language servers (`oxide-lsp`, D-068)
+
+- **The UI thread never waits on a server.** Send through `LspClient` (it only queues) and handle results as `LspEvent`s in `wake`.
+- **Apply results only to the state they were computed for:** diagnostics for the document version on screen, completions for the same caret and version. Cancel superseded requests.
+- **Send edits incrementally** from `Buffer::take_changes`; never resend the whole file on each keystroke.
+- **Pull diagnostics** (`pull_diagnostics`) after changes; rust-analyzer doesn't push them after edits.
+
 ## Repository layout
 
 | Path | Contents |
 |---|---|
-| `crates/` | Product crates that will survive: `oxide-render`, `oxide-ui` (incl. `kit`), `oxide-text`, `oxide-editor` |
+| `crates/` | Product crates that will survive: `oxide-render`, `oxide-ui` (incl. `kit`), `oxide-text`, `oxide-editor`, `oxide-lsp` |
 | `spikes/` | Experiments that measure and verify things. Each has a README |
 | `plugins/` | WASM plugins, built for `wasm32-wasip2` in their own workspaces (excluded from the main workspace) |
 | `wit/` | The plugin interface (`oxide:plugin`) |
