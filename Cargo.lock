@@ -2946,6 +2946,7 @@ dependencies = [
  "oxide-render",
  "png",
  "pollster",
+ "pulldown-cmark 0.13.6",
  "taffy",
  "wgpu",
  "winit",
@@ -3308,12 +3309,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "pulldown-cmark"
+version = "0.13.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3db2be46835f013dd3f4fa7f5f7402c537787b54ebb6fe2b94bbdd7e2669bb7b"
+dependencies = [
+ "bitflags 2.13.2",
+ "memchr",
+ "unicase",
+]
+
+[[package]]
 name = "pulldown-cmark-to-cmark"
 version = "10.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0194e6e1966c23cc5fd988714f85b18d548d773e81965413555d96569931833d"
 dependencies = [
- "pulldown-cmark",
+ "pulldown-cmark 0.9.6",
 ]
 
 [[package]]
@@ -3698,7 +3710,7 @@ dependencies = [
  "itertools 0.15.0",
  "nohash-hasher",
  "oorandom",
- "pulldown-cmark",
+ "pulldown-cmark 0.9.6",
  "pulldown-cmark-to-cmark",
  "ra_ap_cfg",
  "ra_ap_hir",

@@ -786,6 +786,45 @@ fn verify_partial(tree: &mut WidgetTree, ids: &Ids) -> bool {
         steps.push(("search: up wraps to the last", pressed(actions::MOVE_UP, 1)));
         steps.push(("search: Escape closes", pressed(actions::CANCEL, 1)));
     }
+    // Documentation popup (D-085): wrapped Markdown, code blocks, a
+    // scroll by one pixel and by more, Escape.
+    {
+        use oxide_ui::kit::Placement;
+        use oxide_ui::kit::actions;
+        use oxide_ui::kit::widgets::doc_popup;
+        use std::cell::Cell;
+        use std::rc::Rc;
+        let popup: Rc<Cell<Option<WidgetId>>> = Rc::default();
+        let p = popup.clone();
+        steps.push((
+            "docs: show",
+            Box::new(move |t: &mut WidgetTree| {
+                let md = "```rust\npub struct Router<S = ()> {\n    inner: Arc<RouterInner<S>>,\n}\n```\n\n---\n\nThe router type for composing **handlers** and *services*, with `inline code` and a [link](x).\n\n- one\n- two\n\n".repeat(4);
+                let anchor = oxide_render::Rect::new(320.0, 140.0, 8.0, 18.0);
+                p.set(Some(doc_popup::show(t, &md, None, anchor, Placement::Below)));
+            }),
+        ));
+        for (name, dy) in [
+            ("docs: scroll 1 px", 1.0),
+            ("docs: scroll 37 px", 37.0),
+            ("docs: scroll back", -1000.0),
+        ] {
+            let p = popup.clone();
+            steps.push((
+                name,
+                Box::new(move |t: &mut WidgetTree| {
+                    let f = t.frame(p.get().unwrap());
+                    t.scroll((f.x + 40.0, f.y + 40.0), 0.0, dy, true);
+                }),
+            ));
+        }
+        steps.push((
+            "docs: Escape closes",
+            Box::new(|t: &mut WidgetTree| {
+                t.perform_action(&actions::CANCEL);
+            }),
+        ));
+    }
 
     let to_px = |r: oxide_render::Rect, round: bool| {
         let f = |v: f32, up: bool| {

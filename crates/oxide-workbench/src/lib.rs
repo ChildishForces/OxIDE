@@ -20,6 +20,7 @@
 mod analysis;
 mod completion;
 mod editors;
+mod hover;
 mod navigation;
 pub mod profile;
 mod search;
@@ -168,6 +169,8 @@ pub struct Workbench {
     pending_goto: Option<(oxide_lsp::Goto, WidgetId)>,
     /// The last ⌘-hover word asked about (editor, char).
     last_probe: Option<(WidgetId, usize)>,
+    /// Hover docs and Quick Documentation (D-085).
+    hover: hover::Hover,
     /// A message for the status bar (e.g. nothing to go to), until the
     /// next action.
     notice: Option<String>,
@@ -405,6 +408,7 @@ impl Workbench {
             nav: navigation::Navigation::default(),
             pending_goto: None,
             last_probe: None,
+            hover: hover::Hover::default(),
             notice: None,
         };
         for action in to_open {
@@ -474,6 +478,7 @@ impl Workbench {
         self.analysis.poll(tree);
         self.apply_semantic(tree);
         self.run_navigation(tree);
+        self.run_hover(tree);
     }
 
     /// Hand semantic tokens from language servers to the syntax layer.
@@ -524,6 +529,15 @@ impl Workbench {
         let here = self.here(tree);
         self.nav.leaving(here);
         self.open_and_focus(tree, path, at);
+    }
+
+    /// Hover docs and Quick Documentation.
+    fn run_hover(&mut self, tree: &mut WidgetTree) {
+        let active = self.editors.active().map(|d| d.editor);
+        let styler = self.syntax.code_styler();
+        if let Some(msg) = self.hover.run(tree, &mut self.analysis, &styler, active) {
+            self.notice = Some(msg);
+        }
     }
 
     /// Act on go-to results and the target chooser.
@@ -849,6 +863,11 @@ impl Workbench {
             }
         } else if *action == actions::SAVE_ALL {
             self.editors.save_all(tree);
+        } else if *action == actions::QUICK_DOCUMENTATION {
+            let Some(d) = self.editors.active() else {
+                return false;
+            };
+            self.hover.quick_doc(d.editor);
         } else if *action == actions::CODE_COMPLETION {
             if self.editors.active().is_none() {
                 return false;
@@ -895,7 +914,9 @@ impl WindowDelegate for Workbench {
                 actions::GOTO_SYMBOL,
             ]
             .contains(action)
-            || ((goto_kind(action).is_some() || *action == actions::CODE_COMPLETION)
+            || ((goto_kind(action).is_some()
+                || *action == actions::CODE_COMPLETION
+                || *action == actions::QUICK_DOCUMENTATION)
                 && self.editors.active().is_some())
             || (*action == actions::NAVIGATE_BACK && self.nav.can_go_back())
             || (*action == actions::NAVIGATE_FORWARD && self.nav.can_go_forward())
@@ -970,6 +991,7 @@ impl WindowDelegate for Workbench {
         self.syntax.poll(tree);
         self.run_search(tree);
         self.run_navigation(tree);
+        self.run_hover(tree);
         self.update_status(tree);
     }
 }

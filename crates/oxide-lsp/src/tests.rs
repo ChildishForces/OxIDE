@@ -79,6 +79,21 @@ fn goto_results_decode_locations_and_links() {
 }
 
 #[test]
+fn hover_contents_become_markdown() {
+    let md = json!({ "kind": "markdown", "value": "```rust\nfn f()\n```\n\nDocs." });
+    assert_eq!(
+        hover_markdown(&md).unwrap(),
+        "```rust\nfn f()\n```\n\nDocs."
+    );
+    let marked = json!([{ "language": "rust", "value": "struct S" }, "Plain"]);
+    assert_eq!(
+        hover_markdown(&marked).unwrap(),
+        "```rust\nstruct S\n```\n\nPlain"
+    );
+    assert_eq!(hover_markdown(&json!("")), None);
+}
+
+#[test]
 fn uris_round_trip_to_paths() {
     let p = Path::new("/tmp/My Project/src/naïve.rs");
     assert_eq!(uri_to_path(&path_to_uri(p)).as_deref(), Some(p));
@@ -199,6 +214,24 @@ fn rust_analyzer_diagnostics_and_completion() {
     assert_eq!(locations.len(), 1, "{locations:?}");
     assert!(locations[0].uri.ends_with("error.rs"), "{locations:?}");
     eprintln!("definition in {ms:.1} ms");
+
+    // Hover: the alias's declaration as a Rust code block.
+    let sent = Instant::now();
+    let id = client.hover(&uri, (row as u32, col + 2));
+    let Some(LspEvent::Hover { markdown, .. }) =
+        wait(&mut |e| matches!(e, LspEvent::Hover { id: i, .. } if *i == id))
+    else {
+        panic!("hover answered");
+    };
+    let markdown = markdown.expect("hover text");
+    assert!(
+        markdown.contains("```rust") && markdown.contains("type AppResult"),
+        "{markdown}"
+    );
+    eprintln!(
+        "hover in {:.1} ms:\n{markdown}",
+        sent.elapsed().as_secs_f32() * 1000.0
+    );
 
     // Semantic tokens, decoded to absolute positions and named by the
     // legend.

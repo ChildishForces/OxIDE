@@ -229,6 +229,25 @@ impl Syntax {
         self.poll(tree);
     }
 
+    /// Highlights code blocks in documentation popups with the
+    /// contributed grammars (by language name; `rust`, `markdown`, …).
+    pub fn code_styler(&self) -> oxide_ui::kit::widgets::CodeStyler {
+        let languages = self.languages.clone();
+        Rc::new(move |lang: &str, code: &str| {
+            let Some(grammar) = languages.get(if lang.is_empty() { "text" } else { lang }) else {
+                return Vec::new();
+            };
+            let rope = Rope::from_str(code);
+            let doc = oxide_syntax::SyntaxDoc::new(grammar, &languages, &rope);
+            let rows = 0..rope.len_lines();
+            let n = rows.len();
+            crate::syntax_theme::layer_styles(doc.highlight_layers(&rope, rows), n)
+                .into_iter()
+                .map(|line| line.into_iter().map(|(r, h)| (r, h.span_style())).collect())
+                .collect()
+        })
+    }
+
     /// Adopt finished parses and repaint the rows they changed.
     pub fn poll(&mut self, tree: &mut WidgetTree) {
         let Some(service) = &self.service else { return };

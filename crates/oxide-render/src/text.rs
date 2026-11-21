@@ -37,6 +37,9 @@ pub struct SpanStyle {
     pub italic: bool,
     pub underline: bool,
     pub strikethrough: bool,
+    /// Another font family for the span (e.g. monospace inline code in
+    /// prose); `None` keeps the style's.
+    pub family: Option<&'static str>,
 }
 
 impl From<Color> for SpanStyle {
@@ -234,6 +237,40 @@ impl TextSystem {
         style: &TextStyle,
         scale: f32,
     ) -> ShapedLine {
+        self.shape(text, spans, default_color, style, scale, None)
+    }
+
+    /// Shape a paragraph wrapped to `max_width` (logical px): one
+    /// `ShapedLine` holding every line, `height` covering them all. For
+    /// drawing only (carets and hit testing assume a single line).
+    pub fn shape_block(
+        &mut self,
+        text: &str,
+        spans: &[(Range<usize>, SpanStyle)],
+        default_color: Color,
+        style: &TextStyle,
+        scale: f32,
+        max_width: f32,
+    ) -> ShapedLine {
+        self.shape(
+            text,
+            spans,
+            default_color,
+            style,
+            scale,
+            Some(max_width * scale),
+        )
+    }
+
+    fn shape(
+        &mut self,
+        text: &str,
+        spans: &[(Range<usize>, SpanStyle)],
+        default_color: Color,
+        style: &TextStyle,
+        scale: f32,
+        max_width: Option<f32>,
+    ) -> ShapedLine {
         let mut builder = self
             .layout_cx
             .ranged_builder(&mut self.font_cx, text, scale, true);
@@ -259,9 +296,15 @@ impl TextSystem {
             if s.strikethrough {
                 builder.push(StyleProperty::Strikethrough(true), range.clone());
             }
+            if let Some(f) = s.family {
+                builder.push(
+                    StyleProperty::FontFamily(FontFamily::Source(Cow::Borrowed(f))),
+                    range.clone(),
+                );
+            }
         }
         let mut layout = builder.build(text);
-        layout.break_all_lines(None);
+        layout.break_all_lines(max_width);
 
         let mut glyphs = Vec::new();
         let mut clusters = Vec::new();
@@ -269,9 +312,11 @@ impl TextSystem {
         let mut last_run = None;
         let mut baseline = 0.0;
         let mut height = style.size * style.line_height * scale;
-        if let Some(line) = layout.lines().next() {
-            baseline = line.metrics().baseline;
-            height = line.metrics().line_height;
+        for (n, line) in layout.lines().enumerate() {
+            if n == 0 {
+                baseline = line.metrics().baseline;
+                height = line.metrics().line_height;
+            }
             for item in line.items() {
                 let PositionedLayoutItem::GlyphRun(run) = item else {
                     continue;
@@ -335,6 +380,9 @@ impl TextSystem {
                     });
                 }
             }
+        }
+        if max_width.is_some() {
+            height = layout.height();
         }
         clusters.sort_by_key(|&(byte, _)| byte);
         clusters.push((text.len() as u32, layout.width()));
@@ -551,6 +599,24 @@ mod tests {
         let mut scene = Scene::new(2.0);
         text.paint_line(&mut scene, &line, (0.0, 0.0));
         assert_eq!(scene.quad_count(), 2);
+    }
+
+    #[test]
+    fn blocks_wrap_and_spans_change_family() {
+        let mut text = TextSystem::new();
+        let c = Color::hex(0xffffff);
+        let words = "the quick brown fox jumps over the lazy dog again and again";
+        let one = text.shape_line(words, &[], c, &style(), 2.0);
+        let block = text.shape_block(words, &[], c, &style(), 2.0, 120.0);
+        assert!(block.height >= one.height * 3.0, "wrapped to several lines");
+        assert!(block.width <= 120.0 * 2.0 + 1.0);
+        let mono = SpanStyle {
+            family: Some("Courier New, monospace"),
+            ..c.into()
+        };
+        let a = text.shape_line_styled("code", &[], c, &style(), 2.0);
+        let b = text.shape_line_styled("code", &[(0..4, mono)], c, &style(), 2.0);
+        assert_ne!(a.glyphs[0].font, b.glyphs[0].font, "another family");
     }
 
     #[test]

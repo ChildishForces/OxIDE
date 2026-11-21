@@ -129,6 +129,8 @@ impl MenuBar {
                     vec![
                         MenuItem::Submenu(Menu::new("Tool Windows", vec![A(PROJECT_TOOL_WINDOW)])),
                         Sep,
+                        A(QUICK_DOCUMENTATION),
+                        Sep,
                         A(EXPAND_ALL),
                         A(COLLAPSE_ALL),
                         Sep,

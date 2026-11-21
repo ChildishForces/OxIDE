@@ -15,6 +15,8 @@ accesskit.workspace = true
 accesskit_winit.workspace = true
 png.workspace = true
 taffy.workspace = true
+# Markdown for documentation popups (D-085). Pure Rust, MIT.
+pulldown-cmark = { version = "0.13", default-features = false }
 
 # Native menu bar (D-057). Linux (GTK/KDE) comes with the Linux port.
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]

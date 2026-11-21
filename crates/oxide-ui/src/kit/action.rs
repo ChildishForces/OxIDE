@@ -108,6 +108,8 @@ pub mod actions {
     pub const NAVIGATE_FORWARD: Action = Action::new("ide.forward");
     /// ⌃Space (D-083).
     pub const CODE_COMPLETION: Action = Action::new("editor.completeCode");
+    /// F1 (D-085).
+    pub const QUICK_DOCUMENTATION: Action = Action::new("editor.quickDocumentation");
     pub const PROJECT_TOOL_WINDOW: Action = Action::new("toolwindow.project");
 }
 
@@ -366,6 +368,7 @@ impl Keymap {
             ("cmd+[", NAVIGATE_BACK),               // Back
             ("cmd+]", NAVIGATE_FORWARD),            // Forward
             ("ctrl+space", CODE_COMPLETION),        // CodeCompletion
+            ("f1", QUICK_DOCUMENTATION),            // QuickJavaDoc
             ("cmd+1", PROJECT_TOOL_WINDOW),         // ActivateProjectToolWindow
             ("cmd+alt+shift+f", FLASH_REPAINTS),
         ] {
@@ -468,6 +471,7 @@ impl ActionRegistry {
             (NAVIGATE_BACK, "Back"),
             (NAVIGATE_FORWARD, "Forward"),
             (CODE_COMPLETION, "Basic Completion"),
+            (QUICK_DOCUMENTATION, "Quick Documentation"),
             (PROJECT_TOOL_WINDOW, "Project"),
             (FLASH_REPAINTS, "Flash Repainted Regions (Debug)"),
         ] {

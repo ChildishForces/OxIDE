@@ -1,0 +1,522 @@
+//! A documentation popup (D-085): Markdown (a language server's hover,
+//! Quick Documentation, a completion's docs) rendered as wrapped
+//! paragraphs, headings, lists, rules and code blocks. Code blocks are
+//! highlighted by a [`CodeStyler`] its owner supplies (the syntax layer
+//! knows the languages; kit doesn't). Long content scrolls.
+
+use std::ops::Range;
+use std::rc::Rc;
+
+use oxide_render::{Color, Quad, Rect, ShapedLine, SpanStyle, TextStyle};
+use pulldown_cmark::{CodeBlockKind, Event as Md, Options, Parser, Tag, TagEnd};
+use taffy::{Dimension, Style};
+
+use crate::kit::widgets::basic::ui_style;
+use crate::kit::{
+    AccessCx, Action, DrawCx, Event, EventCx, MeasureCx, OverlayOptions, Placement, Widget,
+    WidgetId, WidgetTree, actions,
+};
+use crate::theme;
+
+pub const MAX_WIDTH: f32 = 560.0;
+pub const MAX_HEIGHT: f32 = 340.0;
+const PAD: f32 = 10.0;
+const GAP: f32 = 7.0;
+const SHADOW: f32 = 16.0;
+const RADIUS: f32 = 8.0;
+const CODE_PAD: f32 = 6.0;
+const LINK: Color = Color::hex(0x589df6);
+const BG: Color = Color::hex(0x2b2d30);
+const CODE_BG: Color = Color::hex(0x1e1f22);
+
+/// Styles for the lines of a code block: `(language, code)` → per line,
+/// byte ranges and styles. Empty for languages it doesn't know.
+pub type CodeStyler = Rc<dyn Fn(&str, &str) -> Vec<Vec<(Range<usize>, SpanStyle)>>>;
+
+#[derive(Clone, Debug, PartialEq)]
+enum Block {
+    Text {
+        text: String,
+        spans: Vec<(Range<usize>, SpanStyle)>,
+        indent: f32,
+        heading: bool,
+    },
+    Code {
+        lines: Vec<String>,
+        styles: Vec<Vec<(Range<usize>, SpanStyle)>>,
+    },
+    Rule,
+}
+
+/// Parse Markdown into blocks.
+fn parse(markdown: &str, styler: Option<&CodeStyler>) -> Vec<Block> {
+    let mut blocks = Vec::new();
+    let (mut text, mut spans) = (String::new(), Vec::new());
+    let (mut bold, mut italic, mut link) = (0, 0, 0);
+    let mut lists: Vec<Option<u64>> = Vec::new();
+    let mut heading = false;
+    let mut code: Option<(String, String)> = None; // (language, text)
+    let flush = |blocks: &mut Vec<Block>,
+                 text: &mut String,
+                 spans: &mut Vec<(Range<usize>, SpanStyle)>,
+                 indent: f32,
+                 heading: bool| {
+        let t = text.trim_end().to_string();
+        if !t.trim().is_empty() {
+            let len = t.len();
+            let spans = std::mem::take(spans)
+                .into_iter()
+                .filter(|(r, _)| r.start < len)
+                .map(|(r, s)| (r.start..r.end.min(len), s))
+                .collect();
+            blocks.push(Block::Text {
+                text: t,
+                spans,
+                indent,
+                heading,
+            });
+        }
+        text.clear();
+        spans.clear();
+    };
+    let indent = |lists: &Vec<Option<u64>>| lists.len() as f32 * 14.0;
+    for event in Parser::new_ext(markdown, Options::ENABLE_STRIKETHROUGH) {
+        match event {
+            Md::Start(Tag::CodeBlock(kind)) => {
+                flush(&mut blocks, &mut text, &mut spans, indent(&lists), heading);
+                let lang = match kind {
+                    CodeBlockKind::Fenced(l) => {
+                        l.split(',').next().unwrap_or("").trim().to_string()
+                    }
+                    CodeBlockKind::Indented => String::new(),
+                };
+                code = Some((lang, String::new()));
+            }
+            Md::End(TagEnd::CodeBlock) => {
+                if let Some((lang, body)) = code.take() {
+                    let body = body.trim_end_matches('\n').to_string();
+                    let styles = styler.map(|s| s(&lang, &body)).unwrap_or_default();
+                    blocks.push(Block::Code {
+                        lines: body.lines().map(str::to_string).collect(),
+                        styles,
+                    });
+                }
+            }
+            Md::Text(t) if code.is_some() => code.as_mut().unwrap().1.push_str(&t),
+            Md::Start(Tag::Heading { .. }) => {
+                flush(&mut blocks, &mut text, &mut spans, indent(&lists), heading);
+                heading = true;
+            }
+            Md::End(TagEnd::Heading(_)) => {
+                flush(&mut blocks, &mut text, &mut spans, indent(&lists), true);
+                heading = false;
+            }
+            Md::Start(Tag::List(start)) => {
+                flush(&mut blocks, &mut text, &mut spans, indent(&lists), heading);
+                lists.push(start);
+            }
+            Md::End(TagEnd::List(_)) => {
+                flush(&mut blocks, &mut text, &mut spans, indent(&lists), heading);
+                lists.pop();
+            }
+            Md::Start(Tag::Item) => {
+                flush(&mut blocks, &mut text, &mut spans, indent(&lists), heading);
+                let bullet = match lists.last_mut() {
+                    Some(Some(n)) => {
+                        *n += 1;
+                        format!("{}. ", *n - 1)
+                    }
+                    _ => "• ".to_string(),
+                };
+                text.push_str(&bullet);
+            }
+            Md::Start(Tag::Paragraph) => {
+                // A list item's text continues after its bullet.
+                if !text.ends_with(". ") && !text.ends_with("• ") {
+                    flush(&mut blocks, &mut text, &mut spans, indent(&lists), heading);
+                }
+            }
+            Md::End(TagEnd::Paragraph | TagEnd::Item) => {
+                flush(&mut blocks, &mut text, &mut spans, indent(&lists), heading);
+            }
+            Md::Start(Tag::Strong) => bold += 1,
+            Md::End(TagEnd::Strong) => bold -= 1,
+            Md::Start(Tag::Emphasis) => italic += 1,
+            Md::End(TagEnd::Emphasis) => italic -= 1,
+            Md::Start(Tag::Link { .. }) => link += 1,
+            Md::End(TagEnd::Link) => link -= 1,
+            Md::Text(ref t) | Md::Code(ref t) => {
+                let is_code = matches!(event, Md::Code(_));
+                let start = text.len();
+                text.push_str(t);
+                let style = SpanStyle {
+                    color: if link > 0 {
+                        LINK
+                    } else if is_code {
+                        theme::TEXT
+                    } else {
+                        Color::hex(0xbcbec4)
+                    },
+                    bold: bold > 0 || heading,
+                    italic: italic > 0,
+                    underline: link > 0,
+                    family: is_code.then_some(theme::MONO_FONT),
+                    ..SpanStyle::default()
+                };
+                spans.push((start..text.len(), style));
+            }
+            Md::SoftBreak => text.push(' '),
+            Md::HardBreak => text.push('\n'),
+            Md::Rule => {
+                flush(&mut blocks, &mut text, &mut spans, indent(&lists), heading);
+                blocks.push(Block::Rule);
+            }
+            _ => {}
+        }
+    }
+    flush(&mut blocks, &mut text, &mut spans, indent(&lists), heading);
+    blocks
+}
+
+/// A block laid out: its top (content y) and what to draw.
+enum Laid {
+    Text {
+        y: f32,
+        x: f32,
+        line: ShapedLine,
+    },
+    Code {
+        y: f32,
+        h: f32,
+        lines: Vec<ShapedLine>,
+    },
+    Rule {
+        y: f32,
+    },
+}
+
+pub struct DocPopup {
+    blocks: Vec<Block>,
+    laid: Vec<Laid>,
+    laid_scale: f32,
+    content_w: f32,
+    content_h: f32,
+    scroll: f32,
+    bounds: Rect,
+}
+
+/// Show `markdown` as a popup next to `anchor` (below it, or above if
+/// there's no room). Escape or a click elsewhere closes it.
+pub fn show(
+    tree: &mut WidgetTree,
+    markdown: &str,
+    styler: Option<&CodeStyler>,
+    anchor: Rect,
+    placement: Placement,
+) -> WidgetId {
+    tree.show_overlay(
+        DocPopup::new(markdown, styler),
+        anchor,
+        OverlayOptions {
+            placement,
+            gap: 4.0,
+            takes_keys_first: true,
+            dismiss_on_outside_click: true,
+        },
+    )
+}
+
+impl DocPopup {
+    pub fn new(markdown: &str, styler: Option<&CodeStyler>) -> Self {
+        Self {
+            blocks: parse(markdown, styler),
+            laid: Vec::new(),
+            laid_scale: 0.0,
+            content_w: 0.0,
+            content_h: 0.0,
+            scroll: 0.0,
+            bounds: Rect::default(),
+        }
+    }
+
+    /// The text, without markup (tests, accessibility).
+    pub fn plain_text(&self) -> String {
+        let mut out = Vec::new();
+        for b in &self.blocks {
+            match b {
+                Block::Text { text, .. } => out.push(text.clone()),
+                Block::Code { lines, .. } => out.push(lines.join("\n")),
+                Block::Rule => out.push("---".into()),
+            }
+        }
+        out.join("\n")
+    }
+
+    fn lay_out(&mut self, text: &mut oxide_render::TextSystem, scale: f32) {
+        if self.laid_scale == scale && !self.laid.is_empty() {
+            return;
+        }
+        self.laid.clear();
+        self.laid_scale = scale;
+        let prose = ui_style(theme::UI_FONT_SIZE);
+        let heading = ui_style(theme::UI_FONT_SIZE + 1.0);
+        let mono = TextStyle {
+            family: theme::MONO_FONT.into(),
+            size: theme::UI_FONT_SIZE - 0.5,
+            line_height: 1.35,
+        };
+        let inner = MAX_WIDTH - 2.0 * PAD;
+        let (mut y, mut w) = (0.0f32, 120.0f32);
+        for (i, b) in self.blocks.iter().enumerate() {
+            if i > 0 {
+                y += GAP;
+            }
+            match b {
+                Block::Text {
+                    text: t,
+                    spans,
+                    indent,
+                    heading: h,
+                } => {
+                    let style = if *h { &heading } else { &prose };
+                    let line = text.shape_block(
+                        t,
+                        spans,
+                        Color::hex(0xbcbec4),
+                        style,
+                        scale,
+                        inner - indent,
+                    );
+                    w = w.max(line.width / scale + indent);
+                    let lh = line.height / scale;
+                    self.laid.push(Laid::Text {
+                        y,
+                        x: *indent,
+                        line,
+                    });
+                    y += lh;
+                }
+                Block::Code { lines, styles } => {
+                    let shaped: Vec<ShapedLine> = lines
+                        .iter()
+                        .enumerate()
+                        .map(|(n, l)| {
+                            let spans = styles.get(n).cloned().unwrap_or_default();
+                            text.shape_line_styled(l, &spans, theme::TEXT, &mono, scale)
+                        })
+                        .collect();
+                    let lh = mono.size * mono.line_height;
+                    let h = lines.len() as f32 * lh + 2.0 * CODE_PAD;
+                    w = w.max(
+                        shaped.iter().map(|l| l.width / scale).fold(0.0, f32::max) + 2.0 * CODE_PAD,
+                    );
+                    self.laid.push(Laid::Code {
+                        y,
+                        h,
+                        lines: shaped,
+                    });
+                    y += h;
+                }
+                Block::Rule => {
+                    self.laid.push(Laid::Rule { y });
+                    y += 1.0;
+                }
+            }
+        }
+        self.content_w = w.min(inner);
+        self.content_h = y;
+    }
+
+    fn size(&self) -> (f32, f32) {
+        (
+            (self.content_w + 2.0 * PAD).ceil(),
+            (self.content_h + 2.0 * PAD).min(MAX_HEIGHT).ceil(),
+        )
+    }
+
+    /// What scrolls: inside the border and clear of the rounded corners,
+    /// so blits never carry them (the padding is wider than the radius).
+    fn content_rect(&self) -> Rect {
+        let b = self.bounds;
+        Rect::new(b.x + 1.0, b.y + RADIUS, b.w - 2.0, b.h - 2.0 * RADIUS)
+    }
+}
+
+impl Widget for DocPopup {
+    fn style(&self) -> Style {
+        Style {
+            size: taffy::Size {
+                width: Dimension::auto(),
+                height: Dimension::auto(),
+            },
+            ..Default::default()
+        }
+    }
+
+    fn measure(&mut self, cx: &mut MeasureCx, _width: Option<f32>) -> (f32, f32) {
+        self.lay_out(cx.text, cx.scale);
+        self.size()
+    }
+
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        self.bounds = b;
+        let s = cx.scale;
+        self.lay_out(cx.text, s);
+        cx.scene.quad(
+            Quad::fill(
+                Rect::new(b.x, b.y + 3.0, b.w, b.h),
+                Color::rgba(0.0, 0.0, 0.0, 0.45),
+            )
+            .rounded(RADIUS)
+            .blur(SHADOW * 0.6),
+        );
+        cx.scene
+            .quad(Quad::fill(b, BG).rounded(RADIUS).border(1.0, theme::BORDER));
+        cx.scene.push_clip(self.content_rect());
+        let (ox, oy) = (b.x + PAD, b.y + PAD - self.scroll);
+        for l in &self.laid {
+            match l {
+                Laid::Text { y, x, line } => {
+                    cx.text.paint_line(cx.scene, line, (ox + x, oy + y));
+                }
+                Laid::Code { y, h, lines } => {
+                    cx.scene.quad(
+                        Quad::fill(
+                            Rect::new(ox - 2.0, oy + y, self.content_w + 4.0, *h),
+                            CODE_BG,
+                        )
+                        .rounded(4.0),
+                    );
+                    let lh = (theme::UI_FONT_SIZE - 0.5) * 1.35;
+                    for (n, line) in lines.iter().enumerate() {
+                        let ly = oy + y + CODE_PAD + n as f32 * lh;
+                        cx.text.paint_line(cx.scene, line, (ox + CODE_PAD, ly));
+                    }
+                }
+                Laid::Rule { y } => {
+                    cx.scene.quad(Quad::fill(
+                        Rect::new(ox, oy + y, self.content_w, 1.0),
+                        theme::BORDER,
+                    ));
+                }
+            }
+        }
+        cx.scene.pop_clip();
+    }
+
+    fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
+        self.bounds = cx.bounds();
+        match event {
+            Event::Scroll { dy, .. } => {
+                let max = (self.content_h + 2.0 * PAD - self.bounds.h).max(0.0);
+                let s = cx.scale();
+                let target = ((self.scroll + dy) * s).round() / s;
+                let target = target.clamp(0.0, max);
+                if target != self.scroll {
+                    let d = self.scroll - target;
+                    self.scroll = target;
+                    cx.scroll_rect(self.content_rect(), 0.0, d);
+                }
+                true
+            }
+            Event::MouseDown { .. } | Event::MouseUp { .. } | Event::MouseDragged { .. } => true,
+            _ => false,
+        }
+    }
+
+    fn perform(&mut self, cx: &mut EventCx, action: &Action) -> bool {
+        if *action == actions::CANCEL {
+            cx.close_overlay(cx.id());
+            return true;
+        }
+        false
+    }
+
+    fn validate(&self, action: &Action) -> bool {
+        *action == actions::CANCEL
+    }
+
+    fn clips_to_bounds(&self) -> bool {
+        false
+    }
+
+    fn overdraw(&self) -> f32 {
+        SHADOW + 4.0
+    }
+
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        self.bounds = cx.bounds;
+        cx.node.set_role(accesskit::Role::Tooltip);
+        cx.node.set_label(self.plain_text());
+    }
+
+    crate::impl_as_any!();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HOVER: &str = "```rust\naxum_service::models\n```\n\n```rust\npub struct Todo {\n    pub id: Uuid,\n}\n```\n\n---\n\nA **todo** item, see [`Uuid`](https://docs.rs) and `code`.\n\n- one\n- two *items*\n\n1. first\n2. second";
+
+    #[test]
+    fn parses_rust_analyzer_hovers() {
+        let styled: CodeStyler = Rc::new(|lang, code| {
+            assert_eq!(lang, "rust");
+            code.lines()
+                .map(|l| vec![(0..l.len().min(3), SpanStyle::default())])
+                .collect()
+        });
+        let blocks = parse(HOVER, Some(&styled));
+        let kinds: Vec<&str> = blocks
+            .iter()
+            .map(|b| match b {
+                Block::Text { .. } => "text",
+                Block::Code { .. } => "code",
+                Block::Rule => "rule",
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                "code", "code", "rule", "text", "text", "text", "text", "text"
+            ]
+        );
+        let Block::Code { lines, styles } = &blocks[1] else {
+            unreachable!()
+        };
+        assert_eq!(lines.len(), 3);
+        assert_eq!(styles.len(), 3, "the styler coloured each line");
+        let Block::Text { text, spans, .. } = &blocks[3] else {
+            unreachable!()
+        };
+        assert_eq!(text, "A todo item, see Uuid and code.");
+        let style_of = |word: &str| {
+            let at = text.find(word).unwrap();
+            spans.iter().find(|(r, _)| r.contains(&at)).unwrap().1
+        };
+        assert!(style_of("todo").bold);
+        assert!(style_of("Uuid").underline, "a link");
+        assert_eq!(style_of("code").family, Some(theme::MONO_FONT));
+        let texts: Vec<&str> = blocks[4..]
+            .iter()
+            .map(|b| match b {
+                Block::Text { text, .. } => text.as_str(),
+                _ => "",
+            })
+            .collect();
+        assert_eq!(texts, ["• one", "• two items", "1. first", "2. second"]);
+    }
+
+    #[test]
+    fn lays_out_within_the_limits() {
+        let mut p = DocPopup::new(&HOVER.repeat(4), None);
+        let mut text = oxide_render::TextSystem::new();
+        p.lay_out(&mut text, 2.0);
+        let (w, h) = p.size();
+        assert!((120.0..=MAX_WIDTH).contains(&w));
+        assert_eq!(h, MAX_HEIGHT, "long docs scroll");
+        assert!(p.content_h > MAX_HEIGHT);
+    }
+}

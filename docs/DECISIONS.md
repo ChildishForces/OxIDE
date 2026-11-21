@@ -1367,6 +1367,31 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Comments:** I could not reproduce keywords coloured inside comments. A snapshot of every kind (line, block, doc, inner doc, trailing, inside a macro call) is correct, and so is opening a `/*` above code once it settles. One way it could happen: semantic tokens are a step behind an edit, and rows below a newly opened `/*` keep their old tokens until rust-analyzer answers (or keep them longer if that request is cancelled). Plain comment captures are now `protect`ed: no layer above can change them (`Highlight::over`). Doc comments stay open, because doctest code is coloured over them.
 - **Still open:** if Chris sees wrongly coloured comments again, the file and text will tell whether it's this or something else.
 
+### D-085 · Hover documentation and Quick Documentation (F1)
+- **What:**
+  - resting the mouse on a word for 500 ms shows its documentation;
+  - F1 (Quick Documentation, also in the View menu) shows it for the caret;
+  - the content is rust-analyzer's hover Markdown: module path and declaration as highlighted Rust, a rule, then the docs with emphasis, inline code, links, lists and code samples.
+- **Kit `DocPopup`:** Markdown parsed with **pulldown-cmark 0.13** (pure Rust, MIT; added to `oxide-ui` without its HTML feature) into paragraphs, headings, list items, rules and code blocks. Code blocks are coloured by a `CodeStyler` the owner supplies: the workbench's parses the code with the contributed grammar, injections included. The popup caps at 560 × 340 and scrolls beyond that.
+- **Renderer:**
+  - `TextSystem::shape_block` wraps a paragraph to a width (parley line breaking; one `ShapedLine` holds every line);
+  - `SpanStyle::family` switches the font for a span (monospace inline code in proportional prose).
+- **Editor:** hover tracking (`hover_request`, `hovered_word`) with a one-cell timed repaint as the 500 ms wake-up (new `EventCx::set_needs_display_in_at`); nothing polls.
+- **LSP:** `hover` returns Markdown from `MarkupContent`, `MarkedString` or a list of them.
+- **Measured:** hover on the fixture: 12 ms from rust-analyzer.
+- **Found by the verifier, fixed:** scrolling a long popup left 192–245 wrong pixels, because the scrolled rect included the rounded corners. It's the same mistake as the search popup in D-081, so it's now a CLAUDE.md drawing rule.
+- **Verified:**
+  - unit tests: parsing rust-analyzer's hover shape (code blocks styled per line; bold, link and monospace spans; bullets and numbered lists); layout limits; wrapping and span fonts in the renderer; hover timing (not before 500 ms, once per rest, moving within a word keeps it, another word restarts, blank space clears); hover decoding;
+  - against rust-analyzer: hover on `AppResult` is a Rust code block declaring it;
+  - kit-spike's verifier, five new steps (show, scroll 1 px, scroll 37 px, scroll back, Escape): 30 steps, all pixel-exact;
+  - headless `oxide` snapshots with F1 on `AppResult` and on axum's `Router`: highlighted declarations, wrapped prose, italics, monospace inline code, links.
+- **Not verified:** mouse hover in a live window. A headless snapshot can't move the mouse; the editor's timing is unit-tested, and the popup path is the same as F1's.
+- **Not yet:**
+  - Parameter Info (⌘P);
+  - docs beside the completion list;
+  - following links in the popup;
+  - IntelliJ's merged problem-and-docs popup (problems keep their own tooltip).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

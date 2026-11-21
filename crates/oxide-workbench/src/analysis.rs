@@ -194,6 +194,11 @@ pub struct Analysis {
     probe_pending: Option<(usize, RequestId, WidgetId, u64, usize)>,
     /// Its answer: (editor, char) resolves.
     pub probe_result: Option<(WidgetId, usize)>,
+    /// A hover request in flight: server, id, editor, version, char.
+    hover_pending: Option<(usize, RequestId, WidgetId, u64, usize)>,
+    /// Its answer, for the text on screen: (editor, char, Markdown, the
+    /// range it's about in chars).
+    pub hover_result: Option<(WidgetId, usize, Option<String>, Option<Range<usize>>)>,
 }
 
 impl Analysis {
@@ -215,6 +220,8 @@ impl Analysis {
             goto_result: None,
             probe_pending: None,
             probe_result: None,
+            hover_pending: None,
+            hover_result: None,
         }
     }
 
@@ -455,6 +462,28 @@ impl Analysis {
         true
     }
 
+    /// Docs for char `at` in `editor` (hover, Quick Documentation); the
+    /// answer lands in `hover_result`. False if no server serves it.
+    pub fn hover(&mut self, tree: &mut WidgetTree, editor: WidgetId, at: usize) -> bool {
+        let Some(doc) = self.docs.get(&editor) else {
+            return false;
+        };
+        let Some(c) = &self.servers[doc.server].client else {
+            return false;
+        };
+        let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+            return false;
+        };
+        if let Some((s, id, ..)) = self.hover_pending.take()
+            && let Some(old) = &self.servers[s].client
+        {
+            old.cancel(id);
+        }
+        let id = c.hover(&doc.uri, e.buffer.utf16_position(at));
+        self.hover_pending = Some((doc.server, id, editor, e.buffer.version, at));
+        true
+    }
+
     /// Does the word at char `at` in `editor` resolve (⌘-hover)? Asks
     /// for its definition; a hit lands in `probe_result`.
     pub fn probe(&mut self, tree: &mut WidgetTree, editor: WidgetId, at: usize) {
@@ -687,6 +716,29 @@ impl Analysis {
                         tree.invalidate(r);
                     }
                     self.completion.edited_for_user(tree, editor_id);
+                }
+            }
+            LspEvent::Hover {
+                id,
+                markdown,
+                range,
+            } => {
+                let Some((server, want, editor, version, at)) = self.hover_pending else {
+                    return;
+                };
+                if server != s || id != want {
+                    return;
+                }
+                self.hover_pending = None;
+                if let Some(e) = tree.get_mut_quiet::<EditorView>(editor)
+                    && e.buffer.version == version
+                {
+                    let b = &e.buffer;
+                    let range = range.map(|r| {
+                        b.char_at_utf16(r.start.line, r.start.character)
+                            ..b.char_at_utf16(r.end.line, r.end.character)
+                    });
+                    self.hover_result = Some((editor, at, markdown, range));
                 }
             }
             LspEvent::Locations { id, locations, .. }

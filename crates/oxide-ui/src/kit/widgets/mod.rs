@@ -1,6 +1,7 @@
 //! Standard widgets.
 
 mod basic;
+pub mod doc_popup;
 pub mod find_action;
 mod list;
 mod popup;
@@ -12,6 +13,7 @@ mod text_field;
 mod toggle;
 
 pub use basic::{Button, Callback, Label, Panel, ui_style};
+pub use doc_popup::{CodeStyler, DocPopup};
 pub use find_action::{FindAction, FindActionEntry};
 pub use list::{ListView, ROW_HEIGHT};
 pub use popup::{OnAccept, POPUP_ROW, Popup, PopupItem, PopupList};

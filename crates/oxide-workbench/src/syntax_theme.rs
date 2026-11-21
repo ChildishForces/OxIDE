@@ -63,6 +63,7 @@ impl Highlight {
             italic: self.italic,
             underline: self.underline,
             strikethrough: self.strikethrough,
+            family: None,
         }
     }
 }

@@ -63,6 +63,13 @@ The IDE frame, built on `kit` (D-074). It never names a language: tool windows, 
 - **Back / Forward** (⌘[ / ⌘]): every jump (go-to, Search Everywhere) remembers where it left, up to 100 places; a new jump clears Forward.
 - **Files outside the project** (library sources) open **read-only** (`Buffer::read_only`; the status bar says so, and autosave can't touch them). They're served by the project's running language server rather than starting one of their own.
 
+## Hover and Quick Documentation (D-085)
+
+- **Hover:** the editor notes the word under the mouse and when the mouse came to rest there; after `HOVER_DELAY` (500 ms) it wakes with a one-cell timed repaint, and `hover_request` gives the char to ask about, once per rest. Not while dragging, nor over a problem (it has its own tooltip).
+- **Quick Documentation** (F1, View menu) asks at the caret (or just before it, after typing a word). "No documentation found" goes to the status bar.
+- `hover.rs` asks the server (`textDocument/hover`) and shows the Markdown in kit's `DocPopup` under the word, with code blocks highlighted by the contributed grammars (`Syntax::code_styler`).
+- **The popup closes** when the text, caret or scroll changes, when the mouse moves to another word (moving into the popup keeps it), on Escape and on a click elsewhere.
+
 ## Search Everywhere (D-081)
 
 IntelliJ's New UI popup (kit's `SearchPopup`) with the tabs All, Classes, Files, Symbols and Actions; each shortcut opens it on its tab, Tab/⇧Tab switch. `search.rs` answers it:

@@ -208,6 +208,12 @@ impl EventCx<'_> {
         self.tree.timers.push((at, self.id));
     }
 
+    /// Mark just `rect` dirty at `at`: a cheap wake-up (e.g. the mouse has
+    /// rested long enough to ask for hover docs).
+    pub fn set_needs_display_in_at(&mut self, rect: Rect, at: Instant) {
+        self.tree.invalidate_at(rect, at);
+    }
+
     /// Call [`Widget::update`] every frame until it returns false.
     pub fn request_animation(&mut self) {
         self.tree.animating.insert(self.id);

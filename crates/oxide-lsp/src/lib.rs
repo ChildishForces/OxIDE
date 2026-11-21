@@ -213,6 +213,13 @@ pub enum LspEvent {
         id: RequestId,
         additional: Vec<(Range, String)>,
     },
+    /// The result of [`LspClient::hover`]: Markdown, and the range it's
+    /// about.
+    Hover {
+        id: RequestId,
+        markdown: Option<String>,
+        range: Option<Range>,
+    },
     /// The result of [`LspClient::goto`], with the round trip time.
     Locations {
         id: RequestId,
@@ -257,6 +264,7 @@ enum Pending {
     WorkspaceSymbols(Instant),
     Locations(Instant),
     Resolve,
+    Hover,
     Ignore,
 }
 
@@ -562,6 +570,7 @@ impl LspClient {
                         // doesn't push them for edits (D-068).
                         "diagnostic": { "dynamicRegistration": false },
                         "definition": { "linkSupport": true },
+                        "hover": { "contentFormat": ["markdown", "plaintext"] },
                         "implementation": { "linkSupport": true },
                         "typeDefinition": { "linkSupport": true },
                         // Whole-document tokens, layered over tree-sitter
@@ -680,6 +689,17 @@ impl LspClient {
         self.send(json!({
             "jsonrpc": "2.0", "id": id, "method": "textDocument/semanticTokens/full",
             "params": { "textDocument": { "uri": uri } },
+        }));
+        id
+    }
+
+    /// Documentation and type for the symbol at `at` (line, UTF-16
+    /// column). Answered as [`LspEvent::Hover`] with this id.
+    pub fn hover(&self, uri: &str, at: (u32, u32)) -> RequestId {
+        let id = self.next_id(Pending::Hover);
+        self.send(json!({
+            "jsonrpc": "2.0", "id": id, "method": "textDocument/hover",
+            "params": { "textDocument": { "uri": uri }, "position": position_json(at) },
         }));
         id
     }
@@ -913,6 +933,11 @@ fn handle(
                         tokens: decode_semantic_tokens(&data),
                     })
                 }
+                Pending::Hover => Some(LspEvent::Hover {
+                    id,
+                    markdown: hover_markdown(&result["contents"]),
+                    range: result.get("range").map(range),
+                }),
                 Pending::Resolve => Some(LspEvent::CompletionResolved {
                     id,
                     additional: result["additionalTextEdits"].as_array().map_or_else(
@@ -951,6 +976,29 @@ fn handle(
         }
         _ => None,
     }
+}
+
+/// A hover's `contents` as Markdown: `MarkupContent`, a `MarkedString`
+/// (`{language, value}` becomes a code block), or a list of them.
+pub fn hover_markdown(v: &Value) -> Option<String> {
+    let one = |v: &Value| -> Option<String> {
+        match v {
+            Value::String(s) => Some(s.clone()),
+            Value::Object(o) => {
+                let value = o.get("value")?.as_str()?;
+                Some(match o.get("language").and_then(Value::as_str) {
+                    Some(lang) => format!("```{lang}\n{value}\n```"),
+                    None => value.to_string(),
+                })
+            }
+            _ => None,
+        }
+    };
+    let text = match v {
+        Value::Array(a) => a.iter().filter_map(one).collect::<Vec<_>>().join("\n\n"),
+        _ => one(v)?,
+    };
+    (!text.trim().is_empty()).then_some(text)
 }
 
 /// A `Location`, `Location[]` or `LocationLink[]` result (links point at

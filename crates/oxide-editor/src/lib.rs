@@ -136,7 +136,14 @@ pub struct EditorView {
     /// A snippet being filled in (D-083): its tab stops as buffer
     /// markers, in Tab order, and the current one.
     snippet: Option<(Vec<usize>, usize)>,
+    /// Hover docs (D-085): the word under the mouse (chars) and since when
+    /// the mouse has rested there; the char last asked about.
+    hover_word: Option<(Range<usize>, Instant)>,
+    hover_asked: Option<usize>,
 }
+
+/// How long the mouse rests on a word before its docs are asked for.
+pub const HOVER_DELAY: std::time::Duration = std::time::Duration::from_millis(500);
 
 fn hash(s: &str) -> u64 {
     let mut h = DefaultHasher::new();
@@ -220,6 +227,8 @@ impl EditorView {
             link: None,
             link_candidate: None,
             snippet: None,
+            hover_word: None,
+            hover_asked: None,
             style: TextStyle {
                 family: theme::MONO_FONT.into(),
                 size: FONT_SIZE,
@@ -603,6 +612,27 @@ impl EditorView {
             self.buffer.line_col_to_byte(line, a)..self.buffer.line_col_to_byte(line, b),
             w,
         ))
+    }
+
+    /// The mouse has rested on a word for [`HOVER_DELAY`]: a char of it
+    /// to ask for docs, once per rest. Not while a button is held or over
+    /// a problem (it has its own tooltip).
+    pub fn hover_request(&mut self, now: Instant) -> Option<usize> {
+        let (word, since) = self.hover_word.clone()?;
+        if now.duration_since(since) < HOVER_DELAY || self.dragging || self.hover.is_some() {
+            return None;
+        }
+        if self.hover_asked == Some(word.start) {
+            return None;
+        }
+        self.hover_asked = Some(word.start);
+        Some(word.start)
+    }
+
+    /// The word under the mouse (chars), if any. Kept when the mouse
+    /// leaves the editor (e.g. into a popup about that word).
+    pub fn hovered_word(&self) -> Option<Range<usize>> {
+        self.hover_word.as_ref().map(|(w, _)| w.clone())
     }
 
     /// A ⌘-hovered word waiting to be confirmed as a link: a char in it
@@ -1374,6 +1404,20 @@ impl Widget for EditorView {
             }
             Event::MouseMoved { pos } => {
                 self.mouse = Some(*pos);
+                // Hover docs: a new word starts the rest timer.
+                let word = (pos.0 >= self.text_x())
+                    .then(|| self.hit(pos.0, pos.1, cx.scale()))
+                    .and_then(|at| self.word_at(at));
+                if word.as_ref() != self.hover_word.as_ref().map(|(w, _)| w) {
+                    let now = Instant::now();
+                    self.hover_asked = None;
+                    if let Some(w) = &word {
+                        // Wake (repainting one cell) when the rest is long
+                        // enough to ask.
+                        cx.set_needs_display_in_at(self.char_rect(w.start), now + HOVER_DELAY);
+                    }
+                    self.hover_word = word.map(|w| (w, now));
+                }
                 // ⌘ over a word: a candidate; it's underlined once it
                 // resolves (not words in comments, strings, prose).
                 self.link_candidate = if cx.modifiers().super_key() {
@@ -1681,6 +1725,41 @@ mod tests {
                 .unwrap()
                 .link()
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn resting_on_a_word_asks_for_docs_once() {
+        let (mut tree, id) = in_tree("let value = other_name;\n");
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        let x = |col: f32| e.text_x() + (col + 0.5) * e.char_w;
+        let (x_value, x_space, x_other) = (x(5.0), x(9.5), x(13.0));
+        let y = e.bounds.y + LINE_HEIGHT / 2.0;
+        tree.mouse_moved((x_value, y));
+        let now = Instant::now();
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(e.hover_request(now), None, "not yet");
+        let later = now + HOVER_DELAY + std::time::Duration::from_millis(50);
+        assert_eq!(e.hover_request(later), Some(4), "the word `value`");
+        assert_eq!(e.hover_request(later), None, "once per rest");
+        // Moving within the word keeps the rest; to another word restarts.
+        tree.mouse_moved((x_value + 3.0, y));
+        assert_eq!(
+            tree.get_mut_quiet::<EditorView>(id)
+                .unwrap()
+                .hover_request(later),
+            None
+        );
+        tree.mouse_moved((x_other, y));
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(e.hovered_word(), Some(12..22));
+        let much_later = Instant::now() + HOVER_DELAY + std::time::Duration::from_millis(50);
+        assert_eq!(e.hover_request(much_later), Some(12));
+        // Off a word: nothing to ask.
+        tree.mouse_moved((x_space, y));
+        assert_eq!(
+            tree.get_mut_quiet::<EditorView>(id).unwrap().hovered_word(),
+            None
         );
     }
 
