@@ -15,6 +15,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use oxide_editor::EditorView;
+use oxide_lsp::Location;
 use oxide_render::Rect;
 use oxide_ui::kit::widgets::{CodeStyler, doc_popup};
 use oxide_ui::kit::{Placement, WidgetId, WidgetTree};
@@ -59,6 +60,15 @@ struct Open {
     seen: Seen,
     /// Since when the mouse has been off the word and the popup.
     away_since: Option<Instant>,
+    /// The name hovered, and where it's defined (asked for when the popup
+    /// opens): ⌘-clicked names in the popup are found near there.
+    name: String,
+    def: Option<Location>,
+    def_tag: Option<u64>,
+    /// A ⌘-click lookup in flight.
+    click_tag: Option<u64>,
+    /// The hovered name was ⌘-clicked before its definition arrived.
+    go_to_def: bool,
 }
 
 #[derive(Default)]
@@ -70,8 +80,50 @@ pub struct Hover {
     pending: Option<(WidgetId, usize, Source, Option<Range<usize>>)>,
     /// Links clicked in the popup.
     clicked: Rc<RefCell<Vec<String>>>,
-    /// A `file://` link to open: path and line (from `#L12`).
-    pub navigate: Option<(PathBuf, Option<u32>)>,
+    /// Identifiers ⌘-clicked in the popup.
+    words: Rc<RefCell<Vec<String>>>,
+    /// Where to go: a file and an LSP position (from a `file://` link's
+    /// `#L12`, or a ⌘-clicked identifier's declaration).
+    pub navigate: Option<(PathBuf, Option<(u32, u32)>)>,
+}
+
+/// A ⌘-clicked name near line `line` of `text` (the hovered item's
+/// declaration, its signature or the doc comment above it): the closest
+/// whole-word occurrence, as (line, UTF-16 column).
+fn find_near(text: &str, word: &str, line: u32) -> Option<(u32, u32)> {
+    let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+    let lines: Vec<&str> = text.lines().collect();
+    let line = line as usize;
+    let lo = line.saturating_sub(60);
+    let hi = (line + 30).min(lines.len());
+    let mut best: Option<(usize, (u32, u32))> = None;
+    for (l, text) in lines.iter().enumerate().take(hi).skip(lo) {
+        for (at, _) in text.match_indices(word) {
+            let before = text[..at].chars().next_back();
+            let after = text[at + word.len()..].chars().next();
+            if before.is_some_and(is_ident) || after.is_some_and(is_ident) {
+                continue;
+            }
+            // Below the declaration (its signature) before above it (docs).
+            let distance = if l >= line {
+                (l - line) * 2
+            } else {
+                (line - l) * 2 + 1
+            };
+            let col = text[..at].encode_utf16().count() as u32;
+            if best.is_none_or(|(d, _)| distance < d) {
+                best = Some((distance, (l as u32, col)));
+            }
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+fn place_of(l: &Location) -> Option<(PathBuf, Option<(u32, u32)>)> {
+    Some((
+        oxide_lsp::uri_to_path(&l.uri)?,
+        Some((l.range.start.line, l.range.start.character)),
+    ))
 }
 
 impl Hover {
@@ -95,8 +147,12 @@ impl Hover {
         analysis: &mut Analysis,
         styler: &CodeStyler,
         active: Option<WidgetId>,
+        text_of: &dyn Fn(&std::path::Path) -> Option<String>,
     ) -> Option<String> {
         self.close_if_stale(tree);
+        if let Some(msg) = self.follow_words(analysis, text_of) {
+            return Some(msg);
+        }
         for url in self.clicked.borrow_mut().drain(..) {
             if let Some(file) = url.strip_prefix("file://") {
                 let (path, frag) = file.split_once('#').unwrap_or((file, ""));
@@ -104,7 +160,7 @@ impl Hover {
                     .strip_prefix('L')
                     .and_then(|l| l.split('-').next()?.parse::<u32>().ok())
                     .map(|l| l.saturating_sub(1));
-                self.navigate = Some((PathBuf::from(path), line));
+                self.navigate = Some((PathBuf::from(path), line.map(|l| (l, 0))));
             } else if !oxide_ui::open_url(&url) {
                 return Some(format!("Can't open {url}"));
             }
@@ -150,27 +206,86 @@ impl Hover {
             return None;
         }
         let seen = Seen::of(e);
-        let anchor = e.char_rect(range.map_or(at, |r| r.start));
+        let anchor = e.char_rect(range.clone().map_or(at, |r| r.start));
+        let name = range
+            .map(|r| e.buffer.rope().slice(r).to_string())
+            .unwrap_or_default();
+        let pos = e.buffer.utf16_position(at);
         self.close(tree);
         let clicked = self.clicked.clone();
         let on_link: doc_popup::OnLink =
             Rc::new(move |u: &str| clicked.borrow_mut().push(u.into()));
-        let popup = doc_popup::show(
-            tree,
-            &markdown,
-            Some(styler),
-            Some(on_link),
-            anchor,
-            Placement::Below,
-        );
+        let mut doc = doc_popup::DocPopup::new(&markdown, Some(styler));
+        let words = self.words.clone();
+        doc.on_word = Some(Rc::new(move |w: &str| words.borrow_mut().push(w.into())));
+        let popup = doc_popup::show_with(tree, doc, Some(on_link), anchor, Placement::Below);
+        let def_tag = analysis
+            .uri_of(editor)
+            .and_then(|uri| analysis.lookup(editor, &uri, pos));
         self.open = Some(Open {
             popup,
             editor,
             word: (source == Source::Mouse).then_some(word).flatten(),
             seen,
             away_since: None,
+            name,
+            def: None,
+            def_tag,
+            click_tag: None,
+            go_to_def: false,
         });
         None
+    }
+
+    /// ⌘-clicked identifiers in the popup: the hovered name goes to its
+    /// definition; another is found near that definition (in its
+    /// signature or docs) and looked up there.
+    fn follow_words(
+        &mut self,
+        analysis: &mut Analysis,
+        text_of: &dyn Fn(&std::path::Path) -> Option<String>,
+    ) -> Option<String> {
+        let Some(o) = self.open.as_mut() else {
+            self.words.borrow_mut().clear();
+            return None;
+        };
+        let mut navigate = None;
+        let mut message = None;
+        for (tag, locations) in std::mem::take(&mut analysis.lookup_results) {
+            if Some(tag) == o.def_tag {
+                o.def = locations.first().cloned();
+                if std::mem::take(&mut o.go_to_def) {
+                    navigate = o.def.as_ref().and_then(place_of);
+                }
+            } else if Some(tag) == o.click_tag {
+                match locations.first() {
+                    Some(l) => navigate = place_of(l),
+                    None => message = Some("Cannot find declaration to go to".to_string()),
+                }
+            }
+        }
+        for w in self.words.borrow_mut().drain(..) {
+            if w == o.name {
+                match &o.def {
+                    Some(d) => navigate = place_of(d),
+                    None => o.go_to_def = true,
+                }
+                continue;
+            }
+            let found = o.def.as_ref().and_then(|d| {
+                let path = oxide_lsp::uri_to_path(&d.uri)?;
+                let at = find_near(&text_of(&path)?, &w, d.range.start.line)?;
+                Some((d.uri.clone(), at))
+            });
+            match found {
+                Some((uri, at)) => o.click_tag = analysis.lookup(o.editor, &uri, at),
+                None => message = Some(format!("Cannot find declaration of {w}")),
+            }
+        }
+        if navigate.is_some() {
+            self.navigate = navigate;
+        }
+        message
     }
 
     fn close_if_stale(&mut self, tree: &mut WidgetTree) {
@@ -240,6 +355,11 @@ mod tests {
                 word: word.or(Some(4..9)),
                 seen,
                 away_since: None,
+                name: "value".into(),
+                def: None,
+                def_tag: None,
+                click_tag: None,
+                go_to_def: false,
             }),
             ..Default::default()
         };
@@ -281,6 +401,17 @@ mod tests {
         hover.open.as_mut().unwrap().away_since = Some(Instant::now() - GRACE);
         hover.close_if_stale(&mut tree);
         assert!(hover.open.is_none());
+    }
+
+    #[test]
+    fn names_are_found_near_the_declaration() {
+        let src = "use x::AppError;\n\n/// Shorthand for [`Result`] with an [`AppError`].\npub type AppResult<T> = Result<T, AppError>;\n\nfn other() -> AppErrorKind {}\n";
+        // From the declaration on line 3: its own line first…
+        assert_eq!(find_near(src, "AppError", 3), Some((3, 34)));
+        assert_eq!(find_near(src, "Result", 3), Some((3, 24)));
+        // …whole words only (not `AppErrorKind`), then the docs above.
+        assert_eq!(find_near(src, "Shorthand", 3), Some((2, 4)));
+        assert_eq!(find_near(src, "Missing", 3), None);
     }
 
     #[test]

@@ -804,6 +804,26 @@ fn verify_partial(tree: &mut WidgetTree, ids: &Ids) -> bool {
                 p.set(Some(doc_popup::show(t, &md, None, None, anchor, Placement::Below)));
             }),
         ));
+        for (name, cmd) in [
+            ("docs: ⌘ over an identifier", true),
+            ("docs: ⌘ released", false),
+        ] {
+            let p = popup.clone();
+            steps.push((
+                name,
+                Box::new(move |t: &mut WidgetTree| {
+                    let f = t.frame(p.get().unwrap());
+                    t.set_modifiers(if cmd {
+                        winit::keyboard::ModifiersState::SUPER
+                    } else {
+                        winit::keyboard::ModifiersState::empty()
+                    });
+                    // `struct` in the first code line.
+                    t.mouse_moved((f.x + 10.0 + 6.0 + 50.0, f.y + 10.0 + 6.0 + 8.0));
+                    t.set_modifiers(winit::keyboard::ModifiersState::empty());
+                }),
+            ));
+        }
         for (name, dy) in [
             ("docs: scroll 1 px", 1.0),
             ("docs: scroll 37 px", 37.0),

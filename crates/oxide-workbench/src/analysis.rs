@@ -198,6 +198,11 @@ pub struct Analysis {
     probe_pending: Option<(usize, RequestId, WidgetId, u64, usize)>,
     /// Its answer: (editor, char) resolves.
     pub probe_result: Option<(WidgetId, usize)>,
+    /// Definition lookups in flight: (server, id, tag).
+    lookups_pending: Vec<(usize, RequestId, u64)>,
+    next_tag: u64,
+    /// Their answers: (tag, locations).
+    pub lookup_results: Vec<(u64, Vec<Location>)>,
     /// A hover request in flight: server, id, editor, version, char.
     hover_pending: Option<(usize, RequestId, WidgetId, u64, usize)>,
     /// Its answer, for the text on screen: (editor, char, Markdown, the
@@ -226,6 +231,9 @@ impl Analysis {
             probe_result: None,
             hover_pending: None,
             hover_result: None,
+            lookups_pending: Vec::new(),
+            next_tag: 1,
+            lookup_results: Vec::new(),
         }
     }
 
@@ -464,6 +472,24 @@ impl Analysis {
         let id = c.goto(kind, &doc.uri, e.buffer.utf16_position(caret));
         self.goto_pending = Some((doc.server, id, editor, e.buffer.version, caret));
         true
+    }
+
+    /// The URI the editor's document has on its server.
+    pub fn uri_of(&self, editor: WidgetId) -> Option<String> {
+        self.docs.get(&editor).map(|d| d.uri.clone())
+    }
+
+    /// Where the symbol at `at` (line, UTF-16 column) of `uri` is defined,
+    /// asking the server that serves `via` (any file it knows: a library
+    /// source too). Returns a tag; the answer lands in `lookup_results`.
+    pub fn lookup(&mut self, via: WidgetId, uri: &str, at: (u32, u32)) -> Option<u64> {
+        let server = self.docs.get(&via)?.server;
+        let c = self.servers[server].client.as_ref()?;
+        let id = c.goto(Goto::Definition, uri, at);
+        let tag = self.next_tag;
+        self.next_tag += 1;
+        self.lookups_pending.push((server, id, tag));
+        Some(tag)
     }
 
     /// Docs for char `at` in `editor` (hover, Quick Documentation); the
@@ -744,6 +770,20 @@ impl Analysis {
                     });
                     self.hover_result = Some((editor, at, markdown, range));
                 }
+            }
+            LspEvent::Locations { id, locations, .. }
+                if self
+                    .lookups_pending
+                    .iter()
+                    .any(|&(srv, r, _)| srv == s && r == id) =>
+            {
+                let i = self
+                    .lookups_pending
+                    .iter()
+                    .position(|&(srv, r, _)| srv == s && r == id)
+                    .unwrap();
+                let (_, _, tag) = self.lookups_pending.remove(i);
+                self.lookup_results.push((tag, locations));
             }
             LspEvent::Locations { id, locations, .. }
                 if self

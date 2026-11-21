@@ -1403,6 +1403,30 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Not verified live:** the mouse path and a real browser launch; neither can be driven headlessly.
 - **Not yet:** a pointing-hand cursor over links (kit has no cursor shapes yet).
 
+### D-087 · ⌘-click identifiers in documentation popups
+- **Asked by Chris:** names in a hover popup (`Result`, `AppError` in a signature) should be ⌘-clickable, as in IntelliJ.
+- **The problem:** the popup's Markdown isn't a document the server knows, so a name in it has no position to ask about.
+- **Considered:** rust-analyzer's `hoverActions` extension lists "Go to" targets with locations. A probe showed it covers some hovers (`state` → `AppState`) but returns nothing for others (a type alias). It's also one server's extension, so it would have to be a profile hook.
+- **Chosen (standard LSP, any server):**
+  1. When a popup opens, a tagged `definition` lookup gets the hovered item's declaration (`Analysis::lookup`, which works in files never opened: library sources too).
+  2. A ⌘-clicked name is found near that declaration: its own line and the signature below it first, then the doc comment above (`find_near`, whole words, within 60 lines above and 30 below).
+  3. A `definition` lookup there gives the target, and the workbench jumps (recorded for Back).
+  - The hovered name itself goes straight to the declaration. If nothing is found, the status bar says so.
+- **Popup:**
+  - ⌘ underlines the identifier under the mouse, in code blocks or inside inline code (plain prose words aren't links);
+  - a ⌘-click calls `DocPopup::on_word`;
+  - the underline repaints only its row (1.9% of the window, down from 18.7% in the first version).
+  - New `ShapedLine::line_box` places the underline on wrapped prose.
+- **Verified:**
+  - unit tests: `find_near` (the declaration's line first, whole words, docs above, missing names);
+  - the popup offers exactly the code identifiers (`AppError`, `AppResult`, `Inline`, `Result`, `T`, `pub`, `type`), not prose, and a ⌘-click reports the word;
+  - against rust-analyzer: a lookup inside never-opened `error.rs` resolves `AppError` in the alias to its enum;
+  - kit-spike's verifier, two new steps (⌘ over an identifier, ⌘ released): 32 steps, all pixel-exact.
+- **Not verified live:** the whole ⌘-click round trip in a window (no mouse in headless runs). Each step is tested on its own: the popup's report, `find_near`, and the server lookup.
+- **Limits:**
+  - a name used only in the body of a long item, far from its declaration, isn't found (signatures and docs are what popups show);
+  - `pub` and `type` are offered but resolve to nothing, which leads to a status-bar message.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

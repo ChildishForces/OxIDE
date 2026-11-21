@@ -278,10 +278,39 @@ enum Laid {
         y: f32,
         h: f32,
         lines: Vec<ShapedLine>,
+        /// Index into `blocks`.
+        block: usize,
     },
     Rule {
         y: f32,
     },
+}
+
+/// An identifier in the popup: which laid block, which code line (for
+/// code blocks), and its bytes in that text.
+type WordAt = (usize, Option<usize>, Range<usize>);
+
+/// Code lines' height (logical px).
+fn code_line_h() -> f32 {
+    (theme::UI_FONT_SIZE - 0.5) * 1.35
+}
+
+/// The identifier around byte `at` of `text`, if there is one.
+fn ident_at(text: &str, at: usize) -> Option<Range<usize>> {
+    let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+    let at = at.min(text.len());
+    let start = text[..at]
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| is_ident(*c))
+        .last()
+        .map_or(at, |(i, _)| i);
+    let end = text[at..]
+        .char_indices()
+        .find(|(_, c)| !is_ident(*c))
+        .map_or(text.len(), |(i, _)| at + i);
+    let word = &text[start..end];
+    (!word.is_empty() && !word.starts_with(|c: char| c.is_ascii_digit())).then_some(start..end)
 }
 
 /// Called with a link's target when it's clicked.
@@ -290,6 +319,11 @@ pub type OnLink = Rc<dyn Fn(&str)>;
 pub struct DocPopup {
     blocks: Vec<Block>,
     on_link: Option<OnLink>,
+    /// Called with an identifier ⌘-clicked in code (go to its
+    /// declaration).
+    pub on_word: Option<OnLink>,
+    /// The identifier under the mouse while ⌘ is held (underlined).
+    cmd_word: Option<WordAt>,
     laid: Vec<Laid>,
     laid_scale: f32,
     content_w: f32,
@@ -308,7 +342,23 @@ pub fn show(
     anchor: Rect,
     placement: Placement,
 ) -> WidgetId {
-    let mut popup = DocPopup::new(markdown, styler);
+    show_with(
+        tree,
+        DocPopup::new(markdown, styler),
+        on_link,
+        anchor,
+        placement,
+    )
+}
+
+/// [`show`] a popup already made (e.g. with `on_word` set).
+pub fn show_with(
+    tree: &mut WidgetTree,
+    mut popup: DocPopup,
+    on_link: Option<OnLink>,
+    anchor: Rect,
+    placement: Placement,
+) -> WidgetId {
     popup.on_link = on_link;
     tree.show_overlay(
         popup,
@@ -327,6 +377,8 @@ impl DocPopup {
         Self {
             blocks: parse(markdown, styler),
             on_link: None,
+            on_word: None,
+            cmd_word: None,
             laid: Vec::new(),
             laid_scale: 0.0,
             content_w: 0.0,
@@ -413,6 +465,7 @@ impl DocPopup {
                         y,
                         h,
                         lines: shaped,
+                        block: i,
                     });
                     y += h;
                 }
@@ -459,6 +512,89 @@ impl DocPopup {
         None
     }
 
+    /// The identifier at a window point: any in a code block; in prose,
+    /// only inside inline code (so plain words aren't links).
+    fn word_at(&self, pos: (f32, f32)) -> Option<WordAt> {
+        let s = self.laid_scale;
+        let (ox, oy) = (self.bounds.x + PAD, self.bounds.y + PAD - self.scroll);
+        for (i, l) in self.laid.iter().enumerate() {
+            match l {
+                Laid::Text { y, x, line, block } => {
+                    let (top, left) = (oy + y, ox + x);
+                    if pos.1 < top || pos.1 >= top + line.height / s || pos.0 < left {
+                        continue;
+                    }
+                    let at = line.byte_at((pos.0 - left) * s, (pos.1 - top) * s);
+                    let Block::Text { text, spans, .. } = &self.blocks[*block] else {
+                        return None;
+                    };
+                    let r = ident_at(text, at)?;
+                    let in_code = spans.iter().any(|(sr, st)| {
+                        st.family.is_some() && sr.start <= r.start && r.end <= sr.end
+                    });
+                    return in_code.then_some((i, None, r));
+                }
+                Laid::Code { y, h, lines, block } => {
+                    if pos.1 < oy + y || pos.1 >= oy + y + h {
+                        continue;
+                    }
+                    let n = ((pos.1 - oy - y - CODE_PAD) / code_line_h()).floor();
+                    if n < 0.0 || n as usize >= lines.len() {
+                        return None;
+                    }
+                    let n = n as usize;
+                    let at = lines[n].byte_for_x((pos.0 - ox - CODE_PAD) * s);
+                    let Block::Code { lines: text, .. } = &self.blocks[*block] else {
+                        return None;
+                    };
+                    let r = ident_at(&text[n], at)?;
+                    return Some((i, Some(n), r));
+                }
+                Laid::Rule { .. } => {}
+            }
+        }
+        None
+    }
+
+    /// The row an identifier sits on (window px), to repaint its
+    /// underline.
+    fn word_row(&self, (i, n, r): &WordAt) -> Rect {
+        let s = self.laid_scale;
+        let (ox, oy) = (self.bounds.x + PAD, self.bounds.y + PAD - self.scroll);
+        let row = match (&self.laid[*i], n) {
+            (Laid::Text { y, line, .. }, None) => {
+                let (top, bottom) = line.line_box(r.start);
+                Rect::new(
+                    ox - 2.0,
+                    oy + y + top / s,
+                    self.content_w + 4.0,
+                    (bottom - top) / s,
+                )
+            }
+            (Laid::Code { y, .. }, Some(n)) => Rect::new(
+                ox - 2.0,
+                oy + y + CODE_PAD + *n as f32 * code_line_h(),
+                self.content_w + 4.0,
+                code_line_h(),
+            ),
+            _ => Rect::default(),
+        };
+        row.intersect(&self.content_rect())
+    }
+
+    /// The text of an identifier found by `word_at`.
+    fn word_text(&self, (i, n, r): &WordAt) -> Option<String> {
+        let block = match &self.laid[*i] {
+            Laid::Text { block, .. } | Laid::Code { block, .. } => *block,
+            Laid::Rule { .. } => return None,
+        };
+        match (&self.blocks[block], n) {
+            (Block::Text { text, .. }, None) => text.get(r.clone()).map(str::to_string),
+            (Block::Code { lines, .. }, Some(n)) => lines[*n].get(r.clone()).map(str::to_string),
+            _ => None,
+        }
+    }
+
     fn content_rect(&self) -> Rect {
         let b = self.bounds;
         Rect::new(b.x + 1.0, b.y + RADIUS, b.w - 2.0, b.h - 2.0 * RADIUS)
@@ -503,7 +639,7 @@ impl Widget for DocPopup {
                 Laid::Text { y, x, line, .. } => {
                     cx.text.paint_line(cx.scene, line, (ox + x, oy + y));
                 }
-                Laid::Code { y, h, lines } => {
+                Laid::Code { y, h, lines, .. } => {
                     cx.scene.quad(
                         Quad::fill(
                             Rect::new(ox - 2.0, oy + y, self.content_w + 4.0, *h),
@@ -525,6 +661,36 @@ impl Widget for DocPopup {
                 }
             }
         }
+        // ⌘ over an identifier: a link underline.
+        if let Some((i, n, r)) = &self.cmd_word {
+            let (x0, x1, base) = match (&self.laid[*i], n) {
+                (Laid::Text { y, x, line, .. }, None) => {
+                    let (_, bottom) = line.line_box(r.start);
+                    (
+                        ox + x + line.x_for_byte(r.start) / s,
+                        ox + x + line.x_for_byte(r.end) / s,
+                        oy + y + bottom / s - 2.0,
+                    )
+                }
+                (Laid::Code { y, lines, .. }, Some(n)) => {
+                    let l = &lines[*n];
+                    let top = oy + y + CODE_PAD + *n as f32 * code_line_h();
+                    (
+                        ox + CODE_PAD + l.x_for_byte(r.start) / s,
+                        ox + CODE_PAD + l.x_for_byte(r.end) / s,
+                        top + code_line_h() - 2.0,
+                    )
+                }
+                _ => (0.0, 0.0, 0.0),
+            };
+            if x1 > x0 {
+                let y = (base * s).round() / s;
+                cx.scene.quad(Quad::fill(
+                    Rect::new(x0, y, x1 - x0, (1.0 / s).max(1.0)),
+                    LINK,
+                ));
+            }
+        }
         cx.scene.pop_clip();
     }
 
@@ -544,8 +710,33 @@ impl Widget for DocPopup {
                 true
             }
             Event::MouseDown { pos, .. } => {
-                if let (Some(url), Some(f)) = (self.link_at(*pos), &self.on_link) {
+                if cx.modifiers().super_key()
+                    && let Some(w) = self.word_at(*pos)
+                    && let (Some(word), Some(f)) = (self.word_text(&w), &self.on_word)
+                {
+                    f(&word);
+                } else if let (Some(url), Some(f)) = (self.link_at(*pos), &self.on_link) {
                     f(url);
+                }
+                true
+            }
+            Event::MouseMoved { pos } => {
+                let w = if cx.modifiers().super_key() {
+                    self.word_at(*pos)
+                } else {
+                    None
+                };
+                if w != self.cmd_word {
+                    for old in self.cmd_word.iter().chain(w.iter()) {
+                        cx.set_needs_display_in(self.word_row(old));
+                    }
+                    self.cmd_word = w;
+                }
+                true
+            }
+            Event::MouseExited => {
+                if let Some(old) = self.cmd_word.take() {
+                    cx.set_needs_display_in(self.word_row(&old));
                 }
                 true
             }
@@ -687,6 +878,72 @@ mod tests {
                 .link_at((f.x + 12.0, f.y + 12.0))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn cmd_click_reports_identifiers_in_code_only() {
+        use std::cell::RefCell;
+        let mut tree = WidgetTree::new();
+        let root = tree.add(crate::kit::widgets::Panel::new(Style::default()));
+        tree.set_root(root);
+        let words: Rc<RefCell<Vec<String>>> = Rc::default();
+        let w = words.clone();
+        let mut p = DocPopup::new(
+            "```rust\npub type AppResult<T> = Result<T, AppError>\n```\n\nPlain prose with `Inline` code.",
+            None,
+        );
+        p.on_word = Some(Rc::new(move |s: &str| w.borrow_mut().push(s.to_string())));
+        let id = show_with(
+            &mut tree,
+            p,
+            None,
+            Rect::new(10.0, 10.0, 8.0, 16.0),
+            Placement::Below,
+        );
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((1000.0, 800.0), 2.0, &mut text);
+        let mut scene = oxide_render::Scene::new(2.0);
+        tree.paint(&mut scene, &mut text);
+        let f = tree.frame(id);
+        // Every word the popup offers, scanning it.
+        tree.set_modifiers(winit::keyboard::ModifiersState::SUPER);
+        let mut seen = std::collections::BTreeSet::new();
+        for yy in (0..f.h as i32).step_by(3) {
+            for xx in (0..f.w as i32).step_by(3) {
+                let p = tree.get_mut_quiet::<DocPopup>(id).unwrap();
+                if let Some(at) = p.word_at((f.x + xx as f32, f.y + yy as f32)) {
+                    seen.insert(p.word_text(&at).unwrap());
+                }
+            }
+        }
+        let seen: Vec<&str> = seen.iter().map(String::as_str).collect();
+        assert_eq!(
+            seen,
+            [
+                "AppError",
+                "AppResult",
+                "Inline",
+                "Result",
+                "T",
+                "pub",
+                "type"
+            ],
+            "code and inline code only, not `Plain`, `prose`…"
+        );
+        // A ⌘-click reports it.
+        let p = tree.get_mut_quiet::<DocPopup>(id).unwrap();
+        let mut target = None;
+        'scan: for yy in 0..f.h as i32 {
+            for xx in 0..f.w as i32 {
+                let pos = (f.x + xx as f32, f.y + yy as f32);
+                if p.word_at(pos).and_then(|a| p.word_text(&a)).as_deref() == Some("AppError") {
+                    target = Some(pos);
+                    break 'scan;
+                }
+            }
+        }
+        tree.mouse_down(target.unwrap(), winit::event::MouseButton::Left, 1);
+        assert_eq!(words.borrow().as_slice(), ["AppError"]);
     }
 
     #[test]

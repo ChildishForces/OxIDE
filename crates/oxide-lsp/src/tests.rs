@@ -215,6 +215,33 @@ fn rust_analyzer_diagnostics_and_completion() {
     assert!(locations[0].uri.ends_with("error.rs"), "{locations:?}");
     eprintln!("definition in {ms:.1} ms");
 
+    // A lookup in a file that was never opened (where a hover popup's
+    // names are resolved): `AppError` in `error.rs`'s alias.
+    let error_rs = root.join("src/error.rs");
+    let err_text = std::fs::read_to_string(&error_rs).unwrap();
+    let (erow, eline) = err_text
+        .lines()
+        .enumerate()
+        .find(|(_, l)| l.starts_with("pub type AppResult"))
+        .unwrap();
+    let ecol = eline.rfind("AppError").unwrap() as u32;
+    let id = client.goto(
+        Goto::Definition,
+        &path_to_uri(&error_rs),
+        (erow as u32, ecol + 1),
+    );
+    let Some(LspEvent::Locations { locations, .. }) =
+        wait(&mut |e| matches!(e, LspEvent::Locations { id: i, .. } if *i == id))
+    else {
+        panic!("definition answered");
+    };
+    assert!(
+        locations
+            .first()
+            .is_some_and(|l| l.uri.ends_with("error.rs") && l.range.start.line < erow as u32),
+        "AppError's enum, above the alias: {locations:?}"
+    );
+
     // Hover: the alias's declaration as a Rust code block.
     let sent = Instant::now();
     let id = client.hover(&uri, (row as u32, col + 2));

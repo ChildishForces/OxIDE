@@ -133,6 +133,16 @@ impl ShapedLine {
         best.1
     }
 
+    /// The top and bottom (physical px) of the line holding `byte` in a
+    /// wrapped block (the whole height for a single line).
+    pub fn line_box(&self, byte: usize) -> (f32, f32) {
+        let i = self
+            .rows
+            .partition_point(|r| r.0 as usize <= byte)
+            .saturating_sub(1);
+        self.rows.get(i).map_or((0.0, self.height), |r| (r.1, r.2))
+    }
+
     /// Byte offset of the cluster boundary nearest to `x` (physical px).
     pub fn byte_for_x(&self, x: f32) -> usize {
         let mut best = (f32::MAX, 0);

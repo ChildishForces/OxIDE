@@ -535,11 +535,31 @@ impl Workbench {
     fn run_hover(&mut self, tree: &mut WidgetTree) {
         let active = self.editors.active().map(|d| d.editor);
         let styler = self.syntax.code_styler();
-        if let Some(msg) = self.hover.run(tree, &mut self.analysis, &styler, active) {
+        // A file's text: the open editor's if it's open (it may be newer
+        // than the disk), else the disk's. Ropes clone in O(1).
+        let open: Vec<(PathBuf, oxide_syntax::Rope)> = self
+            .editors
+            .docs
+            .iter()
+            .filter_map(|d| {
+                let e = tree.get_mut_quiet::<EditorView>(d.editor)?;
+                Some((d.path.clone(), e.buffer.rope().clone()))
+            })
+            .collect();
+        let text_of = |p: &Path| -> Option<String> {
+            match open.iter().find(|(q, _)| q == p) {
+                Some((_, rope)) => Some(rope.to_string()),
+                None => std::fs::read_to_string(p).ok(),
+            }
+        };
+        if let Some(msg) = self
+            .hover
+            .run(tree, &mut self.analysis, &styler, active, &text_of)
+        {
             self.notice = Some(msg);
         }
-        if let Some((path, line)) = self.hover.navigate.take() {
-            self.jump(tree, &path, line.map(|l| (l, 0)));
+        if let Some((path, at)) = self.hover.navigate.take() {
+            self.jump(tree, &path, at);
         }
     }
 
