@@ -1015,6 +1015,9 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - Tail latencies of a few ms argue for keeping salsa off the UI thread entirely (D-033).
 
 ## Open Phase 0 items
+
+Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
+
 - [x] Plugin ABI decision: WASM components + WIT on wasmtime (D-043)
 - [x] Threading/snapshot model + salsa prototype (D-029 to D-033)
 - [x] Durability for library inputs; revalidation cost measured and fixed (D-041, D-042)
@@ -1047,6 +1050,6 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - [ ] Later (Chris, D-061): design system + public component API for plugins (an ADR)
 - [x] Native menu bar from actions with muda (D-057, user)
 - [ ] Windows + Linux runs. Windows `cargo check` passes; a Linux cross-check needs fontconfig (C) for parley's `fontique` (D-057)
-- [ ] Skia and Vello versions of the same scene for comparison (D-016)
+- [ ] Skia and Vello versions of the same scene for comparison (D-016): proposed to drop (PHASE0-REPORT §7)
 - [x] Text weight vs Core Text measured and matched on macOS (D-069)
 - [ ] LCD subpixel AA + per-platform text matching on Windows/Linux (D-016, D-069): with the Windows port
