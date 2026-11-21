@@ -61,6 +61,38 @@ pub struct LanguageServer {
     pub settings: serde_json::Value,
     /// The server's workspace root for a file (e.g. its Cargo workspace).
     pub root_for: fn(&Path) -> Option<PathBuf>,
+    /// The highlight capture (tree-sitter names, e.g. `function.method`)
+    /// for a semantic token's type and modifiers, or `None` to keep the
+    /// grammar's colour. Servers add their own types to LSP's standard
+    /// ones; map those first and fall back to
+    /// [`standard_semantic_capture`].
+    pub semantic_capture: fn(ty: &str, modifiers: &[&str]) -> Option<&'static str>,
+}
+
+/// Captures for LSP's standard semantic token types (LSP 3.17). Operators
+/// and unknown types keep the grammar's colour.
+pub fn standard_semantic_capture(ty: &str, modifiers: &[&str]) -> Option<&'static str> {
+    Some(match ty {
+        "namespace" => "module",
+        "type" | "class" | "enum" | "struct" => "type",
+        "interface" => "type.interface",
+        "typeParameter" => "type.parameter",
+        "parameter" => "variable.parameter",
+        "variable" => "variable",
+        "property" | "event" => "property",
+        "enumMember" => "constant",
+        "function" => "function",
+        "method" => "function.method",
+        "macro" => "function.macro",
+        "keyword" | "modifier" => "keyword",
+        "comment" if modifiers.contains(&"documentation") => "comment.documentation",
+        "comment" => "comment",
+        "string" => "string",
+        "regexp" => "string.regexp",
+        "number" => "number",
+        "decorator" => "attribute",
+        _ => return None,
+    })
 }
 
 /// Work a profile runs off the UI thread (e.g. `cargo metadata`).

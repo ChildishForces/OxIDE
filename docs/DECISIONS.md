@@ -1176,6 +1176,32 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - user grammars as WASM;
   - bracket matching, folding and extend-selection from the tree.
 
+### D-078 · Semantic highlighting: LSP semantic tokens over tree-sitter (completes ADR 0005's second layer)
+- **What:** language servers' semantic tokens are painted over tree-sitter's colours. tree-sitter colours at once and on every keystroke; the server adds what only analysis knows: functions passed as values (`get(list).post(create)`), an imported function (`use axum::routing::get`), enum variants (`Ok`), type aliases, constants and statics, builtin types, `self`, lifetimes, and unresolved names (red).
+- **`oxide-lsp`:**
+  - advertises `textDocument.semanticTokens` (full requests, relative format, no overlapping or multiline tokens) and `workspace.semanticTokens.refreshSupport`;
+  - reads the legend from `initialize` (`Initialized { semantic_legend }`);
+  - `semantic_tokens(uri, version)` returns `LspEvent::SemanticTokens` decoded to absolute (line, UTF-16 column, length, type, modifier bits); the server's refresh request becomes `SemanticTokensRefresh`.
+- **Profiles map tokens to captures** (`LanguageServer::semantic_capture`), the same tree-sitter capture names the theme already colours. Servers add their own types (rust-analyzer: `builtinType`, `lifetime`, `selfKeyword`, `unresolvedReference`, …), so the mapping is the profile's, with `profile::standard_semantic_capture` for LSP's standard types. The platform names no language.
+- **Override rule:** a token with a capture overrides the grammar; with no theme colour for it, the plain text colour (so a semantic `variable` undoes a grammar's guess). Punctuation and operator types return `None` and keep tree-sitter's colour.
+- **Requests:** only once the server is ready, because rust-analyzer before loading would mark every name unresolved and flash red. Then: on open, after each change (cancelling the previous request), on quiescence and on refresh. Results apply only if they are for the version last sent and the buffer has no unsent edits.
+- **Edits:** rows an edit touches drop their tokens (tree-sitter's colours show there) and rows below shift. No delta requests: the warm round trip is small (below).
+- **Measured** (release, M4 Max, rust-analyzer 1.98, `fixtures/axum-service/src/routes/todos.rs`, 44 lines):
+  - first request after loading: 178–184 ms, 201 tokens (rust-analyzer type-checks the file);
+  - after an edit: 7.5 ms (three runs).
+  - Not yet measured on a large file; `full/delta` is the fallback if big files turn out slow.
+- **Host:** `OXIDE_SNAPSHOT_WAIT=secs` runs frames (paint included, since the workbench does per-frame work in `will_draw`) and wakes before a `--snapshot`, so headless captures can show server results. The first attempt only ran `update` and `wake`, and the server didn't start until the final paint.
+- **Verified:**
+  - unit tests: relative decoding; UTF-16 → byte columns (é, emoji, clamping); tokens without a capture dropped; edits clear touched rows and shift the rest; overlay cutting;
+  - end to end against rust-analyzer on the fixture: legend received, and tokens at `router` (function), `Router` (struct), `axum` (namespace), `AppResult` (typeAlias) at the right columns;
+  - headless `oxide` snapshot after 25 s: semantic colours on screen as listed above, status "rust-analyzer … ready in 2.8 s";
+  - verifiers unchanged and pixel-exact (editor 81, ui 8, kit 12 steps). There is no verifier step yet for a semantic repaint; the repaint goes through the same `rows_rect` invalidation as background parses, which has one.
+- **Not yet:**
+  - IntelliJ underlines mutable variables (`variable.mutable` is mapped, but the editor has no underline style yet);
+  - italic or bold styles (e.g. statics);
+  - injections;
+  - TypeScript's mapping, which will come with its profile.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

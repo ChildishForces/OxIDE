@@ -23,6 +23,7 @@ use oxide_ui::kit::{Action, WidgetId, WidgetTree};
 use oxide_ui::theme;
 use oxide_workbench::profile::{
     BackgroundTask, Contributions, GrammarContribution, LanguageProfile, LanguageServer,
+    standard_semantic_capture,
 };
 use oxide_workbench::{Anchor, ToolWindow};
 use serde_json::json;
@@ -64,6 +65,7 @@ impl LanguageProfile for RustProfile {
                     "diagnostics": { "experimental": { "enable": false } },
                 }),
                 root_for: cargo_root,
+                semantic_capture,
             }],
             tool_windows: vec![ToolWindow {
                 id: "cargo".into(),
@@ -133,6 +135,29 @@ pub fn cargo_root(file: &Path) -> Option<PathBuf> {
 /// The highlights query: tree-sitter-rust's, curated for OxIDE (see the
 /// header of `queries/highlights.scm`; MIT, licence alongside).
 pub const RUST_HIGHLIGHTS: &str = include_str!("../queries/highlights.scm");
+
+/// rust-analyzer's semantic token types (beyond LSP's standard ones) as
+/// highlight captures. Punctuation and operator subtypes keep the
+/// grammar's colours.
+fn semantic_capture(ty: &str, modifiers: &[&str]) -> Option<&'static str> {
+    Some(match ty {
+        "builtinType" => "type.builtin",
+        "typeAlias" | "union" => "type",
+        "lifetime" => "lifetime",
+        "label" => "label",
+        "selfKeyword" => "variable.builtin",
+        "selfTypeKeyword" => "keyword",
+        "const" | "static" => "constant",
+        "boolean" => "boolean",
+        "character" => "character",
+        "escapeSequence" | "formatSpecifier" => "escape",
+        "invalidEscapeSequence" | "unresolvedReference" => "error",
+        "attribute" | "builtinAttribute" | "derive" | "deriveHelper" | "toolModule" => "attribute",
+        "procMacro" | "macroBang" => "function.macro",
+        "variable" | "parameter" if modifiers.contains(&"mutable") => "variable.mutable",
+        _ => return standard_semantic_capture(ty, modifiers),
+    })
+}
 
 fn rust_grammar() -> Result<oxide_syntax::Grammar, String> {
     oxide_syntax::Grammar::new("Rust", tree_sitter_rust::LANGUAGE.into(), RUST_HIGHLIGHTS)

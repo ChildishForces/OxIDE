@@ -21,6 +21,7 @@ mod analysis;
 mod completion;
 mod editors;
 pub mod profile;
+mod semantic;
 mod stripe;
 mod syntax;
 pub mod syntax_theme;
@@ -432,6 +433,15 @@ impl Workbench {
         self.syntax.sync(tree, &docs, &changes, &waker);
         self.analysis.sync(tree, &docs, &changes, active, &waker);
         self.analysis.poll(tree);
+        self.apply_semantic(tree);
+    }
+
+    /// Hand semantic tokens from language servers to the syntax layer.
+    fn apply_semantic(&mut self, tree: &mut WidgetTree) {
+        for u in std::mem::take(&mut self.analysis.semantic) {
+            self.syntax.last_semantic_ms = Some(u.ms);
+            self.syntax.set_semantic(tree, u.editor, u.rows);
+        }
     }
 
     /// Add profile actions and background tasks (D-070).
@@ -752,6 +762,7 @@ impl WindowDelegate for Workbench {
     fn wake(&mut self, tree: &mut WidgetTree, _cx: &mut Cx) {
         self.run_tasks(tree, None);
         self.analysis.poll(tree);
+        self.apply_semantic(tree);
         self.syntax.poll(tree);
         self.update_status(tree);
     }

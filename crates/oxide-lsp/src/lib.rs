@@ -80,10 +80,57 @@ pub struct CompletionItem {
     pub replace: Option<Range>,
 }
 
+/// The server's semantic token types and modifiers: a token's `ty`
+/// indexes `types`, and bit `i` of its `mods` stands for `modifiers[i]`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SemanticLegend {
+    pub types: Vec<String>,
+    pub modifiers: Vec<String>,
+}
+
+/// One semantic token, in absolute positions (line, UTF-16 column and
+/// length; a token never spans lines).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SemanticToken {
+    pub line: u32,
+    pub start: u32,
+    pub length: u32,
+    pub ty: u32,
+    pub mods: u32,
+}
+
+/// Decode LSP's relative token encoding: five numbers per token
+/// (delta line, delta start, length, type, modifiers), where the start is
+/// relative to the previous token's only on the same line.
+pub fn decode_semantic_tokens(data: &[u64]) -> Vec<SemanticToken> {
+    let mut out = Vec::with_capacity(data.len() / 5);
+    let (mut line, mut start) = (0u32, 0u32);
+    for t in data.as_chunks::<5>().0 {
+        let dl = t[0] as u32;
+        if dl > 0 {
+            line += dl;
+            start = 0;
+        }
+        start += t[1] as u32;
+        out.push(SemanticToken {
+            line,
+            start,
+            length: t[2] as u32,
+            ty: t[3] as u32,
+            mods: t[4] as u32,
+        });
+    }
+    out
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum LspEvent {
-    /// `initialize` answered; the server's name and version.
-    Initialized { server: String },
+    /// `initialize` answered; the server's name and version, and its
+    /// semantic token legend if it offers semantic tokens.
+    Initialized {
+        server: String,
+        semantic_legend: Option<SemanticLegend>,
+    },
     /// Work-done progress (rust-analyzer: indexing, cache priming…).
     Progress {
         title: String,
@@ -106,6 +153,16 @@ pub enum LspEvent {
     /// The server asked us to pull diagnostics again
     /// (`workspace/diagnostic/refresh`, e.g. after indexing).
     DiagnosticsRefresh,
+    /// Semantic tokens for `uri` as of document `version` (the result of
+    /// [`LspClient::semantic_tokens`]).
+    SemanticTokens {
+        uri: String,
+        version: i64,
+        tokens: Vec<SemanticToken>,
+    },
+    /// The server asked us to fetch semantic tokens again
+    /// (`workspace/semanticTokens/refresh`, e.g. after indexing).
+    SemanticTokensRefresh,
     /// The result of [`LspClient::completion`], with the round trip time.
     Completion {
         id: RequestId,
@@ -128,6 +185,11 @@ enum Pending {
         uri_index: usize,
         version: i64,
         sent: Instant,
+    },
+    /// Semantic tokens for `uri` at document `version`.
+    SemanticTokens {
+        uri_index: usize,
+        version: i64,
     },
     Ignore,
 }
@@ -353,7 +415,11 @@ impl LspClient {
                 "initializationOptions": settings,
                 "capabilities": {
                     "window": { "workDoneProgress": true },
-                    "workspace": { "configuration": true, "diagnostics": { "refreshSupport": true } },
+                    "workspace": {
+                        "configuration": true,
+                        "diagnostics": { "refreshSupport": true },
+                        "semanticTokens": { "refreshSupport": true },
+                    },
                     "general": { "positionEncodings": ["utf-16"] },
                     "textDocument": {
                         "synchronization": { "didSave": true },
@@ -363,6 +429,17 @@ impl LspClient {
                         // Pull diagnostics after each change; rust-analyzer
                         // doesn't push them for edits (D-068).
                         "diagnostic": { "dynamicRegistration": false },
+                        // Whole-document tokens, layered over tree-sitter
+                        // (ADR 0005). We accept any type the server names.
+                        "semanticTokens": {
+                            "dynamicRegistration": false,
+                            "requests": { "full": true },
+                            "tokenTypes": [],
+                            "tokenModifiers": [],
+                            "formats": ["relative"],
+                            "overlappingTokenSupport": false,
+                            "multilineTokenSupport": false,
+                        },
                     },
                     "experimental": { "serverStatusNotification": true },
                 },
@@ -447,16 +524,7 @@ impl LspClient {
     /// `textDocument/diagnostic`). Answered as [`LspEvent::Diagnostics`]
     /// with that version.
     pub fn pull_diagnostics(&self, uri: &str, version: i64) -> RequestId {
-        let uri_index = {
-            let mut uris = self.shared.uris.lock().unwrap();
-            match uris.iter().position(|u| u == uri) {
-                Some(i) => i,
-                None => {
-                    uris.push(uri.to_string());
-                    uris.len() - 1
-                }
-            }
-        };
+        let uri_index = self.uri_index(uri);
         let id = self.next_id(Pending::Diagnostics {
             uri_index,
             version,
@@ -467,6 +535,29 @@ impl LspClient {
             "params": { "textDocument": { "uri": uri } },
         }));
         id
+    }
+
+    /// Ask for `uri`'s semantic tokens as of document `version`. Answered
+    /// as [`LspEvent::SemanticTokens`] with that version.
+    pub fn semantic_tokens(&self, uri: &str, version: i64) -> RequestId {
+        let uri_index = self.uri_index(uri);
+        let id = self.next_id(Pending::SemanticTokens { uri_index, version });
+        self.send(json!({
+            "jsonrpc": "2.0", "id": id, "method": "textDocument/semanticTokens/full",
+            "params": { "textDocument": { "uri": uri } },
+        }));
+        id
+    }
+
+    fn uri_index(&self, uri: &str) -> usize {
+        let mut uris = self.shared.uris.lock().unwrap();
+        match uris.iter().position(|u| u == uri) {
+            Some(i) => i,
+            None => {
+                uris.push(uri.to_string());
+                uris.len() - 1
+            }
+        }
     }
 
     /// Cancel a request; its result, if it still arrives, is dropped.
@@ -530,7 +621,11 @@ fn handle(
                 _ => Value::Null,
             };
             let _ = reply.send(json!({ "jsonrpc": "2.0", "id": id.clone(), "result": result }));
-            (method == "workspace/diagnostic/refresh").then_some(LspEvent::DiagnosticsRefresh)
+            match method {
+                "workspace/diagnostic/refresh" => Some(LspEvent::DiagnosticsRefresh),
+                "workspace/semanticTokens/refresh" => Some(LspEvent::SemanticTokensRefresh),
+                _ => None,
+            }
         }
         // A notification.
         (Some(method), None) => {
@@ -582,7 +677,20 @@ fn handle(
             match kind {
                 Pending::Initialize => {
                     let info = &result["serverInfo"];
+                    let legend = &result["capabilities"]["semanticTokensProvider"]["legend"];
+                    let names = |v: &Value| -> Vec<String> {
+                        v.as_array().map_or_else(Vec::new, |a| {
+                            a.iter()
+                                .map(|s| s.as_str().unwrap_or("").to_string())
+                                .collect()
+                        })
+                    };
+                    let semantic_legend = legend.is_object().then(|| SemanticLegend {
+                        types: names(&legend["tokenTypes"]),
+                        modifiers: names(&legend["tokenModifiers"]),
+                    });
                     Some(LspEvent::Initialized {
+                        semantic_legend,
                         server: format!(
                             "{} {}",
                             info["name"].as_str().unwrap_or("server"),
@@ -611,6 +719,25 @@ fn handle(
                         uri,
                         version: Some(version),
                         items: items.iter().map(diagnostic).collect(),
+                    })
+                }
+                Pending::SemanticTokens { uri_index, version } => {
+                    let uri = shared
+                        .uris
+                        .lock()
+                        .unwrap()
+                        .get(uri_index)
+                        .cloned()
+                        .unwrap_or_default();
+                    let data: Vec<u64> = result["data"]
+                        .as_array()?
+                        .iter()
+                        .map(|n| n.as_u64().unwrap_or(0))
+                        .collect();
+                    Some(LspEvent::SemanticTokens {
+                        uri,
+                        version,
+                        tokens: decode_semantic_tokens(&data),
                     })
                 }
                 Pending::Completion(sent) => Some(LspEvent::Completion {

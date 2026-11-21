@@ -175,7 +175,7 @@ impl LspMode {
         let Some(client) = &self.client else { return };
         for event in client.events() {
             match event {
-                LspEvent::Initialized { server } => self.server = server,
+                LspEvent::Initialized { server, .. } => self.server = server,
                 LspEvent::Progress {
                     title,
                     message,

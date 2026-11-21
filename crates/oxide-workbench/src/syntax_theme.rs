@@ -2,7 +2,8 @@
 //! Names are the tree-sitter convention, shared by every grammar, so this
 //! names no language. A longer name falls back to its prefix
 //! (`function.method` → `function`); unknown captures use the default text
-//! colour.
+//! colour. Semantic tokens from language servers map to the same names
+//! (`LanguageServer::semantic_capture`).
 
 use oxide_render::Color;
 use oxide_ui::theme;
@@ -31,8 +32,10 @@ fn exact(name: &str) -> Option<Option<Color>> {
         "type" | "type.builtin" | "constructor" => Some(theme::TYPE),
         "constant" | "property" | "field" => Some(Color::hex(0x9876aa)),
         "attribute" | "annotation" => Some(Color::hex(0xbbb529)),
-        "label" | "lifetime" => Some(Color::hex(0x20999d)),
-        "punctuation" | "operator" | "variable" | "variable.parameter" => None,
+        "label" | "lifetime" | "type.parameter" => Some(Color::hex(0x20999d)),
+        // Unresolved references and invalid escapes (Darcula's red).
+        "error" => Some(Color::hex(0xbc3f3c)),
+        "punctuation" | "operator" | "variable" | "variable.parameter" | "module" => None,
         _ => return None,
     })
 }

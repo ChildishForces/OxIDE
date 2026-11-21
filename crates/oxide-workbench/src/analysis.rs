@@ -9,16 +9,21 @@
 //! - **Sync:** a new buffer version sends its recorded changes as one
 //!   incremental `didChange`, then pulls diagnostics.
 //! - **Diagnostics** apply only to the document version they're for.
+//! - **Semantic tokens** (D-078), once the server is ready: for each
+//!   document on open, after each change and when the server asks for a
+//!   refresh. They're used only for the version on screen, and handed to
+//!   the syntax layer as captured byte ranges.
 //! - **Completion** for the active editor after identifier characters, `.`
 //!   or `::`; a newer request cancels the older one, and an answer is used
 //!   only if caret and version still match.
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use oxide_editor::{EditorDiagnostic, EditorView};
-use oxide_lsp::{LspClient, LspEvent, RequestId, Severity, path_to_uri};
+use oxide_lsp::{LspClient, LspEvent, RequestId, SemanticLegend, Severity, path_to_uri};
 use oxide_ui::Waker;
 use oxide_ui::kit::{WidgetId, WidgetTree};
 
@@ -34,6 +39,24 @@ struct Server {
     quiescent: bool,
     started: Instant,
     ready_after: Option<f32>,
+    legend: Option<SemanticLegend>,
+    /// Captures by (token type, modifier bits), as the profile maps them.
+    captures: HashMap<(u32, u32), Option<&'static str>>,
+}
+
+impl Server {
+    /// Whether to ask for semantic tokens: the server offers them and has
+    /// loaded the workspace (earlier, every name would be unresolved).
+    fn wants_tokens(&self) -> bool {
+        self.client.is_some() && self.legend.is_some() && self.ready_after.is_some()
+    }
+}
+
+/// Fresh semantic tokens for an editor, as captured byte ranges per row.
+pub struct SemanticUpdate {
+    pub editor: WidgetId,
+    pub rows: Vec<Vec<(Range<usize>, &'static str)>>,
+    pub ms: f32,
 }
 
 struct Doc {
@@ -42,6 +65,23 @@ struct Doc {
     sent_version: u64,
     doc_version: i64,
     pull: Option<RequestId>,
+    /// The semantic tokens request in flight, and when it was sent.
+    tokens: Option<(RequestId, Instant)>,
+}
+
+impl Doc {
+    fn request_tokens(&mut self, server: &Server) {
+        let Some(c) = server.client.as_ref().filter(|_| server.wants_tokens()) else {
+            return;
+        };
+        if let Some((t, _)) = self.tokens.take() {
+            c.cancel(t);
+        }
+        self.tokens = Some((
+            c.semantic_tokens(&self.uri, self.doc_version),
+            Instant::now(),
+        ));
+    }
 }
 
 /// A pending completion: server, request, editor, prefix start, caret and
@@ -56,6 +96,8 @@ pub struct Analysis {
     pub completion: Completion,
     /// Last diagnostics/completion latency, for the status bar.
     pub completion_ms: Option<f32>,
+    /// Semantic tokens ready for the syntax layer.
+    pub semantic: Vec<SemanticUpdate>,
 }
 
 impl Analysis {
@@ -67,6 +109,7 @@ impl Analysis {
             pending: None,
             completion: Completion::default(),
             completion_ms: None,
+            semantic: Vec::new(),
         }
     }
 
@@ -101,6 +144,8 @@ impl Analysis {
             quiescent: false,
             started: Instant::now(),
             ready_after: None,
+            legend: None,
+            captures: HashMap::new(),
         });
         Some(self.servers.len() - 1)
     }
@@ -144,16 +189,16 @@ impl Analysis {
             if let Some(c) = &self.servers[server].client {
                 c.did_open(&uri, self.specs[spec].language_id, 0, &editor.buffer.text());
             }
-            self.docs.insert(
-                *id,
-                Doc {
-                    server,
-                    uri,
-                    sent_version: editor.buffer.version,
-                    doc_version: 0,
-                    pull: None,
-                },
-            );
+            let mut doc = Doc {
+                server,
+                uri,
+                sent_version: editor.buffer.version,
+                doc_version: 0,
+                pull: None,
+                tokens: None,
+            };
+            doc.request_tokens(&self.servers[server]);
+            self.docs.insert(*id, doc);
         }
         // Edits.
         for (id, doc) in &mut self.docs {
@@ -177,6 +222,7 @@ impl Analysis {
                 }
                 doc.pull = Some(c.pull_diagnostics(&doc.uri, doc.doc_version));
             }
+            doc.request_tokens(&self.servers[doc.server]);
         }
         // Completion for the active editor.
         let Some(active) = active else { return };
@@ -246,9 +292,21 @@ impl Analysis {
         }
     }
 
+    fn tokens_all(&mut self, server: usize) {
+        for doc in self.docs.values_mut().filter(|d| d.server == server) {
+            doc.request_tokens(&self.servers[server]);
+        }
+    }
+
     fn handle(&mut self, tree: &mut WidgetTree, s: usize, event: LspEvent) {
         match event {
-            LspEvent::Initialized { server } => self.servers[s].name = server,
+            LspEvent::Initialized {
+                server,
+                semantic_legend,
+            } => {
+                self.servers[s].name = server;
+                self.servers[s].legend = semantic_legend;
+            }
             LspEvent::Progress {
                 title,
                 message,
@@ -276,9 +334,61 @@ impl Analysis {
                         .ready_after
                         .get_or_insert(server.started.elapsed().as_secs_f32());
                     self.pull_all(s);
+                    self.tokens_all(s);
                 }
             }
             LspEvent::DiagnosticsRefresh => self.pull_all(s),
+            LspEvent::SemanticTokensRefresh => self.tokens_all(s),
+            LspEvent::SemanticTokens {
+                uri,
+                version,
+                tokens,
+            } => {
+                let Some((&id, doc)) = self
+                    .docs
+                    .iter_mut()
+                    .find(|(_, d)| d.server == s && d.uri == uri)
+                else {
+                    return;
+                };
+                if version != doc.doc_version {
+                    return; // for older text; a newer request follows
+                }
+                let Some((_, sent)) = doc.tokens.take() else {
+                    return;
+                };
+                let Some(editor) = tree.get_mut_quiet::<EditorView>(id) else {
+                    return;
+                };
+                if editor.buffer.version != doc.sent_version {
+                    return; // edited since; those edits ask again
+                }
+                let server = &mut self.servers[s];
+                let (Some(legend), spec) = (&server.legend, &self.specs[server.spec]) else {
+                    return;
+                };
+                let map = spec.semantic_capture;
+                let captures = &mut server.captures;
+                let rows =
+                    crate::semantic::token_rows(editor.buffer.rope(), &tokens, |ty, mods| {
+                        *captures.entry((ty, mods)).or_insert_with(|| {
+                            let ty = legend.types.get(ty as usize).map_or("", String::as_str);
+                            let mods: Vec<&str> = legend
+                                .modifiers
+                                .iter()
+                                .enumerate()
+                                .filter(|(i, _)| *i < 32 && mods & (1 << i) != 0)
+                                .map(|(_, m)| m.as_str())
+                                .collect();
+                            map(ty, &mods)
+                        })
+                    });
+                self.semantic.push(SemanticUpdate {
+                    editor: id,
+                    rows,
+                    ms: sent.elapsed().as_secs_f32() * 1000.0,
+                });
+            }
             LspEvent::Diagnostics {
                 uri,
                 version,
@@ -363,6 +473,9 @@ impl Analysis {
                 for doc in self.docs.values_mut() {
                     if doc.pull == Some(id) {
                         doc.pull = None;
+                    }
+                    if doc.tokens.is_some_and(|(t, _)| t == id) {
+                        doc.tokens = None;
                     }
                 }
             }

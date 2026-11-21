@@ -44,6 +44,19 @@ fn completion_results_decode_lists_and_edits() {
 }
 
 #[test]
+fn semantic_tokens_decode_relative_positions() {
+    // (Δline, Δstart, length, type, modifiers): the start is relative only
+    // on the same line.
+    let data = [0, 4, 3, 1, 0, 0, 5, 2, 2, 1, 2, 3, 4, 0, 3];
+    let t = decode_semantic_tokens(&data);
+    let pos: Vec<_> = t
+        .iter()
+        .map(|t| (t.line, t.start, t.length, t.ty, t.mods))
+        .collect();
+    assert_eq!(pos, vec![(0, 4, 3, 1, 0), (0, 9, 2, 2, 1), (2, 3, 4, 0, 3)]);
+}
+
+#[test]
 fn uris_are_percent_encoded() {
     assert_eq!(
         path_to_uri(Path::new("/a/b c/ü.rs")),
@@ -87,16 +100,64 @@ fn rust_analyzer_diagnostics_and_completion() {
         None
     };
     let wait = |pred: &mut dyn FnMut(&LspEvent) -> bool| wait_for(120, pred);
+    let mut legend = None;
     assert!(
-        wait(&mut |e| matches!(
-            e,
-            LspEvent::Status {
-                quiescent: true,
-                ..
+        wait(&mut |e| {
+            if let LspEvent::Initialized {
+                semantic_legend, ..
+            } = e
+            {
+                legend = semantic_legend.clone();
             }
-        ))
+            matches!(
+                e,
+                LspEvent::Status {
+                    quiescent: true,
+                    ..
+                }
+            )
+        })
         .is_some(),
         "server became quiescent"
+    );
+
+    // Semantic tokens, decoded to absolute positions and named by the
+    // legend.
+    let legend = legend.expect("rust-analyzer offers semantic tokens");
+    let sent = Instant::now();
+    client.semantic_tokens(&uri, 0);
+    let Some(LspEvent::SemanticTokens {
+        tokens, version: 0, ..
+    }) = wait(&mut |e| matches!(e, LspEvent::SemanticTokens { .. }))
+    else {
+        panic!("semantic tokens answered");
+    };
+    let line = |n: usize| text.lines().nth(n).unwrap();
+    let at = |row: usize, word: &str| -> &str {
+        let col = line(row).find(word).unwrap() as u32;
+        let t = tokens
+            .iter()
+            .find(|t| t.line as usize == row && t.start == col)
+            .unwrap_or_else(|| panic!("a token at {word}"));
+        assert_eq!(t.length as usize, word.len());
+        &legend.types[t.ty as usize]
+    };
+    let row = text
+        .lines()
+        .position(|l| l.starts_with("pub fn router"))
+        .unwrap();
+    assert_eq!(at(row, "router"), "function");
+    assert_eq!(at(row, "Router"), "struct");
+    assert_eq!(at(0, "axum"), "namespace");
+    let row = text
+        .lines()
+        .position(|l| l.starts_with("async fn fetch"))
+        .unwrap();
+    assert_eq!(at(row, "AppResult"), "typeAlias");
+    eprintln!(
+        "semantic tokens: {} in {:.1} ms",
+        tokens.len(),
+        sent.elapsed().as_secs_f32() * 1000.0
     );
 
     // Completion after `state.`.
@@ -138,6 +199,20 @@ fn rust_analyzer_diagnostics_and_completion() {
         err.range.start.line as usize,
         text.lines().count(),
         "on the new line"
+    );
+
+    // Tokens again for the edited text (warm: what typing costs).
+    let sent = Instant::now();
+    client.semantic_tokens(&uri, 1);
+    let Some(LspEvent::SemanticTokens { tokens, .. }) =
+        wait(&mut |e| matches!(e, LspEvent::SemanticTokens { version: 1, .. }))
+    else {
+        panic!("semantic tokens after an edit");
+    };
+    eprintln!(
+        "semantic tokens after an edit: {} in {:.1} ms",
+        tokens.len(),
+        sent.elapsed().as_secs_f32() * 1000.0
     );
 
     // A cancelled request's answer is never delivered (the id is

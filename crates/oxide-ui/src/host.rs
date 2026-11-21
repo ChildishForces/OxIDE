@@ -379,6 +379,33 @@ impl<V: View> Host<V> {
                 break;
             }
         }
+        // `OXIDE_SNAPSHOT_WAIT=secs`: keep running frames and wakes that
+        // long first (e.g. for a language server's results).
+        if let Some(secs) = std::env::var("OXIDE_SNAPSHOT_WAIT")
+            .ok()
+            .and_then(|s| s.parse::<f32>().ok())
+        {
+            let until = Instant::now() + std::time::Duration::from_secs_f32(secs);
+            while Instant::now() < until {
+                self.view.wake(cx);
+                self.view.update(cx, 1.0 / 60.0);
+                // Views do per-frame work when painted; the frames are
+                // discarded.
+                gfx.scene.clear(cx.scale);
+                let mut pcx = PaintCx {
+                    scene: &mut gfx.scene,
+                    text: &mut gfx.text,
+                    size: cx.size,
+                    scale: cx.scale,
+                    redraw_at: None,
+                    full: true,
+                    damage: None,
+                    blits: Vec::new(),
+                };
+                self.view.paint(&mut pcx, cx);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
         gfx.scene.clear(cx.scale);
         let mut pcx = PaintCx {
             scene: &mut gfx.scene,

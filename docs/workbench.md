@@ -101,7 +101,17 @@ Profiles contribute grammars (`GrammarContribution`: extensions, plus a loader f
 - **feeds each frame's edits** (the same drained change log the language server gets) to the document's tree with `Tree::edit` at once, and to the syntax thread for a re-parse;
 - **adopts each finished parse** and repaints only the rows it changed.
 
-Capture names map to Darcula colours in `syntax_theme` (`keyword`, `string`, `comment`, `comment.documentation`, `function`, `function.method`, `function.macro`, `type`, `constant`, `property`, `attribute`, `lifetime`, …), falling back by prefix.
+Capture names map to Darcula colours in `syntax_theme` (`keyword`, `string`, `comment`, `comment.documentation`, `function`, `function.method`, `function.macro`, `type`, `constant`, `property`, `attribute`, `lifetime`, `error`, …), falling back by prefix.
+
+### Semantic tokens (D-078)
+
+The language server's semantic tokens are painted over the grammar's colours (`semantic.rs`).
+- **When:** `Analysis` asks for whole-document tokens once the server is ready (before that, every name would be unresolved): for each document when it opens, after each change, and when the server sends `workspace/semanticTokens/refresh`. A newer request cancels the older one.
+- **Which version:** a result is used only if it's for the document version last sent *and* the buffer has no unsent edits.
+- **Mapping:** each token's type and modifiers become a capture name through the server's `LanguageServer::semantic_capture` (cached per type/modifier pair). Profiles map their server's own types and fall back to `standard_semantic_capture` (LSP's standard types). `None` keeps the grammar's colour (punctuation, operators); a capture with no theme colour means the plain text colour (a local variable that the grammar guessed was a type).
+- **Edits:** rows an edit touches drop their tokens, so the grammar's colours show there until fresh tokens arrive (~8 ms warm), and the rows below shift with the edit.
+- **Repaint:** only visible rows whose colours changed.
+- Documents without a grammar still get a `LineColors`, so semantic tokens alone colour them.
 
 ## Saving
 
