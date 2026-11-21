@@ -868,6 +868,38 @@ The result is **0 differing pixels of 3.6M**. Damage was 4 rects covering **4.5%
   - using the server's replace range instead of the word before the caret;
   - debouncing pulls while typing fast.
 
+### D-069 · Text weight matches Core Text on macOS: unhinted, dilated 0.125 logical px (revisits D-009; LCD stays with D-016)
+- **Measured instead of tuned by eye:**
+  - `render-spike`'s new `text-sample` binary renders four lines of JetBrains Mono, Darcula colours, at any size and scale, headless;
+  - `tools/coretext-sample.js` (JXA) draws the same lines with AppKit/Core Text;
+  - compared by total "ink" (coverage above the background) and per-pixel difference.
+- **Finding:** our text had only **0.76–0.85×** Core Text's ink at every size and scale. Partial-coverage edge pixels were similar; native had ~30% more solid pixels and touched ~15% more pixels. So the difference is **stroke thickness, from macOS font-smoothing dilation**, not the blend space.
+  - D-009's sRGB-space blending stays.
+  - LCD subpixel AA stays with the Windows work (D-016): macOS doesn't use it, and this Retina Mac can't judge it.
+- **Sweep:**
+  - hinting off is closer (macOS doesn't hint);
+  - the dilation that matches is roughly constant in logical px: ~0.25 device px at 2×, ~0.125 at 1×;
+  - at 13 pt, where both samples align exactly, the lowest per-pixel difference was at 0.15–0.25 device px (2.08 → 1.56 mean |diff|).
+
+  Elsewhere the per-pixel metric is dominated by sub-pixel layout offsets between the two samples, so ink is the measure used.
+- **Decision:** `oxide_render::GlyphRendering`, defaulting per platform.
+  - **macOS:** `hint: false, dilate: 0.125` logical px. The dilation becomes `swash::Render::embolden` in physical px and is part of `GlyphKey`, so 1× and 2× windows don't share bitmaps.
+  - **Other platforms:** hinted and undilated, until compared with DirectWrite/FreeType the same way.
+  - `ShapedLine` records its scale.
+- **Result:**
+
+  | Scale | 11 pt | 13 pt | 16 pt | 20 pt |
+  |---|---|---|---|---|
+  | 2×: before → after | 0.76 → 0.97 | 0.80 → 0.95 | 0.80 → 0.94 | 0.85 → 0.95 |
+  | 1×: before → after | 0.80 → 1.04 | 0.82 → 0.93 | 0.79 → 0.92 | 0.76 → 0.88 |
+
+  - Visually, the old / new / Core Text crops at 13 pt 2× show the new weight matching native.
+  - No regressions: all `--verify-partial` runs are pixel-exact; `ui-spike --bench-headless` scroll CPU+GPU p50 0.24 / p99 0.53 ms (recorded before: 0.21 / 0.76).
+- **Revisit:**
+  - a size-dependent dilation if larger sizes (≥ 20 pt at 1×) look light (0.88 there);
+  - Windows/Linux with their native renderers, plus LCD (D-016);
+  - a light theme (dilation is a weight change, independent of colour).
+
 ---
 
 ## Plugins (spike 5)
@@ -1016,4 +1048,5 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - [x] Native menu bar from actions with muda (D-057, user)
 - [ ] Windows + Linux runs. Windows `cargo check` passes; a Linux cross-check needs fontconfig (C) for parley's `fontique` (D-057)
 - [ ] Skia and Vello versions of the same scene for comparison (D-016)
-- [ ] Gamma-correct text + LCD subpixel (D-009, D-016)
+- [x] Text weight vs Core Text measured and matched on macOS (D-069)
+- [ ] LCD subpixel AA + per-platform text matching on Windows/Linux (D-016, D-069): with the Windows port

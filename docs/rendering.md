@@ -140,6 +140,7 @@ Painting is where glyphs become sprites. For each glyph:
 
 1. Look up the font bytes by blob ID, then build a `swash::FontRef` for the collection index.
 2. Build a scaler at the physical font size with **hinting on**. Hinting snaps outlines to the pixel grid, which matters most for small UI text on 1× displays.
+2b. **Matching the platform's text weight (D-069).** `TextSystem::rendering` (`GlyphRendering`) sets hinting and an outline dilation (`Render::embolden`). On macOS the default is **unhinted, dilated by 0.125 logical px** (0.25 device px on Retina), which matches Core Text's font smoothing: measured ink is 0.88–1.04× Core Text's across 11–20 pt at 1× and 2×, against 0.76–0.85× before. The dilation in physical px is part of the glyph cache key. Elsewhere: hinted and undilated, until measured against that platform's renderer.
 3. `Render::new(&[ColorOutline, ColorBitmap, Outline])` tries sources in order: COLR vector emoji, then bitmap emoji (e.g. Apple Color Emoji `sbix`), then ordinary outlines. Format is `Alpha` (8-bit coverage), with `.offset(bin / 4, 0)` for the subpixel bin.
 4. The resulting `Image` has `placement { left, top, width, height }`, data and a `content` kind:
    - `Mask` (8-bit coverage) goes to the **mask atlas**;

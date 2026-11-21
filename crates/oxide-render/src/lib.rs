@@ -16,4 +16,4 @@ mod text;
 pub use gpu::GpuContext;
 pub use renderer::{FrameStats, Renderer};
 pub use scene::{Color, Quad, Rect, Scene, Sprite};
-pub use text::{ShapedLine, TextStyle, TextSystem};
+pub use text::{GlyphRendering, ShapedLine, TextStyle, TextSystem};

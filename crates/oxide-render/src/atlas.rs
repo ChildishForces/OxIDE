@@ -16,6 +16,8 @@ pub(crate) struct GlyphKey {
     pub size_bits: u32,
     /// Horizontal subpixel bin, `0..SUBPIXEL_BINS`.
     pub subpixel: u8,
+    /// Outline dilation in 1/256 physical px (D-069).
+    pub dilate: u16,
 }
 
 /// Which atlas texture a glyph lives in.

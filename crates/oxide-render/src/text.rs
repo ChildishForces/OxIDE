@@ -45,6 +45,8 @@ struct ShapedGlyph {
 #[derive(Clone, Debug)]
 pub struct ShapedLine {
     glyphs: Vec<ShapedGlyph>,
+    /// The scale it was shaped at (physical px per logical px).
+    scale: f32,
     /// `(byte offset, x)` at the start of every cluster, in byte order, plus
     /// a final `(text.len(), width)` entry. Used for carets, selections and
     /// hit testing. Assumes left-to-right text (bidi is future work).
@@ -81,7 +83,40 @@ impl ShapedLine {
     }
 }
 
+/// How glyph outlines are rasterized (D-069). Changing it after glyphs are
+/// cached needs a new `TextSystem`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GlyphRendering {
+    /// TrueType/CFF hinting (grid-fitting).
+    pub hint: bool,
+    /// Outline dilation, logical px, like macOS font smoothing.
+    pub dilate: f32,
+}
+
+impl GlyphRendering {
+    /// Match the platform's own text. On macOS that means Core Text: no
+    /// hinting, and outlines dilated by 0.125 logical px (0.25 device px on
+    /// Retina), measured against Core Text in `render-spike`'s
+    /// `text-sample` (D-069). Elsewhere: hinted, undilated, until measured
+    /// against those platforms' renderers.
+    pub fn platform_default() -> Self {
+        if cfg!(target_os = "macos") {
+            Self {
+                hint: false,
+                dilate: 0.125,
+            }
+        } else {
+            Self {
+                hint: true,
+                dilate: 0.0,
+            }
+        }
+    }
+}
+
 pub struct TextSystem {
+    /// See [`GlyphRendering`]; set before rendering anything.
+    pub rendering: GlyphRendering,
     font_cx: FontContext,
     layout_cx: LayoutContext<Color>,
     scale_cx: ScaleContext,
@@ -96,6 +131,7 @@ pub struct TextSystem {
 impl TextSystem {
     pub fn new() -> Self {
         Self {
+            rendering: GlyphRendering::platform_default(),
             font_cx: FontContext::new(),
             layout_cx: LayoutContext::new(),
             scale_cx: ScaleContext::new(),
@@ -207,6 +243,7 @@ impl TextSystem {
         clusters.push((text.len() as u32, layout.width()));
         ShapedLine {
             glyphs,
+            scale,
             clusters,
             width: layout.width(),
             baseline,
@@ -252,6 +289,7 @@ impl TextSystem {
                 glyph: g.id,
                 size_bits: g.size_px.to_bits(),
                 subpixel,
+                dilate: (self.rendering.dilate * line.scale * 256.0).round() as u16,
             };
             let entry = match self.glyphs.get(&key) {
                 Some(entry) => *entry,
@@ -286,11 +324,13 @@ impl TextSystem {
     fn rasterize(&mut self, key: GlyphKey, size_px: f32) -> Option<GlyphEntry> {
         let font = self.fonts.get(&key.font)?;
         let font_ref = FontRef::from_index(font.data.data(), key.font_index as usize)?;
+        let hint = self.rendering.hint;
+        let embolden = key.dilate as f32 / 256.0;
         let mut scaler = self
             .scale_cx
             .builder(font_ref)
             .size(size_px)
-            .hint(true)
+            .hint(hint)
             .build();
         let offset = key.subpixel as f32 / SUBPIXEL_BINS as f32;
         let image = Render::new(&[
@@ -300,6 +340,7 @@ impl TextSystem {
         ])
         .format(Format::Alpha)
         .offset(Vector::new(offset, 0.0))
+        .embolden(embolden)
         .render(&mut scaler, key.glyph as u16)?;
         let p = image.placement;
         if p.width == 0 || p.height == 0 {

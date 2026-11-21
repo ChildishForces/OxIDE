@@ -49,6 +49,7 @@ These rules apply to anyone (human or agent) working in this repo.
 | `plugins/` | WASM plugins, built for `wasm32-wasip2` in their own workspaces (excluded from the main workspace) |
 | `wit/` | The plugin interface (`oxide:plugin`) |
 | `fixtures/` | Sample projects to measure against (e.g. `axum-service`), each its own Cargo workspace, excluded from ours |
+| `tools/` | Helper scripts for measurements (e.g. `coretext-sample.js`, the native text reference) |
 | `docs/` | `DECISIONS.md`, `adr/`, and how-it-works docs |
 
 **Keep the how-it-works docs current when you change the code they describe:**
@@ -64,6 +65,7 @@ These rules apply to anyone (human or agent) working in this repo.
 - **Coordinate spaces:** UI code works in **logical px**, while glyph sprites and scissors use **physical px**. Snap anything that must be pixel-exact (baselines, scroll offsets) to device pixels.
 - **Two primitives only:** instanced SDF quads and atlas glyph sprites. A new primitive follows the recipe in `rendering.md` §9.
 - **Blend in sRGB space:** the surface format is non-sRGB (D-009).
+- **Text weight is matched to the platform** via `GlyphRendering` (macOS: unhinted, 0.125 logical px dilation, D-069). Re-measure with `text-sample` vs `tools/coretext-sample.js` before changing rasterization.
 
 ### UI (`oxide-ui::kit`, ADR 0001)
 
