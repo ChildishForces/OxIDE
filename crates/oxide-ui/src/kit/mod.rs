@@ -243,6 +243,8 @@ pub struct MeasureCx<'a> {
 pub struct AccessCx<'a> {
     pub node: &'a mut accesskit::Node,
     pub scale: f32,
+    /// The widget's frame (logical px).
+    pub bounds: Rect,
     pub(crate) id: WidgetId,
     pub(crate) virtual_children: Vec<(u32, accesskit::Node)>,
     pub(crate) focus_virtual: Option<u32>,

@@ -13,19 +13,22 @@
 //!   IntelliJ. Up/Down jump between matches; Esc closes.
 //! - **Accessibility**: rows near the viewport are exposed as `TreeItem`s
 //!   (DECISIONS.md D-024).
+//! - It's a `kit` widget (ADR 0001) with precise damage: selection repaints
+//!   two rows, scrolling moves pixels (`scroll_rect`), expand/collapse
+//!   repaints from the toggled row down (D-051).
 
 use std::collections::HashMap;
 use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use accesskit::{Action, ActionRequest, Node as AkNode, NodeId, Role};
+use accesskit::{Action, Role};
 use oxide_render::{Quad, Rect, ShapedLine, TextStyle};
-use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::WindowEvent;
 use winit::keyboard::{Key, NamedKey};
 
 use crate::anim::Momentum;
-use crate::host::{Cx, PaintCx};
+use crate::kit::{AccessCx, DrawCx, Event, EventCx, Widget};
 use crate::text_input::{InputResult, TextInput};
 use crate::theme;
 
@@ -207,21 +210,27 @@ pub struct TreeView {
     /// Row labels shaped at `label_scale`, by node id.
     labels: HashMap<u32, ShapedLine>,
     label_scale: f32,
-    pub focused: bool,
     pub search: Option<TextInput>,
     /// Whether the current query matches any row; updated on each edit so
     /// painting never scans all rows.
     search_matched: bool,
-    /// Bounds of the whole view (logical px), set by `paint`.
+    /// Bounds of the whole view (logical px), set by draw and events.
     pub bounds: Rect,
     style: TextStyle,
-    last_click: Option<(std::time::Instant, usize)>,
+    label: String,
 }
 
-/// Accessibility node ids: the tree itself, the search field, and rows.
-pub const A11Y_TREE: NodeId = NodeId(1);
-pub const A11Y_SEARCH: NodeId = NodeId(2);
-const A11Y_ROW_BASE: u64 = 1 << 32;
+/// What the view looked like, to work out what an event changed.
+#[derive(Clone, PartialEq)]
+struct ViewState {
+    selected: usize,
+    scroll: f32,
+    rows: usize,
+    query: Option<String>,
+    preedit: bool,
+    /// First row whose contents changed (expand/collapse), if any.
+    changed_from: Option<usize>,
+}
 
 impl TreeView {
     pub fn new(tree: FileTree) -> Self {
@@ -236,7 +245,6 @@ impl TreeView {
             momentum: Momentum { velocity: 0.0 },
             labels: HashMap::new(),
             label_scale: 0.0,
-            focused: true,
             search: None,
             search_matched: true,
             bounds: Rect::default(),
@@ -245,7 +253,7 @@ impl TreeView {
                 size: theme::UI_FONT_SIZE,
                 line_height: 1.3,
             },
-            last_click: None,
+            label: "Project".into(),
         };
         view.rows = view.visible_descendants(0);
         view.rows.insert(0, 0);
@@ -330,23 +338,38 @@ impl TreeView {
         self.scroll = 0.0;
     }
 
-    fn viewport_height(&self) -> f32 {
-        let search = if self.search.is_some() {
+    fn search_height(&self) -> f32 {
+        if self.search.is_some() {
             SEARCH_HEIGHT
         } else {
             0.0
-        };
-        (self.bounds.h - search).max(0.0)
+        }
+    }
+
+    fn viewport_height(&self) -> f32 {
+        (self.bounds.h - self.search_height()).max(0.0)
     }
 
     fn max_scroll(&self) -> f32 {
         (self.rows.len() as f32 * ROW_HEIGHT - self.viewport_height()).max(0.0)
     }
 
-    pub fn scroll_by(&mut self, dy: f32) {
-        self.scroll = (self.scroll + dy).clamp(0.0, self.max_scroll());
+    /// Scroll position snapped to whole device pixels (so blits match a
+    /// fresh render), given the last known scale.
+    fn snap(&self, v: f32) -> f32 {
+        let s = if self.label_scale > 0.0 {
+            self.label_scale
+        } else {
+            1.0
+        };
+        (v * s).round() / s
     }
 
+    pub fn scroll_by(&mut self, dy: f32) {
+        self.scroll = self.snap((self.scroll + dy).clamp(0.0, self.max_scroll()));
+    }
+
+    /// Select a row and scroll it into view.
     pub fn select(&mut self, row: usize) {
         self.selected = row.min(self.rows.len().saturating_sub(1));
         let top = self.selected as f32 * ROW_HEIGHT;
@@ -356,7 +379,7 @@ impl TreeView {
         } else if top + ROW_HEIGHT > self.scroll + vh {
             self.scroll = top + ROW_HEIGHT - vh;
         }
-        self.scroll = self.scroll.clamp(0.0, self.max_scroll());
+        self.scroll = self.snap(self.scroll.clamp(0.0, self.max_scroll()));
     }
 
     /// Row index of the next row (from `from`, in `dir`, wrapping) whose name
@@ -398,20 +421,8 @@ impl TreeView {
         }
     }
 
-    /// Advance momentum scrolling; returns true while moving.
-    pub fn update(&mut self, dt: f32) -> bool {
-        let d = self.momentum.step(dt);
-        self.scroll_by(d);
-        self.momentum.velocity != 0.0
-    }
-
     fn row_at(&self, x: f32, y: f32) -> Option<usize> {
-        let top = self.bounds.y
-            + if self.search.is_some() {
-                SEARCH_HEIGHT
-            } else {
-                0.0
-            };
+        let top = self.bounds.y + self.search_height();
         if x < self.bounds.x || x >= self.bounds.x + self.bounds.w || y < top {
             return None;
         }
@@ -419,80 +430,77 @@ impl TreeView {
         (row < self.rows.len()).then_some(row)
     }
 
-    /// Handle input. Returns true if the event was consumed.
-    pub fn event(&mut self, cx: &mut Cx, event: &WindowEvent) -> bool {
-        match event {
-            WindowEvent::MouseWheel { delta, .. } => {
-                let inside = cx.cursor.is_some_and(|(x, y)| {
-                    x >= self.bounds.x
-                        && x < self.bounds.x + self.bounds.w
-                        && y >= self.bounds.y
-                        && y < self.bounds.y + self.bounds.h
-                });
-                if !inside {
-                    return false;
-                }
-                match delta {
-                    MouseScrollDelta::PixelDelta(p) => self.scroll_by(-(p.y as f32) / cx.scale),
-                    MouseScrollDelta::LineDelta(_, y) => {
-                        self.momentum.velocity -= y * ROW_HEIGHT * 20.0
-                    }
-                }
-                cx.accessibility_changed();
-                true
-            }
-            WindowEvent::MouseInput {
-                state: ElementState::Pressed,
-                button: MouseButton::Left,
-                ..
-            } => {
-                let Some((x, y)) = cx.cursor else {
-                    return false;
-                };
-                let Some(row) = self.row_at(x, y) else {
-                    return false;
-                };
-                self.focused = true;
-                let depth = self.tree.nodes[self.rows[row] as usize].depth as f32;
-                let arrow_x = self.bounds.x + 8.0 + depth * INDENT;
-                let now = std::time::Instant::now();
-                let double = self
-                    .last_click
-                    .is_some_and(|(t, r)| r == row && now.duration_since(t).as_millis() < 400);
-                self.last_click = Some((now, row));
-                if double || (x >= arrow_x - 4.0 && x < arrow_x + 14.0) {
-                    let expanded = self.is_expanded(row);
-                    self.set_expanded(row, !expanded);
-                }
-                self.select(row);
-                cx.accessibility_changed();
-                true
-            }
-            WindowEvent::KeyboardInput { event: key, .. }
-                if key.state == ElementState::Pressed && self.focused =>
-            {
-                self.key(cx, event, key)
-            }
-            WindowEvent::Ime(_) if self.focused => {
-                let search = self.search.get_or_insert_with(TextInput::default);
-                let result = search.handle(event);
-                let empty = search.text.is_empty() && search.preedit.is_none();
-                if result == InputResult::Edited {
-                    self.search_edited();
-                }
-                if empty {
-                    self.search = None;
-                }
-                cx.accessibility_changed();
-                result != InputResult::Ignored
-            }
-            _ => false,
+    /// The rows area (below the search field).
+    fn rows_rect(&self) -> Rect {
+        let b = self.bounds;
+        let top = b.y + self.search_height();
+        Rect::new(b.x, top, b.w, (b.y + b.h - top).max(0.0))
+    }
+
+    fn row_rect(&self, row: usize) -> Rect {
+        let r = self.rows_rect();
+        Rect::new(
+            r.x,
+            r.y + row as f32 * ROW_HEIGHT - self.scroll,
+            r.w,
+            ROW_HEIGHT,
+        )
+        .intersect(&r)
+    }
+
+    fn rows_from(&self, row: usize) -> Rect {
+        let r = self.rows_rect();
+        let y = (r.y + row as f32 * ROW_HEIGHT - self.scroll).max(r.y);
+        Rect::new(r.x, y, r.w, (r.y + r.h - y).max(0.0))
+    }
+
+    fn state(&self, changed_from: Option<usize>) -> ViewState {
+        ViewState {
+            selected: self.selected,
+            scroll: self.scroll,
+            rows: self.rows.len(),
+            query: self.search.as_ref().map(|s| s.text.clone()),
+            preedit: self.search.as_ref().is_some_and(|s| s.preedit.is_some()),
+            changed_from,
         }
     }
 
-    fn key(&mut self, cx: &mut Cx, event: &WindowEvent, key: &winit::event::KeyEvent) -> bool {
+    /// Invalidate what changed between `before` and now (D-051).
+    fn invalidate_changes(
+        &self,
+        cx: &mut EventCx,
+        before: &ViewState,
+        changed_from: Option<usize>,
+    ) {
+        let after = self.state(changed_from);
+        if after.query.is_some() != before.query.is_some() {
+            // The search field appeared or went: everything shifted.
+            cx.set_needs_display();
+            return;
+        }
+        if after.query != before.query || after.preedit != before.preedit {
+            // The field and every visible row's highlights.
+            cx.set_needs_display();
+            return;
+        }
+        if let Some(row) = changed_from {
+            cx.set_needs_display_in(self.rows_from(row));
+        }
+        if after.scroll != before.scroll {
+            cx.scroll_rect(self.rows_rect(), 0.0, before.scroll - after.scroll);
+        }
+        if after.selected != before.selected || changed_from.is_some() {
+            // The old highlight is where the old row now sits (rows below a
+            // toggle moved; those are repainted above anyway).
+            cx.set_needs_display_in(self.row_rect(before.selected));
+            cx.set_needs_display_in(self.row_rect(after.selected));
+        }
+    }
+
+    fn key(&mut self, cx: &mut EventCx, key: &winit::event::KeyEvent) -> (bool, Option<usize>) {
         let last = self.rows.len().saturating_sub(1);
         let page = (self.viewport_height() / ROW_HEIGHT).floor().max(1.0) as usize;
+        let mut changed_from = None;
         let handled = match &key.logical_key {
             Key::Named(NamedKey::Escape) if self.search.is_some() => {
                 self.search = None;
@@ -521,6 +529,7 @@ impl TreeView {
                         self.select((row + 1).min(last));
                     } else {
                         self.set_expanded(row, true);
+                        changed_from = Some(row);
                     }
                 }
                 true
@@ -530,6 +539,7 @@ impl TreeView {
                 let id = self.rows[row];
                 if self.tree.nodes[id as usize].is_dir && self.is_expanded(row) {
                     self.set_expanded(row, false);
+                    changed_from = Some(row);
                 } else if id != 0 {
                     let parent = self.tree.nodes[id as usize].parent;
                     if let Some(p) = self.rows[..row].iter().rposition(|&r| r == parent) {
@@ -558,6 +568,7 @@ impl TreeView {
                 let row = self.selected;
                 let expanded = self.is_expanded(row);
                 self.set_expanded(row, !expanded);
+                changed_from = Some(row);
                 self.search = None;
                 true
             }
@@ -568,44 +579,65 @@ impl TreeView {
                     .text
                     .as_deref()
                     .is_some_and(|t| t.chars().all(|c| !c.is_control()) && !t.is_empty());
-                if self.search.is_none() && !opens {
-                    return false;
+                if self.search.is_none() && (!opens || cx.modifiers().super_key()) {
+                    return (false, None);
                 }
-                let search = self.search.get_or_insert_with(TextInput::default);
-                let result = search.handle(event);
-                if result == InputResult::Edited {
-                    self.search_edited();
-                }
-                if self
-                    .search
-                    .as_ref()
-                    .is_some_and(|s| s.text.is_empty() && s.preedit.is_none())
-                {
-                    self.search = None;
-                }
-                result != InputResult::Ignored
+                let event = WindowEvent::KeyboardInput {
+                    device_id: winit::event::DeviceId::dummy(),
+                    event: key.clone(),
+                    is_synthetic: false,
+                };
+                self.search_input(&event)
             }
         };
-        if handled {
-            cx.accessibility_changed();
-        }
-        handled
+        (handled, changed_from)
     }
 
-    pub fn paint(&mut self, cx: &mut PaintCx, bounds: Rect) {
+    /// Feed a key/IME event to the speed-search field.
+    fn search_input(&mut self, event: &WindowEvent) -> bool {
+        let search = self.search.get_or_insert_with(TextInput::default);
+        let result = search.handle(event);
+        let empty = search.text.is_empty() && search.preedit.is_none();
+        if result == InputResult::Edited {
+            self.search_edited();
+        }
+        if empty {
+            self.search = None;
+        }
+        result != InputResult::Ignored
+    }
+}
+
+impl Widget for TreeView {
+    fn style(&self) -> taffy::Style {
+        taffy::Style {
+            flex_grow: 1.0,
+            size: taffy::Size {
+                width: taffy::Dimension::percent(1.0),
+                height: taffy::Dimension::auto(),
+            },
+            min_size: taffy::Size {
+                width: taffy::LengthPercentageAuto::length(0.0),
+                height: taffy::LengthPercentageAuto::length(0.0),
+            },
+            ..Default::default()
+        }
+    }
+
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let bounds = cx.bounds();
         self.bounds = bounds;
-        self.scroll = self.scroll.clamp(0.0, self.max_scroll());
         if self.label_scale != cx.scale {
             self.labels.clear();
             self.label_scale = cx.scale;
         }
+        self.scroll = self.snap(self.scroll.clamp(0.0, self.max_scroll()));
         let s = cx.scale;
+        let focused = cx.is_focused() && cx.is_window_focused();
         cx.scene.quad(Quad::fill(bounds, theme::PANEL));
-        cx.scene.push_clip(bounds);
 
-        let mut top = bounds.y;
         if let Some(search) = &mut self.search {
-            // Search field: "Search for: <query>", red-tinted when nothing matches.
+            // "Search for: <query>", red-tinted when nothing matches.
             let matched = search.text.is_empty() || self.search_matched;
             let field = Rect::new(bounds.x, bounds.y, bounds.w, SEARCH_HEIGHT);
             cx.scene.quad(Quad::fill(
@@ -626,16 +658,18 @@ impl TreeView {
             let ty = bounds.y + (SEARCH_HEIGHT - label.height / s) / 2.0;
             cx.text.paint_line(cx.scene, &label, (bounds.x + 8.0, ty));
             search.paint(
-                cx,
+                cx.scene,
+                cx.text,
+                s,
                 (bounds.x + 16.0 + label.width / s, ty),
                 &self.style,
                 theme::TEXT,
             );
-            top += SEARCH_HEIGHT;
         }
 
-        let rows_rect = Rect::new(bounds.x, top, bounds.w, bounds.y + bounds.h - top);
+        let rows_rect = self.rows_rect();
         cx.scene.push_clip(rows_rect);
+        let top = rows_rect.y;
         let first = (self.scroll / ROW_HEIGHT) as usize;
         let count = (rows_rect.h / ROW_HEIGHT) as usize + 2;
         let query = self.search.as_ref().map(|s| s.text.clone());
@@ -644,7 +678,7 @@ impl TreeView {
             let node = &self.tree.nodes[id as usize];
             let y = top + row as f32 * ROW_HEIGHT - self.scroll;
             if row == self.selected {
-                let color = if self.focused {
+                let color = if focused {
                     theme::SELECTION
                 } else {
                     theme::SELECTION_INACTIVE
@@ -655,24 +689,17 @@ impl TreeView {
                 ));
             }
             let x = bounds.x + 8.0 + node.depth as f32 * INDENT;
+            let style = &self.style;
             if node.is_dir {
-                // Disclosure triangle, drawn as a small rotated-looking glyph.
-                let arrow = if self.expanded[id as usize] {
-                    "▾"
-                } else {
-                    "▸"
-                };
+                let expanded = self.expanded[id as usize];
+                let arrow = if expanded { "▾" } else { "▸" };
                 let line = self
                     .labels
-                    .entry(u32::MAX - u32::from(self.expanded[id as usize]))
-                    .or_insert_with(|| {
-                        cx.text
-                            .shape_line(arrow, &[], theme::DIRECTORY, &self.style, s)
-                    });
+                    .entry(u32::MAX - u32::from(expanded))
+                    .or_insert_with(|| cx.text.shape_line(arrow, &[], theme::DIRECTORY, style, s));
                 let ay = y + (ROW_HEIGHT - line.height / s) / 2.0;
                 cx.text.paint_line(cx.scene, line, (x, ay));
             }
-            let style = &self.style;
             let line = self
                 .labels
                 .entry(id)
@@ -695,7 +722,6 @@ impl TreeView {
             cx.text.paint_line(cx.scene, line, (lx, ly));
         }
         cx.scene.pop_clip();
-        cx.scene.pop_clip();
 
         // Keep the label cache near the viewport.
         if self.labels.len() > 4 * count + 256 {
@@ -709,61 +735,114 @@ impl TreeView {
         }
     }
 
-    /// Rows exposed to accessibility: the viewport plus a page either side.
-    fn a11y_rows(&self) -> Range<usize> {
-        let page = (self.viewport_height() / ROW_HEIGHT) as usize + 1;
-        let first = (self.scroll / ROW_HEIGHT) as usize;
-        first.saturating_sub(page)..(first + 2 * page).min(self.rows.len())
-    }
-
-    pub fn row_node_id(&self, row: usize) -> NodeId {
-        NodeId(A11Y_ROW_BASE + self.rows[row] as u64)
-    }
-
-    /// Accessibility nodes for the tree (and search field, if open). Bounds
-    /// are physical px. Returns `(nodes, focused node)`.
-    pub fn accessibility(&self, scale: f32) -> (Vec<(NodeId, AkNode)>, NodeId) {
-        let px = |r: Rect| accesskit::Rect {
-            x0: (r.x * scale) as f64,
-            y0: (r.y * scale) as f64,
-            x1: ((r.x + r.w) * scale) as f64,
-            y1: ((r.y + r.h) * scale) as f64,
+    fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
+        self.bounds = cx.bounds();
+        let before = self.state(None);
+        let mut changed_from = None;
+        let handled = match event {
+            Event::Scroll { dy, precise, .. } => {
+                if *precise {
+                    self.scroll_by(*dy);
+                } else {
+                    self.momentum.velocity += dy * 15.0;
+                    cx.request_animation();
+                }
+                true
+            }
+            Event::MouseDown {
+                pos, click_count, ..
+            } => {
+                let Some(row) = self.row_at(pos.0, pos.1) else {
+                    return false;
+                };
+                let depth = self.tree.nodes[self.rows[row] as usize].depth as f32;
+                let arrow_x = self.bounds.x + 8.0 + depth * INDENT;
+                if *click_count == 2 || (pos.0 >= arrow_x - 4.0 && pos.0 < arrow_x + 14.0) {
+                    let expanded = self.is_expanded(row);
+                    self.set_expanded(row, !expanded);
+                    changed_from = Some(row);
+                }
+                self.select(row);
+                true
+            }
+            Event::MouseUp { .. } | Event::MouseDragged { .. } => true,
+            Event::KeyDown(key) => {
+                let (h, c) = self.key(cx, key);
+                changed_from = c;
+                h
+            }
+            Event::Ime(ime) => self.search_input(&WindowEvent::Ime(ime.clone())),
+            Event::FocusGained | Event::FocusLost => {
+                cx.set_needs_display_in(self.row_rect(self.selected));
+                true
+            }
+            _ => false,
         };
-        let mut nodes = Vec::new();
-        let mut tree = AkNode::new(Role::Tree);
-        tree.set_label("Project");
-        tree.set_bounds(px(self.bounds));
-        tree.add_action(Action::Focus);
+        self.invalidate_changes(cx, &before, changed_from);
+        if self.state(changed_from) != before {
+            cx.accessibility_changed();
+        }
+        handled
+    }
 
-        let top = self.bounds.y
-            + if self.search.is_some() {
-                SEARCH_HEIGHT
-            } else {
-                0.0
-            };
-        let mut children = Vec::new();
+    fn update(&mut self, cx: &mut EventCx, dt: f32) -> bool {
+        let d = self.momentum.step(dt);
+        if d != 0.0 {
+            let before = self.scroll;
+            self.scroll_by(d);
+            if self.scroll != before {
+                cx.scroll_rect(self.rows_rect(), 0.0, before - self.scroll);
+            }
+        }
+        self.momentum.velocity != 0.0
+    }
+
+    fn accepts_focus(&self) -> bool {
+        true
+    }
+
+    /// Typing starts speed search, so IME is on while the tree has focus.
+    fn accepts_text_input(&self) -> bool {
+        true
+    }
+
+    fn ime_cursor_rect(&self) -> Option<Rect> {
+        Some(match &self.search {
+            Some(s) => s.caret_rect,
+            None => self.row_rect(self.selected),
+        })
+    }
+
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        self.bounds = cx.bounds;
+        cx.node.set_role(Role::Tree);
+        cx.node.set_label(self.label.as_str());
+        cx.node.add_action(Action::Focus);
         if let Some(search) = &self.search {
-            let mut field = AkNode::new(Role::SearchInput);
+            let mut field = accesskit::Node::new(Role::SearchInput);
             field.set_label("Search for");
             field.set_value(search.display().0);
-            field.set_bounds(px(Rect::new(
+            field.set_bounds(cx.rect(Rect::new(
                 self.bounds.x,
                 self.bounds.y,
                 self.bounds.w,
                 SEARCH_HEIGHT,
             )));
-            children.push(A11Y_SEARCH);
-            nodes.push((A11Y_SEARCH, field));
+            cx.add_virtual_child(u32::MAX, field);
         }
-        for row in self.a11y_rows() {
+        // Rows within a page of the viewport (D-024).
+        let page = (self.viewport_height() / ROW_HEIGHT) as usize + 1;
+        let first = (self.scroll / ROW_HEIGHT) as usize;
+        for row in first.saturating_sub(page)..(first + 2 * page).min(self.rows.len()) {
             let id = self.rows[row];
             let node = &self.tree.nodes[id as usize];
-            let mut item = AkNode::new(Role::TreeItem);
+            let mut item = accesskit::Node::new(Role::TreeItem);
             item.set_label(&*node.name);
             item.set_level(node.depth as usize + 1);
             item.set_selected(row == self.selected);
+            let top = self.rows_rect().y;
             let y = top + row as f32 * ROW_HEIGHT - self.scroll;
-            item.set_bounds(px(Rect::new(self.bounds.x, y, self.bounds.w, ROW_HEIGHT)));
+            item.set_bounds(cx.rect(Rect::new(self.bounds.x, y, self.bounds.w, ROW_HEIGHT)));
             item.add_action(Action::Focus);
             item.add_action(Action::Click);
             item.add_action(Action::ScrollIntoView);
@@ -775,46 +854,50 @@ impl TreeView {
                     Action::Expand
                 });
             }
-            let nid = self.row_node_id(row);
-            children.push(nid);
-            nodes.push((nid, item));
+            // Local ids are node ids: stable while the tree is unchanged.
+            cx.add_virtual_child(id, item);
         }
-        tree.set_children(children);
-        nodes.push((A11Y_TREE, tree));
-
-        let focus = if !self.focused {
-            A11Y_TREE
-        } else if self.search.is_some() {
-            A11Y_SEARCH
+        cx.set_virtual_focus(if self.search.is_some() {
+            u32::MAX
         } else {
-            self.row_node_id(self.selected)
-        };
-        (nodes, focus)
+            self.rows[self.selected]
+        });
     }
 
-    /// Handle an assistive-technology action targeting a row.
-    pub fn accessibility_action(&mut self, request: &ActionRequest) -> bool {
-        if request.target_node == A11Y_TREE && request.action == Action::Focus {
-            self.focused = true;
-            return true;
-        }
-        let Some(id) = request.target_node.0.checked_sub(A11Y_ROW_BASE) else {
+    fn accessibility_action(
+        &mut self,
+        cx: &mut EventCx,
+        action: Action,
+        virtual_child: Option<u32>,
+    ) -> bool {
+        let Some(node) = virtual_child.filter(|&n| n != u32::MAX) else {
             return false;
         };
-        let Some(row) = self.rows.iter().position(|&r| r as u64 == id) else {
+        let Some(row) = self.rows.iter().position(|&r| r == node) else {
             return false;
         };
-        match request.action {
+        let before = self.state(None);
+        let mut changed_from = None;
+        match action {
             Action::Focus | Action::Click | Action::ScrollIntoView => {
-                self.focused = true;
+                cx.request_focus();
                 self.select(row);
             }
-            Action::Expand => self.set_expanded(row, true),
-            Action::Collapse => self.set_expanded(row, false),
+            Action::Expand => {
+                self.set_expanded(row, true);
+                changed_from = Some(row);
+            }
+            Action::Collapse => {
+                self.set_expanded(row, false);
+                changed_from = Some(row);
+            }
             _ => return false,
         }
+        self.invalidate_changes(cx, &before, changed_from);
         true
     }
+
+    crate::impl_as_any!();
 }
 
 #[cfg(test)]
@@ -899,48 +982,51 @@ mod tests {
 
     #[test]
     fn accessibility_tree_exposes_rows_focus_and_actions() {
+        use crate::kit::WidgetTree;
         let mut v = sample();
         v.bounds = Rect::new(0.0, 0.0, 200.0, 400.0);
         v.set_expanded(1, true); // rows: root, a, x.rs, y.rs, b, f.rs
         v.select(2);
-        let (nodes, focus) = v.accessibility(2.0);
-        let find = |id: NodeId| {
-            nodes
-                .iter()
-                .find(|(n, _)| *n == id)
-                .map(|(_, n)| n)
-                .unwrap()
-        };
-
-        let tree = find(A11Y_TREE);
-        assert_eq!(tree.role(), Role::Tree);
-        assert_eq!(
-            tree.children().len(),
-            6,
-            "every row is in or near the viewport"
-        );
-
-        let a = find(v.row_node_id(1));
-        assert_eq!(a.role(), Role::TreeItem);
-        assert_eq!(a.label(), Some("a"));
-        assert_eq!(a.level(), Some(2));
-        assert_eq!(a.is_expanded(), Some(true));
-        assert!(a.supports_action(Action::Collapse));
+        let mut tree = WidgetTree::new();
+        let id = tree.add(v);
+        tree.set_root(id);
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((200.0, 400.0), 2.0, &mut text);
+        tree.set_focus(Some(id));
+        let update = tree.accessibility("Test");
+        let items: Vec<_> = update
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == Role::TreeItem)
+            .collect();
+        assert_eq!(items.len(), 6, "every row is near the viewport");
+        let a = items.iter().find(|(_, n)| n.label() == Some("a")).unwrap();
+        assert_eq!(a.1.level(), Some(2));
+        assert_eq!(a.1.is_expanded(), Some(true));
+        assert!(a.1.supports_action(Action::Collapse));
         // Bounds are physical px: row 1 at y = 22 logical = 44 physical.
-        assert_eq!(a.bounds().unwrap().y0, 44.0);
-
-        assert_eq!(focus, v.row_node_id(2), "focus follows the selection");
-        assert_eq!(find(v.row_node_id(2)).is_selected(), Some(true));
+        assert_eq!(a.1.bounds().unwrap().y0, 44.0);
+        // Focus is the selected row (x.rs).
+        let focused = update
+            .nodes
+            .iter()
+            .find(|(n, _)| *n == update.focus)
+            .unwrap();
+        assert_eq!(focused.1.label(), Some("x.rs"));
+        assert_eq!(focused.1.is_selected(), Some(true));
 
         // Collapse "a" via an assistive-technology action.
-        let req = ActionRequest {
+        let req = accesskit::ActionRequest {
             action: Action::Collapse,
             target_tree: accesskit::TreeId::ROOT,
-            target_node: v.row_node_id(1),
+            target_node: a.0,
             data: None,
         };
-        assert!(v.accessibility_action(&req));
-        assert_eq!(v.rows, vec![0, 1, 2, 3]);
+        assert!(tree.accessibility_action(&req));
+        assert_eq!(
+            tree.get_mut_quiet::<TreeView>(id).unwrap().rows,
+            vec![0, 1, 2, 3]
+        );
     }
 
     #[test]

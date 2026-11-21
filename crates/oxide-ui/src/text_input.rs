@@ -4,11 +4,10 @@
 //! (CJK input methods, dead keys) as `Ime::Preedit` / `Ime::Commit`, never
 //! both for the same keystroke, so both paths insert. See DECISIONS.md D-023.
 
-use oxide_render::{Color, Quad, Rect, ShapedLine, TextStyle, TextSystem};
+use oxide_render::{Color, Quad, Rect, Scene, ShapedLine, TextStyle, TextSystem};
 use winit::event::{ElementState, Ime, WindowEvent};
 use winit::keyboard::{Key, NamedKey};
 
-use crate::host::PaintCx;
 use crate::theme;
 
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -153,27 +152,29 @@ impl TextInput {
     /// `origin` (logical px). Returns the shaped line.
     pub fn paint(
         &mut self,
-        cx: &mut PaintCx,
+        scene: &mut Scene,
+        text: &mut TextSystem,
+        scale: f32,
         origin: (f32, f32),
         style: &TextStyle,
         color: Color,
     ) -> ShapedLine {
         let (display, preedit, caret) = self.display();
-        let line = shape(cx.text, &display, style, color, cx.scale);
-        let s = cx.scale;
+        let line = shape(text, &display, style, color, scale);
+        let s = scale;
         let h = line.height / s;
-        cx.text.paint_line(cx.scene, &line, origin);
+        text.paint_line(scene, &line, origin);
         if let Some(r) = preedit {
             let x0 = origin.0 + line.x_for_byte(r.start) / s;
             let x1 = origin.0 + line.x_for_byte(r.end) / s;
-            cx.scene.quad(Quad::fill(
+            scene.quad(Quad::fill(
                 Rect::new(x0, origin.1 + h - 2.0, x1 - x0, 1.0),
                 color,
             ));
         }
         let cx_ = origin.0 + line.x_for_byte(caret) / s;
         self.caret_rect = Rect::new(cx_, origin.1 + 2.0, 1.5, h - 4.0);
-        cx.scene.quad(Quad::fill(self.caret_rect, theme::CARET));
+        scene.quad(Quad::fill(self.caret_rect, theme::CARET));
         line
     }
 }

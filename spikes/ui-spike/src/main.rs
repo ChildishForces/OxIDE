@@ -1,375 +1,184 @@
 //! Phase 0 UI spike: a real-filesystem project tree (default: the cargo
-//! registry, ~100k entries) with speed search, IME and accessibility.
+//! registry, ~100k entries) with speed search, IME and accessibility, as a
+//! `kit` widget in a `KitWindow` (ADR 0001, D-051).
 //!
 //! ```text
-//! ui-spike [PATH] [--bench | --bench-headless] [--snapshot out.png] [--expand-all] [--search QUERY]
+//! ui-spike [PATH] [--bench-headless | --verify-partial] [--snapshot out.png]
+//!          [--expand-all] [--search QUERY]
 //! ```
 //!
 //! Keys: arrows / PgUp / PgDn / Home / End navigate, Left/Right collapse and
 //! expand, Enter toggles, typing starts speed search (Up/Down = prev/next
-//! match, Esc closes), Cmd+E expands everything, Cmd+Shift+E collapses.
+//! match, Esc closes), Cmd+E expands everything, Cmd+Shift+E collapses,
+//! Cmd+Shift+F flashes repainted regions.
 
 use std::path::PathBuf;
 use std::time::Instant;
 
-use accesskit::{NodeId, Role, TreeId, TreeInfo, TreeUpdate};
-use oxide_render::{Quad, Rect, TextStyle};
-use oxide_ui::stats::{Summary, dropped_frames};
+use oxide_render::Rect;
+use oxide_ui::kit::taffy::{AlignItems, Dimension, FlexDirection, LengthPercentage, Style};
+use oxide_ui::kit::widgets::{Label, Panel, split_view};
+use oxide_ui::kit::{KitWindow, WidgetId, WidgetTree, WindowDelegate};
+use oxide_ui::stats::Summary;
 use oxide_ui::text_input::TextInput;
-use oxide_ui::tree::{A11Y_TREE, FileTree, TreeView};
-use oxide_ui::{Cx, HostOptions, PaintCx, View, theme};
-use winit::dpi::{LogicalPosition, LogicalSize};
-use winit::event::{ElementState, WindowEvent};
-use winit::keyboard::{Key, ModifiersState};
+use oxide_ui::tree::{FileTree, TreeView};
+use oxide_ui::{Cx, HostOptions, theme};
+use winit::keyboard::Key;
 
-const TREE_WIDTH: f32 = 340.0;
-const STATUS: f32 = 24.0;
-const A11Y_WINDOW: NodeId = NodeId(0);
-
-/// Scripted benchmark phases.
-enum Bench {
-    Scroll { start: Instant, frames_from: usize },
-    Done,
-}
-
-struct ProjectView {
-    tree: TreeView,
-    scan_ms: f32,
-    modifiers: ModifiersState,
-    style: TextStyle,
-    bench: Option<Bench>,
-    bench_pending: bool,
-    started: bool,
-    report: Vec<String>,
-    ime_rect: Rect,
-}
-
-impl ProjectView {
-    fn start_bench(&mut self, cx: &mut Cx) {
-        let t = Instant::now();
-        self.tree.expand_all();
-        let expand = t.elapsed();
-        self.report.push(format!(
-            "expand all: {} rows in {:.1} ms",
-            self.tree.row_count(),
-            expand.as_secs_f32() * 1000.0
-        ));
-        self.bench = Some(Bench::Scroll {
-            start: Instant::now(),
-            frames_from: cx.timer.intervals.len(),
-        });
-    }
-
-    /// Typing and match navigation over the fully expanded tree, timed
-    /// per keystroke.
-    fn bench_search(&mut self) {
-        let mut per_key = Vec::new();
-        self.tree.search = Some(TextInput::default());
-        for c in "mod.rs".chars() {
-            let t = Instant::now();
-            let search = self.tree.search.as_mut().unwrap();
-            search.insert(&c.to_string());
-            self.tree.search_edited();
-            per_key.push(t.elapsed().as_secs_f32() * 1000.0);
-        }
-        let s = Summary::of(&per_key);
-        self.report.push(format!(
-            "speed search keystroke over {} rows: mean {:.2} max {:.2} ms",
-            self.tree.row_count(),
-            s.mean,
-            s.max
-        ));
-        // Worst case: nothing matches, so each keystroke scans every row.
-        let mut miss = Vec::new();
-        self.tree.search = Some(TextInput::default());
-        for c in "zqxj!".chars() {
-            let t = Instant::now();
-            self.tree.search.as_mut().unwrap().insert(&c.to_string());
-            self.tree.search_edited();
-            miss.push(t.elapsed().as_secs_f32() * 1000.0);
-        }
-        let s = Summary::of(&miss);
-        self.report.push(format!(
-            "speed search keystroke, no match (full scan): mean {:.2} max {:.2} ms",
-            s.mean, s.max
-        ));
-        self.tree.search = Some(TextInput::default());
-        self.tree.search.as_mut().unwrap().insert("mod.rs");
-        self.tree.search_edited();
-        let mut per_next = Vec::new();
-        for _ in 0..50 {
-            let t = Instant::now();
-            self.tree.next_match(true);
-            per_next.push(t.elapsed().as_secs_f32() * 1000.0);
-        }
-        let s = Summary::of(&per_next);
-        self.report.push(format!(
-            "next match (50x): mean {:.3} max {:.3} ms",
-            s.mean, s.max
-        ));
-        self.tree.search = None;
-        let t = Instant::now();
-        self.tree.collapse_all();
-        self.report.push(format!(
-            "collapse all: {:.2} ms",
-            t.elapsed().as_secs_f32() * 1000.0
-        ));
+fn pad(h: f32, v: f32) -> oxide_ui::kit::taffy::Rect<LengthPercentage> {
+    oxide_ui::kit::taffy::Rect {
+        left: LengthPercentage::length(h),
+        right: LengthPercentage::length(h),
+        top: LengthPercentage::length(v),
+        bottom: LengthPercentage::length(v),
     }
 }
 
-impl View for ProjectView {
-    fn update(&mut self, cx: &mut Cx, dt: f32) -> bool {
-        if !self.started {
-            self.started = true;
-            // The tree has keyboard focus, so CJK input methods can feed
-            // speed search.
-            cx.window.set_ime_allowed(true);
-            if self.bench_pending {
-                self.start_bench(cx);
-            }
-        }
-        // Keep the IME candidate window next to the search caret.
-        if let Some(search) = &self.tree.search
-            && search.caret_rect != self.ime_rect
-        {
-            self.ime_rect = search.caret_rect;
-            let r = self.ime_rect;
-            cx.window.set_ime_cursor_area(
-                LogicalPosition::new(r.x as f64, r.y as f64),
-                LogicalSize::new(r.w as f64, r.h as f64),
-            );
-        }
-
-        let mut animating = self.tree.update(dt);
-        match &mut self.bench {
-            Some(Bench::Scroll { start, frames_from }) => {
-                animating = true;
-                // ~270 rows/s: fast, but every frame shapes new labels.
-                self.tree.scroll_by(6000.0 * dt);
-                if start.elapsed().as_secs_f32() > 6.0 {
-                    let from = (*frames_from + 10).min(cx.timer.intervals.len());
-                    if cx.timer.intervals.len() - from < 10 {
-                        self.report.push(
-                            "scroll 6 s: no frames presented — window occluded (screen locked?); use --bench-headless".into(),
-                        );
-                    }
-                    let iv = &cx.timer.intervals[from..];
-                    let cpu = &cx.timer.cpu[from.min(cx.timer.cpu.len())..];
-                    let (i, c) = (Summary::of(iv), Summary::of(cpu));
-                    self.report.push(format!(
-                        "scroll 6 s: interval p50 {:.2} p99 {:.2} max {:.2} ms | cpu p50 {:.2} p99 {:.2} max {:.2} ms | dropped {} / {}",
-                        i.p50, i.p99, i.max, c.p50, c.p99, c.max,
-                        dropped_frames(iv, cx.refresh_ms), iv.len()
-                    ));
-                    self.bench_search();
-                    self.bench = Some(Bench::Done);
-                }
-            }
-            Some(Bench::Done) => {
-                println!("== ui-spike bench ==");
-                println!(
-                    "tree: {} nodes scanned in {:.0} ms | display {:.0} Hz",
-                    self.tree.tree.nodes.len(),
-                    self.scan_ms,
-                    1000.0 / cx.refresh_ms
-                );
-                for line in &self.report {
-                    println!("{line}");
-                }
-                cx.exit();
-            }
-            None => {}
-        }
-        animating
-    }
-
-    fn paint(&mut self, cx: &mut PaintCx, ui: &Cx) {
-        let (w, h) = cx.size;
-        let body = h - STATUS;
-        self.tree.paint(cx, Rect::new(0.0, 0.0, TREE_WIDTH, body));
-        cx.scene.quad(Quad::fill(
-            Rect::new(TREE_WIDTH, 0.0, 1.0, body),
-            theme::BORDER,
-        ));
-
-        // Details pane.
-        let s = cx.scale;
-        let node = self.tree.selected_node();
-        let path = self.tree.tree.path(node);
-        let lines = [
-            format!("{}/{}", self.tree.tree.root.display(), path),
-            format!(
-                "{} nodes, {} visible rows, row {} selected",
-                self.tree.tree.nodes.len(),
-                self.tree.row_count(),
-                self.tree.selected + 1
-            ),
-            "Type to speed-search · ↑↓ next/prev match · Esc closes · ⌘E expand all · ⌘⇧E collapse all".into(),
-        ];
-        for (i, l) in lines.iter().enumerate() {
-            let color = if i == 0 {
-                theme::TEXT
-            } else {
-                theme::TEXT_MUTED
-            };
-            let line = cx.text.shape_line(l, &[], color, &self.style, s);
-            cx.text
-                .paint_line(cx.scene, &line, (TREE_WIDTH + 20.0, 16.0 + i as f32 * 24.0));
-        }
-
-        // Status bar.
-        cx.scene
-            .quad(Quad::fill(Rect::new(0.0, body, w, STATUS), theme::PANEL));
-        cx.scene
-            .quad(Quad::fill(Rect::new(0.0, body, w, 1.0), theme::BORDER));
-        let (iv, cpu) = ui.timer.recent(120);
-        let label = format!(
-            "{:.0} Hz | interval p50 {:.2} p99 {:.2} ms | cpu p50 {:.2} p99 {:.2} ms | {} quads {} glyphs",
-            1000.0 / ui.refresh_ms,
-            iv.p50,
-            iv.p99,
-            cpu.p50,
-            cpu.p99,
-            cx.scene.quad_count(),
-            cx.scene.sprite_count()
-        );
-        let line = cx
-            .text
-            .shape_line(&label, &[], theme::LINE_NUMBER, &self.style, s);
-        cx.text.paint_line(
-            cx.scene,
-            &line,
-            (10.0, body + (STATUS - line.height / s) / 2.0),
-        );
-    }
-
-    fn event(&mut self, cx: &mut Cx, event: &WindowEvent) {
-        if let WindowEvent::ModifiersChanged(m) = event {
-            self.modifiers = m.state();
-            return;
-        }
-        if let WindowEvent::KeyboardInput { event: key, .. } = event
-            && key.state == ElementState::Pressed
-            && self.modifiers.super_key()
-        {
-            if let Key::Character(c) = &key.logical_key
-                && c.eq_ignore_ascii_case("e")
-            {
-                if self.modifiers.shift_key() {
-                    self.tree.collapse_all();
-                } else {
-                    self.tree.expand_all();
-                    self.tree.select(self.tree.selected);
-                }
-                cx.accessibility_changed();
-            }
-            return; // Cmd shortcuts never reach speed search.
-        }
-        if self.tree.event(cx, event) {
-            cx.request_redraw();
-        }
-    }
-
-    fn accessibility(&mut self, cx: &Cx) -> TreeUpdate {
-        let (mut nodes, focus) = self.tree.accessibility(cx.scale);
-        let mut window = accesskit::Node::new(Role::Window);
-        window.set_label("OxIDE UI spike");
-        window.set_children(vec![A11Y_TREE]);
-        nodes.push((A11Y_WINDOW, window));
-        TreeUpdate {
-            nodes,
-            tree: Some(TreeInfo::new(A11Y_WINDOW)),
-            tree_id: TreeId::ROOT,
-            focus,
-        }
-    }
-
-    fn accessibility_action(&mut self, cx: &mut Cx, request: accesskit::ActionRequest) {
-        if self.tree.accessibility_action(&request) {
-            cx.accessibility_changed();
-        }
-    }
+struct Ui {
+    tree: WidgetTree,
+    project: WidgetId,
+    path_label: WidgetId,
+    info_label: WidgetId,
 }
 
-/// Benchmark without a window: build and render frames into an offscreen
-/// texture as fast as possible, waiting for the GPU each frame. Measures
-/// tree paint + encode (CPU) and the full CPU+GPU frame cost, independent of
-/// vsync and window visibility.
-fn headless_bench(view: &mut ProjectView) {
-    use oxide_render::{GpuContext, Renderer, Scene, TextSystem};
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-    let gpu = pollster::block_on(GpuContext::new(instance, None));
-    let format = wgpu::TextureFormat::Bgra8Unorm;
-    let (w, h, scale) = (2560u32, 1800u32, 2.0f32);
-    let mut text = TextSystem::new();
-    let mut renderer = Renderer::new(&gpu, format, &text);
-    let mut scene = Scene::new(scale);
-    let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("bench-target"),
-        size: wgpu::Extent3d {
-            width: w,
-            height: h,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-        view_formats: &[],
-    });
-    let target_view = target.create_view(&wgpu::TextureViewDescriptor::default());
-    let bounds = Rect::new(0.0, 0.0, TREE_WIDTH, h as f32 / scale - STATUS);
-
-    let t = Instant::now();
-    view.tree.expand_all();
-    view.report.push(format!(
-        "expand all: {} rows in {:.1} ms",
-        view.tree.row_count(),
-        t.elapsed().as_secs_f32() * 1000.0
-    ));
-
-    let mut cpu = Vec::new();
-    let mut total = Vec::new();
-    // 50 px per frame = 6000 px/s at 120 Hz: every frame shapes new labels.
-    for _ in 0..720 {
-        let t = Instant::now();
-        view.tree.scroll_by(50.0);
-        scene.clear(scale);
-        let mut pcx = PaintCx {
-            scene: &mut scene,
-            text: &mut text,
-            size: (w as f32 / scale, h as f32 / scale),
-            scale,
-            redraw_at: None,
-            full: true,
-            damage: None,
-            blits: Vec::new(),
-        };
-        view.tree.paint(&mut pcx, bounds);
-        let stats = renderer.render(&gpu, &scene, &mut text, &target_view, (w, h), theme::BG);
-        let _ = stats;
-        cpu.push(t.elapsed().as_secs_f32() * 1000.0);
-        gpu.device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .expect("poll");
-        total.push(t.elapsed().as_secs_f32() * 1000.0);
-    }
-    let (c, g) = (Summary::of(&cpu[20..]), Summary::of(&total[20..]));
-    view.report.push(format!(
-        "scroll 700 frames (headless): cpu paint+encode p50 {:.2} p99 {:.2} max {:.2} ms | cpu+gpu p50 {:.2} p99 {:.2} max {:.2} ms",
-        c.p50, c.p99, c.max, g.p50, g.p99, g.max
-    ));
-    view.bench_search();
-    println!("== ui-spike headless bench ==");
-    println!(
-        "tree: {} nodes scanned in {:.0} ms | adapter {}",
-        view.tree.tree.nodes.len(),
-        view.scan_ms,
-        gpu.adapter.get_info().name
+fn build_ui(view: TreeView) -> Ui {
+    let mut tree = WidgetTree::new();
+    let root = tree.add(
+        Panel::new(Style {
+            flex_direction: FlexDirection::Column,
+            ..Default::default()
+        })
+        .background(theme::BG),
     );
-    for line in &view.report {
-        println!("{line}");
+    tree.set_root(root);
+    let content = tree.add_child(
+        root,
+        Panel::new(Style {
+            flex_grow: 1.0,
+            flex_direction: FlexDirection::Row,
+            min_size: oxide_ui::kit::taffy::Size {
+                width: oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0),
+                height: oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0),
+            },
+            ..Default::default()
+        }),
+    );
+    let project = tree.add(view);
+    let detail = tree.add(
+        Panel::new(Style {
+            flex_grow: 1.0,
+            flex_direction: FlexDirection::Column,
+            padding: pad(20.0, 16.0),
+            gap: oxide_ui::kit::taffy::Size {
+                width: LengthPercentage::length(8.0),
+                height: LengthPercentage::length(8.0),
+            },
+            ..Default::default()
+        })
+        .background(theme::BG)
+        .labeled("Details"),
+    );
+    let path_label = tree.add_child(detail, Label::new("").size(14.0));
+    let info_label = tree.add_child(detail, Label::new("").color(theme::TEXT_MUTED).size(12.0));
+    tree.add_child(
+        detail,
+        Label::new("Type to speed-search · ↑↓ next/prev match · Esc closes · ⌘E expand all · ⌘⇧E collapse all · ⌘⇧F flash repaints")
+            .color(theme::TEXT_MUTED)
+            .size(12.0),
+    );
+    split_view(&mut tree, content, project, detail, 340.0, 160.0);
+    let status = tree.add_child(
+        root,
+        Panel::new(Style {
+            flex_direction: FlexDirection::Row,
+            align_items: AlignItems::CENTER,
+            flex_shrink: 0.0,
+            size: oxide_ui::kit::taffy::Size {
+                width: Dimension::percent(1.0),
+                height: Dimension::length(24.0),
+            },
+            padding: pad(10.0, 0.0),
+            ..Default::default()
+        })
+        .background(theme::PANEL)
+        .labeled("Status bar"),
+    );
+    tree.add_child(
+        status,
+        Label::new("OxIDE project tree · kit widget · dirty-rect redraw with blit scrolling")
+            .color(theme::TEXT_MUTED)
+            .size(12.0),
+    );
+    Ui {
+        tree,
+        project,
+        path_label,
+        info_label,
+    }
+}
+
+/// Set a label's text, marking it dirty only if the text changed.
+fn set_label(tree: &mut WidgetTree, id: WidgetId, text: String) {
+    if tree
+        .get_mut_quiet::<Label>(id)
+        .is_some_and(|l| l.text() != text)
+        && let Some(l) = tree.get_mut::<Label>(id)
+    {
+        l.set_text(text);
+    }
+}
+
+struct Delegate {
+    project: WidgetId,
+    path_label: WidgetId,
+    info_label: WidgetId,
+    focused_once: bool,
+}
+
+impl WindowDelegate for Delegate {
+    fn will_draw(&mut self, tree: &mut WidgetTree, _cx: &Cx) {
+        if !self.focused_once {
+            self.focused_once = true;
+            tree.set_focus(Some(self.project));
+        }
+        let view = tree.get_mut_quiet::<TreeView>(self.project).unwrap();
+        let node = view.selected_node();
+        let path = format!("{}/{}", view.tree.root.display(), view.tree.path(node));
+        let info = format!(
+            "{} nodes, {} visible rows, row {} selected",
+            view.tree.nodes.len(),
+            view.row_count(),
+            view.selected + 1
+        );
+        set_label(tree, self.path_label, path);
+        set_label(tree, self.info_label, info);
+    }
+
+    fn key_down(
+        &mut self,
+        tree: &mut WidgetTree,
+        _cx: &mut Cx,
+        key: &winit::event::KeyEvent,
+    ) -> bool {
+        let m = tree.modifiers();
+        if !m.super_key() {
+            return false;
+        }
+        let Key::Character(c) = &key.logical_key else {
+            return false;
+        };
+        if !c.eq_ignore_ascii_case("e") {
+            return false;
+        }
+        let view = tree.get_mut::<TreeView>(self.project).unwrap();
+        if m.shift_key() {
+            view.collapse_all();
+        } else {
+            view.expand_all();
+            let sel = view.selected;
+            view.select(sel);
+        }
+        true
     }
 }
 
@@ -386,16 +195,16 @@ fn default_root() -> PathBuf {
 
 fn main() {
     let mut root = None;
-    let mut bench = false;
     let mut snapshot = None;
     let mut expand_all = false;
     let mut search = None;
     let mut headless = false;
+    let mut verify = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
-            "--bench" => bench = true,
             "--bench-headless" => headless = true,
+            "--verify-partial" => verify = true,
             "--snapshot" => snapshot = args.next().map(PathBuf::from),
             "--expand-all" => expand_all = true,
             "--search" => search = args.next(),
@@ -413,44 +222,277 @@ fn main() {
         root.display()
     );
 
-    let mut tree = TreeView::new(file_tree);
-    tree.bounds = Rect::new(0.0, 0.0, TREE_WIDTH, 876.0);
+    let mut view = TreeView::new(file_tree);
+    view.bounds = Rect::new(0.0, 0.0, 340.0, 876.0);
     if expand_all {
-        tree.expand_all();
+        view.expand_all();
     }
     if let Some(q) = search {
         let mut input = TextInput::default();
         input.insert(&q);
-        tree.search = Some(input);
-        tree.search_edited();
+        view.search = Some(input);
+        view.search_edited();
     }
-    let mut view = ProjectView {
-        tree,
-        scan_ms,
-        modifiers: ModifiersState::empty(),
-        style: TextStyle {
-            family: theme::UI_FONT.into(),
-            size: theme::UI_FONT_SIZE,
-            line_height: 1.3,
-        },
-        bench: None,
-        bench_pending: bench,
-        started: false,
-        report: Vec::new(),
-        ime_rect: Rect::default(),
-    };
-
     if headless {
-        headless_bench(&mut view);
+        bench::run(view, scan_ms);
         return;
     }
+    let ui = build_ui(view);
+    if verify {
+        let ok = verify::run(ui.tree, ui.project);
+        std::process::exit(if ok { 0 } else { 1 });
+    }
+    let delegate = Delegate {
+        project: ui.project,
+        path_label: ui.path_label,
+        info_label: ui.info_label,
+        focused_once: false,
+    };
     oxide_ui::run(
-        view,
+        KitWindow::new("OxIDE project tree", ui.tree, delegate),
         HostOptions {
-            title: "OxIDE UI spike".into(),
+            title: "OxIDE project tree".into(),
             size: (1280.0, 900.0),
             background: theme::BG,
             snapshot,
         },
     );
+}
+
+/// Offscreen rendering shared by the bench and the verifier.
+struct Offscreen {
+    gpu: oxide_render::GpuContext,
+    renderer: oxide_render::Renderer,
+    text: oxide_render::TextSystem,
+    scene: oxide_render::Scene,
+}
+
+impl Offscreen {
+    fn new() -> Self {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let gpu = pollster::block_on(oxide_render::GpuContext::new(instance, None));
+        let text = oxide_render::TextSystem::new();
+        let renderer = oxide_render::Renderer::new(&gpu, wgpu::TextureFormat::Bgra8Unorm, &text);
+        Self {
+            gpu,
+            renderer,
+            text,
+            scene: oxide_render::Scene::new(2.0),
+        }
+    }
+
+    /// Paint the tree's damage into `target`, applying blits first, exactly
+    /// as the host does. Returns the damage (None = full) and blit count.
+    fn paint_into(
+        &mut self,
+        tree: &mut WidgetTree,
+        logical: (f32, f32),
+        target: &wgpu::Texture,
+        view: &wgpu::TextureView,
+        scratch: &wgpu::Texture,
+    ) -> (Option<Vec<Rect>>, usize) {
+        let s = 2.0f32;
+        let px = (target.width(), target.height());
+        tree.layout(logical, s, &mut self.text);
+        self.scene.clear(s);
+        let damage = tree.paint(&mut self.scene, &mut self.text);
+        let blits = tree.take_blits();
+        let to_px = |r: Rect, round: bool| {
+            let f = |v: f32, up: bool| {
+                if round {
+                    (v * s).round()
+                } else if up {
+                    (v * s).ceil()
+                } else {
+                    (v * s).floor()
+                }
+            };
+            let (x0, y0, x1, y1) = (
+                f(r.x, false),
+                f(r.y, false),
+                f(r.x + r.w, true),
+                f(r.y + r.h, true),
+            );
+            [x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32]
+        };
+        if damage.is_some() {
+            for b in &blits {
+                self.renderer.blit(
+                    &self.gpu,
+                    target,
+                    scratch,
+                    to_px(b.rect, true),
+                    (b.dx * s).round() as i32,
+                    (b.dy * s).round() as i32,
+                );
+            }
+        }
+        let scissors: Option<Vec<[u32; 4]>> = damage
+            .as_ref()
+            .map(|rects| rects.iter().map(|r| to_px(*r, false)).collect());
+        self.renderer.render_region(
+            &self.gpu,
+            &self.scene,
+            &mut self.text,
+            view,
+            px,
+            damage.is_none().then_some(theme::BG),
+            scissors.as_deref(),
+        );
+        self.gpu
+            .device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("poll");
+        (damage, blits.len())
+    }
+}
+
+mod bench {
+    use super::*;
+
+    /// Headless: the tree alone at window height, scrolled 50 px per frame
+    /// (blits) and speed-searched, timing CPU+GPU per frame.
+    pub fn run(view: TreeView, scan_ms: f32) {
+        let mut off = Offscreen::new();
+        let mut tree = WidgetTree::new();
+        let id = tree.add(view);
+        tree.set_root(id);
+        tree.set_focus(Some(id));
+        let logical = (340.0, 900.0);
+        let (target, tview) = off.renderer.create_target(&off.gpu, (680, 1800));
+        let (scratch, _) = off.renderer.create_target(&off.gpu, (680, 1800));
+
+        let t = Instant::now();
+        tree.get_mut::<TreeView>(id).unwrap().expand_all();
+        let expand = t.elapsed().as_secs_f32() * 1000.0;
+        off.paint_into(&mut tree, logical, &target, &tview, &scratch);
+
+        let mut total = Vec::new();
+        for _ in 0..720 {
+            let t = Instant::now();
+            tree.scroll((100.0, 400.0), 0.0, 50.0, true);
+            off.paint_into(&mut tree, logical, &target, &tview, &scratch);
+            total.push(t.elapsed().as_secs_f32() * 1000.0);
+        }
+        let g = Summary::of(&total[20..]);
+
+        let mut per_key = Vec::new();
+        for c in "mod.rs".chars() {
+            let t = Instant::now();
+            tree.key_event(&oxide_ui::kit::Event::Ime(winit::event::Ime::Commit(
+                c.to_string(),
+            )));
+            per_key.push(t.elapsed().as_secs_f32() * 1000.0);
+        }
+        let k = Summary::of(&per_key);
+        let rows = tree.get_mut_quiet::<TreeView>(id).unwrap().row_count();
+        println!("== ui-spike headless bench ==");
+        println!("tree: {rows} rows (scan {scan_ms:.0} ms) · expand all {expand:.1} ms");
+        println!(
+            "scroll 50 px/frame, 700 frames (blit + exposed strip): cpu+gpu p50 {:.2} p99 {:.2} max {:.2} ms",
+            g.p50, g.p99, g.max
+        );
+        println!(
+            "speed-search keystroke (with a match): mean {:.3} max {:.3} ms",
+            k.mean, k.max
+        );
+    }
+}
+
+mod verify {
+    use super::*;
+    use oxide_ui::kit::Event;
+    use oxide_ui::tree::{INDENT, ROW_HEIGHT};
+    use winit::event::{Ime, MouseButton};
+
+    /// Each interaction's partial repaint (with blits) must match a full
+    /// repaint pixel for pixel.
+    pub fn run(mut tree: WidgetTree, project: WidgetId) -> bool {
+        let mut off = Offscreen::new();
+        let logical = (1280.0, 900.0);
+        let px = (2560, 1800);
+        let (inc, inc_view) = off.renderer.create_target(&off.gpu, px);
+        let (reference, ref_view) = off.renderer.create_target(&off.gpu, px);
+        let (scratch, _) = off.renderer.create_target(&off.gpu, px);
+        tree.set_focus(Some(project));
+        off.paint_into(&mut tree, logical, &inc, &inc_view, &scratch);
+        let pf = tree.frame(project);
+        let row_y = move |row: f32| pf.y + (row + 0.5) * ROW_HEIGHT;
+        let arrow_x = move |depth: f32| pf.x + 8.0 + depth * INDENT + 4.0;
+
+        type Step = Box<dyn Fn(&mut WidgetTree)>;
+        let click = |x: f32, y: f32, n: u8| -> Step {
+            Box::new(move |t: &mut WidgetTree| {
+                t.mouse_down((x, y), MouseButton::Left, n);
+                t.mouse_up((x, y), MouseButton::Left);
+            })
+        };
+        let steps: Vec<(&str, Step)> = vec![
+            ("select row 5", click(pf.x + 120.0, row_y(5.0), 1)),
+            ("expand row 3 (arrow)", click(arrow_x(1.0), row_y(3.0), 1)),
+            ("select row 9", click(pf.x + 160.0, row_y(9.0), 1)),
+            (
+                "scroll down 4.4 rows",
+                Box::new(move |t: &mut WidgetTree| {
+                    t.scroll((pf.x + 100.0, row_y(10.0)), 0.0, 4.4 * ROW_HEIGHT, true);
+                }),
+            ),
+            (
+                "scroll up 1.7 rows",
+                Box::new(move |t: &mut WidgetTree| {
+                    t.scroll((pf.x + 100.0, row_y(10.0)), 0.0, -1.7 * ROW_HEIGHT, true);
+                }),
+            ),
+            (
+                "collapse via double-click",
+                click(pf.x + 160.0, row_y(1.0), 2),
+            ),
+            (
+                "speed search \"car\"",
+                Box::new(|t: &mut WidgetTree| {
+                    t.key_event(&Event::Ime(Ime::Commit("car".into())));
+                }),
+            ),
+            (
+                "speed search \"cargo\"",
+                Box::new(|t: &mut WidgetTree| {
+                    t.key_event(&Event::Ime(Ime::Commit("go".into())));
+                }),
+            ),
+        ];
+
+        let mut ok = true;
+        println!("== ui-spike partial-redraw verification ==");
+        for (name, step) in steps {
+            step(&mut tree);
+            let (damage, blits) = off.paint_into(&mut tree, logical, &inc, &inc_view, &scratch);
+            tree.invalidate_all();
+            off.paint_into(&mut tree, logical, &reference, &ref_view, &scratch);
+            let a = off.renderer.read_texture(&off.gpu, &inc);
+            let b = off.renderer.read_texture(&off.gpu, &reference);
+            let differing = a
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(b.as_chunks::<4>().0)
+                .filter(|(p, q)| p.iter().zip(q.iter()).any(|(x, y)| x.abs_diff(*y) > 1))
+                .count();
+            let area = match &damage {
+                None => 100.0,
+                Some(r) => {
+                    r.iter().map(|r| r.w * r.h).sum::<f32>() / (logical.0 * logical.1) * 100.0
+                }
+            };
+            println!(
+                "{name:<28} repainted {area:>5.1}%{} · {differing} differing pixels",
+                if blits > 0 {
+                    format!(" + {blits} blit(s)")
+                } else {
+                    String::new()
+                }
+            );
+            ok &= differing == 0;
+        }
+        ok
+    }
 }

@@ -33,6 +33,9 @@ pub struct WidgetTree {
     free: Vec<u32>,
     root: Option<WidgetId>,
     taffy: TaffyTree<WidgetId>,
+    /// Layout node for the window itself; the root widget fills it, like an
+    /// `NSWindow`'s content view.
+    window_node: taffy::NodeId,
     pub(crate) scale: f32,
     pub(crate) modifiers: ModifiersState,
     pub(crate) focus: Option<WidgetId>,
@@ -84,11 +87,16 @@ fn contains(r: &Rect, (x, y): (f32, f32)) -> bool {
 
 impl WidgetTree {
     pub fn new() -> Self {
+        let mut taffy = TaffyTree::new();
+        let window_node = taffy
+            .new_leaf(taffy::Style::default())
+            .expect("taffy window node");
         Self {
             slots: Vec::new(),
             free: Vec::new(),
             root: None,
-            taffy: TaffyTree::new(),
+            taffy,
+            window_node,
             scale: 1.0,
             modifiers: ModifiersState::empty(),
             focus: None,
@@ -178,6 +186,9 @@ impl WidgetTree {
     }
 
     pub fn set_root(&mut self, root: WidgetId) {
+        if let Some(layout) = self.node(root).map(|n| n.layout) {
+            let _ = self.taffy.set_children(self.window_node, &[layout]);
+        }
         self.root = Some(root);
         self.full_redraw = true;
         self.needs_layout = true;
@@ -247,6 +258,11 @@ impl WidgetTree {
 
     pub fn focused(&self) -> Option<WidgetId> {
         self.focus
+    }
+
+    /// Keyboard modifiers currently held.
+    pub fn modifiers(&self) -> ModifiersState {
+        self.modifiers
     }
 
     // ── Damage ──────────────────────────────────────────────────────────
@@ -359,17 +375,28 @@ impl WidgetTree {
                 let _ = self.taffy.set_style(node.layout, w.style());
             }
         }
+        // The root fills the window node, whatever its own size says.
         let root_layout = self.node(root).unwrap().layout;
         let mut root_style = self.taffy.style(root_layout).cloned().unwrap_or_default();
         root_style.size = taffy::Size {
-            width: taffy::Dimension::length(size.0),
-            height: taffy::Dimension::length(size.1),
+            width: taffy::Dimension::percent(1.0),
+            height: taffy::Dimension::percent(1.0),
         };
         let _ = self.taffy.set_style(root_layout, root_style);
+        let _ = self.taffy.set_style(
+            self.window_node,
+            taffy::Style {
+                size: taffy::Size {
+                    width: taffy::Dimension::length(size.0),
+                    height: taffy::Dimension::length(size.1),
+                },
+                ..Default::default()
+            },
+        );
 
         let slots = &mut self.slots;
         let _ = self.taffy.compute_layout_with_measure(
-            root_layout,
+            self.window_node,
             taffy::Size {
                 width: AvailableSpace::Definite(size.0),
                 height: AvailableSpace::Definite(size.1),
@@ -827,6 +854,7 @@ impl WidgetTree {
         let mut cx = AccessCx {
             node: &mut ak,
             scale: self.scale,
+            bounds: frame,
             id,
             virtual_children: Vec::new(),
             focus_virtual: None,
@@ -980,6 +1008,23 @@ mod tests {
             log,
             text,
         }
+    }
+
+    #[test]
+    fn leaf_root_gets_window_size() {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Probe {
+            name: "root",
+            size: Some((10.0, 10.0)),
+            focusable: false,
+            handles: false,
+            log,
+        });
+        tree.set_root(root);
+        let mut text = TextSystem::new();
+        tree.layout((200.0, 400.0), 1.0, &mut text);
+        assert_eq!(tree.frame(root), Rect::new(0.0, 0.0, 200.0, 400.0));
     }
 
     #[test]

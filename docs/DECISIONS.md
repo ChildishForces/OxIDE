@@ -429,6 +429,28 @@ The result is **0 differing pixels of 3.6M**. Damage was 4 rects covering **4.5%
 
 - **Still a full repaint:** multi-line pastes and undo of them fall back to repainting from the edit down.
 
+### D-051 · The project tree is a `kit` widget; the root widget fills an internal window node
+- **The port:** `oxide_ui::tree::TreeView` now implements `kit::Widget`, and `ui-spike` runs it in a `KitWindow`. The window has a split view, a detail pane kept current by the delegate, a status bar, and Cmd+E / Cmd+Shift+E as delegate shortcuts. The data model, matching and speed search are unchanged.
+- **Damage:**
+  - selection: two rows;
+  - scroll: blit;
+  - expand/collapse: from the toggled row down. It's a discrete action, so simpler beats a blit there.
+  - speed search: the tree, since highlights change on every visible row.
+- **Verified** by `ui-spike --verify-partial`, 8 steps, all pixel-identical. In window terms:
+
+| Step | Repainted |
+|---|---|
+| Select | 1.3% |
+| Scroll | 1–3% + blit |
+| Expand / collapse | about 24% |
+| Search | about 26%, the whole tree pane |
+
+- **Headless:** scrolling 116k rows costs 0.23 ms per frame CPU+GPU (p50).
+- **Framework bug found:** a root widget with no children got a zero-size frame, because taffy doesn't apply the root override to a leaf. The tree now has an internal window layout node that the root widget fills, like `NSWindow`'s content view. Covered by `leaf_root_gets_window_size`.
+- **API changes:**
+  - `AccessCx` now carries the widget's `bounds`, so accessibility doesn't depend on a previous draw;
+  - `TextInput::paint` takes a scene and text system instead of the host's `PaintCx`, so `kit` widgets can use it.
+
 ---
 
 ## Plugins (spike 5)
@@ -557,7 +579,8 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - [ ] Energy measurement with powermetrics (needs sudo), then remove the full back-buffer copy (D-047)
 - [x] Port the editor onto `kit` (D-049)
 - [x] Blit scrolling (D-050)
-- [ ] Overlays/popups, port the project tree onto `kit`
+- [x] Port the project tree onto `kit` (D-051)
+- [ ] Overlays/popups as `kit` layers; a scroll-view container; the SwiftUI-style declarative layer
 - [x] Caret blink with timed wakeups (D-040)
 - [x] RGBA atlas for color emoji; atlas overflow handling (D-019)
 - [ ] Longer soak bench to explain sporadic dropped frames
