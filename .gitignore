@@ -1,2 +1,5 @@
 /target
 .DS_Store
+
+# Fixture build output
+fixtures/*/target/

@@ -2,9 +2,12 @@
 //! the `ra_ap_*` crates and measure what an editor needs.
 //!
 //! ```text
-//! ra-spike [WORKSPACE_DIR] [FILE_IN_IT]
+//! ra-spike [WORKSPACE_DIR] [FILE_IN_IT] [COMPLETE_AFTER]
 //! ```
-//! Defaults to this repository and `crates/oxide-editor/src/lib.rs`.
+//! Defaults to this repository, `crates/oxide-editor/src/lib.rs` and
+//! completing after `self.` (in the first `self.buffer.`). `COMPLETE_AFTER`
+//! is text in the file: completion is requested right after its first
+//! occurrence. E.g. `fixtures/axum-service src/routes/todos.rs "state."`.
 //! Measures: workspace load (cargo metadata, sysroot, VFS), cache priming,
 //! diagnostics (cold, warm), completion after `self.`, an edit followed by
 //! diagnostics and completion (what typing costs), and resident memory.
@@ -78,6 +81,7 @@ fn main() {
     let file_rel = args
         .next()
         .unwrap_or_else(|| "crates/oxide-editor/src/lib.rs".into());
+    let anchor = args.next();
     println!("== ra-spike: rust-analyzer 0.0.358 in-process ==");
     println!("rss at start: {:.0} MB", rss_mb());
 
@@ -156,7 +160,14 @@ fn main() {
     );
 
     // ── Diagnostics ─────────────────────────────────────────────────────
-    let diag_config = DiagnosticsConfig::test_sample();
+    // rust-analyzer's defaults: experimental diagnostics off
+    // (`rust-analyzer.diagnostics.experimental.enable = false`). The test
+    // sample turns them on, and they report false errors on axum handlers
+    // (D-064). RA_SPIKE_EXPERIMENTAL=1 turns them back on.
+    let diag_config = DiagnosticsConfig {
+        disable_experimental: std::env::var_os("RA_SPIKE_EXPERIMENTAL").is_none(),
+        ..DiagnosticsConfig::test_sample()
+    };
     let diagnostics = |host: &AnalysisHost, file_id: FileId| {
         let a = host.analysis();
         let t = Instant::now();
@@ -186,10 +197,19 @@ fn main() {
 
     // ── Completion after `self.` ────────────────────────────────────────
     let text = host.analysis().file_text(file_id).unwrap().to_string();
-    let at = text
-        .find("self.buffer.")
-        .expect("a `self.buffer.` in the file")
-        + "self.".len();
+    let at = match &anchor {
+        Some(a) => {
+            text.find(a.as_str())
+                .expect("COMPLETE_AFTER occurs in the file")
+                + a.len()
+        }
+        None => {
+            text.find("self.buffer.")
+                .expect("a `self.buffer.` in the file")
+                + "self.".len()
+        }
+    };
+    let what = anchor.clone().unwrap_or_else(|| "self.".into());
     let completion = |host: &AnalysisHost, file_id: FileId, offset: usize| {
         let a = host.analysis();
         let config = completion_config();
@@ -209,13 +229,16 @@ fn main() {
     };
     let (cold, items) = completion(&host, file_id, at);
     let (warm, _) = completion(&host, file_id, at);
-    let sample: Vec<String> = items
+    // rust-analyzer returns items unsorted; clients sort by relevance.
+    let mut ranked: Vec<_> = items.iter().collect();
+    ranked.sort_by_key(|i| std::cmp::Reverse(i.relevance.score()));
+    let sample: Vec<String> = ranked
         .iter()
         .take(6)
         .map(|i| i.label.primary.to_string())
         .collect();
     println!(
-        "completion after `self.`: cold {cold:.1} ms, warm {warm:.2} ms ({} items: {}…)",
+        "completion after `{what}`: cold {cold:.1} ms, warm {warm:.2} ms ({} items: {}…)",
         items.len(),
         sample.join(", ")
     );

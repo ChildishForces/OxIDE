@@ -40,6 +40,7 @@ These rules apply to anyone (human or agent) working in this repo.
 | `spikes/` | Experiments that measure and verify things. Each has a README |
 | `plugins/` | WASM plugins, built for `wasm32-wasip2` in their own workspaces (excluded from the main workspace) |
 | `wit/` | The plugin interface (`oxide:plugin`) |
+| `fixtures/` | Sample projects to measure against (e.g. `axum-service`), each its own Cargo workspace, excluded from ours |
 | `docs/` | `DECISIONS.md`, `adr/`, and how-it-works docs |
 
 **Keep the how-it-works docs current when you change the code they describe:**

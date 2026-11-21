@@ -4,9 +4,11 @@ Loads a Cargo workspace through the `ra_ap_*` crates (rust-analyzer 0.0.358) and
 
 ```sh
 cargo run --release -p ra-spike                       # this repo, crates/oxide-editor/src/lib.rs
-cargo run --release -p ra-spike -- DIR FILE_IN_DIR     # another workspace
-RA_SPIKE_VERBOSE=1   # load/priming progress and the diagnostics found
-RA_SPIKE_NO_PRIME=1  # skip priming (queries compute on demand)
+cargo run --release -p ra-spike -- fixtures/axum-service src/routes/todos.rs "state."   # a typical service (D-064)
+cargo run --release -p ra-spike -- DIR FILE_IN_DIR [COMPLETE_AFTER]                      # any workspace
+RA_SPIKE_VERBOSE=1       # load/priming progress and the diagnostics found
+RA_SPIKE_NO_PRIME=1      # skip priming (queries compute on demand)
+RA_SPIKE_EXPERIMENTAL=1  # enable rust-analyzer's experimental diagnostics (off by default, as in rust-analyzer)
 ```
 
 - Needs Rust **1.98** (`ra_ap_*` track the latest stable), so this crate declares its own `rust-version`.

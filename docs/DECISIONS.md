@@ -704,6 +704,40 @@ The result is **0 differing pixels of 3.6M**. Damage was 4 rects covering **4.5%
   - measure on a typical mid-size project, not one that depends on wgpu + wasmtime.
 - **Next:** wire this into `editor-spike` on the analysis thread: real rust-analyzer squiggles and completion in our editor, priming in the background with an "indexing" status.
 
+### D-064 · rust-analyzer on a typical project (an Axum service), and why in-process
+- **Fixture (Chris's suggestion):** `fixtures/axum-service`. It's a small but realistic todo API: axum 0.8, tokio, serde, tower-http (trace, CORS), tracing, uuid and thiserror; routes, extractors, an error type implementing `IntoResponse`, and shared state. It's its own Cargo workspace, excluded from ours, with a committed `Cargo.lock`; `cargo check` is clean.
+- **Results** (three runs each, ranges shown):
+
+  | | Axum service (90 crates, 5.7k files) | OxIDE repo (450 crates, 15.5k files) |
+  |---|---|---|
+  | Load | 0.39–0.41 s | 0.6–1.0 s |
+  | Prime (16 threads) | 1.7 s | 3.1–3.2 s |
+  | Diagnostics, cold / warm | 28–30 ms / 0.07 ms | 49–54 ms / ~1 ms |
+  | Completion, cold / warm | 17–21 ms / 4.0–4.5 ms | 15–17 ms / 5.8–6.2 ms |
+  | Typing: apply / diagnostics | 0.01–0.05 ms / 0.4–2.1 ms (first edit 21 ms) | 0.07–0.13 ms / 5–10 ms |
+  | Typing: completion | 5.6–7.9 ms | 7.4–14 ms |
+  | Resident memory | **~950 MB** | 3.5–3.6 GB |
+
+  - Completion after `state.`, ranked by `relevance.score()`, gives `list, to_owned, get, create, update, delete`: `AppState`'s own methods first. rust-analyzer returns items unsorted, so our popup must sort by relevance.
+  - The memory on a typical service is under 1 GB. The 3.5 GB was this repo's unusually heavy dependencies (wgpu, wasmtime, …).
+- **False errors with experimental diagnostics:**
+  - with `DiagnosticsConfig::test_sample()` (experimental diagnostics **on**), rust-analyzer reported **8 hard errors** on the axum handlers ("E0277 `Handler<{unknown}, AppState>` is not satisfied", "E0282 type annotations needed") on code that compiles;
+  - with rust-analyzer's real default, `diagnostics.experimental.enable = false`, there are none. The edit's deliberate type error is still found;
+  - **so we use rust-analyzer's defaults,** and treat experimental diagnostics as opt-in, as rust-analyzer does. (This also explains why rust-analyzer ships with them off.)
+- **Why run rust-analyzer in-process rather than as an LSP server (Chris asked):**
+  - **Benefits:**
+    1. **We get the semantic model itself, not just LSP's fixed requests.** `hir` gives resolved items, types, trait impls and `Semantics` over the syntax tree. IntelliJ-grade refactorings, inspections and structural search (PLAN §2.6, ADR 0004) need this, and LSP can't express it. This is the main reason.
+    2. **One source of truth for text.** Edits go straight from our buffer into `apply_change`, with no `didChange` sync, version races or a second VFS. Diagnostics are always for the text we're showing.
+    3. **Shared scheduling and cancellation.** It runs on our analysis thread and worker pool, with salsa snapshot cancellation (D-032/D-033). A keystroke cancels stale work immediately instead of sending a `$/cancelRequest` message.
+    4. **No serialization.** A 98-item completion list or a file's semantic tokens are Rust values, not JSON. That's small per request but adds up for highlighting and inlay hints on every scroll.
+    5. **One process to manage:** a single file watcher and memory budget, no server lifecycle or restarts, and it works offline with no separate install. (Proc macros still run in the toolchain's proc-macro server, as in rust-analyzer.)
+  - **Costs:**
+    1. **No crash isolation.** A panic inside rust-analyzer can be caught per request (`catch_unwind`; `Cancelled` already is), but a stack overflow or abort kills the IDE.
+    2. **Its memory is our memory:** ~1 GB on a typical project.
+    3. **API churn:** weekly breaking `ra_ap_*` releases. Upgrades are our job, and users can't pick a rust-analyzer version.
+    4. **Rust 1.98 MSRV and a 41 s clean build** for the `ra_ap_*` tree.
+  - **Recommendation:** in-process, behind a narrow internal boundary (an "analysis backend" trait used by the editor). If crashes or memory become a problem, the backend can move into an OxIDE helper process speaking our own protocol. That keeps benefits 1, 2 and 4, unlike falling back to plain LSP. LSP stays the route for other languages (PLAN §2.6).
+
 ---
 
 ## Plugins (spike 5)
