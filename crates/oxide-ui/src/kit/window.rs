@@ -40,6 +40,13 @@ pub trait WindowDelegate: 'static {
         false
     }
 
+    /// Called every frame while anything animates. Return true to keep
+    /// frames coming (e.g. a benchmark driving input).
+    fn update(&mut self, tree: &mut WidgetTree, cx: &mut Cx, dt: f32) -> bool {
+        let _ = (tree, cx, dt);
+        false
+    }
+
     /// Called once per frame before drawing (e.g. refresh a status bar).
     fn will_draw(&mut self, tree: &mut WidgetTree, cx: &Cx) {
         let _ = (tree, cx);
@@ -202,7 +209,8 @@ impl<D: WindowDelegate> View for KitWindow<D> {
             ));
             self.validate_menu();
         }
-        let animating = self.tree.update(dt);
+        let driving = self.delegate.update(&mut self.tree, cx, dt);
+        let animating = self.tree.update(dt) || driving;
         super::view::flush(&mut self.tree);
         self.sync_ime(cx);
         if self.tree.take_accessibility_dirty() {

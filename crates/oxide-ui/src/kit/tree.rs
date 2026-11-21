@@ -225,6 +225,17 @@ impl WidgetTree {
         self.a11y_dirty = true;
     }
 
+    /// Call `id`'s `update` every frame until it returns false (an
+    /// animation started from outside an event).
+    pub fn start_animation(&mut self, id: WidgetId) {
+        self.animating.insert(id);
+    }
+
+    /// Re-run layout before the next paint.
+    pub fn set_needs_layout(&mut self) {
+        self.needs_layout = true;
+    }
+
     pub fn set_root(&mut self, root: WidgetId) {
         if let Some(layout) = self.node(root).map(|n| n.layout) {
             let _ = self.taffy.set_children(self.window_node, &[layout]);

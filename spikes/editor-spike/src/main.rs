@@ -3,8 +3,11 @@
 //! three tiers: UI thread → analysis thread → worker pool).
 //!
 //! ```text
-//! editor-spike [FILE] [--snapshot out.png] [--verify-partial]
+//! editor-spike [FILE] [--snapshot out.png] [--verify-partial] [--bench-slide SECS]
 //! ```
+//! ⌘1 slides the Project tool window in and out. `--bench-slide` opens a
+//! 100k-line file and scrolls it every frame while the tool window slides
+//! in and out every 0.75 s, then prints frame timings (PLAN §2.7).
 //! With no FILE, opens a demo module inside a generated 400-file workspace
 //! (so calls like `f12_3(...)` resolve across files).
 
@@ -20,8 +23,13 @@ use core_spike::db::{Db, RootDatabase, SourceFile, diagnostics};
 use oxide_editor::{EditorDiagnostic, EditorView, highlight};
 use oxide_render::Rect;
 use oxide_ui::kit::taffy::{AlignItems, Dimension, FlexDirection, LengthPercentage, Style};
-use oxide_ui::kit::widgets::{Label, Panel, Popup, PopupItem, PopupList};
-use oxide_ui::kit::{KitWindow, OverlayOptions, WidgetId, WidgetTree, WindowDelegate};
+use oxide_ui::kit::widgets::{
+    Label, Panel, Popup, PopupItem, PopupList, is_leading_visible, set_leading_visible, split_view,
+};
+use oxide_ui::kit::{
+    Action, KitWindow, OverlayOptions, WidgetId, WidgetTree, WindowDelegate, actions,
+};
+use oxide_ui::tree::{FileTree, TreeView};
 use oxide_ui::{Cx, HostOptions, Waker, theme};
 use rayon::prelude::*;
 use salsa::{Cancelled, Setter};
@@ -150,8 +158,31 @@ fn analysis_thread(
 
 /// Window delegate: bridges the editor widget and the analysis thread, and
 /// keeps the status bar current.
+/// `--bench-slide`: scroll the editor every frame while the Project tool
+/// window slides in and out (PLAN §2.7's Phase 0 animation test).
+struct SlideBench {
+    start: Instant,
+    secs: f32,
+    last_toggle: Instant,
+    toggles: u32,
+    /// Px per second.
+    speed: f32,
+    direction: f32,
+    /// Frames already recorded when the bench started.
+    skip: usize,
+    /// Frames recorded when the warm-up ended (`usize::MAX` until then).
+    measured_from: usize,
+}
+
+/// The window is still activating for about a second after launch (the
+/// first frames wait for the compositor); measure after this.
+const WARMUP: f32 = 1.5;
+
 struct Demo {
     editor: WidgetId,
+    split: WidgetId,
+    project: WidgetId,
+    bench: Option<SlideBench>,
     status_left: WidgetId,
     status_right: WidgetId,
     edits: Sender<Edit>,
@@ -390,6 +421,111 @@ impl Demo {
 }
 
 impl WindowDelegate for Demo {
+    fn perform_action(&mut self, tree: &mut WidgetTree, _cx: &mut Cx, action: &Action) -> bool {
+        if *action == actions::PROJECT_TOOL_WINDOW {
+            // IntelliJ's ⌘1: show and focus the tool window; if it's
+            // already focused, hide it and return focus to the editor.
+            let visible = is_leading_visible(tree, self.split);
+            if visible && tree.focused() == Some(self.project) {
+                set_leading_visible(tree, self.split, false, true);
+                tree.set_focus(Some(self.editor));
+            } else {
+                if !visible {
+                    set_leading_visible(tree, self.split, true, true);
+                }
+                tree.set_focus(Some(self.project));
+            }
+            return true;
+        }
+        false
+    }
+
+    fn validate_action(&self, action: &Action) -> bool {
+        *action == actions::PROJECT_TOOL_WINDOW
+    }
+
+    fn update(&mut self, tree: &mut WidgetTree, cx: &mut Cx, dt: f32) -> bool {
+        let Some(b) = self.bench.as_mut() else {
+            return false;
+        };
+        if b.skip == usize::MAX {
+            // A window launched from a shell isn't considered visible
+            // until focused (CLAUDE.md, environment gotchas).
+            cx.window.focus_window();
+            b.skip = cx.timer.intervals.len();
+            if std::env::var_os("OXIDE_TRACE_STALLS").is_some() {
+                eprintln!("bench starts");
+            }
+            b.start = Instant::now();
+            b.last_toggle = b.start;
+        }
+        // Scroll the editor through the real event path (blits); turn
+        // round at either end.
+        let f = tree.frame(self.editor);
+        if f.w > 0.0 {
+            let pos = (f.x + f.w / 2.0, f.y + f.h / 2.0);
+            let scroll_y = |t: &mut WidgetTree| {
+                t.get_mut_quiet::<EditorView>(self.editor)
+                    .map(|e| e.scroll_y)
+            };
+            let before = scroll_y(tree);
+            tree.scroll(pos, 0.0, b.speed * b.direction * dt.min(0.05), true);
+            if scroll_y(tree) == before {
+                b.direction = -b.direction;
+            }
+        }
+        if dt > 0.025 && std::env::var_os("OXIDE_TRACE_STALLS").is_some() {
+            eprintln!(
+                "gap at {:.2} s into the bench: {:.1} ms since the last frame",
+                b.start.elapsed().as_secs_f32(),
+                dt * 1000.0
+            );
+        }
+        if b.last_toggle.elapsed().as_secs_f32() >= 0.75 {
+            b.last_toggle = Instant::now();
+            b.toggles += 1;
+            let visible = is_leading_visible(tree, self.split);
+            set_leading_visible(tree, self.split, !visible, true);
+        }
+        if b.measured_from == usize::MAX && b.start.elapsed().as_secs_f32() >= WARMUP {
+            b.measured_from = cx.timer.intervals.len();
+        }
+        if b.start.elapsed().as_secs_f32() >= b.secs + WARMUP {
+            let warm = &cx.timer.intervals[b.skip.min(b.measured_from)..b.measured_from];
+            println!(
+                "warm-up ({WARMUP} s after launch, excluded): {} frames, {} dropped, longest {:.1} ms",
+                warm.len(),
+                oxide_ui::stats::dropped_frames(warm, cx.refresh_ms),
+                warm.iter().copied().fold(0.0, f32::max)
+            );
+            let iv = &cx.timer.intervals[b.measured_from..];
+            let cpu = &cx.timer.cpu[b.measured_from.min(cx.timer.cpu.len())..];
+            let (i, c) = (
+                oxide_ui::stats::Summary::of(iv),
+                oxide_ui::stats::Summary::of(cpu),
+            );
+            println!(
+                "== editor-spike slide bench ({:.0} s, {} toggles) ==",
+                b.secs, b.toggles
+            );
+            println!(
+                "frames {}  ·  interval p50 {:.2} p99 {:.2} max {:.2} ms  ·  refresh {:.2} ms",
+                i.count, i.p50, i.p99, i.max, cx.refresh_ms
+            );
+            println!(
+                "dropped (> 1.5× refresh): {}",
+                oxide_ui::stats::dropped_frames(iv, cx.refresh_ms)
+            );
+            println!(
+                "CPU per frame: mean {:.2} p50 {:.2} p95 {:.2} p99 {:.2} max {:.2} ms",
+                c.mean, c.p50, c.p95, c.p99, c.max
+            );
+            cx.exit();
+            return false;
+        }
+        true
+    }
+
     fn will_draw(&mut self, tree: &mut WidgetTree, cx: &Cx) {
         if let Some((db, file, rx, tx)) = self.pending_start.take() {
             let waker = cx.waker();
@@ -440,11 +576,13 @@ impl WindowDelegate for Demo {
 struct Ui {
     tree: WidgetTree,
     editor: WidgetId,
+    split: WidgetId,
+    project: WidgetId,
     status_left: WidgetId,
     status_right: WidgetId,
 }
 
-fn build_ui(editor: EditorView) -> Ui {
+fn build_ui(editor: EditorView, project: FileTree) -> Ui {
     let pad = |h: f32, v: f32| oxide_ui::kit::taffy::Rect {
         left: LengthPercentage::length(h),
         right: LengthPercentage::length(h),
@@ -460,7 +598,22 @@ fn build_ui(editor: EditorView) -> Ui {
         .background(theme::BG),
     );
     tree.set_root(root);
-    let editor = tree.add_child(root, editor);
+    // Project tool window | editor (⌘1 slides the tool window).
+    let content = tree.add_child(
+        root,
+        Panel::new(Style {
+            flex_direction: FlexDirection::Row,
+            flex_grow: 1.0,
+            min_size: oxide_ui::kit::taffy::Size {
+                width: oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0),
+                height: oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0),
+            },
+            ..Default::default()
+        }),
+    );
+    let project = tree.add(TreeView::new(project));
+    let editor = tree.add(editor);
+    let split = split_view(&mut tree, content, project, editor, 260.0, 120.0);
     let status = tree.add_child(
         root,
         Panel::new(Style {
@@ -492,6 +645,8 @@ fn build_ui(editor: EditorView) -> Ui {
     Ui {
         tree,
         editor,
+        split,
+        project,
         status_left,
         status_right,
     }
@@ -501,11 +656,15 @@ fn main() {
     let mut path = None;
     let mut snapshot = None;
     let mut verify = false;
+    let mut bench_secs: Option<f32> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--snapshot" => snapshot = args.next().map(PathBuf::from),
             "--verify-partial" => verify = true,
+            "--bench-slide" => {
+                bench_secs = Some(args.next().and_then(|s| s.parse().ok()).unwrap_or(10.0))
+            }
             _ => path = Some(PathBuf::from(a)),
         }
     }
@@ -516,18 +675,40 @@ fn main() {
             eprintln!("can't read {}: {e}", p.display());
             std::process::exit(1)
         }),
+        None if bench_secs.is_some() => {
+            // 100k lines: the generated workspace, repeated.
+            let mut t = String::new();
+            let mut i = 0;
+            while t.lines().count() < 100_000 {
+                t.push_str(&files[i % files.len()].1);
+                i += 1;
+            }
+            t
+        }
         None => format!("{DEMO_HEADER}{}", files[0].1),
     };
     files[0].1 = text.clone();
 
     let mut editor = EditorView::new(&text, path.clone(), Box::new(highlight::rust_like));
     // Start with the caret on the first function, below the header.
-    if path.is_none() {
+    if path.is_none() && bench_secs.is_none() {
         let line = DEMO_HEADER.lines().count() + 3;
         let at = editor.buffer.line_col_to_char(line, 4);
         editor.buffer.set_caret(at, false);
     }
-    let ui = build_ui(editor);
+    // The Project tool window shows the current directory, without the
+    // folders IntelliJ excludes by default.
+    let t0 = Instant::now();
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let project = FileTree::scan_with(&cwd, &["target", ".git"])
+        .unwrap_or_else(|_| FileTree::scan_with(std::path::Path::new("."), &[]).expect("scan"));
+    eprintln!(
+        "project: {} entries scanned in {:.1} ms; {} lines in the editor",
+        project.nodes.len(),
+        t0.elapsed().as_secs_f32() * 1000.0,
+        text.lines().count()
+    );
+    let ui = build_ui(editor, project);
     if verify {
         let ok = verify::run(ui.tree, ui.editor);
         std::process::exit(if ok { 0 } else { 1 });
@@ -539,6 +720,18 @@ fn main() {
     let (result_tx, result_rx) = mpsc::channel();
     let demo = Demo {
         editor: ui.editor,
+        split: ui.split,
+        project: ui.project,
+        bench: bench_secs.map(|secs| SlideBench {
+            start: Instant::now(),
+            secs,
+            last_toggle: Instant::now(),
+            toggles: 0,
+            speed: 1200.0,
+            direction: 1.0,
+            skip: usize::MAX,
+            measured_from: usize::MAX,
+        }),
         status_left: ui.status_left,
         status_right: ui.status_right,
         edits: edit_tx,

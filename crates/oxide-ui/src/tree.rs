@@ -52,6 +52,12 @@ pub struct FileTree {
 impl FileTree {
     /// Scan `root` recursively. Symlinks are listed but not followed.
     pub fn scan(root: &Path) -> io::Result<Self> {
+        Self::scan_with(root, &[])
+    }
+
+    /// Like [`FileTree::scan`], skipping directories named in `exclude`
+    /// (IntelliJ's excluded folders, e.g. `target`, `.git`).
+    pub fn scan_with(root: &Path, exclude: &[&str]) -> io::Result<Self> {
         let name = root.file_name().map_or_else(
             || root.display().to_string(),
             |n| n.to_string_lossy().into_owned(),
@@ -74,6 +80,7 @@ impl FileTree {
                     let is_dir = e.file_type().is_ok_and(|t| t.is_dir());
                     (e.file_name().to_string_lossy().into_owned(), is_dir)
                 })
+                .filter(|(name, is_dir)| !(*is_dir && exclude.contains(&name.as_str())))
                 .collect();
             children.sort_by(|a, b| {
                 b.1.cmp(&a.1)

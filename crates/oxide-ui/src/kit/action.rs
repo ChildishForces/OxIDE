@@ -95,6 +95,7 @@ pub mod actions {
     pub const COLLAPSE_ALL: Action = Action::new("tree.collapseAll");
     pub const FLASH_REPAINTS: Action = Action::new("debug.flashRepaints");
     pub const FIND_ACTION: Action = Action::new("ide.findAction");
+    pub const PROJECT_TOOL_WINDOW: Action = Action::new("toolwindow.project");
 }
 
 /// A key plus modifiers, e.g. `cmd+shift+z`. `key` is the base key, without
@@ -342,7 +343,8 @@ impl Keymap {
             ("cmd+=", EXPAND_ALL),
             ("cmd+-", COLLAPSE_ALL),
             // OxIDE debugging (not in IntelliJ; Cmd+Shift+F is Find in Path).
-            ("cmd+shift+a", FIND_ACTION), // GotoAction
+            ("cmd+shift+a", FIND_ACTION),   // GotoAction
+            ("cmd+1", PROJECT_TOOL_WINDOW), // ActivateProjectToolWindow
             ("cmd+alt+shift+f", FLASH_REPAINTS),
         ] {
             m.bind(keys, action);
@@ -422,6 +424,7 @@ impl ActionRegistry {
             (EXPAND_ALL, "Expand All"),
             (COLLAPSE_ALL, "Collapse All"),
             (FIND_ACTION, "Find Action…"),
+            (PROJECT_TOOL_WINDOW, "Project"),
             (FLASH_REPAINTS, "Flash Repainted Regions (Debug)"),
         ] {
             r.register(a, t);

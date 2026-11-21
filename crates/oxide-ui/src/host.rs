@@ -19,6 +19,28 @@ use winit::window::{Window, WindowId};
 
 use crate::stats::FrameTimer;
 
+/// `OXIDE_TRACE_STALLS=1`: report anything on the UI thread (a callback,
+/// or waiting for a swapchain image) that takes longer than this.
+const STALL: Duration = Duration::from_millis(20);
+
+fn trace_stalls() -> bool {
+    // (The first call also starts the stall clock.)
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("OXIDE_TRACE_STALLS").is_some())
+}
+
+fn report_stall(what: &str, since: Instant) {
+    let d = since.elapsed();
+    if d > STALL && trace_stalls() {
+        static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        let t = START.get_or_init(Instant::now).elapsed().as_secs_f32();
+        eprintln!(
+            "stall at {t:.2} s: {what} took {:.1} ms",
+            d.as_secs_f32() * 1000.0
+        );
+    }
+}
+
 /// A resize with no further `Resized` events for this long is over.
 const RESIZE_SETTLE: Duration = Duration::from_millis(200);
 
@@ -201,6 +223,9 @@ struct Host<V: View> {
     /// While set, a live resize is (probably) in progress: presents are
     /// synchronized with Core Animation until this time passes.
     resizing_until: Option<Instant>,
+    /// An animating frame had nothing to present, so it didn't wait for
+    /// vsync: don't start the next one before this (one refresh later).
+    paced_until: Option<Instant>,
     /// Region re-rendered by the last presented frame (for stats/debug).
     pub(crate) last_damage: Option<Vec<oxide_render::Rect>>,
 }
@@ -223,6 +248,7 @@ pub fn run<V: View>(view: V, options: HostOptions) {
         redraw_at: None,
         backbuffer_valid: false,
         resizing_until: None,
+        paced_until: None,
         last_damage: None,
     };
     event_loop.run_app(&mut host).expect("run app");
@@ -254,6 +280,8 @@ impl<V: View> Host<V> {
         // sRGB-space blending; see DECISIONS.md D-009.
         config.format = config.format.remove_srgb_suffix();
         config.present_mode = wgpu::PresentMode::Fifo;
+        // 3 (triple buffering) didn't reduce compositor-caused drops and
+        // adds a frame of latency (D-060).
         config.desired_maximum_frame_latency = 2;
         if self.view.retained_backbuffer() {
             // The back buffer is copied into the swapchain image.
@@ -350,6 +378,7 @@ impl<V: View> Host<V> {
         let (cx, gfx) = (self.cx.as_mut().unwrap(), self.gfx.as_mut().unwrap());
 
         let start = Instant::now();
+        self.paced_until = None;
         self.animating = self.view.update(cx, dt);
         gfx.scene.clear(cx.scale);
         let retained = self.view.retained_backbuffer();
@@ -447,12 +476,21 @@ impl<V: View> Host<V> {
                 self.last_damage = damage;
             }
             if !gfx.present_pending {
+                // Nothing to show, so no vsync wait: pace the animation to
+                // the display instead of spinning (D-060).
+                if self.animating {
+                    self.paced_until =
+                        Some(start + Duration::from_secs_f32(cx.refresh_ms / 1000.0));
+                }
                 return;
             }
         }
 
         // Blocks until a swapchain image is free (vsync); excluded from CPU time.
-        let texture = match gfx.surface.get_current_texture() {
+        let acquire = Instant::now();
+        let texture = gfx.surface.get_current_texture();
+        report_stall("acquiring a swapchain image", acquire);
+        let texture = match texture {
             wgpu::CurrentSurfaceTexture::Success(t)
             | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
             wgpu::CurrentSurfaceTexture::Occluded => {
@@ -537,7 +575,42 @@ impl<V: View> ApplicationHandler<UiEvent> for Host<V> {
         }
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        let t = Instant::now();
+        let name =
+            trace_stalls().then(|| format!("{event:?}").chars().take(40).collect::<String>());
+        self.window_event_inner(event_loop, id, event);
+        if let Some(name) = name {
+            report_stall(&format!("window event {name}"), t);
+        }
+    }
+
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UiEvent) {
+        let t = Instant::now();
+        let name =
+            trace_stalls().then(|| format!("{event:?}").chars().take(40).collect::<String>());
+        self.user_event_inner(event_loop, event);
+        if let Some(name) = name {
+            report_stall(&format!("user event {name}"), t);
+        }
+    }
+
+    fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: winit::event::StartCause) {
+        self.new_events_inner(event_loop, cause);
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.about_to_wait_inner(event_loop);
+    }
+}
+
+impl<V: View> Host<V> {
+    fn window_event_inner(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        _id: WindowId,
+        event: WindowEvent,
+    ) {
         let mut resized = false;
         let (Some(cx), Some(gfx)) = (self.cx.as_mut(), self.gfx.as_mut()) else {
             return;
@@ -599,7 +672,7 @@ impl<V: View> ApplicationHandler<UiEvent> for Host<V> {
         self.flush(event_loop);
     }
 
-    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UiEvent) {
+    fn user_event_inner(&mut self, event_loop: &ActiveEventLoop, event: UiEvent) {
         let (Some(cx), Some(gfx)) = (self.cx.as_mut(), self.gfx.as_mut()) else {
             return;
         };
@@ -620,9 +693,10 @@ impl<V: View> ApplicationHandler<UiEvent> for Host<V> {
         self.flush(event_loop);
     }
 
-    fn new_events(&mut self, _event_loop: &ActiveEventLoop, cause: winit::event::StartCause) {
+    fn new_events_inner(&mut self, _event_loop: &ActiveEventLoop, cause: winit::event::StartCause) {
         // Occlusion poll: retry a frame each time the 100 ms timer fires.
-        if self.occluded
+        // Paced animation frames (see `paced_until`) resume the same way.
+        if (self.occluded || self.animating)
             && matches!(cause, winit::event::StartCause::ResumeTimeReached { .. })
             && let Some(cx) = self.cx.as_ref()
         {
@@ -630,7 +704,7 @@ impl<V: View> ApplicationHandler<UiEvent> for Host<V> {
         }
     }
 
-    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+    fn about_to_wait_inner(&mut self, event_loop: &ActiveEventLoop) {
         // wgpu reports `Occluded` from the window's occlusion state, which can
         // be briefly "hidden" right after the window is shown, and winit only
         // sends `Occluded(false)` if it saw the window become hidden. So
@@ -676,11 +750,15 @@ impl<V: View> ApplicationHandler<UiEvent> for Host<V> {
             _ => event_loop.set_control_flow(ControlFlow::Wait),
         }
         // Redraw on demand: keep producing frames only while animating.
-        if self.animating
-            && !self.occluded
-            && let Some(cx) = self.cx.as_mut()
-        {
-            cx.redraw = true;
+        // A frame that presented nothing didn't block on vsync, so wait a
+        // refresh for the next (`new_events` requests it); requesting it
+        // now would spin (D-046, D-060).
+        if self.animating && !self.occluded {
+            if let Some(at) = self.paced_until.take() {
+                event_loop.set_control_flow(ControlFlow::WaitUntil(at));
+            } else if let Some(cx) = self.cx.as_mut() {
+                cx.redraw = true;
+            }
         }
         self.flush(event_loop);
     }

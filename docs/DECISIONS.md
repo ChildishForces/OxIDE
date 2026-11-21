@@ -616,6 +616,49 @@ The result is **0 differing pixels of 3.6M**. Damage was 4 rects covering **4.5%
   - the other verifiers are unchanged at 0 differing pixels.
 - **Also:** `kit-spike` gains `OXIDE_VERIFY_PNG_DIR` (as `editor-spike` has) and `OXIDE_VERIFY_DAMAGE` (prints each step's damage rects).
 
+### D-060 · Tool-window slide during 120 Hz scrolling: the PLAN §2.7 test, a host spin fix, and dropped frames explained
+- **What PLAN §2.7 asked:** slide a tool window during 120 Hz scrolling over a 100k-line file, with zero dropped frames as the target.
+- **Built:**
+  - `split_view` panes animate: `set_leading_visible(tree, split, visible, animated)` takes 180 ms with a cubic ease-out, snapped to device px, and is reversible mid-slide. The divider hides with a collapsed pane;
+  - the layout really changes every frame: the editor is re-laid out and repainted, with no compositing trick;
+  - `WidgetTree::start_animation(id)` and `set_needs_layout()` start animations from outside an event; `WindowDelegate::update` lets a delegate drive frames;
+  - `editor-spike` has a Project tool window (`FileTree::scan_with` excludes `target` and `.git`; 121 entries in 0.5 ms). It's toggled by ⌘1, `toolwindow.project`, IntelliJ's `ActivateProjectToolWindow`, which is also in View › Tool Windows › Project. ⌘1 shows and focuses it; pressed again while it's focused, it hides it and refocuses the editor.
+- **Bench:** `editor-spike --bench-slide SECS` scrolls a 100,062-line file at 1200 px/s through the real scroll path (blits) every frame, reversing at the ends, and toggles the tool window every 0.75 s. It's windowed and runs at 120 Hz on this Mac.
+- **Host bug found (fixed):**
+  - an animating frame with nothing to draw returns before presenting, so it never waits for vsync;
+  - `about_to_wait` then requested the next frame at once, so the host spun at 100% CPU with `dt ≈ 0`. Here that meant scroll steps of `speed × dt ≈ 0`, so it stayed stuck;
+  - such frames now wait one refresh (`WaitUntil` + `new_events`, the D-046 pattern).
+  - (The first bench run also had a bug of mine: it treated "scroll handled" as "scroll moved" and got stuck at the top.)
+- **Results.** Three 30 s soaks after a 1.5 s warm-up, double-buffered:
+
+  | Run | Frames | Dropped | Max interval | CPU mean | CPU p99 | CPU max |
+  |---|---|---|---|---|---|---|
+  | 1 | 3598 | 2 | 24.3 ms | 0.53 | 1.57 | 1.93 ms |
+  | 2 | 3599 | 1 | 16.7 ms | 0.52 | 1.58 | 1.87 ms |
+  | 3 | 3598 | 1 | 33.0 ms | 0.52 | 1.46 | 1.76 ms |
+
+  **CPU is far inside the 8.33 ms budget even while relaying out and repainting the editor during the slide. Zero drops was not met:** 1–2 per 30 s.
+- **Dropped frames explained (the long-standing soak item):**
+  - `OXIDE_TRACE_STALLS=1` (new) shows every steady-state drop is a 17–33 ms wait inside `get_current_texture` (Core Animation's `nextDrawable`), while that frame's CPU is under 2 ms. The compositor occasionally holds drawables; our frame work is never late;
+  - **launch:** the first ~0.25 s always has 60–180 ms gaps while the window activates, and one run in three hits the 1 s `nextDrawable` timeout at about 1.2 s. The bench now excludes a 1.5 s warm-up and reports it separately.
+- **Triple buffering tried and rejected:** with max frame latency 3, the three runs dropped 2, 0 and 2 frames, against 2, 1 and 1 with latency 2. No improvement, and one more frame of input latency, so latency stays at 2.
+- **Idle after the host change:** 0.20% CPU over 10 s with a blinking caret (budget ~0.7%). The window was probably behind another app, which lowers this.
+- **Incident:** live-testing ⌘1 with System Events `keystroke` sent a few keys (⌘1, ↓) to Chris's frontmost app (OpenIDEA) instead of the spike, because activating an unbundled process is unreliable. CLAUDE.md now says to check the frontmost app before every injected key, or use process-targeted menu clicks. ⌘1 was then verified through View › Tool Windows › Project clicks (handled three times) and a unit test of the slide.
+- **Revisit:**
+  - investigate the drawable waits: `CAMetalLayer.displaySyncEnabled`, `CADisplayLink`-paced frames instead of acquire-paced ones (PLAN §2.7), or `maximumDrawableCount`;
+  - an overlay-style slide (tool window over the editor) if relayout ever gets expensive;
+  - a declarative-friendly tool-window API in the workbench.
+
+### D-061 · A design system and a public component API (user, noted)
+- **Chris:** we'll need to define a full design system and properly define every reusable component, especially because they'll become a **public API for community plugins**.
+- **Not now:** the Phase 0 widgets and views are prototypes; their names and setters will change.
+- **When we do it, cover:**
+  - design tokens (colour, type, spacing, radii, focus rings), importing IntelliJ New UI / Darcula `.theme.json`;
+  - a catalogue of components with states (hover, pressed, focus, disabled), accessibility roles and keyboard behaviour;
+  - API stability rules (what's public, semver);
+  - **how plugins build UI across the WASM boundary.** Plugins are WASM components (D-043) and can't hold kit widgets, so the declarative layer (ADR 0003) is the natural fit: a plugin returns view descriptions over WIT and the host diffs them into widgets.
+- **Needs an ADR when started.**
+
 ---
 
 ## Plugins (spike 5)
@@ -751,7 +794,10 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - [x] The SwiftUI-style declarative layer (ADR 0003, D-058)
 - [x] Caret blink with timed wakeups (D-040)
 - [x] RGBA atlas for color emoji; atlas overflow handling (D-019)
-- [ ] Longer soak bench to explain sporadic dropped frames
+- [x] Longer soak bench to explain sporadic dropped frames: compositor drawable waits, not CPU (D-060)
+- [x] Tool-window slide during 120 Hz scrolling over 100k lines (PLAN §2.7): CPU p99 ~1.5 ms, 1–2 compositor drops / 30 s (D-060)
+- [ ] Flagship-language decision record (PLAN §4 Phase 0) — needs Chris
+- [ ] Later (Chris, D-061): design system + public component API for plugins (an ADR)
 - [x] Native menu bar from actions with muda (D-057, user)
 - [ ] Windows + Linux runs. Windows `cargo check` passes; a Linux cross-check needs fontconfig (C) for parley's `fontique` (D-057)
 - [ ] Skia and Vello versions of the same scene for comparison (D-016)

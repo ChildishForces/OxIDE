@@ -149,7 +149,7 @@ Every widget becomes an AccessKit node, with bounds and children filled in autom
 | `Button` | Hover, pressed and focus ring; Space/Enter; `on_click` |
 | `TextField` | `TextInput` with IME preedit; the caret blink repaints only the field |
 | `ListView` | Virtualized; selection, hover and keyboard navigation repaint single rows |
-| `split_view` | Draggable 1 px divider with a 6 px grab strip (`hit_slop`) |
+| `split_view` | Draggable 1 px divider with a 6 px grab strip (`hit_slop`); `set_leading_visible(tree, split, visible, animated)` slides the leading pane (a tool window) in or out over 180 ms, ease-out, in whole device px (D-060) |
 | `Popup` + `PopupList` | Overlay panel with a shadow (`overdraw`) and a keyboard-driven list; used for code completion |
 | `FindAction` | ⇧⌘A popup: fuzzy search over the action registry, shortcuts, greyed unavailable entries (D-055) |
 | `Toggle` | Checkbox; click/Space; only the box repaints (D-058) |

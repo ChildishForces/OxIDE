@@ -125,7 +125,10 @@ The framework is AppKit-style retained widgets, chosen by Chris. A SwiftUI-style
   cargo run --release -p kit-spike    -- --verify-partial
   ```
 - **Visual checks:** `--snapshot out.png` renders a headless PNG; read it to check visually. `OXIDE_VERIFY_PNG_DIR=dir` saves each verifier step's frame (editor-spike, kit-spike); `OXIDE_VERIFY_DAMAGE=1` prints kit-spike's damage rects.
-- **Action log:** `OXIDE_LOG_ACTIONS=1` prints every keystroke, menu choice and action performed. Drive a live window with `osascript` (System Events `keystroke`, `click menu item`) to test menus and shortcuts.
+- **Action log:** `OXIDE_LOG_ACTIONS=1` prints every keystroke, menu choice and action performed. Drive a live window with `osascript`: `click menu item` targets the spike's process and is safe.
+- **Never send System Events `keystroke`/`key code` without checking the frontmost app first.** Keystrokes go to whatever is frontmost, which may be Chris's own work (it happened once, D-060). Prefer menu clicks; if keys are needed, assert `name of first process whose frontmost is true` is the spike immediately before each one.
+- **Stalls:** `OXIDE_TRACE_STALLS=1` reports any UI-thread callback or swapchain wait over 20 ms, with a timestamp.
+- **Animation soak:** `editor-spike --bench-slide SECS` scrolls a 100k-line file every frame while the Project tool window slides every 0.75 s; it excludes a 1.5 s launch warm-up and reports it separately.
 - **Benchmarks:**
   - `render-spike --bench`
   - `ui-spike --bench-headless`
