@@ -149,8 +149,8 @@ cargo run --release -p ui-spike -- --snapshot t.png --expand-all --search mod.rs
 ```
 
 Shortcuts:
-- `Cmd+E`: expand everything;
-- `Cmd+Shift+E`: collapse everything;
+- `Cmd+=`: expand everything;
+- `Cmd+-`: collapse everything;
 - typing: speed search;
 - arrows, PgUp/PgDn, Home/End: navigation;
 - Enter: toggle the row.

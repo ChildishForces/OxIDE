@@ -64,6 +64,60 @@ impl TextInput {
             .map_or(self.caret, |c| self.caret + c.len_utf8())
     }
 
+    /// Perform an editing/caret action (ADR 0002). Ignored while composing
+    /// (the input method owns the keyboard).
+    pub fn perform(&mut self, action: &crate::kit::Action) -> InputResult {
+        use crate::kit::actions::*;
+        if self.preedit.is_some() {
+            return InputResult::Ignored;
+        }
+        let a = action;
+        if *a == DELETE_BACKWARD && self.caret > 0 {
+            let start = self.prev_boundary();
+            self.text.replace_range(start..self.caret, "");
+            self.caret = start;
+            InputResult::Edited
+        } else if *a == DELETE_FORWARD && self.caret < self.text.len() {
+            let end = self.next_boundary();
+            self.text.replace_range(self.caret..end, "");
+            InputResult::Edited
+        } else if *a == MOVE_LEFT {
+            self.caret = self.prev_boundary();
+            InputResult::Changed
+        } else if *a == MOVE_RIGHT {
+            self.caret = self.next_boundary();
+            InputResult::Changed
+        } else if *a == MOVE_TO_BEGINNING_OF_LINE || *a == MOVE_TO_BEGINNING_OF_DOCUMENT {
+            self.caret = 0;
+            InputResult::Changed
+        } else if *a == MOVE_TO_END_OF_LINE || *a == MOVE_TO_END_OF_DOCUMENT {
+            self.caret = self.text.len();
+            InputResult::Changed
+        } else if *a == DELETE_BACKWARD || *a == DELETE_FORWARD {
+            // At the start/end: handled, nothing to delete (don't let the
+            // keystroke travel on and delete something else).
+            InputResult::Changed
+        } else {
+            InputResult::Ignored
+        }
+    }
+
+    /// Whether `perform` handles `action`.
+    pub fn validates(action: &crate::kit::Action) -> bool {
+        use crate::kit::actions::*;
+        [
+            DELETE_BACKWARD,
+            DELETE_FORWARD,
+            MOVE_LEFT,
+            MOVE_RIGHT,
+            MOVE_TO_BEGINNING_OF_LINE,
+            MOVE_TO_END_OF_LINE,
+            MOVE_TO_BEGINNING_OF_DOCUMENT,
+            MOVE_TO_END_OF_DOCUMENT,
+        ]
+        .contains(action)
+    }
+
     pub fn handle(&mut self, event: &WindowEvent) -> InputResult {
         match event {
             WindowEvent::Ime(ime) => match ime {

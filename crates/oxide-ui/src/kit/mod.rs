@@ -11,6 +11,7 @@
 //!   dirty rects is redrawn into a persistent back buffer (docs/ui-kit.md).
 //! - Accessibility nodes are derived from widgets, 1:1.
 
+pub mod action;
 mod tree;
 pub mod widgets;
 mod window;
@@ -18,6 +19,7 @@ mod window;
 use std::any::Any;
 use std::time::Instant;
 
+pub use action::{Action, Keymap, Keystroke, actions};
 pub use taffy;
 pub use tree::WidgetTree;
 pub use window::{KitWindow, WindowDelegate};
@@ -344,6 +346,27 @@ pub trait Widget: Any {
     /// Draw within `cx.bounds()`. Called only when the widget intersects the
     /// region being redrawn; everything outside that region is clipped.
     fn draw(&mut self, cx: &mut DrawCx);
+
+    /// Perform a command (ADR 0002); return true if handled. Actions travel
+    /// the responder chain like key events: key-taking overlays, the first
+    /// responder and its ancestors, then the window and its delegate.
+    fn perform(&mut self, cx: &mut EventCx, action: &Action) -> bool {
+        let _ = (cx, action);
+        false
+    }
+
+    /// Would `perform` handle `action` right now? (For menus, toolbars and
+    /// Find Action: `validateMenuItem:`.) Defaults to "no".
+    fn validate(&self, action: &Action) -> bool {
+        let _ = action;
+        false
+    }
+
+    /// Return false to refuse losing focus (`resignFirstResponder` → NO),
+    /// e.g. while a field holds invalid input.
+    fn can_resign_focus(&self) -> bool {
+        true
+    }
 
     /// Handle an event; return true if handled (stops bubbling).
     fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {

@@ -310,9 +310,8 @@ impl Widget for Button {
                 }
                 true
             }
-            Event::KeyDown(k)
-                if matches!(k.logical_key, Key::Named(NamedKey::Space | NamedKey::Enter)) =>
-            {
+            // Space is not a command (it's unmapped), so it arrives raw.
+            Event::KeyDown(k) if matches!(k.logical_key, Key::Named(NamedKey::Space)) => {
                 self.click(cx);
                 true
             }
@@ -329,6 +328,19 @@ impl Widget for Button {
             }
             _ => false,
         }
+    }
+
+    /// Return presses a focused button (`insertNewline`).
+    fn perform(&mut self, cx: &mut EventCx, action: &crate::kit::Action) -> bool {
+        if *action == crate::kit::actions::INSERT_NEWLINE {
+            self.click(cx);
+            return true;
+        }
+        false
+    }
+
+    fn validate(&self, action: &crate::kit::Action) -> bool {
+        *action == crate::kit::actions::INSERT_NEWLINE
     }
 
     fn accepts_focus(&self) -> bool {

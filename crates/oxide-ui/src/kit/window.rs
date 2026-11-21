@@ -8,13 +8,25 @@ use std::time::{Duration, Instant};
 
 use oxide_render::{Color, Quad, Rect};
 use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
-use winit::keyboard::{Key, NamedKey};
 
-use super::{Event, WidgetTree};
+use super::{Action, Event, Keymap, Keystroke, WidgetTree};
 use crate::host::{Cx, PaintCx, View};
 
 /// App-level hooks: the window's delegate / controller.
 pub trait WindowDelegate: 'static {
+    /// An action nothing in the window handled (the end of the responder
+    /// chain, ADR 0002).
+    fn perform_action(&mut self, tree: &mut WidgetTree, cx: &mut Cx, action: &Action) -> bool {
+        let _ = (tree, cx, action);
+        false
+    }
+
+    /// Whether `perform_action` would handle `action`.
+    fn validate_action(&self, action: &Action) -> bool {
+        let _ = action;
+        false
+    }
+
     /// A key event no widget handled (menu shortcuts, actions).
     fn key_down(
         &mut self,
@@ -43,9 +55,11 @@ pub struct KitWindow<D: WindowDelegate = ()> {
     pub tree: WidgetTree,
     pub delegate: D,
     title: String,
-    /// Debug: tint every repainted region briefly (Cmd+Shift+F to toggle
-    /// in apps that wire it up), like Quartz Debug's flash screen updates.
+    /// Debug: tint every repainted region briefly (`debug.flashRepaints`,
+    /// Cmd+Alt+Shift+F), like Quartz Debug's flash screen updates.
     pub flash_repaints: bool,
+    /// Keystroke → actions (ADR 0002). Defaults to IntelliJ's macOS keymap.
+    pub keymap: Keymap,
     last_click: Option<(Instant, (f32, f32), u8)>,
     buttons_down: u8,
     ime_allowed: bool,
@@ -61,12 +75,50 @@ impl<D: WindowDelegate> KitWindow<D> {
             delegate,
             title: title.into(),
             flash_repaints: false,
+            keymap: Keymap::default_macos(),
             last_click: None,
             buttons_down: 0,
             ime_allowed: false,
             ime_rect: None,
             repaints: Vec::new(),
         }
+    }
+
+    /// Send an action along the whole responder chain: key-taking overlays,
+    /// the first responder and its ancestors, the window, then the
+    /// delegate (ADR 0002). Menus and Find Action call this too.
+    pub fn perform_action(&mut self, cx: &mut Cx, action: &Action) -> bool {
+        if self.tree.perform_action(action).is_some() {
+            return true;
+        }
+        // The window's own responders.
+        let handled = match action.as_str() {
+            // AppKit: insertTab: on a non-text view selects the next key view.
+            "insertTab" => {
+                self.tree.focus_next(false);
+                true
+            }
+            "insertBacktab" => {
+                self.tree.focus_next(true);
+                true
+            }
+            "debug.flashRepaints" => {
+                self.flash_repaints = !self.flash_repaints;
+                true
+            }
+            _ => false,
+        };
+        handled || self.delegate.perform_action(&mut self.tree, cx, action)
+    }
+
+    /// Would anything handle `action` right now? (Menu item enabled state.)
+    pub fn validate_action(&self, action: &Action) -> bool {
+        self.tree.validate_action(action).is_some()
+            || matches!(
+                action.as_str(),
+                "insertTab" | "insertBacktab" | "debug.flashRepaints"
+            )
+            || self.delegate.validate_action(action)
     }
 
     fn sync_ime(&mut self, cx: &mut Cx) {
@@ -199,22 +251,22 @@ impl<D: WindowDelegate> View for KitWindow<D> {
                 self.tree.scroll(pos, dx, dy, precise)
             }
             WindowEvent::KeyboardInput { event: key, .. } if key.state == ElementState::Pressed => {
-                let mut handled = self.tree.key_event(&Event::KeyDown(key.clone()));
-                if !handled && key.logical_key == Key::Named(NamedKey::Tab) {
-                    self.tree.focus_next(self.tree.modifiers.shift_key());
-                    handled = true;
+                // ADR 0002: a keystroke the keymap knows is a command;
+                // anything else is delivered raw (text input).
+                let mut handled = false;
+                if let Some(ks) = Keystroke::from_event(key, self.tree.modifiers()) {
+                    for action in self.keymap.lookup(&ks).to_vec() {
+                        if self.perform_action(cx, &action) {
+                            handled = true;
+                            break;
+                        }
+                    }
+                }
+                if !handled {
+                    handled = self.tree.key_event(&Event::KeyDown(key.clone()));
                 }
                 if !handled {
                     handled = self.delegate.key_down(&mut self.tree, cx, key);
-                }
-                // Debug: Cmd+Shift+F flashes repainted regions.
-                if !handled
-                    && self.tree.modifiers.super_key()
-                    && self.tree.modifiers.shift_key()
-                    && matches!(&key.logical_key, Key::Character(c) if c.eq_ignore_ascii_case("f"))
-                {
-                    self.flash_repaints = !self.flash_repaints;
-                    handled = true;
                 }
                 handled
             }

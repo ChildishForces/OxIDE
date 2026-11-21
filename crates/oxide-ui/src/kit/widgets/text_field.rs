@@ -178,6 +178,26 @@ impl Widget for TextField {
         }
     }
 
+    fn perform(&mut self, cx: &mut EventCx, action: &crate::kit::Action) -> bool {
+        let result = self.input.perform(action);
+        if result == InputResult::Ignored {
+            return false;
+        }
+        self.blink_epoch = Instant::now();
+        cx.set_needs_display();
+        if result == InputResult::Edited {
+            cx.accessibility_changed();
+            if let Some(f) = &mut self.on_change {
+                f(cx);
+            }
+        }
+        true
+    }
+
+    fn validate(&self, action: &crate::kit::Action) -> bool {
+        TextInput::validates(action)
+    }
+
     fn accepts_focus(&self) -> bool {
         true
     }

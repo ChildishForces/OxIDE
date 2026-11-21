@@ -11,7 +11,10 @@
 | `scrollRect:by:` | `cx.scroll_rect(rect, dx, dy)`: move drawn pixels, repaint only the exposed strip (D-050) |
 | `setNeedsLayout:` + Auto Layout | `cx.set_needs_layout()` + taffy flexbox/grid via `Widget::style()` |
 | `intrinsicContentSize` | `Widget::measure()` |
-| first responder, responder chain | `accepts_focus()`; key and IME events bubble from the focused widget to its ancestors, then to the `WindowDelegate` |
+| first responder, responder chain | `accepts_focus()`; actions and raw keys bubble from the focused widget to its ancestors, then the window and its `WindowDelegate` |
+| key equivalents, `interpretKeyEvents:`, action messages | `Keymap` → `Action`s → `Widget::perform` along the chain (ADR 0002) |
+| `validateMenuItem:` | `Widget::validate`, `WidgetTree::validate_action` |
+| `resignFirstResponder` → NO | `Widget::can_resign_focus` |
 | `mouseDown:` / `mouseDragged:` / `mouseUp:` | `Event::MouseDown` / `MouseDragged` / `MouseUp` (the widget that handles the down event receives the drag) |
 | tracking areas | `Event::MouseEntered` / `MouseExited` / `MouseMoved` |
 | key view loop | Tab / Shift-Tab (`WidgetTree::focus_next`) |
@@ -19,7 +22,7 @@
 | `NSAccessibility` | `Widget::accessibility()`; nodes are derived 1:1, plus virtual children for list rows |
 | `NSWindow` + delegate | `KitWindow<D: WindowDelegate>` |
 | `NSPanel` / `NSPopover` | `tree.show_overlay(widget, anchor, OverlayOptions)`: drawn above everything, placed (and flipped) at the anchor; optionally takes keys before the first responder (completion lookup); dismissed by an outside click (D-052) |
-| Quartz Debug "flash screen updates" | Cmd+Shift+F |
+| Quartz Debug "flash screen updates" | the `debug.flashRepaints` action, Cmd+Alt+Shift+F |
 
 ## 1. Writing a widget
 
@@ -67,7 +70,30 @@ oxide_ui::run(KitWindow::new("Title", tree, ()), HostOptions { .. });
 
 **Ownership.** During a callback, the widget handling the event is temporarily *taken out* of the arena, so `cx.widget_mut` can safely reach any *other* widget. This is the Rust equivalent of target/action without `Rc<RefCell>`.
 
-## 3. How a frame works
+## 3. Keys, actions and the responder chain (ADR 0002)
+
+A key press goes through two stages, AppKit's `performKeyEquivalent:` and `interpretKeyEvents:` folded into one rule: **a keystroke the keymap knows is a command; anything else is text.**
+
+```text
+KeyDown ─► Keystroke (base key + modifiers, e.g. "cmd+shift+z")
+        ─► Keymap lookup ─► [Action, …]          (KitWindow::keymap, IntelliJ macOS defaults)
+             each action, until handled:
+               1. key-taking overlays, deepest-first (a completion popup takes moveDown)
+               2. the first responder, then its ancestors        (Widget::perform)
+               3. the window: insertTab → next key view, debug.flashRepaints
+               4. the window delegate                            (WindowDelegate::perform_action)
+        ─► not mapped / not handled: raw Event::KeyDown along the same chain (text input)
+```
+
+**Writing widgets:**
+- **Implement `perform(cx, action)` for commands** (`moveDown`, `insertNewline`, `copy`, …) and `validate(action)` for "would I handle this?". Menus and Find Action will use `validate`.
+- **Use raw `Event::KeyDown` only to insert `key.text`.**
+- **Names:** action names follow AppKit's selectors (`kit::actions::*`); IDE commands are namespaced (`editor.duplicateLine`).
+- **Refusing focus:** `can_resign_focus() = false` refuses losing focus.
+
+**Testing:** actions are plain values, so drive widgets in tests with `tree.perform_action(&actions::MOVE_DOWN)`. winit's `KeyEvent` can't be constructed in tests; actions can.
+
+## 4. How a frame works
 
 ```text
 event ─► WidgetTree dispatch (hit test / responder chain)
@@ -89,11 +115,11 @@ no damage ─► no render, no present: zero GPU work
 - **Why copy?** Swapchain images rotate (double or triple buffering), so you can't draw incrementally into them directly. One GPU copy per presented frame is cheap.
 - **Correctness check.** `kit-spike --verify-partial` renders a frame, interacts through the real event paths (select a row, hover another, type into a field), re-renders only the damage over the old frame, and compares it with a full redraw. **Result: 0 differing pixels.** The damage was 4 rects covering 4.5% of the window.
 
-## 4. Accessibility
+## 5. Accessibility
 
 Every widget becomes an AccessKit node, with bounds and children filled in automatically. Widgets set their role, label and value in `accessibility()`. Virtualized widgets call `cx.add_virtual_child(local, node)` for rows near the viewport and `set_virtual_focus` for the selected one. Actions from assistive technology are routed back through `accessibility_action`, with the virtual child index when relevant.
 
-## 5. Widgets so far
+## 6. Widgets so far
 
 | Widget | Notes |
 |---|---|
@@ -105,7 +131,7 @@ Every widget becomes an AccessKit node, with bounds and children filled in autom
 | `split_view` | Draggable 1 px divider with a 6 px grab strip (`hit_slop`) |
 | `Popup` + `PopupList` | Overlay panel with a shadow (`overdraw`) and a keyboard-driven list; used for code completion |
 
-## 6. Not yet
+## 7. Not yet
 
 - **Scroll views** as a reusable container. Scrolling widgets currently call `scroll_rect` themselves; that already avoids repainting.
 - **The SwiftUI-style declarative layer.**

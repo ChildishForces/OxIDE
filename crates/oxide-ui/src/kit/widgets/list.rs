@@ -5,11 +5,10 @@ use std::collections::HashMap;
 
 use oxide_render::{Quad, Rect, ShapedLine};
 use taffy::{Dimension, Style};
-use winit::keyboard::{Key, NamedKey};
 
 use crate::anim::Momentum;
 use crate::kit::widgets::basic::ui_style;
-use crate::kit::{AccessCx, DrawCx, Event, EventCx, Widget};
+use crate::kit::{AccessCx, Action, DrawCx, Event, EventCx, Widget};
 use crate::theme;
 
 pub const ROW_HEIGHT: f32 = 24.0;
@@ -233,22 +232,6 @@ impl Widget for ListView {
                 }
                 true
             }
-            Event::KeyDown(k) => {
-                let page = ((b.h / ROW_HEIGHT) as usize).max(1);
-                let last = self.rows.saturating_sub(1);
-                let cur = self.selected.unwrap_or(0);
-                let target = match k.logical_key {
-                    Key::Named(NamedKey::ArrowDown) => (cur + 1).min(last),
-                    Key::Named(NamedKey::ArrowUp) => cur.saturating_sub(1),
-                    Key::Named(NamedKey::PageDown) => (cur + page).min(last),
-                    Key::Named(NamedKey::PageUp) => cur.saturating_sub(page),
-                    Key::Named(NamedKey::Home) => 0,
-                    Key::Named(NamedKey::End) => last,
-                    _ => return false,
-                };
-                self.select(cx, target);
-                true
-            }
             Event::FocusGained | Event::FocusLost => {
                 if let Some(r) = self.selected {
                     cx.set_needs_display_in(self.row_rect(b, r));
@@ -257,6 +240,49 @@ impl Widget for ListView {
             }
             _ => false,
         }
+    }
+
+    fn perform(&mut self, cx: &mut EventCx, action: &Action) -> bool {
+        use crate::kit::actions::*;
+        let b = cx.bounds();
+        let page = ((b.h / ROW_HEIGHT) as usize).max(1);
+        let last = self.rows.saturating_sub(1);
+        let cur = self.selected.unwrap_or(0);
+        let a = action;
+        let target = if *a == MOVE_DOWN {
+            (cur + 1).min(last)
+        } else if *a == MOVE_UP {
+            cur.saturating_sub(1)
+        } else if *a == PAGE_DOWN {
+            (cur + page).min(last)
+        } else if *a == PAGE_UP {
+            cur.saturating_sub(page)
+        } else if *a == MOVE_TO_BEGINNING_OF_LINE || *a == MOVE_TO_BEGINNING_OF_DOCUMENT {
+            0
+        } else if *a == MOVE_TO_END_OF_LINE || *a == MOVE_TO_END_OF_DOCUMENT {
+            last
+        } else {
+            return false;
+        };
+        if self.rows > 0 {
+            self.select(cx, target);
+        }
+        true
+    }
+
+    fn validate(&self, action: &Action) -> bool {
+        use crate::kit::actions::*;
+        [
+            MOVE_DOWN,
+            MOVE_UP,
+            PAGE_DOWN,
+            PAGE_UP,
+            MOVE_TO_BEGINNING_OF_LINE,
+            MOVE_TO_BEGINNING_OF_DOCUMENT,
+            MOVE_TO_END_OF_LINE,
+            MOVE_TO_END_OF_DOCUMENT,
+        ]
+        .contains(action)
     }
 
     fn update(&mut self, cx: &mut EventCx, dt: f32) -> bool {

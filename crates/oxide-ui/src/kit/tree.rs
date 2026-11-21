@@ -12,7 +12,8 @@ use winit::event::MouseButton;
 use winit::keyboard::ModifiersState;
 
 use super::{
-    AccessCx, Blit, DrawCx, Event, EventCx, MeasureCx, OverlayOptions, Placement, Widget, WidgetId,
+    AccessCx, Action, Blit, DrawCx, Event, EventCx, MeasureCx, OverlayOptions, Placement, Widget,
+    WidgetId,
 };
 
 struct Node {
@@ -828,6 +829,93 @@ impl WidgetTree {
             .is_some()
     }
 
+    /// Send an action along the responder chain (ADR 0002): key-taking
+    /// overlays (deepest-first), then the first responder and its
+    /// ancestors. Returns the widget that handled it. The window and its
+    /// delegate come after this (see `KitWindow`).
+    pub fn perform_action(&mut self, action: &Action) -> Option<WidgetId> {
+        let firsts: Vec<WidgetId> = self
+            .overlays
+            .iter()
+            .rev()
+            .filter(|o| o.options.takes_keys_first)
+            .map(|o| o.id)
+            .collect();
+        for id in firsts {
+            if self.focus.and_then(|f| self.overlay_of(f)) == Some(id) {
+                continue;
+            }
+            if let Some(h) = self.perform_into(id, action) {
+                self.apply_focus();
+                return Some(h);
+            }
+        }
+        let mut cur = self.focus.or(self.root);
+        while let Some(id) = cur {
+            if self
+                .call(id, |w, cx| w.perform(cx, action))
+                .is_some_and(|(h, f)| h || f)
+            {
+                self.apply_focus();
+                return Some(id);
+            }
+            cur = self.parent(id);
+        }
+        self.apply_focus();
+        None
+    }
+
+    fn perform_into(&mut self, id: WidgetId, action: &Action) -> Option<WidgetId> {
+        for c in self.children(id).to_vec() {
+            if let Some(h) = self.perform_into(c, action) {
+                return Some(h);
+            }
+        }
+        self.call(id, |w, cx| w.perform(cx, action))
+            .is_some_and(|(h, f)| h || f)
+            .then_some(id)
+    }
+
+    /// Who would handle `action` right now, walking the same chain
+    /// (`validateMenuItem:`). `None` = nothing in the widget tree.
+    pub fn validate_action(&self, action: &Action) -> Option<WidgetId> {
+        let valid = |id: WidgetId| {
+            self.node(id)
+                .and_then(|n| n.widget.as_ref())
+                .is_some_and(|w| w.validate(action))
+        };
+        fn deepest(
+            tree: &WidgetTree,
+            id: WidgetId,
+            valid: &dyn Fn(WidgetId) -> bool,
+        ) -> Option<WidgetId> {
+            for &c in tree.children(id) {
+                if let Some(h) = deepest(tree, c, valid) {
+                    return Some(h);
+                }
+            }
+            valid(id).then_some(id)
+        }
+        for o in self
+            .overlays
+            .iter()
+            .rev()
+            .filter(|o| o.options.takes_keys_first)
+        {
+            if let Some(h) = deepest(self, o.id, &valid) {
+                return Some(h);
+            }
+        }
+        let mut cur = self.focus.or(self.root);
+        while let Some(id) = cur {
+            if valid(id) {
+                return Some(id);
+            }
+            cur = self.parent(id);
+        }
+        None
+    }
+
     /// Key and IME events go to the first responder, then up the chain.
     pub fn key_event(&mut self, event: &Event) -> bool {
         // Overlays that take keys first (topmost first), e.g. a completion
@@ -901,6 +989,15 @@ impl WidgetTree {
             return;
         };
         if new == self.focus {
+            return;
+        }
+        // The current first responder may refuse to resign.
+        if let Some(old) = self.focus
+            && self
+                .node(old)
+                .and_then(|n| n.widget.as_ref())
+                .is_some_and(|w| !w.can_resign_focus())
+        {
             return;
         }
         let new = new.filter(|&id| {
@@ -1227,6 +1324,15 @@ mod tests {
         fn accepts_focus(&self) -> bool {
             self.focusable
         }
+        fn perform(&mut self, _cx: &mut EventCx, action: &Action) -> bool {
+            self.log
+                .borrow_mut()
+                .push(format!("{action} {}", self.name));
+            self.handles
+        }
+        fn validate(&self, _action: &Action) -> bool {
+            self.handles
+        }
         crate::impl_as_any!();
     }
 
@@ -1374,6 +1480,65 @@ mod tests {
             !log.contains(&"focus+ a".to_string()),
             "must not reach the editor: {log:?}"
         );
+    }
+
+    #[test]
+    fn actions_travel_overlay_then_focus_then_ancestors() {
+        use crate::kit::{OverlayOptions, actions};
+        let mut f = fixture();
+        f.tree.set_focus(Some(f.b1)); // b1 and b don't handle; root does
+        f.log.borrow_mut().clear();
+        assert_eq!(f.tree.perform_action(&actions::MOVE_DOWN), Some(f.root));
+        assert_eq!(
+            *f.log.borrow(),
+            ["moveDown b1", "moveDown b", "moveDown root"]
+        );
+        assert_eq!(f.tree.validate_action(&actions::MOVE_DOWN), Some(f.root));
+
+        // A key-taking overlay sees actions first, deepest-first.
+        let probe = |name, handles, size, log| Probe {
+            name,
+            size,
+            focusable: false,
+            handles,
+            log,
+        };
+        let popup = f.tree.show_overlay(
+            probe("popup", false, None, f.log.clone()),
+            Rect::new(0.0, 0.0, 1.0, 1.0),
+            OverlayOptions {
+                takes_keys_first: true,
+                ..Default::default()
+            },
+        );
+        let list = f.tree.add_child(
+            popup,
+            probe("list", true, Some((40.0, 40.0)), f.log.clone()),
+        );
+        f.log.borrow_mut().clear();
+        assert_eq!(f.tree.perform_action(&actions::MOVE_DOWN), Some(list));
+        assert_eq!(*f.log.borrow(), ["moveDown list"]);
+        assert_eq!(f.tree.validate_action(&actions::MOVE_DOWN), Some(list));
+    }
+
+    #[test]
+    fn focus_can_be_refused() {
+        struct Sticky;
+        impl Widget for Sticky {
+            fn draw(&mut self, _cx: &mut DrawCx) {}
+            fn accepts_focus(&self) -> bool {
+                true
+            }
+            fn can_resign_focus(&self) -> bool {
+                false
+            }
+            crate::impl_as_any!();
+        }
+        let mut f = fixture();
+        let sticky = f.tree.add_child(f.root, Sticky);
+        f.tree.set_focus(Some(sticky));
+        f.tree.set_focus(Some(f.a));
+        assert_eq!(f.tree.focused(), Some(sticky));
     }
 
     #[test]

@@ -22,13 +22,12 @@ use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use accesskit::{Action, Role};
+use accesskit::{Action as AkAction, Role};
 use oxide_render::{Quad, Rect, ShapedLine, TextStyle};
 use winit::event::WindowEvent;
-use winit::keyboard::{Key, NamedKey};
 
 use crate::anim::Momentum;
-use crate::kit::{AccessCx, DrawCx, Event, EventCx, Widget};
+use crate::kit::{AccessCx, Action, DrawCx, Event, EventCx, Widget};
 use crate::text_input::{InputResult, TextInput};
 use crate::theme;
 
@@ -497,100 +496,107 @@ impl TreeView {
         }
     }
 
-    fn key(&mut self, cx: &mut EventCx, key: &winit::event::KeyEvent) -> (bool, Option<usize>) {
+    /// Commands (ADR 0002). With speed search open, Up/Down jump between
+    /// matches and the editing/caret actions go to the search field.
+    /// Returns (handled, first row whose contents changed).
+    fn command(&mut self, action: &Action) -> (bool, Option<usize>) {
+        use crate::kit::actions::*;
         let last = self.rows.len().saturating_sub(1);
         let page = (self.viewport_height() / ROW_HEIGHT).floor().max(1.0) as usize;
+        let a = action;
+        if let Some(search) = &mut self.search {
+            if *a == CANCEL {
+                self.search = None;
+                return (true, None);
+            }
+            if *a == MOVE_DOWN || *a == MOVE_UP {
+                self.next_match(*a == MOVE_DOWN);
+                return (true, None);
+            }
+            match search.perform(a) {
+                InputResult::Ignored => {}
+                result => {
+                    let empty = search.text.is_empty();
+                    if result == InputResult::Edited {
+                        self.search_edited();
+                    }
+                    if empty {
+                        self.search = None;
+                    }
+                    return (true, None);
+                }
+            }
+        }
         let mut changed_from = None;
-        let handled = match &key.logical_key {
-            Key::Named(NamedKey::Escape) if self.search.is_some() => {
-                self.search = None;
-                true
-            }
-            Key::Named(NamedKey::ArrowDown) => {
-                if self.search.is_some() {
-                    self.next_match(true);
+        if *a == MOVE_DOWN {
+            self.select((self.selected + 1).min(last));
+        } else if *a == MOVE_UP {
+            self.select(self.selected.saturating_sub(1));
+        } else if *a == MOVE_RIGHT {
+            let row = self.selected;
+            if self.tree.nodes[self.rows[row] as usize].is_dir {
+                if self.is_expanded(row) {
+                    self.select((row + 1).min(last));
                 } else {
-                    self.select((self.selected + 1).min(last));
-                }
-                true
-            }
-            Key::Named(NamedKey::ArrowUp) => {
-                if self.search.is_some() {
-                    self.next_match(false);
-                } else {
-                    self.select(self.selected.saturating_sub(1));
-                }
-                true
-            }
-            Key::Named(NamedKey::ArrowRight) if self.search.is_none() => {
-                let row = self.selected;
-                if self.tree.nodes[self.rows[row] as usize].is_dir {
-                    if self.is_expanded(row) {
-                        self.select((row + 1).min(last));
-                    } else {
-                        self.set_expanded(row, true);
-                        changed_from = Some(row);
-                    }
-                }
-                true
-            }
-            Key::Named(NamedKey::ArrowLeft) if self.search.is_none() => {
-                let row = self.selected;
-                let id = self.rows[row];
-                if self.tree.nodes[id as usize].is_dir && self.is_expanded(row) {
-                    self.set_expanded(row, false);
+                    self.set_expanded(row, true);
                     changed_from = Some(row);
-                } else if id != 0 {
-                    let parent = self.tree.nodes[id as usize].parent;
-                    if let Some(p) = self.rows[..row].iter().rposition(|&r| r == parent) {
-                        self.select(p);
-                    }
                 }
-                true
             }
-            Key::Named(NamedKey::PageDown) => {
-                self.select((self.selected + page).min(last));
-                true
-            }
-            Key::Named(NamedKey::PageUp) => {
-                self.select(self.selected.saturating_sub(page));
-                true
-            }
-            Key::Named(NamedKey::Home) if self.search.is_none() => {
-                self.select(0);
-                true
-            }
-            Key::Named(NamedKey::End) if self.search.is_none() => {
-                self.select(last);
-                true
-            }
-            Key::Named(NamedKey::Enter) => {
-                let row = self.selected;
-                let expanded = self.is_expanded(row);
-                self.set_expanded(row, !expanded);
+        } else if *a == MOVE_LEFT {
+            let row = self.selected;
+            let id = self.rows[row];
+            if self.tree.nodes[id as usize].is_dir && self.is_expanded(row) {
+                self.set_expanded(row, false);
                 changed_from = Some(row);
-                self.search = None;
-                true
-            }
-            _ => {
-                // Anything else goes to the speed-search field, opening it on
-                // the first printable character (like IntelliJ).
-                let opens = key
-                    .text
-                    .as_deref()
-                    .is_some_and(|t| t.chars().all(|c| !c.is_control()) && !t.is_empty());
-                if self.search.is_none() && (!opens || cx.modifiers().super_key()) {
-                    return (false, None);
+            } else if id != 0 {
+                let parent = self.tree.nodes[id as usize].parent;
+                if let Some(p) = self.rows[..row].iter().rposition(|&r| r == parent) {
+                    self.select(p);
                 }
-                let event = WindowEvent::KeyboardInput {
-                    device_id: winit::event::DeviceId::dummy(),
-                    event: key.clone(),
-                    is_synthetic: false,
-                };
-                self.search_input(&event)
             }
+        } else if *a == PAGE_DOWN {
+            self.select((self.selected + page).min(last));
+        } else if *a == PAGE_UP {
+            self.select(self.selected.saturating_sub(page));
+        } else if *a == MOVE_TO_BEGINNING_OF_LINE || *a == MOVE_TO_BEGINNING_OF_DOCUMENT {
+            self.select(0);
+        } else if *a == MOVE_TO_END_OF_LINE || *a == MOVE_TO_END_OF_DOCUMENT {
+            self.select(last);
+        } else if *a == INSERT_NEWLINE {
+            let row = self.selected;
+            let expanded = self.is_expanded(row);
+            self.set_expanded(row, !expanded);
+            changed_from = Some(row);
+        } else if *a == EXPAND_ALL {
+            self.expand_all();
+            let sel = self.selected;
+            self.select(sel);
+            changed_from = Some(0);
+        } else if *a == COLLAPSE_ALL {
+            self.collapse_all();
+            changed_from = Some(0);
+        } else {
+            return (false, None);
+        }
+        (true, changed_from)
+    }
+
+    /// Raw keys: printable text opens/feeds speed search (like IntelliJ).
+    fn key(&mut self, cx: &mut EventCx, key: &winit::event::KeyEvent) -> bool {
+        let printable = key
+            .text
+            .as_deref()
+            .is_some_and(|t| t.chars().all(|c| !c.is_control()) && !t.is_empty());
+        let m = cx.modifiers();
+        if !printable || m.super_key() || m.control_key() {
+            return false;
+        }
+        let event = WindowEvent::KeyboardInput {
+            device_id: winit::event::DeviceId::dummy(),
+            event: key.clone(),
+            is_synthetic: false,
         };
-        (handled, changed_from)
+        self.search_input(&event)
     }
 
     /// Feed a key/IME event to the speed-search field.
@@ -766,11 +772,7 @@ impl Widget for TreeView {
                 true
             }
             Event::MouseUp { .. } | Event::MouseDragged { .. } => true,
-            Event::KeyDown(key) => {
-                let (h, c) = self.key(cx, key);
-                changed_from = c;
-                h
-            }
+            Event::KeyDown(key) => self.key(cx, key),
             Event::Ime(ime) => self.search_input(&WindowEvent::Ime(ime.clone())),
             Event::FocusGained | Event::FocusLost => {
                 cx.set_needs_display_in(self.row_rect(self.selected));
@@ -783,6 +785,40 @@ impl Widget for TreeView {
             cx.accessibility_changed();
         }
         handled
+    }
+
+    fn perform(&mut self, cx: &mut EventCx, action: &Action) -> bool {
+        self.bounds = cx.bounds();
+        let before = self.state(None);
+        let (handled, changed_from) = self.command(action);
+        if handled {
+            self.invalidate_changes(cx, &before, changed_from);
+            if self.state(changed_from) != before {
+                cx.accessibility_changed();
+            }
+        }
+        handled
+    }
+
+    fn validate(&self, action: &Action) -> bool {
+        use crate::kit::actions::*;
+        [
+            MOVE_DOWN,
+            MOVE_UP,
+            MOVE_LEFT,
+            MOVE_RIGHT,
+            PAGE_DOWN,
+            PAGE_UP,
+            MOVE_TO_BEGINNING_OF_LINE,
+            MOVE_TO_BEGINNING_OF_DOCUMENT,
+            MOVE_TO_END_OF_LINE,
+            MOVE_TO_END_OF_DOCUMENT,
+            INSERT_NEWLINE,
+            EXPAND_ALL,
+            COLLAPSE_ALL,
+        ]
+        .contains(action)
+            || (self.search.is_some() && (*action == CANCEL || TextInput::validates(action)))
     }
 
     fn update(&mut self, cx: &mut EventCx, dt: f32) -> bool {
@@ -817,7 +853,7 @@ impl Widget for TreeView {
         self.bounds = cx.bounds;
         cx.node.set_role(Role::Tree);
         cx.node.set_label(self.label.as_str());
-        cx.node.add_action(Action::Focus);
+        cx.node.add_action(AkAction::Focus);
         if let Some(search) = &self.search {
             let mut field = accesskit::Node::new(Role::SearchInput);
             field.set_label("Search for");
@@ -843,15 +879,15 @@ impl Widget for TreeView {
             let top = self.rows_rect().y;
             let y = top + row as f32 * ROW_HEIGHT - self.scroll;
             item.set_bounds(cx.rect(Rect::new(self.bounds.x, y, self.bounds.w, ROW_HEIGHT)));
-            item.add_action(Action::Focus);
-            item.add_action(Action::Click);
-            item.add_action(Action::ScrollIntoView);
+            item.add_action(AkAction::Focus);
+            item.add_action(AkAction::Click);
+            item.add_action(AkAction::ScrollIntoView);
             if node.is_dir {
                 item.set_expanded(self.expanded[id as usize]);
                 item.add_action(if self.expanded[id as usize] {
-                    Action::Collapse
+                    AkAction::Collapse
                 } else {
-                    Action::Expand
+                    AkAction::Expand
                 });
             }
             // Local ids are node ids: stable while the tree is unchanged.
@@ -867,7 +903,7 @@ impl Widget for TreeView {
     fn accessibility_action(
         &mut self,
         cx: &mut EventCx,
-        action: Action,
+        action: AkAction,
         virtual_child: Option<u32>,
     ) -> bool {
         let Some(node) = virtual_child.filter(|&n| n != u32::MAX) else {
@@ -879,15 +915,15 @@ impl Widget for TreeView {
         let before = self.state(None);
         let mut changed_from = None;
         match action {
-            Action::Focus | Action::Click | Action::ScrollIntoView => {
+            AkAction::Focus | AkAction::Click | AkAction::ScrollIntoView => {
                 cx.request_focus();
                 self.select(row);
             }
-            Action::Expand => {
+            AkAction::Expand => {
                 self.set_expanded(row, true);
                 changed_from = Some(row);
             }
-            Action::Collapse => {
+            AkAction::Collapse => {
                 self.set_expanded(row, false);
                 changed_from = Some(row);
             }
@@ -1003,7 +1039,7 @@ mod tests {
         let a = items.iter().find(|(_, n)| n.label() == Some("a")).unwrap();
         assert_eq!(a.1.level(), Some(2));
         assert_eq!(a.1.is_expanded(), Some(true));
-        assert!(a.1.supports_action(Action::Collapse));
+        assert!(a.1.supports_action(AkAction::Collapse));
         // Bounds are physical px: row 1 at y = 22 logical = 44 physical.
         assert_eq!(a.1.bounds().unwrap().y0, 44.0);
         // Focus is the selected row (x.rs).
@@ -1017,7 +1053,7 @@ mod tests {
 
         // Collapse "a" via an assistive-technology action.
         let req = accesskit::ActionRequest {
-            action: Action::Collapse,
+            action: AkAction::Collapse,
             target_tree: accesskit::TreeId::ROOT,
             target_node: a.0,
             data: None,

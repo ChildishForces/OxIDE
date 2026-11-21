@@ -1,0 +1,363 @@
+//! Actions, keystrokes and the keymap (ADR 0002).
+//!
+//! A keystroke the keymap knows about becomes one or more [`Action`]s that
+//! travel the responder chain (AppKit's action messages / IntelliJ's action
+//! system). Unmapped keystrokes are delivered raw, for text input.
+
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::fmt;
+
+use winit::event::KeyEvent;
+use winit::keyboard::{Key, ModifiersState, NamedKey};
+#[cfg(not(target_arch = "wasm32"))]
+use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
+
+/// A command, identified by name. Text/navigation commands use AppKit's
+/// standard selector names; IDE commands are namespaced (`editor.…`).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Action(pub Cow<'static, str>);
+
+impl Action {
+    pub const fn new(name: &'static str) -> Self {
+        Self(Cow::Borrowed(name))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for Action {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl PartialEq<&str> for Action {
+    fn eq(&self, other: &&str) -> bool {
+        self.0 == *other
+    }
+}
+
+/// Standard actions. Names match AppKit selectors where one exists.
+pub mod actions {
+    use super::Action;
+
+    pub const MOVE_UP: Action = Action::new("moveUp");
+    pub const MOVE_DOWN: Action = Action::new("moveDown");
+    pub const MOVE_LEFT: Action = Action::new("moveLeft");
+    pub const MOVE_RIGHT: Action = Action::new("moveRight");
+    pub const MOVE_WORD_LEFT: Action = Action::new("moveWordLeft");
+    pub const MOVE_WORD_RIGHT: Action = Action::new("moveWordRight");
+    pub const MOVE_TO_BEGINNING_OF_LINE: Action = Action::new("moveToBeginningOfLine");
+    pub const MOVE_TO_END_OF_LINE: Action = Action::new("moveToEndOfLine");
+    pub const MOVE_TO_BEGINNING_OF_DOCUMENT: Action = Action::new("moveToBeginningOfDocument");
+    pub const MOVE_TO_END_OF_DOCUMENT: Action = Action::new("moveToEndOfDocument");
+    pub const PAGE_UP: Action = Action::new("pageUp");
+    pub const PAGE_DOWN: Action = Action::new("pageDown");
+
+    pub const MOVE_UP_SEL: Action = Action::new("moveUpAndModifySelection");
+    pub const MOVE_DOWN_SEL: Action = Action::new("moveDownAndModifySelection");
+    pub const MOVE_LEFT_SEL: Action = Action::new("moveLeftAndModifySelection");
+    pub const MOVE_RIGHT_SEL: Action = Action::new("moveRightAndModifySelection");
+    pub const MOVE_WORD_LEFT_SEL: Action = Action::new("moveWordLeftAndModifySelection");
+    pub const MOVE_WORD_RIGHT_SEL: Action = Action::new("moveWordRightAndModifySelection");
+    pub const MOVE_TO_BEGINNING_OF_LINE_SEL: Action =
+        Action::new("moveToBeginningOfLineAndModifySelection");
+    pub const MOVE_TO_END_OF_LINE_SEL: Action = Action::new("moveToEndOfLineAndModifySelection");
+    pub const MOVE_TO_BEGINNING_OF_DOCUMENT_SEL: Action =
+        Action::new("moveToBeginningOfDocumentAndModifySelection");
+    pub const MOVE_TO_END_OF_DOCUMENT_SEL: Action =
+        Action::new("moveToEndOfDocumentAndModifySelection");
+    pub const PAGE_UP_SEL: Action = Action::new("pageUpAndModifySelection");
+    pub const PAGE_DOWN_SEL: Action = Action::new("pageDownAndModifySelection");
+
+    pub const DELETE_BACKWARD: Action = Action::new("deleteBackward");
+    pub const DELETE_FORWARD: Action = Action::new("deleteForward");
+    pub const DELETE_WORD_BACKWARD: Action = Action::new("deleteWordBackward");
+    pub const INSERT_NEWLINE: Action = Action::new("insertNewline");
+    pub const INSERT_TAB: Action = Action::new("insertTab");
+    pub const INSERT_BACKTAB: Action = Action::new("insertBacktab");
+    pub const CANCEL: Action = Action::new("cancelOperation");
+
+    pub const SELECT_ALL: Action = Action::new("selectAll");
+    pub const COPY: Action = Action::new("copy");
+    pub const CUT: Action = Action::new("cut");
+    pub const PASTE: Action = Action::new("paste");
+    pub const UNDO: Action = Action::new("undo");
+    pub const REDO: Action = Action::new("redo");
+
+    pub const SAVE_ALL: Action = Action::new("file.saveAll");
+    pub const DUPLICATE_LINE: Action = Action::new("editor.duplicateLine");
+    pub const DELETE_LINE: Action = Action::new("editor.deleteLine");
+    pub const EXPAND_ALL: Action = Action::new("tree.expandAll");
+    pub const COLLAPSE_ALL: Action = Action::new("tree.collapseAll");
+    pub const FLASH_REPAINTS: Action = Action::new("debug.flashRepaints");
+}
+
+/// A key plus modifiers, e.g. `cmd+shift+z`. `key` is the base key, without
+/// modifiers applied: a lowercase character or a named key.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Keystroke {
+    pub cmd: bool,
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub key: String,
+}
+
+fn named(key: &NamedKey) -> Option<&'static str> {
+    Some(match key {
+        NamedKey::ArrowUp => "up",
+        NamedKey::ArrowDown => "down",
+        NamedKey::ArrowLeft => "left",
+        NamedKey::ArrowRight => "right",
+        NamedKey::Home => "home",
+        NamedKey::End => "end",
+        NamedKey::PageUp => "pageup",
+        NamedKey::PageDown => "pagedown",
+        NamedKey::Backspace => "backspace",
+        NamedKey::Delete => "delete",
+        NamedKey::Enter => "enter",
+        NamedKey::Tab => "tab",
+        NamedKey::Escape => "escape",
+        NamedKey::Space => "space",
+        NamedKey::F1 => "f1",
+        NamedKey::F2 => "f2",
+        NamedKey::F3 => "f3",
+        NamedKey::F4 => "f4",
+        NamedKey::F5 => "f5",
+        NamedKey::F6 => "f6",
+        _ => return None,
+    })
+}
+
+impl Keystroke {
+    /// From a winit key press, using the key without modifiers so that
+    /// e.g. Shift+Z gives `shift+z`, not `shift+Z`.
+    pub fn from_event(event: &KeyEvent, mods: ModifiersState) -> Option<Self> {
+        #[cfg(not(target_arch = "wasm32"))]
+        let key = event.key_without_modifiers();
+        #[cfg(target_arch = "wasm32")]
+        let key = event.logical_key.clone();
+        Self::from_key(&key, mods)
+    }
+
+    pub fn from_key(key: &Key, mods: ModifiersState) -> Option<Self> {
+        let key = match key {
+            Key::Named(n) => named(n)?.to_string(),
+            Key::Character(c) => c.to_lowercase(),
+            _ => return None,
+        };
+        Some(Self {
+            cmd: mods.super_key(),
+            ctrl: mods.control_key(),
+            alt: mods.alt_key(),
+            shift: mods.shift_key(),
+            key,
+        })
+    }
+
+    /// Parse `"cmd+shift+z"`, `"alt+left"`, `"enter"` (case-insensitive).
+    pub fn parse(s: &str) -> Option<Self> {
+        let mut k = Self {
+            cmd: false,
+            ctrl: false,
+            alt: false,
+            shift: false,
+            key: String::new(),
+        };
+        let parts: Vec<String> = s.split('+').map(|p| p.trim().to_lowercase()).collect();
+        let (key, mods) = parts.split_last()?;
+        for m in mods {
+            match m.as_str() {
+                "cmd" | "meta" | "super" => k.cmd = true,
+                "ctrl" | "control" => k.ctrl = true,
+                "alt" | "option" | "opt" => k.alt = true,
+                "shift" => k.shift = true,
+                _ => return None,
+            }
+        }
+        // `cmd++` style is ambiguous; write `cmd+plus` / `cmd+=` instead.
+        k.key = match key.as_str() {
+            "" => return None,
+            "plus" => "+".into(),
+            "minus" => "-".into(),
+            other => other.into(),
+        };
+        Some(k)
+    }
+
+    /// A printable character with no Cmd/Ctrl: text, never a command.
+    pub fn is_text(&self) -> bool {
+        !self.cmd && !self.ctrl && self.key.chars().count() == 1
+    }
+}
+
+impl fmt::Display for Keystroke {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (on, name) in [
+            (self.ctrl, "ctrl+"),
+            (self.alt, "alt+"),
+            (self.shift, "shift+"),
+            (self.cmd, "cmd+"),
+        ] {
+            if on {
+                f.write_str(name)?;
+            }
+        }
+        f.write_str(&self.key)
+    }
+}
+
+/// Keystroke → actions, tried in order until one is handled.
+#[derive(Clone, Debug, Default)]
+pub struct Keymap {
+    bindings: HashMap<Keystroke, Vec<Action>>,
+}
+
+impl Keymap {
+    pub fn bind(&mut self, keystroke: &str, action: Action) {
+        let k =
+            Keystroke::parse(keystroke).unwrap_or_else(|| panic!("bad keystroke {keystroke:?}"));
+        self.bindings.entry(k).or_default().push(action);
+    }
+
+    pub fn lookup(&self, k: &Keystroke) -> &[Action] {
+        self.bindings.get(k).map_or(&[], Vec::as_slice)
+    }
+
+    /// Keystrokes bound to `action` (for menus and Find Action).
+    pub fn keystrokes_for(&self, action: &Action) -> Vec<Keystroke> {
+        let mut v: Vec<Keystroke> = self
+            .bindings
+            .iter()
+            .filter(|(_, a)| a.contains(action))
+            .map(|(k, _)| k.clone())
+            .collect();
+        v.sort_by_key(|k| k.to_string());
+        v
+    }
+
+    /// The default macOS keymap, mirroring IntelliJ's "macOS" keymap for the
+    /// commands implemented so far. IntelliJ action IDs in comments.
+    pub fn default_macos() -> Self {
+        use actions::*;
+        let mut m = Self::default();
+        for (keys, action) in [
+            // Caret movement (EditorUp, EditorDown, EditorLeft, EditorRight)
+            ("up", MOVE_UP),
+            ("down", MOVE_DOWN),
+            ("left", MOVE_LEFT),
+            ("right", MOVE_RIGHT),
+            ("alt+left", MOVE_WORD_LEFT),   // EditorPreviousWord
+            ("alt+right", MOVE_WORD_RIGHT), // EditorNextWord
+            ("cmd+left", MOVE_TO_BEGINNING_OF_LINE), // EditorLineStart
+            ("home", MOVE_TO_BEGINNING_OF_LINE),
+            ("cmd+right", MOVE_TO_END_OF_LINE), // EditorLineEnd
+            ("end", MOVE_TO_END_OF_LINE),
+            ("cmd+up", MOVE_TO_BEGINNING_OF_DOCUMENT), // EditorTextStart
+            ("cmd+down", MOVE_TO_END_OF_DOCUMENT),     // EditorTextEnd
+            ("pageup", PAGE_UP),                       // EditorPageUp
+            ("pagedown", PAGE_DOWN),                   // EditorPageDown
+            // …with selection (EditorUpWithSelection, …)
+            ("shift+up", MOVE_UP_SEL),
+            ("shift+down", MOVE_DOWN_SEL),
+            ("shift+left", MOVE_LEFT_SEL),
+            ("shift+right", MOVE_RIGHT_SEL),
+            ("alt+shift+left", MOVE_WORD_LEFT_SEL),
+            ("alt+shift+right", MOVE_WORD_RIGHT_SEL),
+            ("cmd+shift+left", MOVE_TO_BEGINNING_OF_LINE_SEL),
+            ("shift+home", MOVE_TO_BEGINNING_OF_LINE_SEL),
+            ("cmd+shift+right", MOVE_TO_END_OF_LINE_SEL),
+            ("shift+end", MOVE_TO_END_OF_LINE_SEL),
+            ("cmd+shift+up", MOVE_TO_BEGINNING_OF_DOCUMENT_SEL),
+            ("cmd+shift+down", MOVE_TO_END_OF_DOCUMENT_SEL),
+            ("shift+pageup", PAGE_UP_SEL),
+            ("shift+pagedown", PAGE_DOWN_SEL),
+            // Editing (EditorBackSpace, EditorDelete, EditorDeleteToWordStart,
+            // EditorEnter, EditorTab, EditorUnindentSelection, EditorEscape)
+            ("backspace", DELETE_BACKWARD),
+            ("shift+backspace", DELETE_BACKWARD),
+            ("delete", DELETE_FORWARD),
+            ("alt+backspace", DELETE_WORD_BACKWARD),
+            ("enter", INSERT_NEWLINE),
+            ("shift+enter", INSERT_NEWLINE),
+            ("tab", INSERT_TAB),
+            ("shift+tab", INSERT_BACKTAB),
+            ("escape", CANCEL),
+            // Clipboard, undo ($SelectAll, $Copy, $Cut, $Paste, $Undo, $Redo)
+            ("cmd+a", SELECT_ALL),
+            ("cmd+c", COPY),
+            ("cmd+x", CUT),
+            ("cmd+v", PASTE),
+            ("cmd+z", UNDO),
+            ("cmd+shift+z", REDO),
+            // IDE (SaveAll, EditorDuplicate, EditorDeleteLine, ExpandAll,
+            // CollapseAll)
+            ("cmd+s", SAVE_ALL),
+            ("cmd+d", DUPLICATE_LINE),
+            ("cmd+backspace", DELETE_LINE),
+            ("cmd+=", EXPAND_ALL),
+            ("cmd+-", COLLAPSE_ALL),
+            // OxIDE debugging (not in IntelliJ; Cmd+Shift+F is Find in Path).
+            ("cmd+alt+shift+f", FLASH_REPAINTS),
+        ] {
+            m.bind(keys, action);
+        }
+        m
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_and_prints_keystrokes() {
+        let k = Keystroke::parse("cmd+Shift+Z").unwrap();
+        assert!(k.cmd && k.shift && !k.alt && !k.ctrl);
+        assert_eq!(k.key, "z");
+        assert_eq!(k.to_string(), "shift+cmd+z");
+        assert_eq!(Keystroke::parse("alt+left").unwrap().key, "left");
+        assert!(Keystroke::parse("hyper+x").is_none());
+        assert!(Keystroke::parse("").is_none());
+        assert_eq!(Keystroke::parse("cmd+minus").unwrap().key, "-");
+    }
+
+    #[test]
+    fn keystroke_from_winit_key_and_modifiers() {
+        let shift_cmd = ModifiersState::SHIFT | ModifiersState::SUPER;
+        let k = Keystroke::from_key(&Key::Character("z".into()), shift_cmd).unwrap();
+        assert_eq!(k, Keystroke::parse("cmd+shift+z").unwrap());
+        let k =
+            Keystroke::from_key(&Key::Named(NamedKey::ArrowDown), ModifiersState::empty()).unwrap();
+        assert_eq!(k.key, "down");
+        assert!(!k.is_text());
+        assert!(Keystroke::parse("a").unwrap().is_text());
+        assert!(!Keystroke::parse("cmd+a").unwrap().is_text());
+    }
+
+    #[test]
+    fn default_keymap_matches_intellij_macos_for_core_commands() {
+        let m = Keymap::default_macos();
+        let get = |s: &str| m.lookup(&Keystroke::parse(s).unwrap()).to_vec();
+        assert_eq!(get("cmd+shift+z"), vec![actions::REDO]);
+        assert_eq!(get("cmd+d"), vec![actions::DUPLICATE_LINE]);
+        assert_eq!(get("alt+left"), vec![actions::MOVE_WORD_LEFT]);
+        assert_eq!(get("escape"), vec![actions::CANCEL]);
+        assert!(
+            get("a").is_empty(),
+            "printable characters are never commands"
+        );
+        assert!(get("cmd+shift+f").is_empty(), "left free for Find in Path");
+        assert_eq!(
+            m.keystrokes_for(&actions::MOVE_TO_BEGINNING_OF_LINE)
+                .iter()
+                .map(|k| k.to_string())
+                .collect::<Vec<_>>(),
+            vec!["cmd+left", "home"]
+        );
+    }
+}

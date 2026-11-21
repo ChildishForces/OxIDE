@@ -481,6 +481,26 @@ The result is **0 differing pixels of 3.6M**. Damage was 4 rects covering **4.5%
 - **Test:** `overlay_keys_reach_the_handling_child_not_just_the_container` (a container overlay with a key-handling child) failed before the fix and passes after.
 - **Lesson:** the pixel verifiers can't synthesize key presses (winit's `KeyEvent` has private fields), so key routing needs unit tests with probe widgets that log what they receive.
 
+### D-054 · Keymap, actions and an AppKit responder chain (ADR 0002, user)
+- **Chris asked** for key handling to work like AppKit's responder chain. The design is recorded in `docs/adr/0002-keymap-actions-responder-chain.md`, accepted.
+- **What landed:**
+  - `kit::action`: `Action`, `Keystroke` (built from the key *without* modifiers), and `Keymap::default_macos()` mirroring IntelliJ's macOS keymap for the implemented commands;
+  - `Widget::perform` / `validate` / `can_resign_focus`;
+  - `WidgetTree::perform_action` / `validate_action`: key-taking overlays deepest-first, then the first responder and its ancestors;
+  - `KitWindow::perform_action`: then the window's built-ins (`insertTab` / `insertBacktab` → key-view loop, `debug.flashRepaints`), then the delegate.
+- **Dispatch rule:** a mapped keystroke becomes actions; anything else is delivered raw for text input.
+- **Ported:** the editor (every command), tree, list, popup list, text field (`TextInput::perform`) and button. Raw keys now only insert text.
+- **Shortcut changes:**
+  - expand/collapse all are IntelliJ's `cmd+=` / `cmd+-`; the demo's `cmd+E` hook is gone, and the tree handles them itself;
+  - the repaint flash moved to `cmd+alt+shift+f`, because `cmd+shift+f` is IntelliJ's Find in Path.
+- **Testing:** widget behaviour is now unit-tested through actions. That covers dispatch order, overlay priority, focus refusal, editor commands, Escape travelling on when there's nothing to cancel, and the popup taking arrows before the editor. It closes the gap noted in D-053.
+- **Pixel verification:** `editor-spike --verify-partial` is now 22 steps, including actions, all identical.
+- **Not yet:**
+  - two-stroke chords;
+  - importing IntelliJ's keymap XML;
+  - an application-level responder past the window delegate;
+  - menus and Find Action built on `validate_action`.
+
 ---
 
 ## Plugins (spike 5)
@@ -611,7 +631,8 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - [x] Blit scrolling (D-050)
 - [x] Port the project tree onto `kit` (D-051)
 - [x] Overlays/popups as `kit` layers + editor completion lookup (D-052)
-- [ ] A scroll-view container; the SwiftUI-style declarative layer
+- [x] Keymap + actions + responder chain (ADR 0002, D-054)
+- [ ] A scroll-view container; the SwiftUI-style declarative layer; menus / Find Action on top of actions
 - [x] Caret blink with timed wakeups (D-040)
 - [x] RGBA atlas for color emoji; atlas overflow handling (D-019)
 - [ ] Longer soak bench to explain sporadic dropped frames

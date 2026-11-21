@@ -5,10 +5,9 @@ use std::ops::Range;
 
 use oxide_render::{Color, Quad, Rect, ShapedLine};
 use taffy::{FlexDirection, LengthPercentage, Style};
-use winit::keyboard::{Key, NamedKey};
 
 use crate::kit::widgets::basic::ui_style;
-use crate::kit::{AccessCx, DrawCx, Event, EventCx, MeasureCx, Widget};
+use crate::kit::{AccessCx, Action, DrawCx, Event, EventCx, MeasureCx, Widget, actions};
 use crate::theme;
 
 const SHADOW: f32 = 14.0;
@@ -79,10 +78,11 @@ pub struct PopupItem {
 
 pub type OnAccept = Box<dyn FnMut(&mut EventCx, usize)>;
 
-/// A keyboard-driven list for popups: Up/Down (wrapping), PageUp/Down,
-/// Enter/Tab accept, Escape closes the enclosing overlay. Other keys are
-/// not handled, so they continue to the focused widget (typing keeps
-/// filtering in the editor, like IntelliJ's lookup).
+/// A keyboard-driven list for popups. Handles the actions `moveUp`/`moveDown`
+/// (wrapping), `pageUp`/`pageDown`, `insertNewline`/`insertTab` (accept) and
+/// `cancelOperation` (close). Raw keys aren't handled, so typing continues
+/// to the focused widget (it keeps filtering in the editor, like IntelliJ's
+/// lookup).
 pub struct PopupList {
     items: Vec<PopupItem>,
     /// Byte range of each label to highlight (the matched prefix).
@@ -243,30 +243,6 @@ impl Widget for PopupList {
 
     fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
         match event {
-            Event::KeyDown(k) => {
-                let n = self.items.len();
-                if n == 0 {
-                    return false;
-                }
-                match &k.logical_key {
-                    Key::Named(NamedKey::ArrowDown) => self.select(cx, (self.selected + 1) % n),
-                    Key::Named(NamedKey::ArrowUp) => self.select(cx, (self.selected + n - 1) % n),
-                    Key::Named(NamedKey::PageDown) => {
-                        self.select(cx, (self.selected + self.max_rows).min(n - 1))
-                    }
-                    Key::Named(NamedKey::PageUp) => {
-                        self.select(cx, self.selected.saturating_sub(self.max_rows))
-                    }
-                    Key::Named(NamedKey::Enter | NamedKey::Tab) => self.accept(cx),
-                    Key::Named(NamedKey::Escape) => {
-                        if let Some(o) = self.overlay {
-                            cx.close_overlay(o);
-                        }
-                    }
-                    _ => return false,
-                }
-                true
-            }
             Event::MouseDown { pos, .. } => {
                 let b = cx.bounds();
                 let row = self.first + ((pos.1 - b.y) / POPUP_ROW).max(0.0) as usize;
@@ -279,6 +255,45 @@ impl Widget for PopupList {
             Event::MouseUp { .. } | Event::MouseDragged { .. } => true,
             _ => false,
         }
+    }
+
+    fn perform(&mut self, cx: &mut EventCx, action: &Action) -> bool {
+        let n = self.items.len();
+        if n == 0 {
+            return false;
+        }
+        if *action == actions::MOVE_DOWN {
+            self.select(cx, (self.selected + 1) % n);
+        } else if *action == actions::MOVE_UP {
+            self.select(cx, (self.selected + n - 1) % n);
+        } else if *action == actions::PAGE_DOWN {
+            self.select(cx, (self.selected + self.max_rows).min(n - 1));
+        } else if *action == actions::PAGE_UP {
+            self.select(cx, self.selected.saturating_sub(self.max_rows));
+        } else if *action == actions::INSERT_NEWLINE || *action == actions::INSERT_TAB {
+            self.accept(cx);
+        } else if *action == actions::CANCEL {
+            if let Some(o) = self.overlay {
+                cx.close_overlay(o);
+            }
+        } else {
+            return false;
+        }
+        true
+    }
+
+    fn validate(&self, action: &Action) -> bool {
+        !self.items.is_empty()
+            && [
+                actions::MOVE_DOWN,
+                actions::MOVE_UP,
+                actions::PAGE_DOWN,
+                actions::PAGE_UP,
+                actions::INSERT_NEWLINE,
+                actions::INSERT_TAB,
+                actions::CANCEL,
+            ]
+            .contains(action)
     }
 
     fn accessibility(&mut self, cx: &mut AccessCx) {

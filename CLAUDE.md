@@ -68,6 +68,11 @@ The framework is AppKit-style retained widgets, chosen by Chris. A SwiftUI-style
 - **Avoid full-height or full-width damage strips.** They merge with every row repaint; use separate columns.
 - **Scroll offsets must be whole device pixels**, or blits won't match a fresh render.
 
+**Keys (ADR 0002):**
+- **Commands are actions.** Bind keys in the `Keymap` (IntelliJ macOS defaults) and handle them in `Widget::perform` / `validate`. Raw `Event::KeyDown` is only for inserting text.
+- **Test key behaviour by sending actions** (`tree.perform_action(&actions::MOVE_DOWN)`): winit's `KeyEvent` can't be constructed in tests.
+- **Don't take IntelliJ's shortcuts for anything else** (e.g. `cmd+shift+f` is Find in Path).
+
 **Input and accessibility:**
 - **Every widget fills in `accessibility()`.** Virtualized widgets expose rows near the viewport as virtual children.
 - **Text-accepting widgets** return `accepts_text_input() = true` and an `ime_cursor_rect()`.

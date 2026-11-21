@@ -21,11 +21,10 @@ use std::time::{Duration, Instant};
 use oxide_render::{Color, Quad, Rect, ShapedLine, TextStyle};
 use oxide_text::{Buffer, Motion};
 use oxide_ui::anim::Momentum;
-use oxide_ui::kit::{AccessCx, DrawCx, Event, EventCx, MeasureCx, Widget};
+use oxide_ui::kit::{AccessCx, Action, DrawCx, Event, EventCx, MeasureCx, Widget};
 use oxide_ui::text_input::Preedit;
 use oxide_ui::theme;
 use winit::event::Ime;
-use winit::keyboard::{Key, NamedKey};
 
 pub mod highlight;
 
@@ -490,87 +489,108 @@ impl EditorView {
         }
     }
 
-    fn key(&mut self, cx: &EventCx, key: &winit::event::KeyEvent) -> bool {
-        let m = cx.modifiers();
-        let shift = m.shift_key();
-        let cmd = m.super_key();
-        let alt = m.alt_key();
+    /// Commands (ADR 0002): caret motion, selection, editing, clipboard,
+    /// undo and IDE actions. Returns whether the action was handled.
+    fn command(&mut self, action: &Action) -> bool {
+        use oxide_ui::kit::actions::*;
         let page = self.page_lines();
-        let b = &mut self.buffer;
-        match &key.logical_key {
-            Key::Character(c) if cmd => match c.to_lowercase().as_str() {
-                "z" if shift => {
-                    b.redo();
-                }
-                "z" => {
-                    b.undo();
-                }
-                "a" => b.select_all(),
-                "c" => self.copy(),
-                "x" => {
-                    self.copy();
-                    if self.buffer.sel.is_empty() {
-                        self.buffer.delete_lines();
-                    } else {
-                        self.buffer.insert("");
-                    }
-                }
-                "v" => {
-                    let text = self.clipboard.as_mut().and_then(|cb| cb.get_text().ok());
-                    if let Some(t) = text {
-                        self.buffer.paste(&t);
-                    }
-                }
-                "d" => b.duplicate(),
-                "s" => self.save(),
-                _ => return false,
-            },
-            Key::Named(named) => {
-                let motion = match named {
-                    NamedKey::ArrowLeft if cmd => Some(Motion::LineStart),
-                    NamedKey::ArrowRight if cmd => Some(Motion::LineEnd),
-                    NamedKey::ArrowUp if cmd => Some(Motion::DocStart),
-                    NamedKey::ArrowDown if cmd => Some(Motion::DocEnd),
-                    NamedKey::ArrowLeft if alt => Some(Motion::WordLeft),
-                    NamedKey::ArrowRight if alt => Some(Motion::WordRight),
-                    NamedKey::ArrowLeft => Some(Motion::Left),
-                    NamedKey::ArrowRight => Some(Motion::Right),
-                    NamedKey::ArrowUp => Some(Motion::Up),
-                    NamedKey::ArrowDown => Some(Motion::Down),
-                    NamedKey::Home => Some(Motion::LineStart),
-                    NamedKey::End => Some(Motion::LineEnd),
-                    NamedKey::PageUp => Some(Motion::PageUp(page)),
-                    NamedKey::PageDown => Some(Motion::PageDown(page)),
-                    _ => None,
-                };
-                if let Some(motion) = motion {
-                    b.move_caret(motion, shift);
-                } else {
-                    match named {
-                        NamedKey::Backspace if cmd => b.delete_lines(),
-                        NamedKey::Backspace if alt => b.delete_word_left(),
-                        NamedKey::Backspace => b.backspace(),
-                        NamedKey::Delete => b.delete_forward(),
-                        NamedKey::Enter => b.newline(),
-                        NamedKey::Tab => b.tab(),
-                        NamedKey::Space => b.insert(" "),
-                        NamedKey::Escape => {
-                            let at = b.caret();
-                            b.set_caret(at, false);
-                        }
-                        _ => return false,
-                    }
-                }
+        let a = action;
+        let motions = [
+            (MOVE_UP, Motion::Up, false),
+            (MOVE_DOWN, Motion::Down, false),
+            (MOVE_LEFT, Motion::Left, false),
+            (MOVE_RIGHT, Motion::Right, false),
+            (MOVE_WORD_LEFT, Motion::WordLeft, false),
+            (MOVE_WORD_RIGHT, Motion::WordRight, false),
+            (MOVE_TO_BEGINNING_OF_LINE, Motion::LineStart, false),
+            (MOVE_TO_END_OF_LINE, Motion::LineEnd, false),
+            (MOVE_TO_BEGINNING_OF_DOCUMENT, Motion::DocStart, false),
+            (MOVE_TO_END_OF_DOCUMENT, Motion::DocEnd, false),
+            (PAGE_UP, Motion::PageUp(page), false),
+            (PAGE_DOWN, Motion::PageDown(page), false),
+            (MOVE_UP_SEL, Motion::Up, true),
+            (MOVE_DOWN_SEL, Motion::Down, true),
+            (MOVE_LEFT_SEL, Motion::Left, true),
+            (MOVE_RIGHT_SEL, Motion::Right, true),
+            (MOVE_WORD_LEFT_SEL, Motion::WordLeft, true),
+            (MOVE_WORD_RIGHT_SEL, Motion::WordRight, true),
+            (MOVE_TO_BEGINNING_OF_LINE_SEL, Motion::LineStart, true),
+            (MOVE_TO_END_OF_LINE_SEL, Motion::LineEnd, true),
+            (MOVE_TO_BEGINNING_OF_DOCUMENT_SEL, Motion::DocStart, true),
+            (MOVE_TO_END_OF_DOCUMENT_SEL, Motion::DocEnd, true),
+            (PAGE_UP_SEL, Motion::PageUp(page), true),
+            (PAGE_DOWN_SEL, Motion::PageDown(page), true),
+        ];
+        if let Some((_, motion, extend)) = motions.iter().find(|(m, _, _)| m == a) {
+            self.buffer.move_caret(*motion, *extend);
+        } else if *a == DELETE_BACKWARD {
+            self.buffer.backspace();
+        } else if *a == DELETE_FORWARD {
+            self.buffer.delete_forward();
+        } else if *a == DELETE_WORD_BACKWARD {
+            self.buffer.delete_word_left();
+        } else if *a == DELETE_LINE {
+            self.buffer.delete_lines();
+        } else if *a == INSERT_NEWLINE {
+            self.buffer.newline();
+        } else if *a == INSERT_TAB {
+            self.buffer.tab();
+        } else if *a == CANCEL {
+            // Escape clears a selection; otherwise let it travel on.
+            if self.buffer.sel.is_empty() {
+                return false;
             }
-            _ => match key.text.as_deref() {
-                Some(t) if !cmd && !m.control_key() && t.chars().all(|c| !c.is_control()) => {
-                    b.insert(t)
-                }
-                _ => return false,
-            },
+            let at = self.buffer.caret();
+            self.buffer.set_caret(at, false);
+        } else if *a == SELECT_ALL {
+            self.buffer.select_all();
+        } else if *a == COPY {
+            self.copy();
+            return true;
+        } else if *a == CUT {
+            self.copy();
+            if self.buffer.sel.is_empty() {
+                self.buffer.delete_lines();
+            } else {
+                self.buffer.insert("");
+            }
+        } else if *a == PASTE {
+            let text = self.clipboard.as_mut().and_then(|cb| cb.get_text().ok());
+            if let Some(t) = text {
+                self.buffer.paste(&t);
+            }
+        } else if *a == UNDO {
+            self.buffer.undo();
+        } else if *a == REDO {
+            self.buffer.redo();
+        } else if *a == DUPLICATE_LINE {
+            self.buffer.duplicate();
+        } else if *a == SAVE_ALL {
+            self.save();
+            return true;
+        } else {
+            return false;
         }
         self.reveal_caret();
         true
+    }
+
+    /// Raw keys only insert text; everything else is an action.
+    fn key(&mut self, cx: &EventCx, key: &winit::event::KeyEvent) -> bool {
+        let m = cx.modifiers();
+        match key.text.as_deref() {
+            Some(t)
+                if !m.super_key()
+                    && !m.control_key()
+                    && !t.is_empty()
+                    && t.chars().all(|c| !c.is_control()) =>
+            {
+                self.buffer.insert(t);
+                self.reveal_caret();
+                true
+            }
+            _ => false,
+        }
     }
 
     fn shaped(&mut self, cx: &mut DrawCx, line: usize) -> ShapedLine {
@@ -930,6 +950,74 @@ impl Widget for EditorView {
         handled
     }
 
+    fn perform(&mut self, cx: &mut EventCx, action: &Action) -> bool {
+        if self.preedit.is_some() {
+            return false; // the input method owns the keyboard
+        }
+        self.bounds = cx.bounds();
+        let before = self.state();
+        let edited_line = before.caret_line;
+        self.blink_epoch = Instant::now();
+        let handled = self.command(action);
+        if handled {
+            self.invalidate_changes(cx, &before, edited_line);
+            if self.buffer.version != before.version {
+                cx.accessibility_changed();
+            }
+        }
+        handled
+    }
+
+    fn validate(&self, action: &Action) -> bool {
+        use oxide_ui::kit::actions::*;
+        if *action == CANCEL {
+            return !self.buffer.sel.is_empty();
+        }
+        if *action == UNDO {
+            return self.buffer.can_undo();
+        }
+        [
+            MOVE_UP,
+            MOVE_DOWN,
+            MOVE_LEFT,
+            MOVE_RIGHT,
+            MOVE_WORD_LEFT,
+            MOVE_WORD_RIGHT,
+            MOVE_TO_BEGINNING_OF_LINE,
+            MOVE_TO_END_OF_LINE,
+            MOVE_TO_BEGINNING_OF_DOCUMENT,
+            MOVE_TO_END_OF_DOCUMENT,
+            PAGE_UP,
+            PAGE_DOWN,
+            MOVE_UP_SEL,
+            MOVE_DOWN_SEL,
+            MOVE_LEFT_SEL,
+            MOVE_RIGHT_SEL,
+            MOVE_WORD_LEFT_SEL,
+            MOVE_WORD_RIGHT_SEL,
+            MOVE_TO_BEGINNING_OF_LINE_SEL,
+            MOVE_TO_END_OF_LINE_SEL,
+            MOVE_TO_BEGINNING_OF_DOCUMENT_SEL,
+            MOVE_TO_END_OF_DOCUMENT_SEL,
+            PAGE_UP_SEL,
+            PAGE_DOWN_SEL,
+            DELETE_BACKWARD,
+            DELETE_FORWARD,
+            DELETE_WORD_BACKWARD,
+            DELETE_LINE,
+            INSERT_NEWLINE,
+            INSERT_TAB,
+            SELECT_ALL,
+            COPY,
+            CUT,
+            PASTE,
+            REDO,
+            DUPLICATE_LINE,
+            SAVE_ALL,
+        ]
+        .contains(action)
+    }
+
     fn update(&mut self, cx: &mut EventCx, dt: f32) -> bool {
         let d = self.momentum.step(dt);
         if d != 0.0 {
@@ -1018,6 +1106,92 @@ mod tests {
         e.buffer.insert("");
         e.scroll_by(1.0, 0.0);
         assert_eq!(e.scroll_x, 0.0);
+    }
+
+    /// An editor as the root of a widget tree, focused, laid out.
+    fn in_tree(text: &str) -> (oxide_ui::kit::WidgetTree, oxide_ui::kit::WidgetId) {
+        let mut tree = oxide_ui::kit::WidgetTree::new();
+        let id = tree.add(EditorView::new(text, None, Box::new(|_| Vec::new())));
+        tree.set_root(id);
+        tree.layout((800.0, 600.0), 1.0, &mut oxide_render::TextSystem::new());
+        tree.set_focus(Some(id));
+        (tree, id)
+    }
+
+    #[test]
+    fn editing_commands_arrive_as_actions() {
+        use oxide_ui::kit::actions::*;
+        let (mut tree, id) = in_tree("one\ntwo\nthree\n");
+        let caret = |t: &mut oxide_ui::kit::WidgetTree| {
+            let e = t.get_mut_quiet::<EditorView>(id).unwrap();
+            e.buffer.char_to_line_col(e.buffer.caret())
+        };
+        assert_eq!(tree.perform_action(&MOVE_DOWN), Some(id));
+        assert_eq!(caret(&mut tree), (1, 0));
+        tree.perform_action(&MOVE_TO_END_OF_LINE_SEL);
+        assert_eq!(
+            tree.get_mut_quiet::<EditorView>(id)
+                .unwrap()
+                .buffer
+                .selected_text(),
+            "two"
+        );
+        // Escape clears the selection…
+        assert_eq!(tree.perform_action(&CANCEL), Some(id));
+        // …and with nothing to cancel it travels on (to the window).
+        assert_eq!(tree.perform_action(&CANCEL), None);
+        tree.perform_action(&DUPLICATE_LINE);
+        assert_eq!(
+            tree.get_mut_quiet::<EditorView>(id).unwrap().buffer.text(),
+            "one\ntwo\ntwo\nthree\n"
+        );
+        assert!(tree.validate_action(&UNDO).is_some());
+        tree.perform_action(&UNDO);
+        assert_eq!(
+            tree.get_mut_quiet::<EditorView>(id).unwrap().buffer.text(),
+            "one\ntwo\nthree\n"
+        );
+    }
+
+    #[test]
+    fn completion_popup_takes_arrows_before_the_editor() {
+        use oxide_ui::kit::widgets::{Popup, PopupItem, PopupList};
+        use oxide_ui::kit::{OverlayOptions, actions::*};
+        let (mut tree, id) = in_tree("f12\nnext\n");
+        let popup = tree.show_overlay(
+            Popup::default(),
+            Rect::new(10.0, 10.0, 2.0, 20.0),
+            OverlayOptions {
+                takes_keys_first: true,
+                ..Default::default()
+            },
+        );
+        let items = (0..3)
+            .map(|i| PopupItem {
+                label: format!("f12_{i}"),
+                detail: String::new(),
+            })
+            .collect();
+        let mut list = PopupList::new(items, 3);
+        list.overlay = Some(popup);
+        let list = tree.add_child(popup, list);
+        tree.layout((800.0, 600.0), 1.0, &mut oxide_render::TextSystem::new());
+
+        assert_eq!(
+            tree.perform_action(&MOVE_DOWN),
+            Some(list),
+            "the popup takes the arrow"
+        );
+        assert_eq!(tree.get_mut_quiet::<PopupList>(list).unwrap().selected, 1);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(e.buffer.caret(), 0, "the editor's caret didn't move");
+        tree.perform_action(&CANCEL);
+        assert!(tree.overlays().is_empty(), "Escape closes the popup");
+        assert_eq!(
+            tree.perform_action(&MOVE_DOWN),
+            Some(id),
+            "now the editor gets it"
+        );
     }
 
     #[test]

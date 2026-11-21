@@ -9,8 +9,8 @@
 //!
 //! Keys: arrows / PgUp / PgDn / Home / End navigate, Left/Right collapse and
 //! expand, Enter toggles, typing starts speed search (Up/Down = prev/next
-//! match, Esc closes), Cmd+E expands everything, Cmd+Shift+E collapses,
-//! Cmd+Shift+F flashes repainted regions.
+//! match, Esc closes), Cmd+= expands everything, Cmd+- collapses (IntelliJ's
+//! keys), Cmd+Alt+Shift+F flashes repainted regions. Keys are actions (ADR 0002).
 
 use std::path::PathBuf;
 use std::time::Instant;
@@ -23,7 +23,6 @@ use oxide_ui::stats::Summary;
 use oxide_ui::text_input::TextInput;
 use oxide_ui::tree::{FileTree, TreeView};
 use oxide_ui::{Cx, HostOptions, theme};
-use winit::keyboard::Key;
 
 fn pad(h: f32, v: f32) -> oxide_ui::kit::taffy::Rect<LengthPercentage> {
     oxide_ui::kit::taffy::Rect {
@@ -82,7 +81,7 @@ fn build_ui(view: TreeView) -> Ui {
     let info_label = tree.add_child(detail, Label::new("").color(theme::TEXT_MUTED).size(12.0));
     tree.add_child(
         detail,
-        Label::new("Type to speed-search · ↑↓ next/prev match · Esc closes · ⌘E expand all · ⌘⇧E collapse all · ⌘⇧F flash repaints")
+        Label::new("Type to speed-search · ↑↓ next/prev match · Esc closes · ⌘= expand all · ⌘- collapse all · ⌘⌥⇧F flash repaints")
             .color(theme::TEXT_MUTED)
             .size(12.0),
     );
@@ -152,33 +151,6 @@ impl WindowDelegate for Delegate {
         );
         set_label(tree, self.path_label, path);
         set_label(tree, self.info_label, info);
-    }
-
-    fn key_down(
-        &mut self,
-        tree: &mut WidgetTree,
-        _cx: &mut Cx,
-        key: &winit::event::KeyEvent,
-    ) -> bool {
-        let m = tree.modifiers();
-        if !m.super_key() {
-            return false;
-        }
-        let Key::Character(c) = &key.logical_key else {
-            return false;
-        };
-        if !c.eq_ignore_ascii_case("e") {
-            return false;
-        }
-        let view = tree.get_mut::<TreeView>(self.project).unwrap();
-        if m.shift_key() {
-            view.collapse_all();
-        } else {
-            view.expand_all();
-            let sel = view.selected;
-            view.select(sel);
-        }
-        true
     }
 }
 

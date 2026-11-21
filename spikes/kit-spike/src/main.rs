@@ -6,7 +6,7 @@
 //! ```
 //! - Left: a 100k-row virtualized list of the cargo registry's files.
 //! - Right: details, a filter field and buttons (Tab cycles focus).
-//! - Cmd+Shift+F flashes every repainted region: watch the caret blink
+//! - Cmd+Alt+Shift+F flashes every repainted region: watch the caret blink
 //!   repaint only the text field, and a selection change repaint two rows.
 //! - `--bench` focuses the text field and idles for 10 s, then prints how
 //!   many frames were drawn and how much of the window they covered.
@@ -239,7 +239,7 @@ fn build_ui(all: Rc<Vec<String>>) -> (WidgetTree, Ids) {
     tree.add_child(
         detail,
         Label::new(
-            "Tab cycles focus · ⌘⇧F flashes repainted regions · arrows/PgUp/PgDn in the list",
+            "Tab cycles focus · ⌘⌥⇧F flashes repainted regions · arrows/PgUp/PgDn in the list",
         )
         .color(theme::TEXT_MUTED)
         .size(12.0),

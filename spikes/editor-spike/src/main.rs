@@ -383,7 +383,7 @@ impl Demo {
             )
         });
         set_label(tree, self.status_left, left);
-        let right = format!("{:.0} Hz  ·  ⌘⇧F flashes repaints", 1000.0 / cx.refresh_ms);
+        let right = format!("{:.0} Hz  ·  ⌘⌥⇧F flashes repaints", 1000.0 / cx.refresh_ms);
         set_label(tree, self.status_right, right);
     }
 }
@@ -785,6 +785,14 @@ mod verify {
                 }),
             ),
             (
+                "popup: ↓ ↓ (moveDown action)",
+                Box::new(|t: &mut WidgetTree| {
+                    let a = oxide_ui::kit::actions::MOVE_DOWN;
+                    t.perform_action(&a);
+                    t.perform_action(&a);
+                }),
+            ),
+            (
                 "click item (accept, close)",
                 Box::new(move |t: &mut WidgetTree| {
                     let (_, list) = p4.get().unwrap();
@@ -792,6 +800,13 @@ mod verify {
                     t.mouse_down((f.x + 20.0, f.y + 5.0), MouseButton::Left, 1);
                     t.mouse_up((f.x + 20.0, f.y + 5.0), MouseButton::Left);
                     assert!(t.overlays().is_empty(), "accept closes the popup");
+                }),
+            ),
+            (
+                "editor: ↓ ⇧↓ (actions)",
+                Box::new(|t: &mut WidgetTree| {
+                    t.perform_action(&oxide_ui::kit::actions::MOVE_DOWN);
+                    t.perform_action(&oxide_ui::kit::actions::MOVE_DOWN_SEL);
                 }),
             ),
             (
