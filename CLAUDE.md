@@ -28,7 +28,7 @@ These rules apply to anyone (human or agent) working in this repo.
 
 - **License: proprietary for now** (D-002). There is no LICENSE file; crates declare `license = "LicenseRef-Proprietary"` and `publish = false`.
 - **Porting from IntelliJ CE (Apache-2.0) or `intellij-rust` (MIT) is allowed.** Keep their license and NOTICE text with the ported code and mark it as modified.
-- **Pure Rust.** A C/C++ dependency (e.g. Skia) needs a decision entry first. Platform bindings (objc2, etc.) are fine.
+- **Pure Rust.** A C/C++ dependency (e.g. Skia) needs a decision entry first. Platform bindings (objc2, etc.) are fine. Native Linux menus (GTK/KDE via muda) are approved (D-057).
 - **macOS first, cross-platform by construction** (D-003). Only add dependencies that also support Windows and Linux. Put platform-specific code behind `cfg` in a `platform` module, with no-ops elsewhere.
 - **MSRV is 1.92** for the workspace. The exception is `spikes/plugin-spike`, which needs 1.97 for wasmtime.
 
@@ -72,6 +72,7 @@ The framework is AppKit-style retained widgets, chosen by Chris. A SwiftUI-style
 - **Commands are actions.** Bind keys in the `Keymap` (IntelliJ macOS defaults) and handle them in `Widget::perform` / `validate`. Raw `Event::KeyDown` is only for inserting text.
 - **Test key behaviour by sending actions** (`tree.perform_action(&actions::MOVE_DOWN)`): winit's `KeyEvent` can't be constructed in tests.
 - **Don't take IntelliJ's shortcuts for anything else** (e.g. `cmd+shift+f` is Find in Path).
+- **Menu items are actions** (D-057): give a new command a title in the `ActionRegistry`, keys in the `Keymap`, and a place in the `MenuBar`. Never bind a plain key (no Cmd/Ctrl) as a menu key equivalent.
 
 **Input and accessibility:**
 - **Every widget fills in `accessibility()`.** Virtualized widgets expose rows near the viewport as virtual children.
@@ -118,6 +119,7 @@ The framework is AppKit-style retained widgets, chosen by Chris. A SwiftUI-style
   cargo run --release -p kit-spike    -- --verify-partial
   ```
 - **Visual checks:** `--snapshot out.png` renders a headless PNG; read it to check visually.
+- **Action log:** `OXIDE_LOG_ACTIONS=1` prints every keystroke, menu choice and action performed. Drive a live window with `osascript` (System Events `keystroke`, `click menu item`) to test menus and shortcuts.
 - **Benchmarks:**
   - `render-spike --bench`
   - `ui-spike --bench-headless`

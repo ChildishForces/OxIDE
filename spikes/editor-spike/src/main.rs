@@ -613,6 +613,26 @@ mod verify {
             None,
         );
 
+        // Menu validation runs after every event (D-057): measure it.
+        {
+            let bar = oxide_ui::kit::MenuBar::standard("OxIDE");
+            let menu_actions = bar.actions();
+            let n = 10_000;
+            let t = std::time::Instant::now();
+            let mut enabled = 0;
+            for _ in 0..n {
+                enabled = menu_actions
+                    .iter()
+                    .filter(|a| tree.validate_action(a).is_some())
+                    .count();
+            }
+            println!(
+                "menu validation: {} items ({enabled} enabled), {:.2} µs per event",
+                menu_actions.len(),
+                t.elapsed().as_secs_f64() * 1e6 / n as f64
+            );
+        }
+
         let ef = tree.frame(editor);
         let line_y = move |line: f32| ef.y + (line + 0.5) * oxide_editor::LINE_HEIGHT;
         let diag = |line, start, end| EditorDiagnostic {

@@ -9,8 +9,9 @@ use std::time::{Duration, Instant};
 use oxide_render::{Color, Quad, Rect};
 use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
 
+use super::menu::NativeMenu;
 use super::widgets::find_action;
-use super::{Action, ActionRegistry, Event, Keymap, Keystroke, WidgetTree};
+use super::{Action, ActionRegistry, Event, Keymap, Keystroke, MenuBar, WidgetTree};
 use crate::host::{Cx, PaintCx, View};
 
 /// App-level hooks: the window's delegate / controller.
@@ -63,6 +64,12 @@ pub struct KitWindow<D: WindowDelegate = ()> {
     pub keymap: Keymap,
     /// Action titles for Find Action and menus.
     pub registry: ActionRegistry,
+    /// The app's menu bar, installed when the window first runs (D-057).
+    /// `None` keeps the OS default. Change it before `run`.
+    pub menu_bar: Option<MenuBar>,
+    native_menu: Option<NativeMenu>,
+    /// `OXIDE_LOG_ACTIONS=1`: print every action performed, and its source.
+    log_actions: bool,
     last_click: Option<(Instant, (f32, f32), u8)>,
     buttons_down: u8,
     ime_allowed: bool,
@@ -80,6 +87,9 @@ impl<D: WindowDelegate> KitWindow<D> {
             flash_repaints: false,
             keymap: Keymap::default_macos(),
             registry: ActionRegistry::standard(),
+            menu_bar: Some(MenuBar::standard("OxIDE")),
+            native_menu: None,
+            log_actions: std::env::var_os("OXIDE_LOG_ACTIONS").is_some(),
             last_click: None,
             buttons_down: 0,
             ime_allowed: false,
@@ -92,6 +102,14 @@ impl<D: WindowDelegate> KitWindow<D> {
     /// the first responder and its ancestors, the window, then the
     /// delegate (ADR 0002). Menus and Find Action call this too.
     pub fn perform_action(&mut self, cx: &mut Cx, action: &Action) -> bool {
+        let handled = self.perform_action_inner(cx, action);
+        if self.log_actions {
+            eprintln!("action {action} handled={handled}");
+        }
+        handled
+    }
+
+    fn perform_action_inner(&mut self, cx: &mut Cx, action: &Action) -> bool {
         if self.tree.perform_action(action).is_some() {
             return true;
         }
@@ -134,6 +152,16 @@ impl<D: WindowDelegate> KitWindow<D> {
             || self.delegate.validate_action(action)
     }
 
+    /// Enable menu items from `validate_action` (`validateMenuItem:`).
+    /// Runs after every event, since key equivalents check the enabled
+    /// state the moment a key is pressed; only changed items touch AppKit.
+    fn validate_menu(&mut self) {
+        if let Some(mut menu) = self.native_menu.take() {
+            menu.validate(|a| self.validate_action(a));
+            self.native_menu = Some(menu);
+        }
+    }
+
     fn sync_ime(&mut self, cx: &mut Cx) {
         let allowed = self.tree.focus_accepts_text();
         if allowed != self.ime_allowed {
@@ -161,6 +189,18 @@ impl<D: WindowDelegate> View for KitWindow<D> {
     fn update(&mut self, cx: &mut Cx, dt: f32) -> bool {
         if self.tree.window.is_none() {
             self.tree.window = Some(cx.window.clone());
+        }
+        if self.native_menu.is_none()
+            && let Some(bar) = &self.menu_bar
+        {
+            self.native_menu = Some(NativeMenu::install(
+                bar,
+                &self.keymap,
+                &self.registry,
+                &cx.window,
+                cx.menu_sender(),
+            ));
+            self.validate_menu();
         }
         let animating = self.tree.update(dt);
         self.sync_ime(cx);
@@ -268,6 +308,9 @@ impl<D: WindowDelegate> View for KitWindow<D> {
                 // anything else is delivered raw (text input).
                 let mut handled = false;
                 if let Some(ks) = Keystroke::from_event(key, self.tree.modifiers()) {
+                    if self.log_actions {
+                        eprintln!("key {ks}");
+                    }
                     for action in self.keymap.lookup(&ks).to_vec() {
                         if self.perform_action(cx, &action) {
                             handled = true;
@@ -294,20 +337,25 @@ impl<D: WindowDelegate> View for KitWindow<D> {
         for action in self.tree.take_pending_actions() {
             self.perform_action(cx, &action);
         }
-        self.sync_ime(cx);
-        if self.tree.take_accessibility_dirty() {
-            cx.accessibility_changed();
+        self.after_event(cx, handled);
+    }
+
+    fn menu_item(&mut self, cx: &mut Cx, id: &str) {
+        // Menu ids are action names. Same path as the item's shortcut.
+        let action = Action(id.to_string().into());
+        if self.log_actions {
+            eprintln!("menu {id}");
         }
-        if handled || self.tree.has_damage() {
-            cx.request_redraw();
+        let handled = self.perform_action(cx, &action);
+        for action in self.tree.take_pending_actions() {
+            self.perform_action(cx, &action);
         }
+        self.after_event(cx, handled);
     }
 
     fn wake(&mut self, cx: &mut Cx) {
         self.delegate.wake(&mut self.tree, cx);
-        if self.tree.has_damage() {
-            cx.request_redraw();
-        }
+        self.after_event(cx, false);
     }
 
     fn accessibility(&mut self, _cx: &Cx) -> accesskit::TreeUpdate {
@@ -318,7 +366,19 @@ impl<D: WindowDelegate> View for KitWindow<D> {
         if self.tree.accessibility_action(&request) {
             cx.accessibility_changed();
         }
-        if self.tree.has_damage() {
+        self.after_event(cx, false);
+    }
+}
+
+impl<D: WindowDelegate> KitWindow<D> {
+    /// Bookkeeping after anything that may have changed state.
+    fn after_event(&mut self, cx: &mut Cx, handled: bool) {
+        self.validate_menu();
+        self.sync_ime(cx);
+        if self.tree.take_accessibility_dirty() {
+            cx.accessibility_changed();
+        }
+        if handled || self.tree.has_damage() {
             cx.request_redraw();
         }
     }

@@ -16,6 +16,10 @@ accesskit_winit.workspace = true
 png.workspace = true
 taffy.workspace = true
 
+# Native menu bar (D-057). Linux (GTK/KDE) comes with the Linux port.
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+muda.workspace = true
+
 [target.'cfg(target_os = "macos")'.dependencies]
 # Same version wgpu-hal uses, so these are the same CAMetalLayer types.
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "CALayer", "CAMetalLayer", "objc2-core-foundation"] }

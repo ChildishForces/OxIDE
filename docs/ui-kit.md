@@ -15,6 +15,7 @@
 | first responder, responder chain | `accepts_focus()`; actions and raw keys bubble from the focused widget to its ancestors, then the window and its `WindowDelegate` |
 | key equivalents, `interpretKeyEvents:`, action messages | `Keymap` → `Action`s → `Widget::perform` along the chain (ADR 0002) |
 | `validateMenuItem:` | `Widget::validate`, `WidgetTree::validate_action` |
+| `NSApp.mainMenu` | `KitWindow::menu_bar: Option<MenuBar>`, installed natively with muda; see §3.1 (D-057) |
 | `resignFirstResponder` → NO | `Widget::can_resign_focus` |
 | `mouseDown:` / `mouseDragged:` / `mouseUp:` | `Event::MouseDown` / `MouseDragged` / `MouseUp` (the widget that handles the down event receives the drag) |
 | tracking areas | `Event::MouseEntered` / `MouseExited` / `MouseMoved` |
@@ -100,6 +101,17 @@ KeyDown ─► Keystroke (base key + modifiers, e.g. "cmd+shift+z")
 
 **Testing:** actions are plain values, so drive widgets in tests with `tree.perform_action(&actions::MOVE_DOWN)`. winit's `KeyEvent` can't be constructed in tests; actions can.
 
+### 3.1 The menu bar
+
+`KitWindow::menu_bar` defaults to `MenuBar::standard("OxIDE")`, IntelliJ's main menu for the actions implemented so far. Set it (or `None`) before `run`.
+
+- **Items are actions.** A menu item's title comes from the `ActionRegistry` and its shortcut from the `Keymap`. Choosing it calls `KitWindow::perform_action`, the same path as pressing its keys. To add a command to a menu, register its title, bind its keys and list it in the `MenuBar`.
+- **Enabled state** comes from `validate_action`, re-checked after every event (0.41 µs for 13 items). Only changed items are updated natively.
+- **Only Cmd/Ctrl shortcuts are key equivalents.** The OS gives key equivalents to the menu before the window, so plain keys stay in the keymap, where the editor and the input method see them first.
+- **A shortcut runs once.** If the item is enabled the menu takes the key; if it's disabled the key reaches the keymap as usual.
+- **Platforms:** `NSMenu` on macOS (with the Window and Help menus registered with AppKit) and a window menu on Windows. Linux (GTK/KDE) comes with the Linux port.
+- **Debugging:** `OXIDE_LOG_ACTIONS=1` prints each keystroke, menu choice and action.
+
 ## 4. How a frame works
 
 ```text
@@ -157,4 +169,4 @@ Every widget becomes an AccessKit node, with bounds and children filled in autom
 
 - **Horizontal scrollbar thumb** and dragging the thumb (wheel/trackpad and reveal work on both axes).
 - **The SwiftUI-style declarative layer.**
-- **Menus** on top of actions.
+- **Context menus.**

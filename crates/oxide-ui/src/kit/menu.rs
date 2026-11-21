@@ -1,0 +1,427 @@
+//! The application menu bar, built from actions (ADR 0002, D-057).
+//!
+//! A [`MenuBar`] is a portable description: menus of [`Action`]s,
+//! separators and a few standard system items. Titles come from the
+//! [`ActionRegistry`] and shortcuts from the [`Keymap`], so a menu item, its
+//! key equivalent and Find Action always agree. Choosing an item sends its
+//! action along the responder chain, exactly like pressing its keys, and
+//! items are enabled from `validate_action` (AppKit's `validateMenuItem:`).
+//!
+//! The native menu is [muda]: `NSMenu` on macOS, a window menu on Windows.
+//! Linux (GTK, and KDE's global menu) comes with the Linux port; until then
+//! there's no menu there and shortcuts still work through the keymap.
+
+use super::{Action, ActionRegistry, Keymap, Keystroke, actions};
+
+/// Standard items the OS implements itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SystemItem {
+    About,
+    Services,
+    Hide,
+    HideOthers,
+    ShowAll,
+    Quit,
+    Minimize,
+    Zoom,
+    Fullscreen,
+    BringAllToFront,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum MenuItem {
+    Action(Action),
+    Separator,
+    Submenu(Menu),
+    System(SystemItem),
+}
+
+/// What a menu is for, so the OS can treat it specially (macOS puts the
+/// window list in the Window menu and a search field in Help).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum MenuRole {
+    #[default]
+    Normal,
+    /// The application menu (macOS: the first menu, named after the app).
+    App,
+    Window,
+    Help,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Menu {
+    pub title: String,
+    pub role: MenuRole,
+    pub items: Vec<MenuItem>,
+}
+
+impl Menu {
+    pub fn new(title: impl Into<String>, items: Vec<MenuItem>) -> Self {
+        Self {
+            title: title.into(),
+            role: MenuRole::Normal,
+            items,
+        }
+    }
+
+    pub fn with_role(mut self, role: MenuRole) -> Self {
+        self.role = role;
+        self
+    }
+
+    fn collect_actions<'a>(&'a self, out: &mut Vec<&'a Action>) {
+        for item in &self.items {
+            match item {
+                MenuItem::Action(a) => out.push(a),
+                MenuItem::Submenu(m) => m.collect_actions(out),
+                _ => {}
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MenuBar {
+    pub menus: Vec<Menu>,
+}
+
+impl MenuBar {
+    /// IntelliJ's main menu, for the actions implemented so far.
+    pub fn standard(app_name: &str) -> Self {
+        use MenuItem::{Action as A, Separator as Sep, System as Sys};
+        use actions::*;
+        Self {
+            menus: vec![
+                Menu::new(
+                    app_name,
+                    vec![
+                        Sys(SystemItem::About),
+                        Sep,
+                        Sys(SystemItem::Services),
+                        Sep,
+                        Sys(SystemItem::Hide),
+                        Sys(SystemItem::HideOthers),
+                        Sys(SystemItem::ShowAll),
+                        Sep,
+                        Sys(SystemItem::Quit),
+                    ],
+                )
+                .with_role(MenuRole::App),
+                Menu::new("File", vec![A(SAVE_ALL)]),
+                Menu::new(
+                    "Edit",
+                    vec![
+                        A(UNDO),
+                        A(REDO),
+                        Sep,
+                        A(CUT),
+                        A(COPY),
+                        A(PASTE),
+                        Sep,
+                        A(SELECT_ALL),
+                        Sep,
+                        A(DUPLICATE_LINE),
+                        A(DELETE_LINE),
+                    ],
+                ),
+                Menu::new(
+                    "View",
+                    vec![
+                        A(EXPAND_ALL),
+                        A(COLLAPSE_ALL),
+                        Sep,
+                        Sys(SystemItem::Fullscreen),
+                        Sep,
+                        A(FLASH_REPAINTS),
+                    ],
+                ),
+                Menu::new(
+                    "Window",
+                    vec![
+                        Sys(SystemItem::Minimize),
+                        Sys(SystemItem::Zoom),
+                        Sep,
+                        Sys(SystemItem::BringAllToFront),
+                    ],
+                )
+                .with_role(MenuRole::Window),
+                Menu::new("Help", vec![A(FIND_ACTION)]).with_role(MenuRole::Help),
+            ],
+        }
+    }
+
+    /// Every action in the bar, in menu order.
+    pub fn actions(&self) -> Vec<&Action> {
+        let mut out = Vec::new();
+        for m in &self.menus {
+            m.collect_actions(&mut out);
+        }
+        out
+    }
+}
+
+/// The shortcut a menu item shows and answers to: the action's first
+/// keystroke that has Cmd or Ctrl. Plain keys (arrows, Backspace, Escape)
+/// are never key equivalents: the menu would take them before the editor
+/// and the input method see them.
+pub fn menu_keystroke(keymap: &Keymap, action: &Action) -> Option<Keystroke> {
+    keymap
+        .keystrokes_for(action)
+        .into_iter()
+        .find(|k| k.cmd || k.ctrl)
+}
+
+/// A menu item's title: the registry's, or the action name as a fallback.
+pub fn menu_title(registry: &ActionRegistry, action: &Action) -> String {
+    registry
+        .title(action)
+        .map_or_else(|| action.to_string(), str::to_string)
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(crate) use native::NativeMenu;
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod native {
+    use muda::accelerator::{Key, KeyAccelerator, Modifiers, NamedKey};
+    use muda::{IsMenuItem, PredefinedMenuItem, Submenu};
+
+    use super::*;
+
+    /// The installed native menu and the item for each action, so enabled
+    /// states can be updated.
+    pub(crate) struct NativeMenu {
+        _menu: muda::Menu,
+        items: Vec<(Action, muda::MenuItem, bool)>,
+    }
+
+    fn accelerator(k: &Keystroke) -> Option<KeyAccelerator> {
+        let mut mods = Modifiers::empty();
+        for (on, m) in [
+            (k.cmd, Modifiers::META),
+            (k.ctrl, Modifiers::CONTROL),
+            (k.alt, Modifiers::ALT),
+            (k.shift, Modifiers::SHIFT),
+        ] {
+            if on {
+                mods |= m;
+            }
+        }
+        let key = match k.key.as_str() {
+            "up" => Key::Named(NamedKey::ArrowUp),
+            "down" => Key::Named(NamedKey::ArrowDown),
+            "left" => Key::Named(NamedKey::ArrowLeft),
+            "right" => Key::Named(NamedKey::ArrowRight),
+            "home" => Key::Named(NamedKey::Home),
+            "end" => Key::Named(NamedKey::End),
+            "pageup" => Key::Named(NamedKey::PageUp),
+            "pagedown" => Key::Named(NamedKey::PageDown),
+            "backspace" => Key::Named(NamedKey::Backspace),
+            "delete" => Key::Named(NamedKey::Delete),
+            "enter" => Key::Named(NamedKey::Enter),
+            "tab" => Key::Named(NamedKey::Tab),
+            "escape" => Key::Named(NamedKey::Escape),
+            "space" => Key::Character(" ".into()),
+            "f1" => Key::Named(NamedKey::F1),
+            "f2" => Key::Named(NamedKey::F2),
+            "f3" => Key::Named(NamedKey::F3),
+            "f4" => Key::Named(NamedKey::F4),
+            "f5" => Key::Named(NamedKey::F5),
+            "f6" => Key::Named(NamedKey::F6),
+            c if c.chars().count() == 1 => Key::Character(c.into()),
+            _ => return None,
+        };
+        Some(KeyAccelerator::new(mods, key))
+    }
+
+    fn system(item: SystemItem) -> PredefinedMenuItem {
+        match item {
+            SystemItem::About => PredefinedMenuItem::about(None, None),
+            SystemItem::Services => PredefinedMenuItem::services(None),
+            SystemItem::Hide => PredefinedMenuItem::hide(None),
+            SystemItem::HideOthers => PredefinedMenuItem::hide_others(None),
+            SystemItem::ShowAll => PredefinedMenuItem::show_all(None),
+            SystemItem::Quit => PredefinedMenuItem::quit(None),
+            SystemItem::Minimize => PredefinedMenuItem::minimize(None),
+            SystemItem::Zoom => PredefinedMenuItem::maximize(None),
+            SystemItem::Fullscreen => PredefinedMenuItem::fullscreen(None),
+            SystemItem::BringAllToFront => PredefinedMenuItem::bring_all_to_front(None),
+        }
+    }
+
+    fn build(
+        menu: &Menu,
+        keymap: &Keymap,
+        registry: &ActionRegistry,
+        items: &mut Vec<(Action, muda::MenuItem, bool)>,
+    ) -> Submenu {
+        let sub = Submenu::new(&menu.title, true);
+        for item in &menu.items {
+            let appended = match item {
+                MenuItem::Action(a) => {
+                    // The id is the action name; the event handler maps back.
+                    let mi =
+                        muda::MenuItem::with_id(a.as_str(), menu_title(registry, a), true, None);
+                    if let Some(acc) = menu_keystroke(keymap, a).as_ref().and_then(accelerator) {
+                        let _ = mi.set_key_accelerator(Some(acc));
+                    }
+                    let r = sub.append(&mi);
+                    items.push((a.clone(), mi, true));
+                    r
+                }
+                MenuItem::Separator => sub.append(&PredefinedMenuItem::separator()),
+                MenuItem::Submenu(m) => {
+                    sub.append(&build(m, keymap, registry, items) as &dyn IsMenuItem)
+                }
+                MenuItem::System(s) => sub.append(&system(*s)),
+            };
+            debug_assert!(appended.is_ok(), "menu append failed: {appended:?}");
+        }
+        #[cfg(target_os = "macos")]
+        match menu.role {
+            MenuRole::Window => sub.set_as_windows_menu_for_nsapp(),
+            MenuRole::Help => sub.set_as_help_menu_for_nsapp(),
+            MenuRole::App | MenuRole::Normal => {}
+        }
+        sub
+    }
+
+    impl NativeMenu {
+        /// Build and install `bar` as the app's menu bar. `on_action` is
+        /// called (on the UI thread, from AppKit's event dispatch) with the
+        /// chosen item's action name.
+        pub(crate) fn install(
+            bar: &MenuBar,
+            keymap: &Keymap,
+            registry: &ActionRegistry,
+            window: &winit::window::Window,
+            on_action: impl Fn(String) + Send + Sync + 'static,
+        ) -> Self {
+            let menu = muda::Menu::new();
+            let mut items = Vec::new();
+            for m in &bar.menus {
+                #[cfg(not(target_os = "macos"))]
+                if m.role == MenuRole::App {
+                    continue; // macOS only; Windows puts About/Quit elsewhere
+                }
+                let _ = menu.append(&build(m, keymap, registry, &mut items));
+            }
+            muda::MenuEvent::set_event_handler(Some(move |e: muda::MenuEvent| on_action(e.id.0)));
+            #[cfg(target_os = "macos")]
+            {
+                let _ = window;
+                menu.init_for_nsapp();
+            }
+            #[cfg(target_os = "windows")]
+            {
+                use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+                if let Ok(h) = window.window_handle()
+                    && let RawWindowHandle::Win32(w) = h.as_raw()
+                {
+                    // SAFETY: the window outlives the menu (both live for the
+                    // app's lifetime, owned by the host).
+                    let _ = unsafe { menu.init_for_hwnd(w.hwnd.get()) };
+                }
+            }
+            Self { _menu: menu, items }
+        }
+
+        /// Update enabled states; touches only items whose state changed.
+        /// Returns how many changed.
+        pub(crate) fn validate(&mut self, mut enabled: impl FnMut(&Action) -> bool) -> usize {
+            let mut changed = 0;
+            for (action, item, state) in &mut self.items {
+                let now = enabled(action);
+                if now != *state {
+                    *state = now;
+                    item.set_enabled(now);
+                    changed += 1;
+                }
+            }
+            changed
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn keystrokes_become_logical_accelerators() {
+            let k = Keystroke::parse("cmd+shift+z").unwrap();
+            let a = accelerator(&k).unwrap();
+            assert_eq!(
+                a,
+                KeyAccelerator::new(
+                    Modifiers::META | Modifiers::SHIFT,
+                    Key::Character("z".into())
+                )
+            );
+            let k = Keystroke::parse("cmd+backspace").unwrap();
+            assert_eq!(
+                accelerator(&k).unwrap(),
+                KeyAccelerator::new(Modifiers::META, Key::Named(NamedKey::Backspace))
+            );
+            assert_eq!(
+                accelerator(&Keystroke::parse("cmd+=").unwrap()).unwrap(),
+                KeyAccelerator::new(Modifiers::META, Key::Character("=".into()))
+            );
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub(crate) struct NativeMenu;
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+impl NativeMenu {
+    pub(crate) fn install(
+        _bar: &MenuBar,
+        _keymap: &Keymap,
+        _registry: &ActionRegistry,
+        _window: &winit::window::Window,
+        _on_action: impl Fn(String) + Send + Sync + 'static,
+    ) -> Self {
+        Self
+    }
+
+    pub(crate) fn validate(&mut self, _enabled: impl FnMut(&Action) -> bool) -> usize {
+        0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn standard_bar_titles_and_shortcuts_come_from_registry_and_keymap() {
+        let bar = MenuBar::standard("OxIDE");
+        let keymap = Keymap::default_macos();
+        let registry = ActionRegistry::standard();
+        let names: Vec<&str> = bar.menus.iter().map(|m| m.title.as_str()).collect();
+        assert_eq!(names, ["OxIDE", "File", "Edit", "View", "Window", "Help"]);
+        for a in bar.actions() {
+            assert!(registry.title(a).is_some(), "{a} has a title");
+        }
+        let shortcut = |a: &Action| menu_keystroke(&keymap, a).map(|k| k.display_mac());
+        assert_eq!(shortcut(&actions::UNDO).as_deref(), Some("⌘Z"));
+        assert_eq!(shortcut(&actions::REDO).as_deref(), Some("⇧⌘Z"));
+        assert_eq!(shortcut(&actions::DELETE_LINE).as_deref(), Some("⌘⌫"));
+        assert_eq!(shortcut(&actions::FIND_ACTION).as_deref(), Some("⇧⌘A"));
+    }
+
+    #[test]
+    fn plain_keys_are_never_key_equivalents() {
+        let keymap = Keymap::default_macos();
+        // Bound to Backspace / arrows / Escape only.
+        for a in [actions::DELETE_BACKWARD, actions::MOVE_UP, actions::CANCEL] {
+            assert_eq!(menu_keystroke(&keymap, &a), None, "{a}");
+        }
+        // cmd+left is used, not home.
+        assert_eq!(
+            menu_keystroke(&keymap, &actions::MOVE_TO_BEGINNING_OF_LINE),
+            Keystroke::parse("cmd+left")
+        );
+    }
+}

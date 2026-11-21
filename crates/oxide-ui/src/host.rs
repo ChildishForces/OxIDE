@@ -28,6 +28,8 @@ pub enum UiEvent {
     Accessibility(accesskit_winit::Event),
     /// A background thread has results for the view; see [`Waker`].
     Wake,
+    /// A native menu item was chosen; the payload is its id.
+    Menu(String),
 }
 
 /// Wakes the UI thread from any thread; the host then calls [`View::wake`].
@@ -93,6 +95,16 @@ impl Cx {
     pub fn waker(&self) -> Waker {
         Waker(self.proxy.clone())
     }
+
+    /// Delivers a menu item id to [`View::menu_item`] on the UI thread.
+    pub fn menu_sender(&self) -> impl Fn(String) + Send + Sync + 'static {
+        let proxy = std::sync::Mutex::new(self.proxy.clone());
+        move |id| {
+            if let Ok(p) = proxy.lock() {
+                let _ = p.send_event(UiEvent::Menu(id));
+            }
+        }
+    }
 }
 
 /// Everything a view needs to draw a frame.
@@ -149,6 +161,11 @@ pub trait View: 'static {
     /// Called on the UI thread after a [`Waker::wake`] from another thread.
     fn wake(&mut self, cx: &mut Cx) {
         let _ = cx;
+    }
+
+    /// A native menu item was chosen (see [`Cx::menu_sender`]).
+    fn menu_item(&mut self, cx: &mut Cx, id: &str) {
+        let _ = (cx, id);
     }
 }
 
@@ -598,6 +615,7 @@ impl<V: View> ApplicationHandler<UiEvent> for Host<V> {
                 accesskit_winit::WindowEvent::AccessibilityDeactivated => {}
             },
             UiEvent::Wake => self.view.wake(cx),
+            UiEvent::Menu(id) => self.view.menu_item(cx, &id),
         }
         self.flush(event_loop);
     }

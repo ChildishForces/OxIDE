@@ -12,6 +12,7 @@
 //! - Accessibility nodes are derived from widgets, 1:1.
 
 pub mod action;
+pub mod menu;
 mod tree;
 pub mod widgets;
 mod window;
@@ -20,6 +21,7 @@ use std::any::Any;
 use std::time::Instant;
 
 pub use action::{Action, ActionInfo, ActionRegistry, Keymap, Keystroke, actions};
+pub use menu::{Menu, MenuBar, MenuItem, MenuRole, SystemItem};
 pub use taffy;
 pub use tree::WidgetTree;
 pub use window::{KitWindow, WindowDelegate};

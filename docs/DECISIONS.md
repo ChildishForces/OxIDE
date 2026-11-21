@@ -535,6 +535,31 @@ The result is **0 differing pixels of 3.6M**. Damage was 4 rects covering **4.5%
   - `editor-spike` and `ui-spike --verify-partial` unchanged: 0 differing pixels.
 - **Revisit:** horizontal thumb and thumb dragging; animate reveal; elastic overscroll.
 
+### D-057 · Native menus with muda, built from actions (user)
+- **Decision (Chris):** use `muda` for the application menu bar on every platform. On Linux, use the native toolkit menus (GTK, and KDE's global menu), even though that means a C dependency there. Linux comes later; I had recommended a kit-drawn menu on Windows/Linux to avoid GTK.
+- **Now:** `muda` 0.21 (`default-features = false`) on macOS and Windows only. Linux has a no-op `NativeMenu` until the Linux port, where we enable muda's `gtk3` feature and look at KDE's global menu (dbusmenu), which muda doesn't do.
+- **Model (`kit::menu`):** a portable `MenuBar` of `Menu`s holding `MenuItem::Action`, `Separator`, `Submenu` or `System` items (About, Services, Hide, Quit, Minimize, Zoom, Full Screen, …). `MenuRole::Window`/`Help` become macOS's Window menu (window list) and Help menu (search field). `MenuBar::standard` is IntelliJ's main menu for the actions we have.
+- **One source of truth:**
+  - titles come from the `ActionRegistry`;
+  - shortcuts come from the `Keymap`, as logical-key accelerators (`KeyAccelerator`), so they follow the keyboard layout;
+  - choosing an item calls `KitWindow::perform_action`, the same path as its keys;
+  - enabled state comes from `validate_action` (`validateMenuItem:`).
+- **Only Cmd/Ctrl shortcuts become key equivalents.** AppKit gives key equivalents to the menu before the view, so a plain key (arrows, Backspace, Escape) in a menu would bypass the editor and the input method.
+- **Validation runs after every event**, because a key equivalent checks the enabled state the moment the key is pressed. Only items whose state changed touch AppKit. **Measured:** 13 items against the editor's responder chain cost **0.41 µs per event** (`editor-spike --verify-partial` prints it).
+- **`OXIDE_LOG_ACTIONS=1`** logs every keystroke, menu choice and action performed.
+- **Verified live on macOS** (System Events driving `editor-spike`):
+  - the menu bar shows File, Edit, View, Window and Help, with the right titles and enabled states;
+  - ⌘D and ⌘⌫ arrive as menu events and run exactly **once**; the keymap doesn't see them again;
+  - arrows still go through the keymap;
+  - clicking Undo and Find Action… runs them;
+  - with Find Action's field focused, Edit › Undo is disabled, so ⌘Z falls through to the keymap and nothing handles it.
+- **Checked:** `cargo check --target x86_64-pc-windows-msvc` passes; not run on Windows.
+- **Couldn't check:** a Linux cross-check stops earlier, in `fontique`'s fontconfig build (parley's Linux font backend, a C library). That's pre-existing, not from menus; it's added to the Linux open item.
+- **Not yet:**
+  - context menus (muda has them; IntelliJ draws its own popups, so decide when we need them);
+  - the macOS app menu is named after the process until we have an app bundle;
+  - a Settings… item (⌘,).
+
 ---
 
 ## Plugins (spike 5)
@@ -667,10 +692,11 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - [x] Overlays/popups as `kit` layers + editor completion lookup (D-052)
 - [x] Keymap + actions + responder chain (ADR 0002, D-054)
 - [x] A scroll-view container (D-056)
-- [ ] The SwiftUI-style declarative layer; menus on top of actions (Find Action done, D-055)
+- [ ] The SwiftUI-style declarative layer
 - [x] Caret blink with timed wakeups (D-040)
 - [x] RGBA atlas for color emoji; atlas overflow handling (D-019)
 - [ ] Longer soak bench to explain sporadic dropped frames
-- [ ] Windows + Linux runs
+- [x] Native menu bar from actions with muda (D-057, user)
+- [ ] Windows + Linux runs. Windows `cargo check` passes; a Linux cross-check needs fontconfig (C) for parley's `fontique` (D-057)
 - [ ] Skia and Vello versions of the same scene for comparison (D-016)
 - [ ] Gamma-correct text + LCD subpixel (D-009, D-016)
