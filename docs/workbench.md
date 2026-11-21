@@ -51,6 +51,17 @@ The IDE frame, built on `kit` (D-074). It never names a language: tool windows, 
 | `ide.searchEverywhere` | ⇧⇧ |
 | `ide.gotoFile` / `ide.gotoClass` / `ide.gotoSymbol` | ⇧⌘O / ⌘O / ⌥⌘O |
 | `ide.findAction` (Search Everywhere's Actions tab) | ⇧⌘A |
+| `editor.gotoDeclaration` (Declaration or Usages) | ⌘B, ⌘-click |
+| `editor.gotoImplementation` / `editor.gotoTypeDeclaration` | ⌥⌘B / ⇧⌘B |
+| `ide.back` / `ide.forward` | ⌘[ / ⌘] |
+
+## Code navigation (D-082)
+
+- **Go to Declaration / Implementation / Type Declaration** ask the active editor's language server (`textDocument/definition`, `implementation`, `typeDefinition`). The request is queued by the action and sent after the frame's `didChange`, so the server has the text on screen. The answer is used only if the caret and text haven't changed since.
+- **One target:** jump to it. **Several:** a chooser under the caret (one row per line: its code and `file:line`). **None:** "Cannot find declaration to go to" in the status bar until the next action.
+- **⌘-click** goes to the declaration. **⌘ over a word** underlines it as a link; the window re-sends hover when modifiers change, so the underline follows ⌘ without a mouse move.
+- **Back / Forward** (⌘[ / ⌘]): every jump (go-to, Search Everywhere) remembers where it left, up to 100 places; a new jump clears Forward.
+- **Files outside the project** (library sources) open **read-only** (`Buffer::read_only`; the status bar says so, and autosave can't touch them). They're served by the project's running language server rather than starting one of their own.
 
 ## Search Everywhere (D-081)
 

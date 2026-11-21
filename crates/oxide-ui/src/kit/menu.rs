@@ -140,9 +140,16 @@ impl MenuBar {
                 Menu::new(
                     "Navigate",
                     vec![
+                        A(NAVIGATE_BACK),
+                        A(NAVIGATE_FORWARD),
+                        Sep,
                         A(GOTO_CLASS),
                         A(GOTO_FILE),
                         A(GOTO_SYMBOL),
+                        Sep,
+                        A(GOTO_DECLARATION),
+                        A(GOTO_IMPLEMENTATION),
+                        A(GOTO_TYPE_DECLARATION),
                         Sep,
                         A(SEARCH_EVERYWHERE),
                     ],

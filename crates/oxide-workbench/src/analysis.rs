@@ -24,7 +24,8 @@ use std::time::Instant;
 
 use oxide_editor::{EditorDiagnostic, EditorView};
 use oxide_lsp::{
-    LspClient, LspEvent, RequestId, SemanticLegend, Severity, WorkspaceSymbol, path_to_uri,
+    Goto, Location, LspClient, LspEvent, RequestId, SemanticLegend, Severity, WorkspaceSymbol,
+    path_to_uri,
 };
 use oxide_ui::Waker;
 use oxide_ui::kit::{WidgetId, WidgetTree};
@@ -104,6 +105,8 @@ type PendingCompletion = (usize, RequestId, WidgetId, usize, usize, u64);
 
 pub struct Analysis {
     specs: Vec<LanguageServer>,
+    /// Files outside it are served by an existing server (D-082).
+    pub project_root: Option<PathBuf>,
     servers: Vec<Server>,
     docs: HashMap<WidgetId, Doc>,
     pending: Option<PendingCompletion>,
@@ -116,12 +119,18 @@ pub struct Analysis {
     symbol_requests: Vec<(usize, RequestId)>,
     /// Their answers, for Search Everywhere: (server, id, symbols).
     pub symbol_results: Vec<(usize, RequestId, Vec<WorkspaceSymbol>)>,
+    /// A go-to request in flight: server, id, editor, and the buffer
+    /// version and caret it was asked for.
+    goto_pending: Option<(usize, RequestId, WidgetId, u64, usize)>,
+    /// Its answer, if still for the text and caret on screen.
+    pub goto_result: Option<(WidgetId, Vec<Location>)>,
 }
 
 impl Analysis {
     pub fn new(specs: Vec<LanguageServer>) -> Self {
         Self {
             specs,
+            project_root: None,
             servers: Vec::new(),
             docs: HashMap::new(),
             pending: None,
@@ -130,6 +139,8 @@ impl Analysis {
             semantic: Vec::new(),
             symbol_requests: Vec::new(),
             symbol_results: Vec::new(),
+            goto_pending: None,
+            goto_result: None,
         }
     }
 
@@ -139,6 +150,13 @@ impl Analysis {
             .specs
             .iter()
             .position(|s| s.extensions.contains(&ext))?;
+        // Outside the project (library sources reached by navigation): the
+        // project's server knows them; never start one for a library.
+        if let Some(project) = &self.project_root
+            && !path.starts_with(project)
+        {
+            return self.servers.iter().position(|s| s.spec == spec);
+        }
         let root = (self.specs[spec].root_for)(path)?;
         if let Some(i) = self
             .servers
@@ -323,6 +341,30 @@ impl Analysis {
             }
         }
         self.symbol_requests.clone()
+    }
+
+    /// Ask the editor's server where the symbol at the caret is defined
+    /// (or implemented, or its type). Call after `sync`, so the server
+    /// has the text on screen. False if no server serves the editor.
+    pub fn goto(&mut self, tree: &mut WidgetTree, kind: Goto, editor: WidgetId) -> bool {
+        let Some(doc) = self.docs.get(&editor) else {
+            return false;
+        };
+        let Some(c) = &self.servers[doc.server].client else {
+            return false;
+        };
+        let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+            return false;
+        };
+        if let Some((s, id, ..)) = self.goto_pending.take()
+            && let Some(old) = &self.servers[s].client
+        {
+            old.cancel(id);
+        }
+        let caret = e.buffer.caret();
+        let id = c.goto(kind, &doc.uri, e.buffer.utf16_position(caret));
+        self.goto_pending = Some((doc.server, id, editor, e.buffer.version, caret));
+        true
     }
 
     pub fn cancel_symbols(&mut self) {
@@ -516,6 +558,22 @@ impl Analysis {
                 self.completion
                     .present(tree, editor_id, start, prefix.chars().count(), items);
             }
+            LspEvent::Locations { id, locations, .. } => {
+                let Some((server, want, editor, version, caret)) = self.goto_pending else {
+                    return;
+                };
+                if server != s || id != want {
+                    return;
+                }
+                self.goto_pending = None;
+                // Only if the user is still where they asked.
+                if let Some(e) = tree.get_mut_quiet::<EditorView>(editor)
+                    && e.buffer.version == version
+                    && e.buffer.caret() == caret
+                {
+                    self.goto_result = Some((editor, locations));
+                }
+            }
             LspEvent::WorkspaceSymbols { id, symbols, .. } => {
                 if let Some(i) = self
                     .symbol_requests
@@ -527,6 +585,13 @@ impl Analysis {
                 }
             }
             LspEvent::RequestFailed { id, .. } => {
+                if self
+                    .goto_pending
+                    .is_some_and(|(srv, r, ..)| srv == s && r == id)
+                {
+                    self.goto_pending = None;
+                    self.goto_result = None;
+                }
                 self.symbol_requests
                     .retain(|&(srv, r)| !(srv == s && r == id));
                 for doc in self.docs.values_mut() {

@@ -1315,6 +1315,26 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - text search (that's Find in Files);
   - the ⇧⇧ timing hasn't been tried by hand yet: its detector is unit-tested, but a live check needs keys sent to the window.
 
+### D-082 · Code navigation: Go to Declaration, Implementation, Type Declaration; Back/Forward
+- **What:**
+  - **Go to:** ⌘B and ⌘-click (Declaration), ⌥⌘B (Implementation), ⇧⌘B (Type Declaration), through LSP `definition` / `implementation` / `typeDefinition` (location links honoured: they jump to the name, `targetSelectionRange`);
+  - **⌘-hover** underlines the word as a link;
+  - **several targets** open a chooser (code line plus `file:line`, one per line);
+  - **Back / Forward** (⌘[ / ⌘]) keep a history of up to 100 places;
+  - all of these are in the Navigate menu.
+- **Ordering:** the action only queues the request, and it's sent right after the frame's `didChange`. A request sent from the key handler could reach the server before an edit typed just before it. Results apply only if the editor's version and caret are unchanged.
+- **Library sources are read-only** (`Buffer::read_only` guards every editing method, undo and redo included; test). Navigation reaches `~/.cargo/registry` and the toolchain's sources, and the workbench autosaves (D-076): one stray keystroke would otherwise modify a dependency. Verified: text typed after jumping into axum's `json.rs` never reached the buffer, and no registry file contains it.
+- **Files outside the project use the project's server.** The first try started a second rust-analyzer for the axum crate, because the profile's `root_for` found axum's own `Cargo.toml` (seen as "Loading proc-macros …axum-0.8.9…" in the status bar). Now `Analysis::project_root` routes outside files to a running server of the same spec and never starts one. That server knows library files: semantic tokens colour axum's doc tests.
+- **Found by the verifier, fixed:** releasing ⌘ without moving the mouse left the underline. `KitWindow` now re-sends hover on `ModifiersChanged` (the new steps also needed `WidgetTree::set_modifiers` to simulate ⌘). One of my steps first failed for a test reason: the second hover landed on `⇧⌘A`, not a word.
+- **Measured:** `definition` on the fixture: 0.3 ms (rust-analyzer, warm).
+- **Verified:**
+  - unit tests: location and link decoding; Back/Forward history; read-only buffers;
+  - against rust-analyzer: `AppResult` in `todos.rs` resolves to `error.rs`;
+  - editor-spike's verifier, three new steps (⌘-hover a word, the next word, release): 86 steps, all pixel-exact;
+  - headless snapshots driven by `OXIDE_SNAPSHOT_INPUT`: ⌘B on `AppResult` opens `error.rs` at 25:10; Back returns to `todos.rs` 7:26; ⌘B on axum's `Json` opens `…/axum-0.8.9/src/json.rs` at 97:12, read-only, with one server; ⌥⌘B on `AppError` shows the chooser (definition, derives, `impl IntoResponse`). Duplicate rows for two derives on one line were then merged.
+- **Unverified:** ⇧⌘B as IntelliJ's macOS Type Declaration key is from memory; ⌘B, ⌥⌘B and ⌘[/⌘] I'm sure of.
+- **Not yet:** "or Usages" (⌘B on a declaration shows usages in IntelliJ; that comes with Find Usages); a pointing-hand cursor over links; the chooser doesn't preview.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

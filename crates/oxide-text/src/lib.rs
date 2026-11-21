@@ -109,6 +109,8 @@ pub struct Buffer {
     break_group: bool,
     /// `(version, chars)` of the longest line, computed lazily.
     longest: std::cell::Cell<(u64, usize)>,
+    /// Editing does nothing (e.g. library sources opened by navigation).
+    pub read_only: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -140,6 +142,7 @@ impl Buffer {
             version: 0,
             break_group: true,
             longest: std::cell::Cell::new((u64::MAX, 0)),
+            read_only: false,
         }
     }
 
@@ -493,6 +496,9 @@ impl Buffer {
 
     /// Type `text` over the selection.
     pub fn insert(&mut self, text: &str) {
+        if self.read_only {
+            return;
+        }
         let kind = if self.sel.is_empty() {
             EditKind::Typing
         } else {
@@ -503,6 +509,9 @@ impl Buffer {
 
     /// Paste: like insert, but always its own undo step.
     pub fn paste(&mut self, text: &str) {
+        if self.read_only {
+            return;
+        }
         self.replace(self.sel.range(), text, EditKind::Other);
         self.break_group = true;
     }
@@ -510,6 +519,9 @@ impl Buffer {
     /// Enter: newline plus the current line's indent, one level deeper
     /// after an opening brace.
     pub fn newline(&mut self) {
+        if self.read_only {
+            return;
+        }
         let (line, col) = self.char_to_line_col(self.sel.range().start);
         let text = self.line(line);
         let indent: String = text.chars().take_while(|c| *c == ' ').collect();
@@ -528,12 +540,18 @@ impl Buffer {
 
     /// Tab: indent to the next tab stop.
     pub fn tab(&mut self) {
+        if self.read_only {
+            return;
+        }
         let (_, col) = self.char_to_line_col(self.sel.range().start);
         let n = INDENT - col % INDENT;
         self.replace(self.sel.range(), &" ".repeat(n), EditKind::Other);
     }
 
     pub fn backspace(&mut self) {
+        if self.read_only {
+            return;
+        }
         if !self.sel.is_empty() {
             self.replace(self.sel.range(), "", EditKind::Other);
             return;
@@ -554,6 +572,9 @@ impl Buffer {
     }
 
     pub fn delete_forward(&mut self) {
+        if self.read_only {
+            return;
+        }
         if !self.sel.is_empty() {
             self.replace(self.sel.range(), "", EditKind::Other);
         } else if self.sel.head < self.len_chars() {
@@ -563,6 +584,9 @@ impl Buffer {
 
     /// Delete from the caret back to the previous word boundary.
     pub fn delete_word_left(&mut self) {
+        if self.read_only {
+            return;
+        }
         if self.sel.is_empty() {
             let end = self.sel.head;
             self.move_caret(Motion::WordLeft, true);
@@ -573,6 +597,9 @@ impl Buffer {
 
     /// Delete the lines the selection touches (JetBrains: Cmd+Backspace).
     pub fn delete_lines(&mut self) {
+        if self.read_only {
+            return;
+        }
         let r = self.sel.range();
         let first = self.rope.char_to_line(r.start);
         let last = self.rope.char_to_line(r.end);
@@ -595,6 +622,9 @@ impl Buffer {
 
     /// Duplicate the selection, or the caret's line (JetBrains: Cmd+D).
     pub fn duplicate(&mut self) {
+        if self.read_only {
+            return;
+        }
         if self.sel.is_empty() {
             let (line, col) = self.char_to_line_col(self.sel.head);
             let text = self.line(line);
@@ -614,6 +644,9 @@ impl Buffer {
     }
 
     pub fn undo(&mut self) -> bool {
+        if self.read_only {
+            return false;
+        }
         let Some(group) = self.undo.pop() else {
             return false;
         };
@@ -630,6 +663,9 @@ impl Buffer {
     }
 
     pub fn redo(&mut self) -> bool {
+        if self.read_only {
+            return false;
+        }
         let Some(group) = self.redo.pop() else {
             return false;
         };
@@ -648,6 +684,25 @@ impl Buffer {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn read_only_buffers_ignore_every_edit() {
+        let mut b = super::Buffer::new("fn main() {}\n");
+        b.set_caret(3, false);
+        b.insert("x");
+        b.read_only = true;
+        let (text, version) = (b.text(), b.version);
+        b.insert("y");
+        b.paste("z");
+        b.newline();
+        b.tab();
+        b.backspace();
+        b.delete_forward();
+        b.delete_word_left();
+        b.delete_lines();
+        b.duplicate();
+        assert!(!b.undo() && !b.redo());
+        assert_eq!((b.text(), b.version), (text, version));
+    }
 
     /// Apply LSP-style changes to a plain string, as a server would.
     fn apply(text: &str, changes: &[TextChange]) -> String {

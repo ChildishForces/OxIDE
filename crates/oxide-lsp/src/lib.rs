@@ -123,6 +123,21 @@ pub fn decode_semantic_tokens(data: &[u64]) -> Vec<SemanticToken> {
     out
 }
 
+/// A place in a document.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Location {
+    pub uri: String,
+    pub range: Range,
+}
+
+/// What [`LspClient::goto`] looks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Goto {
+    Definition,
+    Implementation,
+    TypeDefinition,
+}
+
 /// A `workspace/symbol` result (LSP `SymbolInformation` or
 /// `WorkspaceSymbol`).
 #[derive(Clone, Debug, PartialEq)]
@@ -177,6 +192,12 @@ pub enum LspEvent {
     /// The server asked us to fetch semantic tokens again
     /// (`workspace/semanticTokens/refresh`, e.g. after indexing).
     SemanticTokensRefresh,
+    /// The result of [`LspClient::goto`], with the round trip time.
+    Locations {
+        id: RequestId,
+        locations: Vec<Location>,
+        ms: f32,
+    },
     /// The result of [`LspClient::workspace_symbols`], with the round trip
     /// time.
     WorkspaceSymbols {
@@ -213,6 +234,7 @@ enum Pending {
         version: i64,
     },
     WorkspaceSymbols(Instant),
+    Locations(Instant),
     Ignore,
 }
 
@@ -476,6 +498,9 @@ impl LspClient {
                         // Pull diagnostics after each change; rust-analyzer
                         // doesn't push them for edits (D-068).
                         "diagnostic": { "dynamicRegistration": false },
+                        "definition": { "linkSupport": true },
+                        "implementation": { "linkSupport": true },
+                        "typeDefinition": { "linkSupport": true },
                         // Whole-document tokens, layered over tree-sitter
                         // (ADR 0005). We accept any type the server names.
                         "semanticTokens": {
@@ -592,6 +617,23 @@ impl LspClient {
         self.send(json!({
             "jsonrpc": "2.0", "id": id, "method": "textDocument/semanticTokens/full",
             "params": { "textDocument": { "uri": uri } },
+        }));
+        id
+    }
+
+    /// Where the symbol at `at` (line, UTF-16 column) is defined, or
+    /// implemented, or its type defined. Answered as
+    /// [`LspEvent::Locations`] with this id.
+    pub fn goto(&self, kind: Goto, uri: &str, at: (u32, u32)) -> RequestId {
+        let method = match kind {
+            Goto::Definition => "textDocument/definition",
+            Goto::Implementation => "textDocument/implementation",
+            Goto::TypeDefinition => "textDocument/typeDefinition",
+        };
+        let id = self.next_id(Pending::Locations(Instant::now()));
+        self.send(json!({
+            "jsonrpc": "2.0", "id": id, "method": method,
+            "params": { "textDocument": { "uri": uri }, "position": position_json(at) },
         }));
         id
     }
@@ -798,6 +840,11 @@ fn handle(
                         tokens: decode_semantic_tokens(&data),
                     })
                 }
+                Pending::Locations(sent) => Some(LspEvent::Locations {
+                    id,
+                    locations: locations(result),
+                    ms: sent.elapsed().as_secs_f32() * 1000.0,
+                }),
                 Pending::WorkspaceSymbols(sent) => Some(LspEvent::WorkspaceSymbols {
                     id,
                     symbols: result.as_array().map_or_else(Vec::new, |a| {
@@ -814,6 +861,29 @@ fn handle(
             }
         }
         _ => None,
+    }
+}
+
+/// A `Location`, `Location[]` or `LocationLink[]` result (links point at
+/// their target's name: `targetSelectionRange`).
+pub fn locations(v: &Value) -> Vec<Location> {
+    let one = |v: &Value| -> Option<Location> {
+        let (uri, range) = match v.get("targetUri") {
+            Some(uri) => (uri, &v["targetSelectionRange"]),
+            None => (&v["uri"], &v["range"]),
+        };
+        Some(Location {
+            uri: uri.as_str()?.to_string(),
+            range: Range {
+                start: position(&range["start"]),
+                end: position(&range["end"]),
+            },
+        })
+    };
+    match v {
+        Value::Array(a) => a.iter().filter_map(one).collect(),
+        Value::Object(_) => one(v).into_iter().collect(),
+        _ => Vec::new(),
     }
 }
 

@@ -444,7 +444,12 @@ impl<D: WindowDelegate> View for KitWindow<D> {
         let handled = match event {
             WindowEvent::ModifiersChanged(m) => {
                 self.tree.modifiers = m.state();
-                false
+                // Hover that depends on modifiers (⌘ over a word shows a
+                // link) updates without waiting for the mouse to move.
+                match cx.cursor {
+                    Some(pos) if self.buttons_down == 0 => self.tree.mouse_moved(pos),
+                    _ => false,
+                }
             }
             WindowEvent::Focused(focused) => {
                 self.tree.window_focused = *focused;

@@ -57,6 +57,28 @@ fn semantic_tokens_decode_relative_positions() {
 }
 
 #[test]
+fn goto_results_decode_locations_and_links() {
+    let loc = json!({ "uri": "file:///a.rs", "range": { "start": { "line": 1, "character": 2 }, "end": { "line": 1, "character": 5 } } });
+    let link = json!({
+        "targetUri": "file:///b.rs",
+        "targetRange": { "start": { "line": 0, "character": 0 }, "end": { "line": 9, "character": 1 } },
+        "targetSelectionRange": { "start": { "line": 3, "character": 7 }, "end": { "line": 3, "character": 10 } },
+    });
+    assert_eq!(locations(&loc)[0].range.start.character, 2);
+    let l = locations(&json!([link]));
+    assert_eq!(
+        (
+            l[0].uri.as_str(),
+            l[0].range.start.line,
+            l[0].range.start.character
+        ),
+        ("file:///b.rs", 3, 7),
+        "the name, not the whole item"
+    );
+    assert!(locations(&Value::Null).is_empty());
+}
+
+#[test]
 fn uris_round_trip_to_paths() {
     let p = Path::new("/tmp/My Project/src/naïve.rs");
     assert_eq!(uri_to_path(&path_to_uri(p)).as_deref(), Some(p));
@@ -161,6 +183,22 @@ fn rust_analyzer_diagnostics_and_completion() {
         symbols.len(),
         sent.elapsed().as_secs_f32() * 1000.0
     );
+
+    // Go to definition: a type alias used here, defined in another file.
+    let row = text
+        .lines()
+        .position(|l| l.starts_with("async fn fetch"))
+        .unwrap();
+    let col = text.lines().nth(row).unwrap().find("AppResult").unwrap() as u32;
+    let id = client.goto(Goto::Definition, &uri, (row as u32, col + 2));
+    let Some(LspEvent::Locations { locations, ms, .. }) =
+        wait(&mut |e| matches!(e, LspEvent::Locations { id: i, .. } if *i == id))
+    else {
+        panic!("definition answered");
+    };
+    assert_eq!(locations.len(), 1, "{locations:?}");
+    assert!(locations[0].uri.ends_with("error.rs"), "{locations:?}");
+    eprintln!("definition in {ms:.1} ms");
 
     // Semantic tokens, decoded to absolute positions and named by the
     // legend.

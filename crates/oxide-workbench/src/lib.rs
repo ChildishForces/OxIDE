@@ -20,6 +20,7 @@
 mod analysis;
 mod completion;
 mod editors;
+mod navigation;
 pub mod profile;
 mod search;
 mod semantic;
@@ -161,6 +162,13 @@ pub struct Workbench {
     syntax: Syntax,
     /// Search Everywhere (D-081).
     search: search::Search,
+    /// Go to declaration, Back/Forward (D-082).
+    nav: navigation::Navigation,
+    /// A go-to asked for this frame, sent after the frame's edits.
+    pending_goto: Option<(oxide_lsp::Goto, WidgetId)>,
+    /// A message for the status bar (e.g. nothing to go to), until the
+    /// next action.
+    notice: Option<String>,
 }
 
 fn column(grow: bool) -> Style {
@@ -392,6 +400,9 @@ impl Workbench {
             analysis: Analysis::new(Vec::new()),
             syntax: Syntax::new(Vec::new()),
             search: search::Search::new(root_dir_for_search),
+            nav: navigation::Navigation::default(),
+            pending_goto: None,
+            notice: None,
         };
         for action in to_open {
             wb.show_tool_window(tree, &action, false);
@@ -411,6 +422,7 @@ impl Workbench {
     /// Language servers contributed by profiles (D-076).
     pub fn set_language_servers(&mut self, specs: Vec<LanguageServer>) {
         self.analysis = Analysis::new(specs);
+        self.analysis.project_root = Some(self.root_dir.clone());
     }
 
     /// Match documents to language servers, send edits, apply results.
@@ -438,8 +450,14 @@ impl Workbench {
         }
         self.syntax.sync(tree, &docs, &changes, &waker);
         self.analysis.sync(tree, &docs, &changes, active, &waker);
+        if let Some((kind, editor)) = self.pending_goto.take()
+            && !self.analysis.goto(tree, kind, editor)
+        {
+            self.notice = Some("No language server for this file".into());
+        }
         self.analysis.poll(tree);
         self.apply_semantic(tree);
+        self.run_navigation(tree);
     }
 
     /// Hand semantic tokens from language servers to the syntax layer.
@@ -470,24 +488,71 @@ impl Workbench {
     fn run_search(&mut self, tree: &mut WidgetTree) {
         match self.search.poll(tree, &mut self.analysis) {
             Some(search::Chosen::File(path)) => {
-                self.open_and_focus(tree, &path, None);
+                self.jump(tree, &path, None);
             }
             Some(search::Chosen::Position(path, line, col)) => {
-                self.open_and_focus(tree, &path, Some((line, col)));
+                self.jump(tree, &path, Some((line, col)));
             }
             None => {}
         }
     }
 
+    /// Where the caret is now (for Back).
+    fn here(&self, tree: &mut WidgetTree) -> Option<navigation::Place> {
+        let d = self.editors.active()?;
+        navigation::Place::of(tree, d.editor, &d.path)
+    }
+
+    /// Navigate: remember where we were, then open `path` at `at`.
+    fn jump(&mut self, tree: &mut WidgetTree, path: &Path, at: Option<(u32, u32)>) {
+        let here = self.here(tree);
+        self.nav.leaving(here);
+        self.open_and_focus(tree, path, at);
+    }
+
+    /// Act on go-to results and the target chooser.
+    fn run_navigation(&mut self, tree: &mut WidgetTree) {
+        if let Some((editor, locations)) = self.analysis.goto_result.take() {
+            let mut places: Vec<navigation::Place> = locations
+                .iter()
+                .filter_map(navigation::Place::from_location)
+                .collect();
+            // One per line (two derives on one line are two impls).
+            let mut seen = std::collections::HashSet::new();
+            places.retain(|p| seen.insert((p.path.clone(), p.line)));
+            match places.len() {
+                0 => self.notice = Some("Cannot find declaration to go to".into()),
+                1 => {
+                    let p = places.remove(0);
+                    self.jump(tree, &p.path, Some((p.line, p.column)));
+                }
+                _ => {
+                    let anchor = tree
+                        .get_mut_quiet::<EditorView>(editor)
+                        .map(|e| e.caret_rect)
+                        .unwrap_or_default();
+                    let root = self.root_dir.clone();
+                    self.nav.choose(tree, places, anchor, &root);
+                }
+            }
+        }
+        if let Some(p) = self.nav.chosen(tree) {
+            self.jump(tree, &p.path, Some((p.line, p.column)));
+        }
+    }
+
     /// Open `path` in a tab, focus it, and put the caret at an LSP position.
+    /// Files outside the project (library sources) open read-only.
     fn open_and_focus(&mut self, tree: &mut WidgetTree, path: &Path, at: Option<(u32, u32)>) {
         match self.open(tree, path) {
             Ok(i) => {
                 let editor = self.editors.docs[i].editor;
-                if let Some((line, col)) = at
-                    && let Some(e) = tree.get_mut_quiet::<EditorView>(editor)
-                {
-                    e.go_to(line, col);
+                let outside = !path.starts_with(&self.root_dir);
+                if let Some(e) = tree.get_mut_quiet::<EditorView>(editor) {
+                    e.buffer.read_only |= outside;
+                    if let Some((line, col)) = at {
+                        e.go_to(line, col);
+                    }
                 }
                 tree.set_focus(Some(editor));
                 let f = tree.frame(editor);
@@ -674,19 +739,30 @@ impl Workbench {
     fn update_status(&mut self, tree: &mut WidgetTree) {
         let left = match self.editors.active() {
             Some(d) => {
-                let path = d
-                    .path
-                    .strip_prefix(&self.root_dir)
-                    .unwrap_or(&d.path)
-                    .display()
-                    .to_string();
+                let path = match d.path.strip_prefix(&self.root_dir) {
+                    Ok(rel) => rel.display().to_string(),
+                    // Outside the project: its last few parts are enough
+                    // (e.g. `axum-0.8.9/src/json.rs`).
+                    Err(_) => {
+                        let parts: Vec<_> = d.path.components().collect();
+                        let tail = &parts[parts.len().saturating_sub(3)..];
+                        let tail: PathBuf = tail.iter().collect();
+                        format!("…/{}", tail.display())
+                    }
+                };
                 let editor = tree.get_mut_quiet::<EditorView>(d.editor);
                 match editor {
                     Some(e) => {
                         let (l, c) = e.buffer.char_to_line_col(e.buffer.caret());
+                        let ro = if e.buffer.read_only {
+                            "  ·  read-only"
+                        } else {
+                            ""
+                        };
                         e.status
                             .clone()
-                            .unwrap_or_else(|| format!("{path}  ·  {}:{}", l + 1, c + 1))
+                            .or_else(|| self.notice.clone())
+                            .unwrap_or_else(|| format!("{path}  ·  {}:{}{ro}", l + 1, c + 1))
                     }
                     None => path,
                 }
@@ -751,6 +827,21 @@ impl Workbench {
             }
         } else if *action == actions::SAVE_ALL {
             self.editors.save_all(tree);
+        } else if let Some(kind) = goto_kind(action) {
+            let Some(d) = self.editors.active() else {
+                return false;
+            };
+            // Sent after this frame's edits reach the server.
+            self.pending_goto = Some((kind, d.editor));
+        } else if *action == actions::NAVIGATE_BACK || *action == actions::NAVIGATE_FORWARD {
+            let here = self.here(tree);
+            let to = if *action == actions::NAVIGATE_BACK {
+                self.nav.back(here)
+            } else {
+                self.nav.forward(here)
+            };
+            let Some(p) = to else { return false };
+            self.open_and_focus(tree, &p.path, Some((p.line, p.column)));
         } else {
             return false;
         }
@@ -760,6 +851,8 @@ impl Workbench {
 
 impl WindowDelegate for Workbench {
     fn perform_action(&mut self, tree: &mut WidgetTree, _cx: &mut Cx, action: &Action) -> bool {
+        // A notice lasts until the next action.
+        self.notice = None;
         self.perform_action_without_cx(tree, action)
     }
 
@@ -775,6 +868,9 @@ impl WindowDelegate for Workbench {
                 actions::GOTO_SYMBOL,
             ]
             .contains(action)
+            || (goto_kind(action).is_some() && self.editors.active().is_some())
+            || (*action == actions::NAVIGATE_BACK && self.nav.can_go_back())
+            || (*action == actions::NAVIGATE_FORWARD && self.nav.can_go_forward())
             || ([CLOSE_TAB, NEXT_TAB, PREVIOUS_TAB].contains(action)
                 && !self.editors.docs.is_empty())
     }
@@ -845,8 +941,23 @@ impl WindowDelegate for Workbench {
         self.apply_semantic(tree);
         self.syntax.poll(tree);
         self.run_search(tree);
+        self.run_navigation(tree);
         self.update_status(tree);
     }
+}
+
+/// The LSP request for a go-to action.
+fn goto_kind(action: &Action) -> Option<oxide_lsp::Goto> {
+    use oxide_lsp::Goto;
+    Some(if *action == actions::GOTO_DECLARATION {
+        Goto::Definition
+    } else if *action == actions::GOTO_IMPLEMENTATION {
+        Goto::Implementation
+    } else if *action == actions::GOTO_TYPE_DECLARATION {
+        Goto::TypeDefinition
+    } else {
+        return None;
+    })
 }
 
 #[cfg(test)]

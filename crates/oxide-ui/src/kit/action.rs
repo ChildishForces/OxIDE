@@ -100,6 +100,12 @@ pub mod actions {
     pub const GOTO_FILE: Action = Action::new("ide.gotoFile");
     pub const GOTO_CLASS: Action = Action::new("ide.gotoClass");
     pub const GOTO_SYMBOL: Action = Action::new("ide.gotoSymbol");
+    /// Code navigation (D-082); handled by whoever knows the language.
+    pub const GOTO_DECLARATION: Action = Action::new("editor.gotoDeclaration");
+    pub const GOTO_IMPLEMENTATION: Action = Action::new("editor.gotoImplementation");
+    pub const GOTO_TYPE_DECLARATION: Action = Action::new("editor.gotoTypeDeclaration");
+    pub const NAVIGATE_BACK: Action = Action::new("ide.back");
+    pub const NAVIGATE_FORWARD: Action = Action::new("ide.forward");
     pub const PROJECT_TOOL_WINDOW: Action = Action::new("toolwindow.project");
 }
 
@@ -348,11 +354,16 @@ impl Keymap {
             ("cmd+=", EXPAND_ALL),
             ("cmd+-", COLLAPSE_ALL),
             // OxIDE debugging (not in IntelliJ; Cmd+Shift+F is Find in Path).
-            ("cmd+shift+a", FIND_ACTION),   // GotoAction
-            ("cmd+shift+o", GOTO_FILE),     // GotoFile
-            ("cmd+o", GOTO_CLASS),          // GotoClass
-            ("cmd+alt+o", GOTO_SYMBOL),     // GotoSymbol
-            ("cmd+1", PROJECT_TOOL_WINDOW), // ActivateProjectToolWindow
+            ("cmd+shift+a", FIND_ACTION),           // GotoAction
+            ("cmd+shift+o", GOTO_FILE),             // GotoFile
+            ("cmd+o", GOTO_CLASS),                  // GotoClass
+            ("cmd+alt+o", GOTO_SYMBOL),             // GotoSymbol
+            ("cmd+b", GOTO_DECLARATION),            // GotoDeclaration
+            ("cmd+alt+b", GOTO_IMPLEMENTATION),     // GotoImplementation
+            ("cmd+shift+b", GOTO_TYPE_DECLARATION), // GotoTypeDeclaration
+            ("cmd+[", NAVIGATE_BACK),               // Back
+            ("cmd+]", NAVIGATE_FORWARD),            // Forward
+            ("cmd+1", PROJECT_TOOL_WINDOW),         // ActivateProjectToolWindow
             ("cmd+alt+shift+f", FLASH_REPAINTS),
         ] {
             m.bind(keys, action);
@@ -448,6 +459,11 @@ impl ActionRegistry {
             (GOTO_FILE, "File…"),
             (GOTO_CLASS, "Class…"),
             (GOTO_SYMBOL, "Symbol…"),
+            (GOTO_DECLARATION, "Declaration or Usages"),
+            (GOTO_IMPLEMENTATION, "Implementation(s)"),
+            (GOTO_TYPE_DECLARATION, "Type Declaration"),
+            (NAVIGATE_BACK, "Back"),
+            (NAVIGATE_FORWARD, "Forward"),
             (PROJECT_TOOL_WINDOW, "Project"),
             (FLASH_REPAINTS, "Flash Repainted Regions (Debug)"),
         ] {

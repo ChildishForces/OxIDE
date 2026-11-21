@@ -383,6 +383,12 @@ impl WidgetTree {
         self.modifiers
     }
 
+    /// Set the held modifiers (the window does this; tests and verifiers
+    /// simulate ⌘-hover and the like).
+    pub fn set_modifiers(&mut self, m: ModifiersState) {
+        self.modifiers = m;
+    }
+
     // ── Damage ──────────────────────────────────────────────────────────
 
     /// Mark a region (logical px) for redraw.

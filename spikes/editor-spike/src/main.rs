@@ -1413,6 +1413,28 @@ mod verify {
                 }),
             ));
         }
+        // ⌘ over a word underlines it as a link (D-082); moving to the
+        // next word moves the underline; releasing ⌘ clears it.
+        for (name, x, cmd) in [
+            ("⌘-hover a word (link underline)", 120.0, true),
+            ("⌘-hover the next word", 160.0, true),
+            ("move without ⌘ (underline gone)", 161.0, false),
+        ] {
+            steps.push((
+                name,
+                Box::new(move |t: &mut WidgetTree| {
+                    t.set_modifiers(if cmd {
+                        winit::keyboard::ModifiersState::SUPER
+                    } else {
+                        winit::keyboard::ModifiersState::empty()
+                    });
+                    t.mouse_moved((ef.x + x, line_y(8.0)));
+                    t.set_modifiers(winit::keyboard::ModifiersState::empty());
+                    let link = t.get_mut_quiet::<EditorView>(editor).unwrap().link();
+                    assert_eq!(link.is_some(), cmd, "{name}: {link:?}");
+                }),
+            ));
+        }
         // Chris's report (D-067): runs of single-character caret and
         // selection steps along a line, one frame each.
         steps.push((

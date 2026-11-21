@@ -19,6 +19,9 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 pub use oxide_render::SpanStyle;
+
+/// ⌘-hover link underline (Darcula's hyperlink blue).
+const LINK: Color = Color::hex(0x287bde);
 use oxide_render::{Color, Quad, Rect, ShapedLine, TextStyle};
 use oxide_text::{Buffer, Motion};
 use oxide_ui::anim::Momentum;
@@ -74,6 +77,7 @@ struct ViewState {
     scroll: (f32, f32),
     preedit: Option<Preedit>,
     hover: Option<usize>,
+    link: Option<(usize, Range<usize>)>,
 }
 
 pub struct EditorView {
@@ -116,6 +120,9 @@ pub struct EditorView {
     dragging: bool,
     /// Scroll the caret to the top third on the next draw (`go_to`).
     center_caret: bool,
+    /// ⌘ held over a word: (line, byte columns), underlined as a link
+    /// (⌘-click goes to its declaration).
+    link: Option<(usize, Range<usize>)>,
 }
 
 fn hash(s: &str) -> u64 {
@@ -175,6 +182,7 @@ impl EditorView {
             line_spans: HashMap::new(),
             styles: None,
             center_caret: false,
+            link: None,
             style: TextStyle {
                 family: theme::MONO_FONT.into(),
                 size: FONT_SIZE,
@@ -386,7 +394,46 @@ impl EditorView {
             scroll: (self.scroll_x, self.scroll_y),
             preedit: self.preedit.clone(),
             hover: self.hover,
+            link: self.link.clone(),
         }
+    }
+
+    /// The ⌘-hover link: (line, byte columns).
+    pub fn link(&self) -> Option<(usize, Range<usize>)> {
+        self.link.clone()
+    }
+
+    /// The word (letters, digits, `_`) at char `at`, as chars.
+    fn word_at(&self, at: usize) -> Option<Range<usize>> {
+        let rope = self.buffer.rope();
+        let is_word = |c: char| c.is_alphanumeric() || c == '_';
+        if at >= rope.len_chars() || !is_word(rope.char(at)) {
+            return None;
+        }
+        let mut a = at;
+        while a > 0 && is_word(rope.char(a - 1)) {
+            a -= 1;
+        }
+        let mut b = at;
+        while b < rope.len_chars() && is_word(rope.char(b)) {
+            b += 1;
+        }
+        Some(a..b)
+    }
+
+    /// The link under the mouse while ⌘ is held: (line, byte columns).
+    fn link_at(&self, pos: (f32, f32), scale: f32) -> Option<(usize, Range<usize>)> {
+        if pos.0 < self.text_x() {
+            return None;
+        }
+        let at = self.hit(pos.0, pos.1, scale);
+        let w = self.word_at(at)?;
+        let (line, a) = self.buffer.char_to_line_col(w.start);
+        let (_, b) = self.buffer.char_to_line_col(w.end);
+        Some((
+            line,
+            self.buffer.line_col_to_byte(line, a)..self.buffer.line_col_to_byte(line, b),
+        ))
     }
 
     /// Scrolling: move the already-drawn pixels instead of repainting
@@ -475,6 +522,11 @@ impl EditorView {
         for line in rows {
             let r = self.row_rect(line);
             cx.set_needs_display_in(r);
+        }
+        if after.link != before.link {
+            for (line, _) in [&before.link, &after.link].into_iter().flatten() {
+                cx.set_needs_display_in(self.row_rect(*line));
+            }
         }
         if after.hover != before.hover {
             if let Some(t) = self.tooltip_rect.take() {
@@ -845,6 +897,19 @@ impl Widget for EditorView {
             };
             cx.text.paint_line(cx.scene, &shaped, (text_x, y));
 
+            // ⌘ over a word: a link underline.
+            if let Some((l, r)) = &self.link
+                && *l == line
+            {
+                let x0 = text_x + shaped.x_for_byte(r.start) / s;
+                let x1 = text_x + shaped.x_for_byte(r.end) / s;
+                let y = ((y + shaped.baseline / s + 2.0) * s).round() / s;
+                cx.scene.quad(Quad::fill(
+                    Rect::new(x0, y, x1 - x0, (1.0 / s).max(1.0)),
+                    LINK,
+                ));
+            }
+
             // Diagnostics: wavy underline under the byte range.
             let text_len = self.buffer.line(line).len();
             for (i, d) in self
@@ -1016,6 +1081,14 @@ impl Widget for EditorView {
             } => {
                 self.blink_epoch = Instant::now();
                 let at = self.hit(pos.0, pos.1, cx.scale());
+                // ⌘-click: go to the declaration of what's under it.
+                if cx.modifiers().super_key() && *click_count == 1 {
+                    self.buffer.set_caret(at, false);
+                    self.link = None;
+                    cx.dispatch_action(oxide_ui::kit::actions::GOTO_DECLARATION);
+                    self.invalidate_changes(cx, &before, edited_line);
+                    return true;
+                }
                 match click_count {
                     2 => self.buffer.select_word(at),
                     3 => {
@@ -1041,6 +1114,11 @@ impl Widget for EditorView {
             }
             Event::MouseMoved { pos } => {
                 self.mouse = Some(*pos);
+                self.link = if cx.modifiers().super_key() {
+                    self.link_at(*pos, cx.scale())
+                } else {
+                    None
+                };
                 let hover = self
                     .diag_hitboxes
                     .iter()
@@ -1054,6 +1132,7 @@ impl Widget for EditorView {
             Event::MouseExited => {
                 self.mouse = None;
                 self.hover = None;
+                self.link = None;
                 true
             }
             Event::FocusGained | Event::FocusLost => {
