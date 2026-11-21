@@ -1436,6 +1436,10 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - against rust-analyzer: `StatusCode` at `StatusCode::NOT_FOUND` in the fixture's `error.rs`, a file never opened, resolves to `http`'s `status.rs`.
   - The live click itself is still unverified headlessly.
 
+### D-089 · A ⌘-click from a popup dismisses it
+- **Asked by Chris.** As in IntelliJ, once a ⌘-click in a documentation popup has finished (jumped, or found nothing), the popup closes; so does a `file://` link's jump. Before, it closed only if the jump changed the hovered editor's caret, so a jump into another file left it floating over the new tab. Web links leave it open (the browser takes the focus).
+- **Verified:** a unit test (⌘-clicking the hovered name with its declaration known: a jump, and the popup is gone).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

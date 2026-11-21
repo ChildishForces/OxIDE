@@ -189,10 +189,17 @@ impl Hover {
         text_of: &dyn Fn(&std::path::Path) -> Option<String>,
     ) -> Option<String> {
         self.close_if_stale(tree);
+        // A ⌘-click from the popup that's done (jumped, or found nothing)
+        // dismisses it, as in IntelliJ.
         if let Some(msg) = self.follow_words(analysis, text_of) {
+            self.close(tree);
             return Some(msg);
         }
-        for url in self.clicked.borrow_mut().drain(..) {
+        if self.navigate.is_some() {
+            self.close(tree);
+        }
+        let urls: Vec<String> = self.clicked.borrow_mut().drain(..).collect();
+        for url in urls {
             if let Some(file) = url.strip_prefix("file://") {
                 let (path, frag) = file.split_once('#').unwrap_or((file, ""));
                 let line = frag
@@ -200,6 +207,7 @@ impl Hover {
                     .and_then(|l| l.split('-').next()?.parse::<u32>().ok())
                     .map(|l| l.saturating_sub(1));
                 self.navigate = Some((PathBuf::from(path), line.map(|l| (l, 0))));
+                self.close(tree);
             } else if !oxide_ui::open_url(&url) {
                 return Some(format!("Can't open {url}"));
             }
@@ -507,6 +515,36 @@ mod tests {
             ],
             "the hovered line first, then the import"
         );
+    }
+
+    #[test]
+    fn a_finished_cmd_click_dismisses_the_popup() {
+        let (mut tree, _, mut hover) = setup();
+        let mut analysis = Analysis::new(Vec::new());
+        let styler: CodeStyler = Rc::new(|_, _| Vec::new());
+        let o = hover.open.as_mut().unwrap();
+        // The hovered name, its declaration already known: a jump.
+        o.def = Some(Location {
+            uri: "file:///p/src/lib.rs".into(),
+            range: oxide_lsp::Range {
+                start: oxide_lsp::Position {
+                    line: 3,
+                    character: 4,
+                },
+                end: oxide_lsp::Position {
+                    line: 3,
+                    character: 9,
+                },
+            },
+        });
+        let popup = o.popup;
+        hover.words.borrow_mut().push("value".into());
+        hover.run(&mut tree, &mut analysis, &styler, None, &|_| None);
+        assert_eq!(
+            hover.navigate,
+            Some((PathBuf::from("/p/src/lib.rs"), Some((3, 4))))
+        );
+        assert!(hover.open.is_none() && !tree.is_overlay(popup), "dismissed");
     }
 
     #[test]
