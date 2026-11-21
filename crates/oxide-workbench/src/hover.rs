@@ -69,6 +69,13 @@ struct Open {
     click_tag: Option<u64>,
     /// The hovered name was ⌘-clicked before its definition arrived.
     go_to_def: bool,
+    /// Where it was hovered: the editor's document and line.
+    hover_uri: Option<String>,
+    hover_line: u32,
+    /// A ⌘-clicked name and the places still to try for it (document,
+    /// position), best first.
+    clicked: String,
+    candidates: Vec<(String, (u32, u32))>,
 }
 
 #[derive(Default)]
@@ -90,13 +97,20 @@ pub struct Hover {
 /// A ⌘-clicked name near line `line` of `text` (the hovered item's
 /// declaration, its signature or the doc comment above it): the closest
 /// whole-word occurrence, as (line, UTF-16 column).
+#[cfg(test)]
 fn find_near(text: &str, word: &str, line: u32) -> Option<(u32, u32)> {
+    find_all_near(text, word, line, 1).first().copied()
+}
+
+/// The `limit` whole-word occurrences of `word` closest to `line` (below
+/// before above), as (line, UTF-16 column).
+fn find_all_near(text: &str, word: &str, line: u32, limit: usize) -> Vec<(u32, u32)> {
     let is_ident = |c: char| c.is_alphanumeric() || c == '_';
     let lines: Vec<&str> = text.lines().collect();
     let line = line as usize;
     let lo = line.saturating_sub(60);
     let hi = (line + 30).min(lines.len());
-    let mut best: Option<(usize, (u32, u32))> = None;
+    let mut found: Vec<(usize, (u32, u32))> = Vec::new();
     for (l, text) in lines.iter().enumerate().take(hi).skip(lo) {
         for (at, _) in text.match_indices(word) {
             let before = text[..at].chars().next_back();
@@ -111,12 +125,37 @@ fn find_near(text: &str, word: &str, line: u32) -> Option<(u32, u32)> {
                 (line - l) * 2 + 1
             };
             let col = text[..at].encode_utf16().count() as u32;
-            if best.is_none_or(|(d, _)| distance < d) {
-                best = Some((distance, (l as u32, col)));
-            }
+            found.push((distance, (l as u32, col)));
         }
     }
-    best.map(|(_, p)| p)
+    found.sort_by_key(|(d, _)| *d);
+    found.into_iter().take(limit).map(|(_, p)| p).collect()
+}
+
+/// Where to try resolving `word` ⌘-clicked in a popup, best first: near
+/// the hovered item's declaration `def`, then near where it was `hovered`
+/// (both (document, line)).
+fn places_for(
+    word: &str,
+    def: Option<(&str, u32)>,
+    hovered: Option<(&str, u32)>,
+    text_of: &dyn Fn(&std::path::Path) -> Option<String>,
+) -> Vec<(String, (u32, u32))> {
+    let near = |uri: &str, line: u32| -> Vec<(String, (u32, u32))> {
+        oxide_lsp::uri_to_path(uri)
+            .and_then(|p| text_of(&p))
+            .map(|t| {
+                find_all_near(&t, word, line, 3)
+                    .into_iter()
+                    .map(|at| (uri.to_string(), at))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    def.into_iter()
+        .chain(hovered)
+        .flat_map(|(uri, line)| near(uri, line))
+        .collect()
 }
 
 fn place_of(l: &Location) -> Option<(PathBuf, Option<(u32, u32)>)> {
@@ -219,9 +258,10 @@ impl Hover {
         let words = self.words.clone();
         doc.on_word = Some(Rc::new(move |w: &str| words.borrow_mut().push(w.into())));
         let popup = doc_popup::show_with(tree, doc, Some(on_link), anchor, Placement::Below);
-        let def_tag = analysis
-            .uri_of(editor)
-            .and_then(|uri| analysis.lookup(editor, &uri, pos));
+        let hover_uri = analysis.uri_of(editor);
+        let def_tag = hover_uri
+            .as_ref()
+            .and_then(|uri| analysis.lookup(editor, uri, pos));
         self.open = Some(Open {
             popup,
             editor,
@@ -233,6 +273,10 @@ impl Hover {
             def_tag,
             click_tag: None,
             go_to_def: false,
+            hover_uri,
+            hover_line: pos.0,
+            clicked: String::new(),
+            candidates: Vec::new(),
         });
         None
     }
@@ -259,8 +303,15 @@ impl Hover {
                 }
             } else if Some(tag) == o.click_tag {
                 match locations.first() {
-                    Some(l) => navigate = place_of(l),
-                    None => message = Some("Cannot find declaration to go to".to_string()),
+                    Some(l) => {
+                        navigate = place_of(l);
+                        o.candidates.clear();
+                    }
+                    // Nothing there: try the next place.
+                    None => match o.candidates.pop() {
+                        Some((uri, at)) => o.click_tag = analysis.lookup(o.editor, &uri, at),
+                        None => message = Some(format!("Cannot find declaration of {}", o.clicked)),
+                    },
                 }
             }
         }
@@ -272,12 +323,18 @@ impl Hover {
                 }
                 continue;
             }
-            let found = o.def.as_ref().and_then(|d| {
-                let path = oxide_lsp::uri_to_path(&d.uri)?;
-                let at = find_near(&text_of(&path)?, &w, d.range.start.line)?;
-                Some((d.uri.clone(), at))
-            });
-            match found {
+            // Places to resolve the name, best first: near the hovered
+            // item's declaration (its signature, its docs), then near where
+            // it was hovered in your own code (`StatusCode::NOT_FOUND`: the
+            // constant is declared by a macro, but `StatusCode` is right
+            // there in the code you hovered).
+            let def = o.def.as_ref().map(|d| (d.uri.as_str(), d.range.start.line));
+            let hovered = o.hover_uri.as_deref().map(|u| (u, o.hover_line));
+            let mut places = places_for(&w, def, hovered, text_of);
+            places.reverse(); // popped from the end
+            o.clicked = w.clone();
+            o.candidates = places;
+            match o.candidates.pop() {
                 Some((uri, at)) => o.click_tag = analysis.lookup(o.editor, &uri, at),
                 None => message = Some(format!("Cannot find declaration of {w}")),
             }
@@ -360,6 +417,10 @@ mod tests {
                 def_tag: None,
                 click_tag: None,
                 go_to_def: false,
+                hover_uri: None,
+                hover_line: 0,
+                clicked: String::new(),
+                candidates: Vec::new(),
             }),
             ..Default::default()
         };
@@ -412,6 +473,40 @@ mod tests {
         // …whole words only (not `AppErrorKind`), then the docs above.
         assert_eq!(find_near(src, "Shorthand", 3), Some((2, 4)));
         assert_eq!(find_near(src, "Missing", 3), None);
+    }
+
+    #[test]
+    fn a_name_missing_at_a_macro_made_declaration_is_found_where_hovered() {
+        // `http` declares `NOT_FOUND` inside a macro: no `StatusCode` near
+        // it. The hovered line in the user's code has it.
+        let status =
+            "status_codes! {\n    /// 404 Not Found\n    (404, NOT_FOUND, \"Not Found\");\n}\n";
+        let error =
+            "use axum::http::StatusCode;\n\nfn f() {\n    let s = StatusCode::NOT_FOUND;\n}\n";
+        let text_of = |p: &std::path::Path| -> Option<String> {
+            Some(
+                if p.ends_with("status.rs") {
+                    status
+                } else {
+                    error
+                }
+                .to_string(),
+            )
+        };
+        let places = places_for(
+            "StatusCode",
+            Some(("file:///r/http/src/status.rs", 2)),
+            Some(("file:///p/src/error.rs", 3)),
+            &text_of,
+        );
+        assert_eq!(
+            places,
+            [
+                ("file:///p/src/error.rs".to_string(), (3, 12)),
+                ("file:///p/src/error.rs".to_string(), (0, 16)),
+            ],
+            "the hovered line first, then the import"
+        );
     }
 
     #[test]

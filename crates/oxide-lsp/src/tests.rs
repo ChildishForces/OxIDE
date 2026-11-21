@@ -242,6 +242,32 @@ fn rust_analyzer_diagnostics_and_completion() {
         "AppError's enum, above the alias: {locations:?}"
     );
 
+    // Chris's case: `StatusCode` next to `NOT_FOUND` in the user's code
+    // resolves to `http`'s struct (the constant itself is declared by a
+    // macro, with no `StatusCode` near it).
+    let (srow, sline) = err_text
+        .lines()
+        .enumerate()
+        .find(|(_, l)| l.contains("StatusCode::NOT_FOUND"))
+        .unwrap();
+    let scol = sline.find("StatusCode::NOT_FOUND").unwrap() as u32;
+    let id = client.goto(
+        Goto::Definition,
+        &path_to_uri(&error_rs),
+        (srow as u32, scol + 2),
+    );
+    let Some(LspEvent::Locations { locations, .. }) =
+        wait(&mut |e| matches!(e, LspEvent::Locations { id: i, .. } if *i == id))
+    else {
+        panic!("definition answered");
+    };
+    assert!(
+        locations
+            .first()
+            .is_some_and(|l| l.uri.contains("/http-") && l.uri.ends_with("status.rs")),
+        "http's StatusCode: {locations:?}"
+    );
+
     // Hover: the alias's declaration as a Rust code block.
     let sent = Instant::now();
     let id = client.hover(&uri, (row as u32, col + 2));

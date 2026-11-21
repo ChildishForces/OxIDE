@@ -1427,6 +1427,15 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - a name used only in the body of a long item, far from its declaration, isn't found (signatures and docs are what popups show);
   - `pub` and `type` are offered but resolve to nothing, which leads to a status-bar message.
 
+### D-088 · Popup ⌘-click: also look where the user hovered (macro-made declarations)
+- **Reported by Chris:** hovering `StatusCode::NOT_FOUND` and ⌘-clicking `StatusCode` in the popup did nothing (only a status-bar message).
+- **Cause (probed against rust-analyzer):** `http` declares its constants inside a macro (`(404, NOT_FOUND, "Not Found");`), so `NOT_FOUND`'s definition has no `StatusCode` within 60 lines. D-087 looked only there.
+- **Fix:** a ⌘-clicked name now has a list of places to try, best first, and the next is tried whenever the server finds nothing: the three nearest occurrences around the hovered item's declaration, then the three nearest around where it was hovered in the user's own code. There `StatusCode` sits right next to `NOT_FOUND`.
+- **Verified:**
+  - a unit test with that exact shape (macro-made declaration; the hovered line, then the import, as the places);
+  - against rust-analyzer: `StatusCode` at `StatusCode::NOT_FOUND` in the fixture's `error.rs`, a file never opened, resolves to `http`'s `status.rs`.
+  - The live click itself is still unverified headlessly.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
