@@ -659,6 +659,14 @@ The result is **0 differing pixels of 3.6M**. Damage was 4 rects covering **4.5%
   - **how plugins build UI across the WASM boundary.** Plugins are WASM components (D-043) and can't hold kit widgets, so the declarative layer (ADR 0003) is the natural fit: a plugin returns view descriptions over WIT and the host diffs them into widgets.
 - **Needs an ADR when started.**
 
+### D-062 · Flagship language: Rust, as the first "ecosystem mode" (user, ADR 0004)
+- **Decision (Chris):** Rust gets native, JetBrains-grade intelligence first: rust-analyzer embedded in-process via `ra_ap_*`, with intellij-rust's MIT inspections, intentions and refactorings ported onto it.
+- **Chris's concept, ecosystem modes:** like Illustrator's workspace dropdown, OxIDE switches **mode** to become an ecosystem-focused IDE. Rust mode is RustRover-like: automatic Cargo sync, Cargo tool window, run configurations. Other modes come later.
+- **Implications now:**
+  - everything above the platform should be **contribution-based**: registries a mode adds to and removes from (actions, keymap, menus, tool windows, settings pages, project importers, run configuration types). The action registry, keymap and menu bar already work this way;
+  - keep them dynamic (add/remove at runtime), not built once at startup.
+- **Next:** a Phase 0 exit spike embedding `ra_ap_ide` (load time, completion latency, diagnostics on edit, memory, salsa coexistence). The mode system gets its own ADR when the workbench exists (Phase 1).
+
 ---
 
 ## Plugins (spike 5)
@@ -796,7 +804,9 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - [x] RGBA atlas for color emoji; atlas overflow handling (D-019)
 - [x] Longer soak bench to explain sporadic dropped frames: compositor drawable waits, not CPU (D-060)
 - [x] Tool-window slide during 120 Hz scrolling over 100k lines (PLAN §2.7): CPU p99 ~1.5 ms, 1–2 compositor drops / 30 s (D-060)
-- [ ] Flagship-language decision record (PLAN §4 Phase 0) — needs Chris
+- [x] Flagship-language decision: Rust, as the first ecosystem mode (ADR 0004, D-062, user)
+- [ ] rust-analyzer (`ra_ap_ide`) in-process spike (ADR 0004 consequences)
+- [ ] Later (Chris, D-062): ecosystem-mode system (an ADR, Phase 1)
 - [ ] Later (Chris, D-061): design system + public component API for plugins (an ADR)
 - [x] Native menu bar from actions with muda (D-057, user)
 - [ ] Windows + Linux runs. Windows `cargo check` passes; a Linux cross-check needs fontconfig (C) for parley's `fontique` (D-057)
