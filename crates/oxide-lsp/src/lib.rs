@@ -1,0 +1,658 @@
+//! A language-server client that never blocks the UI thread (D-065, D-068).
+//!
+//! [`LspClient::spawn`] starts the server process with a writer thread
+//! (owns its stdin) and a reader thread (parses its stdout). Every call on
+//! the client only queues a message and returns: requests return an id at
+//! once, and their results arrive later as [`LspEvent`]s, together with
+//! pushed diagnostics, progress and status. After queueing events the
+//! reader calls the `wake` callback, so the UI thread can drain them with
+//! [`LspClient::events`] (`oxide_ui::Waker` fits).
+//!
+//! Server-to-client requests (`workspace/configuration`,
+//! `window/workDoneProgress/create`, `client/registerCapability`) are
+//! answered on the reader thread.
+//!
+//! Positions are LSP's: line and UTF-16 column. `oxide_text::Buffer`
+//! converts (`utf16_position`, `char_at_utf16`) and records edits as
+//! [`TextChange`]s for incremental `didChange`.
+
+use std::collections::HashMap;
+use std::io::{self, BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+pub use oxide_text::TextChange;
+use serde_json::{Value, json};
+
+/// `OXIDE_LSP_TRACE=1`: log every message in both directions (truncated).
+fn trace() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("OXIDE_LSP_TRACE").is_some())
+}
+
+/// A request we're waiting on.
+pub type RequestId = i64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Position {
+    pub line: u32,
+    /// UTF-16 code units.
+    pub character: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Range {
+    pub start: Position,
+    pub end: Position,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Severity {
+    Error,
+    Warning,
+    Information,
+    Hint,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Diagnostic {
+    pub range: Range,
+    pub severity: Severity,
+    pub message: String,
+    pub code: Option<String>,
+    pub source: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CompletionItem {
+    pub label: String,
+    pub detail: Option<String>,
+    /// LSP `CompletionItemKind` number (2 = method, 3 = function, …).
+    pub kind: Option<u32>,
+    pub sort_text: String,
+    pub filter_text: String,
+    /// What to insert, and the range it replaces if the server said.
+    pub insert: String,
+    pub replace: Option<Range>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum LspEvent {
+    /// `initialize` answered; the server's name and version.
+    Initialized { server: String },
+    /// Work-done progress (rust-analyzer: indexing, cache priming…).
+    Progress {
+        title: String,
+        message: Option<String>,
+        percentage: Option<u32>,
+        done: bool,
+    },
+    /// rust-analyzer's `experimental/serverStatus`: quiescent = loaded,
+    /// primed and idle.
+    Status {
+        quiescent: bool,
+        message: Option<String>,
+    },
+    /// Pushed diagnostics for a document.
+    Diagnostics {
+        uri: String,
+        version: Option<i64>,
+        items: Vec<Diagnostic>,
+    },
+    /// The server asked us to pull diagnostics again
+    /// (`workspace/diagnostic/refresh`, e.g. after indexing).
+    DiagnosticsRefresh,
+    /// The result of [`LspClient::completion`], with the round trip time.
+    Completion {
+        id: RequestId,
+        items: Vec<CompletionItem>,
+        ms: f32,
+    },
+    /// A request failed (including cancellation).
+    RequestFailed { id: RequestId, message: String },
+    /// The server's stdout closed.
+    Exited,
+}
+
+/// What a pending request was, so its response can be decoded.
+#[derive(Clone, Copy)]
+enum Pending {
+    Initialize,
+    Completion(Instant),
+    /// A pull for `uri` at document `version`.
+    Diagnostics {
+        uri_index: usize,
+        version: i64,
+        sent: Instant,
+    },
+    Ignore,
+}
+
+struct Shared {
+    pending: Mutex<HashMap<RequestId, Pending>>,
+    /// URIs of pulled documents (`Pending` stays `Copy`).
+    uris: Mutex<Vec<String>>,
+    next_id: AtomicI64,
+}
+
+pub struct LspClient {
+    out: Sender<Value>,
+    events: Receiver<LspEvent>,
+    shared: Arc<Shared>,
+    child: Child,
+    root: PathBuf,
+}
+
+/// `file://` URI for an absolute path (percent-encodes what needs it).
+pub fn path_to_uri(path: &Path) -> String {
+    let mut s = String::from("file://");
+    for b in path.to_string_lossy().bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' => {
+                s.push(b as char)
+            }
+            _ => s.push_str(&format!("%{b:02X}")),
+        }
+    }
+    s
+}
+
+/// Read one `Content-Length`-framed message; `None` at end of stream.
+pub fn read_message(r: &mut impl BufRead) -> io::Result<Option<Value>> {
+    let mut len = None;
+    loop {
+        let mut line = String::new();
+        if r.read_line(&mut line)? == 0 {
+            return Ok(None);
+        }
+        let line = line.trim_end();
+        if line.is_empty() {
+            break;
+        }
+        if let Some(v) = line.strip_prefix("Content-Length: ") {
+            len = v.trim().parse::<usize>().ok();
+        }
+    }
+    let len = len.ok_or_else(|| io::Error::other("missing Content-Length"))?;
+    let mut buf = vec![0; len];
+    r.read_exact(&mut buf)?;
+    serde_json::from_slice(&buf)
+        .map(Some)
+        .map_err(io::Error::other)
+}
+
+/// Write one framed message.
+pub fn write_message(w: &mut impl Write, msg: &Value) -> io::Result<()> {
+    let body = serde_json::to_vec(msg).map_err(io::Error::other)?;
+    write!(w, "Content-Length: {}\r\n\r\n", body.len())?;
+    w.write_all(&body)?;
+    w.flush()
+}
+
+fn position(v: &Value) -> Position {
+    Position {
+        line: v["line"].as_u64().unwrap_or(0) as u32,
+        character: v["character"].as_u64().unwrap_or(0) as u32,
+    }
+}
+
+fn range(v: &Value) -> Range {
+    Range {
+        start: position(&v["start"]),
+        end: position(&v["end"]),
+    }
+}
+
+fn position_json(p: (u32, u32)) -> Value {
+    json!({ "line": p.0, "character": p.1 })
+}
+
+fn diagnostic(v: &Value) -> Diagnostic {
+    Diagnostic {
+        range: range(&v["range"]),
+        severity: match v["severity"].as_u64() {
+            Some(1) => Severity::Error,
+            Some(2) => Severity::Warning,
+            Some(3) => Severity::Information,
+            _ => Severity::Hint,
+        },
+        message: v["message"].as_str().unwrap_or("").to_string(),
+        code: match &v["code"] {
+            Value::String(s) => Some(s.clone()),
+            Value::Number(n) => Some(n.to_string()),
+            _ => None,
+        },
+        source: v["source"].as_str().map(str::to_string),
+    }
+}
+
+/// Decode a `textDocument/completion` result (a list or a CompletionList).
+pub fn completion_items(result: &Value) -> Vec<CompletionItem> {
+    let items = result.get("items").unwrap_or(result);
+    let Some(items) = items.as_array() else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .map(|i| {
+            let label = i["label"].as_str().unwrap_or("").to_string();
+            let (insert, replace) = match i.get("textEdit") {
+                // TextEdit, or InsertReplaceEdit (use its `replace` range).
+                Some(e) => (
+                    e["newText"].as_str().unwrap_or(&label).to_string(),
+                    e.get("range").or_else(|| e.get("replace")).map(range),
+                ),
+                None => (i["insertText"].as_str().unwrap_or(&label).to_string(), None),
+            };
+            CompletionItem {
+                detail: i["detail"].as_str().map(str::to_string),
+                kind: i["kind"].as_u64().map(|k| k as u32),
+                sort_text: i["sortText"].as_str().unwrap_or(&label).to_string(),
+                filter_text: i["filterText"].as_str().unwrap_or(&label).to_string(),
+                insert,
+                replace,
+                label,
+            }
+        })
+        .collect()
+}
+
+impl LspClient {
+    /// Start `command` (e.g. `rust-analyzer`) for the workspace at `root`
+    /// and send `initialize`. `settings` go both in `initializationOptions`
+    /// and in answers to `workspace/configuration`. `wake` is called (on
+    /// the reader thread) whenever events are queued.
+    pub fn spawn(
+        command: &str,
+        root: &Path,
+        settings: Value,
+        wake: impl Fn() + Send + 'static,
+    ) -> io::Result<Self> {
+        let mut child = Command::new(command)
+            .current_dir(root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let mut stdin = child.stdin.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (out, out_rx) = channel::<Value>();
+        let (events_tx, events) = channel();
+        let shared = Arc::new(Shared {
+            pending: Mutex::new(HashMap::new()),
+            uris: Mutex::new(Vec::new()),
+            next_id: AtomicI64::new(1),
+        });
+
+        // Writer: owns stdin, so callers never block on the pipe.
+        std::thread::Builder::new()
+            .name("lsp-writer".into())
+            .spawn(move || {
+                for msg in out_rx {
+                    if trace() {
+                        let m = msg.to_string();
+                        eprintln!("lsp -> {}", &m[..m.len().min(300)]);
+                    }
+                    if write_message(&mut stdin, &msg).is_err() {
+                        break;
+                    }
+                }
+            })?;
+
+        // Reader: decodes messages, answers server requests, queues events.
+        let reply = out.clone();
+        let reader_shared = shared.clone();
+        let config = settings.clone();
+        std::thread::Builder::new()
+            .name("lsp-reader".into())
+            .spawn(move || {
+                let mut r = BufReader::new(stdout);
+                let mut titles: HashMap<String, String> = HashMap::new();
+                loop {
+                    let msg = match read_message(&mut r) {
+                        Ok(Some(m)) => m,
+                        _ => {
+                            let _ = events_tx.send(LspEvent::Exited);
+                            wake();
+                            return;
+                        }
+                    };
+                    if trace() {
+                        let m = msg.to_string();
+                        eprintln!("lsp <- {}", &m[..m.len().min(300)]);
+                    }
+                    let event = handle(&msg, &reader_shared, &reply, &config, &mut titles);
+                    if let Some(e) = event {
+                        if events_tx.send(e).is_err() {
+                            return;
+                        }
+                        wake();
+                    }
+                }
+            })?;
+
+        let client = Self {
+            out,
+            events,
+            shared,
+            child,
+            root: root.to_path_buf(),
+        };
+        let root_uri = path_to_uri(root);
+        let id = client.next_id(Pending::Initialize);
+        client.send(json!({
+            "jsonrpc": "2.0", "id": id, "method": "initialize",
+            "params": {
+                "processId": std::process::id(),
+                "rootUri": root_uri,
+                "workspaceFolders": [{ "uri": root_uri, "name": root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() }],
+                "initializationOptions": settings,
+                "capabilities": {
+                    "window": { "workDoneProgress": true },
+                    "workspace": { "configuration": true, "diagnostics": { "refreshSupport": true } },
+                    "general": { "positionEncodings": ["utf-16"] },
+                    "textDocument": {
+                        "synchronization": { "didSave": true },
+                        // Plain text: no snippet placeholders to expand.
+                        "completion": { "completionItem": { "snippetSupport": false } },
+                        "publishDiagnostics": { "versionSupport": true },
+                        // Pull diagnostics after each change; rust-analyzer
+                        // doesn't push them for edits (D-068).
+                        "diagnostic": { "dynamicRegistration": false },
+                    },
+                    "experimental": { "serverStatusNotification": true },
+                },
+            },
+        }));
+        client.notify("initialized", json!({}));
+        Ok(client)
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    fn next_id(&self, kind: Pending) -> RequestId {
+        let id = self.shared.next_id.fetch_add(1, Ordering::Relaxed);
+        self.shared.pending.lock().unwrap().insert(id, kind);
+        id
+    }
+
+    fn send(&self, msg: Value) {
+        let _ = self.out.send(msg);
+    }
+
+    fn notify(&self, method: &str, params: Value) {
+        self.send(json!({ "jsonrpc": "2.0", "method": method, "params": params }));
+    }
+
+    pub fn did_open(&self, uri: &str, language: &str, version: i64, text: &str) {
+        self.notify(
+            "textDocument/didOpen",
+            json!({ "textDocument": { "uri": uri, "languageId": language, "version": version, "text": text } }),
+        );
+    }
+
+    /// Incremental changes, in order (from `Buffer::take_changes`).
+    pub fn did_change(&self, uri: &str, version: i64, changes: &[TextChange]) {
+        let changes: Vec<Value> = changes
+            .iter()
+            .map(|c| {
+                json!({
+                    "range": { "start": position_json(c.start), "end": position_json(c.end) },
+                    "text": c.text,
+                })
+            })
+            .collect();
+        self.notify(
+            "textDocument/didChange",
+            json!({ "textDocument": { "uri": uri, "version": version }, "contentChanges": changes }),
+        );
+    }
+
+    pub fn did_save(&self, uri: &str) {
+        self.notify(
+            "textDocument/didSave",
+            json!({ "textDocument": { "uri": uri } }),
+        );
+    }
+
+    pub fn did_close(&self, uri: &str) {
+        self.notify(
+            "textDocument/didClose",
+            json!({ "textDocument": { "uri": uri } }),
+        );
+    }
+
+    /// Ask for completions at `at` (line, UTF-16 column). The answer comes
+    /// as [`LspEvent::Completion`] with this id.
+    pub fn completion(&self, uri: &str, at: (u32, u32), trigger: Option<char>) -> RequestId {
+        let id = self.next_id(Pending::Completion(Instant::now()));
+        let context = match trigger {
+            Some(c) => json!({ "triggerKind": 2, "triggerCharacter": c.to_string() }),
+            None => json!({ "triggerKind": 1 }),
+        };
+        self.send(json!({
+            "jsonrpc": "2.0", "id": id, "method": "textDocument/completion",
+            "params": { "textDocument": { "uri": uri }, "position": position_json(at), "context": context },
+        }));
+        id
+    }
+
+    /// Pull diagnostics for `uri` as of document `version` (LSP 3.17
+    /// `textDocument/diagnostic`). Answered as [`LspEvent::Diagnostics`]
+    /// with that version.
+    pub fn pull_diagnostics(&self, uri: &str, version: i64) -> RequestId {
+        let uri_index = {
+            let mut uris = self.shared.uris.lock().unwrap();
+            match uris.iter().position(|u| u == uri) {
+                Some(i) => i,
+                None => {
+                    uris.push(uri.to_string());
+                    uris.len() - 1
+                }
+            }
+        };
+        let id = self.next_id(Pending::Diagnostics {
+            uri_index,
+            version,
+            sent: Instant::now(),
+        });
+        self.send(json!({
+            "jsonrpc": "2.0", "id": id, "method": "textDocument/diagnostic",
+            "params": { "textDocument": { "uri": uri } },
+        }));
+        id
+    }
+
+    /// Cancel a request; its result, if it still arrives, is dropped.
+    pub fn cancel(&self, id: RequestId) {
+        if self.shared.pending.lock().unwrap().remove(&id).is_some() {
+            self.notify("$/cancelRequest", json!({ "id": id }));
+        }
+    }
+
+    /// Events queued since the last call (never blocks).
+    pub fn events(&self) -> Vec<LspEvent> {
+        self.events.try_iter().collect()
+    }
+
+    /// The server process id (for memory reporting).
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
+    /// Ask the server to shut down and exit (doesn't wait).
+    pub fn shutdown(&self) {
+        let id = self.next_id(Pending::Ignore);
+        self.send(json!({ "jsonrpc": "2.0", "id": id, "method": "shutdown", "params": null }));
+        self.notify("exit", Value::Null);
+    }
+}
+
+impl Drop for LspClient {
+    fn drop(&mut self) {
+        self.shutdown();
+        // Give it a moment to exit cleanly; never hang the UI on it.
+        let deadline = Instant::now() + std::time::Duration::from_millis(500);
+        while Instant::now() < deadline {
+            if let Ok(Some(_)) = self.child.try_wait() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let _ = self.child.kill();
+    }
+}
+
+/// Decode one incoming message (reader thread).
+fn handle(
+    msg: &Value,
+    shared: &Shared,
+    reply: &Sender<Value>,
+    config: &Value,
+    titles: &mut HashMap<String, String>,
+) -> Option<LspEvent> {
+    let method = msg.get("method").and_then(Value::as_str);
+    let id = msg.get("id");
+    match (method, id) {
+        // A request from the server: answer it.
+        (Some(method), Some(id)) => {
+            let result = match method {
+                "workspace/configuration" => {
+                    let n = msg["params"]["items"].as_array().map_or(1, Vec::len);
+                    Value::Array(vec![config.clone(); n])
+                }
+                _ => Value::Null,
+            };
+            let _ = reply.send(json!({ "jsonrpc": "2.0", "id": id.clone(), "result": result }));
+            (method == "workspace/diagnostic/refresh").then_some(LspEvent::DiagnosticsRefresh)
+        }
+        // A notification.
+        (Some(method), None) => {
+            let p = &msg["params"];
+            match method {
+                "textDocument/publishDiagnostics" => Some(LspEvent::Diagnostics {
+                    uri: p["uri"].as_str().unwrap_or("").to_string(),
+                    version: p["version"].as_i64(),
+                    items: p["diagnostics"]
+                        .as_array()
+                        .map_or_else(Vec::new, |d| d.iter().map(diagnostic).collect()),
+                }),
+                "experimental/serverStatus" => Some(LspEvent::Status {
+                    quiescent: p["quiescent"].as_bool().unwrap_or(false),
+                    message: p["message"].as_str().map(str::to_string),
+                }),
+                "$/progress" => {
+                    let token = p["token"].to_string();
+                    let v = &p["value"];
+                    let kind = v["kind"].as_str().unwrap_or("");
+                    if kind == "begin" {
+                        titles.insert(token.clone(), v["title"].as_str().unwrap_or("").to_string());
+                    }
+                    let title = titles.get(&token).cloned().unwrap_or_default();
+                    if kind == "end" {
+                        titles.remove(&token);
+                    }
+                    Some(LspEvent::Progress {
+                        title,
+                        message: v["message"].as_str().map(str::to_string),
+                        percentage: v["percentage"].as_u64().map(|p| p as u32),
+                        done: kind == "end",
+                    })
+                }
+                _ => None,
+            }
+        }
+        // A response to one of our requests.
+        (None, Some(id)) => {
+            let id = id.as_i64()?;
+            let kind = shared.pending.lock().unwrap().remove(&id)?; // cancelled: drop
+            if let Some(e) = msg.get("error") {
+                return Some(LspEvent::RequestFailed {
+                    id,
+                    message: e["message"].as_str().unwrap_or("error").to_string(),
+                });
+            }
+            let result = &msg["result"];
+            match kind {
+                Pending::Initialize => {
+                    let info = &result["serverInfo"];
+                    Some(LspEvent::Initialized {
+                        server: format!(
+                            "{} {}",
+                            info["name"].as_str().unwrap_or("server"),
+                            info["version"].as_str().unwrap_or("")
+                        )
+                        .trim()
+                        .to_string(),
+                    })
+                }
+                Pending::Diagnostics {
+                    uri_index,
+                    version,
+                    sent,
+                } => {
+                    let _ = sent;
+                    let uri = shared
+                        .uris
+                        .lock()
+                        .unwrap()
+                        .get(uri_index)
+                        .cloned()
+                        .unwrap_or_default();
+                    // `kind: "unchanged"` reports carry no items.
+                    let items = result["items"].as_array()?;
+                    Some(LspEvent::Diagnostics {
+                        uri,
+                        version: Some(version),
+                        items: items.iter().map(diagnostic).collect(),
+                    })
+                }
+                Pending::Completion(sent) => Some(LspEvent::Completion {
+                    id,
+                    items: completion_items(result),
+                    ms: sent.elapsed().as_secs_f32() * 1000.0,
+                }),
+                Pending::Ignore => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// The nearest enclosing Cargo workspace root of `file`: the outermost
+/// directory with a `Cargo.toml` (a workspace's members have their own).
+pub fn cargo_root(file: &Path) -> Option<PathBuf> {
+    let mut found = None;
+    let mut dir = file.parent();
+    while let Some(d) = dir {
+        let manifest = d.join("Cargo.toml");
+        if manifest.is_file() {
+            found = Some(d.to_path_buf());
+            // A `[workspace]` table ends the search: that's the root.
+            if std::fs::read_to_string(&manifest).is_ok_and(|t| t.contains("[workspace]")) {
+                break;
+            }
+        }
+        dir = d.parent();
+    }
+    found
+}
+
+/// Whether `command` can be run (e.g. `rust-analyzer --version`).
+pub fn available(command: &str) -> bool {
+    Command::new(command)
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+#[cfg(test)]
+mod tests;

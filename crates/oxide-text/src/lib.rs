@@ -78,8 +78,20 @@ struct UndoGroup {
     last: Instant,
 }
 
+/// One text change in LSP terms: replace `start..end` (line, UTF-16 column,
+/// in the text as it was just before this change) with `text`. Changes
+/// apply in order, like LSP `contentChanges`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextChange {
+    pub start: (u32, u32),
+    pub end: (u32, u32),
+    pub text: String,
+}
+
 pub struct Buffer {
     rope: Rope,
+    /// Changes since the last `take_changes`, when tracking (`None` = off).
+    changes: Option<Vec<TextChange>>,
     pub sel: Selection,
     /// Column the caret wants when moving vertically through short lines.
     goal_col: Option<usize>,
@@ -114,6 +126,7 @@ impl Buffer {
     pub fn new(text: &str) -> Self {
         Self {
             rope: Rope::from_str(text),
+            changes: None,
             sel: Selection::default(),
             goal_col: None,
             undo: Vec::new(),
@@ -122,6 +135,63 @@ impl Buffer {
             break_group: true,
             longest: std::cell::Cell::new((u64::MAX, 0)),
         }
+    }
+
+    /// Start recording changes for [`Buffer::take_changes`] (e.g. for a
+    /// language server's incremental `didChange`).
+    pub fn track_changes(&mut self) {
+        self.changes.get_or_insert_with(Vec::new);
+    }
+
+    /// The changes since the last call, in order. Empty when not tracking.
+    pub fn take_changes(&mut self) -> Vec<TextChange> {
+        self.changes
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
+    }
+
+    /// (line, UTF-16 column) of char index `at`.
+    pub fn utf16_position(&self, at: usize) -> (u32, u32) {
+        let line = self.rope.char_to_line(at);
+        let start = self.rope.line_to_char(line);
+        let col: usize = self
+            .rope
+            .slice(start..at)
+            .chars()
+            .map(char::len_utf16)
+            .sum();
+        (line as u32, col as u32)
+    }
+
+    /// Char index of (line, UTF-16 column), clamped to the line.
+    pub fn char_at_utf16(&self, line: u32, col: u32) -> usize {
+        let line = (line as usize).min(self.rope.len_lines().saturating_sub(1));
+        let start = self.rope.line_to_char(line);
+        let mut units = 0u32;
+        for (i, c) in self.rope.line(line).chars().enumerate() {
+            if units >= col || c == '\n' || c == '\r' {
+                return start + i;
+            }
+            units += c.len_utf16() as u32;
+        }
+        start + self.rope.line(line).len_chars()
+    }
+
+    /// Replace chars `range` with `text` in the rope, recording the change
+    /// if tracking. All text mutation goes through here.
+    fn splice(&mut self, range: Range<usize>, text: &str) {
+        // Positions are computed on the text before this change.
+        let change = self.changes.is_some().then(|| TextChange {
+            start: self.utf16_position(range.start),
+            end: self.utf16_position(range.end),
+            text: text.to_string(),
+        });
+        if let (Some(changes), Some(change)) = (&mut self.changes, change) {
+            changes.push(change);
+        }
+        self.rope.remove(range.clone());
+        self.rope.insert(range.start, text);
     }
 
     pub fn rope(&self) -> &Rope {
@@ -368,8 +438,7 @@ impl Buffer {
     fn replace(&mut self, range: Range<usize>, text: &str, kind: EditKind) {
         let before = self.sel;
         let removed = self.rope.slice(range.clone()).to_string();
-        self.rope.remove(range.clone());
-        self.rope.insert(range.start, text);
+        self.splice(range.clone(), text);
         let after = Selection::caret(range.start + text.chars().count());
         self.sel = after;
         self.goal_col = None;
@@ -533,8 +602,8 @@ impl Buffer {
         };
         for e in group.edits.iter().rev() {
             let end = e.at + e.inserted.chars().count();
-            self.rope.remove(e.at..end);
-            self.rope.insert(e.at, &e.removed);
+            let removed = e.removed.clone();
+            self.splice(e.at..end, &removed);
         }
         self.sel = group.before;
         self.redo.push(group);
@@ -549,8 +618,8 @@ impl Buffer {
         };
         for e in &group.edits {
             let end = e.at + e.removed.chars().count();
-            self.rope.remove(e.at..end);
-            self.rope.insert(e.at, &e.inserted);
+            let inserted = e.inserted.clone();
+            self.splice(e.at..end, &inserted);
         }
         self.sel = group.after;
         self.undo.push(group);
@@ -562,6 +631,64 @@ impl Buffer {
 
 #[cfg(test)]
 mod tests {
+
+    /// Apply LSP-style changes to a plain string, as a server would.
+    fn apply(text: &str, changes: &[TextChange]) -> String {
+        let mut t = text.to_string();
+        for c in changes {
+            let offset = |(line, col): (u32, u32), t: &str| -> usize {
+                let mut at = 0;
+                for (i, l) in t.split_inclusive('\n').enumerate() {
+                    if i == line as usize {
+                        let mut units = 0;
+                        for (b, ch) in l.char_indices() {
+                            if units >= col {
+                                return at + b;
+                            }
+                            units += ch.len_utf16() as u32;
+                        }
+                        return at + l.trim_end_matches('\n').len();
+                    }
+                    at += l.len();
+                }
+                t.len()
+            };
+            let (s, e) = (offset(c.start, &t), offset(c.end, &t));
+            t.replace_range(s..e, &c.text);
+        }
+        t
+    }
+
+    #[test]
+    fn tracked_changes_replay_to_the_same_text() {
+        let original = "fn main() {\n    let 🦀 = 1;\n}\n";
+        let mut b = Buffer::new(original);
+        b.track_changes();
+        // Type after the emoji (UTF-16 columns differ from chars there).
+        let at = b.line_col_to_char(1, 9);
+        b.set_caret(at, false);
+        b.insert("x");
+        b.newline();
+        b.insert("y");
+        b.backspace();
+        b.duplicate();
+        assert!(b.undo());
+        assert!(b.redo());
+        b.select_all();
+        b.insert("replaced\n");
+        assert!(b.undo());
+        let changes = b.take_changes();
+        assert!(changes.len() >= 7, "{changes:?}");
+        assert_eq!(apply(original, &changes), b.text());
+        assert!(b.take_changes().is_empty(), "drained");
+        assert_eq!(
+            b.utf16_position(b.line_col_to_char(1, 9)),
+            (1, 10),
+            "🦀 is two UTF-16 units"
+        );
+        assert_eq!(b.char_at_utf16(1, 10), b.line_col_to_char(1, 9));
+    }
+
     use super::*;
 
     fn buf(text: &str, caret: usize) -> Buffer {

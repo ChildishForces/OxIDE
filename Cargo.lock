@@ -2856,6 +2856,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxide-lsp"
+version = "0.0.0"
+dependencies = [
+ "oxide-text",
+ "serde_json",
+]
+
+[[package]]
 name = "oxide-render"
 version = "0.0.0"
 dependencies = [
