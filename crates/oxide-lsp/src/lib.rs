@@ -138,6 +138,81 @@ pub fn decode_semantic_tokens(data: &[u64]) -> Vec<SemanticToken> {
     out
 }
 
+/// One signature of a call (`textDocument/signatureHelp`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Signature {
+    /// e.g. `fn route(self, path: &str, method_router: MethodRouter<S>) -> Self`.
+    pub label: String,
+    /// Each parameter's bytes in `label`.
+    pub params: Vec<std::ops::Range<usize>>,
+    /// The parameter the caret is in.
+    pub active: Option<usize>,
+    pub documentation: Option<String>,
+}
+
+/// Signature help: the call's signatures, the one that applies first.
+pub fn signatures(v: &Value) -> Vec<Signature> {
+    let Some(sigs) = v["signatures"].as_array() else {
+        return Vec::new();
+    };
+    let top_active = v["activeParameter"].as_u64();
+    let mut out: Vec<Signature> = sigs
+        .iter()
+        .filter_map(|s| {
+            let label = s["label"].as_str()?.to_string();
+            // UTF-16 offsets into the label → bytes.
+            let byte_of = |u: u64| {
+                let mut n = 0u64;
+                for (b, c) in label.char_indices() {
+                    if n >= u {
+                        return b;
+                    }
+                    n += c.len_utf16() as u64;
+                }
+                label.len()
+            };
+            let mut from = 0;
+            let params = s["parameters"].as_array().map_or_else(Vec::new, |ps| {
+                ps.iter()
+                    .filter_map(|p| match &p["label"] {
+                        Value::String(text) => {
+                            let at = label[from..].find(text.as_str())? + from;
+                            from = at + text.len();
+                            Some(at..at + text.len())
+                        }
+                        Value::Array(a) => {
+                            Some(byte_of(a.first()?.as_u64()?)..byte_of(a.get(1)?.as_u64()?))
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            });
+            let documentation = match &s["documentation"] {
+                Value::String(d) => Some(d.clone()),
+                Value::Object(o) => o.get("value").and_then(Value::as_str).map(str::to_string),
+                _ => None,
+            };
+            Some(Signature {
+                active: s["activeParameter"]
+                    .as_u64()
+                    .or(top_active)
+                    .map(|a| a as usize),
+                label,
+                params,
+                documentation,
+            })
+        })
+        .collect();
+    // The active signature first.
+    if let Some(a) = v["activeSignature"].as_u64().map(|a| a as usize)
+        && a < out.len()
+    {
+        let s = out.remove(a);
+        out.insert(0, s);
+    }
+    out
+}
+
 /// A place in a document.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Location {
@@ -213,6 +288,12 @@ pub enum LspEvent {
         id: RequestId,
         additional: Vec<(Range, String)>,
     },
+    /// The result of [`LspClient::signature_help`]: empty when the caret
+    /// isn't in a call.
+    SignatureHelp {
+        id: RequestId,
+        signatures: Vec<Signature>,
+    },
     /// The result of [`LspClient::hover`]: Markdown, and the range it's
     /// about.
     Hover {
@@ -265,6 +346,7 @@ enum Pending {
     Locations(Instant),
     Resolve,
     Hover,
+    SignatureHelp,
     Ignore,
 }
 
@@ -571,6 +653,14 @@ impl LspClient {
                         "diagnostic": { "dynamicRegistration": false },
                         "definition": { "linkSupport": true },
                         "hover": { "contentFormat": ["markdown", "plaintext"] },
+                        "signatureHelp": {
+                            "signatureInformation": {
+                                "documentationFormat": ["markdown", "plaintext"],
+                                "parameterInformation": { "labelOffsetSupport": true },
+                                "activeParameterSupport": true,
+                            },
+                            "contextSupport": true,
+                        },
                         "implementation": { "linkSupport": true },
                         "typeDefinition": { "linkSupport": true },
                         // Whole-document tokens, layered over tree-sitter
@@ -689,6 +779,32 @@ impl LspClient {
         self.send(json!({
             "jsonrpc": "2.0", "id": id, "method": "textDocument/semanticTokens/full",
             "params": { "textDocument": { "uri": uri } },
+        }));
+        id
+    }
+
+    /// The signature of the call around `at` (line, UTF-16 column), with
+    /// its current parameter. `trigger` is the character just typed (`(`
+    /// or `,`), if that's why. Answered as [`LspEvent::SignatureHelp`].
+    pub fn signature_help(
+        &self,
+        uri: &str,
+        at: (u32, u32),
+        trigger: Option<char>,
+        retrigger: bool,
+    ) -> RequestId {
+        let id = self.next_id(Pending::SignatureHelp);
+        let context = match trigger {
+            Some(c) => {
+                json!({ "triggerKind": 2, "triggerCharacter": c.to_string(), "isRetrigger": retrigger })
+            }
+            None => {
+                json!({ "triggerKind": if retrigger { 3 } else { 1 }, "isRetrigger": retrigger })
+            }
+        };
+        self.send(json!({
+            "jsonrpc": "2.0", "id": id, "method": "textDocument/signatureHelp",
+            "params": { "textDocument": { "uri": uri }, "position": position_json(at), "context": context },
         }));
         id
     }
@@ -933,6 +1049,10 @@ fn handle(
                         tokens: decode_semantic_tokens(&data),
                     })
                 }
+                Pending::SignatureHelp => Some(LspEvent::SignatureHelp {
+                    id,
+                    signatures: signatures(result),
+                }),
                 Pending::Hover => Some(LspEvent::Hover {
                     id,
                     markdown: hover_markdown(&result["contents"]),

@@ -326,6 +326,8 @@ pub struct DocPopup {
     cmd_word: Option<WordAt>,
     laid: Vec<Laid>,
     laid_scale: f32,
+    /// The widest it may be (the room it's given, up to `MAX_WIDTH`).
+    max_w: f32,
     content_w: f32,
     content_h: f32,
     scroll: f32,
@@ -348,6 +350,27 @@ pub fn show(
         on_link,
         anchor,
         placement,
+    )
+}
+
+/// Show `markdown` beside the overlay `beside` (e.g. a completion lookup) without
+/// taking keys: the keyboard stays where it was. A click elsewhere closes
+/// it; its owner closes it otherwise.
+pub fn show_passive(
+    tree: &mut WidgetTree,
+    markdown: &str,
+    styler: Option<&CodeStyler>,
+    beside: WidgetId,
+) -> WidgetId {
+    tree.show_overlay(
+        DocPopup::new(markdown, styler),
+        Rect::default(),
+        OverlayOptions {
+            placement: Placement::Beside(beside),
+            gap: 4.0,
+            takes_keys_first: false,
+            dismiss_on_outside_click: true,
+        },
     )
 }
 
@@ -381,6 +404,7 @@ impl DocPopup {
             cmd_word: None,
             laid: Vec::new(),
             laid_scale: 0.0,
+            max_w: MAX_WIDTH,
             content_w: 0.0,
             content_h: 0.0,
             scroll: 0.0,
@@ -414,7 +438,7 @@ impl DocPopup {
             size: theme::UI_FONT_SIZE - 0.5,
             line_height: 1.35,
         };
-        let inner = MAX_WIDTH - 2.0 * PAD;
+        let inner = self.max_w - 2.0 * PAD;
         let (mut y, mut w) = (0.0f32, 120.0f32);
         for (i, b) in self.blocks.iter().enumerate() {
             if i > 0 {
@@ -612,7 +636,13 @@ impl Widget for DocPopup {
         }
     }
 
-    fn measure(&mut self, cx: &mut MeasureCx, _width: Option<f32>) -> (f32, f32) {
+    fn measure(&mut self, cx: &mut MeasureCx, width: Option<f32>) -> (f32, f32) {
+        // Given less room than usual (beside a wide lookup): wrap to it.
+        let max_w = width.map_or(MAX_WIDTH, |w| w.clamp(240.0, MAX_WIDTH));
+        if max_w != self.max_w {
+            self.max_w = max_w;
+            self.laid.clear();
+        }
         self.lay_out(cx.text, cx.scale);
         self.size()
     }

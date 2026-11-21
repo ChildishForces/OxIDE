@@ -54,6 +54,7 @@ The IDE frame, built on `kit` (D-074). It never names a language: tool windows, 
 | `editor.gotoDeclaration` (Declaration or Usages) | ⌘B, ⌘-click |
 | `editor.gotoImplementation` / `editor.gotoTypeDeclaration` | ⌥⌘B / ⇧⌘B |
 | `ide.back` / `ide.forward` | ⌘[ / ⌘] |
+| `editor.quickDocumentation` / `editor.parameterInfo` | F1 / ⌘P |
 
 ## Code navigation (D-082)
 
@@ -71,6 +72,10 @@ The IDE frame, built on `kit` (D-074). It never names a language: tool windows, 
 - **The popup closes** when the text, caret or scroll changes, on Escape and on a click elsewhere. Moving the mouse off the word closes it only after 300 ms off both the word and the popup (`GRACE`), and never while the mouse is over it: the way to the popup crosses other words (D-086). A one-pixel timed repaint wakes the check if the mouse then stops.
 - **Links in the popup:** web links (`http`/`https`) open in the browser (`oxide_ui::open_url`); `file://` links (with `#L12`) open in the editor.
 - **⌘-click in the popup** (D-087): identifiers in code blocks and inline code are underlined under ⌘ and go to their declaration. The popup's text isn't a source file, so when it opens the workbench asks for the hovered item's definition. A ⌘-clicked name is then looked up at the places it occurs, best first, trying the next whenever the server finds nothing: near that definition (its signature, or the doc comment above), then near where you hovered in your own code (D-088). The hovered name itself goes straight to the definition. Once the ⌘-click is done (a jump, or nothing found) the popup closes, as does a `file://` link's jump; web links leave it open.
+
+## Parameter Info (D-090)
+
+⌘P (View menu), or typing `(` or `,` in a call, asks the server for the signature (`textDocument/signatureHelp`) after that frame's `didChange`, and shows it above the caret as a `DocPopup`: each signature as code, the current parameter in bold. While it's open, every edit or caret move asks again (as a retrigger), so the bold follows the caret; an empty answer, Escape, a click elsewhere or switching tabs closes it. ⌘P with nothing to show says "No parameters to show". Answers apply only if the caret and text haven't changed (`params.rs`).
 
 ## Search Everywhere (D-081)
 
@@ -126,7 +131,8 @@ The app activates every installed profile whose `detect` matches and merges thei
   - **filtering:** fuzzy and camel-hump (`oxide_ui::fuzzy`), prefix matches first, then the server's `sortText`; the server's preselected item is selected;
   - **rows:** a kind badge, the label with matches highlighted, `labelDetails.detail` muted after it (`(…)`, `(use std::…)`), and the type on the right;
   - **accepting** makes the server's edits: its `textEdit` range (extended to the caret), its text as an LSP snippet with tab stops, and `additionalTextEdits`, all in one undo step (`EditorView::apply_completion`). Snippets start a session: the stops are outlined, Tab/⇧Tab move between them, Escape or leaving the stop ends it;
-  - **auto-imports** come lazily: the item is resolved (`completionItem/resolve`) after accepting and its import applied when it arrives, if the text hasn't changed since or the import is above the completion. That edit isn't taken as typing.
+  - **auto-imports** come lazily: the item is resolved (`completionItem/resolve`) after accepting and its import applied when it arrives, if the text hasn't changed since or the import is above the completion. That edit isn't taken as typing;
+  - **documentation** for the selected item shows beside the lookup (D-090): its type as a code block in the document's language, then its docs, in a `DocPopup` placed with `Placement::Beside` (right of the lookup, else left, wrapped to the room there and never above the lookup's top, so the line being typed stays visible). It never takes keys, and follows the selection.
 - **Status bar:** the active file's problem count, then each server's state (indexing progress, "ready in N s").
 
 ## Syntax highlighting (D-077)

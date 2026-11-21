@@ -94,6 +94,32 @@ fn hover_contents_become_markdown() {
 }
 
 #[test]
+fn signatures_decode_parameter_ranges() {
+    let v = json!({
+        "signatures": [
+            { "label": "fn other()", "parameters": [] },
+            {
+                "label": "fn route(self, path: &str, r: R) -> Self",
+                "parameters": [{ "label": [9, 13] }, { "label": "path: &str" }, { "label": "r: R" }],
+                "activeParameter": 1,
+                "documentation": { "kind": "markdown", "value": "Adds a route." },
+            },
+        ],
+        "activeSignature": 1,
+    });
+    let s = signatures(&v);
+    assert_eq!(
+        s[0].label, "fn route(self, path: &str, r: R) -> Self",
+        "active first"
+    );
+    let parts: Vec<&str> = s[0].params.iter().map(|r| &s[0].label[r.clone()]).collect();
+    assert_eq!(parts, ["self", "path: &str", "r: R"]);
+    assert_eq!(s[0].active, Some(1));
+    assert_eq!(s[0].documentation.as_deref(), Some("Adds a route."));
+    assert!(signatures(&Value::Null).is_empty());
+}
+
+#[test]
 fn uris_round_trip_to_paths() {
     let p = Path::new("/tmp/My Project/src/naïve.rs");
     assert_eq!(uri_to_path(&path_to_uri(p)).as_deref(), Some(p));
@@ -267,6 +293,31 @@ fn rust_analyzer_diagnostics_and_completion() {
             .is_some_and(|l| l.uri.contains("/http-") && l.uri.ends_with("status.rs")),
         "http's StatusCode: {locations:?}"
     );
+
+    // Signature help inside `.route("/", get(...))`, after the comma: the
+    // second parameter is the active one.
+    let (rrow, rline) = text
+        .lines()
+        .enumerate()
+        .find(|(_, l)| l.contains(".route(\"/\", "))
+        .unwrap();
+    let rcol = (rline.find(".route(\"/\", ").unwrap() + ".route(\"/\", ".len()) as u32;
+    let id = client.signature_help(&uri, (rrow as u32, rcol), Some(','), false);
+    let Some(LspEvent::SignatureHelp { signatures, .. }) =
+        wait(&mut |e| matches!(e, LspEvent::SignatureHelp { id: i, .. } if *i == id))
+    else {
+        panic!("signature help answered");
+    };
+    let sig = signatures.first().expect("a signature");
+    assert!(sig.label.contains("route"), "{sig:?}");
+    let active = sig.active.expect("an active parameter");
+    eprintln!(
+        "signature: {} (active: {})",
+        sig.label,
+        &sig.label[sig.params[active].clone()]
+    );
+    // (A method call's `self` isn't listed as a parameter.)
+    assert!(sig.label[sig.params[active].clone()].starts_with("method_router"));
 
     // Hover: the alias's declaration as a Rust code block.
     let sent = Instant::now();

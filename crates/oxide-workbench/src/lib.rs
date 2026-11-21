@@ -22,6 +22,7 @@ mod completion;
 mod editors;
 mod hover;
 mod navigation;
+mod params;
 pub mod profile;
 mod search;
 mod semantic;
@@ -171,6 +172,8 @@ pub struct Workbench {
     last_probe: Option<(WidgetId, usize)>,
     /// Hover docs and Quick Documentation (D-085).
     hover: hover::Hover,
+    /// Parameter Info (D-090).
+    params: params::ParamInfo,
     /// A message for the status bar (e.g. nothing to go to), until the
     /// next action.
     notice: Option<String>,
@@ -409,6 +412,7 @@ impl Workbench {
             pending_goto: None,
             last_probe: None,
             hover: hover::Hover::default(),
+            params: params::ParamInfo::default(),
             notice: None,
         };
         for action in to_open {
@@ -478,7 +482,7 @@ impl Workbench {
         self.analysis.poll(tree);
         self.apply_semantic(tree);
         self.run_navigation(tree);
-        self.run_hover(tree);
+        self.run_hover(tree, true);
     }
 
     /// Hand semantic tokens from language servers to the syntax layer.
@@ -531,10 +535,15 @@ impl Workbench {
         self.open_and_focus(tree, path, at);
     }
 
-    /// Hover docs and Quick Documentation.
-    fn run_hover(&mut self, tree: &mut WidgetTree) {
+    /// Hover docs and Quick Documentation, and Parameter Info. `synced`:
+    /// this frame's edits have just been sent to the servers.
+    fn run_hover(&mut self, tree: &mut WidgetTree, synced: bool) {
         let active = self.editors.active().map(|d| d.editor);
         let styler = self.syntax.code_styler();
+        self.analysis.completion.sync_docs(tree, &styler);
+        if let Some(msg) = self.params.run(tree, &mut self.analysis, active, synced) {
+            self.notice = Some(msg);
+        }
         // A file's text: the open editor's if it's open (it may be newer
         // than the disk), else the disk's. Ropes clone in O(1).
         let open: Vec<(PathBuf, oxide_syntax::Rope)> = self
@@ -886,6 +895,11 @@ impl Workbench {
             }
         } else if *action == actions::SAVE_ALL {
             self.editors.save_all(tree);
+        } else if *action == actions::PARAMETER_INFO {
+            let Some(d) = self.editors.active() else {
+                return false;
+            };
+            self.params.show_for(d.editor);
         } else if *action == actions::QUICK_DOCUMENTATION {
             let Some(d) = self.editors.active() else {
                 return false;
@@ -939,7 +953,8 @@ impl WindowDelegate for Workbench {
             .contains(action)
             || ((goto_kind(action).is_some()
                 || *action == actions::CODE_COMPLETION
-                || *action == actions::QUICK_DOCUMENTATION)
+                || *action == actions::QUICK_DOCUMENTATION
+                || *action == actions::PARAMETER_INFO)
                 && self.editors.active().is_some())
             || (*action == actions::NAVIGATE_BACK && self.nav.can_go_back())
             || (*action == actions::NAVIGATE_FORWARD && self.nav.can_go_forward())
@@ -1014,7 +1029,7 @@ impl WindowDelegate for Workbench {
         self.syntax.poll(tree);
         self.run_search(tree);
         self.run_navigation(tree);
-        self.run_hover(tree);
+        self.run_hover(tree, false);
         self.update_status(tree);
     }
 }

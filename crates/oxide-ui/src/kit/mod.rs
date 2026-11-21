@@ -48,6 +48,12 @@ pub enum Placement {
     Below,
     /// Above the anchor, left-aligned; flips below if there's no room.
     Above,
+    /// Beside another overlay, top-aligned with it: to its right, or to
+    /// its left, else below or above it if neither side has room (a
+    /// completion lookup's documentation). It's measured with the larger
+    /// side's room as its width, so wrapping widgets can fit it.
+    /// Follows it as it moves; the anchor rect is ignored.
+    Beside(WidgetId),
 }
 
 /// Options for [`WidgetTree::show_overlay`] (an `NSPanel`/`NSPopover`).

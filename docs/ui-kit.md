@@ -25,7 +25,7 @@
 | target/action | closures (`Button::on_click`) that reach other widgets via `cx.widget_mut::<T>(id)` |
 | `NSAccessibility` | `Widget::accessibility()`; nodes are derived 1:1, plus virtual children for list rows |
 | `NSWindow` + delegate | `KitWindow<D: WindowDelegate>` |
-| `NSPanel` / `NSPopover` | `tree.show_overlay(widget, anchor, OverlayOptions)`: drawn above everything, placed (and flipped) at the anchor; optionally takes keys before the first responder (completion lookup); dismissed by an outside click (D-052) |
+| `NSPanel` / `NSPopover` | `tree.show_overlay(widget, anchor, OverlayOptions)`: drawn above everything, placed (and flipped) at the anchor, or `Placement::Beside(other)`: next to another overlay, following it, measured with the room beside it as its width; optionally takes keys before the first responder (completion lookup); dismissed by an outside click (D-052) |
 | Quartz Debug "flash screen updates" | the `debug.flashRepaints` action, Cmd+Alt+Shift+F |
 
 ## 1. Writing a widget
@@ -151,9 +151,9 @@ Every widget becomes an AccessKit node, with bounds and children filled in autom
 | `TextField` | `TextInput` with IME preedit; the caret blink repaints only the field |
 | `ListView` | Virtualized; selection, hover and keyboard navigation repaint single rows |
 | `split` / `split_view` | Horizontal or vertical (`Axis`); one side (`Side::Leading`/`Trailing`) has a size and collapses: `set_pane_visible(tree, split, visible, animated)` slides it in or out over 180 ms, ease-out, in whole device px (D-060, D-073). Draggable 1 px divider with a 6 px grab strip |
-| `Popup` + `PopupList` | Overlay panel with a shadow (`overdraw`) and a keyboard-driven list; used for code completion |
+| `Popup` + `PopupList` | Overlay panel with a shadow (`overdraw`) and a keyboard-driven list; used for code completion. A row's muted label detail is cut off short of its right-aligned detail |
 | `FindAction` | ⇧⌘A popup: fuzzy search over the action registry, shortcuts, greyed unavailable entries (D-055). Used when the window's delegate has no Search Everywhere |
-| `DocPopup` | Documentation popup (D-085): Markdown via pulldown-cmark as wrapped paragraphs (`TextSystem::shape_block`), headings, lists, rules and code blocks; inline code in monospace (`SpanStyle::family`); links styled; code blocks highlighted by an owner-supplied `CodeStyler`. At most 560 × 340, scrolling beyond (blits clear of the rounded corners). Escape or a click elsewhere closes it; `doc_popup::show(tree, markdown, styler, anchor, placement)` |
+| `DocPopup` | Documentation popup (D-085): Markdown via pulldown-cmark as wrapped paragraphs (`TextSystem::shape_block`), headings, lists, rules and code blocks; inline code in monospace (`SpanStyle::family`); links styled; code blocks highlighted by an owner-supplied `CodeStyler`. At most 560 × 340, scrolling beyond (blits clear of the rounded corners). Escape or a click elsewhere closes it; `doc_popup::show(tree, markdown, styler, anchor, placement)`. `show_passive(tree, markdown, styler, beside)` shows one beside another overlay that never takes keys (completion docs), wrapped to the width it's given |
 | `SearchPopup` | Search Everywhere's popup (D-081): tabs, a query field and a virtualized list in titled sections, with badges, match highlights, details and right-aligned hints. Data-agnostic: the owner reads `SearchEvent`s from an outbox (query/tab changed, accepted, closed) and answers with `set_results(generation, sections)` whenever results arrive; stale generations are dropped. The best result stays selected as slower results arrive, until the user moves. Arrows skip section headers and wrap; scrolling blits by whole rows; the list is inset so blits never carry the panel's rounded corners |
 | `Toggle` | Checkbox; click/Space; only the box repaints (D-058) |
 | `TabBar` | Editor tabs: modified dot, close button on hover/selection, accent underline, horizontal scroll; `on_select`/`on_close`; selection repaints two tabs (D-074) |

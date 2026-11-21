@@ -286,10 +286,15 @@ impl Widget for PopupList {
                 x += 22.0;
             }
             cx.text.paint_line(cx.scene, label, (x, y));
-            if let Some(ld) = label_detail {
-                cx.text.paint_line(cx.scene, ld, (x + label.width / s, y));
-            }
             let dx = r.x + r.w - 8.0 - detail.width / s;
+            if let Some(ld) = label_detail {
+                // Cut off short of the detail (a long import path).
+                let lx = x + label.width / s;
+                cx.scene
+                    .push_clip(Rect::new(lx, r.y, (dx - 12.0 - lx).max(0.0), r.h));
+                cx.text.paint_line(cx.scene, ld, (lx, y));
+                cx.scene.pop_clip();
+            }
             cx.text.paint_line(cx.scene, detail, (dx, y));
         }
     }

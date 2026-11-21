@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 use oxide_editor::EditorView;
 use oxide_render::{Color, Rect};
-use oxide_ui::kit::widgets::{Popup, PopupItem, PopupList};
+use oxide_ui::kit::widgets::{CodeStyler, Popup, PopupItem, PopupList, doc_popup};
 use oxide_ui::kit::{OverlayOptions, WidgetId, WidgetTree};
 use oxide_ui::theme;
 
@@ -49,6 +49,8 @@ pub struct Entry {
     pub detail: String,
     /// LSP `CompletionItemKind`.
     pub kind: Option<u32>,
+    /// Markdown, shown beside the lookup for the selected item.
+    pub documentation: Option<String>,
     pub choice: Choice,
 }
 
@@ -64,6 +66,12 @@ pub struct Completion {
     pub to_resolve: Rc<RefCell<Vec<Resolve>>>,
     /// (editor, buffer version, caret) last seen.
     last: Option<(WidgetId, u64, usize)>,
+    /// Each shown item's documentation (with its signature on top).
+    docs: Vec<Option<String>>,
+    /// The documentation popup beside the lookup: popup, and the item.
+    doc: Option<(WidgetId, usize)>,
+    /// The document's language (its code blocks' fence), e.g. `rust`.
+    pub language: String,
 }
 
 impl Completion {
@@ -71,6 +79,40 @@ impl Completion {
         if let Some((popup, _)) = self.open.take() {
             tree.close_overlay(popup);
         }
+        self.close_doc(tree);
+    }
+
+    fn close_doc(&mut self, tree: &mut WidgetTree) {
+        if let Some((popup, _)) = self.doc.take() {
+            tree.close_overlay(popup);
+        }
+    }
+
+    /// Each frame: show the selected item's documentation beside the
+    /// lookup (D-090), or hide it. It never takes keys: arrows and Enter
+    /// stay with the lookup.
+    pub fn sync_docs(&mut self, tree: &mut WidgetTree, styler: &CodeStyler) {
+        let Some((popup, list)) = self.open else {
+            self.close_doc(tree);
+            return;
+        };
+        if !tree.is_overlay(popup) {
+            self.open = None;
+            self.close_doc(tree);
+            return;
+        }
+        let Some(selected) = tree.get_mut_quiet::<PopupList>(list).map(|l| l.selected) else {
+            return;
+        };
+        if self.doc.is_some_and(|(_, i)| i == selected) {
+            return;
+        }
+        self.close_doc(tree);
+        let Some(Some(md)) = self.docs.get(selected) else {
+            return;
+        };
+        let doc = doc_popup::show_passive(tree, md, Some(styler), popup);
+        self.doc = Some((doc, selected));
     }
 
     /// What the user just did in `editor`: `None` = nothing changed,
@@ -124,6 +166,19 @@ impl Completion {
             return;
         }
         *self.shown.borrow_mut() = entries.iter().map(|e| e.choice.clone()).collect();
+        self.docs = entries
+            .iter()
+            .map(|e| {
+                let docs = e.documentation.as_ref().filter(|d| !d.trim().is_empty())?;
+                Some(if e.detail.is_empty() {
+                    docs.clone()
+                } else {
+                    format!("```{}\n{}\n```\n\n{docs}", self.language, e.detail)
+                })
+            })
+            .collect();
+        // New items: the preview follows the selection afresh.
+        self.close_doc(tree);
         let items: Vec<PopupItem> = entries
             .into_iter()
             .map(|e| PopupItem {

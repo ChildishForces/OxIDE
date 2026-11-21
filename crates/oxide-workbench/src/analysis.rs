@@ -100,6 +100,7 @@ fn completion_entries(
             label_detail: i.label_detail.clone().unwrap_or_default(),
             detail: i.detail.clone().unwrap_or_default(),
             kind: i.kind,
+            documentation: i.documentation.clone(),
             choice: crate::completion::Choice {
                 range: i.replace.as_ref().map_or(typed.clone(), chars),
                 text: i.insert.clone(),
@@ -198,6 +199,11 @@ pub struct Analysis {
     probe_pending: Option<(usize, RequestId, WidgetId, u64, usize)>,
     /// Its answer: (editor, char) resolves.
     pub probe_result: Option<(WidgetId, usize)>,
+    /// A signature help request in flight: server, id, editor, version,
+    /// caret.
+    signature_pending: Option<(usize, RequestId, WidgetId, u64, usize)>,
+    /// Its answer, for the text and caret on screen.
+    pub signature_result: Option<(WidgetId, Vec<oxide_lsp::Signature>)>,
     /// Definition lookups in flight: (server, id, tag).
     lookups_pending: Vec<(usize, RequestId, u64)>,
     next_tag: u64,
@@ -231,6 +237,8 @@ impl Analysis {
             probe_result: None,
             hover_pending: None,
             hover_result: None,
+            signature_pending: None,
+            signature_result: None,
             lookups_pending: Vec::new(),
             next_tag: 1,
             lookup_results: Vec::new(),
@@ -474,6 +482,36 @@ impl Analysis {
         true
     }
 
+    /// The signature of the call around `editor`'s caret (Parameter
+    /// Info); `trigger` is the character just typed, if any. The answer
+    /// lands in `signature_result`. False if no server serves it.
+    pub fn signature_help(
+        &mut self,
+        tree: &mut WidgetTree,
+        editor: WidgetId,
+        trigger: Option<char>,
+        retrigger: bool,
+    ) -> bool {
+        let Some(doc) = self.docs.get(&editor) else {
+            return false;
+        };
+        let Some(c) = &self.servers[doc.server].client else {
+            return false;
+        };
+        let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+            return false;
+        };
+        if let Some((s, id, ..)) = self.signature_pending.take()
+            && let Some(old) = &self.servers[s].client
+        {
+            old.cancel(id);
+        }
+        let caret = e.buffer.caret();
+        let id = c.signature_help(&doc.uri, e.buffer.utf16_position(caret), trigger, retrigger);
+        self.signature_pending = Some((doc.server, id, editor, e.buffer.version, caret));
+        true
+    }
+
     /// The URI the editor's document has on its server.
     pub fn uri_of(&self, editor: WidgetId) -> Option<String> {
         self.docs.get(&editor).map(|d| d.uri.clone())
@@ -714,6 +752,7 @@ impl Analysis {
                 let prefix: String = editor.buffer.rope().slice(start..caret).to_string();
                 let (entries, selected) =
                     completion_entries(&editor.buffer, items, &prefix, start..caret);
+                self.completion.language = self.specs[self.servers[s].spec].language_id.to_string();
                 self.completion
                     .present(tree, editor_id, start, entries, selected);
             }
@@ -746,6 +785,21 @@ impl Analysis {
                         tree.invalidate(r);
                     }
                     self.completion.edited_for_user(tree, editor_id);
+                }
+            }
+            LspEvent::SignatureHelp { id, signatures } => {
+                let Some((server, want, editor, version, caret)) = self.signature_pending else {
+                    return;
+                };
+                if server != s || id != want {
+                    return;
+                }
+                self.signature_pending = None;
+                if tree
+                    .get_mut_quiet::<EditorView>(editor)
+                    .is_some_and(|e| e.buffer.version == version && e.buffer.caret() == caret)
+                {
+                    self.signature_result = Some((editor, signatures));
                 }
             }
             LspEvent::Hover {
