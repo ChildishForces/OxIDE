@@ -23,7 +23,9 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use oxide_editor::{EditorDiagnostic, EditorView};
-use oxide_lsp::{LspClient, LspEvent, RequestId, SemanticLegend, Severity, path_to_uri};
+use oxide_lsp::{
+    LspClient, LspEvent, RequestId, SemanticLegend, Severity, WorkspaceSymbol, path_to_uri,
+};
 use oxide_ui::Waker;
 use oxide_ui::kit::{WidgetId, WidgetTree};
 
@@ -110,6 +112,10 @@ pub struct Analysis {
     pub completion_ms: Option<f32>,
     /// Semantic tokens ready for the syntax layer.
     pub semantic: Vec<SemanticUpdate>,
+    /// `workspace/symbol` requests in flight: (server, id).
+    symbol_requests: Vec<(usize, RequestId)>,
+    /// Their answers, for Search Everywhere: (server, id, symbols).
+    pub symbol_results: Vec<(usize, RequestId, Vec<WorkspaceSymbol>)>,
 }
 
 impl Analysis {
@@ -122,6 +128,8 @@ impl Analysis {
             completion: Completion::default(),
             completion_ms: None,
             semantic: Vec::new(),
+            symbol_requests: Vec::new(),
+            symbol_results: Vec::new(),
         }
     }
 
@@ -304,6 +312,33 @@ impl Analysis {
         }
     }
 
+    /// Search every running server's workspace symbols for `query`,
+    /// cancelling the previous search. Answers arrive in
+    /// `symbol_results`; returns the requests sent.
+    pub fn workspace_symbols(&mut self, query: &str) -> Vec<(usize, RequestId)> {
+        self.cancel_symbols();
+        for (s, server) in self.servers.iter().enumerate() {
+            if let Some(c) = &server.client {
+                self.symbol_requests.push((s, c.workspace_symbols(query)));
+            }
+        }
+        self.symbol_requests.clone()
+    }
+
+    pub fn cancel_symbols(&mut self) {
+        for (s, id) in self.symbol_requests.drain(..) {
+            if let Some(c) = &self.servers[s].client {
+                c.cancel(id);
+            }
+        }
+        self.symbol_results.clear();
+    }
+
+    /// Whether any server is running (Search Everywhere's symbol tabs).
+    pub fn has_servers(&self) -> bool {
+        self.servers.iter().any(|s| s.client.is_some())
+    }
+
     fn tokens_all(&mut self, server: usize) {
         for doc in self.docs.values_mut().filter(|d| d.server == server) {
             doc.request_tokens(&self.servers[server]);
@@ -481,7 +516,19 @@ impl Analysis {
                 self.completion
                     .present(tree, editor_id, start, prefix.chars().count(), items);
             }
+            LspEvent::WorkspaceSymbols { id, symbols, .. } => {
+                if let Some(i) = self
+                    .symbol_requests
+                    .iter()
+                    .position(|&(srv, r)| srv == s && r == id)
+                {
+                    self.symbol_requests.remove(i);
+                    self.symbol_results.push((s, id, symbols));
+                }
+            }
             LspEvent::RequestFailed { id, .. } => {
+                self.symbol_requests
+                    .retain(|&(srv, r)| !(srv == s && r == id));
                 for doc in self.docs.values_mut() {
                     if doc.pull == Some(id) {
                         doc.pull = None;

@@ -114,6 +114,8 @@ pub struct EditorView {
     hover: Option<usize>,
     tooltip_rect: Option<Rect>,
     dragging: bool,
+    /// Scroll the caret to the top third on the next draw (`go_to`).
+    center_caret: bool,
 }
 
 fn hash(s: &str) -> u64 {
@@ -172,6 +174,7 @@ impl EditorView {
             highlight,
             line_spans: HashMap::new(),
             styles: None,
+            center_caret: false,
             style: TextStyle {
                 family: theme::MONO_FONT.into(),
                 size: FONT_SIZE,
@@ -496,6 +499,15 @@ impl EditorView {
         Rect::new(r.x - 12.0, y - 12.0, w + 24.0, LINE_HEIGHT + 12.0 + 24.0).intersect(&self.bounds)
     }
 
+    /// Put the caret at `line`, UTF-16 `column` (an LSP position) and
+    /// scroll it to the top third of the view on the next draw, as
+    /// IntelliJ's navigation does. Works before the first layout too.
+    pub fn go_to(&mut self, line: u32, column: u32) {
+        let at = self.buffer.char_at_utf16(line, column);
+        self.buffer.set_caret(at, false);
+        self.center_caret = true;
+    }
+
     /// Ensure the caret is inside the viewport.
     fn reveal_caret(&mut self) {
         let (line, col) = self.buffer.char_to_line_col(self.buffer.caret());
@@ -731,6 +743,18 @@ impl Widget for EditorView {
         let bounds = cx.bounds();
         self.bounds = bounds;
         self.measure_cell(cx.text, cx.scale);
+        if self.center_caret && bounds.h > 0.0 {
+            self.center_caret = false;
+            let (line, _) = self.buffer.char_to_line_col(self.buffer.caret());
+            let top = line as f32 * LINE_HEIGHT;
+            // Already comfortably visible: don't move.
+            if top < self.scroll_y + LINE_HEIGHT
+                || top > self.scroll_y + bounds.h - 2.0 * LINE_HEIGHT
+            {
+                self.scroll_y = top - bounds.h / 3.0;
+            }
+            self.scroll_x = 0.0;
+        }
         self.scroll_y = self.snap(self.scroll_y.clamp(0.0, self.max_scroll_y()));
         if self.scroll_x != 0.0 {
             self.scroll_x = self.snap(self.scroll_x.clamp(0.0, self.max_scroll_x()));

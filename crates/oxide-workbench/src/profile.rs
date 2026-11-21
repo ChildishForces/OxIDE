@@ -55,6 +55,9 @@ pub struct Contributions {
     pub actions: Vec<(Action, String, Option<String>)>,
     /// Background work (e.g. project sync), started on the first frame.
     pub tasks: Vec<Box<dyn BackgroundTask>>,
+    /// Folder names to leave out of the project view and search (build
+    /// output, e.g. `target`).
+    pub excluded_dirs: Vec<&'static str>,
 }
 
 /// A language server a profile provides.
@@ -138,6 +141,7 @@ pub fn activate(
         all.language_servers.extend(c.language_servers);
         all.actions.extend(c.actions);
         all.tasks.extend(c.tasks);
+        all.excluded_dirs.extend(c.excluded_dirs);
     }
     (ids, all)
 }

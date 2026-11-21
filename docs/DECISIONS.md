@@ -1265,6 +1265,56 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - default-language fences for rustdoc (unlabelled code blocks are Rust; rust-analyzer's tokens cover them meanwhile);
   - injections in files over 5,000 lines arrive with the first background parse, like everything else.
 
+### D-081 · Search Everywhere, New UI style (user)
+- **Chris chose IntelliJ's New UI Search Everywhere:** one popup with tabs (All, Classes, Files, Symbols, Actions), opened on the right tab by:
+  - ⇧⇧ (All);
+  - ⌘O (Go to Class), ⇧⌘O (Go to File), ⌥⌘O (Go to Symbol);
+  - ⇧⌘A (Actions).
+  It is the first big piece of milestone 1's navigation; Find Usages and Find in Files will reuse the list.
+- **Kit (platform, data-agnostic):**
+  - **`SearchPopup`:** tabs, query field and a virtualized sectioned list with badges, match highlights, details and right-aligned hints. It talks to its owner through an outbox (`Query{generation, tab, text}`, `Accept{id}`, `Closed`), and results come back with `set_results(generation, …)`, so slow contributors can add results to the same query later. Stale generations are dropped.
+  - **`oxide_ui::fuzzy`:** a matcher in the spirit of IntelliJ's `MinusculeMatcher` (word starts, camel humps, runs, gap costs). I wrote our own rather than use `nucleo-matcher`, whose MPL-2.0 licence would be a licensing decision for Chris.
+  - **⇧⇧ detection** in `KitWindow`.
+  - **`WindowDelegate::search_everywhere`**, given Find Action's entries already validated. Without a delegate, ⇧⌘A keeps the plain Find Action popup (the spikes).
+  - **The Navigate menu.**
+- **Workbench (`search.rs`):**
+  - **Files:** a background file index plus a matcher thread (latest query only, chunks split across cores).
+  - **Classes and Symbols:** `workspace/symbol` on every server, through `Analysis` (new in `oxide-lsp`: `workspace_symbols`, `WorkspaceSymbol`, `uri_to_path`).
+  - **Actions:** from Find Action's entries.
+  - **Navigation:** `EditorView::go_to(line, column)` puts the caret on a symbol and scrolls it to the top third.
+- **Profiles:**
+  - **Excluded folders** became a profile contribution (`Contributions::excluded_dirs`; the Rust profile adds `target`). The app keeps `.git`, `.idea` and `node_modules`, and the Project view and search share the list.
+  - **rust-analyzer** is set to `workspace.symbol.search.kind = all_symbols`, because by default it returns only types.
+- **Measured** (release, M4 Max):
+  - **File matching, 100k synthetic paths:**
+
+    | Query | Before tuning | After tuning |
+    |---|---|---|
+    | `fn12` (name) | 29 ms | 6.9 ms |
+    | `file_name_9999` (name) | 27 ms | 6.5 ms |
+    | `module_3/fil` (path) | 99 ms | 16 ms |
+    | `zzz` (no match) | 15 ms | 1.7 ms |
+
+    The tuning: an allocation-free in-order check before the alignment, flat score tables and ASCII lowercasing halved it; splitting across cores did the rest. All of it runs on the matcher thread.
+  - **`workspace/symbol` on the Axum fixture:** 0.2 ms warm, 31 ms for the first query.
+- **Found and fixed on the way:**
+  - **Wheel scrolling left 16 wrong pixels.** The list rectangle reached the panel's rounded bottom corners, so the blit carried the border along. Found by kit-spike's new steps, and diagnosed by comparing saved reference frames, which kit-spike now writes too (`kit-NN-ref.png`). The list is now inset 4 px.
+  - **The selection jumped to an Actions item at the bottom.** Actions arrive first (they're computed synchronously) and the popup kept that selection when classes and files arrived above. It now keeps a selection only once the user has moved it.
+  - **Long locations ran over titles** (dependency paths, seen in a snapshot). The title always shows, and the hint is cut from the left so the file and line stay.
+  - **Dependency symbols** (`std`, `socket2`) appeared. They're now left out, as in IntelliJ by default.
+- **Host:** `OXIDE_SNAPSHOT_INPUT` drives a headless snapshot (menu actions, typed text, `wait:ms`), so the real app can be checked with a language server without sending keystrokes to the desktop.
+- **Verified:**
+  - unit tests: matcher ranking (word starts, humps, ties, non-ASCII); popup queries, generations, header skipping, wrap and scroll, keeping the selection, accept, cancel; ⇧⇧ timing (two quick clean taps; a slow tap, a held Shift or a key in between cancels); the file index skipping excluded folders; ranking (names vs paths, tie-breaks); an end-to-end Search flow (open on Files, type, results from the threads, Enter → the file); `workspace/symbol` against rust-analyzer (struct and function kinds, locations); URI round trips;
+  - **kit-spike's verifier, 13 new steps:** open, results, one-row move, moving to the last visible row, the scroll-by-one, wheel down and up, typing, new results, Tab, wrap-around, Escape. All pixel-exact;
+  - **headless `oxide` snapshots with rust-analyzer:** Go to Symbol `todo` (`Todo`, `todos`, `CreateTodo`, `UpdateTodo` with locations); All `st` (Classes, Files, Symbols sections, best result selected); Go to Class `UpdateTodo` then Enter opens `models.rs` with the caret at 20:12.
+- **Not yet:**
+  - "Include non-project items" (IntelliJ: press the shortcut again);
+  - file-type icons (badges are letters);
+  - the index doesn't follow file changes (VFS, milestone 2);
+  - recent files are the open tabs, not a history;
+  - text search (that's Find in Files);
+  - the ⇧⇧ timing hasn't been tried by hand yet: its detector is unit-tested, but a live check needs keys sent to the window.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

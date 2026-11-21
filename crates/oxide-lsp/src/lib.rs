@@ -123,6 +123,20 @@ pub fn decode_semantic_tokens(data: &[u64]) -> Vec<SemanticToken> {
     out
 }
 
+/// A `workspace/symbol` result (LSP `SymbolInformation` or
+/// `WorkspaceSymbol`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct WorkspaceSymbol {
+    pub name: String,
+    /// LSP `SymbolKind` (5 class, 10 enum, 11 interface, 12 function,
+    /// 23 struct, …).
+    pub kind: u32,
+    pub container: Option<String>,
+    pub uri: String,
+    /// Where it is, if the server said (it may resolve it lazily).
+    pub range: Option<Range>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum LspEvent {
     /// `initialize` answered; the server's name and version, and its
@@ -163,6 +177,13 @@ pub enum LspEvent {
     /// The server asked us to fetch semantic tokens again
     /// (`workspace/semanticTokens/refresh`, e.g. after indexing).
     SemanticTokensRefresh,
+    /// The result of [`LspClient::workspace_symbols`], with the round trip
+    /// time.
+    WorkspaceSymbols {
+        id: RequestId,
+        symbols: Vec<WorkspaceSymbol>,
+        ms: f32,
+    },
     /// The result of [`LspClient::completion`], with the round trip time.
     Completion {
         id: RequestId,
@@ -191,6 +212,7 @@ enum Pending {
         uri_index: usize,
         version: i64,
     },
+    WorkspaceSymbols(Instant),
     Ignore,
 }
 
@@ -207,6 +229,30 @@ pub struct LspClient {
     shared: Arc<Shared>,
     child: Child,
     root: PathBuf,
+}
+
+/// The path of a `file://` URI (undoing percent-encoding); `None` for
+/// other schemes.
+pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
+    let rest = uri.strip_prefix("file://")?;
+    let bytes = rest.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Some(b) = std::str::from_utf8(&bytes[i + 1..i + 3])
+                .ok()
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+        {
+            out.push(b);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    Some(PathBuf::from(String::from_utf8(out).ok()?))
 }
 
 /// `file://` URI for an absolute path (percent-encodes what needs it).
@@ -417,6 +463,7 @@ impl LspClient {
                     "window": { "workDoneProgress": true },
                     "workspace": {
                         "configuration": true,
+                        "symbol": { "dynamicRegistration": false },
                         "diagnostics": { "refreshSupport": true },
                         "semanticTokens": { "refreshSupport": true },
                     },
@@ -545,6 +592,17 @@ impl LspClient {
         self.send(json!({
             "jsonrpc": "2.0", "id": id, "method": "textDocument/semanticTokens/full",
             "params": { "textDocument": { "uri": uri } },
+        }));
+        id
+    }
+
+    /// Search the workspace's symbols by name (`workspace/symbol`).
+    /// Answered as [`LspEvent::WorkspaceSymbols`] with this id.
+    pub fn workspace_symbols(&self, query: &str) -> RequestId {
+        let id = self.next_id(Pending::WorkspaceSymbols(Instant::now()));
+        self.send(json!({
+            "jsonrpc": "2.0", "id": id, "method": "workspace/symbol",
+            "params": { "query": query },
         }));
         id
     }
@@ -740,6 +798,13 @@ fn handle(
                         tokens: decode_semantic_tokens(&data),
                     })
                 }
+                Pending::WorkspaceSymbols(sent) => Some(LspEvent::WorkspaceSymbols {
+                    id,
+                    symbols: result.as_array().map_or_else(Vec::new, |a| {
+                        a.iter().filter_map(workspace_symbol).collect()
+                    }),
+                    ms: sent.elapsed().as_secs_f32() * 1000.0,
+                }),
                 Pending::Completion(sent) => Some(LspEvent::Completion {
                     id,
                     items: completion_items(result),
@@ -750,6 +815,23 @@ fn handle(
         }
         _ => None,
     }
+}
+
+fn workspace_symbol(v: &Value) -> Option<WorkspaceSymbol> {
+    let location = &v["location"];
+    Some(WorkspaceSymbol {
+        name: v["name"].as_str()?.to_string(),
+        kind: v["kind"].as_u64().unwrap_or(0) as u32,
+        container: v["containerName"]
+            .as_str()
+            .filter(|c| !c.is_empty())
+            .map(str::to_string),
+        uri: location["uri"].as_str()?.to_string(),
+        range: location.get("range").map(|r| Range {
+            start: position(&r["start"]),
+            end: position(&r["end"]),
+        }),
+    })
 }
 
 /// Whether `command` can be run (`command --version` succeeds).

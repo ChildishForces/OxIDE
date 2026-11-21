@@ -48,6 +48,18 @@ The IDE frame, built on `kit` (D-074). It never names a language: tool windows, 
 | `editor.nextTab` / `editor.previousTab` | ⌃→ / ⌃←, ⌘⇧] / ⌘⇧[ |
 | `toolwindow.hideAll` | ⌘⇧F12 |
 | `file.saveAll` | ⌘S |
+| `ide.searchEverywhere` | ⇧⇧ |
+| `ide.gotoFile` / `ide.gotoClass` / `ide.gotoSymbol` | ⇧⌘O / ⌘O / ⌥⌘O |
+| `ide.findAction` (Search Everywhere's Actions tab) | ⇧⌘A |
+
+## Search Everywhere (D-081)
+
+IntelliJ's New UI popup (kit's `SearchPopup`) with the tabs All, Classes, Files, Symbols and Actions; each shortcut opens it on its tab, Tab/⇧Tab switch. `search.rs` answers it:
+- **Files:** the project's paths are listed once on a background thread at startup, leaving out excluded folders (generic ones from the app, plus profiles' `Contributions::excluded_dirs`, e.g. the Rust profile's `target`; the Project view uses the same list). A matcher thread matches each query, keeping only the latest, splitting big indexes across cores. File names match; a query with `/` matches the relative path; shallower files and shorter names win ties. An empty query lists the open editors as Recent Files.
+- **Classes and Symbols:** `workspace/symbol` on every running language server, cancelled when the query changes, merged, de-duplicated and ranked by the same fuzzy matcher. Classes keeps the type kinds (class, enum, interface, struct). Only symbols inside the project show, IntelliJ's default.
+- **Actions:** Find Action's entries, matched by title; choosing one dispatches it.
+- **The All tab** shows a few of each, in sections: Classes, Files, Symbols, Actions.
+- **Choosing** a file opens it; a symbol opens its file with the caret on it, scrolled to the top third (`EditorView::go_to`).
 
 ## Opening files
 

@@ -1,0 +1,785 @@
+//! Search Everywhere (D-081): ⇧⇧ and the Go to File / Class / Symbol and
+//! Find Action shortcuts open kit's `SearchPopup` on a tab, and this module
+//! answers its queries.
+//!
+//! - **Files:** the project's paths, listed once on a background thread
+//!   (leaving out excluded folders), matched on another thread so typing
+//!   never waits on a big project. File names match; a query with `/`
+//!   matches the whole relative path. An empty query shows the open
+//!   editors.
+//! - **Classes and Symbols:** `workspace/symbol` on every running language
+//!   server; Classes keeps the type kinds.
+//! - **Actions:** the window's action list (Find Action's entries); the
+//!   popup dispatches the chosen one itself.
+//!
+//! Results for a query arrive as they're ready (files first, symbols a few
+//! ms later); each update replaces the popup's sections for that query.
+
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, RwLock};
+
+use oxide_lsp::{WorkspaceSymbol, uri_to_path};
+use oxide_render::Color;
+use oxide_ui::fuzzy::fuzzy_match;
+use oxide_ui::kit::widgets::FindActionEntry;
+use oxide_ui::kit::widgets::search_popup::{
+    self, SearchEvent, SearchItem, SearchOutbox, SearchPopup, SearchScope, SearchSection,
+};
+use oxide_ui::kit::{WidgetId, WidgetTree};
+use oxide_ui::theme;
+
+use crate::analysis::Analysis;
+
+/// Item ids: the category in the top bits, an index below.
+const FILE: u64 = 1 << 60;
+const SYMBOL: u64 = 2 << 60;
+const ACTION: u64 = 3 << 60;
+const INDEX: u64 = (1 << 60) - 1;
+
+/// How many of each kind the All tab shows; the other tabs show up to
+/// `MAX`.
+const ALL_CLASSES: usize = 6;
+const ALL_FILES: usize = 8;
+const ALL_SYMBOLS: usize = 8;
+const ALL_ACTIONS: usize = 6;
+const MAX: usize = 200;
+
+/// LSP symbol kinds the Classes tab shows: class, enum, interface, struct.
+const CLASS_KINDS: [u32; 4] = [5, 10, 11, 23];
+
+/// What the user chose.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Chosen {
+    File(PathBuf),
+    /// A file and an LSP position (line, UTF-16 column).
+    Position(PathBuf, u32, u32),
+}
+
+#[derive(Default)]
+struct FileIndex {
+    /// Relative paths, `/`-separated, sorted.
+    paths: Vec<String>,
+    ready: bool,
+}
+
+#[derive(Clone, Debug)]
+struct FileHit {
+    path: usize,
+    score: i32,
+    /// Matched bytes of the file name.
+    ranges: Vec<Range<usize>>,
+}
+
+/// Match `query` against the index: names, or whole paths if the query
+/// has a `/`. Best first, at most `limit`.
+fn match_files(paths: &[String], query: &str, limit: usize) -> Vec<FileHit> {
+    // Big projects: split across cores (the matcher thread waits).
+    const CHUNK: usize = 16_384;
+    let mut hits: Vec<FileHit> = if paths.len() > CHUNK {
+        std::thread::scope(|scope| {
+            let parts: Vec<_> = paths
+                .chunks(CHUNK)
+                .enumerate()
+                .map(|(c, chunk)| {
+                    scope.spawn(move || {
+                        let mut h = match_chunk(chunk, query);
+                        for hit in &mut h {
+                            hit.path += c * CHUNK;
+                        }
+                        h
+                    })
+                })
+                .collect();
+            parts
+                .into_iter()
+                .flat_map(|p| p.join().unwrap_or_default())
+                .collect()
+        })
+    } else {
+        match_chunk(paths, query)
+    };
+    hits.sort_by(|a, b| {
+        b.score
+            .cmp(&a.score)
+            .then(paths[a.path].len().cmp(&paths[b.path].len()))
+    });
+    hits.truncate(limit);
+    hits
+}
+
+fn match_chunk(paths: &[String], query: &str) -> Vec<FileHit> {
+    let by_path = query.contains('/');
+    paths
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| {
+            let name_at = p.rfind('/').map_or(0, |s| s + 1);
+            if by_path {
+                let m = fuzzy_match(p, query)?;
+                let ranges = m
+                    .ranges
+                    .iter()
+                    .filter(|r| r.end > name_at)
+                    .map(|r| r.start.max(name_at) - name_at..r.end - name_at)
+                    .collect();
+                Some(FileHit {
+                    path: i,
+                    score: m.score,
+                    ranges,
+                })
+            } else {
+                let m = fuzzy_match(&p[name_at..], query)?;
+                // Shallower files win ties.
+                let depth = p.matches('/').count() as i32;
+                Some(FileHit {
+                    path: i,
+                    score: m.score * 4 - depth,
+                    ranges: m.ranges,
+                })
+            }
+        })
+        .collect()
+}
+
+/// List `root`'s files, skipping `excluded` folder names and symlinked
+/// folders.
+fn walk(root: &Path, excluded: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let Ok(kind) = e.file_type() else { continue };
+            let path = e.path();
+            if kind.is_dir() {
+                let name = e.file_name();
+                if !excluded.iter().any(|x| name == x.as_str()) {
+                    stack.push(path);
+                }
+            } else if kind.is_file()
+                && let Ok(rel) = path.strip_prefix(root)
+            {
+                out.push(rel.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// The matcher thread's queues: queries in, (generation, hits) out.
+type Matcher = (Sender<(u64, String)>, Receiver<(u64, Vec<FileHit>)>);
+
+/// The open popup and what it shows.
+struct Open {
+    popup: WidgetId,
+    outbox: SearchOutbox,
+    actions: Vec<FindActionEntry>,
+    generation: u64,
+    tab: usize,
+    query: String,
+    files: Vec<FileHit>,
+    /// The open editors, for an empty query.
+    recent: Vec<PathBuf>,
+    symbols: Vec<(WorkspaceSymbol, Vec<Range<usize>>, i32)>,
+    /// Waiting for: files from the matcher, symbols from servers.
+    files_pending: bool,
+    symbols_pending: bool,
+}
+
+pub struct Search {
+    root: PathBuf,
+    excluded: Vec<String>,
+    index: Arc<RwLock<FileIndex>>,
+    /// To the matcher thread: (generation, query); back: hits.
+    matcher: Option<Matcher>,
+    open: Option<Open>,
+    /// The index was ready the last time results were pushed.
+    index_seen: bool,
+}
+
+impl Search {
+    pub fn new(root: PathBuf) -> Self {
+        Self {
+            root,
+            excluded: Vec::new(),
+            index: Arc::default(),
+            matcher: None,
+            open: None,
+            index_seen: false,
+        }
+    }
+
+    pub fn set_excluded(&mut self, excluded: Vec<String>) {
+        self.excluded = excluded;
+    }
+
+    /// Index the project and start the matcher (once, on the first frame).
+    /// `wake` is called (on their threads) when results are ready.
+    pub fn start(&mut self, wake: Arc<dyn Fn() + Send + Sync>) {
+        if self.matcher.is_some() {
+            return;
+        }
+        let (root, excluded, index) =
+            (self.root.clone(), self.excluded.clone(), self.index.clone());
+        let w = wake.clone();
+        let _ = std::thread::Builder::new()
+            .name("file-index".into())
+            .spawn(move || {
+                let paths = walk(&root, &excluded);
+                *index.write().unwrap() = FileIndex { paths, ready: true };
+                w();
+            });
+        let (tx, jobs) = channel::<(u64, String)>();
+        let (done, rx) = channel();
+        let (index, w) = (self.index.clone(), wake);
+        let _ = std::thread::Builder::new()
+            .name("file-matcher".into())
+            .spawn(move || {
+                while let Ok(mut job) = jobs.recv() {
+                    // Only the latest query matters.
+                    while let Ok(newer) = jobs.try_recv() {
+                        job = newer;
+                    }
+                    let hits = match_files(&index.read().unwrap().paths, &job.1, MAX);
+                    if done.send((job.0, hits)).is_err() {
+                        return;
+                    }
+                    w();
+                }
+            });
+        self.matcher = Some((tx, rx));
+    }
+
+    /// Open the popup on `scope`'s tab (closing one already open).
+    #[allow(clippy::too_many_arguments)]
+    pub fn open(
+        &mut self,
+        tree: &mut WidgetTree,
+        scope: SearchScope,
+        actions: Vec<FindActionEntry>,
+        recent: Vec<PathBuf>,
+        window_width: f32,
+        restore_focus: Option<WidgetId>,
+    ) {
+        if let Some(o) = self.open.take() {
+            tree.close_overlay(o.popup);
+        }
+        let outbox = SearchOutbox::default();
+        let tabs = SearchScope::ALL
+            .iter()
+            .map(|s| s.title().to_string())
+            .collect();
+        let tab = SearchScope::ALL
+            .iter()
+            .position(|s| *s == scope)
+            .unwrap_or(0);
+        let popup =
+            search_popup::open(tree, tabs, tab, outbox.clone(), window_width, restore_focus);
+        self.open = Some(Open {
+            popup,
+            outbox,
+            actions,
+            generation: 0,
+            tab,
+            query: String::new(),
+            files: Vec::new(),
+            recent,
+            symbols: Vec::new(),
+            files_pending: false,
+            symbols_pending: false,
+        });
+    }
+
+    /// Each frame and on wake: answer queries, collect results, and return
+    /// what the user chose, if anything.
+    pub fn poll(&mut self, tree: &mut WidgetTree, analysis: &mut Analysis) -> Option<Chosen> {
+        let o = self.open.as_mut()?;
+        // Closed: by a choice, Escape or a click outside.
+        if !tree.overlays().contains(&o.popup) {
+            let events: Vec<_> = o.outbox.borrow_mut().drain(..).collect();
+            let chosen = events.into_iter().find_map(|e| match e {
+                SearchEvent::Accept { id, .. } => self.chosen(id),
+                _ => None,
+            });
+            self.open = None;
+            analysis.cancel_symbols();
+            return chosen;
+        }
+        let events: Vec<_> = o.outbox.borrow_mut().drain(..).collect();
+        let mut changed = false;
+        for e in events {
+            if let SearchEvent::Query {
+                generation,
+                tab,
+                text,
+            } = e
+            {
+                o.generation = generation;
+                o.tab = tab;
+                o.query = text.trim().to_string();
+                o.files.clear();
+                o.symbols.clear();
+                let scope = SearchScope::ALL[tab];
+                let wants_files = matches!(scope, SearchScope::All | SearchScope::Files);
+                let wants_symbols = matches!(
+                    scope,
+                    SearchScope::All | SearchScope::Classes | SearchScope::Symbols
+                );
+                o.files_pending = false;
+                if wants_files
+                    && !o.query.is_empty()
+                    && let Some((tx, _)) = &self.matcher
+                {
+                    let _ = tx.send((generation, o.query.clone()));
+                    o.files_pending = true;
+                }
+                o.symbols_pending = false;
+                analysis.cancel_symbols();
+                if wants_symbols && !o.query.is_empty() && analysis.has_servers() {
+                    analysis.workspace_symbols(&o.query);
+                    o.symbols_pending = true;
+                }
+                changed = true;
+            }
+        }
+        // Files.
+        if let Some((_, rx)) = &self.matcher {
+            for (generation, hits) in rx.try_iter() {
+                if generation == o.generation {
+                    o.files = hits;
+                    o.files_pending = false;
+                    changed = true;
+                }
+            }
+        }
+        // The index finished while a query was showing: match again.
+        let ready = self.index.read().unwrap().ready;
+        if ready && !self.index_seen {
+            self.index_seen = true;
+            if !o.query.is_empty()
+                && let Some((tx, _)) = &self.matcher
+            {
+                let _ = tx.send((o.generation, o.query.clone()));
+                o.files_pending = true;
+            }
+        }
+        // Symbols, from every server, merged. Project symbols only, like
+        // IntelliJ's default (libraries need "include non-project items").
+        for (_, _, symbols) in std::mem::take(&mut analysis.symbol_results) {
+            for s in symbols {
+                if !uri_to_path(&s.uri).is_some_and(|p| p.starts_with(&self.root)) {
+                    continue;
+                }
+                if o.symbols
+                    .iter()
+                    .any(|(t, _, _)| t.name == s.name && t.uri == s.uri && t.range == s.range)
+                {
+                    continue;
+                }
+                let (ranges, score) = fuzzy_match(&s.name, &o.query)
+                    .map_or((Vec::new(), i32::MIN / 2), |m| (m.ranges, m.score));
+                o.symbols.push((s, ranges, score));
+            }
+            o.symbols
+                .sort_by(|a, b| b.2.cmp(&a.2).then(a.0.name.len().cmp(&b.0.name.len())));
+            o.symbols_pending = false;
+            changed = true;
+        }
+        if changed {
+            self.push(tree);
+        }
+        None
+    }
+
+    /// What an accepted item id stands for.
+    fn chosen(&self, id: u64) -> Option<Chosen> {
+        let o = self.open.as_ref()?;
+        let (kind, i) = (id & !INDEX, (id & INDEX) as usize);
+        match kind {
+            FILE if id & RECENT != 0 => o
+                .recent
+                .get(i & (RECENT as usize - 1))
+                .cloned()
+                .map(Chosen::File),
+            FILE => {
+                let rel = self.index.read().unwrap().paths.get(i).cloned()?;
+                Some(Chosen::File(self.root.join(rel)))
+            }
+            SYMBOL => {
+                let (s, _, _) = o.symbols.get(i)?;
+                let path = uri_to_path(&s.uri)?;
+                Some(match s.range {
+                    Some(r) => Chosen::Position(path, r.start.line, r.start.character),
+                    None => Chosen::File(path),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// Build the current tab's sections and hand them to the popup.
+    fn push(&mut self, tree: &mut WidgetTree) {
+        let Some(o) = &self.open else { return };
+        let index = self.index.read().unwrap();
+        let scope = SearchScope::ALL[o.tab];
+        let limit = |n: usize| if scope == SearchScope::All { n } else { MAX };
+        let mut sections = Vec::new();
+
+        // Classes and symbols.
+        if matches!(
+            scope,
+            SearchScope::All | SearchScope::Classes | SearchScope::Symbols
+        ) {
+            let (classes, others): (Vec<_>, Vec<_>) = o
+                .symbols
+                .iter()
+                .enumerate()
+                .partition(|(_, (s, _, _))| CLASS_KINDS.contains(&s.kind));
+            let item =
+                |(i, (s, ranges, _)): (usize, &(WorkspaceSymbol, Vec<Range<usize>>, i32))| {
+                    let path = uri_to_path(&s.uri);
+                    let rel = path
+                        .as_deref()
+                        .map(|p| {
+                            p.strip_prefix(&self.root)
+                                .unwrap_or(p)
+                                .display()
+                                .to_string()
+                        })
+                        .unwrap_or_default();
+                    let line = s
+                        .range
+                        .map(|r| format!(":{}", r.start.line + 1))
+                        .unwrap_or_default();
+                    SearchItem {
+                        id: SYMBOL | i as u64,
+                        title: s.name.clone(),
+                        matches: ranges.clone(),
+                        detail: s.container.clone().unwrap_or_default(),
+                        hint: format!("{rel}{line}"),
+                        badge: Some(symbol_badge(s.kind)),
+                        enabled: true,
+                        action: None,
+                    }
+                };
+            let classes: Vec<SearchItem> = classes
+                .into_iter()
+                .take(limit(ALL_CLASSES))
+                .map(item)
+                .collect();
+            let symbols: Vec<SearchItem> = if scope == SearchScope::Classes {
+                Vec::new()
+            } else if scope == SearchScope::Symbols {
+                // Symbols lists everything, classes included, best first.
+                o.symbols.iter().enumerate().take(MAX).map(item).collect()
+            } else {
+                others.into_iter().take(ALL_SYMBOLS).map(item).collect()
+            };
+            if scope != SearchScope::Symbols {
+                sections.push(SearchSection {
+                    title: "Classes".into(),
+                    items: classes,
+                });
+            }
+            if scope != SearchScope::Classes {
+                sections.push(SearchSection {
+                    title: "Symbols".into(),
+                    items: symbols,
+                });
+            }
+        }
+
+        // Files.
+        if matches!(scope, SearchScope::All | SearchScope::Files) {
+            let items: Vec<SearchItem> = if o.query.is_empty() {
+                o.recent
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| {
+                        let rel = p.strip_prefix(&self.root).unwrap_or(p);
+                        file_item(FILE | RECENT | i as u64, &rel.to_string_lossy(), Vec::new())
+                    })
+                    .collect()
+            } else {
+                o.files
+                    .iter()
+                    .take(limit(ALL_FILES))
+                    .filter_map(|h| {
+                        let p = index.paths.get(h.path)?;
+                        Some(file_item(FILE | h.path as u64, p, h.ranges.clone()))
+                    })
+                    .collect()
+            };
+            let title = if o.query.is_empty() {
+                "Recent Files"
+            } else {
+                "Files"
+            };
+            // An empty query's recent files sit first, before symbols.
+            let section = SearchSection {
+                title: title.into(),
+                items,
+            };
+            if o.query.is_empty() {
+                sections.insert(0, section);
+            } else {
+                // Files after classes (IntelliJ's order: classes, files,
+                // symbols, actions).
+                let at = usize::from(scope == SearchScope::All).min(sections.len());
+                sections.insert(at, section);
+            }
+        }
+
+        // Actions.
+        if matches!(scope, SearchScope::All | SearchScope::Actions)
+            && (!o.query.is_empty() || scope == SearchScope::Actions)
+        {
+            let mut found: Vec<(usize, i32, Vec<Range<usize>>)> = o
+                .actions
+                .iter()
+                .enumerate()
+                .filter_map(|(i, a)| {
+                    if o.query.is_empty() {
+                        return Some((i, 0, Vec::new()));
+                    }
+                    fuzzy_match(&a.title, &o.query).map(|m| (i, m.score, m.ranges))
+                })
+                .collect();
+            found.sort_by(|a, b| {
+                let (ea, eb) = (&o.actions[a.0], &o.actions[b.0]);
+                b.1.cmp(&a.1)
+                    .then(eb.enabled.cmp(&ea.enabled))
+                    .then(ea.title.cmp(&eb.title))
+            });
+            let items = found
+                .into_iter()
+                .take(limit(ALL_ACTIONS))
+                .map(|(i, _, ranges)| {
+                    let a = &o.actions[i];
+                    SearchItem {
+                        id: ACTION | i as u64,
+                        title: a.title.clone(),
+                        matches: ranges,
+                        detail: String::new(),
+                        hint: a.shortcut.clone(),
+                        badge: None,
+                        enabled: a.enabled,
+                        action: Some(a.action.clone()),
+                    }
+                })
+                .collect();
+            sections.push(SearchSection {
+                title: "Actions".into(),
+                items,
+            });
+        }
+
+        let waiting = o.files_pending || o.symbols_pending || !index.ready;
+        let empty_text = if o.query.is_empty() {
+            match scope {
+                SearchScope::Classes | SearchScope::Symbols => "Type to search".to_string(),
+                _ => "No recent files".to_string(),
+            }
+        } else if waiting {
+            "Searching…".to_string()
+        } else {
+            "Nothing found".to_string()
+        };
+        let (popup, generation) = (o.popup, o.generation);
+        drop(index);
+        if let Some(p) = tree.get_mut_quiet::<SearchPopup>(popup) {
+            p.empty_text = empty_text;
+            if let Some(r) = p.set_results(generation, sections) {
+                tree.invalidate(r);
+            }
+        }
+    }
+}
+
+/// Recent files carry this bit (indexes into the open editors).
+const RECENT: u64 = 1 << 59;
+
+fn file_item(id: u64, rel: &str, ranges: Vec<Range<usize>>) -> SearchItem {
+    let (dir, name) = match rel.rfind('/') {
+        Some(i) => (&rel[..i], &rel[i + 1..]),
+        None => ("", rel),
+    };
+    SearchItem {
+        id,
+        title: name.to_string(),
+        matches: ranges,
+        detail: dir.to_string(),
+        hint: String::new(),
+        badge: Some(file_badge(name)),
+        enabled: true,
+        action: None,
+    }
+}
+
+/// A badge for a file: its extension's first letter.
+fn file_badge(name: &str) -> (char, Color) {
+    let ext = name.rsplit_once('.').map_or("", |(_, e)| e);
+    let c = ext.chars().next().map_or('·', |c| c.to_ascii_uppercase());
+    (c, theme::DIRECTORY)
+}
+
+/// A badge for an LSP symbol kind.
+fn symbol_badge(kind: u32) -> (char, Color) {
+    match kind {
+        5 | 23 => ('C', theme::TYPE),
+        10 => ('E', theme::TYPE),
+        11 => ('I', theme::TYPE),
+        26 => ('T', theme::TYPE),
+        6 | 9 => ('m', theme::FUNCTION),
+        12 => ('f', theme::FUNCTION),
+        14 | 22 => ('c', Color::hex(0x9876aa)),
+        7 | 8 | 13 => ('v', Color::hex(0x9876aa)),
+        2..=4 => ('M', theme::DIRECTORY),
+        _ => ('·', theme::TEXT_MUTED),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn paths() -> Vec<String> {
+        [
+            "README.md",
+            "crates/x/src/state.rs",
+            "src/main.rs",
+            "src/models.rs",
+            "src/routes/mod.rs",
+            "src/routes/todos.rs",
+            "src/state.rs",
+            "tests/api.rs",
+        ]
+        .map(String::from)
+        .to_vec()
+    }
+
+    fn names(hits: &[FileHit]) -> Vec<String> {
+        let p = paths();
+        hits.iter().map(|h| p[h.path].clone()).collect()
+    }
+
+    #[test]
+    fn matches_file_names_and_paths() {
+        let p = paths();
+        let hits = match_files(&p, "todos", 10);
+        assert_eq!(names(&hits), ["src/routes/todos.rs"]);
+        assert_eq!(hits[0].ranges, vec![0..5], "ranges in the file name");
+        // Names only, unless the query has a slash.
+        assert!(match_files(&p, "srcmain", 10).is_empty());
+        let hits = match_files(&p, "routes/mod", 10);
+        assert_eq!(names(&hits)[0], "src/routes/mod.rs");
+        assert_eq!(hits[0].ranges, vec![0..3]);
+        // Shorter names win ties; for the same name, shallower files.
+        assert_eq!(names(&match_files(&p, "mo", 10))[0], "src/routes/mod.rs");
+        assert_eq!(
+            names(&match_files(&p, "state", 10)),
+            ["src/state.rs", "crates/x/src/state.rs"]
+        );
+    }
+
+    /// The whole flow: open on Files, type, results arrive from the
+    /// threads, Enter chooses.
+    #[test]
+    fn finds_and_opens_a_file() {
+        use oxide_ui::kit::actions;
+        use oxide_ui::kit::widgets::Panel;
+        use std::time::{Duration, Instant};
+        use winit::event::Ime;
+
+        let dir = std::env::temp_dir().join(format!("oxide-search-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src/routes")).unwrap();
+        for f in [
+            "src/main.rs",
+            "src/routes/todos.rs",
+            "src/state.rs",
+            "out/todos.rs",
+        ] {
+            std::fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
+            std::fs::write(dir.join(f), "").unwrap();
+        }
+        let mut search = Search::new(dir.clone());
+        search.set_excluded(vec!["out".into()]);
+        search.start(Arc::new(|| {}));
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Panel::new(Default::default()));
+        tree.set_root(root);
+        let mut analysis = Analysis::new(Vec::new());
+        search.open(
+            &mut tree,
+            SearchScope::Files,
+            Vec::new(),
+            Vec::new(),
+            1200.0,
+            None,
+        );
+        tree.layout((1200.0, 800.0), 1.0, &mut oxide_render::TextSystem::new());
+        tree.key_event(&oxide_ui::kit::Event::Ime(Ime::Commit("todo".into())));
+        let popup = search.open.as_ref().unwrap().popup;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let titles = loop {
+            assert!(search.poll(&mut tree, &mut analysis).is_none());
+            let p = tree.get_mut_quiet::<SearchPopup>(popup).unwrap();
+            let t: Vec<String> = p.item_titles().iter().map(|s| s.to_string()).collect();
+            if !t.is_empty() || Instant::now() > deadline {
+                break t;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(titles, ["todos.rs"], "the excluded copy is left out");
+        tree.perform_action(&actions::INSERT_NEWLINE);
+        assert_eq!(
+            search.poll(&mut tree, &mut analysis),
+            Some(Chosen::File(dir.join("src/routes/todos.rs")))
+        );
+        assert!(search.open.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// File matching on the matcher thread, for a big project.
+    #[test]
+    fn measure_file_matching() {
+        let paths: Vec<String> = (0..100_000)
+            .map(|i| {
+                format!(
+                    "crates/crate_{}/src/module_{}/file_name_{i}.rs",
+                    i % 500,
+                    i % 37
+                )
+            })
+            .collect();
+        for q in ["fn12", "file_name_9999", "module_3/fil", "zzz"] {
+            let t = std::time::Instant::now();
+            let hits = match_files(&paths, q, MAX);
+            let ms = t.elapsed().as_secs_f64() * 1e3;
+            eprintln!("100k paths, {q:?}: {} hits in {ms:.1} ms", hits.len());
+            if !cfg!(debug_assertions) {
+                assert!(ms < 60.0, "{ms} ms");
+            }
+        }
+    }
+
+    #[test]
+    fn walks_the_tree_without_excluded_folders() {
+        let dir = std::env::temp_dir().join(format!("oxide-walk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src/a")).unwrap();
+        std::fs::create_dir_all(dir.join("out/x")).unwrap();
+        std::fs::write(dir.join("src/a/b.rs"), "").unwrap();
+        std::fs::write(dir.join("README.md"), "").unwrap();
+        std::fs::write(dir.join("out/x/big.bin"), "").unwrap();
+        let found = walk(&dir, &["out".to_string()]);
+        assert_eq!(found, ["README.md", "src/a/b.rs"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

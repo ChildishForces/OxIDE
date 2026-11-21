@@ -639,6 +639,153 @@ fn verify_partial(tree: &mut WidgetTree, ids: &Ids) -> bool {
             }),
         ),
     ];
+    // Search Everywhere's popup (D-081): results, single-row moves,
+    // scrolling by keys and wheel, typing, tabs, closing.
+    let mut steps = steps;
+    {
+        use oxide_ui::kit::actions;
+        use oxide_ui::kit::widgets::search_popup::{self, ROW, SearchPopup};
+        use oxide_ui::kit::widgets::{SearchItem, SearchOutbox, SearchScope, SearchSection};
+        use std::cell::Cell;
+        use std::rc::Rc;
+        let popup: Rc<Cell<Option<WidgetId>>> = Rc::default();
+        let outbox = SearchOutbox::default();
+        let sections = |query: &str, n: usize| {
+            let item = |id: u64, title: String, detail: &str, hint: &str, badge: char| SearchItem {
+                id,
+                matches: if query.is_empty() {
+                    vec![]
+                } else {
+                    std::iter::once(0..query.len().min(title.len())).collect()
+                },
+                title,
+                detail: detail.into(),
+                hint: hint.into(),
+                badge: Some((badge, theme::TYPE)),
+                enabled: true,
+                action: None,
+            };
+            vec![
+                SearchSection {
+                    title: "Classes".into(),
+                    items: (0..3)
+                        .map(|i| {
+                            item(
+                                i,
+                                format!("{query}Model{i}"),
+                                "models",
+                                "src/models.rs:12",
+                                'C',
+                            )
+                        })
+                        .collect(),
+                },
+                SearchSection {
+                    title: "Files".into(),
+                    items: (0..n)
+                        .map(|i| {
+                            item(
+                                100 + i as u64,
+                                format!("{query}file_{i}.rs"),
+                                "src/routes",
+                                "",
+                                'R',
+                            )
+                        })
+                        .collect(),
+                },
+                SearchSection {
+                    title: "Actions".into(),
+                    items: vec![item(900, format!("{query}Save All"), "", "⌘S", 'A')],
+                },
+            ]
+        };
+        let deliver = {
+            let popup = popup.clone();
+            move |t: &mut WidgetTree, query: &str, n: usize| {
+                let id = popup.get().unwrap();
+                let p = t.get_mut_quiet::<SearchPopup>(id).unwrap();
+                let generation = p.generation();
+                if let Some(r) = p.set_results(generation, sections(query, n)) {
+                    t.invalidate(r);
+                }
+            }
+        };
+        let pressed = |a: oxide_ui::kit::Action, times: usize| -> Step {
+            Box::new(move |t: &mut WidgetTree| {
+                for _ in 0..times {
+                    t.perform_action(&a);
+                }
+            })
+        };
+        let (p1, o1) = (popup.clone(), outbox.clone());
+        steps.push((
+            "search: open",
+            Box::new(move |t: &mut WidgetTree| {
+                let tabs = SearchScope::ALL
+                    .iter()
+                    .map(|s| s.title().to_string())
+                    .collect();
+                p1.set(Some(search_popup::open(
+                    t,
+                    tabs,
+                    0,
+                    o1.clone(),
+                    1200.0,
+                    None,
+                )));
+            }),
+        ));
+        let d = deliver.clone();
+        steps.push((
+            "search: results arrive",
+            Box::new(move |t: &mut WidgetTree| d(t, "", 30)),
+        ));
+        steps.push(("search: down one row", pressed(actions::MOVE_DOWN, 1)));
+        steps.push((
+            "search: down to the last visible",
+            pressed(actions::MOVE_DOWN, 10),
+        ));
+        steps.push((
+            "search: down one more (scrolls a row)",
+            pressed(actions::MOVE_DOWN, 1),
+        ));
+        let p2 = popup.clone();
+        steps.push((
+            "search: wheel down one row",
+            Box::new(move |t: &mut WidgetTree| {
+                let f = t.frame(p2.get().unwrap());
+                t.scroll((f.x + 200.0, f.y + 200.0), 0.0, ROW, true);
+            }),
+        ));
+        let p3 = popup.clone();
+        steps.push((
+            "search: wheel up two rows",
+            Box::new(move |t: &mut WidgetTree| {
+                let f = t.frame(p3.get().unwrap());
+                t.scroll((f.x + 200.0, f.y + 200.0), 0.0, -2.0 * ROW, true);
+            }),
+        ));
+        steps.push((
+            "search: type one character",
+            Box::new(|t: &mut WidgetTree| {
+                t.key_event(&Event::Ime(Ime::Commit("m".into())));
+            }),
+        ));
+        let d = deliver.clone();
+        steps.push((
+            "search: results for the query",
+            Box::new(move |t: &mut WidgetTree| d(t, "m", 5)),
+        ));
+        steps.push(("search: Tab to Classes", pressed(actions::INSERT_TAB, 1)));
+        let d = deliver.clone();
+        steps.push((
+            "search: Classes results",
+            Box::new(move |t: &mut WidgetTree| d(t, "m", 2)),
+        ));
+        steps.push(("search: up wraps to the last", pressed(actions::MOVE_UP, 1)));
+        steps.push(("search: Escape closes", pressed(actions::CANCEL, 1)));
+    }
 
     let to_px = |r: oxide_render::Rect, round: bool| {
         let f = |v: f32, up: bool| {
@@ -716,6 +863,15 @@ fn verify_partial(tree: &mut WidgetTree, ids: &Ids) -> bool {
             enc.write_header().unwrap().write_image_data(&a).unwrap();
         }
         let b = renderer.read_texture(&gpu, &reference);
+        if let Ok(dir) = std::env::var("OXIDE_VERIFY_PNG_DIR") {
+            // And the full redraw it's compared with.
+            let path = format!("{dir}/kit-{:02}-ref.png", step_no);
+            let file = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
+            let mut enc = png::Encoder::new(file, px.0, px.1);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            enc.write_header().unwrap().write_image_data(&b).unwrap();
+        }
         let mut differing = 0;
         let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
         for (i, (p, q)) in a

@@ -138,6 +138,16 @@ impl MenuBar {
                     ],
                 ),
                 Menu::new(
+                    "Navigate",
+                    vec![
+                        A(GOTO_CLASS),
+                        A(GOTO_FILE),
+                        A(GOTO_SYMBOL),
+                        Sep,
+                        A(SEARCH_EVERYWHERE),
+                    ],
+                ),
+                Menu::new(
                     "Window",
                     vec![
                         Sys(SystemItem::Minimize),
@@ -402,7 +412,12 @@ mod tests {
         let keymap = Keymap::default_macos();
         let registry = ActionRegistry::standard();
         let names: Vec<&str> = bar.menus.iter().map(|m| m.title.as_str()).collect();
-        assert_eq!(names, ["OxIDE", "File", "Edit", "View", "Window", "Help"]);
+        assert_eq!(
+            names,
+            [
+                "OxIDE", "File", "Edit", "View", "Navigate", "Window", "Help"
+            ]
+        );
         for a in bar.actions() {
             assert!(registry.title(a).is_some(), "{a} has a title");
         }
@@ -411,6 +426,8 @@ mod tests {
         assert_eq!(shortcut(&actions::REDO).as_deref(), Some("⇧⌘Z"));
         assert_eq!(shortcut(&actions::DELETE_LINE).as_deref(), Some("⌘⌫"));
         assert_eq!(shortcut(&actions::FIND_ACTION).as_deref(), Some("⇧⌘A"));
+        assert_eq!(shortcut(&actions::GOTO_FILE).as_deref(), Some("⇧⌘O"));
+        assert_eq!(shortcut(&actions::GOTO_SYMBOL).as_deref(), Some("⌥⌘O"));
     }
 
     #[test]

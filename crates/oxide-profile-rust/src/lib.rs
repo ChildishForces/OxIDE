@@ -71,6 +71,8 @@ impl LanguageProfile for RustProfile {
                 },
             ],
             highlighters: Vec::new(),
+            // Cargo's build output.
+            excluded_dirs: vec!["target"],
             language_servers: vec![LanguageServer {
                 language_id: "rust",
                 extensions: vec!["rs"],
@@ -79,6 +81,9 @@ impl LanguageProfile for RustProfile {
                     "cachePriming": { "enable": true },
                     "checkOnSave": false,
                     "diagnostics": { "experimental": { "enable": false } },
+                    // Search Everywhere's Symbols tab wants functions too,
+                    // not only types (D-081).
+                    "workspace": { "symbol": { "search": { "kind": "all_symbols" } } },
                 }),
                 root_for: cargo_root,
                 semantic_capture,

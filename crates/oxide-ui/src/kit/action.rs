@@ -95,6 +95,11 @@ pub mod actions {
     pub const COLLAPSE_ALL: Action = Action::new("tree.collapseAll");
     pub const FLASH_REPAINTS: Action = Action::new("debug.flashRepaints");
     pub const FIND_ACTION: Action = Action::new("ide.findAction");
+    /// ⇧⇧ (D-081). The window opens it through its delegate.
+    pub const SEARCH_EVERYWHERE: Action = Action::new("ide.searchEverywhere");
+    pub const GOTO_FILE: Action = Action::new("ide.gotoFile");
+    pub const GOTO_CLASS: Action = Action::new("ide.gotoClass");
+    pub const GOTO_SYMBOL: Action = Action::new("ide.gotoSymbol");
     pub const PROJECT_TOOL_WINDOW: Action = Action::new("toolwindow.project");
 }
 
@@ -344,6 +349,9 @@ impl Keymap {
             ("cmd+-", COLLAPSE_ALL),
             // OxIDE debugging (not in IntelliJ; Cmd+Shift+F is Find in Path).
             ("cmd+shift+a", FIND_ACTION),   // GotoAction
+            ("cmd+shift+o", GOTO_FILE),     // GotoFile
+            ("cmd+o", GOTO_CLASS),          // GotoClass
+            ("cmd+alt+o", GOTO_SYMBOL),     // GotoSymbol
             ("cmd+1", PROJECT_TOOL_WINDOW), // ActivateProjectToolWindow
             ("cmd+alt+shift+f", FLASH_REPAINTS),
         ] {
@@ -436,6 +444,10 @@ impl ActionRegistry {
             (EXPAND_ALL, "Expand All"),
             (COLLAPSE_ALL, "Collapse All"),
             (FIND_ACTION, "Find Action…"),
+            (SEARCH_EVERYWHERE, "Search Everywhere"),
+            (GOTO_FILE, "File…"),
+            (GOTO_CLASS, "Class…"),
+            (GOTO_SYMBOL, "Symbol…"),
             (PROJECT_TOOL_WINDOW, "Project"),
             (FLASH_REPAINTS, "Flash Repainted Regions (Debug)"),
         ] {

@@ -152,10 +152,15 @@ Every widget becomes an AccessKit node, with bounds and children filled in autom
 | `ListView` | Virtualized; selection, hover and keyboard navigation repaint single rows |
 | `split` / `split_view` | Horizontal or vertical (`Axis`); one side (`Side::Leading`/`Trailing`) has a size and collapses: `set_pane_visible(tree, split, visible, animated)` slides it in or out over 180 ms, ease-out, in whole device px (D-060, D-073). Draggable 1 px divider with a 6 px grab strip |
 | `Popup` + `PopupList` | Overlay panel with a shadow (`overdraw`) and a keyboard-driven list; used for code completion |
-| `FindAction` | ⇧⌘A popup: fuzzy search over the action registry, shortcuts, greyed unavailable entries (D-055) |
+| `FindAction` | ⇧⌘A popup: fuzzy search over the action registry, shortcuts, greyed unavailable entries (D-055). Used when the window's delegate has no Search Everywhere |
+| `SearchPopup` | Search Everywhere's popup (D-081): tabs, a query field and a virtualized list in titled sections, with badges, match highlights, details and right-aligned hints. Data-agnostic: the owner reads `SearchEvent`s from an outbox (query/tab changed, accepted, closed) and answers with `set_results(generation, sections)` whenever results arrive; stale generations are dropped. The best result stays selected as slower results arrive, until the user moves. Arrows skip section headers and wrap; scrolling blits by whole rows; the list is inset so blits never carry the panel's rounded corners |
 | `Toggle` | Checkbox; click/Space; only the box repaints (D-058) |
 | `TabBar` | Editor tabs: modified dot, close button on hover/selection, accent underline, horizontal scroll; `on_select`/`on_close`; selection repaints two tabs (D-074) |
 | `ScrollView` + `Document` | Scrolls an ordinary widget subtree with blits and an overlay scrollbar; reveals focused children (§6.1, D-056) |
+
+**Fuzzy matching** (`oxide_ui::fuzzy`, D-081): `fuzzy_match(text, query)` gives a score and the matched byte ranges. In the spirit of IntelliJ's `MinusculeMatcher`: in-order, case-insensitive, with word starts (separators, camel humps, letter/digit changes) scoring most, then runs; skipped characters cost a little; shorter texts win ties. An allocation-free in-order check rejects most texts before the alignment (dynamic programming over text × query).
+
+**⇧⇧** is detected by the window (`DoubleShift`): Shift pressed and released alone, twice within 400 ms; any other key or a click cancels. It performs `ide.searchEverywhere`. That action and `ide.gotoFile` (⇧⌘O), `ide.gotoClass` (⌘O), `ide.gotoSymbol` (⌥⌘O) and `ide.findAction` (⇧⌘A) go to `WindowDelegate::search_everywhere(scope, actions, restore_focus)`, with Find Action's entries already built and validated. If the delegate declines, ⇧⌘A shows the plain Find Action popup. The Navigate menu lists Class…, File…, Symbol… and Search Everywhere.
 
 ### 6.1 Scroll views
 

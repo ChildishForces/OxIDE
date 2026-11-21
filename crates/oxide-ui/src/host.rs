@@ -385,8 +385,33 @@ impl<V: View> Host<V> {
             .ok()
             .and_then(|s| s.parse::<f32>().ok())
         {
-            let until = Instant::now() + std::time::Duration::from_secs_f32(secs);
+            let start = Instant::now();
+            let until = start + std::time::Duration::from_secs_f32(secs);
+            // `OXIDE_SNAPSHOT_INPUT="action:ide.gotoClass;text:Todo;wait:500;action:insertNewline"`:
+            // menu actions and typed text, starting halfway through the
+            // wait; `wait:ms` runs the rest that much later.
+            let mut script: std::collections::VecDeque<String> =
+                std::env::var("OXIDE_SNAPSHOT_INPUT")
+                    .map(|s| s.split(';').map(str::to_string).collect())
+                    .unwrap_or_default();
+            let mut next_at = start + std::time::Duration::from_secs_f32(secs / 2.0);
             while Instant::now() < until {
+                while Instant::now() >= next_at
+                    && let Some(step) = script.pop_front()
+                {
+                    match step.split_once(':') {
+                        Some(("action", a)) => self.view.menu_item(cx, a),
+                        Some(("text", t)) => self.view.event(
+                            cx,
+                            &WindowEvent::Ime(winit::event::Ime::Commit(t.to_string())),
+                        ),
+                        Some(("wait", ms)) => {
+                            next_at = Instant::now()
+                                + std::time::Duration::from_millis(ms.parse().unwrap_or(0));
+                        }
+                        _ => eprintln!("OXIDE_SNAPSHOT_INPUT: can't do {step:?}"),
+                    }
+                }
                 self.view.wake(cx);
                 self.view.update(cx, 1.0 / 60.0);
                 // Views do per-frame work when painted; the frames are

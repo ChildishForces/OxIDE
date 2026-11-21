@@ -38,10 +38,11 @@ fn project_root(path: &Path) -> PathBuf {
     path.parent().unwrap_or(Path::new(".")).to_path_buf()
 }
 
-/// Folders IntelliJ excludes from the project view by default.
-const EXCLUDED: &[&str] = &[".git", "target", "node_modules", ".idea"];
+/// Folders left out of the project view and search whatever the profile;
+/// profiles add their own (e.g. build output, D-081).
+const EXCLUDED: &[&str] = &[".git", "node_modules", ".idea"];
 
-fn project_tool_window(root: PathBuf) -> ToolWindow {
+fn project_tool_window(root: PathBuf, excluded: Vec<String>) -> ToolWindow {
     ToolWindow {
         id: "project".into(),
         title: "Project".into(),
@@ -50,7 +51,8 @@ fn project_tool_window(root: PathBuf) -> ToolWindow {
         keys: Some("cmd+1".into()),
         open: true,
         content: Box::new(move |tree: &mut WidgetTree, wb| {
-            let files = FileTree::scan_with(&root, EXCLUDED)
+            let excluded: Vec<&str> = excluded.iter().map(String::as_str).collect();
+            let files = FileTree::scan_with(&root, &excluded)
                 .unwrap_or_else(|_| FileTree::scan(&root).expect("scan"));
             let handle = wb.clone();
             tree.add(TreeView::new(files).on_open(move |_, path| handle.open(path)))
@@ -113,7 +115,15 @@ fn main() {
     let root = project_root(&start);
     // Profiles that fit this project contribute their features.
     let (active, contributions) = profile::activate(&profiles(), &root);
-    let mut tool_windows = vec![project_tool_window(root.clone()), problems_tool_window()];
+    let excluded: Vec<String> = EXCLUDED
+        .iter()
+        .chain(&contributions.excluded_dirs)
+        .map(|s| s.to_string())
+        .collect();
+    let mut tool_windows = vec![
+        project_tool_window(root.clone(), excluded.clone()),
+        problems_tool_window(),
+    ];
     tool_windows.extend(contributions.tool_windows);
     let highlighters = contributions.highlighters;
     let mut tree = WidgetTree::new();
@@ -125,6 +135,7 @@ fn main() {
     );
     wb.add_profile_work(contributions.actions, contributions.tasks);
     wb.set_language_servers(contributions.language_servers);
+    wb.set_excluded(excluded);
     wb.set_grammars(contributions.grammars);
     wb.profiles = active;
     for file in paths.iter().filter(|p| p.is_file()) {

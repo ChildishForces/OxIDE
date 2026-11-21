@@ -57,6 +57,13 @@ fn semantic_tokens_decode_relative_positions() {
 }
 
 #[test]
+fn uris_round_trip_to_paths() {
+    let p = Path::new("/tmp/My Project/src/naïve.rs");
+    assert_eq!(uri_to_path(&path_to_uri(p)).as_deref(), Some(p));
+    assert_eq!(uri_to_path("untitled:1"), None);
+}
+
+#[test]
 fn uris_are_percent_encoded() {
     assert_eq!(
         path_to_uri(Path::new("/a/b c/ü.rs")),
@@ -83,7 +90,11 @@ fn rust_analyzer_diagnostics_and_completion() {
     let file = root.join("src/routes/todos.rs");
     let text = std::fs::read_to_string(&file).unwrap();
     let uri = path_to_uri(&file);
-    let settings = json!({ "cachePriming": { "enable": true }, "checkOnSave": false });
+    let settings = json!({
+        "cachePriming": { "enable": true },
+        "checkOnSave": false,
+        "workspace": { "symbol": { "search": { "kind": "all_symbols" } } },
+    });
     let client = LspClient::spawn("rust-analyzer", &root, settings, || {}).unwrap();
     client.did_open(&uri, "rust", 0, &text);
 
@@ -119,6 +130,36 @@ fn rust_analyzer_diagnostics_and_completion() {
         })
         .is_some(),
         "server became quiescent"
+    );
+
+    // Workspace symbols: a struct and a function, with locations.
+    let sent = Instant::now();
+    let id = client.workspace_symbols("Todo");
+    let Some(LspEvent::WorkspaceSymbols { symbols, .. }) =
+        wait(&mut |e| matches!(e, LspEvent::WorkspaceSymbols { id: i, .. } if *i == id))
+    else {
+        panic!("workspace symbols answered");
+    };
+    let todo = symbols
+        .iter()
+        .find(|s| s.name == "Todo" && s.kind == 23)
+        .unwrap_or_else(|| panic!("struct Todo: {symbols:?}"));
+    assert!(todo.uri.ends_with("models.rs"), "{todo:?}");
+    assert!(todo.range.is_some());
+    let id = client.workspace_symbols("router");
+    let Some(LspEvent::WorkspaceSymbols { symbols, ms, .. }) =
+        wait(&mut |e| matches!(e, LspEvent::WorkspaceSymbols { id: i, .. } if *i == id))
+    else {
+        panic!("workspace symbols answered");
+    };
+    assert!(
+        symbols.iter().any(|s| s.name == "router" && s.kind == 12),
+        "functions too: {symbols:?}"
+    );
+    eprintln!(
+        "workspace symbols: {} for `router` in {ms:.1} ms (first {:.1} ms)",
+        symbols.len(),
+        sent.elapsed().as_secs_f32() * 1000.0
     );
 
     // Semantic tokens, decoded to absolute positions and named by the

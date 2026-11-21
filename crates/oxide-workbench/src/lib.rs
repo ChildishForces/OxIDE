@@ -21,6 +21,7 @@ mod analysis;
 mod completion;
 mod editors;
 pub mod profile;
+mod search;
 mod semantic;
 mod stripe;
 mod syntax;
@@ -35,7 +36,8 @@ use oxide_ui::kit::taffy::{
     AlignItems, Dimension, FlexDirection, LengthPercentage, LengthPercentageAuto, Style,
 };
 use oxide_ui::kit::widgets::{
-    Axis, Label, Panel, Side, SplitOptions, is_pane_visible, set_pane_visible, split,
+    Axis, FindActionEntry, Label, Panel, SearchScope, Side, SplitOptions, is_pane_visible,
+    set_pane_visible, split,
 };
 use oxide_ui::kit::{
     Action, ActionRegistry, Keymap, MenuBar, MenuItem, WidgetId, WidgetTree, WindowDelegate,
@@ -157,6 +159,8 @@ pub struct Workbench {
     analysis: Analysis,
     /// Syntax highlighting for open documents (D-077).
     syntax: Syntax,
+    /// Search Everywhere (D-081).
+    search: search::Search,
 }
 
 fn column(grow: bool) -> Style {
@@ -207,6 +211,7 @@ impl Workbench {
         tool_windows: Vec<ToolWindow>,
         highlighter_for: HighlighterFor,
     ) -> Self {
+        let root_dir_for_search = root_dir.clone();
         let root = tree.add(Panel::new(column(false)).background(theme::BG));
         tree.set_root(root);
         let main = tree.add_child(
@@ -386,6 +391,7 @@ impl Workbench {
             profiles: Vec::new(),
             analysis: Analysis::new(Vec::new()),
             syntax: Syntax::new(Vec::new()),
+            search: search::Search::new(root_dir_for_search),
         };
         for action in to_open {
             wb.show_tool_window(tree, &action, false);
@@ -454,11 +460,54 @@ impl Workbench {
         self.tasks.extend(tasks.into_iter().map(|t| (t, None)));
     }
 
+    /// Folder names left out of search (and, in the app, the project
+    /// view): generic ones plus profiles' (D-081).
+    pub fn set_excluded(&mut self, dirs: Vec<String>) {
+        self.search.set_excluded(dirs);
+    }
+
+    /// Answer Search Everywhere and act on a choice.
+    fn run_search(&mut self, tree: &mut WidgetTree) {
+        match self.search.poll(tree, &mut self.analysis) {
+            Some(search::Chosen::File(path)) => {
+                self.open_and_focus(tree, &path, None);
+            }
+            Some(search::Chosen::Position(path, line, col)) => {
+                self.open_and_focus(tree, &path, Some((line, col)));
+            }
+            None => {}
+        }
+    }
+
+    /// Open `path` in a tab, focus it, and put the caret at an LSP position.
+    fn open_and_focus(&mut self, tree: &mut WidgetTree, path: &Path, at: Option<(u32, u32)>) {
+        match self.open(tree, path) {
+            Ok(i) => {
+                let editor = self.editors.docs[i].editor;
+                if let Some((line, col)) = at
+                    && let Some(e) = tree.get_mut_quiet::<EditorView>(editor)
+                {
+                    e.go_to(line, col);
+                }
+                tree.set_focus(Some(editor));
+                let f = tree.frame(editor);
+                tree.invalidate(f);
+            }
+            Err(e) => set_label(
+                tree,
+                self.status_left,
+                format!("Can't open {}: {e}", path.display()),
+            ),
+        }
+    }
+
     /// Start tasks once a waker exists, then apply their results.
     fn run_tasks(&mut self, tree: &mut WidgetTree, waker: Option<Waker>) {
         if self.waker.is_none()
             && let Some(w) = waker
         {
+            let sw = w.clone();
+            self.search.start(std::sync::Arc::new(move || sw.wake()));
             for (t, _) in &mut self.tasks {
                 t.start(w.clone());
             }
@@ -717,7 +766,15 @@ impl WindowDelegate for Workbench {
     fn validate_action(&self, action: &Action) -> bool {
         self.find_tool_window(action).is_some()
             || self.profile_actions.iter().any(|(a, _, _)| a == action)
-            || [HIDE_ALL_TOOL_WINDOWS, actions::SAVE_ALL].contains(action)
+            || [
+                HIDE_ALL_TOOL_WINDOWS,
+                actions::SAVE_ALL,
+                actions::SEARCH_EVERYWHERE,
+                actions::GOTO_FILE,
+                actions::GOTO_CLASS,
+                actions::GOTO_SYMBOL,
+            ]
+            .contains(action)
             || ([CLOSE_TAB, NEXT_TAB, PREVIOUS_TAB].contains(action)
                 && !self.editors.docs.is_empty())
     }
@@ -742,8 +799,31 @@ impl WindowDelegate for Workbench {
             }
         }
         self.run_analysis(tree);
+        self.run_search(tree);
         self.editors.sync_modified(tree);
         self.update_status(tree);
+    }
+
+    fn search_everywhere(
+        &mut self,
+        tree: &mut WidgetTree,
+        cx: &mut Cx,
+        scope: SearchScope,
+        actions: Vec<FindActionEntry>,
+        restore_focus: Option<WidgetId>,
+    ) -> bool {
+        // The open editors, the active one last (it's where you are).
+        let mut recent: Vec<PathBuf> = self.editors.docs.iter().map(|d| d.path.clone()).collect();
+        if let Some(a) = self.editors.selected
+            && a < recent.len()
+        {
+            let active = recent.remove(a);
+            recent.push(active);
+        }
+        recent.reverse();
+        self.search
+            .open(tree, scope, actions, recent, cx.size.0, restore_focus);
+        true
     }
 
     /// IntelliJ saves when you switch to another app ("Save files when
@@ -764,6 +844,7 @@ impl WindowDelegate for Workbench {
         self.analysis.poll(tree);
         self.apply_semantic(tree);
         self.syntax.poll(tree);
+        self.run_search(tree);
         self.update_status(tree);
     }
 }

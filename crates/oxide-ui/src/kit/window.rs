@@ -10,8 +10,9 @@ use oxide_render::{Color, Quad, Rect};
 use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
 
 use super::menu::NativeMenu;
-use super::widgets::find_action;
-use super::{Action, ActionRegistry, Event, Keymap, Keystroke, MenuBar, WidgetTree};
+use super::widgets::find_action::{self, FindActionEntry};
+use super::widgets::search_popup::SearchScope;
+use super::{Action, ActionRegistry, Event, Keymap, Keystroke, MenuBar, WidgetId, WidgetTree};
 use crate::host::{Cx, PaintCx, View};
 
 /// App-level hooks: the window's delegate / controller.
@@ -66,6 +67,66 @@ pub trait WindowDelegate: 'static {
     fn will_exit(&mut self, tree: &mut WidgetTree) {
         let _ = tree;
     }
+
+    /// Open Search Everywhere on `scope`'s tab (⇧⇧, ⇧⌘O, ⌘O, ⌥⌘O, and
+    /// ⇧⌘A for Actions; D-081). `actions` are Find Action's entries,
+    /// validated before the popup takes focus; `restore_focus` is where
+    /// focus goes back to. Return true if opened; otherwise ⇧⌘A shows the
+    /// plain Find Action popup.
+    fn search_everywhere(
+        &mut self,
+        tree: &mut WidgetTree,
+        cx: &mut Cx,
+        scope: SearchScope,
+        actions: Vec<FindActionEntry>,
+        restore_focus: Option<WidgetId>,
+    ) -> bool {
+        let _ = (tree, cx, scope, actions, restore_focus);
+        false
+    }
+}
+
+/// ⇧⇧: Shift pressed and released alone, twice within [`DoubleShift::GAP`]
+/// (IntelliJ's Search Everywhere). Any other key or a click in between
+/// cancels it.
+#[derive(Default)]
+pub(crate) struct DoubleShift {
+    down_at: Option<Instant>,
+    clean: bool,
+    last_tap: Option<Instant>,
+}
+
+impl DoubleShift {
+    const GAP: Duration = Duration::from_millis(400);
+
+    /// Shift went down or up. True on the second tap.
+    pub(crate) fn shift(&mut self, pressed: bool, now: Instant) -> bool {
+        if pressed {
+            self.down_at = Some(now);
+            self.clean = true;
+            return false;
+        }
+        let tap = self.clean && self.down_at.is_some_and(|d| now - d < Self::GAP);
+        self.down_at = None;
+        self.clean = false;
+        if !tap {
+            self.last_tap = None;
+            return false;
+        }
+        match self.last_tap.take() {
+            Some(t) if now - t < Self::GAP => true,
+            _ => {
+                self.last_tap = Some(now);
+                false
+            }
+        }
+    }
+
+    /// Any other key or a click.
+    pub(crate) fn other(&mut self) {
+        self.clean = false;
+        self.last_tap = None;
+    }
 }
 
 impl WindowDelegate for () {}
@@ -95,6 +156,7 @@ pub struct KitWindow<D: WindowDelegate = ()> {
     pub repaints: Vec<(Instant, Option<Vec<Rect>>)>,
     /// `OXIDE_BENCH_ACTIONS`: performs actions every frame and profiles.
     bench: Option<ActionBench>,
+    double_shift: DoubleShift,
 }
 
 /// `OXIDE_BENCH_ACTIONS=moveRight,moveLeft OXIDE_BENCH_SECS=5`: perform
@@ -155,6 +217,7 @@ impl<D: WindowDelegate> KitWindow<D> {
             ime_rect: None,
             repaints: Vec::new(),
             bench: ActionBench::from_env(),
+            double_shift: DoubleShift::default(),
         }
     }
 
@@ -188,14 +251,37 @@ impl<D: WindowDelegate> KitWindow<D> {
                 self.flash_repaints = !self.flash_repaints;
                 true
             }
-            // ⇧⌘A: entries are validated against the current focus, before
-            // the popup takes it.
-            "ide.findAction" => {
+            // ⇧⌘A and Search Everywhere: entries are validated against the
+            // current focus, before the popup takes it.
+            "ide.findAction"
+            | "ide.searchEverywhere"
+            | "ide.gotoFile"
+            | "ide.gotoClass"
+            | "ide.gotoSymbol" => {
+                let scope = match action.as_str() {
+                    "ide.findAction" => SearchScope::Actions,
+                    "ide.gotoFile" => SearchScope::Files,
+                    "ide.gotoClass" => SearchScope::Classes,
+                    "ide.gotoSymbol" => SearchScope::Symbols,
+                    _ => SearchScope::All,
+                };
                 let restore = self.tree.focused();
                 let entries =
                     find_action::entries(&self.registry, &self.keymap, |a| self.validate_action(a));
-                find_action::open(&mut self.tree, entries, cx.size.0, restore);
-                true
+                if self.delegate.search_everywhere(
+                    &mut self.tree,
+                    cx,
+                    scope,
+                    entries.clone(),
+                    restore,
+                ) {
+                    true
+                } else if scope == SearchScope::Actions {
+                    find_action::open(&mut self.tree, entries, cx.size.0, restore);
+                    true
+                } else {
+                    false
+                }
             }
             _ => false,
         };
@@ -335,6 +421,25 @@ impl<D: WindowDelegate> View for KitWindow<D> {
                 WindowEvent::ModifiersChanged(m) => eprintln!("raw modifiers {:?}", m.state()),
                 _ => {}
             }
+        }
+        // ⇧⇧ (D-081).
+        match event {
+            WindowEvent::KeyboardInput { event: key, .. } if !key.repeat => {
+                use winit::keyboard::{Key, NamedKey};
+                if key.logical_key == Key::Named(NamedKey::Shift) {
+                    let pressed = key.state == ElementState::Pressed;
+                    if self.double_shift.shift(pressed, Instant::now()) {
+                        let action = super::actions::SEARCH_EVERYWHERE;
+                        let handled = self.perform_action(cx, &action);
+                        self.after_event(cx, handled);
+                        return;
+                    }
+                } else if key.state == ElementState::Pressed {
+                    self.double_shift.other();
+                }
+            }
+            WindowEvent::MouseInput { .. } => self.double_shift.other(),
+            _ => {}
         }
         let handled = match event {
             WindowEvent::ModifiersChanged(m) => {
@@ -552,5 +657,44 @@ impl<D: WindowDelegate> KitWindow<D> {
         if handled || self.tree.has_damage() {
             cx.request_redraw();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn double_shift_needs_two_clean_quick_taps() {
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+        let mut d = DoubleShift::default();
+        assert!(!d.shift(true, ms(0)));
+        assert!(!d.shift(false, ms(80)));
+        assert!(!d.shift(true, ms(200)));
+        assert!(d.shift(false, ms(260)), "second tap");
+
+        // Too slow between taps.
+        let mut d = DoubleShift::default();
+        d.shift(true, ms(0));
+        d.shift(false, ms(80));
+        d.shift(true, ms(600));
+        assert!(!d.shift(false, ms(650)));
+
+        // Shift held for typing a capital: not a tap.
+        let mut d = DoubleShift::default();
+        d.shift(true, ms(0));
+        d.other();
+        d.shift(false, ms(100));
+        d.shift(true, ms(150));
+        assert!(!d.shift(false, ms(200)));
+
+        // A key between the taps cancels.
+        let mut d = DoubleShift::default();
+        d.shift(true, ms(0));
+        d.shift(false, ms(50));
+        d.other();
+        d.shift(true, ms(100));
+        assert!(!d.shift(false, ms(150)));
     }
 }
