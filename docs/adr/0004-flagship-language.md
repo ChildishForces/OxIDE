@@ -64,6 +64,8 @@ It fits the architecture already built, keeps the product pure Rust, gives us an
 
 ## Consequences (if A)
 
+> **Superseded in part by D-065 (Chris):** rust-analyzer runs **out of process, over LSP** (the user's rustup binary), not embedded via `ra_ap_*`. A crash mustn't take down the IDE, and weekly `ra_ap` breakage isn't worth it. Measured over LSP on a typical Axum service: completion ~1–3 ms, diagnostics <1 ms while typing. An `ra_ap` helper process comes back only if a deep feature needs the semantic model. The in-process plan below is kept for the record.
+
 - **Phase 0 exit spike:** embed `ra_ap_ide` in `editor-spike` on the analysis thread. Measure:
   - load time for this workspace;
   - completion latency;

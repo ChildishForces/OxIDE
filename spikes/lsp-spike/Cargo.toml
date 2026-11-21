@@ -1,0 +1,11 @@
+[package]
+name = "lsp-spike"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# Stock rust-analyzer over LSP (D-065): the same scenario as ra-spike.
+[dependencies]
+serde_json = "1"

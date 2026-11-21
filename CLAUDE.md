@@ -30,7 +30,8 @@ These rules apply to anyone (human or agent) working in this repo.
 - **Porting from IntelliJ CE (Apache-2.0) or `intellij-rust` (MIT) is allowed.** Keep their license and NOTICE text with the ported code and mark it as modified.
 - **Pure Rust.** A C/C++ dependency (e.g. Skia) needs a decision entry first. Platform bindings (objc2, etc.) are fine. Native Linux menus (GTK/KDE via muda) are approved (D-057).
 - **macOS first, cross-platform by construction** (D-003). Only add dependencies that also support Windows and Linux. Put platform-specific code behind `cfg` in a `platform` module, with no-ops elsewhere.
-- **MSRV is 1.92** for the workspace. Exceptions: `spikes/plugin-spike` needs 1.97 (wasmtime) and `spikes/ra-spike` needs 1.98 (`ra_ap_*` track the latest stable; Rust-mode crates will too).
+- **MSRV is 1.92** for the workspace. Exceptions: `spikes/plugin-spike` needs 1.97 (wasmtime) and `spikes/ra-spike` needs 1.98 (`ra_ap_*` track the latest stable).
+- **rust-analyzer runs out of process, over LSP** (the user's rustup binary; D-065). Don't add `ra_ap_*` to product crates.
 
 ## Repository layout
 

@@ -738,6 +738,38 @@ The result is **0 differing pixels of 3.6M**. Damage was 4 rects covering **4.5%
     4. **Rust 1.98 MSRV and a 41 s clean build** for the `ra_ap_*` tree.
   - **Recommendation:** in-process, behind a narrow internal boundary (an "analysis backend" trait used by the editor). If crashes or memory become a problem, the backend can move into an OxIDE helper process speaking our own protocol. That keeps benefits 1, 2 and 4, unlike falling back to plain LSP. LSP stays the route for other languages (PLAN §2.6).
 
+### D-065 · rust-analyzer runs out of process, over LSP; an `ra_ap` helper only if a deep feature needs it (user; supersedes D-064's recommendation)
+- **Decision (Chris):** don't embed rust-analyzer. A crash in it must not take down the IDE, and the weekly breaking `ra_ap_*` releases aren't worth absorbing. Run the **stock `rust-analyzer` binary** (the user's rustup component) **over LSP now**. Consider an OxIDE helper process embedding `ra_ap_*` (our own protocol, still crash-isolated) **later, only if a specific deep feature needs rust-analyzer's semantic model** beyond LSP and its extensions.
+- **Measured: is a separate process fast enough?** `spikes/lsp-spike` is a minimal LSP client (hand-written JSON-RPC over stdio). It replays `ra-spike`'s scenario on `fixtures/axum-service` with the same settings: priming on, `checkOnSave` off, experimental diagnostics off. rust-analyzer 1.98.0 (2026-08-18), three runs:
+
+  | | In-process (`ra-spike`, `ra_ap` 0.0.358) | Over LSP (`lsp-spike`) |
+  |---|---|---|
+  | Ready (loaded + primed) | 0.4 s + 1.7 s ≈ 2.1 s | 2.60–2.62 s (spawn + initialize 27 ms) |
+  | First diagnostics for the open file | 28–30 ms | 164–167 ms (pull, right after quiescent) |
+  | Diagnostics, warm | 0.07 ms | 0.17–0.18 ms (87 B response) |
+  | Completion, cold / warm | 17–21 / 4.0–4.5 ms | 28.5–29 / 1.12–1.17 ms (28 items, 11.3 KB JSON) |
+  | First edit: completion / diagnostics | 6.9–7.1 / 21 ms | 44–47 / 3.8–4.1 ms |
+  | Later edits: completion / diagnostics | 5.6–7.9 / 0.4–2.1 ms | 2.4–3.1 / 0.3–0.4 ms |
+  | Sending an edit (full text, ~1.5 KB) | 0.01–0.05 ms (apply) | 0.01 ms |
+  | Memory | ~950 MB (in our process) | 1036–1071 MB (rust-analyzer's process) |
+
+- **Conclusion: Chris is right.** For editing, the process boundary costs nothing we can measure. Steady-state completion and diagnostics are *faster* over LSP here.
+  - The comparison isn't purely about the boundary: it's a different rust-analyzer build (rustup's 1.98 release vs `ra_ap` 0.0.358 built by us) and a different default config. I didn't investigate why rustup's binary is faster.
+  - **Two slower spots:**
+    - the **first keystroke after idle**: completion 44–47 ms, against 7 ms in-process. The server applies the change and recomputes before answering; that's 5–6 frames at 120 Hz, once;
+    - the **first diagnostics** after the server goes quiescent: 165 ms.
+
+    Neither blocks typing as long as requests are asynchronous (they will be).
+- **What this means:**
+  - the editor talks to an **"analysis backend" interface**. The first implementation is an LSP client (async, off the UI thread, with cancellation via `$/cancelRequest` and versioned documents), which other languages need anyway (PLAN §2.6);
+  - rust-analyzer's LSP extensions (structural search and replace, expand macro, view syntax tree/HIR, runnables, …) are available through the same client;
+  - IntelliJ-grade inspections and refactorings beyond what LSP and those extensions offer are deferred. When one needs rust-analyzer's semantic model, we revisit the `ra_ap` helper process (ADR 0004's port of intellij-rust depends on this);
+  - `ra-spike` stays as the in-process baseline; `lsp-spike` is the reference client.
+- **Revisit:**
+  - first-keystroke latency: send `didChange` as incremental edits, and avoid requesting completion on the first keystroke before the server has applied it;
+  - memory when several language servers run at once;
+  - Windows (pipes, process lifetime).
+
 ---
 
 ## Plugins (spike 5)
@@ -877,8 +909,9 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - [x] Tool-window slide during 120 Hz scrolling over 100k lines (PLAN §2.7): CPU p99 ~1.5 ms, 1–2 compositor drops / 30 s (D-060)
 - [x] Flagship-language decision: Rust, as the first ecosystem mode (ADR 0004, D-062, user)
 - [x] rust-analyzer (`ra_ap_ide`) in-process spike: fast (diagnostics ~1 ms warm, 5–10 ms after an edit), salsa shared, 3.5 GB on this repo (D-063)
-- [ ] rust-analyzer in `editor-spike`: real squiggles/completion on the analysis thread, background priming (D-063)
-- [ ] rust-analyzer memory: LRU, priming scope, measure on a mid-size project (D-063)
+- [x] rust-analyzer over LSP measured: as fast as in-process for editing (D-065, user)
+- [ ] LSP client as the editor's analysis backend in `editor-spike` (rust-analyzer on the Axum fixture) (D-065)
+- [x] rust-analyzer memory on a typical project: ~1 GB (D-064, D-065)
 - [ ] Later (Chris, D-062): ecosystem-mode system (an ADR, Phase 1)
 - [ ] Later (Chris, D-061): design system + public component API for plugins (an ADR)
 - [x] Native menu bar from actions with muda (D-057, user)
