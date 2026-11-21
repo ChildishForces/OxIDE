@@ -14,6 +14,9 @@ pub use find_action::{FindAction, FindActionEntry};
 pub use list::{ListView, ROW_HEIGHT};
 pub use popup::{OnAccept, POPUP_ROW, Popup, PopupItem, PopupList};
 pub use scroll::{Document, ScrollView, scroll_view};
-pub use split::{is_leading_visible, set_leading_visible, split_view};
+pub use split::{
+    Axis, Side, SplitOptions, is_leading_visible, is_pane_visible, set_leading_visible,
+    set_pane_visible, split, split_view,
+};
 pub use text_field::TextField;
 pub use toggle::Toggle;

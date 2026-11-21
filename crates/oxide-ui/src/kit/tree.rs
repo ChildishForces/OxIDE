@@ -24,6 +24,8 @@ struct Node {
     layout: taffy::NodeId,
     /// Window coordinates, logical px.
     frame: Rect,
+    /// `NSView.isHidden`: takes no space, isn't drawn, hit or focusable.
+    hidden: bool,
 }
 
 struct Overlay {
@@ -180,6 +182,7 @@ impl WidgetTree {
             children: Vec::new(),
             layout,
             frame: Rect::default(),
+            hidden: false,
         });
         self.needs_layout = true;
         self.a11y_dirty = true;
@@ -234,6 +237,47 @@ impl WidgetTree {
     /// Re-run layout before the next paint.
     pub fn set_needs_layout(&mut self) {
         self.needs_layout = true;
+    }
+
+    /// Hide or show a widget and its subtree (`NSView.isHidden`). A hidden
+    /// widget takes no space in layout, isn't drawn or hit-tested, is
+    /// skipped by the key-view loop and accessibility, and gives up focus.
+    pub fn set_hidden(&mut self, id: WidgetId, hidden: bool) {
+        let Some(node) = self.node_mut(id) else {
+            return;
+        };
+        if node.hidden == hidden {
+            return;
+        }
+        node.hidden = hidden;
+        let frame = node.frame;
+        // Its area repaints whichever way it goes; layout moves the rest.
+        self.invalidate(frame);
+        self.needs_layout = true;
+        self.a11y_dirty = true;
+        if hidden
+            && let Some(f) = self.focus
+            && self.is_descendant_or_self(f, id)
+        {
+            self.set_focus(None);
+        }
+    }
+
+    pub fn is_hidden(&self, id: WidgetId) -> bool {
+        self.node(id).is_some_and(|n| n.hidden)
+    }
+
+    /// Whether `id` is `ancestor` or inside it.
+    pub fn is_descendant_or_self(&self, mut id: WidgetId, ancestor: WidgetId) -> bool {
+        loop {
+            if id == ancestor {
+                return true;
+            }
+            match self.parent(id) {
+                Some(p) => id = p,
+                None => return false,
+            }
+        }
     }
 
     pub fn set_root(&mut self, root: WidgetId) {
@@ -612,7 +656,11 @@ impl WidgetTree {
             if let Some(node) = &mut slot.node
                 && let Some(w) = &node.widget
             {
-                let _ = self.taffy.set_style(node.layout, w.style());
+                let mut style = w.style();
+                if node.hidden {
+                    style.display = taffy::Display::None;
+                }
+                let _ = self.taffy.set_style(node.layout, style);
             }
         }
         // The root fills the window node, whatever its own size says.
@@ -733,6 +781,9 @@ impl WidgetTree {
 
     fn hit_node(&mut self, id: WidgetId, pos: (f32, f32)) -> Option<WidgetId> {
         let node = self.node(id)?;
+        if node.hidden {
+            return None;
+        }
         let frame = node.frame;
         let clips = node.widget.as_ref().is_none_or(|w| w.clips_to_bounds());
         if clips && !contains(&frame, pos) {
@@ -1024,6 +1075,9 @@ impl WidgetTree {
             let mut stack = vec![root];
             while let Some(id) = stack.pop() {
                 let node = self.node(id).unwrap();
+                if node.hidden {
+                    continue;
+                }
                 if node.widget.as_ref().is_some_and(|w| w.accepts_focus()) {
                     order.push(id);
                 }
@@ -1216,6 +1270,9 @@ impl WidgetTree {
         let Some(node) = self.node_mut(id) else {
             return;
         };
+        if node.hidden {
+            return;
+        }
         let frame = node.frame;
         let Some(mut widget) = node.widget.take() else {
             return;
@@ -1329,6 +1386,10 @@ impl WidgetTree {
         let Some(mut widget) = node.widget.take() else {
             return;
         };
+        let children: Vec<WidgetId> = children
+            .into_iter()
+            .filter(|&c| !self.is_hidden(c))
+            .collect();
         let mut ak = accesskit::Node::new(Role::GenericContainer);
         let mut cx = AccessCx {
             node: &mut ak,
@@ -1814,5 +1875,53 @@ mod tests {
             .find(|(id, _)| *id == f.root.node_id())
             .unwrap();
         assert_eq!(root.1.children(), &[f.a.node_id(), f.b.node_id()]);
+    }
+
+    #[test]
+    fn hidden_widgets_take_no_space_and_are_skipped() {
+        use crate::kit::widgets::{Panel, TextField};
+        let mut t = WidgetTree::new();
+        let root = t.add(Panel::new(taffy::Style {
+            flex_direction: taffy::FlexDirection::Column,
+            ..Default::default()
+        }));
+        t.set_root(root);
+        let row = |h: f32| {
+            Panel::new(taffy::Style {
+                size: taffy::Size {
+                    width: taffy::Dimension::percent(1.0),
+                    height: taffy::Dimension::length(h),
+                },
+                flex_shrink: 0.0,
+                ..Default::default()
+            })
+        };
+        let a = t.add_child(root, row(50.0));
+        let field = t.add_child(a, TextField::new("in a"));
+        let b = t.add_child(root, row(30.0));
+        let mut text = TextSystem::new();
+        t.layout((200.0, 200.0), 1.0, &mut text);
+        assert_eq!(t.frame(b).y, 50.0);
+        t.set_focus(Some(field));
+        assert_eq!(t.focused(), Some(field));
+
+        t.set_hidden(a, true);
+        t.layout((200.0, 200.0), 1.0, &mut text);
+        assert_eq!(t.frame(b).y, 0.0, "b moved up: a takes no space");
+        assert_eq!(t.focused(), None, "focus left the hidden subtree");
+        assert_ne!(t.hit_test((10.0, 10.0)), Some(field));
+        t.focus_next(false);
+        assert_ne!(t.focused(), Some(field), "skipped by the key-view loop");
+        let update = t.accessibility("w");
+        assert!(
+            update
+                .nodes
+                .iter()
+                .all(|(id, _)| *id != a.node_id() && *id != field.node_id())
+        );
+
+        t.set_hidden(a, false);
+        t.layout((200.0, 200.0), 1.0, &mut text);
+        assert_eq!(t.frame(b).y, 50.0, "back in place");
     }
 }

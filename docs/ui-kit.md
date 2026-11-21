@@ -10,6 +10,7 @@
 | `setNeedsDisplay:` / `setNeedsDisplayInRect:` | `cx.set_needs_display()` / `cx.set_needs_display_in(rect)` |
 | `scrollRect:by:` | `cx.scroll_rect(rect, dx, dy)`: move drawn pixels, repaint only the exposed strip (D-050) |
 | SwiftUI `View` / `@State` / `NSHostingView` | `kit::view`: `Component::body`, `cx.state(..)`, `hosting(..)`; see §7 (ADR 0003) |
+| `NSView.isHidden` | `tree.set_hidden(id, true)`: no space in layout, not drawn, hit, focusable or in accessibility; gives up focus (D-073) |
 | `NSScrollView` + document view | `widgets::scroll_view(tree, parent, style)` → `(ScrollView, Document)`; see §6.1 (D-056) |
 | `setNeedsLayout:` + Auto Layout | `cx.set_needs_layout()` + taffy flexbox/grid via `Widget::style()` |
 | `intrinsicContentSize` | `Widget::measure()` |
@@ -149,7 +150,7 @@ Every widget becomes an AccessKit node, with bounds and children filled in autom
 | `Button` | Hover, pressed and focus ring; Space/Enter; `on_click` |
 | `TextField` | `TextInput` with IME preedit; the caret blink repaints only the field |
 | `ListView` | Virtualized; selection, hover and keyboard navigation repaint single rows |
-| `split_view` | Draggable 1 px divider with a 6 px grab strip (`hit_slop`); `set_leading_visible(tree, split, visible, animated)` slides the leading pane (a tool window) in or out over 180 ms, ease-out, in whole device px (D-060) |
+| `split` / `split_view` | Horizontal or vertical (`Axis`); one side (`Side::Leading`/`Trailing`) has a size and collapses: `set_pane_visible(tree, split, visible, animated)` slides it in or out over 180 ms, ease-out, in whole device px (D-060, D-073). Draggable 1 px divider with a 6 px grab strip |
 | `Popup` + `PopupList` | Overlay panel with a shadow (`overdraw`) and a keyboard-driven list; used for code completion |
 | `FindAction` | ⇧⌘A popup: fuzzy search over the action registry, shortcuts, greyed unavailable entries (D-055) |
 | `Toggle` | Checkbox; click/Space; only the box repaints (D-058) |

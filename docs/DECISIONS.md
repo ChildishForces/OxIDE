@@ -1046,6 +1046,17 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Exception to "pure Rust":** the tree-sitter runtime and built-in grammars are C (MIT), confined to the syntax layer (a new `oxide-syntax` crate).
 - **First step:** a spike measuring parse and incremental re-parse time, highlight latency per keystroke, memory and WASM-grammar load time, on large Rust and TypeScript files.
 
+### D-073 · Kit groundwork for the workbench: hidden widgets; split views in both directions
+- **`WidgetTree::set_hidden`** (`NSView.isHidden`): a hidden widget gets `Display::None` in layout, so it takes no space, and its subtree isn't drawn, hit-tested, put in the key-view loop or exposed to accessibility. Focus inside it is dropped; its area is repainted. Editor tabs use it: one editor per tab, only the selected one shown.
+- **`split(tree, parent, leading, trailing, SplitOptions { axis, sized, size, min, max_fraction })`:**
+  - horizontal or vertical;
+  - either side can be the sized, collapsible pane, so bottom and right tool-window areas work like the left one;
+  - the flexible side is wrapped to fill the rest;
+  - `set_pane_visible` / `is_pane_visible` animate as before. `split_view` and `set_leading_visible` remain as wrappers.
+- **Verified:**
+  - unit tests: a hidden subtree takes no space, loses focus, isn't hit or tabbed to and is absent from accessibility; a vertical split sizes, collapses and restores its bottom pane; the existing slide test is unchanged;
+  - all `--verify-partial` runs are pixel-exact.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
