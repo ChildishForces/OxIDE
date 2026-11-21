@@ -32,7 +32,7 @@ fn named(doc: &SyntaxDoc, rope: &Rope, row: usize) -> Vec<(String, String)> {
 fn highlights_rust_with_standard_capture_names() {
     let src = "/// Docs.\npub fn list(&self, q: &Query) -> Vec<Todo> {\n    let s = \"hi\\n\"; // note\n    MAX_ITEMS + 42\n}\n";
     let rope = Rope::from_str(src);
-    let doc = SyntaxDoc::new(rust(), &rope);
+    let doc = SyntaxDoc::new(rust(), &Languages::none(), &rope);
     let l1 = named(&doc, &rope, 1);
     assert!(l1.contains(&("pub".into(), "keyword".into())), "{l1:?}");
     assert!(l1.contains(&("fn".into(), "keyword".into())));
@@ -78,7 +78,7 @@ fn incremental_edits_highlight_like_a_fresh_parse() {
         oxide_text::Buffer::new("fn main() {\n    let x = 1;\n}\n\nfn other() -> u32 { 2 }\n");
     b.track_changes();
     let g = rust();
-    let mut doc = SyntaxDoc::new(g.clone(), b.rope());
+    let mut doc = SyntaxDoc::new(g.clone(), &Languages::none(), b.rope());
     // Open a block comment that swallows everything after it, then more
     // edits, including undo.
     b.set_caret(b.line_col_to_char(1, 4), false);
@@ -93,7 +93,7 @@ fn incremental_edits_highlight_like_a_fresh_parse() {
     b.backspace();
     assert!(b.undo());
     doc.edit(&b.take_changes(), b.rope());
-    let fresh = SyntaxDoc::new(g, b.rope());
+    let fresh = SyntaxDoc::new(g, &Languages::none(), b.rope());
     let all = 0..b.rope().len_lines();
     assert_eq!(
         doc.highlight_lines(b.rope(), all.clone()),
@@ -114,7 +114,7 @@ fn measure_parse_edit_and_viewport_highlight() {
         let mut b = oxide_text::Buffer::new(&text);
         b.track_changes();
         let t = Instant::now();
-        let mut doc = SyntaxDoc::new(rust(), b.rope());
+        let mut doc = SyntaxDoc::new(rust(), &Languages::none(), b.rope());
         let parse_ms = t.elapsed().as_secs_f64() * 1e3;
         // Type one character in the middle, five times.
         let mid = b.line_count() / 2;
@@ -147,17 +147,17 @@ fn the_service_parses_off_thread_and_local_edits_stay_aligned() {
     use std::sync::mpsc::channel;
     use std::time::Duration;
     let (woke_tx, woke) = channel();
-    let service = SyntaxService::new(move || {
+    let service = SyntaxService::new(Languages::none(), move || {
         let _ = woke_tx.send(());
     });
     let g = rust();
     let mut b = oxide_text::Buffer::new("fn main() {\n    let s = \"a\";\n}\n");
     b.track_changes();
-    let mut doc = DocSyntax::new(g.clone());
+    let mut doc = DocSyntax::new(g.clone(), Languages::none());
     service.open(1, g.clone(), b.rope().clone(), b.version);
     woke.recv_timeout(Duration::from_secs(5)).unwrap();
     for p in service.results() {
-        assert!(doc.parsed(p.version, p.tree));
+        assert!(doc.parsed(p.version, p.tree, p.injections));
     }
     assert!(doc.ready());
 
@@ -172,28 +172,391 @@ fn the_service_parses_off_thread_and_local_edits_stay_aligned() {
     b.insert("x");
     let c2 = b.take_changes();
     doc.edited(b.version, &c2);
-    let fresh = SyntaxDoc::new(g.clone(), b.rope());
+    let fresh = SyntaxDoc::new(g.clone(), &Languages::none(), b.rope());
     let all = 0..b.rope().len_lines();
     // Before any new parse: edited old tree; then the first parse arrives
     // (older than the text) and the pending edit is re-applied.
     woke.recv_timeout(Duration::from_secs(5)).unwrap();
     for p in service.results() {
         assert_eq!(p.version, mid_version);
-        doc.parsed(p.version, p.tree);
+        doc.parsed(p.version, p.tree, p.injections);
     }
     service.edit(1, b.version, c2, b.rope().clone());
     woke.recv_timeout(Duration::from_secs(5)).unwrap();
     for p in service.results() {
-        doc.parsed(p.version, p.tree);
+        doc.parsed(p.version, p.tree, p.injections);
     }
     assert_eq!(
         doc.highlight_lines(b.rope(), all.clone()),
         fresh.highlight_lines(b.rope(), all)
     );
     // An out-of-date parse is refused.
-    let stale = SyntaxDoc::new(g, &Rope::from_str("fn x() {}"))
+    let stale = SyntaxDoc::new(g, &Languages::none(), &Rope::from_str("fn x() {}"))
         .tree
         .clone()
         .unwrap();
-    assert!(!doc.parsed(0, stale));
+    assert!(!doc.parsed(0, stale, Vec::new()));
+}
+
+// Injections (D-080). The Rust profile ships the same query.
+const RUST_INJECTIONS: &str = r#"
+((macro_invocation (token_tree) @injection.content)
+ (#set! injection.language "rust")
+ (#set! injection.include-children))
+((line_comment doc: (doc_comment) @injection.content)
+ (#set! injection.language "markdown")
+ (#set! injection.combined))
+((block_comment doc: (doc_comment) @injection.content)
+ (#set! injection.language "markdown"))
+"#;
+
+fn languages() -> (Arc<Grammar>, Languages) {
+    let rust = Arc::new(
+        Arc::try_unwrap(rust())
+            .ok()
+            .unwrap()
+            .with_injections(RUST_INJECTIONS)
+            .unwrap(),
+    );
+    let md = Arc::new(
+        Grammar::new(
+            "markdown",
+            tree_sitter_md::LANGUAGE.into(),
+            tree_sitter_md::HIGHLIGHT_QUERY_BLOCK,
+        )
+        .unwrap()
+        .with_injections(&tree_sitter_md::INJECTION_QUERY_BLOCK.replace(
+            r#"(#set! injection.language "markdown_inline"))"#,
+            r#"(#set! injection.language "markdown_inline")
+ (#set! injection.include-unnamed-children))"#,
+        ))
+        .unwrap(),
+    );
+    let inline = Arc::new(
+        Grammar::new(
+            "markdown_inline",
+            tree_sitter_md::INLINE_LANGUAGE.into(),
+            tree_sitter_md::HIGHLIGHT_QUERY_INLINE,
+        )
+        .unwrap(),
+    );
+    let r = rust.clone();
+    let langs = Languages::new(move |name| match name {
+        "rust" | "rs" => Some(r.clone()),
+        "markdown" => Some(md.clone()),
+        "markdown_inline" => Some(inline.clone()),
+        _ => None,
+    });
+    (rust, langs)
+}
+
+/// (text, grammar name, capture) for every injected span on `row`.
+fn injected(doc: &SyntaxDoc, rope: &Rope, row: usize) -> Vec<(String, String, String)> {
+    let line = rope.line(row).to_string();
+    doc.highlight_layers(rope, row..row + 1)
+        .into_iter()
+        .skip(1)
+        .flat_map(|l| {
+            let names = l.grammar.capture_names().to_vec();
+            let g = l.grammar.name.to_string();
+            l.rows[0]
+                .iter()
+                .map(|s| {
+                    (
+                        line[s.bytes.clone()].to_string(),
+                        g.clone(),
+                        names[s.capture as usize].to_string(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+#[test]
+fn doc_comments_are_markdown_and_macros_are_code() {
+    let (rust, langs) = languages();
+    let src = "/// Uses **bold** and `code`.\n/// # Heading\nfn x() {\n    println!(\"{}\", total(1));\n}\n\n/// Another block.\nfn y() {}\n";
+    let rope = Rope::from_str(src);
+    let doc = SyntaxDoc::new(rust, &langs, &rope);
+    // Two doc blocks (rows 0–1 and 6) are separate Markdown documents.
+    let md: Vec<_> = doc
+        .injections()
+        .iter()
+        .filter(|i| i.grammar.name == "markdown")
+        .map(|i| (i.ranges.len(), i.ranges[0].start_point.row))
+        .collect();
+    assert_eq!(md, vec![(2, 0), (1, 6)], "combined per block");
+    let row0 = injected(&doc, &rope, 0);
+    assert!(
+        row0.contains(&(
+            "**bold**".into(),
+            "markdown_inline".into(),
+            "text.strong".into()
+        )) || row0
+            .iter()
+            .any(|(t, g, c)| t.contains("bold") && g == "markdown_inline" && c == "text.strong"),
+        "{row0:?}"
+    );
+    assert!(
+        row0.iter()
+            .any(|(t, _, c)| t.contains("code") && c == "text.literal"),
+        "{row0:?}"
+    );
+    // Only the doc text: never the `///` marker.
+    assert!(row0.iter().all(|(t, _, _)| !t.contains("///")), "{row0:?}");
+    let row1 = injected(&doc, &rope, 1);
+    assert!(
+        row1.iter()
+            .any(|(t, _, c)| t.contains("Heading") && c == "text.title"),
+        "{row1:?}"
+    );
+    // Code inside a macro call is parsed as Rust.
+    let row3 = injected(&doc, &rope, 3);
+    assert!(
+        row3.iter()
+            .any(|(t, g, c)| t == "total" && g == "rust" && c.starts_with("function")),
+        "{row3:?}"
+    );
+}
+
+#[test]
+fn edits_keep_injections_like_a_fresh_parse() {
+    let (rust, langs) = languages();
+    let mut b = oxide_text::Buffer::new(
+        "/// Plain text.\n/// More.\nfn x() {\n    vec![a(1)];\n}\n\n/// Far away.\nfn z() {}\n",
+    );
+    b.track_changes();
+    let mut doc = SyntaxDoc::new(rust.clone(), &langs, b.rope());
+    let far = |doc: &SyntaxDoc| {
+        doc.injections()
+            .iter()
+            .find(|i| i.ranges[0].start_point.row == 6)
+            .map(|i| i.tree.root_node().id())
+    };
+    let before = far(&doc);
+    // Make a word bold, open a code span, and type in the macro.
+    for (row, col, text) in [
+        (0, 4, "**"),
+        (0, 15, "**"),
+        (1, 4, "`x` "),
+        (3, 9, "b(2), "),
+    ] {
+        b.set_caret(b.line_col_to_char(row, col), false);
+        b.insert(text);
+        doc.edit(&b.take_changes(), b.rope());
+    }
+    let fresh = SyntaxDoc::new(rust, &langs, b.rope());
+    for row in 0..b.line_count() {
+        assert_eq!(
+            injected(&doc, b.rope(), row),
+            injected(&fresh, b.rope(), row),
+            "row {row}: {:?}",
+            b.rope().line(row).to_string()
+        );
+    }
+    assert!(
+        injected(&doc, b.rope(), 0)
+            .iter()
+            .any(|(_, _, c)| c == "text.strong")
+    );
+    // The untouched block kept its tree.
+    assert_eq!(far(&doc), before, "not re-parsed");
+    // Move every layer down two rows (lazily), then edit inside the moved
+    // far block: its pending move is applied first.
+    b.set_caret(0, false);
+    b.insert("\n\n");
+    doc.edit(&b.take_changes(), b.rope());
+    let row = (0..b.line_count())
+        .find(|&r| b.rope().line(r).to_string().contains("Far away"))
+        .unwrap();
+    b.set_caret(b.line_col_to_char(row, 4), false);
+    b.insert("*very* ");
+    doc.edit(&b.take_changes(), b.rope());
+    let fresh = SyntaxDoc::new(doc.grammar.clone(), &langs, b.rope());
+    for row in 0..b.line_count() {
+        assert_eq!(
+            injected(&doc, b.rope(), row),
+            injected(&fresh, b.rope(), row),
+            "after moves, row {row}: {:?}",
+            b.rope().line(row).to_string()
+        );
+    }
+    assert!(
+        injected(&doc, b.rope(), row)
+            .iter()
+            .any(|(t, _, c)| t.contains("very") && c == "text.emphasis"),
+        "{:?}",
+        injected(&doc, b.rope(), row)
+    );
+}
+
+#[test]
+fn measure_injections() {
+    let (rust, langs) = languages();
+    let base = include_str!("lib.rs");
+    for &target_lines in &[10_000usize, 100_000] {
+        let mut text = String::new();
+        while text.lines().count() < target_lines {
+            text.push_str(base);
+        }
+        let mut b = oxide_text::Buffer::new(&text);
+        b.track_changes();
+        let t = Instant::now();
+        let plain = SyntaxDoc::new(rust.clone(), &Languages::none(), b.rope());
+        let plain_ms = t.elapsed().as_secs_f64() * 1e3;
+        drop(plain);
+        let t = Instant::now();
+        let mut doc = SyntaxDoc::new(rust.clone(), &langs, b.rope());
+        let parse_ms = t.elapsed().as_secs_f64() * 1e3;
+        let count = doc.injections().len();
+        // Type into a doc comment in the middle, five times.
+        let mid = (b.line_count() / 2..b.line_count())
+            .find(|&r| b.rope().line(r).to_string().trim_start().starts_with("///"))
+            .unwrap();
+        let col = b.line_len(mid);
+        b.set_caret(b.line_col_to_char(mid, col), false);
+        let mut edit_ms = Vec::new();
+        for _ in 0..5 {
+            b.insert("x");
+            let t = Instant::now();
+            doc.edit(&b.take_changes(), b.rope());
+            edit_ms.push(t.elapsed().as_secs_f64() * 1e3);
+        }
+        // The UI side shifts every layer after a local edit near the top.
+        let mut layers_copy = doc.injections().to_vec();
+        let e = InputEdit {
+            start_byte: 10,
+            old_end_byte: 10,
+            new_end_byte: 11,
+            start_position: Point { row: 0, column: 10 },
+            old_end_position: Point { row: 0, column: 10 },
+            new_end_position: Point { row: 0, column: 11 },
+        };
+        let t = Instant::now();
+        for i in &mut layers_copy {
+            i.edit(&e);
+        }
+        let shift_ms = t.elapsed().as_secs_f64() * 1e3;
+        eprintln!(
+            "  shifting {} layers on the UI thread: {shift_ms:.2} ms",
+            layers_copy.len()
+        );
+        let t = Instant::now();
+        let layers = doc.highlight_layers(b.rope(), mid..mid + 60);
+        let view_ms = t.elapsed().as_secs_f64() * 1e3;
+        let max_edit = edit_ms.iter().cloned().fold(0.0, f64::max);
+        eprintln!(
+            "{:>7} lines: parse {plain_ms:6.1} ms, with {count} injections {parse_ms:6.1} ms · keystroke max {max_edit:5.2} ms · highlight 60 rows {view_ms:5.2} ms ({} layers)",
+            b.line_count(),
+            layers.len()
+        );
+        if !cfg!(debug_assertions) {
+            assert!(max_edit < 50.0 && view_ms < 20.0);
+        }
+    }
+}
+
+/// (layer grammar, row, text, capture) for every injected span.
+fn all_injected(
+    layers: Vec<Layer>,
+    rope: &Rope,
+    first: usize,
+) -> Vec<(String, usize, String, String)> {
+    let mut out = Vec::new();
+    for l in layers.into_iter().skip(1) {
+        let names = l.grammar.capture_names().to_vec();
+        for (i, row) in l.rows.iter().enumerate() {
+            let line = rope.line(first + i).to_string();
+            for s in row {
+                out.push((
+                    l.grammar.name.to_string(),
+                    first + i,
+                    line[s.bytes.clone()].to_string(),
+                    names[s.capture as usize].to_string(),
+                ));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+#[test]
+fn the_ui_side_keeps_injections_aligned_while_parses_are_in_flight() {
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+    let (rust, langs) = languages();
+    let (woke_tx, woke) = channel();
+    let service = SyntaxService::new(langs.clone(), move || {
+        let _ = woke_tx.send(());
+    });
+    let mut b = oxide_text::Buffer::new(
+        "/// Some *docs*.\nfn a() {\n    vec![b(1)];\n}\n/// More `code`.\nfn c() {}\n",
+    );
+    b.track_changes();
+    let mut doc = DocSyntax::new(rust.clone(), langs.clone());
+    let (tree, injections) = doc.parse_now(b.rope(), b.version).unwrap();
+    service.adopt(1, rust.clone(), tree, injections);
+    woke.recv_timeout(Duration::from_secs(5)).unwrap(); // the adopt
+    assert!(service.results().is_empty());
+    // Edits before, inside and between layers, applied locally first.
+    let mut versions = Vec::new();
+    for (row, col, text) in [(0, 0, "\n"), (1, 9, "**"), (3, 9, "x, "), (2, 0, "// ")] {
+        b.set_caret(b.line_col_to_char(row, col), false);
+        b.insert(text);
+        let c = b.take_changes();
+        doc.edited(b.version, &c);
+        versions.push((b.version, c, b.rope().clone()));
+    }
+    let all = 0..b.line_count();
+    let fresh = SyntaxDoc::new(rust, &langs, b.rope());
+    let want = all_injected(fresh.highlight_layers(b.rope(), all.clone()), b.rope(), 0);
+    // Before any parse returns, moved layers already match a fresh parse.
+    // (The row typed into shows the edited old tree until its re-parse.)
+    let moved = |v: Vec<(String, usize, String, String)>| -> Vec<_> {
+        v.into_iter().filter(|(_, row, _, _)| *row != 3).collect()
+    };
+    assert_eq!(
+        moved(all_injected(
+            doc.highlight_layers(b.rope(), all.clone()),
+            b.rope(),
+            0
+        )),
+        moved(want.clone())
+    );
+    // Then the parses arrive, one per edit, older than the text. With all
+    // but the last in, the macro (row 3) is only moved by the pending edit
+    // (row 2): it matches too.
+    let n = versions.len();
+    for (k, (v, c, rope)) in versions.into_iter().enumerate() {
+        service.edit(1, v, c, rope);
+        woke.recv_timeout(Duration::from_secs(5)).unwrap();
+        for p in service.results() {
+            doc.parsed(p.version, p.tree, p.injections);
+        }
+        if k == n - 2 {
+            let rows = |v: Vec<(String, usize, String, String)>| -> Vec<_> {
+                v.into_iter().filter(|(_, row, _, _)| *row == 3).collect()
+            };
+            assert_eq!(
+                rows(all_injected(
+                    doc.highlight_layers(b.rope(), all.clone()),
+                    b.rope(),
+                    0
+                )),
+                rows(want.clone()),
+                "one parse behind"
+            );
+        }
+    }
+    assert_eq!(
+        all_injected(doc.highlight_layers(b.rope(), all.clone()), b.rope(), 0),
+        want
+    );
+    assert!(
+        want.iter().any(|(g, _, t, c)| g == "markdown_inline"
+            && t.contains("docs")
+            && c == "text.emphasis")
+    );
 }

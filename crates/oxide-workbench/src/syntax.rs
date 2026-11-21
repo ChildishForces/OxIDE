@@ -6,8 +6,11 @@
 //! coloured on the first frame; bigger ones parse on the syntax thread.
 //! When a background parse lands, only the rows it changed are repainted.
 //!
-//! Semantic tokens from the document's language server (D-078,
-//! `semantic.rs`) are painted over the grammar's colours.
+//! Injected languages (D-080: Markdown in doc comments, code in macros)
+//! are layers from `oxide-syntax`, painted over the document's own; the
+//! grammars they need are found by name among the contributions. Semantic
+//! tokens from the document's language server (D-078, `semantic.rs`) are
+//! painted over all of them.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -17,14 +20,16 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use oxide_editor::{EditorView, LineStyles, SpanStyle};
-use oxide_syntax::{DocSyntax, Grammar, Rope, SyntaxService};
+use std::sync::OnceLock;
+
+use oxide_syntax::{DocSyntax, Grammar, Languages, Rope, SyntaxService};
 use oxide_text::TextChange;
 use oxide_ui::Waker;
 use oxide_ui::kit::{WidgetId, WidgetTree};
 
 use crate::profile::GrammarContribution;
 use crate::semantic::{self, Rows};
-use crate::syntax_theme::{Highlight, capture_style};
+use crate::syntax_theme::Highlight;
 
 /// Files up to this many lines are parsed on the UI thread when they open
 /// (~20 ms or less), so they're coloured on the first frame. Bigger ones
@@ -39,22 +44,14 @@ struct Styles {
 }
 
 impl Styles {
-    /// The grammar's styles for `rows`.
+    /// The grammar's styles for `rows`, with injected layers painted
+    /// over (each keeps the colour below where it has none).
     fn grammar(&self, rope: &Rope, rows: Range<usize>) -> Rows {
         let Some(syntax) = &self.syntax else {
             return vec![Vec::new(); rows.len()];
         };
-        let syntax = syntax.borrow();
-        let names = syntax.grammar().capture_names();
-        syntax
-            .highlight_lines(rope, rows)
-            .into_iter()
-            .map(|line| {
-                line.into_iter()
-                    .filter_map(|s| capture_style(names[s.capture as usize]).map(|h| (s.bytes, h)))
-                    .collect()
-            })
-            .collect()
+        let layers = syntax.borrow().highlight_layers(rope, rows.clone());
+        crate::syntax_theme::layer_styles(layers, rows.len())
     }
 }
 
@@ -83,10 +80,33 @@ struct Doc {
     semantic: Rc<RefCell<Rows>>,
 }
 
+/// A contributed grammar, loaded the first time it's needed (on any
+/// thread: injections are resolved on the syntax thread).
+struct Entry {
+    names: Vec<&'static str>,
+    extensions: Vec<&'static str>,
+    make: fn() -> Result<Grammar, String>,
+    loaded: OnceLock<Option<Arc<Grammar>>>,
+}
+
+impl Entry {
+    fn get(&self) -> Option<Arc<Grammar>> {
+        self.loaded
+            .get_or_init(|| match (self.make)() {
+                Ok(g) => Some(Arc::new(g)),
+                Err(e) => {
+                    eprintln!("grammar failed to load: {e}");
+                    None
+                }
+            })
+            .clone()
+    }
+}
+
 pub struct Syntax {
-    contributions: Vec<GrammarContribution>,
-    /// Loaded grammars by contribution index.
-    loaded: HashMap<usize, Option<Arc<Grammar>>>,
+    grammars: Arc<Vec<Entry>>,
+    /// Finds grammars by injection language name.
+    languages: Languages,
     service: Option<SyntaxService>,
     docs: HashMap<WidgetId, Doc>,
     next_id: u64,
@@ -98,9 +118,26 @@ pub struct Syntax {
 
 impl Syntax {
     pub fn new(contributions: Vec<GrammarContribution>) -> Self {
+        let grammars: Arc<Vec<Entry>> = Arc::new(
+            contributions
+                .into_iter()
+                .map(|c| Entry {
+                    names: c.names,
+                    extensions: c.extensions,
+                    make: c.make,
+                    loaded: OnceLock::new(),
+                })
+                .collect(),
+        );
+        let all = grammars.clone();
+        let languages = Languages::new(move |name| {
+            all.iter()
+                .find(|e| e.names.iter().any(|n| n.eq_ignore_ascii_case(name)))?
+                .get()
+        });
         Self {
-            contributions,
-            loaded: HashMap::new(),
+            grammars,
+            languages,
             service: None,
             docs: HashMap::new(),
             next_id: 1,
@@ -109,23 +146,12 @@ impl Syntax {
         }
     }
 
-    fn grammar_for(&mut self, path: &Path) -> Option<Arc<Grammar>> {
+    fn grammar_for(&self, path: &Path) -> Option<Arc<Grammar>> {
         let ext = path.extension()?.to_str()?;
-        let i = self
-            .contributions
+        self.grammars
             .iter()
-            .position(|c| c.extensions.contains(&ext))?;
-        let make = self.contributions[i].make;
-        self.loaded
-            .entry(i)
-            .or_insert_with(|| match make() {
-                Ok(g) => Some(Arc::new(g)),
-                Err(e) => {
-                    eprintln!("grammar failed to load: {e}");
-                    None
-                }
-            })
-            .clone()
+            .find(|e| e.extensions.contains(&ext))?
+            .get()
     }
 
     /// Each frame: open new documents, send edits, adopt finished parses.
@@ -154,17 +180,18 @@ impl Syntax {
             };
             let parse = grammar.map(|grammar| {
                 let w = waker.clone();
+                let languages = self.languages.clone();
                 let service = self
                     .service
-                    .get_or_insert_with(|| SyntaxService::new(move || w.wake()));
+                    .get_or_insert_with(|| SyntaxService::new(languages, move || w.wake()));
                 let doc_id = self.next_id;
                 self.next_id += 1;
-                let mut syntax = DocSyntax::new(grammar.clone());
+                let mut syntax = DocSyntax::new(grammar.clone(), self.languages.clone());
                 let rope = editor.buffer.rope().clone();
                 if rope.len_lines() <= PARSE_NOW_LINES
-                    && let Some(tree) = syntax.parse_now(&rope, editor.buffer.version)
+                    && let Some((tree, injections)) = syntax.parse_now(&rope, editor.buffer.version)
                 {
-                    service.adopt(doc_id, grammar, tree);
+                    service.adopt(doc_id, grammar, tree, injections);
                 } else {
                     service.open(doc_id, grammar, rope, editor.buffer.version);
                 }
@@ -212,7 +239,7 @@ impl Syntax {
             }) else {
                 continue;
             };
-            if syntax.borrow_mut().parsed(p.version, p.tree) {
+            if syntax.borrow_mut().parsed(p.version, p.tree, p.injections) {
                 self.last_parse_ms = Some(p.ms);
                 if let Some(e) = tree.get_mut_quiet::<EditorView>(editor_id) {
                     let r = e.rows_rect(p.rows.clone());

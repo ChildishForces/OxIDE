@@ -46,6 +46,7 @@ These rules apply to anyone (human or agent) working in this repo.
 - **The editor pulls styles** (colour, bold, italic, underline, strikethrough) for the rows it draws (`LineStyles`); a finished parse repaints only the rows it changed.
 - **Layers merge, they don't replace:** grammar, then injections, then semantic tokens. A capture whose style has no colour keeps the colour below it (`Highlight::over`).
 - **Highlight queries are curated per profile** (standard `.scm`, upstream credited), and the **first** pattern that captures a node wins (tree-sitter-highlight's rule): put specific patterns before generic ones.
+- **Injections are layers** (D-080): a grammar's `injections.scm` (tree-sitter conventions plus Helix's `include-unnamed-children`) yields injected trees parsed on the syntax thread. A keystroke re-matches only the region around the edit and re-parses only layers whose text changed. Layers after an edit move lazily (no `Tree::edit` on the UI thread for thousands of layers); highlight through `Injection::delta`. Grammars name the languages they answer to (`GrammarContribution::names`).
 - **Capture names map to theme colours** in the workbench (`syntax_theme`), falling back by prefix.
 
 ### Language servers (`oxide-lsp`, D-068)

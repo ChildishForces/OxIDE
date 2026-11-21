@@ -101,6 +101,8 @@ Profiles contribute grammars (`GrammarContribution`: extensions, plus a loader f
 - **feeds each frame's edits** (the same drained change log the language server gets) to the document's tree with `Tree::edit` at once, and to the syntax thread for a re-parse;
 - **adopts each finished parse** and repaints only the rows it changed.
 
+**Injections** (D-080): a grammar may bring an `injections.scm`. The Rust profile's injects Markdown into doc comments (one document per block of `///` lines, markers excluded) and Rust into macro bodies, and its Markdown grammar injects inline Markdown and fenced code blocks by their info string. Grammars are found by name (`GrammarContribution::names`), loaded lazily on whichever thread needs them first. `oxide-syntax` parses injected layers on the syntax thread and returns them with each parse. `highlight_layers` gives the document's own spans plus one layer per (grammar, depth), and `syntax_theme::layer_styles` paints them in order, keeping the colour below where a style has none.
+
 Capture names map to Darcula colours in `syntax_theme` (`keyword`, `string`, `comment`, `comment.documentation`, `function`, `function.method`, `function.macro`, `type`, `constant`, `property`, `attribute`, `lifetime`, `error`, …), falling back by prefix.
 
 ### Semantic tokens (D-078)

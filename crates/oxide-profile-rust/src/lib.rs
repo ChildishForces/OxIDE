@@ -50,10 +50,26 @@ impl LanguageProfile for RustProfile {
         let list: Rc<Cell<Option<WidgetId>>> = Rc::default();
         let slot = list.clone();
         Contributions {
-            grammars: vec![GrammarContribution {
-                extensions: vec!["rs"],
-                make: rust_grammar,
-            }],
+            grammars: vec![
+                GrammarContribution {
+                    names: vec!["rust", "rs"],
+                    extensions: vec!["rs"],
+                    make: rust_grammar,
+                },
+                // rustdoc is Markdown. Until a profile-independent home
+                // for common languages exists, the Rust profile brings
+                // Markdown (doc comments, README.md) (D-080).
+                GrammarContribution {
+                    names: vec!["markdown", "md"],
+                    extensions: vec!["md"],
+                    make: markdown_grammar,
+                },
+                GrammarContribution {
+                    names: vec!["markdown_inline"],
+                    extensions: vec![],
+                    make: markdown_inline_grammar,
+                },
+            ],
             highlighters: Vec::new(),
             language_servers: vec![LanguageServer {
                 language_id: "rust",
@@ -135,6 +151,8 @@ pub fn cargo_root(file: &Path) -> Option<PathBuf> {
 /// The highlights query: tree-sitter-rust's, curated for OxIDE (see the
 /// header of `queries/highlights.scm`; MIT, licence alongside).
 pub const RUST_HIGHLIGHTS: &str = include_str!("../queries/highlights.scm");
+pub const RUST_INJECTIONS: &str = include_str!("../queries/injections.scm");
+const MARKDOWN_INJECTIONS: &str = include_str!("../queries/markdown/injections.scm");
 
 /// rust-analyzer's semantic token types (beyond LSP's standard ones) as
 /// highlight captures. Punctuation and operator subtypes keep the
@@ -161,7 +179,25 @@ fn semantic_capture(ty: &str, modifiers: &[&str]) -> Option<&'static str> {
 }
 
 fn rust_grammar() -> Result<oxide_syntax::Grammar, String> {
-    oxide_syntax::Grammar::new("Rust", tree_sitter_rust::LANGUAGE.into(), RUST_HIGHLIGHTS)
+    oxide_syntax::Grammar::new("Rust", tree_sitter_rust::LANGUAGE.into(), RUST_HIGHLIGHTS)?
+        .with_injections(RUST_INJECTIONS)
+}
+
+fn markdown_grammar() -> Result<oxide_syntax::Grammar, String> {
+    oxide_syntax::Grammar::new(
+        "markdown",
+        tree_sitter_md::LANGUAGE.into(),
+        tree_sitter_md::HIGHLIGHT_QUERY_BLOCK,
+    )?
+    .with_injections(MARKDOWN_INJECTIONS)
+}
+
+fn markdown_inline_grammar() -> Result<oxide_syntax::Grammar, String> {
+    oxide_syntax::Grammar::new(
+        "markdown_inline",
+        tree_sitter_md::INLINE_LANGUAGE.into(),
+        tree_sitter_md::HIGHLIGHT_QUERY_INLINE,
+    )
 }
 
 /// The interim line highlighter (kept for the editor spike).
@@ -374,7 +410,11 @@ mod highlight_tests {
     /// (text, capture) for each span on `row` of `src`.
     fn spans(src: &str, row: usize) -> Vec<(String, String)> {
         let rope = oxide_syntax::Rope::from_str(src);
-        let doc = SyntaxDoc::new(std::sync::Arc::new(rust_grammar().unwrap()), &rope);
+        let doc = SyntaxDoc::new(
+            std::sync::Arc::new(rust_grammar().unwrap()),
+            &oxide_syntax::Languages::none(),
+            &rope,
+        );
         let line = rope.line(row).to_string();
         doc.highlight_lines(&rope, row..row + 1)[0]
             .iter()
@@ -385,6 +425,69 @@ mod highlight_tests {
                 )
             })
             .collect()
+    }
+
+    /// The profile's grammars, found by name as the workbench finds them.
+    fn languages() -> oxide_syntax::Languages {
+        let grammars: Vec<_> = RustProfile
+            .activate(std::path::Path::new("."))
+            .grammars
+            .into_iter()
+            .map(|g| (g.names, std::sync::Arc::new((g.make)().unwrap())))
+            .collect();
+        oxide_syntax::Languages::new(move |name| {
+            grammars
+                .iter()
+                .find(|(names, _)| names.contains(&name))
+                .map(|(_, g)| g.clone())
+        })
+    }
+
+    #[test]
+    fn doc_comments_are_markdown_through_the_profile() {
+        let src = "/// Returns **all** items, see [`Todo`].
+///
+/// ```
+/// let n = list().len();
+/// ```
+fn list() -> Vec<Todo> { vec![] }
+";
+        let rope = oxide_syntax::Rope::from_str(src);
+        let langs = languages();
+        let rust = langs.get("rust").unwrap();
+        let doc = SyntaxDoc::new(rust, &langs, &rope);
+        let names: Vec<_> = doc.injections().iter().map(|i| i.grammar.name).collect();
+        assert!(
+            names.contains(&"markdown") && names.contains(&"markdown_inline"),
+            "{names:?}"
+        );
+        let layers = doc.highlight_layers(&rope, 0..1);
+        let line = rope.line(0).to_string();
+        let captured: Vec<(String, String)> = layers
+            .iter()
+            .flat_map(|l| {
+                let n = l.grammar.capture_names();
+                l.rows[0]
+                    .iter()
+                    .map(|s| {
+                        (
+                            line[s.bytes.clone()].to_string(),
+                            n[s.capture as usize].to_string(),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        assert!(
+            captured.contains(&("all".into(), "text.strong".into())),
+            "{captured:?}"
+        );
+        assert!(
+            captured
+                .iter()
+                .any(|(t, c)| t.contains("Todo") && c == "text.literal"),
+            "{captured:?}"
+        );
     }
 
     #[test]

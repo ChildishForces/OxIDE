@@ -57,6 +57,31 @@ impl Highlight {
     }
 }
 
+/// Styles for rows from highlight layers (the document's grammar first,
+/// then injections): each layer painted over the ones before, keeping
+/// their colour where it has none (D-080).
+pub fn layer_styles(
+    layers: Vec<oxide_syntax::Layer>,
+    rows: usize,
+) -> Vec<Vec<(std::ops::Range<usize>, Highlight)>> {
+    let mut out = vec![Vec::new(); rows];
+    for (n, layer) in layers.into_iter().enumerate() {
+        let names = layer.grammar.capture_names();
+        for (line, spans) in out.iter_mut().zip(layer.rows) {
+            let styled: Vec<_> = spans
+                .into_iter()
+                .filter_map(|s| capture_style(names[s.capture as usize]).map(|h| (s.bytes, h)))
+                .collect();
+            *line = if n == 0 {
+                styled
+            } else {
+                crate::semantic::overlay(line, &styled, |below, top| top.over(below))
+            };
+        }
+    }
+    out
+}
+
 /// The capture's colour, if it has its own.
 pub fn capture_color(name: &str) -> Option<Color> {
     capture_style(name).and_then(|h| h.color)
@@ -126,6 +151,27 @@ fn exact(name: &str) -> Option<Option<Highlight>> {
             underline: true,
             ..Highlight::default()
         }),
+        // The same in nvim's older names (tree-sitter-md's queries).
+        "text.title" => Some(Highlight {
+            bold: true,
+            ..Highlight::default()
+        }),
+        "text.emphasis" => Some(Highlight {
+            italic: true,
+            ..Highlight::default()
+        }),
+        "text.strong" => Some(Highlight {
+            bold: true,
+            ..Highlight::default()
+        }),
+        "text.literal" => c(0xa9b7c6),
+        "text.uri" => c(0x287bde),
+        "text.reference" => Some(Highlight {
+            underline: true,
+            ..Highlight::default()
+        }),
+        "string.escape" => Some(Highlight::color(theme::KEYWORD)),
+        "punctuation.special" => Some(Highlight::color(theme::KEYWORD)),
         "punctuation" | "operator" | "variable" | "variable.parameter" | "module" | "markup"
         | "none" => None,
         _ => return None,

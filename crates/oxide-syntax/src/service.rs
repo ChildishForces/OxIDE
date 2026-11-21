@@ -19,7 +19,7 @@ use oxide_text::TextChange;
 use ropey::Rope;
 use tree_sitter::Tree;
 
-use crate::{Grammar, Span, SyntaxDoc};
+use crate::{Grammar, Injection, Languages, Layer, Span, SyntaxDoc};
 
 /// A document's id, chosen by the caller.
 pub type DocId = u64;
@@ -31,11 +31,12 @@ enum Job {
         rope: Rope,
         version: u64,
     },
-    /// Already parsed on the caller's side: adopt the tree.
+    /// Already parsed on the caller's side: adopt the parse.
     Adopt {
         doc: DocId,
         grammar: Arc<Grammar>,
         tree: Tree,
+        injections: Vec<Injection>,
     },
     Edit {
         doc: DocId,
@@ -53,6 +54,7 @@ pub struct Parsed {
     pub doc: DocId,
     pub version: u64,
     pub tree: Tree,
+    pub injections: Vec<Injection>,
     /// Rows whose highlighting may have changed.
     pub rows: Range<usize>,
     pub ms: f32,
@@ -66,7 +68,8 @@ pub struct SyntaxService {
 
 impl SyntaxService {
     /// Start the thread. `wake` is called (on it) when a parse finishes.
-    pub fn new(wake: impl Fn() + Send + 'static) -> Self {
+    /// `languages` resolves injected languages.
+    pub fn new(languages: Languages, wake: impl Fn() + Send + 'static) -> Self {
         let (jobs, job_rx) = channel::<Job>();
         let (done, results) = channel();
         std::thread::Builder::new()
@@ -88,7 +91,7 @@ impl SyntaxService {
                                 version,
                             } => {
                                 let t = std::time::Instant::now();
-                                let d = SyntaxDoc::new(grammar, &rope);
+                                let d = SyntaxDoc::new(grammar, &languages, &rope);
                                 let rows = 0..rope.len_lines();
                                 if let Some(tree) = d.tree.clone() {
                                     let ms = t.elapsed().as_secs_f32() * 1000.0;
@@ -96,6 +99,7 @@ impl SyntaxService {
                                         doc,
                                         version,
                                         tree,
+                                        injections: d.injections.clone(),
                                         rows,
                                         ms,
                                     });
@@ -103,8 +107,16 @@ impl SyntaxService {
                                 docs.insert(doc, d);
                                 pending.remove(&doc);
                             }
-                            Job::Adopt { doc, grammar, tree } => {
-                                docs.insert(doc, SyntaxDoc::with_tree(grammar, tree));
+                            Job::Adopt {
+                                doc,
+                                grammar,
+                                tree,
+                                injections,
+                            } => {
+                                docs.insert(
+                                    doc,
+                                    SyntaxDoc::with_tree(grammar, &languages, tree, injections),
+                                );
                                 pending.remove(&doc);
                             }
                             Job::Edit {
@@ -140,6 +152,7 @@ impl SyntaxService {
                                 doc,
                                 version,
                                 tree,
+                                injections: d.injections.clone(),
                                 rows,
                                 ms,
                             });
@@ -162,8 +175,13 @@ impl SyntaxService {
     }
 
     /// Register a document parsed by the caller (see [`DocSyntax::parse_now`]).
-    pub fn adopt(&self, doc: DocId, grammar: Arc<Grammar>, tree: Tree) {
-        let _ = self.jobs.send(Job::Adopt { doc, grammar, tree });
+    pub fn adopt(&self, doc: DocId, grammar: Arc<Grammar>, tree: Tree, injections: Vec<Injection>) {
+        let _ = self.jobs.send(Job::Adopt {
+            doc,
+            grammar,
+            tree,
+            injections,
+        });
     }
 
     pub fn edit(&self, doc: DocId, version: u64, changes: Vec<TextChange>, rope: Rope) {
@@ -188,18 +206,23 @@ impl SyntaxService {
 /// The UI thread's view of one document's syntax.
 pub struct DocSyntax {
     grammar: Arc<Grammar>,
+    languages: Languages,
     /// The latest tree, with local edits since its parse applied.
     tree: Option<Tree>,
+    /// Its injections, likewise.
+    injections: Vec<Injection>,
     tree_version: u64,
     /// Edits made after `tree_version`, to re-apply to an older parse.
     pending: Vec<(u64, Vec<TextChange>)>,
 }
 
 impl DocSyntax {
-    pub fn new(grammar: Arc<Grammar>) -> Self {
+    pub fn new(grammar: Arc<Grammar>, languages: Languages) -> Self {
         Self {
             grammar,
+            languages,
             tree: None,
+            injections: Vec::new(),
             tree_version: 0,
             pending: Vec::new(),
         }
@@ -209,15 +232,22 @@ impl DocSyntax {
         &self.grammar
     }
 
-    /// Parse right now, on this thread, and return the tree (to hand to
-    /// the service with [`SyntaxService::adopt`]). For small files on open:
-    /// colours on the first frame instead of a flash of plain text.
-    pub fn parse_now(&mut self, rope: &Rope, version: u64) -> Option<Tree> {
-        let doc = SyntaxDoc::new(self.grammar.clone(), rope);
+    /// Parse right now, on this thread, and return the tree and
+    /// injections (to hand to the service with [`SyntaxService::adopt`]).
+    /// For small files on open: colours on the first frame instead of a
+    /// flash of plain text.
+    pub fn parse_now(&mut self, rope: &Rope, version: u64) -> Option<(Tree, Vec<Injection>)> {
+        let doc = SyntaxDoc::new(self.grammar.clone(), &self.languages, rope);
         let tree = doc.tree?;
         self.tree = Some(tree.clone());
+        self.injections = doc.injections.clone();
         self.tree_version = version;
-        Some(tree)
+        Some((tree, doc.injections))
+    }
+
+    /// The injected layers, as of the latest parse plus local edits.
+    pub fn injections(&self) -> &[Injection] {
+        &self.injections
     }
 
     /// Whether a tree has arrived yet.
@@ -230,24 +260,33 @@ impl DocSyntax {
     pub fn edited(&mut self, version: u64, changes: &[TextChange]) {
         if let Some(tree) = &mut self.tree {
             for c in changes {
-                tree.edit(&crate::input_edit(c));
+                let e = crate::input_edit(c);
+                tree.edit(&e);
+                for i in &mut self.injections {
+                    i.edit(&e);
+                }
             }
         }
         self.pending.push((version, changes.to_vec()));
     }
 
     /// A parse arrived. Returns false if it's older than one already held.
-    pub fn parsed(&mut self, version: u64, mut tree: Tree) -> bool {
+    pub fn parsed(&mut self, version: u64, mut tree: Tree, mut injections: Vec<Injection>) -> bool {
         if self.tree.is_some() && version < self.tree_version {
             return false;
         }
         self.pending.retain(|(v, _)| *v > version);
         for (_, changes) in &self.pending {
             for c in changes {
-                tree.edit(&crate::input_edit(c));
+                let e = crate::input_edit(c);
+                tree.edit(&e);
+                for i in &mut injections {
+                    i.edit(&e);
+                }
             }
         }
         self.tree = Some(tree);
+        self.injections = injections;
         self.tree_version = version;
         true
     }
@@ -257,6 +296,14 @@ impl DocSyntax {
         match &self.tree {
             Some(tree) => crate::highlight(&self.grammar, tree, rope, rows),
             None => vec![Vec::new(); rows.len()],
+        }
+    }
+
+    /// Highlight layers (see [`SyntaxDoc::highlight_layers`]).
+    pub fn highlight_layers(&self, rope: &Rope, rows: Range<usize>) -> Vec<Layer> {
+        match &self.tree {
+            Some(tree) => crate::layers(&self.grammar, tree, &self.injections, rope, rows),
+            None => Vec::new(),
         }
     }
 }

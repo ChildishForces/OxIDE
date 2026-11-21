@@ -16,4 +16,6 @@ serde_json = "1"
 oxide-syntax.workspace = true
 # The Rust grammar (C, MIT; D-072/D-077).
 tree-sitter-rust = "0.24"
+# Markdown, for doc comments (and .md files); C, MIT (D-080).
+tree-sitter-md = "0.5"
 oxide-render.workspace = true

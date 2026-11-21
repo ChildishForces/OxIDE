@@ -18,3 +18,4 @@ ropey.workspace = true
 [dev-dependencies]
 # Test-only grammar: profiles supply grammars in the product.
 tree-sitter-rust = "0.24"
+tree-sitter-md = "0.5"

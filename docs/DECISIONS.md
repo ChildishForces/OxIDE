@@ -1224,6 +1224,47 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Differs from IntelliJ:** rust-analyzer also marks `&mut` bindings as mutable (`items: &mut Vec<_>`, the `item` from `iter_mut()`), so those are underlined too. That matches rust-analyzer in VS Code; IntelliJ's Rust plugin underlined only `mut` bindings. Revisit if it reads as noise.
 - **Found on the way:** opening a file whose folder has no `.git` takes the file's folder as the project root, so a `Cargo.toml` one level up doesn't activate the Rust profile (opening the folder works). Profile-agnostic root detection is a project-model task (milestone 2).
 
+### D-080 · Language injections: Markdown in doc comments, Rust in macros
+- **What:**
+  - doc comments are highlighted as Markdown: emphasis, strong, code spans, links, headings and fenced code blocks by language;
+  - macro bodies (`vec![…]`, `println!(…)`, `json!({…})`) are highlighted as Rust;
+  - both come from standard `injections.scm` queries.
+  - rust-analyzer's semantic tokens still colour doctest code on top (D-078).
+- **Engine (`oxide-syntax::inject`):**
+  - **Conventions:** tree-sitter's injection conventions (`@injection.content`, `@injection.language` or `#set! injection.language`, `include-children`, `combined`) plus Helix's `include-unnamed-children`. Without the last, Markdown's inline layer never sees `**` or backticks: they are anonymous children of the block grammar's `inline` node, and tree-sitter-highlight excludes all children.
+  - **Combined injections** join per run of adjacent rows (one document per doc-comment block, not one per file).
+  - **Nesting:** layers nest up to depth 4 (Rust → Markdown → inline Markdown / fenced Rust), each clipped to its parent's ranges.
+  - **Language lookup:** grammars are found through a `Languages` lookup the workbench builds from contributions (`GrammarContribution::names`, case-insensitive; lazy `OnceLock` loading, callable from the syntax thread).
+- **Keeping it off the typing path** (release, M4 Max; a Rust file of this repo's code repeated; per keystroke inside a doc comment):
+
+  | File | Injected layers | Open: without / with injections | Keystroke (syntax thread): without / with |
+  |---|---|---|---|
+  | 10k lines | 1,166–1,219 | 34 / 42 ms | 1.0 / 1.0–1.4 ms |
+  | 100k lines | 11,501–11,872 | 180–265 / 385–395 ms | 9.7–9.9 / 9.8 ms |
+
+  First version: re-matching the whole file and every layer on each keystroke cost 127 ms at 100k lines. Fixed in three steps:
+  1. Re-match only a region: the top-level nodes the edit and the host's `changed_ranges` touch, ±1 row (so a new `///` line joins its block), widened to whole old layers. Layers outside are kept, and clean layers inside keep their trees and nested layers: 30.9 ms.
+  2. A quadratic "which spans are new" check replaced by `update` reporting the layers it parsed: 12.2 ms.
+  3. **Lazy moves.** The UI thread applied `Tree::edit` to every layer after an edit: 8.2 ms for 11.8k layers, a whole frame at 120 Hz. Layers wholly after an edit now record a byte/point move instead. Highlighting maps through `Injection::delta`, and an edit inside a layer or a re-parse first applies the move as one synthetic edit (`settle`). Shifting all layers now takes 0.05 ms.
+  - Highlighting 60 rows with injections: 0.3 ms.
+- **Where Markdown lives:** the Rust profile contributes `markdown` (also for `.md` files) and `markdown_inline`, with tree-sitter-md 0.5 (C, MIT, licence alongside the curated query) as a dependency of the profile crate, per D-077's exception scope. Common languages (Markdown, TOML, JSON) need a profile-independent home eventually; revisit with the profile switcher.
+- **Curated queries:**
+  - Rust injections are upstream's macro rules plus doc comments;
+  - Markdown injections are upstream's, with `include-unnamed-children` on inline content, and without the HTML/YAML/TOML injections (no grammars for them yet).
+- **Theme:** tree-sitter-md uses nvim's older names (`text.strong`, `text.emphasis`, `text.literal`, `text.uri`, `text.reference`, `text.title`, `punctuation.special`, `string.escape`), mapped beside the `markup.*` ones. Most are styles without a colour: emphasis inside a doc comment stays doc-comment green, in italics.
+- **Verified:**
+  - unit tests: doc blocks become separate Markdown documents without the `///` markers; strong, code and heading captures; Rust captures inside a macro;
+  - edits (making a word bold, opening a code span, typing in a macro) highlight like a fresh parse, and an untouched block keeps its tree;
+  - after moving every layer down two rows lazily, an edit inside a moved layer matches a fresh parse;
+  - the UI side (`DocSyntax`) with parses in flight: moved layers match at once, everything matches when the parses land, including one parse behind. The first version of that test sent every queued edit with the final text, which looked like a bug; the test was wrong, not the engine;
+  - the profile's queries resolve each other by name;
+  - editor-spike's verifier now uses the profile's grammars with injections, plus two new steps (type `*very* ` into a doc comment, undo): all 83 steps pixel-exact, and the frame shows the italic;
+  - headless `oxide` snapshot of the sample file: bold, italic, code span, underlined link text, link URL, and the fenced doctest coloured.
+- **Not yet:**
+  - SQL/HTML/regex injections in strings (needs those grammars, and for IntelliJ-style per-string injection, a way to mark strings);
+  - default-language fences for rustdoc (unlabelled code blocks are Rust; rust-analyzer's tokens cover them meanwhile);
+  - injections in files over 5,000 lines arrive with the first background parse, like everything else.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

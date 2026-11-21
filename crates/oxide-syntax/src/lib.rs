@@ -5,12 +5,18 @@
 //! Generic: grammars and queries come from Language Profiles. Spans carry
 //! **capture names** (`keyword`, `function.method`, `string`, …), the
 //! tree-sitter convention; the workbench's theme turns them into colours.
+//!
+//! Injected languages (`injections.scm`) are parsed as layers (D-080, see
+//! `inject.rs`); highlighting returns one span layer per grammar and depth.
 
+mod inject;
 mod service;
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
+pub use inject::{Injection, Languages, MAX_DEPTH};
 pub use ropey::Rope;
 pub use service::{DocId, DocSyntax, Parsed, SyntaxService};
 
@@ -18,11 +24,12 @@ use oxide_text::TextChange;
 use streaming_iterator::StreamingIterator;
 use tree_sitter::{InputEdit, Language, Node, Parser, Point, Query, QueryCursor, Tree};
 
-/// A language's grammar and highlight query.
+/// A language's grammar, highlight query and (optionally) injection query.
 pub struct Grammar {
     pub name: &'static str,
     language: Language,
     highlights: Query,
+    injections: Option<inject::InjectionQuery>,
 }
 
 impl Grammar {
@@ -34,7 +41,14 @@ impl Grammar {
             name,
             language,
             highlights,
+            injections: None,
         })
+    }
+
+    /// Add the grammar's `injections.scm` query.
+    pub fn with_injections(mut self, source: &str) -> Result<Self, String> {
+        self.injections = Some(inject::InjectionQuery::new(&self, source)?);
+        Ok(self)
     }
 
     /// Capture names, indexed by [`Span::capture`].
@@ -51,11 +65,21 @@ pub struct Span {
     pub capture: u32,
 }
 
-/// One document's parse tree.
+/// The spans of one highlight layer: the document's own grammar, or every
+/// injection of one grammar at one depth.
+pub struct Layer {
+    pub grammar: Arc<Grammar>,
+    pub rows: Vec<Vec<Span>>,
+}
+
+/// One document's parse tree and injected layers.
 pub struct SyntaxDoc {
     grammar: Arc<Grammar>,
+    languages: Languages,
     parser: Parser,
     pub(crate) tree: Option<Tree>,
+    pub(crate) injections: Vec<Injection>,
+    parsers: HashMap<&'static str, Parser>,
 }
 
 /// Parse `rope` (reading its chunks in place, without copying the text).
@@ -105,33 +129,74 @@ fn end_of(start: usize, start_point: (usize, usize), text: &str) -> (usize, Poin
 }
 
 impl SyntaxDoc {
-    pub fn new(grammar: Arc<Grammar>, rope: &Rope) -> Self {
+    pub fn new(grammar: Arc<Grammar>, languages: &Languages, rope: &Rope) -> Self {
         let mut parser = Parser::new();
         parser
             .set_language(&grammar.language)
             .expect("grammar matches the tree-sitter runtime");
         let tree = parse(&mut parser, rope, None);
-        Self {
+        let mut doc = Self {
             grammar,
+            languages: languages.clone(),
             parser,
             tree,
-        }
+            injections: Vec::new(),
+            parsers: HashMap::new(),
+        };
+        doc.update_injections(rope, None);
+        doc
+    }
+
+    /// Re-match injections where `touched` says (everywhere if `None`).
+    /// Returns the spans of the layers it parsed.
+    fn update_injections(
+        &mut self,
+        rope: &Rope,
+        touched: Option<&inject::Touched>,
+    ) -> Vec<Range<usize>> {
+        let old = std::mem::take(&mut self.injections);
+        let Some(tree) = &self.tree else {
+            return Vec::new();
+        };
+        let (injections, parsed) = inject::update(
+            &self.grammar,
+            tree,
+            rope,
+            &self.languages,
+            &mut self.parsers,
+            old,
+            touched,
+        );
+        self.injections = injections;
+        parsed
+    }
+
+    pub fn injections(&self) -> &[Injection] {
+        &self.injections
     }
 
     pub fn grammar(&self) -> &Grammar {
         &self.grammar
     }
 
-    /// Wrap a tree parsed elsewhere, for further incremental edits.
-    pub fn with_tree(grammar: Arc<Grammar>, tree: Tree) -> Self {
+    /// Wrap a parse made elsewhere, for further incremental edits.
+    pub fn with_tree(
+        grammar: Arc<Grammar>,
+        languages: &Languages,
+        tree: Tree,
+        injections: Vec<Injection>,
+    ) -> Self {
         let mut parser = Parser::new();
         parser
             .set_language(&grammar.language)
             .expect("grammar matches the tree-sitter runtime");
         Self {
             grammar,
+            languages: languages.clone(),
             parser,
             tree: Some(tree),
+            injections,
+            parsers: HashMap::new(),
         }
     }
 
@@ -141,6 +206,7 @@ impl SyntaxDoc {
     pub fn edit(&mut self, changes: &[TextChange], rope: &Rope) -> Range<usize> {
         let Some(tree) = self.tree.as_mut() else {
             self.tree = parse(&mut self.parser, rope, None);
+            self.update_injections(rope, None);
             return 0..rope.len_lines();
         };
         // Rows touched, widened as edits and changed ranges come in.
@@ -151,10 +217,13 @@ impl SyntaxDoc {
                 None => a..b,
             });
         };
-        for c in changes {
-            let e = input_edit(c);
+        let edits: Vec<InputEdit> = changes.iter().map(input_edit).collect();
+        for (c, e) in changes.iter().zip(&edits) {
             let new_end_position = e.new_end_position;
-            tree.edit(&e);
+            tree.edit(e);
+            for i in &mut self.injections {
+                i.edit(e);
+            }
             // Rows touched by this edit, in the latest text (later edits
             // can shift them; widening covers it).
             widen(
@@ -165,13 +234,35 @@ impl SyntaxDoc {
         let old = self.tree.take();
         let new = parse(&mut self.parser, rope, old.as_ref());
         // Structural changes elsewhere (e.g. an opened block comment).
+        let mut changed = Vec::new();
         if let (Some(old), Some(new)) = (&old, &new) {
             for r in old.changed_ranges(new) {
                 widen(r.start_point.row, r.end_point.row + 1);
+                changed.push(r.start_byte..r.end_byte);
             }
         }
         self.tree = new;
-        edited.unwrap_or(0..0)
+        // Injections: re-parse the edited ones; a changed injection can
+        // recolour rows anywhere in its span (an opened code fence).
+        let dirty = inject::dirty_ranges(&edits);
+        let parsed = self.update_injections(
+            rope,
+            Some(&inject::Touched {
+                dirty: &dirty,
+                changed: &changed,
+            }),
+        );
+        let mut rows = edited.unwrap_or(0..0);
+        for span in parsed {
+            let a = rope.byte_to_line(span.start.min(rope.len_bytes()));
+            let b = rope.byte_to_line(span.end.min(rope.len_bytes())) + 1;
+            rows = if rows.is_empty() {
+                a..b
+            } else {
+                rows.start.min(a)..rows.end.max(b)
+            };
+        }
+        rows
     }
 
     /// Highlight spans for `rows` (each row's spans in byte columns,
@@ -184,6 +275,71 @@ impl SyntaxDoc {
             None => vec![Vec::new(); rows.len()],
         }
     }
+
+    /// Highlight layers for `rows`: the document's grammar first, then
+    /// its injections, shallowest first. Paint each over the ones before.
+    pub fn highlight_layers(&self, rope: &Rope, rows: Range<usize>) -> Vec<Layer> {
+        match &self.tree {
+            Some(tree) => layers(&self.grammar, tree, &self.injections, rope, rows),
+            None => Vec::new(),
+        }
+    }
+}
+
+/// See [`SyntaxDoc::highlight_layers`].
+pub(crate) fn layers(
+    grammar: &Arc<Grammar>,
+    tree: &Tree,
+    injections: &[Injection],
+    rope: &Rope,
+    rows: Range<usize>,
+) -> Vec<Layer> {
+    let rows = rows.start.min(rope.len_lines())..rows.end.min(rope.len_lines());
+    let bytes = row_bytes(rope, &rows);
+    let mut out = vec![Layer {
+        grammar: grammar.clone(),
+        rows: highlight(grammar, tree, rope, rows.clone()),
+    }];
+    // One layer per (depth, grammar), in depth order.
+    let mut groups: Vec<(u8, &Arc<Grammar>, Vec<&Injection>)> = Vec::new();
+    for i in injections {
+        let span = i.span();
+        if span.end < bytes.start || span.start > bytes.end {
+            continue;
+        }
+        match groups
+            .iter_mut()
+            .find(|(d, g, _)| *d == i.depth && Arc::ptr_eq(g, &i.grammar))
+        {
+            Some((_, _, list)) => list.push(i),
+            None => groups.push((i.depth, &i.grammar, vec![i])),
+        }
+    }
+    for (_, g, list) in groups {
+        let mut owners = owners_for(rope, &rows);
+        for i in list {
+            let clip: Vec<Range<usize>> =
+                i.ranges.iter().map(|r| r.start_byte..r.end_byte).collect();
+            let found = captures(g, &i.tree, rope, bytes.clone(), i.delta());
+            paint(&found, Some(&clip), &mut owners);
+        }
+        out.push(Layer {
+            grammar: g.clone(),
+            rows: spans(owners),
+        });
+    }
+    out
+}
+
+/// The byte range of `rows`.
+fn row_bytes(rope: &Rope, rows: &Range<usize>) -> Range<usize> {
+    let start = rope.line_to_byte(rows.start);
+    let end = if rows.end >= rope.len_lines() {
+        rope.len_bytes()
+    } else {
+        rope.line_to_byte(rows.end)
+    };
+    start..end
 }
 
 /// Highlight spans for `rows` of `tree` (see
@@ -195,70 +351,116 @@ pub(crate) fn highlight(
     rows: Range<usize>,
 ) -> Vec<Vec<Span>> {
     let rows = rows.start.min(rope.len_lines())..rows.end.min(rope.len_lines());
-    let mut out = vec![Vec::new(); rows.len()];
-    let start_byte = rope.line_to_byte(rows.start);
-    let end_byte = if rows.end >= rope.len_lines() {
-        rope.len_bytes()
-    } else {
-        rope.line_to_byte(rows.end)
-    };
+    let found = captures(grammar, tree, rope, row_bytes(rope, &rows), 0);
+    let mut owners = owners_for(rope, &rows);
+    paint(&found, None, &mut owners);
+    spans(owners)
+}
+
+/// Captures in `bytes`: (byte range, pattern index, capture), ordered so
+/// that painting them in turn, each overwriting, leaves inner nodes and
+/// earlier patterns on top. `delta` maps the tree's byte offsets to the
+/// text's (a lazily moved injection, see [`Injection`]).
+fn captures(
+    grammar: &Grammar,
+    tree: &Tree,
+    rope: &Rope,
+    bytes: Range<usize>,
+    delta: isize,
+) -> Vec<(Range<usize>, usize, u32)> {
+    let to_text = |b: usize| (b as isize + delta).clamp(0, rope.len_bytes() as isize) as usize;
+    let to_tree = |b: usize| (b as isize - delta).max(0) as usize;
     let mut cursor = QueryCursor::new();
-    cursor.set_byte_range(start_byte..end_byte);
+    cursor.set_byte_range(to_tree(bytes.start)..to_tree(bytes.end));
     let text = |node: Node| {
-        rope.byte_slice(node.byte_range())
+        let r = node.byte_range();
+        rope.byte_slice(to_text(r.start)..to_text(r.end))
             .chunks()
             .map(str::as_bytes)
     };
     let mut captures = cursor.captures(&grammar.highlights, tree.root_node(), text);
-    // (byte range, pattern index, capture)
     let mut found: Vec<(Range<usize>, usize, u32)> = Vec::new();
     while let Some((m, i)) = captures.next() {
         let c = m.captures()[*i];
-        found.push((c.node.byte_range(), m.pattern_index, c.index));
+        let r = c.node.byte_range();
+        found.push((to_text(r.start)..to_text(r.end), m.pattern_index, c.index));
     }
     // Paint outer before inner, and later patterns before earlier ones,
     // each overwriting: inner and earlier win.
     found.sort_by_key(|f| std::cmp::Reverse((f.0.len(), f.1)));
-    for (row_index, row) in rows.clone().enumerate() {
-        let line_start = rope.line_to_byte(row);
-        let line = rope.line(row);
-        let line_len = line.len_bytes()
-            - if line.chars().last() == Some('\n') {
-                1
-            } else {
-                0
+    found
+}
+
+/// A capture slot per byte of each row (newline excluded).
+fn owners_for(rope: &Rope, rows: &Range<usize>) -> Vec<(usize, Vec<Option<u32>>)> {
+    rows.clone()
+        .map(|row| {
+            let line = rope.line(row);
+            let len = line.len_bytes()
+                - if line.chars().last() == Some('\n') {
+                    1
+                } else {
+                    0
+                };
+            (rope.line_to_byte(row), vec![None; len])
+        })
+        .collect()
+}
+
+/// Paint `found` captures into the rows' slots, only inside `clip` if
+/// given (an injection's ranges).
+fn paint(
+    found: &[(Range<usize>, usize, u32)],
+    clip: Option<&[Range<usize>]>,
+    owners: &mut [(usize, Vec<Option<u32>>)],
+) {
+    for (line_start, owner) in owners.iter_mut() {
+        let line_end = *line_start + owner.len();
+        for (range, _, capture) in found {
+            let mut fill = |a: usize, b: usize| {
+                let (a, b) = (a.max(*line_start), b.min(line_end));
+                if a < b {
+                    for slot in &mut owner[a - *line_start..b - *line_start] {
+                        *slot = Some(*capture);
+                    }
+                }
             };
-        let mut owner: Vec<Option<u32>> = vec![None; line_len];
-        for (range, _, capture) in &found {
-            let a = range.start.max(line_start);
-            let b = range.end.min(line_start + line_len);
-            if a >= b {
-                continue;
-            }
-            for slot in &mut owner[a - line_start..b - line_start] {
-                *slot = Some(*capture);
+            match clip {
+                None => fill(range.start, range.end),
+                Some(clip) => {
+                    for c in clip {
+                        fill(range.start.max(c.start), range.end.min(c.end));
+                    }
+                }
             }
         }
-        // Runs of the same capture become spans.
-        let mut spans = Vec::new();
-        let mut i = 0;
-        while i < owner.len() {
-            let Some(c) = owner[i] else {
-                i += 1;
-                continue;
-            };
-            let start = i;
-            while i < owner.len() && owner[i] == Some(c) {
-                i += 1;
-            }
-            spans.push(Span {
-                bytes: start..i,
-                capture: c,
-            });
-        }
-        out[row_index] = spans;
     }
-    out
+}
+
+/// Runs of the same capture become spans.
+fn spans(owners: Vec<(usize, Vec<Option<u32>>)>) -> Vec<Vec<Span>> {
+    owners
+        .into_iter()
+        .map(|(_, owner)| {
+            let mut spans = Vec::new();
+            let mut i = 0;
+            while i < owner.len() {
+                let Some(c) = owner[i] else {
+                    i += 1;
+                    continue;
+                };
+                let start = i;
+                while i < owner.len() && owner[i] == Some(c) {
+                    i += 1;
+                }
+                spans.push(Span {
+                    bytes: start..i,
+                    capture: c,
+                });
+            }
+            spans
+        })
+        .collect()
 }
 
 #[cfg(test)]

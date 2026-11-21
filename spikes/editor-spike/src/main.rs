@@ -865,29 +865,60 @@ mod verify {
     /// changed.
     struct Colors(Rc<RefCell<SyntaxDoc>>);
 
+    /// A grammar span and the test styles it gets: (italic, underline,
+    /// strikethrough).
+    type Mark = (Range<usize>, (bool, bool, bool));
+
     impl LineStyles for Colors {
         fn line_styles(
             &self,
             rope: &Rope,
             rows: Range<usize>,
         ) -> Vec<Vec<(Range<usize>, SpanStyle)>> {
+            // Injected layers too (D-080), merged as the workbench does.
             let doc = self.0.borrow();
-            let names = doc.grammar().capture_names();
-            doc.highlight_lines(rope, rows)
-                .into_iter()
+            let n = rows.len();
+            let mut layers = doc.highlight_layers(rope, rows);
+            // Exercise styled text in every step (D-079): italic types,
+            // underlined and struck-through functions.
+            let base = layers.remove(0);
+            let names = base.grammar.capture_names();
+            let marks: Vec<Vec<Mark>> = base
+                .rows
+                .iter()
                 .map(|l| {
-                    l.into_iter()
-                        .filter_map(|s| {
+                    l.iter()
+                        .map(|s| {
                             let name = names[s.capture as usize];
-                            let mut style =
-                                oxide_workbench::syntax_theme::capture_style(name)?.span_style();
-                            // Exercise styled text in every step (D-079):
-                            // italic types, underlined and struck-through
-                            // functions.
-                            style.italic |= name.starts_with("type");
-                            style.underline |= name.starts_with("function");
-                            style.strikethrough |= name == "function.macro";
-                            Some((s.bytes, style))
+                            (
+                                s.bytes.clone(),
+                                (
+                                    name.starts_with("type"),
+                                    name.starts_with("function"),
+                                    name == "function.macro",
+                                ),
+                            )
+                        })
+                        .collect()
+                })
+                .collect();
+            layers.insert(0, base);
+            oxide_workbench::syntax_theme::layer_styles(layers, n)
+                .into_iter()
+                .zip(marks)
+                .map(|(line, marks)| {
+                    line.into_iter()
+                        .map(|(r, h)| {
+                            let mut style = h.span_style();
+                            if let Some((_, (i, u, st))) = marks
+                                .iter()
+                                .find(|(m, _)| m.start <= r.start && r.end <= m.end)
+                            {
+                                style.italic |= i;
+                                style.underline |= u;
+                                style.strikethrough |= st;
+                            }
+                            (r, style)
                         })
                         .collect()
                 })
@@ -1275,14 +1306,24 @@ mod verify {
                 Box::new(move |t: &mut WidgetTree| {
                     let e = t.get_mut_quiet::<EditorView>(editor).unwrap();
                     e.buffer.track_changes();
-                    let grammar = oxide_syntax::Grammar::new(
-                        "Rust",
-                        tree_sitter_rust::LANGUAGE.into(),
-                        oxide_profile_rust::RUST_HIGHLIGHTS,
-                    )
-                    .unwrap();
+                    // The Rust profile's grammars, with injections (D-080).
+                    use oxide_workbench::profile::LanguageProfile;
+                    let grammars: Vec<_> = oxide_profile_rust::RustProfile
+                        .activate(std::path::Path::new("."))
+                        .grammars
+                        .into_iter()
+                        .map(|g| (g.names, std::sync::Arc::new((g.make)().unwrap())))
+                        .collect();
+                    let rust = grammars[0].1.clone();
+                    let languages = oxide_syntax::Languages::new(move |name| {
+                        grammars
+                            .iter()
+                            .find(|(names, _)| names.contains(&name))
+                            .map(|(_, g)| g.clone())
+                    });
                     let doc = Rc::new(RefCell::new(SyntaxDoc::new(
-                        std::sync::Arc::new(grammar),
+                        rust,
+                        &languages,
                         e.buffer.rope(),
                     )));
                     e.set_line_styles(Rc::new(Colors(doc.clone())));
@@ -1316,6 +1357,47 @@ mod verify {
                     let doc = syntax.borrow().clone().unwrap();
                     let rows = reparse(t, editor, &doc);
                     assert!(rows > 3, "{text} recolours the rows below it ({rows} rows)");
+                }),
+            ));
+        }
+        // Injections (D-080): Markdown emphasis typed into a doc comment
+        // repaints the doc block only.
+        {
+            let syntax = syntax.clone();
+            steps.push((
+                "type `*very* ` in a doc comment",
+                Box::new(move |t: &mut WidgetTree| {
+                    let e = t.get_mut_quiet::<EditorView>(editor).unwrap();
+                    let line = e
+                        .visible_lines()
+                        .find(|&l| e.buffer.line(l).trim_start().starts_with("/// "))
+                        .expect("a doc comment on screen");
+                    let row = e.rows_rect(line..line + 1);
+                    let p = (ef.x + 120.0, row.y + row.h / 2.0);
+                    t.mouse_down(p, MouseButton::Left, 1);
+                    t.mouse_up(p, MouseButton::Left);
+                    // Just after the line's `/// `.
+                    t.perform_action(&oxide_ui::kit::actions::MOVE_TO_BEGINNING_OF_LINE);
+                    for _ in 0..4 {
+                        t.perform_action(&oxide_ui::kit::actions::MOVE_RIGHT);
+                    }
+                    t.key_event(&Event::Ime(Ime::Commit("*very* ".into())));
+                    let doc = syntax.borrow().clone().unwrap();
+                    reparse(t, editor, &doc);
+                    let e = t.get_mut_quiet::<EditorView>(editor).unwrap();
+                    let text = e.buffer.line(line);
+                    assert!(text.contains("/// *very* "), "typed into the doc: {text:?}");
+                }),
+            ));
+        }
+        {
+            let syntax = syntax.clone();
+            steps.push((
+                "undo it",
+                Box::new(move |t: &mut WidgetTree| {
+                    t.perform_action(&oxide_ui::kit::actions::UNDO);
+                    let doc = syntax.borrow().clone().unwrap();
+                    reparse(t, editor, &doc);
                 }),
             ));
         }

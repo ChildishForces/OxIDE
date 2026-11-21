@@ -27,8 +27,14 @@ pub trait LanguageProfile {
 pub type HighlighterContribution = (Vec<&'static str>, fn() -> Highlighter);
 
 /// A tree-sitter grammar for some file extensions (D-077). `make` loads it
-/// (compiling its highlight query) the first time a matching file opens.
+/// (compiling its queries) the first time a matching file opens or another
+/// grammar injects it.
 pub struct GrammarContribution {
+    /// Language names it answers to in injections (D-080), e.g.
+    /// `["rust", "rs"]`: an `injection.language` or a Markdown code
+    /// block's info string. Matched without case.
+    pub names: Vec<&'static str>,
+    /// File extensions it highlights (none for grammars only injected).
     pub extensions: Vec<&'static str>,
     pub make: fn() -> Result<oxide_syntax::Grammar, String>,
 }
