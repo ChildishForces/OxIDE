@@ -621,6 +621,23 @@ fn verify_partial(tree: &mut WidgetTree, ids: &Ids) -> bool {
                 click(t, wrap);
             }),
         ),
+        // Focus rings draw outside the frame, at a container's edge: they
+        // must neither be clipped nor leave stale pixels.
+        (
+            "focus ring: toggle",
+            Box::new(move |t: &mut WidgetTree| {
+                // "Show whitespace" (the other toggle was focused by its click).
+                let ws = find::<Toggle>(t, appearance, |w| w.is_on());
+                t.set_focus(Some(ws));
+            }),
+        ),
+        (
+            "focus ring: button",
+            Box::new(move |t: &mut WidgetTree| {
+                let minus = find::<Button>(t, appearance, |b| b.title() == "−");
+                t.set_focus(Some(minus));
+            }),
+        ),
     ];
 
     let to_px = |r: oxide_render::Rect, round: bool| {
@@ -643,7 +660,7 @@ fn verify_partial(tree: &mut WidgetTree, ids: &Ids) -> bool {
     };
     let mut ok = true;
     println!("== kit-spike partial-redraw verification ==");
-    for (name, step) in steps {
+    for (step_no, (name, step)) in steps.into_iter().enumerate() {
         step(tree);
         // As KitWindow does after each event.
         oxide_ui::kit::view::flush(tree);
@@ -689,6 +706,15 @@ fn verify_partial(tree: &mut WidgetTree, ids: &Ids) -> bool {
         );
 
         let a = renderer.read_texture(&gpu, &incremental);
+        if let Ok(dir) = std::env::var("OXIDE_VERIFY_PNG_DIR") {
+            // Debug: save each step's incremental frame.
+            let path = format!("{dir}/kit-{:02}.png", step_no);
+            let file = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
+            let mut enc = png::Encoder::new(file, px.0, px.1);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            enc.write_header().unwrap().write_image_data(&a).unwrap();
+        }
         let b = renderer.read_texture(&gpu, &reference);
         let mut differing = 0;
         let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
@@ -715,9 +741,15 @@ fn verify_partial(tree: &mut WidgetTree, ids: &Ids) -> bool {
                 damage
             );
         }
+        if std::env::var_os("OXIDE_VERIFY_DAMAGE").is_some() {
+            println!("    damage {damage:?}");
+        }
         let area = match &damage {
             None => 100.0,
-            Some(r) => r.iter().map(|r| r.w * r.h).sum::<f32>() / (logical.0 * logical.1) * 100.0,
+            // (+ 0.0: an empty f32 sum is -0.0.)
+            Some(r) => {
+                r.iter().map(|r| r.w * r.h).sum::<f32>() / (logical.0 * logical.1) * 100.0 + 0.0
+            }
         };
         println!(
             "{name:<30} repainted {area:>5.1}%{} · {differing} differing pixels",

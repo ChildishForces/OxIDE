@@ -51,7 +51,8 @@ impl Widget for Swatch {
 ```
 
 **Rules:**
-- **Only draw inside `cx.bounds()`.** Anything outside the damaged area is clipped anyway.
+- **Only draw inside `cx.bounds()`,** plus the `overdraw()` margin you declare (a focus ring outside the frame declares 3 px). The widget is clipped and culled to that area, and moving it repaints that area.
+- **Containers don't clip** (`Panel`, like `NSView`, unless `.clipping()`), so children's focus rings aren't cut off at a container's edge. Scroll views, lists and popups clip their content.
 - **Return `true` from `event` to stop bubbling.**
 - **Redraw your own focus indication** on `FocusGained`/`FocusLost`, using the smallest rect that changed. The tree deliberately doesn't invalidate whole frames on focus changes, which is what keeps a focus change in a 100k-row list to one row.
 - **Invalidate the minimum.** Changing a list selection invalidates two row rects, not the list. Caret blink uses `cx.set_needs_display_at(next_phase)` from `draw`.

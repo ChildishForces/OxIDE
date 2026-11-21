@@ -1210,12 +1210,21 @@ impl WidgetTree {
             return;
         };
         let clips = widget.clips_to_bounds();
-        if clips && !regions.iter().any(|r| intersects(&frame, r)) {
+        // A widget may draw `overdraw` px outside its frame (focus rings,
+        // shadows): cull and clip to that, not the bare frame.
+        let m = widget.overdraw();
+        let area = Rect::new(
+            frame.x - m,
+            frame.y - m,
+            frame.w + 2.0 * m,
+            frame.h + 2.0 * m,
+        );
+        if clips && !regions.iter().any(|r| intersects(&area, r)) {
             self.node_mut(id).unwrap().widget = Some(widget);
             return;
         }
         if clips {
-            scene.push_clip(frame);
+            scene.push_clip(area);
         }
         let child_frames = self.child_frames(id);
         let mut cx = DrawCx {

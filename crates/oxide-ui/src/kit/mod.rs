@@ -436,7 +436,10 @@ pub trait Widget: Any {
         None
     }
 
-    /// Clip children (and this widget's drawing) to the frame.
+    /// Clip children (and this widget's drawing) to the frame grown by
+    /// [`Widget::overdraw`]. Widgets that aren't culled with it (it's false)
+    /// are always visited when painting, and their children cull
+    /// themselves.
     fn clips_to_bounds(&self) -> bool {
         true
     }
@@ -467,8 +470,9 @@ pub trait Widget: Any {
         false
     }
 
-    /// Px this widget draws *outside* its frame (e.g. a popup's shadow),
-    /// so showing, moving or closing it repaints that area too.
+    /// Px this widget draws *outside* its frame (a focus ring, a popup's
+    /// shadow): it's clipped and culled to that area, and moving it
+    /// repaints that area too.
     fn overdraw(&self) -> f32 {
         0.0
     }

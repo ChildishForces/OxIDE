@@ -601,6 +601,21 @@ The result is **0 differing pixels of 3.6M**. Damage was 4 rects covering **4.5%
   - a `#[derive]` for components with no props.
 - **Revisit** if bodies get expensive: memoize child views by value (`.equatable()`-style) before reaching for signals (option B).
 
+### D-059 · Focus rings aren't clipped: overdraw-aware clipping, panels don't clip
+- **Bug (Chris):** focus rings of controls next to a container's edge were cut off. Two causes:
+  1. a widget that clips clipped at its bare frame, even though it declares `overdraw` (`Toggle`'s ring is 2 px outside its frame);
+  2. every `Panel` (including each declarative stack and padding wrapper) clipped its children at its frame.
+- **Fix, following AppKit:**
+  - a widget is clipped and culled to its frame **grown by `overdraw()`**;
+  - `Panel` no longer clips by default, like `NSView.clipsToBounds = false`; `.clipping()` opts in. Scroll views, lists and popups still clip their content;
+  - `Button` drops its "don't clip" workaround and relies on `overdraw` (3 px) like `Toggle`.
+- **Cost:** non-clipping panels are always visited when painting (their children cull themselves). That's a few hundred nodes in the spikes; not measurable in the verifiers.
+- **Verified:**
+  - `kit-spike --verify-partial` has two new steps, "focus ring: toggle" (0.1%) and "focus ring: button" (0.3%). Both put a ring at a container's edge and are 0 differing pixels, so there's no clipping and no stale ring;
+  - the frames, viewed via the new `OXIDE_VERIFY_PNG_DIR`, show complete rings;
+  - the other verifiers are unchanged at 0 differing pixels.
+- **Also:** `kit-spike` gains `OXIDE_VERIFY_PNG_DIR` (as `editor-spike` has) and `OXIDE_VERIFY_DAMAGE` (prints each step's damage rects).
+
 ---
 
 ## Plugins (spike 5)

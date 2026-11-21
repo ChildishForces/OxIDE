@@ -24,6 +24,9 @@ pub struct Panel {
     pub border: Option<(f32, Color)>,
     pub radius: f32,
     pub label: Option<String>,
+    /// Clip children to the frame. Off by default, as for `NSView`
+    /// (`clipsToBounds`), so children's focus rings aren't cut off.
+    pub clips: bool,
 }
 
 impl Panel {
@@ -34,7 +37,14 @@ impl Panel {
             border: None,
             radius: 0.0,
             label: None,
+            clips: false,
         }
+    }
+
+    /// Clip children to the frame (and cull the subtree with it).
+    pub fn clipping(mut self) -> Self {
+        self.clips = true;
+        self
     }
 
     pub fn background(mut self, c: Color) -> Self {
@@ -79,6 +89,10 @@ impl Widget for Panel {
                     .border(w, c),
             );
         }
+    }
+
+    fn clips_to_bounds(&self) -> bool {
+        self.clips
     }
 
     fn accessibility(&mut self, cx: &mut AccessCx) {
@@ -381,11 +395,6 @@ impl Widget for Button {
 
     fn accepts_focus(&self) -> bool {
         true
-    }
-
-    fn clips_to_bounds(&self) -> bool {
-        // The focus ring draws outside the frame.
-        false
     }
 
     fn accessibility(&mut self, cx: &mut AccessCx) {

@@ -64,7 +64,7 @@ The framework is AppKit-style retained widgets, chosen by Chris. A SwiftUI-style
 - **Invalidate the minimum.** Prefer `set_needs_display_in(rect)` over `set_needs_display()`.
 - **Scroll with `scroll_rect`** (`scrollRect:by:`), never by repainting everything.
 - **Widgets redraw their own focus indication** on `FocusGained`/`FocusLost`; the tree doesn't do it for you.
-- **Draw only inside `cx.bounds()`.**
+- **Draw only inside `cx.bounds()`**, or inside the `overdraw()` margin you declare (focus rings, shadows). Clipping and culling use that margin.
 - **Avoid full-height or full-width damage strips.** They merge with every row repaint; use separate columns.
 - **Scroll offsets must be whole device pixels**, or blits won't match a fresh render.
 
@@ -124,7 +124,7 @@ The framework is AppKit-style retained widgets, chosen by Chris. A SwiftUI-style
   cargo run --release -p ui-spike     -- --verify-partial
   cargo run --release -p kit-spike    -- --verify-partial
   ```
-- **Visual checks:** `--snapshot out.png` renders a headless PNG; read it to check visually.
+- **Visual checks:** `--snapshot out.png` renders a headless PNG; read it to check visually. `OXIDE_VERIFY_PNG_DIR=dir` saves each verifier step's frame (editor-spike, kit-spike); `OXIDE_VERIFY_DAMAGE=1` prints kit-spike's damage rects.
 - **Action log:** `OXIDE_LOG_ACTIONS=1` prints every keystroke, menu choice and action performed. Drive a live window with `osascript` (System Events `keystroke`, `click menu item`) to test menus and shortcuts.
 - **Benchmarks:**
   - `render-spike --bench`
