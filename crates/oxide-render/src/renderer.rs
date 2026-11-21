@@ -498,11 +498,69 @@ impl Renderer {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: self.format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         (texture, view)
+    }
+
+    /// Move the pixels of `rect` (physical px `x, y, w, h`) in `target` by
+    /// `(dx, dy)` physical px, like `scrollRect:by:`. Goes through `scratch`
+    /// (same size and format, `COPY_SRC | COPY_DST`) because a texture can't
+    /// be copied onto an overlapping region of itself. Pixels moved outside
+    /// `rect` are dropped; the exposed strip keeps stale pixels for the
+    /// caller to repaint.
+    pub fn blit(
+        &self,
+        gpu: &GpuContext,
+        target: &wgpu::Texture,
+        scratch: &wgpu::Texture,
+        rect: [u32; 4],
+        dx: i32,
+        dy: i32,
+    ) {
+        let [x, y, w, h] = rect;
+        let (x, y, w, h) = (x as i32, y as i32, w as i32, h as i32);
+        // The source part that stays inside `rect` after moving.
+        let sx0 = x.max(x - dx);
+        let sy0 = y.max(y - dy);
+        let sx1 = (x + w).min(x + w - dx);
+        let sy1 = (y + h).min(y + h - dy);
+        if sx1 <= sx0 || sy1 <= sy0 {
+            return;
+        }
+        let size = wgpu::Extent3d {
+            width: (sx1 - sx0) as u32,
+            height: (sy1 - sy0) as u32,
+            depth_or_array_layers: 1,
+        };
+        fn at(t: &wgpu::Texture, x: i32, y: i32) -> wgpu::TexelCopyTextureInfo<'_> {
+            wgpu::TexelCopyTextureInfo {
+                texture: t,
+                mip_level: 0,
+                origin: wgpu::Origin3d {
+                    x: x as u32,
+                    y: y as u32,
+                    z: 0,
+                },
+                aspect: wgpu::TextureAspect::All,
+            }
+        }
+        let mut encoder = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("blit"),
+            });
+        encoder.copy_texture_to_texture(at(target, sx0, sy0), at(scratch, sx0, sy0), size);
+        encoder.copy_texture_to_texture(
+            at(scratch, sx0, sy0),
+            at(target, sx0 + dx, sy0 + dy),
+            size,
+        );
+        gpu.queue.submit([encoder.finish()]);
     }
 
     /// Read a texture (created with `COPY_SRC`) back as tightly packed RGBA8.

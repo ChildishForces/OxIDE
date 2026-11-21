@@ -447,6 +447,7 @@ mod verify {
         let (logical, scale, px) = ((1280.0, 860.0), 2.0f32, (2560u32, 1720u32));
         let (incremental, inc_view) = renderer.create_target(&gpu, px);
         let (reference, ref_view) = renderer.create_target(&gpu, px);
+        let (scratch, _) = renderer.create_target(&gpu, px);
 
         tree.set_focus(Some(editor));
         tree.layout(logical, scale, &mut text);
@@ -552,6 +553,44 @@ mod verify {
                     }
                 }),
             ),
+            (
+                "wheel scroll down 7.3 lines",
+                Box::new(move |t: &mut WidgetTree| {
+                    t.scroll(
+                        (ef.x + 300.0, line_y(10.0)),
+                        0.0,
+                        7.3 * oxide_editor::LINE_HEIGHT,
+                        true,
+                    );
+                }),
+            ),
+            (
+                "wheel scroll up 2.6 lines",
+                Box::new(move |t: &mut WidgetTree| {
+                    t.scroll(
+                        (ef.x + 300.0, line_y(10.0)),
+                        0.0,
+                        -2.6 * oxide_editor::LINE_HEIGHT,
+                        true,
+                    );
+                }),
+            ),
+            (
+                "click, then newline (blit)",
+                Box::new(move |t: &mut WidgetTree| {
+                    t.mouse_down((ef.x + 400.0, line_y(12.0)), MouseButton::Left, 1);
+                    t.mouse_up((ef.x + 400.0, line_y(12.0)), MouseButton::Left);
+                    t.key_event(&Event::Ime(Ime::Commit("\n".into())));
+                }),
+            ),
+            (
+                "join line (blit up)",
+                Box::new(move |t: &mut WidgetTree| {
+                    t.mouse_down((ef.x + 300.0, line_y(18.0)), MouseButton::Left, 3);
+                    t.mouse_up((ef.x + 300.0, line_y(18.0)), MouseButton::Left);
+                    t.key_event(&Event::Ime(Ime::Commit(String::new())));
+                }),
+            ),
         ];
 
         let mut ok = true;
@@ -561,6 +600,25 @@ mod verify {
             tree.layout(logical, scale, &mut text);
             scene.clear(scale);
             let damage = tree.paint(&mut scene, &mut text);
+            let blits = tree.take_blits();
+            if damage.is_some() {
+                for b in &blits {
+                    let r = b.rect;
+                    let (x0, y0) = ((r.x * scale).round() as u32, (r.y * scale).round() as u32);
+                    let (x1, y1) = (
+                        ((r.x + r.w) * scale).round() as u32,
+                        ((r.y + r.h) * scale).round() as u32,
+                    );
+                    renderer.blit(
+                        &gpu,
+                        &incremental,
+                        &scratch,
+                        [x0, y0, x1 - x0, y1 - y0],
+                        (b.dx * scale).round() as i32,
+                        (b.dy * scale).round() as i32,
+                    );
+                }
+            }
             let scissors: Option<Vec<[u32; 4]>> = damage.as_ref().map(|rects| {
                 rects
                     .iter()
@@ -632,9 +690,14 @@ mod verify {
                 }
             };
             println!(
-                "{name:<24} repainted {:>5.1}% in {} rect(s) · {} differing pixels",
+                "{name:<28} repainted {:>5.1}% in {} rect(s){} · {} differing pixels",
                 area,
                 damage.as_ref().map_or(1, |d| d.len()),
+                if blits.is_empty() {
+                    String::new()
+                } else {
+                    format!(" + {} blit(s)", blits.len())
+                },
                 differing
             );
             ok &= differing == 0;

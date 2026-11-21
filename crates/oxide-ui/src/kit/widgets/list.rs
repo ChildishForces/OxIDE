@@ -96,11 +96,13 @@ impl ListView {
 
     fn scroll_to(&mut self, cx: &mut EventCx, y: f32) {
         let b = cx.bounds();
-        let y = y.clamp(0.0, self.max_scroll(b));
+        // Whole device pixels, so moved pixels match a fresh render.
+        let s = cx.scale();
+        let y = (y.clamp(0.0, self.max_scroll(b)) * s).round() / s;
         if y != self.scroll {
+            // Move what's drawn; only the exposed rows repaint.
+            cx.scroll_rect(b, 0.0, self.scroll - y);
             self.scroll = y;
-            // Scrolling moves everything (until layer-backed scrolling).
-            cx.set_needs_display();
             cx.accessibility_changed();
         }
     }

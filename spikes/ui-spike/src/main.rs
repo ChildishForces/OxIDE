@@ -344,6 +344,7 @@ fn headless_bench(view: &mut ProjectView) {
             redraw_at: None,
             full: true,
             damage: None,
+            blits: Vec::new(),
         };
         view.tree.paint(&mut pcx, bounds);
         let stats = renderer.render(&gpu, &scene, &mut text, &target_view, (w, h), theme::BG);

@@ -408,6 +408,27 @@ The result is **0 differing pixels of 3.6M**. Damage was 4 rects covering **4.5%
 
 - **Revisit:** for newlines and scrolling, a GPU blit of the shifted pixels (as `NSView` `scrollRect:by:` does) or layer-backed scrolling would cut the 97% to one or two rows.
 
+### D-050 · Scrolling moves pixels instead of repainting (`scrollRect:by:`)
+- **API:** `EventCx::scroll_rect(rect, dx, dy)` queues a **blit**: a move of the back buffer's existing pixels. It also moves any damage already queued inside the rect, and invalidates only the newly exposed strip.
+- **Host:** before rendering the frame's damage, the host runs each blit as two GPU copies through a same-sized scratch texture (`Renderer::blit`), since a texture can't be copied onto an overlapping region of itself.
+- **Exactness:** scroll offsets are snapped to whole device pixels, so moved pixels are identical to a fresh render.
+- **Editor:**
+  - vertical scroll moves gutter and text together; horizontal scroll moves only the text;
+  - a single-line insert or join moves only the text below the edit, because line numbers stay put;
+  - the scrollbar is its own column, so its full-height repaint never merges with row repaints;
+  - diagnostics shift with edited lines (like IntelliJ range markers) until fresh analysis arrives, which also keeps the moved squiggles identical to a fresh render.
+- **`ListView`** scrolls by blit too.
+- **Verified:** `editor-spike --verify-partial` (14 steps) and `kit-spike --verify-partial` are **pixel-identical** to full redraws.
+
+| Interaction | Repainted before | Repainted now |
+|---|---|---|
+| Wheel scroll of 7.3 lines | 100% | 20% (the exposed strip) + 1 blit |
+| Scroll up 2.6 lines | 100% | 9% + 1 blit |
+| Newline / line join mid-file | 97% | 10% + 1 blit |
+| List scroll of 5.3 rows (kit) | the whole list | the exposed rows + 1 blit |
+
+- **Still a full repaint:** multi-line pastes and undo of them fall back to repainting from the edit down.
+
 ---
 
 ## Plugins (spike 5)
@@ -535,7 +556,8 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - [x] `kit` core + basic widgets + dirty-rect redraw, pixel-verified (D-045, D-047)
 - [ ] Energy measurement with powermetrics (needs sudo), then remove the full back-buffer copy (D-047)
 - [x] Port the editor onto `kit` (D-049)
-- [ ] Layer-backed scrolling / blit-scroll, overlays/popups, port the project tree onto `kit`
+- [x] Blit scrolling (D-050)
+- [ ] Overlays/popups, port the project tree onto `kit`
 - [x] Caret blink with timed wakeups (D-040)
 - [x] RGBA atlas for color emoji; atlas overflow handling (D-019)
 - [ ] Longer soak bench to explain sporadic dropped frames

@@ -26,6 +26,16 @@ use oxide_render::{Rect, Scene, TextSystem};
 use winit::event::{Ime, KeyEvent, MouseButton};
 use winit::keyboard::ModifiersState;
 
+/// Move the already-drawn pixels of `rect` (logical px) by `(dx, dy)`,
+/// like `-[NSView scrollRect:by:]`. Executed on the back buffer before the
+/// frame's damage is rendered.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Blit {
+    pub rect: Rect,
+    pub dx: f32,
+    pub dy: f32,
+}
+
 /// Stable handle to a widget. Generations make stale ids harmless.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct WidgetId {
@@ -119,6 +129,13 @@ impl EventCx<'_> {
     /// Redraw part of the window (logical px), e.g. just a caret.
     pub fn set_needs_display_in(&mut self, rect: Rect) {
         self.tree.invalidate(rect);
+    }
+
+    /// Scroll the pixels already drawn in `rect` by `(dx, dy)` and mark only
+    /// the newly exposed strip dirty, like `scrollRect:by:`. Offsets must be
+    /// whole device pixels (snap scroll positions to `1 / scale`).
+    pub fn scroll_rect(&mut self, rect: Rect, dx: f32, dy: f32) {
+        self.tree.scroll_rect(rect, dx, dy);
     }
 
     pub fn set_needs_layout(&mut self) {

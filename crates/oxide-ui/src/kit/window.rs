@@ -134,6 +134,7 @@ impl<D: WindowDelegate> View for KitWindow<D> {
                     .invalidate_at(r, Instant::now() + Duration::from_millis(150));
             }
         }
+        cx.blits = self.tree.take_blits();
         cx.damage = regions;
         if let Some(at) = self.tree.next_timer() {
             cx.redraw_at(at);

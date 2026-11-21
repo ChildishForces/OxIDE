@@ -11,7 +11,7 @@ use taffy::{AvailableSpace, TaffyTree};
 use winit::event::MouseButton;
 use winit::keyboard::ModifiersState;
 
-use super::{AccessCx, DrawCx, Event, EventCx, MeasureCx, Widget, WidgetId};
+use super::{AccessCx, Blit, DrawCx, Event, EventCx, MeasureCx, Widget, WidgetId};
 
 struct Node {
     /// `None` only while the widget is borrowed out for a callback.
@@ -48,6 +48,8 @@ pub struct WidgetTree {
     full_redraw: bool,
     pub(crate) timers: Vec<(Instant, WidgetId)>,
     rect_timers: Vec<(Instant, Rect)>,
+    /// Pixel moves to apply to the back buffer before this frame's damage.
+    blits: Vec<Blit>,
     pub(crate) animating: HashSet<WidgetId>,
     pub(crate) a11y_dirty: bool,
     pub(crate) window: Option<Arc<winit::window::Window>>,
@@ -98,6 +100,7 @@ impl WidgetTree {
             full_redraw: true,
             timers: Vec::new(),
             rect_timers: Vec::new(),
+            blits: Vec::new(),
             animating: HashSet::new(),
             a11y_dirty: true,
             window: None,
@@ -269,6 +272,47 @@ impl WidgetTree {
 
     pub fn invalidate_all(&mut self) {
         self.full_redraw = true;
+    }
+
+    /// See [`EventCx::scroll_rect`].
+    pub fn scroll_rect(&mut self, rect: Rect, dx: f32, dy: f32) {
+        if dx == 0.0 && dy == 0.0 {
+            return;
+        }
+        if self.full_redraw || dx.abs() >= rect.w || dy.abs() >= rect.h {
+            self.invalidate(rect);
+            return;
+        }
+        // Damage already queued inside the rect moves with the pixels.
+        let moved: Vec<Rect> = self
+            .damage
+            .iter()
+            .filter(|d| intersects(d, &rect))
+            .map(|d| {
+                let r = d.intersect(&rect);
+                Rect::new(r.x + dx, r.y + dy, r.w, r.h).intersect(&rect)
+            })
+            .collect();
+        self.blits.push(Blit { rect, dx, dy });
+        for r in moved {
+            self.invalidate(r);
+        }
+        // The strips the move exposes.
+        if dy > 0.0 {
+            self.invalidate(Rect::new(rect.x, rect.y, rect.w, dy));
+        } else if dy < 0.0 {
+            self.invalidate(Rect::new(rect.x, rect.y + rect.h + dy, rect.w, -dy));
+        }
+        if dx > 0.0 {
+            self.invalidate(Rect::new(rect.x, rect.y, dx, rect.h));
+        } else if dx < 0.0 {
+            self.invalidate(Rect::new(rect.x + rect.w + dx, rect.y, -dx, rect.h));
+        }
+    }
+
+    /// Pixel moves for this frame, in order. Empty after a full redraw.
+    pub fn take_blits(&mut self) -> Vec<Blit> {
+        std::mem::take(&mut self.blits)
     }
 
     /// Redraw `rect` at `at` (used by the flash-repaint debug overlay).
@@ -653,6 +697,7 @@ impl WidgetTree {
     pub fn paint(&mut self, scene: &mut Scene, text: &mut TextSystem) -> Option<Vec<Rect>> {
         let full = Rect::new(0.0, 0.0, self.size.0, self.size.1);
         let regions = if self.full_redraw {
+            self.blits.clear();
             None
         } else {
             let rects: Vec<Rect> = self

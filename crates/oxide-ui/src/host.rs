@@ -112,6 +112,9 @@ pub struct PaintCx<'a> {
     /// `None` = everything; empty = nothing changed, so the host skips
     /// rendering *and* presenting.
     pub damage: Option<Vec<oxide_render::Rect>>,
+    /// Retained views only: pixel moves (`scrollRect:by:`) to apply to the
+    /// previous frame before rendering `damage`.
+    pub blits: Vec<crate::kit::Blit>,
 }
 
 impl PaintCx<'_> {
@@ -157,8 +160,10 @@ struct Gfx {
     text: TextSystem,
     scene: Scene,
     adapter: accesskit_winit::Adapter,
-    /// Persistent back buffer for retained views (partial redraw).
+    /// Persistent back buffer for retained views (partial redraw), and a
+    /// same-sized scratch texture for blits.
     backbuffer: Option<(wgpu::Texture, wgpu::TextureView)>,
+    scratch: Option<wgpu::Texture>,
     /// The back buffer holds a frame not yet shown (acquire failed).
     present_pending: bool,
 }
@@ -269,6 +274,7 @@ impl<V: View> Host<V> {
             scene: Scene::new(scale),
             adapter,
             backbuffer: None,
+            scratch: None,
             present_pending: false,
         });
 
@@ -299,6 +305,7 @@ impl<V: View> Host<V> {
             redraw_at: None,
             full: true,
             damage: None,
+            blits: Vec::new(),
         };
         self.view.paint(&mut pcx, cx);
         let size = (gfx.config.width, gfx.config.height);
@@ -336,21 +343,9 @@ impl<V: View> Host<V> {
                 .as_ref()
                 .is_none_or(|(t, _)| (t.width(), t.height()) != size)
         {
-            let texture = gfx.gpu.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("backbuffer"),
-                size: wgpu::Extent3d {
-                    width: size.0,
-                    height: size.1,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: gfx.config.format,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-                view_formats: &[],
-            });
-            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let (texture, view) = gfx.renderer.create_target(&gfx.gpu, size);
+            let (scratch, _) = gfx.renderer.create_target(&gfx.gpu, size);
+            gfx.scratch = Some(scratch);
             gfx.backbuffer = Some((texture, view));
             gfx.present_pending = false;
             self.backbuffer_valid = false;
@@ -363,9 +358,11 @@ impl<V: View> Host<V> {
             redraw_at: None,
             full: !retained || !self.backbuffer_valid,
             damage: None,
+            blits: Vec::new(),
         };
         self.view.paint(&mut pcx, cx);
         self.redraw_at = pcx.redraw_at;
+        let blits = std::mem::take(&mut pcx.blits);
         let damage = if retained && self.backbuffer_valid {
             pcx.damage.take()
         } else {
@@ -394,6 +391,26 @@ impl<V: View> Host<V> {
                     .collect()
             });
             let empty = scissors.as_ref().is_some_and(|v| v.is_empty());
+            // scrollRect:by: moves first, then the damage on top.
+            if damage.is_some()
+                && let (Some((target, _)), Some(scratch)) = (&gfx.backbuffer, &gfx.scratch)
+            {
+                for b in &blits {
+                    let r = b.rect;
+                    let x0 = (r.x * s).round().max(0.0) as u32;
+                    let y0 = (r.y * s).round().max(0.0) as u32;
+                    let x1 = ((r.x + r.w) * s).round().max(0.0) as u32;
+                    let y1 = ((r.y + r.h) * s).round().max(0.0) as u32;
+                    gfx.renderer.blit(
+                        &gfx.gpu,
+                        target,
+                        scratch,
+                        [x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0)],
+                        (b.dx * s).round() as i32,
+                        (b.dy * s).round() as i32,
+                    );
+                }
+            }
             if !empty {
                 let stats = gfx.renderer.render_region(
                     &gfx.gpu,

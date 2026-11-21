@@ -207,25 +207,50 @@ impl EditorView {
     }
 
     fn scroll_by(&mut self, dx: f32, dy: f32) {
-        self.scroll_y = (self.scroll_y + dy).clamp(0.0, self.max_scroll_y());
+        self.scroll_y = self.snap((self.scroll_y + dy).clamp(0.0, self.max_scroll_y()));
         if dx != 0.0 || self.scroll_x != 0.0 {
-            self.scroll_x = (self.scroll_x + dx).clamp(0.0, self.max_scroll_x());
+            self.scroll_x = self.snap((self.scroll_x + dx).clamp(0.0, self.max_scroll_x()));
         }
     }
 
-    /// The full-width row of `line` (window px). Full width because the
-    /// current-line highlight and selection run under the scrollbar track.
+    /// The row of `line` (window px), gutter to scrollbar. The scrollbar
+    /// track is a separate column so its full-height repaints never merge
+    /// with row repaints.
     fn row_rect(&self, line: usize) -> Rect {
         let b = self.bounds;
         let y = b.y + line as f32 * LINE_HEIGHT - self.scroll_y;
-        Rect::new(b.x, y, b.w, LINE_HEIGHT).intersect(&b)
+        Rect::new(b.x, y, b.w - TRACK, LINE_HEIGHT).intersect(&b)
     }
 
-    /// From `line`'s row to the bottom of the view.
+    /// Gutter + text, excluding the scrollbar track.
+    fn content_rect(&self) -> Rect {
+        let b = self.bounds;
+        Rect::new(b.x, b.y, (b.w - TRACK).max(0.0), b.h)
+    }
+
+    /// Text area only: excludes the gutter (line numbers don't scroll
+    /// horizontally, nor move when lines are inserted) and the track.
+    fn text_rect(&self) -> Rect {
+        let b = self.bounds;
+        let g = self.gutter_width();
+        Rect::new(b.x + g, b.y, (b.w - g - TRACK).max(0.0), b.h)
+    }
+
+    /// Snap a scroll offset to whole device pixels, so moved pixels (blits)
+    /// line up exactly with a fresh render.
+    fn snap(&self, v: f32) -> f32 {
+        if self.cache_scale > 0.0 {
+            (v * self.cache_scale).round() / self.cache_scale
+        } else {
+            v
+        }
+    }
+
+    /// From `line`'s row to the bottom of the view (excluding the track).
     fn rows_from(&self, line: usize) -> Rect {
         let b = self.bounds;
         let y = (b.y + line as f32 * LINE_HEIGHT - self.scroll_y).max(b.y);
-        Rect::new(b.x, y, b.w, (b.y + b.h - y).max(0.0))
+        Rect::new(b.x, y, b.w - TRACK, (b.y + b.h - y).max(0.0))
     }
 
     /// The error-stripe mark for `line` (with a pixel of slack).
@@ -254,6 +279,23 @@ impl EditorView {
         }
     }
 
+    /// Scrolling: move the already-drawn pixels instead of repainting
+    /// (`scrollRect:by:`). Vertical scroll moves gutter and text together;
+    /// horizontal scroll moves only the text. The track's thumb moved, so
+    /// the track repaints.
+    fn scroll_damage(&self, cx: &mut EventCx, before: (f32, f32)) {
+        let (dsx, dsy) = (self.scroll_x - before.0, self.scroll_y - before.1);
+        if dsy != 0.0 {
+            cx.scroll_rect(self.content_rect(), 0.0, -dsy);
+        }
+        if dsx != 0.0 {
+            cx.scroll_rect(self.text_rect(), -dsx, 0.0);
+        }
+        if dsx != 0.0 || dsy != 0.0 {
+            cx.set_needs_display_in(self.track_rect());
+        }
+    }
+
     /// Invalidate exactly what changed between `before` and now.
     fn invalidate_changes(&mut self, cx: &mut EventCx, before: &ViewState, edited_line: usize) {
         let after = self.state();
@@ -261,16 +303,40 @@ impl EditorView {
             return;
         }
         let digits = |n: usize| n.to_string().len().max(3);
-        if after.scroll != before.scroll || digits(after.line_count) != digits(before.line_count) {
-            // Everything moved (or the gutter changed width).
+        if digits(after.line_count) != digits(before.line_count) {
+            // The gutter changed width: everything moved.
             cx.set_needs_display();
             return;
         }
-        if after.line_count != before.line_count {
-            // Lines below the edit shifted, and the scrollbar/stripe moved.
-            let from = edited_line.min(before.caret_line).min(after.caret_line);
-            cx.set_needs_display_in(self.rows_from(from));
+        let delta = after.line_count as isize - before.line_count as isize;
+        if delta != 0 {
+            let first_shift = before.caret_line.min(after.caret_line) + 1;
+            // Squiggles below the edit move with their text, like
+            // IntelliJ's range markers, until fresh analysis arrives.
+            for d in &mut self.diagnostics {
+                if d.line >= first_shift {
+                    d.line = (d.line as isize + delta).max(0) as usize;
+                }
+            }
+            let near = before.caret_line.abs_diff(after.caret_line) <= 1;
+            if delta.abs() == 1 && near && after.scroll == before.scroll {
+                // One line inserted or removed: move the text below it
+                // (not the gutter: line numbers stay put).
+                let below = self.rows_from(first_shift).intersect(&self.text_rect());
+                cx.scroll_rect(below, 0.0, delta as f32 * LINE_HEIGHT);
+                // Numbers appear or disappear at the end of the file.
+                let last = before.line_count.min(after.line_count).saturating_sub(1);
+                let g = self.gutter_width();
+                let gutter = self.rows_from(last);
+                cx.set_needs_display_in(Rect::new(gutter.x, gutter.y, g, gutter.h));
+            } else {
+                let from = edited_line.min(before.caret_line).min(after.caret_line);
+                cx.set_needs_display_in(self.rows_from(from));
+            }
             cx.set_needs_display_in(self.track_rect());
+        }
+        if after.scroll != before.scroll {
+            self.scroll_damage(cx, before.scroll);
         }
         let mut rows: Vec<usize> = vec![before.caret_line, after.caret_line];
         if after.version != before.version {
@@ -326,8 +392,8 @@ impl EditorView {
         } else if x > self.scroll_x + visible - self.char_w {
             self.scroll_x = x - visible + 40.0;
         }
-        self.scroll_x = self.scroll_x.clamp(0.0, self.max_scroll_x());
-        self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll_y());
+        self.scroll_x = self.snap(self.scroll_x.clamp(0.0, self.max_scroll_x()));
+        self.scroll_y = self.snap(self.scroll_y.clamp(0.0, self.max_scroll_y()));
     }
 
     fn page_lines(&self) -> usize {
@@ -508,9 +574,9 @@ impl Widget for EditorView {
         let bounds = cx.bounds();
         self.bounds = bounds;
         self.measure_cell(cx.text, cx.scale);
-        self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll_y());
+        self.scroll_y = self.snap(self.scroll_y.clamp(0.0, self.max_scroll_y()));
         if self.scroll_x != 0.0 {
-            self.scroll_x = self.scroll_x.clamp(0.0, self.max_scroll_x());
+            self.scroll_x = self.snap(self.scroll_x.clamp(0.0, self.max_scroll_x()));
         }
         let s = cx.scale;
         let gutter = self.gutter_width();
@@ -528,14 +594,14 @@ impl Widget for EditorView {
         let first = (self.scroll_y / LINE_HEIGHT) as usize;
         let last = ((self.scroll_y + bounds.h) / LINE_HEIGHT) as usize + 1;
         let last = last.min(self.buffer.line_count());
-        let text_clip = Rect::new(bounds.x + gutter, bounds.y, bounds.w - gutter, bounds.h);
+        let text_clip = self.text_rect();
         self.diag_hitboxes.clear();
 
         for line in first..last {
             let y = bounds.y + line as f32 * LINE_HEIGHT - self.scroll_y;
             if line == caret_line && self.buffer.sel.is_empty() {
                 cx.scene.quad(Quad::fill(
-                    Rect::new(bounds.x + gutter, y, bounds.w - gutter, LINE_HEIGHT),
+                    Rect::new(bounds.x + gutter, y, bounds.w - gutter - TRACK, LINE_HEIGHT),
                     theme::CURRENT_LINE,
                 ));
             }
@@ -640,9 +706,10 @@ impl Widget for EditorView {
             cx.scene.pop_clip();
         }
 
-        // Right edge: error stripe + scrollbar.
+        // Right edge: its own column with error stripe + scrollbar.
         let total = (self.buffer.line_count() as f32 * LINE_HEIGHT).max(bounds.h);
         let track = self.track_rect();
+        cx.scene.quad(Quad::fill(track, theme::BG));
         for d in &self.diagnostics {
             let m = self.stripe_mark(d.line);
             cx.scene.quad(Quad::fill(
@@ -821,8 +888,9 @@ impl Widget for EditorView {
     fn update(&mut self, cx: &mut EventCx, dt: f32) -> bool {
         let d = self.momentum.step(dt);
         if d != 0.0 {
+            let before = (self.scroll_x, self.scroll_y);
             self.scroll_by(0.0, d);
-            cx.set_needs_display();
+            self.scroll_damage(cx, before);
         }
         self.momentum.velocity != 0.0
     }

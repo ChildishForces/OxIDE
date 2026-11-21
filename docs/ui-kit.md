@@ -8,6 +8,7 @@
 | view hierarchy | [`WidgetTree`]: an arena of widgets addressed by `WidgetId` |
 | `drawRect:` | `Widget::draw(&mut self, cx: &mut DrawCx)` |
 | `setNeedsDisplay:` / `setNeedsDisplayInRect:` | `cx.set_needs_display()` / `cx.set_needs_display_in(rect)` |
+| `scrollRect:by:` | `cx.scroll_rect(rect, dx, dy)`: move drawn pixels, repaint only the exposed strip (D-050) |
 | `setNeedsLayout:` + Auto Layout | `cx.set_needs_layout()` + taffy flexbox/grid via `Widget::style()` |
 | `intrinsicContentSize` | `Widget::measure()` |
 | first responder, responder chain | `accepts_focus()`; key and IME events bubble from the focused widget to its ancestors, then to the `WindowDelegate` |
@@ -77,6 +78,7 @@ frame ─► tree.update(): fire timers (caret blink), animate
       ─► host: render the Scene into the persistent back buffer:
               LoadOp::Load (keep last frame) + one scissor pass per damage rect
       ─► copy the back buffer to the swapchain image, present
+blits ─► before the damage: move pixels in the back buffer (scrollRect:by:)
 no damage ─► no render, no present: zero GPU work
 ```
 
@@ -103,8 +105,7 @@ Every widget becomes an AccessKit node, with bounds and children filled in autom
 
 ## 6. Not yet
 
-- **Layer-backed widgets**: scrolling currently repaints the whole list frame.
-- **Scroll views.**
+- **Scroll views** as a reusable container. Scrolling widgets currently call `scroll_rect` themselves; that already avoids repainting.
 - **Popups as overlay layers.**
 - **The SwiftUI-style declarative layer.**
 - **Porting the tree and editor demos onto `kit`.**

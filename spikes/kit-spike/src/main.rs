@@ -400,6 +400,7 @@ fn verify_partial(tree: &mut WidgetTree, ids: &Ids) -> bool {
 
     // 1. Full frame.
     let (incremental, inc_view) = renderer.create_target(&gpu, px);
+    let (scratch, _) = renderer.create_target(&gpu, px);
     assert_eq!(paint(tree, &mut scene, &mut text), None);
     renderer.render_region(
         &gpu,
@@ -420,8 +421,28 @@ fn verify_partial(tree: &mut WidgetTree, ids: &Ids) -> bool {
     tree.set_focus(Some(ids.field));
     tree.key_event(&Event::Ime(Ime::Commit("mod.rs".into())));
 
+    // Scroll the list by a non-integral amount (snapped to device pixels).
+    tree.scroll((lf.x + 40.0, lf.y + 100.0), 0.0, 5.3 * ROW_HEIGHT, true);
+
     // 3. Partial re-render of just the damage, over the old frame.
     let damage = paint(tree, &mut scene, &mut text).expect("partial damage");
+    let blits = tree.take_blits();
+    for b in &blits {
+        let r = b.rect;
+        let (x0, y0) = ((r.x * scale).round() as u32, (r.y * scale).round() as u32);
+        let (x1, y1) = (
+            ((r.x + r.w) * scale).round() as u32,
+            ((r.y + r.h) * scale).round() as u32,
+        );
+        renderer.blit(
+            &gpu,
+            &incremental,
+            &scratch,
+            [x0, y0, x1 - x0, y1 - y0],
+            (b.dx * scale).round() as i32,
+            (b.dy * scale).round() as i32,
+        );
+    }
     let s = scale;
     let scissors: Vec<[u32; 4]> = damage
         .iter()
@@ -470,8 +491,9 @@ fn verify_partial(tree: &mut WidgetTree, ids: &Ids) -> bool {
     let area: f32 = damage.iter().map(|r| r.w * r.h).sum::<f32>() / (logical.0 * logical.1) * 100.0;
     println!("== kit-spike partial-redraw verification ==");
     println!(
-        "damage after select + hover + typing: {} rects, {area:.1}% of the window",
-        damage.len()
+        "damage after select + hover + typing + scroll: {} rects + {} blit(s), {area:.1}% of the window",
+        damage.len(),
+        blits.len()
     );
     for r in &damage {
         println!("    {:.0}x{:.0} at ({:.0},{:.0})", r.w, r.h, r.x, r.y);
