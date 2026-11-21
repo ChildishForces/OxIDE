@@ -827,6 +827,11 @@ impl Workbench {
             }
         } else if *action == actions::SAVE_ALL {
             self.editors.save_all(tree);
+        } else if *action == actions::CODE_COMPLETION {
+            if self.editors.active().is_none() {
+                return false;
+            }
+            self.analysis.complete_now = true;
         } else if let Some(kind) = goto_kind(action) {
             let Some(d) = self.editors.active() else {
                 return false;
@@ -868,7 +873,8 @@ impl WindowDelegate for Workbench {
                 actions::GOTO_SYMBOL,
             ]
             .contains(action)
-            || (goto_kind(action).is_some() && self.editors.active().is_some())
+            || ((goto_kind(action).is_some() || *action == actions::CODE_COMPLETION)
+                && self.editors.active().is_some())
             || (*action == actions::NAVIGATE_BACK && self.nav.can_go_back())
             || (*action == actions::NAVIGATE_FORWARD && self.nav.can_go_forward())
             || ([CLOSE_TAB, NEXT_TAB, PREVIOUS_TAB].contains(action)

@@ -111,6 +111,9 @@ pub struct Buffer {
     longest: std::cell::Cell<(u64, usize)>,
     /// Editing does nothing (e.g. library sources opened by navigation).
     pub read_only: bool,
+    /// Char ranges that follow edits, like IntelliJ's range markers
+    /// (snippet tab stops). See [`Buffer::add_marker`].
+    markers: Vec<Option<Range<usize>>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -130,6 +133,30 @@ fn class(c: char) -> CharClass {
     }
 }
 
+/// Where marker `m` goes when `edit` (chars, in the old text) is replaced
+/// by `n` chars.
+fn follow(m: Range<usize>, edit: Range<usize>, n: usize) -> Range<usize> {
+    let (a, b) = (edit.start, edit.end);
+    let moved = |p: usize| if p >= b { p - (b - a) + n } else { p };
+    if a <= m.start && b >= m.end {
+        // Covers it (or inserts into an empty one): it holds the new text.
+        a..a + n
+    } else if a >= m.start && b <= m.end {
+        // Inside (including typing at either end): it grows or shrinks.
+        m.start..m.end - (b - a) + n
+    } else if b <= m.start {
+        moved(m.start)..moved(m.end)
+    } else if a >= m.end {
+        m
+    } else if a < m.start {
+        // Overlaps its start.
+        a + n..moved(m.end)
+    } else {
+        // Overlaps its end.
+        m.start..a
+    }
+}
+
 impl Buffer {
     pub fn new(text: &str) -> Self {
         Self {
@@ -143,6 +170,7 @@ impl Buffer {
             break_group: true,
             longest: std::cell::Cell::new((u64::MAX, 0)),
             read_only: false,
+            markers: Vec::new(),
         }
     }
 
@@ -212,6 +240,60 @@ impl Buffer {
         }
         self.rope.remove(range.clone());
         self.rope.insert(range.start, text);
+        let n = text.chars().count();
+        for m in self.markers.iter_mut().flatten() {
+            *m = follow(m.clone(), range.clone(), n);
+        }
+    }
+
+    /// Track `range` (chars) through later edits. Typing at either end of
+    /// it, or into an empty one, grows it; replacing it all leaves it
+    /// around the replacement.
+    pub fn add_marker(&mut self, range: Range<usize>) -> usize {
+        self.markers.push(Some(range));
+        self.markers.len() - 1
+    }
+
+    pub fn marker(&self, id: usize) -> Option<Range<usize>> {
+        self.markers.get(id).cloned().flatten()
+    }
+
+    pub fn clear_markers(&mut self) {
+        self.markers.clear();
+    }
+
+    /// Replace several char ranges at once (positions in the text before
+    /// any of them; they must not overlap), as one undo step. The caret
+    /// goes to `caret`, given in the text after them.
+    pub fn apply_edits(&mut self, mut edits: Vec<(Range<usize>, String)>, caret: usize) {
+        if self.read_only || edits.is_empty() {
+            return;
+        }
+        let before = self.sel;
+        // Back to front, so earlier positions stay valid.
+        edits.sort_by_key(|(r, _)| std::cmp::Reverse(r.start));
+        let mut done = Vec::with_capacity(edits.len());
+        for (range, text) in edits {
+            let removed = self.rope.slice(range.clone()).to_string();
+            self.splice(range.clone(), &text);
+            done.push(Edit {
+                at: range.start,
+                removed,
+                inserted: text,
+            });
+        }
+        self.sel = Selection::caret(caret.min(self.len_chars()));
+        self.goal_col = None;
+        self.version += 1;
+        self.redo.clear();
+        self.undo.push(UndoGroup {
+            edits: done,
+            before,
+            after: self.sel,
+            kind: EditKind::Other,
+            last: Instant::now(),
+        });
+        self.break_group = true;
     }
 
     pub fn rope(&self) -> &Rope {
@@ -684,6 +766,44 @@ impl Buffer {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn markers_follow_edits() {
+        use super::follow;
+        // Typing into an empty marker grows it.
+        assert_eq!(follow(5..5, 5..5, 3), 5..8);
+        // At its end or start: grows.
+        assert_eq!(follow(5..8, 8..8, 1), 5..9);
+        assert_eq!(follow(5..8, 5..5, 1), 5..9);
+        // Replacing it all: holds the replacement.
+        assert_eq!(follow(5..8, 5..8, 2), 5..7);
+        // Before it: moves; after it: stays.
+        assert_eq!(follow(5..8, 1..2, 3), 7..10);
+        assert_eq!(follow(5..8, 9..10, 3), 5..8);
+        // Deleting inside: shrinks.
+        assert_eq!(follow(5..8, 6..7, 0), 5..7);
+    }
+
+    #[test]
+    fn batch_edits_are_one_undo_step() {
+        let mut b = super::Buffer::new("fn main() {\n    Has\n}\n");
+        let m = b.add_marker(16..19);
+        // Complete `Has` to `HashMap::new()` and add the import above.
+        b.apply_edits(
+            vec![
+                (16..19, "HashMap::new()".into()),
+                (0..0, "use std::collections::HashMap;\n".into()),
+            ],
+            0,
+        );
+        assert_eq!(
+            b.text(),
+            "use std::collections::HashMap;\nfn main() {\n    HashMap::new()\n}\n"
+        );
+        assert_eq!(b.marker(m), Some(47..61), "the marker followed both edits");
+        assert!(b.undo());
+        assert_eq!(b.text(), "fn main() {\n    Has\n}\n");
+    }
+
     #[test]
     fn read_only_buffers_ignore_every_edit() {
         let mut b = super::Buffer::new("fn main() {}\n");

@@ -1,25 +1,67 @@
 //! The completion lookup (IntelliJ's popup under the caret), fed by any
-//! source: a language server via the workbench (D-076). Arrows and Enter
-//! go to the popup (it takes keys first); typing keeps editing.
+//! source: a language server via the workbench (D-076, D-083). Arrows and
+//! Enter go to the popup (it takes keys first); typing keeps editing.
+//!
+//! An accepted item makes the edits its source asked for: its own text
+//! (a snippet with tab stops, or plain), over the range it names extended
+//! to the caret (anything typed since the request), plus other edits such
+//! as an import, all as one undo step.
 
 use std::cell::{Cell, RefCell};
+use std::ops::Range;
 use std::rc::Rc;
 
 use oxide_editor::EditorView;
-use oxide_render::Rect;
+use oxide_render::{Color, Rect};
 use oxide_ui::kit::widgets::{Popup, PopupItem, PopupList};
 use oxide_ui::kit::{OverlayOptions, WidgetId, WidgetTree};
+use oxide_ui::theme;
+
+/// What accepting an item does.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Choice {
+    /// Replaced (chars, in the text the item was computed for); its end
+    /// grows to the caret on accept.
+    pub range: Range<usize>,
+    pub text: String,
+    pub snippet: bool,
+    /// Other edits (chars, same text), e.g. adding a `use`.
+    pub others: Vec<(Range<usize>, String)>,
+    /// The item as the server sent it, if its other edits come later
+    /// (resolved after accepting: an auto-import).
+    pub resolve: Option<serde_json::Value>,
+}
+
+/// An accepted item whose other edits are still to come: editor, the item,
+/// the buffer version after accepting, and where the completion went in
+/// (chars).
+pub type Resolve = (WidgetId, serde_json::Value, u64, usize);
+
+/// One row of the lookup.
+#[derive(Clone, Debug)]
+pub struct Entry {
+    pub label: String,
+    /// Matched bytes of `label`.
+    pub matches: Vec<Range<usize>>,
+    /// Muted after the label (`(…)`, an import's origin).
+    pub label_detail: String,
+    /// Right-aligned (a type).
+    pub detail: String,
+    /// LSP `CompletionItemKind`.
+    pub kind: Option<u32>,
+    pub choice: Choice,
+}
 
 #[derive(Default)]
 pub struct Completion {
     /// The open popup and its list.
     open: Option<(WidgetId, WidgetId)>,
-    /// Text to insert for each shown item.
-    shown: Rc<RefCell<Vec<String>>>,
-    /// Where the typed prefix starts (char index).
-    prefix_start: Rc<Cell<usize>>,
+    /// What each shown item does.
+    shown: Rc<RefCell<Vec<Choice>>>,
     /// Set by accept so the edit it makes doesn't reopen the popup.
     just_accepted: Rc<Cell<bool>>,
+    /// Accepted items to resolve (their imports).
+    pub to_resolve: Rc<RefCell<Vec<Resolve>>>,
     /// (editor, buffer version, caret) last seen.
     last: Option<(WidgetId, u64, usize)>,
 }
@@ -58,37 +100,52 @@ impl Completion {
         Some(true)
     }
 
-    /// Show (or update, or close if empty) the popup: `items` are
-    /// (label, detail, text to insert), anchored at `start`, the first char
-    /// of the typed prefix (`prefix_len` chars are highlighted).
+    /// An edit made for the user, not typed (an import arriving after a
+    /// completion): don't take it as typing.
+    pub fn edited_for_user(&mut self, tree: &mut WidgetTree, editor_id: WidgetId) {
+        if let Some(e) = tree.get_mut_quiet::<EditorView>(editor_id) {
+            self.last = Some((editor_id, e.buffer.version, e.buffer.caret()));
+        }
+    }
+
+    /// Show (or update, or close if empty) the popup under `anchor_char`
+    /// (the start of the typed prefix): `entries` best first, `selected`
+    /// the one to select.
     pub fn present(
         &mut self,
         tree: &mut WidgetTree,
         editor_id: WidgetId,
-        start: usize,
-        prefix_len: usize,
-        items: Vec<(String, String, String)>,
+        anchor_char: usize,
+        entries: Vec<Entry>,
+        selected: usize,
     ) {
-        if items.is_empty() {
+        if entries.is_empty() {
             self.close(tree);
             return;
         }
-        *self.shown.borrow_mut() = items.iter().map(|i| i.2.clone()).collect();
-        let items: Vec<PopupItem> = items
+        *self.shown.borrow_mut() = entries.iter().map(|e| e.choice.clone()).collect();
+        let items: Vec<PopupItem> = entries
             .into_iter()
-            .map(|(label, detail, _)| PopupItem { label, detail })
+            .map(|e| PopupItem {
+                badge: e.kind.map(kind_badge),
+                label: e.label,
+                matches: e.matches,
+                label_detail: e.label_detail,
+                detail: e.detail,
+            })
             .collect();
-        self.prefix_start.set(start);
         let Some(editor) = tree.get_mut_quiet::<EditorView>(editor_id) else {
             return;
         };
-        let cell = editor.char_rect(start);
-        // Anchor at the start of the word: the popup stays put while typing.
-        let anchor = Rect::new(cell.x - 8.0, cell.y, cell.w, cell.h);
+        let cell = editor.char_rect(anchor_char);
+        // Anchor at the start of the word: the popup stays put while typing
+        // (left of it by the badge, so labels line up with the text).
+        let anchor = Rect::new(cell.x - 30.0, cell.y, cell.w, cell.h);
         match self.open {
             Some((popup, list)) => {
                 if let Some(l) = tree.get_mut::<PopupList>(list) {
-                    l.set_items(items, prefix_len);
+                    l.set_items(items, 0);
+                    l.set_selected(selected);
                 }
                 tree.move_overlay(popup, anchor);
             }
@@ -101,27 +158,56 @@ impl Completion {
                         ..Default::default()
                     },
                 );
-                let (shown, start, accepted) = (
+                let (shown, accepted, resolve) = (
                     self.shown.clone(),
-                    self.prefix_start.clone(),
                     self.just_accepted.clone(),
+                    self.to_resolve.clone(),
                 );
-                let mut list = PopupList::new(items, prefix_len).on_accept(move |cx, i| {
-                    let Some(insert) = shown.borrow().get(i).cloned() else {
+                let mut list = PopupList::new(items, 0).on_accept(move |cx, i| {
+                    let Some(c) = shown.borrow().get(i).cloned() else {
                         return;
                     };
                     if let Some(e) = cx.widget_mut_quiet::<EditorView>(editor_id) {
                         let caret = e.buffer.caret();
-                        for r in e.replace_chars(start.get()..caret, &insert) {
+                        let range = c.range.start..caret.max(c.range.end);
+                        let start = range.start;
+                        let rects = e.apply_completion(range, &c.text, c.snippet, c.others);
+                        let version = e.buffer.version;
+                        for r in rects {
                             cx.invalidate(r);
                         }
                         accepted.set(true);
+                        if let Some(item) = c.resolve {
+                            resolve.borrow_mut().push((editor_id, item, version, start));
+                        }
                     }
                 });
+                list.set_selected(selected);
                 list.overlay = Some(popup);
                 let list = tree.add_child(popup, list);
                 self.open = Some((popup, list));
             }
         }
+    }
+}
+
+/// A badge for an LSP `CompletionItemKind`.
+pub fn kind_badge(kind: u32) -> (char, Color) {
+    let purple = Color::hex(0x9876aa);
+    match kind {
+        2 => ('m', theme::FUNCTION),
+        3 | 4 => ('f', theme::FUNCTION),
+        5 | 10 => ('p', purple),
+        6 => ('v', theme::TEXT_MUTED),
+        7 | 22 => ('C', theme::TYPE),
+        8 => ('I', theme::TYPE),
+        9 => ('M', theme::DIRECTORY),
+        13 => ('E', theme::TYPE),
+        14 => ('k', theme::KEYWORD),
+        15 => ('s', theme::STRING),
+        20 => ('e', purple),
+        21 => ('c', purple),
+        25 => ('T', theme::TYPE),
+        _ => ('·', theme::TEXT_MUTED),
     }
 }

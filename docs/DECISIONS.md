@@ -1335,6 +1335,32 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Unverified:** ⇧⌘B as IntelliJ's macOS Type Declaration key is from memory; ⌘B, ⌥⌘B and ⌘[/⌘] I'm sure of.
 - **Not yet:** "or Usages" (⌘B on a declaration shows usages in IntelliJ; that comes with Find Usages); a pointing-hand cursor over links; the chooser doesn't preview.
 
+### D-083 · Completion done properly: fuzzy ranking, snippets, auto-import, ⌃Space
+- **What:**
+  - the lookup filters fuzzily (camel humps, word starts) with match highlights, ranks prefix matches first and then the server's order, and selects the server's preselected item;
+  - rows have kind badges, label details (`(…)`, `(use std::collections::HashMap)`) and the type on the right;
+  - accepting applies the server's own edit (`textEdit`), expands snippets into tab stops, and adds imports;
+  - ⌃Space completes on demand.
+- **Buffer:**
+  - **range markers** (`add_marker`) follow edits like IntelliJ's RangeMarkers: typing at either end of a marker, or into an empty one, grows it; replacing it all leaves it around the replacement;
+  - **`apply_edits`** applies several edits as one undo step: a completion and its import undo together.
+- **Snippets** (`oxide_editor::snippet`): LSP/TextMate syntax: tab stops, nested placeholders, choices (first option), variables with defaults, escapes; `$0`, or the end, is last. The editor's session keeps the stops as markers and outlines them (current one brighter). Tab and ⇧Tab move between them; Escape, or the caret leaving the stop, ends the session.
+- **Auto-import needs resolve.** rust-analyzer offers no auto-import items at all unless the client supports `completionItem/resolve` for `additionalTextEdits`. That was found when `HashM` offered no `HashMap`; the end-to-end test now checks both the item and the resolved `use`. The import edit is applied when it arrives (a few ms), as its own undo step, and only if the text hasn't changed since or the import lies above the completion. It's marked as not-typing, because the popup at first reopened after the import landed.
+- **Found by the verifier, fixed:**
+  - **The selection wasn't repainted.** Accepting a completion while a selection was on screen left its highlight behind (31,295 pixels): `apply_completion` didn't repaint the old selection's rows. Its rects now include them.
+  - **A crash on a stale tree.** A highlight query over a tree one step behind the text sliced the rope mid-character and panicked inside ropey. `oxide_syntax::slice` now clamps to the text and to char boundaries: a stale tree gives wrong colours for a frame, never a crash.
+  - **Colours changed outside the reported rows.** A re-parse can change the colours of rows outside tree-sitter's `changed_ranges` (a parent changes kind while its leaves are reused). `EditorView::restyle` now re-pulls the visible rows' styles after a parse and repaints exactly the rows whose styles differ (about 0.3 ms per parse). The workbench's syntax layer uses it.
+- **Verified:**
+  - unit tests: snippet expansion (stops, nesting, choices, escapes, non-ASCII); markers through edits; batch edits as one undo; a completion with a snippet and an import (placeholder selected, typing into it, Tab to `$0`, one undo); tab stops cycling and Escape;
+  - against rust-analyzer: `HashM` offers `HashMap` with `(use std::collections::HashMap)`, and resolving it gives the `use`;
+  - editor-spike's verifier, four new steps (complete with a snippet, type into the placeholder, Tab, Escape): all 90 steps pixel-exact, and the frames show the outlined stops;
+  - headless `oxide` snapshots in a temporary copy: the `HashM` lookup (badge, highlight, import detail, type); accepting it adds `use std::collections::HashMap;` with the popup closed; `Vec::with_c` accepted gives `with_capacity(capacity)` with the placeholder selected and outlined.
+- **Not yet:**
+  - a documentation preview beside the lookup (it comes with Quick Documentation's Markdown popup);
+  - smart completion (⌃⇧Space);
+  - linked (mirrored) tab stops;
+  - choices as a popup.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

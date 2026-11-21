@@ -331,6 +331,15 @@ pub(crate) fn layers(
     out
 }
 
+/// `rope[range]`, clamped to the text and to char boundaries: a tree can
+/// be a step behind the text (wrong colours for a frame, never a panic).
+pub(crate) fn slice(rope: &Rope, range: Range<usize>) -> ropey::RopeSlice<'_> {
+    let len = rope.len_bytes();
+    let floor = |b: usize| rope.char_to_byte(rope.byte_to_char(b.min(len)));
+    let a = floor(range.start);
+    rope.byte_slice(a..floor(range.end).max(a))
+}
+
 /// The byte range of `rows`.
 fn row_bytes(rope: &Rope, rows: &Range<usize>) -> Range<usize> {
     let start = rope.line_to_byte(rows.start);
@@ -374,7 +383,7 @@ fn captures(
     cursor.set_byte_range(to_tree(bytes.start)..to_tree(bytes.end));
     let text = |node: Node| {
         let r = node.byte_range();
-        rope.byte_slice(to_text(r.start)..to_text(r.end))
+        slice(rope, to_text(r.start)..to_text(r.end))
             .chunks()
             .map(str::as_bytes)
     };

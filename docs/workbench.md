@@ -113,7 +113,11 @@ The app activates every installed profile whose `detect` matches and merges thei
 `Analysis` runs the language servers that profiles contribute (`LanguageServer`): one per (server, workspace root), started when its first matching document opens.
 - **Reconciled each frame** against the open documents: new ones get `didOpen` (and their buffer starts recording changes), closed ones get `didClose`.
 - **Edits** go out as one incremental `didChange` per frame with a new version, followed by a diagnostics pull. Results apply only to the version they were computed for.
-- **Completion** serves the active editor: requested after identifier characters, `.` or `::`, cancelling the previous request, and shown only if caret and version still match. Items are sorted by `sortText`, with signatures as detail. The lookup (`Completion`) takes arrows and Enter first.
+- **Completion** serves the active editor: requested after identifier characters, `.` or `::`, or on ⌃Space; a new request cancels the previous one; results show only if caret and version still match. The lookup (`Completion`) takes arrows and Enter/Tab first (D-083):
+  - **filtering:** fuzzy and camel-hump (`oxide_ui::fuzzy`), prefix matches first, then the server's `sortText`; the server's preselected item is selected;
+  - **rows:** a kind badge, the label with matches highlighted, `labelDetails.detail` muted after it (`(…)`, `(use std::…)`), and the type on the right;
+  - **accepting** makes the server's edits: its `textEdit` range (extended to the caret), its text as an LSP snippet with tab stops, and `additionalTextEdits`, all in one undo step (`EditorView::apply_completion`). Snippets start a session: the stops are outlined, Tab/⇧Tab move between them, Escape or leaving the stop ends it;
+  - **auto-imports** come lazily: the item is resolved (`completionItem/resolve`) after accepting and its import applied when it arrives, if the text hasn't changed since or the import is above the completion. That edit isn't taken as typing.
 - **Status bar:** the active file's problem count, then each server's state (indexing progress, "ready in N s").
 
 ## Syntax highlighting (D-077)

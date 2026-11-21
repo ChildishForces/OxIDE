@@ -294,6 +294,41 @@ fn rust_analyzer_diagnostics_and_completion() {
         sent.elapsed().as_secs_f32() * 1000.0
     );
 
+    // Auto-import: completing `HashM` offers `HashMap` with a `use` edit.
+    b.insert("fn demo() { let m = HashM; }\n");
+    client.did_change(&uri, 2, &b.take_changes());
+    let line = b.line_count() as u32 - 2;
+    let col = b.line(line as usize).find("HashM").unwrap() as u32 + 5;
+    let id = client.completion(&uri, (line, col), None);
+    let Some(LspEvent::Completion { items, .. }) =
+        wait(&mut |e| matches!(e, LspEvent::Completion { id: i, .. } if *i == id))
+    else {
+        panic!("completion answered");
+    };
+    let labels: Vec<_> = items.iter().map(|i| i.label.as_str()).take(30).collect();
+    let hm = items
+        .iter()
+        .find(|i| i.label.starts_with("HashMap"))
+        .unwrap_or_else(|| panic!("HashMap offered: {} items, first {labels:?}", items.len()));
+    eprintln!(
+        "HashMap: insert {:?} snippet {} additional {:?} label_detail {:?}",
+        hm.insert, hm.snippet, hm.additional, hm.label_detail
+    );
+    // Its import comes with resolve.
+    let raw = hm.resolve.clone().expect("resolved lazily");
+    let id = client.resolve_completion(&raw);
+    let Some(LspEvent::CompletionResolved { additional, .. }) =
+        wait(&mut |e| matches!(e, LspEvent::CompletionResolved { id: i, .. } if *i == id))
+    else {
+        panic!("resolve answered");
+    };
+    assert!(
+        additional
+            .iter()
+            .any(|(_, t)| t.contains("use std::collections::HashMap")),
+        "an import edit: {additional:?}"
+    );
+
     // A cancelled request's answer is never delivered (the id is
     // forgotten whether or not the server answers before the cancel).
     let id = client.completion(&uri, b.utf16_position(at_char), Some('.'));

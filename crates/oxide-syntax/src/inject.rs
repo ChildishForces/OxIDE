@@ -334,7 +334,7 @@ fn find(
     let mut cursor = QueryCursor::new();
     cursor.set_byte_range(region);
     let text = |node: Node| {
-        rope.byte_slice(node.byte_range())
+        crate::slice(rope, node.byte_range())
             .chunks()
             .map(str::as_bytes)
     };
@@ -348,7 +348,7 @@ fn find(
         let mut contents = Vec::new();
         for c in m.captures() {
             if Some(c.index) == inj.language {
-                language = Some(rope.byte_slice(c.node.byte_range()).to_string());
+                language = Some(crate::slice(rope, c.node.byte_range()).to_string());
             } else if Some(c.index) == inj.content {
                 contents.push(c.node);
             }

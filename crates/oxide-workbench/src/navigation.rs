@@ -113,6 +113,7 @@ impl Navigation {
                 PopupItem {
                     label: code,
                     detail: format!("{}:{}", rel.display(), p.line + 1),
+                    ..Default::default()
                 }
             })
             .collect();

@@ -56,6 +56,67 @@ impl Server {
     }
 }
 
+/// Lookup rows from a server's items for `prefix` (typed over `typed`,
+/// chars): matched fuzzily, prefix matches first, then the server's own
+/// order; at most 200. Returns them and the row to select (the server's
+/// preselected item, else the first).
+fn completion_entries(
+    buffer: &oxide_text::Buffer,
+    items: Vec<oxide_lsp::CompletionItem>,
+    prefix: &str,
+    typed: Range<usize>,
+) -> (Vec<crate::completion::Entry>, usize) {
+    use oxide_ui::fuzzy::fuzzy_match;
+    let chars = |r: &oxide_lsp::Range| {
+        buffer.char_at_utf16(r.start.line, r.start.character)
+            ..buffer.char_at_utf16(r.end.line, r.end.character)
+    };
+    let lower = prefix.to_lowercase();
+    let mut found: Vec<(bool, oxide_lsp::CompletionItem)> = items
+        .into_iter()
+        .filter_map(|i| {
+            if prefix.is_empty() {
+                return Some((true, i));
+            }
+            fuzzy_match(&i.filter_text, prefix)?;
+            Some((i.filter_text.to_lowercase().starts_with(&lower), i))
+        })
+        .collect();
+    found.sort_by(|(pa, a), (pb, b)| {
+        pb.cmp(pa)
+            .then(a.sort_text.cmp(&b.sort_text))
+            .then(a.label.cmp(&b.label))
+    });
+    found.truncate(200);
+    let selected = found.iter().position(|(_, i)| i.preselect).unwrap_or(0);
+    let entries = found
+        .into_iter()
+        .map(|(_, i)| crate::completion::Entry {
+            matches: if prefix.is_empty() {
+                Vec::new()
+            } else {
+                fuzzy_match(&i.label, prefix).map_or_else(Vec::new, |m| m.ranges)
+            },
+            label_detail: i.label_detail.clone().unwrap_or_default(),
+            detail: i.detail.clone().unwrap_or_default(),
+            kind: i.kind,
+            choice: crate::completion::Choice {
+                range: i.replace.as_ref().map_or(typed.clone(), chars),
+                text: i.insert.clone(),
+                snippet: i.snippet,
+                others: i
+                    .additional
+                    .iter()
+                    .map(|(r, t)| (chars(r), t.clone()))
+                    .collect(),
+                resolve: i.resolve.clone(),
+            },
+            label: i.label,
+        })
+        .collect();
+    (entries, selected)
+}
+
 /// A semantic token's look: its capture's style, always with a colour (a
 /// token is the server's word on what the text is, so it replaces the
 /// grammar's colour), struck through if deprecated (LSP's standard
@@ -113,6 +174,11 @@ pub struct Analysis {
     pub completion: Completion,
     /// Last diagnostics/completion latency, for the status bar.
     pub completion_ms: Option<f32>,
+    /// ⌃Space: complete at the caret on the next sync, typed or not.
+    pub complete_now: bool,
+    /// A resolve in flight: server, id, and the accepted item's
+    /// (editor, version after accepting, where it went in).
+    resolving: Option<(usize, RequestId, WidgetId, u64, usize)>,
     /// Semantic tokens ready for the syntax layer.
     pub semantic: Vec<SemanticUpdate>,
     /// `workspace/symbol` requests in flight: (server, id).
@@ -136,6 +202,8 @@ impl Analysis {
             pending: None,
             completion: Completion::default(),
             completion_ms: None,
+            complete_now: false,
+            resolving: None,
             semantic: Vec::new(),
             symbol_requests: Vec::new(),
             symbol_results: Vec::new(),
@@ -262,10 +330,23 @@ impl Analysis {
             }
             doc.request_tokens(&self.servers[doc.server]);
         }
-        // Completion for the active editor.
+        // Accepted items whose imports come with resolve.
+        let queued: Vec<_> = self.completion.to_resolve.borrow_mut().drain(..).collect();
+        for (editor, item, version, start) in queued {
+            if let Some(doc) = self.docs.get(&editor)
+                && let Some(c) = &self.servers[doc.server].client
+            {
+                let id = c.resolve_completion(&item);
+                self.resolving = Some((doc.server, id, editor, version, start));
+            }
+        }
+        // Completion for the active editor (as you type, or ⌃Space).
         let Some(active) = active else { return };
-        let Some(typed) = self.completion.changed(tree, active) else {
-            return;
+        let explicit = std::mem::take(&mut self.complete_now);
+        let typed = match self.completion.changed(tree, active) {
+            Some(typed) => typed || explicit,
+            None if explicit => true,
+            None => return,
         };
         if let Some((s, id, ..)) = self.pending.take()
             && let Some(c) = &self.servers[s].client
@@ -296,6 +377,7 @@ impl Analysis {
             Some((start, _)) => (start, None),
             None if before(1) == "." => (caret, Some('.')),
             None if before(2) == "::" => (caret, Some(':')),
+            None if explicit => (caret, None),
             None => {
                 self.completion.close(tree);
                 return;
@@ -544,19 +626,41 @@ impl Analysis {
                     return; // the user moved on; a newer request follows
                 }
                 let prefix: String = editor.buffer.rope().slice(start..caret).to_string();
-                let lower = prefix.to_lowercase();
-                let mut items: Vec<_> = items
-                    .into_iter()
-                    .filter(|i| i.filter_text.to_lowercase().starts_with(&lower))
-                    .collect();
-                items.sort_by(|a, b| a.sort_text.cmp(&b.sort_text).then(a.label.cmp(&b.label)));
-                items.truncate(200);
-                let items = items
-                    .into_iter()
-                    .map(|i| (i.label, i.detail.unwrap_or_default(), i.insert))
-                    .collect();
+                let (entries, selected) =
+                    completion_entries(&editor.buffer, items, &prefix, start..caret);
                 self.completion
-                    .present(tree, editor_id, start, prefix.chars().count(), items);
+                    .present(tree, editor_id, start, entries, selected);
+            }
+            LspEvent::CompletionResolved { id, additional } => {
+                let Some((server, want, editor_id, version, start)) = self.resolving else {
+                    return;
+                };
+                if server != s || id != want || additional.is_empty() {
+                    return;
+                }
+                self.resolving = None;
+                let Some(e) = tree.get_mut_quiet::<EditorView>(editor_id) else {
+                    return;
+                };
+                let b = &e.buffer;
+                let edits: Vec<(Range<usize>, String)> = additional
+                    .iter()
+                    .map(|(r, t)| {
+                        (
+                            b.char_at_utf16(r.start.line, r.start.character)
+                                ..b.char_at_utf16(r.end.line, r.end.character),
+                            t.clone(),
+                        )
+                    })
+                    .collect();
+                // Positions are for the text right after accepting: fine if
+                // nothing changed since, or if they're all above it.
+                if b.version == version || edits.iter().all(|(r, _)| r.end <= start) {
+                    for r in e.apply_edits_keeping_caret(edits) {
+                        tree.invalidate(r);
+                    }
+                    self.completion.edited_for_user(tree, editor_id);
+                }
             }
             LspEvent::Locations { id, locations, .. } => {
                 let Some((server, want, editor, version, caret)) = self.goto_pending else {

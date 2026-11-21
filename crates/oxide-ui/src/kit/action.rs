@@ -106,6 +106,8 @@ pub mod actions {
     pub const GOTO_TYPE_DECLARATION: Action = Action::new("editor.gotoTypeDeclaration");
     pub const NAVIGATE_BACK: Action = Action::new("ide.back");
     pub const NAVIGATE_FORWARD: Action = Action::new("ide.forward");
+    /// ⌃Space (D-083).
+    pub const CODE_COMPLETION: Action = Action::new("editor.completeCode");
     pub const PROJECT_TOOL_WINDOW: Action = Action::new("toolwindow.project");
 }
 
@@ -363,6 +365,7 @@ impl Keymap {
             ("cmd+shift+b", GOTO_TYPE_DECLARATION), // GotoTypeDeclaration
             ("cmd+[", NAVIGATE_BACK),               // Back
             ("cmd+]", NAVIGATE_FORWARD),            // Forward
+            ("ctrl+space", CODE_COMPLETION),        // CodeCompletion
             ("cmd+1", PROJECT_TOOL_WINDOW),         // ActivateProjectToolWindow
             ("cmd+alt+shift+f", FLASH_REPAINTS),
         ] {
@@ -464,6 +467,7 @@ impl ActionRegistry {
             (GOTO_TYPE_DECLARATION, "Type Declaration"),
             (NAVIGATE_BACK, "Back"),
             (NAVIGATE_FORWARD, "Forward"),
+            (CODE_COMPLETION, "Basic Completion"),
             (PROJECT_TOOL_WINDOW, "Project"),
             (FLASH_REPAINTS, "Flash Repainted Regions (Debug)"),
         ] {

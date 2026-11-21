@@ -69,11 +69,18 @@ impl Widget for Popup {
     crate::impl_as_any!();
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct PopupItem {
     pub label: String,
     /// Right-aligned secondary text (type, location…).
     pub detail: String,
+    /// Matched bytes of `label` to highlight (overrides the list's prefix
+    /// highlight when set).
+    pub matches: Vec<Range<usize>>,
+    /// Muted text right after the label (e.g. `(…)`, an import's origin).
+    pub label_detail: String,
+    /// A one-letter kind badge and its colour.
+    pub badge: Option<(char, Color)>,
 }
 
 pub type OnAccept = Box<dyn FnMut(&mut EventCx, usize)>;
@@ -94,7 +101,13 @@ pub struct PopupList {
     on_accept: Option<OnAccept>,
     /// The overlay to close on Escape/accept (the enclosing popup).
     pub overlay: Option<crate::kit::WidgetId>,
-    shaped: Vec<(ShapedLine, ShapedLine)>,
+    /// (label, detail, label detail, badge letter) per item.
+    shaped: Vec<(
+        ShapedLine,
+        ShapedLine,
+        Option<ShapedLine>,
+        Option<ShapedLine>,
+    )>,
     shaped_scale: f32,
 }
 
@@ -130,6 +143,17 @@ impl PopupList {
         self.selected = 0;
         self.first = 0;
         self.shaped.clear();
+    }
+
+    /// Select `row` (e.g. the server's preselected item), scrolled into
+    /// view. For use before the list is shown or with a repaint after.
+    pub fn set_selected(&mut self, row: usize) {
+        if row < self.items.len() {
+            self.selected = row;
+            if row >= self.first + self.max_rows {
+                self.first = row + 1 - self.max_rows;
+            }
+        }
     }
 
     fn visible_rows(&self) -> usize {
@@ -194,24 +218,39 @@ impl PopupList {
             .items
             .iter()
             .map(|it| {
-                let hl: Vec<(Range<usize>, Color)> = if self.highlight > 0 {
-                    vec![(0..self.highlight.min(it.label.len()), theme::KEYWORD)]
+                let hl: Vec<(Range<usize>, Color)> = if !it.matches.is_empty() {
+                    it.matches
+                        .iter()
+                        .map(|r| (r.clone(), theme::KEYWORD))
+                        .collect()
+                } else if self.highlight > 0 {
+                    std::iter::once((0..self.highlight.min(it.label.len()), theme::KEYWORD))
+                        .collect()
                 } else {
                     Vec::new()
                 };
                 (
                     text.shape_line(&it.label, &hl, theme::TEXT, &mono, scale),
                     text.shape_line(&it.detail, &[], theme::TEXT_MUTED, &style, scale),
+                    (!it.label_detail.is_empty()).then(|| {
+                        text.shape_line(&it.label_detail, &[], theme::TEXT_MUTED, &mono, scale)
+                    }),
+                    it.badge.map(|(c, _)| {
+                        let small = ui_style(10.0);
+                        text.shape_line(&c.to_string(), &[], theme::BG, &small, scale)
+                    }),
                 )
             })
             .collect();
         self.shaped_scale = scale;
+        let badges = self.items.iter().any(|i| i.badge.is_some());
         self.width = self
             .shaped
             .iter()
-            .map(|(l, d)| (l.width + d.width) / scale)
+            .map(|(l, d, ld, _)| (l.width + d.width + ld.as_ref().map_or(0.0, |x| x.width)) / scale)
             .fold(0.0, f32::max)
-            + 48.0;
+            + 56.0
+            + if badges { 22.0 } else { 0.0 };
     }
 }
 
@@ -233,9 +272,23 @@ impl Widget for PopupList {
             if row == self.selected {
                 cx.scene.quad(Quad::fill(r, theme::SELECTION).rounded(4.0));
             }
-            let (label, detail) = &self.shaped[row];
+            let (label, detail, label_detail, letter) = &self.shaped[row];
             let y = r.y + (POPUP_ROW - label.height / s) / 2.0;
-            cx.text.paint_line(cx.scene, label, (r.x + 8.0, y));
+            let mut x = r.x + 8.0;
+            if let (Some((_, color)), Some(letter)) = (self.items[row].badge, letter) {
+                let br = Rect::new(x, r.y + (POPUP_ROW - 14.0) / 2.0, 14.0, 14.0);
+                cx.scene.quad(Quad::fill(br, color).rounded(3.0));
+                let lx = br.x + (14.0 - letter.width / s) / 2.0;
+                let ly = br.y + (14.0 - letter.height / s) / 2.0;
+                cx.text.paint_line(cx.scene, letter, (lx, ly));
+                x += 22.0;
+            } else if self.items.iter().any(|i| i.badge.is_some()) {
+                x += 22.0;
+            }
+            cx.text.paint_line(cx.scene, label, (x, y));
+            if let Some(ld) = label_detail {
+                cx.text.paint_line(cx.scene, ld, (x + label.width / s, y));
+            }
             let dx = r.x + r.w - 8.0 - detail.width / s;
             cx.text.paint_line(cx.scene, detail, (dx, y));
         }

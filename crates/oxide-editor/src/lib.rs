@@ -18,10 +18,15 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+pub mod snippet;
+
 pub use oxide_render::SpanStyle;
 
 /// ⌘-hover link underline (Darcula's hyperlink blue).
 const LINK: Color = Color::hex(0x287bde);
+/// Snippet tab stops: the current one and the others.
+const SNIPPET_CURRENT: Color = Color::hex(0x6a9ec6);
+const SNIPPET_STOP: Color = Color::hex(0x5a5d63);
 use oxide_render::{Color, Quad, Rect, ShapedLine, TextStyle};
 use oxide_text::{Buffer, Motion};
 use oxide_ui::anim::Momentum;
@@ -78,6 +83,8 @@ struct ViewState {
     preedit: Option<Preedit>,
     hover: Option<usize>,
     link: Option<(usize, Range<usize>)>,
+    /// Snippet tab stops (chars) and the current one.
+    stops: Option<(Vec<Range<usize>>, usize)>,
 }
 
 pub struct EditorView {
@@ -123,6 +130,9 @@ pub struct EditorView {
     /// ⌘ held over a word: (line, byte columns), underlined as a link
     /// (⌘-click goes to its declaration).
     link: Option<(usize, Range<usize>)>,
+    /// A snippet being filled in (D-083): its tab stops as buffer
+    /// markers, in Tab order, and the current one.
+    snippet: Option<(Vec<usize>, usize)>,
 }
 
 fn hash(s: &str) -> u64 {
@@ -151,6 +161,28 @@ impl EditorView {
         let first = (self.scroll_y / LINE_HEIGHT) as usize;
         let last = ((self.scroll_y + self.bounds.h) / LINE_HEIGHT) as usize + 1;
         first.min(self.buffer.line_count())..last.min(self.buffer.line_count())
+    }
+
+    /// The styles changed somewhere (a parse or other analysis landed):
+    /// pull them again for the visible rows and return the rects of rows
+    /// whose styles differ from what's on screen. Precise where the
+    /// source's own idea of "changed rows" may miss some (D-083).
+    pub fn restyle(&mut self) -> Vec<Rect> {
+        let Some(styles) = self.styles.clone() else {
+            return Vec::new();
+        };
+        let rows = self.visible_lines();
+        let fresh = styles.line_styles(self.buffer.rope(), rows.clone());
+        let mut rects = Vec::new();
+        for (row, spans) in rows.zip(fresh) {
+            if self.line_spans.get(&row) != Some(&spans) {
+                if self.line_spans.contains_key(&row) {
+                    rects.push(self.row_rect(row));
+                }
+                self.line_spans.insert(row, spans);
+            }
+        }
+        rects
     }
 
     /// Take row styles from `styles` (the syntax layer) from now on.
@@ -183,6 +215,7 @@ impl EditorView {
             styles: None,
             center_caret: false,
             link: None,
+            snippet: None,
             style: TextStyle {
                 family: theme::MONO_FONT.into(),
                 size: FONT_SIZE,
@@ -395,6 +428,136 @@ impl EditorView {
             preedit: self.preedit.clone(),
             hover: self.hover,
             link: self.link.clone(),
+            stops: self.snippet_stops(),
+        }
+    }
+
+    /// The snippet's tab stops (chars) and the current one.
+    fn snippet_stops(&self) -> Option<(Vec<Range<usize>>, usize)> {
+        let (ids, at) = self.snippet.as_ref()?;
+        Some((
+            ids.iter().filter_map(|&m| self.buffer.marker(m)).collect(),
+            *at,
+        ))
+    }
+
+    /// Apply a completion (D-083): `text` replaces `range` (chars),
+    /// expanded as an LSP snippet if `snippet`; `others` (chars, in the
+    /// text before; e.g. an import) go in with it as one undo step. A
+    /// snippet with tab stops starts a session: Tab and ⇧Tab move between
+    /// them. Returns the rects to repaint.
+    pub fn apply_completion(
+        &mut self,
+        range: Range<usize>,
+        text: &str,
+        snippet: bool,
+        others: Vec<(Range<usize>, String)>,
+    ) -> Vec<Rect> {
+        let scroll = (self.scroll_x, self.scroll_y);
+        let lines = self.buffer.line_count();
+        let first = others
+            .iter()
+            .map(|(r, _)| r.start)
+            .chain([range.start])
+            .min()
+            .unwrap_or(range.start);
+        let (first_line, _) = self.buffer.char_to_line_col(first);
+        let before = self.snippet_stops();
+        // The selection and caret line now: they go away.
+        let sel = self.buffer.sel.range();
+        let old_rows =
+            self.buffer.char_to_line_col(sel.start).0..=self.buffer.char_to_line_col(sel.end).0;
+        let expanded = if snippet {
+            snippet::expand(text)
+        } else {
+            let n = text.chars().count();
+            snippet::Expanded {
+                text: text.to_string(),
+                stops: std::iter::once(n..n).collect(),
+            }
+        };
+        self.end_snippet();
+        let main = self.buffer.add_marker(range.clone());
+        let mut edits = others;
+        edits.push((range, expanded.text.clone()));
+        self.buffer.apply_edits(edits, 0);
+        let at = self.buffer.marker(main).map_or(0, |m| m.start);
+        self.buffer.clear_markers();
+        let ids: Vec<usize> = expanded
+            .stops
+            .iter()
+            .map(|r| self.buffer.add_marker(at + r.start..at + r.end))
+            .collect();
+        if ids.len() > 1 {
+            self.snippet = Some((ids, 0));
+            self.select_stop(0);
+        } else {
+            let end = at + expanded.stops[0].end;
+            self.buffer.set_caret(end, false);
+        }
+        self.reveal_caret();
+        if (self.scroll_x, self.scroll_y) != scroll || self.buffer.line_count() != lines {
+            return vec![self.bounds];
+        }
+        let (last_line, _) = self.buffer.char_to_line_col(self.buffer.caret());
+        let mut rects: Vec<Rect> = (first_line..=last_line.max(first_line))
+            .chain(old_rows)
+            .map(|l| self.row_rect(l))
+            .collect();
+        for (r, _) in before.iter().flat_map(|(rs, _)| rs.iter().map(|r| (r, ()))) {
+            rects.push(
+                self.row_rect(
+                    self.buffer
+                        .char_to_line_col(r.start.min(self.buffer.len_chars()))
+                        .0,
+                ),
+            );
+        }
+        rects
+    }
+
+    /// Apply edits (chars, in the current text; e.g. an import that
+    /// arrived after a completion) as one undo step, the caret staying put
+    /// relative to the text around it. Returns the rects to repaint.
+    pub fn apply_edits_keeping_caret(&mut self, edits: Vec<(Range<usize>, String)>) -> Vec<Rect> {
+        let caret = self
+            .buffer
+            .add_marker(self.buffer.caret()..self.buffer.caret());
+        self.buffer.apply_edits(edits, 0);
+        let at = self.buffer.marker(caret).map_or(0, |m| m.end);
+        self.buffer.set_caret(at, false);
+        // The marker stays (harmless); rows moved, so everything repaints.
+        vec![self.bounds]
+    }
+
+    /// Select tab stop `i` of the snippet session.
+    fn select_stop(&mut self, i: usize) {
+        let Some((ids, at)) = &mut self.snippet else {
+            return;
+        };
+        *at = i;
+        if let Some(r) = self.buffer.marker(ids[i]) {
+            self.buffer.set_caret(r.start, false);
+            self.buffer.set_caret(r.end, true);
+        }
+    }
+
+    fn end_snippet(&mut self) {
+        self.snippet = None;
+        self.buffer.clear_markers();
+    }
+
+    /// End the session if the caret left the current stop.
+    fn check_snippet(&mut self) {
+        let Some((ids, at)) = &self.snippet else {
+            return;
+        };
+        let inside = self
+            .buffer
+            .marker(ids[*at])
+            .is_some_and(|r| (r.start..=r.end).contains(&self.buffer.caret()));
+        if !inside {
+            self.end_snippet();
         }
     }
 
@@ -522,6 +685,22 @@ impl EditorView {
         for line in rows {
             let r = self.row_rect(line);
             cx.set_needs_display_in(r);
+        }
+        if after.stops != before.stops {
+            let mut lines: Vec<usize> = [&before.stops, &after.stops]
+                .into_iter()
+                .flatten()
+                .flat_map(|(rs, _)| rs.iter())
+                .map(|r| {
+                    self.buffer
+                        .char_to_line_col(r.start.min(self.buffer.len_chars()))
+                        .0
+                })
+                .collect();
+            lines.dedup();
+            for l in lines {
+                cx.set_needs_display_in(self.row_rect(l));
+            }
         }
         if after.link != before.link {
             for (line, _) in [&before.link, &after.link].into_iter().flatten() {
@@ -676,10 +855,32 @@ impl EditorView {
             self.buffer.delete_lines();
         } else if *a == INSERT_NEWLINE {
             self.buffer.newline();
+        } else if *a == INSERT_TAB && self.snippet.is_some() {
+            // Next tab stop; past the last ($0) the session ends.
+            let (n, at) = self
+                .snippet
+                .as_ref()
+                .map(|(ids, at)| (ids.len(), *at))
+                .unwrap();
+            self.select_stop((at + 1).min(n - 1));
+            if at + 1 >= n - 1 {
+                let caret = self.buffer.caret();
+                self.buffer.set_caret(caret, false);
+                self.end_snippet();
+            }
+            return true;
+        } else if *a == INSERT_BACKTAB && self.snippet.is_some() {
+            let at = self.snippet.as_ref().map(|(_, at)| *at).unwrap();
+            self.select_stop(at.saturating_sub(1));
+            return true;
         } else if *a == INSERT_TAB {
             self.buffer.tab();
         } else if *a == CANCEL {
-            // Escape clears a selection; otherwise let it travel on.
+            // Escape ends a snippet, clears a selection, else travels on.
+            if self.snippet.is_some() {
+                self.end_snippet();
+                return true;
+            }
             if self.buffer.sel.is_empty() {
                 return false;
             }
@@ -896,6 +1097,37 @@ impl Widget for EditorView {
                 None => shaped_plain,
             };
             cx.text.paint_line(cx.scene, &shaped, (text_x, y));
+
+            // Snippet tab stops: outlined, the current one brighter.
+            if let Some((stops, at)) = self.snippet_stops() {
+                for (i, r) in stops.iter().enumerate() {
+                    let (l0, c0) = self.buffer.char_to_line_col(r.start);
+                    let (l1, c1) = self.buffer.char_to_line_col(r.end);
+                    if l0 != line || l1 != line || i + 1 == stops.len() {
+                        continue; // one line each; not the final $0
+                    }
+                    let x0 = text_x + shaped.x_for_byte(self.buffer.line_col_to_byte(line, c0)) / s;
+                    let x1 = text_x + shaped.x_for_byte(self.buffer.line_col_to_byte(line, c1)) / s;
+                    let color = if i == at {
+                        SNIPPET_CURRENT
+                    } else {
+                        SNIPPET_STOP
+                    };
+                    cx.scene.quad(
+                        Quad::fill(
+                            Rect::new(
+                                x0 - 1.0,
+                                y + 1.0,
+                                (x1 - x0).max(2.0) + 2.0,
+                                LINE_HEIGHT - 2.0,
+                            ),
+                            Color::rgba(0.0, 0.0, 0.0, 0.0),
+                        )
+                        .rounded(2.0)
+                        .border(1.0, color),
+                    );
+                }
+            }
 
             // ⌘ over a word: a link underline.
             if let Some((l, r)) = &self.link
@@ -1148,6 +1380,7 @@ impl Widget for EditorView {
             }
             _ => false,
         };
+        self.check_snippet();
         self.invalidate_changes(cx, &before, edited_line);
         if self.buffer.version != before.version {
             cx.accessibility_changed();
@@ -1164,6 +1397,7 @@ impl Widget for EditorView {
         let edited_line = before.caret_line;
         self.blink_epoch = Instant::now();
         let handled = self.command(action);
+        self.check_snippet();
         if handled {
             self.invalidate_changes(cx, &before, edited_line);
             if self.buffer.version != before.version {
@@ -1176,7 +1410,10 @@ impl Widget for EditorView {
     fn validate(&self, action: &Action) -> bool {
         use oxide_ui::kit::actions::*;
         if *action == CANCEL {
-            return !self.buffer.sel.is_empty();
+            return !self.buffer.sel.is_empty() || self.snippet.is_some();
+        }
+        if *action == INSERT_BACKTAB {
+            return self.snippet.is_some();
         }
         if *action == UNDO {
             return self.buffer.can_undo();
@@ -1340,6 +1577,77 @@ mod tests {
     }
 
     #[test]
+    fn completions_with_snippets_and_imports() {
+        use oxide_ui::kit::Event;
+        use oxide_ui::kit::actions::*;
+        use winit::event::Ime;
+        let (mut tree, id) = in_tree("fn main() {\n    let v = Vec::ne;\n}\n");
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        // `ne` (chars 29..31) → `with_capacity(${1:n})$0`, plus an import.
+        e.apply_completion(
+            29..31,
+            "with_capacity(${1:n})$0",
+            true,
+            vec![(0..0, "use std::vec::Vec;\n".into())],
+        );
+        assert_eq!(
+            e.buffer.text(),
+            "use std::vec::Vec;\nfn main() {\n    let v = Vec::with_capacity(n);\n}\n"
+        );
+        assert_eq!(e.buffer.selected_text(), "n", "the placeholder is selected");
+        // Typing replaces the placeholder; the session goes on.
+        tree.key_event(&Event::Ime(Ime::Commit("16".into())));
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert!(e.buffer.text().contains("with_capacity(16);"));
+        assert!(e.snippet.is_some());
+        // Tab: to $0, after the `)`; the session ends.
+        tree.perform_action(&INSERT_TAB);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        let (line, col) = e.buffer.char_to_line_col(e.buffer.caret());
+        assert_eq!((line, col), (2, 34));
+        assert!(e.snippet.is_none());
+        // One undo takes back the completion and the import together
+        // (the typing first).
+        tree.perform_action(&UNDO);
+        tree.perform_action(&UNDO);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(e.buffer.text(), "fn main() {\n    let v = Vec::ne;\n}\n");
+    }
+
+    #[test]
+    fn tab_stops_cycle_and_escape_ends() {
+        use oxide_ui::kit::actions::*;
+        let (mut tree, id) = in_tree("x\n");
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        e.apply_completion(0..1, "f(${1:a}, ${2:b})", true, Vec::new());
+        assert_eq!(e.buffer.selected_text(), "a");
+        tree.perform_action(&INSERT_TAB);
+        let sel = |t: &mut oxide_ui::kit::WidgetTree| {
+            t.get_mut_quiet::<EditorView>(id)
+                .unwrap()
+                .buffer
+                .selected_text()
+        };
+        assert_eq!(sel(&mut tree), "b");
+        tree.perform_action(&INSERT_BACKTAB);
+        assert_eq!(sel(&mut tree), "a");
+        assert_eq!(tree.perform_action(&CANCEL), Some(id));
+        assert!(
+            tree.get_mut_quiet::<EditorView>(id)
+                .unwrap()
+                .snippet
+                .is_none()
+        );
+        // Without a session, Tab is Tab again (over the selected `a`: to
+        // the next tab stop).
+        tree.perform_action(&INSERT_TAB);
+        assert_eq!(
+            tree.get_mut_quiet::<EditorView>(id).unwrap().buffer.text(),
+            "f(  , b)\n"
+        );
+    }
+
+    #[test]
     fn editing_commands_arrive_as_actions() {
         use oxide_ui::kit::actions::*;
         let (mut tree, id) = in_tree("one\ntwo\nthree\n");
@@ -1390,7 +1698,7 @@ mod tests {
         let items = (0..3)
             .map(|i| PopupItem {
                 label: format!("f12_{i}"),
-                detail: String::new(),
+                ..Default::default()
             })
             .collect();
         let mut list = PopupList::new(items, 3);

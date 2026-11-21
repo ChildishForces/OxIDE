@@ -241,9 +241,12 @@ impl Syntax {
             };
             if syntax.borrow_mut().parsed(p.version, p.tree, p.injections) {
                 self.last_parse_ms = Some(p.ms);
+                // Repaint the visible rows whose styles changed (the
+                // parse's own changed rows can miss some).
                 if let Some(e) = tree.get_mut_quiet::<EditorView>(editor_id) {
-                    let r = e.rows_rect(p.rows.clone());
-                    tree.invalidate(r);
+                    for r in e.restyle() {
+                        tree.invalidate(r);
+                    }
                 }
             }
         }

@@ -78,6 +78,21 @@ pub struct CompletionItem {
     /// What to insert, and the range it replaces if the server said.
     pub insert: String,
     pub replace: Option<Range>,
+    /// `insert` is an LSP snippet (`$1`, `${2:name}`, `$0`).
+    pub snippet: bool,
+    /// Other edits to make with it (e.g. adding a `use`), in document
+    /// positions from before any of them.
+    pub additional: Vec<(Range, String)>,
+    /// Plain text or Markdown.
+    pub documentation: Option<String>,
+    /// Shown after the label (`labelDetails`: e.g. `(…)` and where an
+    /// import comes from).
+    pub label_detail: Option<String>,
+    /// The server's pick.
+    pub preselect: bool,
+    /// The item as sent, if its edits come later from
+    /// [`LspClient::resolve_completion`] (e.g. an auto-import).
+    pub resolve: Option<Value>,
 }
 
 /// The server's semantic token types and modifiers: a token's `ty`
@@ -192,6 +207,12 @@ pub enum LspEvent {
     /// The server asked us to fetch semantic tokens again
     /// (`workspace/semanticTokens/refresh`, e.g. after indexing).
     SemanticTokensRefresh,
+    /// The result of [`LspClient::resolve_completion`]: the item's other
+    /// edits (e.g. an import).
+    CompletionResolved {
+        id: RequestId,
+        additional: Vec<(Range, String)>,
+    },
     /// The result of [`LspClient::goto`], with the round trip time.
     Locations {
         id: RequestId,
@@ -235,6 +256,7 @@ enum Pending {
     },
     WorkspaceSymbols(Instant),
     Locations(Instant),
+    Resolve,
     Ignore,
 }
 
@@ -378,8 +400,37 @@ pub fn completion_items(result: &Value) -> Vec<CompletionItem> {
                 ),
                 None => (i["insertText"].as_str().unwrap_or(&label).to_string(), None),
             };
+            let documentation = match &i["documentation"] {
+                Value::String(s) => Some(s.clone()),
+                Value::Object(o) => o.get("value").and_then(|v| v.as_str()).map(str::to_string),
+                _ => None,
+            };
+            // `labelDetails`: `detail` follows the label (`(…)`, an import),
+            // `description` (a type) goes right, unless `detail` says more.
+            let ld = &i["labelDetails"];
+            let label_detail = ld["detail"].as_str().unwrap_or("").to_string();
             CompletionItem {
-                detail: i["detail"].as_str().map(str::to_string),
+                snippet: i["insertTextFormat"].as_u64() == Some(2),
+                additional: i["additionalTextEdits"]
+                    .as_array()
+                    .map_or_else(Vec::new, |a| {
+                        a.iter()
+                            .map(|e| {
+                                (
+                                    range(&e["range"]),
+                                    e["newText"].as_str().unwrap_or("").to_string(),
+                                )
+                            })
+                            .collect()
+                    }),
+                documentation,
+                label_detail: (!label_detail.is_empty()).then_some(label_detail),
+                preselect: i["preselect"].as_bool().unwrap_or(false),
+                resolve: i.get("data").map(|_| i.clone()),
+                detail: i["detail"]
+                    .as_str()
+                    .or(ld["description"].as_str())
+                    .map(str::to_string),
                 kind: i["kind"].as_u64().map(|k| k as u32),
                 sort_text: i["sortText"].as_str().unwrap_or(&label).to_string(),
                 filter_text: i["filterText"].as_str().unwrap_or(&label).to_string(),
@@ -492,8 +543,20 @@ impl LspClient {
                     "general": { "positionEncodings": ["utf-16"] },
                     "textDocument": {
                         "synchronization": { "didSave": true },
-                        // Plain text: no snippet placeholders to expand.
-                        "completion": { "completionItem": { "snippetSupport": false } },
+                        // Snippets (tab stops) and label details; edits and
+                        // docs come with the items (no resolve round trip).
+                        "completion": {
+                            "completionItem": {
+                                "snippetSupport": true,
+                                "labelDetailsSupport": true,
+                                "documentationFormat": ["markdown", "plaintext"],
+                                "insertReplaceSupport": false,
+                                // Lets rust-analyzer offer auto-imports:
+                                // their edits come with resolve.
+                                "resolveSupport": { "properties": ["additionalTextEdits"] },
+                            },
+                            "contextSupport": true,
+                        },
                         "publishDiagnostics": { "versionSupport": true },
                         // Pull diagnostics after each change; rust-analyzer
                         // doesn't push them for edits (D-068).
@@ -617,6 +680,16 @@ impl LspClient {
         self.send(json!({
             "jsonrpc": "2.0", "id": id, "method": "textDocument/semanticTokens/full",
             "params": { "textDocument": { "uri": uri } },
+        }));
+        id
+    }
+
+    /// Fill in an item's lazy parts (`CompletionItem::resolve`). Answered
+    /// as [`LspEvent::CompletionResolved`] with this id.
+    pub fn resolve_completion(&self, item: &Value) -> RequestId {
+        let id = self.next_id(Pending::Resolve);
+        self.send(json!({
+            "jsonrpc": "2.0", "id": id, "method": "completionItem/resolve", "params": item,
         }));
         id
     }
@@ -840,6 +913,22 @@ fn handle(
                         tokens: decode_semantic_tokens(&data),
                     })
                 }
+                Pending::Resolve => Some(LspEvent::CompletionResolved {
+                    id,
+                    additional: result["additionalTextEdits"].as_array().map_or_else(
+                        Vec::new,
+                        |a| {
+                            a.iter()
+                                .map(|e| {
+                                    (
+                                        range(&e["range"]),
+                                        e["newText"].as_str().unwrap_or("").to_string(),
+                                    )
+                                })
+                                .collect()
+                        },
+                    ),
+                }),
                 Pending::Locations(sent) => Some(LspEvent::Locations {
                     id,
                     locations: locations(result),

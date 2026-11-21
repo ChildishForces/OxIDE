@@ -308,7 +308,11 @@ impl Completion {
         *self.shown.borrow_mut() = items.iter().map(|i| i.2.clone()).collect();
         let items: Vec<PopupItem> = items
             .into_iter()
-            .map(|(label, detail, _)| PopupItem { label, detail })
+            .map(|(label, detail, _)| PopupItem {
+                label,
+                detail,
+                ..Default::default()
+            })
             .collect();
         self.prefix_start.set(start);
         // Anchor at the start of the word: the popup stays put while typing.
@@ -942,6 +946,11 @@ mod verify {
             );
         }
         t.invalidate(r);
+        // As the workbench does: the rows whose styles really changed.
+        let e = t.get_mut_quiet::<EditorView>(editor).unwrap();
+        for r in e.restyle() {
+            t.invalidate(r);
+        }
         n
     }
 
@@ -1025,6 +1034,7 @@ mod verify {
                 .map(|i| oxide_ui::kit::widgets::PopupItem {
                     label: format!("f12_{i}"),
                     detail: format!("fn · m{}.rs", 12 + i),
+                    ..Default::default()
                 })
                 .collect()
         };
@@ -1435,6 +1445,44 @@ mod verify {
                 }),
             ));
         }
+        // Snippet completion (D-083): tab stops outlined; typing into one,
+        // Tab to the next, Escape ends it. Each step repaints only its row.
+        let sx = syntax.clone();
+        steps.push((
+            "complete with a snippet (tab stops)",
+            Box::new(move |t: &mut WidgetTree| {
+                let e = t.get_mut_quiet::<EditorView>(editor).unwrap();
+                let c = e.buffer.caret();
+                let rects =
+                    e.apply_completion(c..c, "f(${1:first}, ${2:second})$0", true, Vec::new());
+                for r in rects {
+                    t.invalidate(r);
+                }
+                let doc = sx.borrow().clone().unwrap();
+                reparse(t, editor, &doc);
+            }),
+        ));
+        let sx = syntax.clone();
+        steps.push((
+            "type into the placeholder",
+            Box::new(move |t: &mut WidgetTree| {
+                t.key_event(&Event::Ime(Ime::Commit("x".into())));
+                let doc = sx.borrow().clone().unwrap();
+                reparse(t, editor, &doc);
+            }),
+        ));
+        steps.push((
+            "Tab to the next stop",
+            Box::new(|t: &mut WidgetTree| {
+                t.perform_action(&oxide_ui::kit::actions::INSERT_TAB);
+            }),
+        ));
+        steps.push((
+            "Escape ends the snippet",
+            Box::new(|t: &mut WidgetTree| {
+                t.perform_action(&oxide_ui::kit::actions::CANCEL);
+            }),
+        ));
         // Chris's report (D-067): runs of single-character caret and
         // selection steps along a line, one frame each.
         steps.push((
