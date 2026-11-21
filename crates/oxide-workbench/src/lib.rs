@@ -541,6 +541,9 @@ impl Workbench {
         let active = self.editors.active().map(|d| d.editor);
         let styler = self.syntax.code_styler();
         self.analysis.completion.sync_docs(tree, &styler);
+        if let Some(editor) = self.analysis.completion.take_accepted_call() {
+            self.params.after_completion(editor);
+        }
         if let Some(msg) = self.params.run(tree, &mut self.analysis, active, synced) {
             self.notice = Some(msg);
         }

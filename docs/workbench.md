@@ -75,7 +75,7 @@ The IDE frame, built on `kit` (D-074). It never names a language: tool windows, 
 
 ## Parameter Info (D-090)
 
-⌘P (View menu), or typing `(` or `,` in a call, asks the server for the signature (`textDocument/signatureHelp`) after that frame's `didChange`, and shows it above the caret as a `DocPopup`: each signature as code, the current parameter in bold. While it's open, every edit or caret move asks again (as a retrigger), so the bold follows the caret; an empty answer, Escape, a click elsewhere or switching tabs closes it. ⌘P with nothing to show says "No parameters to show". Answers apply only if the caret and text haven't changed (`params.rs`).
+⌘P (View menu), typing `(` or `,` in a call, or accepting a completion that inserts a call (`with_capacity(capacity)`), asks the server for the signature (`textDocument/signatureHelp`) after that frame's `didChange`, and shows it above the caret as a `DocPopup`: each signature as code, the current parameter in bold. While it's open, every edit or caret move asks again (as a retrigger), so the bold follows the caret; an empty answer, Escape, a click elsewhere or switching tabs closes it. ⌘P with nothing to show says "No parameters to show". Answers apply only if the caret and text haven't changed (`params.rs`).
 
 ## Search Everywhere (D-081)
 

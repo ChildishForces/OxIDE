@@ -1,7 +1,8 @@
 //! Parameter Info (D-090): the signature of the call around the caret,
 //! its current parameter in bold, in a small popup above the caret.
 //!
-//! Asked for with ⌘P, or when `(` or `,` is typed; while it's open, every
+//! Asked for with ⌘P, when `(` or `,` is typed, or when an accepted
+//! completion inserts a call (`with_capacity(capacity)`); while it's open, every
 //! edit or caret move asks again (the current parameter follows the
 //! caret). It closes when the caret leaves the call (the server has no
 //! signature there), on Escape, or when another editor becomes active.
@@ -19,6 +20,9 @@ pub struct ParamInfo {
     open: Option<(WidgetId, WidgetId, String)>,
     /// ⌘P asked for this editor.
     explicit: Option<WidgetId>,
+    /// A completion inserted a call in this editor: ask as if `(` was
+    /// typed.
+    after_completion: Option<WidgetId>,
     /// (editor, version, caret) last seen.
     last: Option<(WidgetId, u64, usize)>,
 }
@@ -56,6 +60,11 @@ impl ParamInfo {
         self.explicit = Some(editor);
     }
 
+    /// An accepted completion inserted a call in `editor`.
+    pub fn after_completion(&mut self, editor: WidgetId) {
+        self.after_completion = Some(editor);
+    }
+
     pub fn close(&mut self, tree: &mut WidgetTree) {
         if let Some((popup, ..)) = self.open.take() {
             tree.close_overlay(popup);
@@ -78,6 +87,11 @@ impl ParamInfo {
             self.close(tree); // Escape, a click elsewhere, another tab
         }
         let explicit = if may_ask { self.explicit.take() } else { None };
+        let completed = if may_ask {
+            self.after_completion.take()
+        } else {
+            None
+        };
         if may_ask
             && let Some(editor) = active
             && let Some(e) = tree.get_mut_quiet::<EditorView>(editor)
@@ -96,7 +110,11 @@ impl ParamInfo {
                 })
                 .flatten()
                 .filter(|c| matches!(c, '(' | ','));
-            if explicit == Some(editor) || (changed && self.open.is_some()) || trigger.is_some() {
+            if explicit == Some(editor)
+                || completed == Some(editor)
+                || (changed && self.open.is_some())
+                || trigger.is_some()
+            {
                 let retrigger = self.open.is_some();
                 if !analysis.signature_help(tree, editor, trigger, retrigger) && explicit.is_some()
                 {

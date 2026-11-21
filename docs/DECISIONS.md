@@ -1463,6 +1463,11 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - a headless snapshot: the completion documentation 12 px from the window's left and bottom edges.
 - **Not verified live:** real trackpad and ⇧-wheel input. A plain mouse wheel without ⇧ has no sideways delta, and macOS turns ⇧-wheel into one.
 
+### D-092 · Parameter Info after completing a call
+- **Found when Chris couldn't get Parameter Info to show.** The usual way to write a call is to accept it from the completion list. Its snippet inserts the parentheses, so no `(` is typed and the auto-trigger never fired. IntelliJ shows Parameter Info after completing a function, and so do we now: an accepted item whose text has a `(` opens it in that editor, asked on the next synced frame like a typed `(`. A call with no arguments gets no signature, so nothing shows.
+- **Verified:** headless snapshots of typing `Vec::with_capacity(` (it opens), ⌘P via the action (it opens), and accepting `with_capacity` from the list (nothing before, `capacity: usize` in bold after).
+- **Not verified:** the ⌘P keystroke in a live window. Chris had his own `oxide` running, and bringing mine to the front brought his instead (same process name, no bundle), so the check aborted before sending any keys. The keymap binds `cmd+p` only to Parameter Info.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

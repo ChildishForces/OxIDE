@@ -64,6 +64,9 @@ pub struct Completion {
     just_accepted: Rc<Cell<bool>>,
     /// Accepted items to resolve (their imports).
     pub to_resolve: Rc<RefCell<Vec<Resolve>>>,
+    /// The editor an accepted item inserted a call into (its text has a
+    /// `(`): Parameter Info opens there.
+    accepted_call: Rc<Cell<Option<WidgetId>>>,
     /// (editor, buffer version, caret) last seen.
     last: Option<(WidgetId, u64, usize)>,
     /// Each shown item's documentation (with its signature on top).
@@ -113,6 +116,11 @@ impl Completion {
         };
         let doc = doc_popup::show_passive(tree, md, Some(styler), popup);
         self.doc = Some((doc, selected));
+    }
+
+    /// The editor an accepted item just inserted a call into, once.
+    pub fn take_accepted_call(&mut self) -> Option<WidgetId> {
+        self.accepted_call.take()
     }
 
     /// What the user just did in `editor`: `None` = nothing changed,
@@ -213,10 +221,11 @@ impl Completion {
                         ..Default::default()
                     },
                 );
-                let (shown, accepted, resolve) = (
+                let (shown, accepted, resolve, call) = (
                     self.shown.clone(),
                     self.just_accepted.clone(),
                     self.to_resolve.clone(),
+                    self.accepted_call.clone(),
                 );
                 let mut list = PopupList::new(items, 0).on_accept(move |cx, i| {
                     let Some(c) = shown.borrow().get(i).cloned() else {
@@ -232,6 +241,9 @@ impl Completion {
                             cx.invalidate(r);
                         }
                         accepted.set(true);
+                        if c.text.contains('(') {
+                            call.set(Some(editor_id));
+                        }
                         if let Some(item) = c.resolve {
                             resolve.borrow_mut().push((editor_id, item, version, start));
                         }
