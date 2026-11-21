@@ -474,6 +474,13 @@ The result is **0 differing pixels of 3.6M**. Damage was 4 rects covering **4.5%
   - `editor-spike --verify-partial` is now 20 steps, including show, re-filter (resize), move, accept-and-close, and outside-click dismissal, all pixel-identical;
   - unit tests cover placement, flipping, hit priority, dismissal and key routing.
 
+### D-053 · Keys for a key-taking overlay go through the overlay's own responder chain (fixes D-052)
+- **Reported by Chris:** pressing an arrow key with the completion popup open dismissed it and moved the caret.
+- **The cause:** `takes_keys_first` sent the key only to the overlay *root*, the `Popup` container, which ignores keys. The key then fell through to the editor, the caret moved, and the delegate closed the popup.
+- **The fix:** keys are delivered inside the overlay deepest-first, then up to its root, before the first responder sees them (`send_into`).
+- **Test:** `overlay_keys_reach_the_handling_child_not_just_the_container` (a container overlay with a key-handling child) failed before the fix and passes after.
+- **Lesson:** the pixel verifiers can't synthesize key presses (winit's `KeyEvent` has private fields), so key routing needs unit tests with probe widgets that log what they receive.
+
 ---
 
 ## Plugins (spike 5)

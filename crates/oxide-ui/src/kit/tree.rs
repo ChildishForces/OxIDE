@@ -724,6 +724,18 @@ impl WidgetTree {
         None
     }
 
+    /// Deliver `event` inside a subtree, deepest widgets first, then up to
+    /// `id` (the overlay's own responder chain): a popup's list handles
+    /// arrows even though the popup container is the overlay root.
+    fn send_into(&mut self, id: WidgetId, event: &Event) -> bool {
+        for c in self.children(id).to_vec() {
+            if self.send_into(c, event) {
+                return true;
+            }
+        }
+        self.send(id, event)
+    }
+
     fn send(&mut self, id: WidgetId, event: &Event) -> bool {
         self.call(id, |w, cx| w.event(cx, event))
             .is_some_and(|(h, f)| h || f)
@@ -831,7 +843,7 @@ impl WidgetTree {
             if self.focus.and_then(|f| self.overlay_of(f)) == Some(id) {
                 continue;
             }
-            if self.send(id, event) {
+            if self.send_into(id, event) {
                 self.apply_focus();
                 self.apply_pending_close();
                 return true;
@@ -1326,6 +1338,42 @@ mod tests {
             "{log:?}"
         );
         let _ = p;
+    }
+
+    #[test]
+    fn overlay_keys_reach_the_handling_child_not_just_the_container() {
+        use crate::kit::OverlayOptions;
+        let mut f = fixture();
+        f.tree.set_focus(Some(f.a));
+        let probe = |name, handles, size, log| Probe {
+            name,
+            size,
+            focusable: false,
+            handles,
+            log,
+        };
+        // Like Popup (container, ignores keys) + PopupList (handles keys).
+        let popup = f.tree.show_overlay(
+            probe("container", false, None, f.log.clone()),
+            Rect::new(0.0, 0.0, 1.0, 1.0),
+            OverlayOptions {
+                takes_keys_first: true,
+                ..Default::default()
+            },
+        );
+        f.tree.add_child(
+            popup,
+            probe("list", true, Some((50.0, 50.0)), f.log.clone()),
+        );
+        f.tree.layout((400.0, 300.0), 1.0, &mut f.text);
+        f.log.borrow_mut().clear();
+        assert!(f.tree.key_event(&Event::FocusGained));
+        let log = f.log.borrow().clone();
+        assert!(log.contains(&"focus+ list".to_string()), "{log:?}");
+        assert!(
+            !log.contains(&"focus+ a".to_string()),
+            "must not reach the editor: {log:?}"
+        );
     }
 
     #[test]
