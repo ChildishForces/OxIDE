@@ -69,6 +69,14 @@ impl ParamInfo {
         self.after_completion = Some(editor);
     }
 
+    /// An edit made for the user (a fix, an import), not typed: don't
+    /// look for `(` or `,` in it.
+    pub fn edited_for_user(&mut self, tree: &mut WidgetTree, editor: WidgetId) {
+        if let Some(e) = tree.get_mut_quiet::<EditorView>(editor) {
+            self.last = Some((editor, e.buffer.version, e.buffer.caret()));
+        }
+    }
+
     pub fn close(&mut self, tree: &mut WidgetTree) {
         if let Some((popup, ..)) = self.open.take() {
             tree.close_overlay(popup);

@@ -24,8 +24,8 @@ use std::time::Instant;
 
 use oxide_editor::{EditorDiagnostic, EditorView};
 use oxide_lsp::{
-    Goto, Location, LspClient, LspEvent, RequestId, SemanticLegend, Severity, WorkspaceSymbol,
-    path_to_uri,
+    CodeAction, Goto, Location, LspClient, LspEvent, RequestId, SemanticLegend, Severity,
+    WorkspaceSymbol, path_to_uri,
 };
 use oxide_ui::Waker;
 use oxide_ui::kit::{WidgetId, WidgetTree};
@@ -157,6 +157,8 @@ struct Doc {
     pull: Option<RequestId>,
     /// The semantic tokens request in flight, and when it was sent.
     tokens: Option<(RequestId, Instant)>,
+    /// The server's problems for `doc_version` (context for code actions).
+    diagnostics: Vec<oxide_lsp::Diagnostic>,
 }
 
 impl Doc {
@@ -223,6 +225,15 @@ pub struct Analysis {
     /// Its answer, for the text on screen: (editor, char, Markdown, the
     /// range it's about in chars).
     pub hover_result: Option<HoverResult>,
+    /// A code actions request in flight: server, id, editor, version,
+    /// caret.
+    actions_pending: Option<(usize, RequestId, WidgetId, u64, usize)>,
+    /// Its answer, for the text and caret on screen.
+    pub actions_result: Option<(WidgetId, Vec<CodeAction>)>,
+    /// A code action being resolved: server, id, editor, version.
+    action_resolving: Option<(usize, RequestId, WidgetId, u64)>,
+    /// The resolved action, if nothing changed meanwhile.
+    pub action_resolved: Option<CodeAction>,
 }
 
 impl Analysis {
@@ -251,6 +262,10 @@ impl Analysis {
             lookups_pending: Vec::new(),
             next_tag: 1,
             lookup_results: Vec::new(),
+            actions_pending: None,
+            actions_result: None,
+            action_resolving: None,
+            action_resolved: None,
         }
     }
 
@@ -344,6 +359,7 @@ impl Analysis {
                 doc_version: 0,
                 pull: None,
                 tokens: None,
+                diagnostics: Vec::new(),
             };
             doc.request_tokens(&self.servers[server]);
             self.docs.insert(*id, doc);
@@ -519,6 +535,79 @@ impl Analysis {
         let id = c.signature_help(&doc.uri, e.buffer.utf16_position(caret), trigger, retrigger);
         self.signature_pending = Some((doc.server, id, editor, e.buffer.version, caret));
         true
+    }
+
+    /// Ask for code actions (⌥Enter) at the caret or selection, with the
+    /// problems there as context. Call after the frame's sync. False if no
+    /// server serves the editor.
+    pub fn code_actions(&mut self, tree: &mut WidgetTree, editor: WidgetId) -> bool {
+        let Some(doc) = self.docs.get(&editor) else {
+            return false;
+        };
+        let Some(c) = &self.servers[doc.server].client else {
+            return false;
+        };
+        let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+            return false;
+        };
+        if let Some((s, id, ..)) = self.actions_pending.take()
+            && let Some(old) = &self.servers[s].client
+        {
+            old.cancel(id);
+        }
+        let r = e.buffer.sel.range();
+        let (start, end) = (
+            e.buffer.utf16_position(r.start),
+            e.buffer.utf16_position(r.end),
+        );
+        // Problems on the lines asked about.
+        let near: Vec<_> = doc
+            .diagnostics
+            .iter()
+            .filter(|d| d.range.start.line <= end.0 && d.range.end.line >= start.0)
+            .cloned()
+            .collect();
+        let id = c.code_actions(&doc.uri, (start, end), &near);
+        let caret = e.buffer.caret();
+        self.actions_pending = Some((doc.server, id, editor, e.buffer.version, caret));
+        true
+    }
+
+    /// Fill in a chosen action's edit; the answer lands in
+    /// `action_resolved` if the text hasn't changed.
+    pub fn resolve_code_action(
+        &mut self,
+        tree: &mut WidgetTree,
+        editor: WidgetId,
+        action: &CodeAction,
+    ) {
+        let Some(doc) = self.docs.get(&editor) else {
+            return;
+        };
+        let Some(c) = &self.servers[doc.server].client else {
+            return;
+        };
+        let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+            return;
+        };
+        let id = c.resolve_code_action(&action.raw);
+        self.action_resolving = Some((doc.server, id, editor, e.buffer.version));
+    }
+
+    /// The open editor showing `uri`, and whether its text is still what
+    /// the server computed an edit for (`version`, if the server said;
+    /// either way nothing typed since the last sync).
+    pub fn open_doc(
+        &self,
+        tree: &mut WidgetTree,
+        uri: &str,
+        version: Option<i64>,
+    ) -> Option<(WidgetId, bool)> {
+        let (&editor, doc) = self.docs.iter().find(|(_, d)| d.uri == uri)?;
+        let e = tree.get_mut_quiet::<EditorView>(editor)?;
+        let current =
+            version.is_none_or(|v| v == doc.doc_version) && e.buffer.version == doc.sent_version;
+        Some((editor, current))
     }
 
     /// The language (LSP language id) of the editor's document.
@@ -715,6 +804,7 @@ impl Analysis {
                     return; // for older text
                 }
                 doc.pull = None;
+                doc.diagnostics = items.clone();
                 let Some(editor) = tree.get_mut_quiet::<EditorView>(id) else {
                     return;
                 };
@@ -884,6 +974,36 @@ impl Analysis {
                     self.goto_result = Some((editor, locations));
                 }
             }
+            LspEvent::CodeActions { id, actions } => {
+                let Some((server, want, editor, version, caret)) = self.actions_pending else {
+                    return;
+                };
+                if server != s || id != want {
+                    return;
+                }
+                self.actions_pending = None;
+                if let Some(e) = tree.get_mut_quiet::<EditorView>(editor)
+                    && e.buffer.version == version
+                    && e.buffer.caret() == caret
+                {
+                    self.actions_result = Some((editor, actions));
+                }
+            }
+            LspEvent::CodeActionResolved { id, action } => {
+                let Some((server, want, editor, version)) = self.action_resolving else {
+                    return;
+                };
+                if server != s || id != want {
+                    return;
+                }
+                self.action_resolving = None;
+                if tree
+                    .get_mut_quiet::<EditorView>(editor)
+                    .is_some_and(|e| e.buffer.version == version)
+                {
+                    self.action_resolved = action;
+                }
+            }
             LspEvent::WorkspaceSymbols { id, symbols, .. } => {
                 if let Some(i) = self
                     .symbol_requests
@@ -901,6 +1021,20 @@ impl Analysis {
                 {
                     self.goto_pending = None;
                     self.goto_result = None;
+                }
+                // A failed request: as if there were no actions.
+                if let Some((srv, r, editor, ..)) = self.actions_pending
+                    && srv == s
+                    && r == id
+                {
+                    self.actions_pending = None;
+                    self.actions_result = Some((editor, Vec::new()));
+                }
+                if self
+                    .action_resolving
+                    .is_some_and(|(srv, r, ..)| srv == s && r == id)
+                {
+                    self.action_resolving = None;
                 }
                 self.symbol_requests
                     .retain(|&(srv, r)| !(srv == s && r == id));

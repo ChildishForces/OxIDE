@@ -158,6 +158,10 @@ impl MenuBar {
                     ],
                 ),
                 Menu::new(
+                    "Code",
+                    vec![A(SHOW_INTENTION_ACTIONS), Sep, A(CODE_COMPLETION)],
+                ),
+                Menu::new(
                     "Window",
                     vec![
                         Sys(SystemItem::Minimize),
@@ -425,7 +429,7 @@ mod tests {
         assert_eq!(
             names,
             [
-                "OxIDE", "File", "Edit", "View", "Navigate", "Window", "Help"
+                "OxIDE", "File", "Edit", "View", "Navigate", "Code", "Window", "Help"
             ]
         );
         for a in bar.actions() {
@@ -434,6 +438,15 @@ mod tests {
         let shortcut = |a: &Action| menu_keystroke(&keymap, a).map(|k| k.display_mac());
         assert_eq!(shortcut(&actions::UNDO).as_deref(), Some("⌘Z"));
         assert_eq!(shortcut(&actions::REDO).as_deref(), Some("⇧⌘Z"));
+        // ⌥ alone types characters on macOS, so ⌥↩ stays a keymap key,
+        // not a menu key equivalent.
+        assert_eq!(shortcut(&actions::SHOW_INTENTION_ACTIONS), None);
+        assert!(
+            keymap
+                .keystrokes_for(&actions::SHOW_INTENTION_ACTIONS)
+                .iter()
+                .any(|k| k.display_mac() == "⌥↩")
+        );
         assert_eq!(shortcut(&actions::DELETE_LINE).as_deref(), Some("⌘⌫"));
         assert_eq!(shortcut(&actions::FIND_ACTION).as_deref(), Some("⇧⌘A"));
         assert_eq!(shortcut(&actions::GOTO_FILE).as_deref(), Some("⇧⌘O"));

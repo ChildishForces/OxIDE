@@ -110,6 +110,8 @@ pub mod actions {
     pub const CODE_COMPLETION: Action = Action::new("editor.completeCode");
     /// ⌘P (D-090).
     pub const PARAMETER_INFO: Action = Action::new("editor.parameterInfo");
+    /// ⌥Enter: fixes and refactorings at the caret (D-095).
+    pub const SHOW_INTENTION_ACTIONS: Action = Action::new("editor.showIntentionActions");
     /// F1 (D-085).
     pub const QUICK_DOCUMENTATION: Action = Action::new("editor.quickDocumentation");
     pub const PROJECT_TOOL_WINDOW: Action = Action::new("toolwindow.project");
@@ -372,6 +374,7 @@ impl Keymap {
             ("ctrl+space", CODE_COMPLETION),        // CodeCompletion
             ("f1", QUICK_DOCUMENTATION),            // QuickJavaDoc
             ("cmd+p", PARAMETER_INFO),              // ParameterInfo
+            ("alt+enter", SHOW_INTENTION_ACTIONS),  // ShowIntentionActions
             ("cmd+1", PROJECT_TOOL_WINDOW),         // ActivateProjectToolWindow
             ("cmd+alt+shift+f", FLASH_REPAINTS),
         ] {
@@ -476,6 +479,7 @@ impl ActionRegistry {
             (CODE_COMPLETION, "Basic Completion"),
             (QUICK_DOCUMENTATION, "Quick Documentation"),
             (PARAMETER_INFO, "Parameter Info"),
+            (SHOW_INTENTION_ACTIONS, "Show Context Actions"),
             (PROJECT_TOOL_WINDOW, "Project"),
             (FLASH_REPAINTS, "Flash Repainted Regions (Debug)"),
         ] {

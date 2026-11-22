@@ -1491,6 +1491,22 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 
   One fix came out of it: the popup slid right with every argument typed, because it was anchored to the caret. It now keeps its anchor while it stays open on the same line, as IntelliJ's does; a scroll or a new line re-anchors it.
 
+### D-095 · ⌥Enter context actions, and applying edits across files
+- **What:** ⌥Enter lists the language server's code actions at the caret (quick fixes first) and applies the chosen one's `WorkspaceEdit`. That edit application is shared code that Rename will use too. The workbench names no language; the key, title and Code menu are IntelliJ's.
+- **LSP:** `codeAction` with literal support, `isPreferred`, `disabled`, `data`, and resolve of `edit`, so rust-analyzer computes edits only for the action chosen. Workspace edits use `documentChanges` with versions and the `changes` map, plus `create`. `rename` and `delete` aren't supported yet: such an edit is flagged and refused whole, never applied in part. Bare `Command`s are skipped, since we don't run server commands.
+- **All or nothing:** every file is checked before any changes: inside the project, the version the server saw with nothing typed since, not read-only, and it exists.
+- **Open files vs closed files:** an open file changes in its editor, as one undo step. Other files change on disk, and rust-analyzer's own file watcher sees that (we don't declare client-side watching, so it watches itself). **Why disk rather than opening tabs:** a Rename across 30 files shouldn't open 30 tabs. The exception is an edit confined to one other file (a generated function): it opens there, as in IntelliJ, so it can be undone and you see the result. **Revisit:** IntelliJ's global undo across files; disk-written files have no undo.
+- **Snippets:** we don't declare `experimental.snippetTextEdit`, so edits are plain. rust-analyzer then leaves placeholders such as `-> _`, and the caret doesn't move to a tab stop. **Revisit** with snippet sessions in edits.
+- **The menu shows no ⌥↩:** only ⌘ and ⌃ shortcuts become native menu key equivalents, since ⌥ alone types characters. The keymap handles it.
+- **Verified:**
+  - rust-analyzer end to end: code actions at an unimported `HashMap` in 12 ms, and the resolved import is a versioned edit;
+  - decoder unit tests (both forms, create, an unsupported rename, a bare command, disabled);
+  - list order and badges; UTF-16 edit application;
+  - headless snapshots:
+    - ⌥Enter on `HashMap` lists Import and Qualify; Import adds the `use` with no completion reappearing;
+    - ⌥Enter on `crate::models::make_thing(1)` offers "Generate make_thing function". Applied, `models.rs` opens with the caret on the new function, and ⌘Z restores it (on disk after autosave).
+- **Not verified live** with real keystrokes yet.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

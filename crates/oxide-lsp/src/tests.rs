@@ -120,6 +120,52 @@ fn signatures_decode_parameter_ranges() {
 }
 
 #[test]
+fn workspace_edits_and_code_actions_decode() {
+    let r = json!({ "start": { "line": 1, "character": 2 }, "end": { "line": 1, "character": 4 } });
+    let doc = json!({ "documentChanges": [
+        { "textDocument": { "uri": "file:///a.rs", "version": 3 }, "edits": [{ "range": r, "newText": "x" }] },
+        { "kind": "create", "uri": "file:///b.rs", "options": { "ignoreIfExists": true } },
+    ] });
+    let e = workspace_edit(&doc);
+    assert!(!e.unsupported);
+    assert_eq!(e.changes.len(), 2);
+    assert!(
+        matches!(&e.changes[0], FileChange::Edit { version: Some(3), edits, .. } if edits[0].1 == "x")
+    );
+    assert!(matches!(
+        &e.changes[1],
+        FileChange::Create {
+            ignore_if_exists: true,
+            overwrite: false,
+            ..
+        }
+    ));
+    // The older map form: no versions.
+    let e =
+        workspace_edit(&json!({ "changes": { "file:///a.rs": [{ "range": r, "newText": "" }] } }));
+    assert!(matches!(
+        &e.changes[0],
+        FileChange::Edit { version: None, .. }
+    ));
+    // Renames and deletes aren't done: flagged, not dropped silently.
+    let e = workspace_edit(&json!({ "documentChanges": [
+        { "kind": "rename", "oldUri": "file:///a.rs", "newUri": "file:///c.rs" },
+    ] }));
+    assert!(e.unsupported);
+    // A bare command is skipped; a lazy action has no edit yet.
+    assert!(
+        code_action(&json!({ "title": "Run", "command": "rust-analyzer.runSingle" })).is_none()
+    );
+    let a =
+        code_action(&json!({ "title": "Fix", "kind": "quickfix", "isPreferred": true, "data": 1 }))
+            .unwrap();
+    assert!(a.preferred && a.edit.is_none());
+    assert_eq!(a.raw["data"], 1);
+    let d = code_action(&json!({ "title": "No", "disabled": { "reason": "not here" } })).unwrap();
+    assert_eq!(d.disabled.as_deref(), Some("not here"));
+}
+
+#[test]
 fn uris_round_trip_to_paths() {
     let p = Path::new("/tmp/My Project/src/naïve.rs");
     assert_eq!(uri_to_path(&path_to_uri(p)).as_deref(), Some(p));
@@ -479,6 +525,59 @@ fn rust_analyzer_diagnostics_and_completion() {
         panic!("definition answered");
     };
     assert!(locations.is_empty(), "a comment word: {locations:?}");
+
+    // Code actions (⌥Enter): an unimported type offers an import, whose
+    // edit comes with resolve.
+    b.insert("fn demo2() { let m: HashMap<u8, u8> = HashMap::new(); }\n");
+    client.did_change(&uri, 4, &b.take_changes());
+    let row = b.line_count() as u32 - 2;
+    let col = b.line(row as usize).find("HashMap").unwrap() as u32 + 2;
+    let sent = Instant::now();
+    let id = client.code_actions(&uri, ((row, col), (row, col)), &[]);
+    let Some(LspEvent::CodeActions { actions, .. }) =
+        wait(&mut |e| matches!(e, LspEvent::CodeActions { id: i, .. } if *i == id))
+    else {
+        panic!("code actions answered");
+    };
+    let titles: Vec<_> = actions.iter().map(|a| a.title.as_str()).collect();
+    eprintln!(
+        "code actions in {:.1} ms: {titles:?}",
+        sent.elapsed().as_secs_f32() * 1000.0
+    );
+    let import = actions
+        .iter()
+        .find(|a| a.title.contains("std::collections::HashMap"))
+        .unwrap_or_else(|| panic!("an import offered: {titles:?}"));
+    assert_eq!(import.kind.as_deref(), Some("quickfix"));
+    let edit = match &import.edit {
+        Some(e) => e.clone(),
+        None => {
+            let id = client.resolve_code_action(&import.raw);
+            let Some(LspEvent::CodeActionResolved { action, .. }) =
+                wait(&mut |e| matches!(e, LspEvent::CodeActionResolved { id: i, .. } if *i == id))
+            else {
+                panic!("code action resolved");
+            };
+            action.and_then(|a| a.edit).expect("an edit")
+        }
+    };
+    assert!(!edit.unsupported);
+    let FileChange::Edit {
+        uri: u,
+        version,
+        edits,
+    } = &edit.changes[0]
+    else {
+        panic!("a text edit: {edit:?}");
+    };
+    assert_eq!(*u, uri);
+    assert_eq!(*version, Some(4), "for the version it saw");
+    assert!(
+        edits
+            .iter()
+            .any(|(_, t)| t.contains("use std::collections::HashMap")),
+        "{edits:?}"
+    );
 
     // A cancelled request's answer is never delivered (the id is
     // forgotten whether or not the server answers before the cancel).

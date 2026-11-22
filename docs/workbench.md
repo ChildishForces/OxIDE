@@ -55,6 +55,7 @@ The IDE frame, built on `kit` (D-074). It never names a language: tool windows, 
 | `editor.gotoImplementation` / `editor.gotoTypeDeclaration` | ⌥⌘B / ⇧⌘B |
 | `ide.back` / `ide.forward` | ⌘[ / ⌘] |
 | `editor.quickDocumentation` / `editor.parameterInfo` | F1 / ⌘P |
+| `editor.showIntentionActions` (Code menu) | ⌥↩ |
 
 ## Code navigation (D-082)
 
@@ -72,6 +73,25 @@ The IDE frame, built on `kit` (D-074). It never names a language: tool windows, 
 - **The popup closes** when the text, caret or scroll changes, on Escape and on a click elsewhere. Moving the mouse off the word closes it only after 300 ms off both the word and the popup (`GRACE`), and never while the mouse is over it: the way to the popup crosses other words (D-086). A one-pixel timed repaint wakes the check if the mouse then stops.
 - **Links in the popup:** web links (`http`/`https`) open in the browser (`oxide_ui::open_url`); `file://` links (with `#L12`) open in the editor.
 - **⌘-click in the popup** (D-087): identifiers in code blocks and inline code are underlined under ⌘ and go to their declaration. The popup's text isn't a source file, so when it opens the workbench asks for the hovered item's definition. A ⌘-clicked name is then looked up at the places it occurs, best first, trying the next whenever the server finds nothing: near that definition (its signature, or the doc comment above), then near where you hovered in your own code (D-088). The hovered name itself goes straight to the definition. Once the ⌘-click is done (a jump, or nothing found) the popup closes, as does a `file://` link's jump; web links leave it open.
+
+## Context actions: ⌥Enter (D-095)
+
+- **Asking:** ⌥Enter (Code → Show Context Actions) asks the active editor's server for code actions at the caret or selection (`textDocument/codeAction`). The request goes out after the frame's `didChange`, with the server's problems on those lines as context. The answer is used only if the text and caret haven't changed since. Nothing comes back: "No context actions here" in the status bar.
+- **The list** (`intentions.rs`) opens under the caret and closes completion and Parameter Info. Quick fixes come first, the server's preferred ones leading; then refactorings, source actions and generators, in the server's order. Each kind has its badge (fix `!` red, refactor `R` amber, source `S` blue, other `+` green). Disabled actions aren't listed.
+- **Choosing one** applies its edit. rust-analyzer sends edits only on request (`codeAction/resolve`); that answer counts only if the text hasn't changed.
+- **Applying** (`workspace_edit.rs`) is all or nothing. Every file is checked first:
+  - inside the project;
+  - an open editor still at the version the server saw, with nothing typed since;
+  - not read-only;
+  - a file on disk exists, unless the edit creates it.
+
+  Then:
+  - an open file changes in its editor (one undo step, caret kept);
+  - any other file changes on disk, which rust-analyzer's own file watcher picks up.
+
+  An edit that renames or deletes files is refused for now.
+- **One other file** (e.g. "Generate function" in another module): that file opens in a tab first, so the change happens in its editor (undoable) and the caret lands on what was added.
+- **Edits made for you aren't typing:** completion and Parameter Info ignore them (`edited_for_user`).
 
 ## Parameter Info (D-090)
 

@@ -95,6 +95,132 @@ pub struct CompletionItem {
     pub resolve: Option<Value>,
 }
 
+/// One change of a [`WorkspaceEdit`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum FileChange {
+    /// Text edits to one document, in its positions as the server saw it
+    /// (`version`, if it said, is the document version it computed them
+    /// for). They don't overlap.
+    Edit {
+        uri: String,
+        version: Option<i64>,
+        edits: Vec<(Range, String)>,
+    },
+    /// Create a file (empty).
+    Create {
+        uri: String,
+        overwrite: bool,
+        ignore_if_exists: bool,
+    },
+}
+
+/// Edits across files (`WorkspaceEdit`), in order.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WorkspaceEdit {
+    pub changes: Vec<FileChange>,
+    /// It also renames or deletes files, which we don't do yet: refuse it
+    /// rather than apply part of it.
+    pub unsupported: bool,
+}
+
+/// A code action (⌥Enter): a quick fix, a refactoring, a source action.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CodeAction {
+    pub title: String,
+    /// `quickfix`, `refactor.extract`, `source`, …
+    pub kind: Option<String>,
+    /// The server's pick for the problem (shown first).
+    pub preferred: bool,
+    /// Why it can't be applied here, if it can't.
+    pub disabled: Option<String>,
+    /// Its edit; `None` until resolved ([`LspClient::resolve_code_action`])
+    /// if the server computes edits lazily.
+    pub edit: Option<WorkspaceEdit>,
+    /// The action as sent, for resolving.
+    pub raw: Value,
+}
+
+/// Decode a `WorkspaceEdit`: `documentChanges` (with versions and file
+/// operations) or the older `changes` map.
+pub fn workspace_edit(v: &Value) -> WorkspaceEdit {
+    let text_edits = |a: &Value| -> Vec<(Range, String)> {
+        a.as_array().map_or_else(Vec::new, |a| {
+            a.iter()
+                .map(|e| {
+                    (
+                        range(&e["range"]),
+                        e["newText"].as_str().unwrap_or("").to_string(),
+                    )
+                })
+                .collect()
+        })
+    };
+    let mut out = WorkspaceEdit::default();
+    if let Some(changes) = v["documentChanges"].as_array() {
+        for c in changes {
+            match c["kind"].as_str() {
+                None => out.changes.push(FileChange::Edit {
+                    uri: c["textDocument"]["uri"].as_str().unwrap_or("").to_string(),
+                    version: c["textDocument"]["version"].as_i64(),
+                    edits: text_edits(&c["edits"]),
+                }),
+                Some("create") => out.changes.push(FileChange::Create {
+                    uri: c["uri"].as_str().unwrap_or("").to_string(),
+                    overwrite: c["options"]["overwrite"].as_bool().unwrap_or(false),
+                    ignore_if_exists: c["options"]["ignoreIfExists"].as_bool().unwrap_or(false),
+                }),
+                Some(_) => out.unsupported = true,
+            }
+        }
+    } else if let Some(map) = v["changes"].as_object() {
+        for (uri, edits) in map {
+            out.changes.push(FileChange::Edit {
+                uri: uri.clone(),
+                version: None,
+                edits: text_edits(edits),
+            });
+        }
+    }
+    out
+}
+
+/// Decode one entry of a `textDocument/codeAction` result. Bare commands
+/// (no edit, only a command to run) are skipped: we don't run commands.
+pub fn code_action(v: &Value) -> Option<CodeAction> {
+    if v["command"].is_string() {
+        return None; // a `Command`, not a `CodeAction`
+    }
+    Some(CodeAction {
+        title: v["title"].as_str()?.to_string(),
+        kind: v["kind"].as_str().map(str::to_string),
+        preferred: v["isPreferred"].as_bool().unwrap_or(false),
+        disabled: v["disabled"]["reason"].as_str().map(str::to_string),
+        edit: v.get("edit").filter(|e| e.is_object()).map(workspace_edit),
+        raw: v.clone(),
+    })
+}
+
+fn diagnostic_json(d: &Diagnostic) -> Value {
+    let pos = |p: Position| json!({ "line": p.line, "character": p.character });
+    let mut v = json!({
+        "range": { "start": pos(d.range.start), "end": pos(d.range.end) },
+        "severity": match d.severity {
+            Severity::Error => 1,
+            Severity::Warning => 2,
+            Severity::Information => 3,
+            Severity::Hint => 4,
+        },
+        "message": d.message,
+    });
+    if let Some(c) = &d.code {
+        v["code"] = json!(c);
+    }
+    if let Some(s) = &d.source {
+        v["source"] = json!(s);
+    }
+    v
+}
+
 /// The server's semantic token types and modifiers: a token's `ty`
 /// indexes `types`, and bit `i` of its `mods` stands for `modifiers[i]`.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -320,6 +446,17 @@ pub enum LspEvent {
         items: Vec<CompletionItem>,
         ms: f32,
     },
+    /// The result of [`LspClient::code_actions`].
+    CodeActions {
+        id: RequestId,
+        actions: Vec<CodeAction>,
+    },
+    /// The result of [`LspClient::resolve_code_action`]: the action with
+    /// its edit.
+    CodeActionResolved {
+        id: RequestId,
+        action: Option<CodeAction>,
+    },
     /// A request failed (including cancellation).
     RequestFailed { id: RequestId, message: String },
     /// The server's stdout closed.
@@ -347,6 +484,8 @@ enum Pending {
     Resolve,
     Hover,
     SignatureHelp,
+    CodeActions,
+    ResolveCodeAction,
     Ignore,
 }
 
@@ -629,6 +768,13 @@ impl LspClient {
                         "symbol": { "dynamicRegistration": false },
                         "diagnostics": { "refreshSupport": true },
                         "semanticTokens": { "refreshSupport": true },
+                        // Code actions' edits: versioned, across files,
+                        // creating files; all or nothing.
+                        "workspaceEdit": {
+                            "documentChanges": true,
+                            "resourceOperations": ["create"],
+                            "failureHandling": "abort",
+                        },
                     },
                     "general": { "positionEncodings": ["utf-16"] },
                     "textDocument": {
@@ -660,6 +806,20 @@ impl LspClient {
                                 "activeParameterSupport": true,
                             },
                             "contextSupport": true,
+                        },
+                        // ⌥Enter. Edits come lazily, on resolve.
+                        "codeAction": {
+                            "codeActionLiteralSupport": {
+                                "codeActionKind": { "valueSet": [
+                                    "", "quickfix", "refactor", "refactor.extract",
+                                    "refactor.inline", "refactor.rewrite", "source",
+                                    "source.organizeImports",
+                                ] },
+                            },
+                            "isPreferredSupport": true,
+                            "disabledSupport": true,
+                            "dataSupport": true,
+                            "resolveSupport": { "properties": ["edit"] },
                         },
                         "implementation": { "linkSupport": true },
                         "typeDefinition": { "linkSupport": true },
@@ -811,6 +971,39 @@ impl LspClient {
 
     /// Documentation and type for the symbol at `at` (line, UTF-16
     /// column). Answered as [`LspEvent::Hover`] with this id.
+    /// Code actions for `range` (UTF-16 positions) of `uri`, with the
+    /// problems there as context. Answered as [`LspEvent::CodeActions`].
+    pub fn code_actions(
+        &self,
+        uri: &str,
+        range: ((u32, u32), (u32, u32)),
+        diagnostics: &[Diagnostic],
+    ) -> RequestId {
+        let id = self.next_id(Pending::CodeActions);
+        self.send(json!({
+            "jsonrpc": "2.0", "id": id, "method": "textDocument/codeAction",
+            "params": {
+                "textDocument": { "uri": uri },
+                "range": { "start": position_json(range.0), "end": position_json(range.1) },
+                "context": {
+                    "diagnostics": diagnostics.iter().map(diagnostic_json).collect::<Vec<_>>(),
+                    "triggerKind": 1,
+                },
+            },
+        }));
+        id
+    }
+
+    /// Fill in a code action's edit (`CodeAction::raw`). Answered as
+    /// [`LspEvent::CodeActionResolved`].
+    pub fn resolve_code_action(&self, action: &Value) -> RequestId {
+        let id = self.next_id(Pending::ResolveCodeAction);
+        self.send(json!({
+            "jsonrpc": "2.0", "id": id, "method": "codeAction/resolve", "params": action,
+        }));
+        id
+    }
+
     pub fn hover(&self, uri: &str, at: (u32, u32)) -> RequestId {
         let id = self.next_id(Pending::Hover);
         self.send(json!({
@@ -1052,6 +1245,16 @@ fn handle(
                 Pending::SignatureHelp => Some(LspEvent::SignatureHelp {
                     id,
                     signatures: signatures(result),
+                }),
+                Pending::CodeActions => Some(LspEvent::CodeActions {
+                    id,
+                    actions: result
+                        .as_array()
+                        .map_or_else(Vec::new, |a| a.iter().filter_map(code_action).collect()),
+                }),
+                Pending::ResolveCodeAction => Some(LspEvent::CodeActionResolved {
+                    id,
+                    action: code_action(result),
                 }),
                 Pending::Hover => Some(LspEvent::Hover {
                     id,

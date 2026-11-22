@@ -21,6 +21,7 @@ mod analysis;
 mod completion;
 mod editors;
 mod hover;
+mod intentions;
 mod navigation;
 mod params;
 pub mod profile;
@@ -29,6 +30,7 @@ mod semantic;
 mod stripe;
 mod syntax;
 pub mod syntax_theme;
+mod workspace_edit;
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -174,6 +176,10 @@ pub struct Workbench {
     hover: hover::Hover,
     /// Parameter Info (D-090).
     params: params::ParamInfo,
+    /// ⌥Enter's list (D-095).
+    intentions: intentions::Intentions,
+    /// ⌥Enter in this editor, asked after the frame's edits are sent.
+    pending_actions: Option<WidgetId>,
     /// A message for the status bar (e.g. nothing to go to), until the
     /// next action.
     notice: Option<String>,
@@ -410,6 +416,8 @@ impl Workbench {
             search: search::Search::new(root_dir_for_search),
             nav: navigation::Navigation::default(),
             pending_goto: None,
+            intentions: intentions::Intentions::default(),
+            pending_actions: None,
             last_probe: None,
             hover: hover::Hover::default(),
             params: params::ParamInfo::default(),
@@ -466,6 +474,11 @@ impl Workbench {
         {
             self.notice = Some("No language server for this file".into());
         }
+        if let Some(editor) = self.pending_actions.take()
+            && !self.analysis.code_actions(tree, editor)
+        {
+            self.notice = Some("No language server for this file".into());
+        }
         // ⌘-hover: ask whether the word under the mouse resolves.
         if let Some(d) = self.editors.active() {
             let editor = d.editor;
@@ -482,7 +495,88 @@ impl Workbench {
         self.analysis.poll(tree);
         self.apply_semantic(tree);
         self.run_navigation(tree);
+        self.run_intentions(tree);
         self.run_hover(tree, true);
+    }
+
+    /// ⌥Enter: list the actions that came back, and apply the chosen one
+    /// (once its edit is known).
+    fn run_intentions(&mut self, tree: &mut WidgetTree) {
+        if let Some((editor, actions)) = self.analysis.actions_result.take() {
+            let actions = intentions::order(actions);
+            if actions.is_empty() {
+                self.notice = Some("No context actions here".into());
+            } else {
+                let anchor = tree
+                    .get_mut_quiet::<EditorView>(editor)
+                    .map(|e| e.caret_rect)
+                    .unwrap_or_default();
+                // It replaces whatever popup was up (IntelliJ's).
+                self.analysis.completion.close(tree);
+                self.params.close(tree);
+                self.intentions.show(tree, editor, actions, anchor);
+            }
+        }
+        if let Some((editor, action)) = self.intentions.chosen(tree) {
+            match &action.edit {
+                Some(edit) => self.apply_edit(tree, edit),
+                None => self.analysis.resolve_code_action(tree, editor, &action),
+            }
+        }
+        if let Some(action) = self.analysis.action_resolved.take() {
+            match &action.edit {
+                Some(edit) => self.apply_edit(tree, edit),
+                None => self.notice = Some(format!("“{}” made no change", action.title)),
+            }
+        }
+    }
+
+    /// Apply a language server's edit across files (D-095).
+    fn apply_edit(&mut self, tree: &mut WidgetTree, edit: &oxide_lsp::WorkspaceEdit) {
+        // All in one other file: open it, change it there, show the change.
+        let active = self.editors.active().map(|d| d.path.clone());
+        let go_to = workspace_edit::elsewhere(edit, active.as_deref())
+            .filter(|(path, _)| path.starts_with(&self.root_dir));
+        if let Some((path, _)) = &go_to {
+            self.jump(tree, path, None);
+        }
+        let open: Vec<(PathBuf, WidgetId)> = self
+            .editors
+            .docs
+            .iter()
+            .map(|d| (d.path.clone(), d.editor))
+            .collect();
+        let open_editor = |p: &Path| open.iter().find(|(q, _)| q == p).map(|(_, e)| *e);
+        match workspace_edit::apply(tree, &self.analysis, &self.root_dir, &open_editor, edit) {
+            Ok((files, editors)) => {
+                // Made for the user, not typed: no completion or
+                // Parameter Info from it.
+                for e in editors {
+                    self.analysis.completion.edited_for_user(tree, e);
+                    self.params.edited_for_user(tree, e);
+                }
+                if files > 1 {
+                    self.notice = Some(format!("Changed {files} files"));
+                }
+                // The caret at what was added (past leading blank lines).
+                if let Some((_, at)) = go_to
+                    && let Some(d) = self.editors.active()
+                    && let Some(e) = tree.get_mut_quiet::<EditorView>(d.editor)
+                {
+                    let b = &e.buffer;
+                    let mut c = b.char_at_utf16(at.line, at.character);
+                    let rope = b.rope();
+                    while c < rope.len_chars() && rope.char(c).is_whitespace() {
+                        c += 1;
+                    }
+                    let (line, col) = b.utf16_position(c);
+                    e.go_to(line, col);
+                    let f = tree.frame(d.editor);
+                    tree.invalidate(f);
+                }
+            }
+            Err(msg) => self.notice = Some(msg),
+        }
     }
 
     /// Hand semantic tokens from language servers to the syntax layer.
@@ -906,6 +1000,12 @@ impl Workbench {
                 return false;
             };
             self.params.show_for(d.editor);
+        } else if *action == actions::SHOW_INTENTION_ACTIONS {
+            let Some(d) = self.editors.active() else {
+                return false;
+            };
+            // Sent after this frame's edits reach the server.
+            self.pending_actions = Some(d.editor);
         } else if *action == actions::QUICK_DOCUMENTATION {
             let Some(d) = self.editors.active() else {
                 return false;
@@ -960,7 +1060,8 @@ impl WindowDelegate for Workbench {
             || ((goto_kind(action).is_some()
                 || *action == actions::CODE_COMPLETION
                 || *action == actions::QUICK_DOCUMENTATION
-                || *action == actions::PARAMETER_INFO)
+                || *action == actions::PARAMETER_INFO
+                || *action == actions::SHOW_INTENTION_ACTIONS)
                 && self.editors.active().is_some())
             || (*action == actions::NAVIGATE_BACK && self.nav.can_go_back())
             || (*action == actions::NAVIGATE_FORWARD && self.nav.can_go_forward())
@@ -1035,6 +1136,7 @@ impl WindowDelegate for Workbench {
         self.syntax.poll(tree);
         self.run_search(tree);
         self.run_navigation(tree);
+        self.run_intentions(tree);
         self.run_hover(tree, false);
         self.update_status(tree);
     }
