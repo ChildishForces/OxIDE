@@ -1905,6 +1905,25 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **What (Chris):** panels' rounded corners should match IntelliJ's. JetBrains' "Supporting Islands Theme" guide gives `Island.arc` = 20 (16 compact) and says arcs are diameters: a 10 px radius. `theme::ISLAND_RADIUS` goes from 8 to 10; every island (editor groups, tool window areas, the spikes') uses it. `Island.borderWidth` (5) isn't taken: our 6 px gaps stay until a theme import (PLAN §2.7) brings the whole set.
 - **Verified:** a headless snapshot (corners at 10 px; no tab, tree row or scrollbar clipped by the larger corners); the three verifiers (blits still repaint the island corners they touch); all tests, clippy.
 
+### D-135 · Inter for the UI, an honest editor scrollbar, terminal rows, links, mouse and blinking (user)
+- **UI font (Chris: "still looks small and thin", with a RustRover screenshot):** IntelliJ's New UI uses **Inter**, which it bundles; the system font has a much smaller x-height at the same size. OxIDE now bundles Inter 4.1 (Regular, Medium, Bold static TTFs, SIL OFL 1.1, about 1.25 MB, `oxide-render/fonts`). They're registered with the text system at startup, and `theme::UI_FONT` starts with Inter. Side by side with Chris's screenshot at the same scale, the Project tree now matches in size and weight at Inter Regular 13. That replaces D-128's medium weight, which was compensating for the system font. Tool window titles are 13 px in the UI text colour, as IntelliJ's.
+- **Editor scrollbar (Chris):** the view may scroll until the last line is mid-view (overscroll), but the thumb was sized and placed against the text's height only, so it reached the track's end early and then ran past it. The thumb now maps over the whole scroll range (text plus overscroll) and ends with the track at the last scroll position (unit test).
+- **Terminal rows (Chris: "line height ≠ glyph height"):**
+  - cells were 1.25 × the font size, so box drawing didn't join and Powerline separators didn't fill the band. `TextStyle::line_height` 0 now means the font's own line height (parley `MetricsRelative`), which the terminal uses;
+  - every row's baseline is placed at the reference line's, since a row with Nerd Font fallback glyphs gets a taller line box;
+  - rows are clipped to their cells, so glyphs from a taller fallback font don't spill.
+
+  Still not exact: Meslo's rounded caps are slightly taller than JetBrains Mono's cell and get trimmed flat. Other terminals draw box-drawing and Powerline glyphs procedurally; revisit that if it shows.
+- **Terminal links:** ⌘-hover underlines and ⌘-click opens OSC 8 hyperlinks, URLs, and file paths that exist (relative to the shell's start folder, which may differ from where it has `cd`ed), with `:line[:col]` opened in the editor through `WorkbenchHandle::open_at`. There's no pointing-hand cursor yet (the kit has no cursor API).
+- **Mouse reporting:** click, drag, motion and wheel reports in SGR or legacy encoding when a program asks; ⇧ bypasses for selection.
+- **Blinking caret:** 530 ms on and off while focused, redrawing only its cell, restarting on input and output, like the editor's (D-040).
+- **Verified:**
+  - unit tests: the thumb's ends; link finding (URLs without trailing punctuation, `path:line:col`, paths that don't exist aren't links); both mouse encodings; with a real shell, an echoed `notes.txt:3:2` and a URL found as links, the file opening through the callback at (3, 2), and `printf '\e[?1000h\e[?1006h'` turning on SGR mouse reporting;
+  - headless snapshots: the tree beside Chris's screenshot; the prompt's box corners joining and its band flush;
+  - all tests, clippy and the three verifiers.
+  
+  Not tested live: ⌘-hovering, clicking, blinking in a window, vim's mouse mode.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

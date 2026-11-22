@@ -45,6 +45,7 @@ pub const CARET: Color = Color::hex(0xbbbbbb);
 pub const DIRECTORY: Color = Color::hex(0x87939a);
 
 /// UI font stack and size (logical px).
-pub const UI_FONT: &str = "system-ui, Helvetica Neue, sans-serif";
+/// Inter (bundled, D-135), as IntelliJ's New UI; the system's otherwise.
+pub const UI_FONT: &str = "Inter, system-ui, Helvetica Neue, sans-serif";
 pub const UI_FONT_SIZE: f32 = 13.0;
 pub const MONO_FONT: &str = "JetBrains Mono, Menlo, monospace";

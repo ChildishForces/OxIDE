@@ -25,7 +25,8 @@ pub struct TextStyle {
     pub family: Cow<'static, str>,
     /// Logical pixels.
     pub size: f32,
-    /// Multiple of font size.
+    /// Multiple of font size; 0 for the font's own line height (ascent +
+    /// descent + gap), as terminals use so box drawing joins up (D-135).
     pub line_height: f32,
     /// Put every character on a grid of whole device pixels (code in a
     /// monospace font, D-102): each cluster's advance is rounded, so every
@@ -290,11 +291,26 @@ pub struct TextSystem {
     pub(crate) color_atlas: Atlas,
 }
 
+/// Fonts that ship with OxIDE (D-135): Inter, the UI font of IntelliJ's
+/// New UI (SIL OFL 1.1, see `fonts/README.md`), so the UI looks the same
+/// whether or not it's installed.
+const BUNDLED_FONTS: [&[u8]; 3] = [
+    include_bytes!("../fonts/Inter-Regular.ttf"),
+    include_bytes!("../fonts/Inter-Medium.ttf"),
+    include_bytes!("../fonts/Inter-Bold.ttf"),
+];
+
 impl TextSystem {
     pub fn new() -> Self {
+        let mut font_cx = FontContext::new();
+        for data in BUNDLED_FONTS {
+            font_cx
+                .collection
+                .register_fonts(parley::fontique::Blob::new(std::sync::Arc::new(data)), None);
+        }
         Self {
             rendering: GlyphRendering::platform_default(),
-            font_cx: FontContext::new(),
+            font_cx,
             layout_cx: LayoutContext::new(),
             scale_cx: ScaleContext::new(),
             fonts: HashMap::new(),
@@ -409,9 +425,11 @@ impl TextSystem {
         if style.weight != 400.0 {
             builder.push_default(StyleProperty::FontWeight(FontWeight::new(style.weight)));
         }
-        builder.push_default(StyleProperty::LineHeight(LineHeight::FontSizeRelative(
-            style.line_height,
-        )));
+        builder.push_default(StyleProperty::LineHeight(if style.line_height > 0.0 {
+            LineHeight::FontSizeRelative(style.line_height)
+        } else {
+            LineHeight::MetricsRelative(1.0)
+        }));
         builder.push_default(StyleProperty::Brush(default_color));
         for (range, s) in spans {
             builder.push(StyleProperty::Brush(s.color), range.clone());

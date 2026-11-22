@@ -576,6 +576,21 @@ impl EditorView {
         Rect::new(track.x, y - 1.0, TRACK, 5.0)
     }
 
+    /// The scrollbar thumb's top and height in `track`: the view's share of
+    /// everything it can show (the text plus the overscroll past its end),
+    /// reaching the track's end at the last scroll position (D-135).
+    fn thumb(&self, track: Rect) -> (f32, f32) {
+        let max = self.max_scroll_y();
+        let total = max + self.bounds.h;
+        let h = (self.bounds.h / total * track.h).clamp(24.0_f32.min(track.h), track.h);
+        let at = if max > 0.0 {
+            self.scroll_y.clamp(0.0, max) / max
+        } else {
+            0.0
+        };
+        (track.y + at * (track.h - h), h)
+    }
+
     fn track_rect(&self) -> Rect {
         let b = self.bounds;
         Rect::new(b.x + b.w - TRACK, b.y, TRACK, b.h)
@@ -1531,7 +1546,6 @@ impl Widget for EditorView {
         }
 
         // Right edge: its own column with error stripe + scrollbar.
-        let total = (self.buffer.line_count() as f32 * LINE_HEIGHT).max(bounds.h);
         let track = self.track_rect();
         cx.scene.quad(Quad::fill(track, theme::BG));
         for d in &self.diagnostics {
@@ -1541,8 +1555,7 @@ impl Widget for EditorView {
                 ERROR_STRIPE,
             ));
         }
-        let thumb_h = (bounds.h / total * track.h).max(24.0);
-        let thumb_y = track.y + self.scroll_y / total * track.h;
+        let (thumb_y, thumb_h) = self.thumb(track);
         cx.scene.quad(
             Quad::fill(Rect::new(track.x + 3.0, thumb_y, 7.0, thumb_h), SCROLLBAR).rounded(3.5),
         );
@@ -1944,6 +1957,23 @@ mod tests {
         let before = e.state();
         e.command(&oxide_ui::kit::actions::MOVE_RIGHT_SEL);
         assert!(e.state() != before, "selection grew again on the same line");
+    }
+
+    #[test]
+    fn the_thumb_ends_with_the_track_at_the_last_scroll_position() {
+        let text: String = (0..500).map(|i| format!("{i}\n")).collect();
+        let mut e = editor(&text);
+        let track = e.track_rect();
+        let (y, h) = e.thumb(track);
+        assert_eq!(y, track.y, "at the top");
+        assert!(h >= 24.0 && h < track.h);
+        e.scroll_by(0.0, 1e9);
+        assert_eq!(e.scroll_y, e.max_scroll_y(), "scrolled as far as it goes");
+        let (y, h) = e.thumb(track);
+        assert!(
+            (y + h - (track.y + track.h)).abs() < 0.01,
+            "ends with the track"
+        );
     }
 
     #[test]

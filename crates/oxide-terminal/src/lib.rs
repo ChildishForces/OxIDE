@@ -86,6 +86,8 @@ pub struct Session {
     cell: (u16, u16),
     pub title: String,
     pub exited: bool,
+    /// The folder the shell started in (relative file links resolve here).
+    pub cwd: std::path::PathBuf,
     /// The pty (a duplicate of its descriptor) and the shell's process id,
     /// to tell whether a command runs in the foreground.
     #[cfg(unix)]
@@ -142,6 +144,7 @@ impl Session {
             cell,
             title,
             exited: false,
+            cwd: cwd.to_path_buf(),
             #[cfg(unix)]
             foreground,
         })
@@ -370,6 +373,106 @@ fn key_bytes(
     })
 }
 
+/// What a link in the terminal opens (D-135).
+#[derive(Clone, Debug, PartialEq)]
+pub enum LinkTarget {
+    /// A web (or `file://`) address: opened by the system.
+    Url(String),
+    /// A file, relative to the shell's start folder or absolute, and where
+    /// in it (1-based, as compilers print `src/main.rs:12:5`).
+    File {
+        path: String,
+        line: Option<u32>,
+        col: Option<u32>,
+    },
+}
+
+/// Characters that end a link: space, quotes and brackets.
+fn link_delimiter(c: char) -> bool {
+    c.is_whitespace() || "\"'`<>()[]{}|".contains(c)
+}
+
+/// The link at column `col` of a row of text (one char per column): its
+/// columns and what it opens. URLs need a scheme; anything else counts if
+/// it looks like a path (with `/` or an extension) and `exists` agrees,
+/// optionally followed by `:line` or `:line:col`.
+pub fn find_link(
+    row: &[char],
+    col: usize,
+    exists: &dyn Fn(&str) -> bool,
+) -> Option<(std::ops::Range<usize>, LinkTarget)> {
+    if col >= row.len() || link_delimiter(row[col]) {
+        return None;
+    }
+    let mut start = col;
+    while start > 0 && !link_delimiter(row[start - 1]) {
+        start -= 1;
+    }
+    let mut end = col + 1;
+    while end < row.len() && !link_delimiter(row[end]) {
+        end += 1;
+    }
+    // Sentence punctuation after a link isn't part of it.
+    while end > start + 1 && ".,;:!?".contains(row[end - 1]) {
+        end -= 1;
+    }
+    if col >= end {
+        return None;
+    }
+    let token: String = row[start..end].iter().collect();
+    for scheme in ["https://", "http://", "file://"] {
+        if let Some(at) = token.find(scheme) {
+            let at_col = start + token[..at].chars().count();
+            if col < at_col {
+                return None;
+            }
+            return Some((at_col..end, LinkTarget::Url(token[at..].to_string())));
+        }
+    }
+    // path[:line[:col]]
+    let mut parts: Vec<&str> = token.split(':').collect();
+    let mut nums = Vec::new();
+    while parts.len() > 1
+        && nums.len() < 2
+        && let Ok(n) = parts[parts.len() - 1].parse::<u32>()
+    {
+        nums.insert(0, n);
+        parts.pop();
+    }
+    let path = parts.join(":");
+    let looks_like_path = path.contains('/')
+        || path
+            .rsplit_once('.')
+            .is_some_and(|(stem, ext)| !stem.is_empty() && (1..=5).contains(&ext.len()));
+    if !looks_like_path || !exists(&path) {
+        return None;
+    }
+    Some((
+        start..end,
+        LinkTarget::File {
+            path,
+            line: nums.first().copied(),
+            col: nums.get(1).copied(),
+        },
+    ))
+}
+
+/// A mouse report for programs that ask for the mouse (vim, htop):
+/// `button` 0 left, 1 middle, 2 right, 64/65 wheel up/down, plus 32 while
+/// dragging; `cell` 0-based. SGR form when the program asked for it, else
+/// the legacy one (which can't say which button was released, and stops
+/// at column and row 223).
+pub fn mouse_report(sgr: bool, button: u8, cell: (usize, usize), pressed: bool) -> Vec<u8> {
+    let (x, y) = (cell.0 + 1, cell.1 + 1);
+    if sgr {
+        let end = if pressed { 'M' } else { 'm' };
+        return format!("\x1b[<{button};{x};{y}{end}").into_bytes();
+    }
+    let b = if pressed { button } else { 3 };
+    let enc = |v: usize| (32 + v.min(223)) as u8;
+    vec![0x1b, b'[', b'M', 32 + b, enc(x), enc(y)]
+}
+
 /// A cell to draw: its character, colours (`None`: the default
 /// background) and flags.
 type CellDraw = (char, Option<Color>, Option<Color>, Flags);
@@ -386,6 +489,9 @@ pub struct TerminalView {
     style: TextStyle,
     char_w: f32,
     line_h: f32,
+    /// From a row's top to the baseline (logical px), the same for every
+    /// row, whatever fallback fonts a row uses (D-135).
+    baseline: f32,
     scale: f32,
     rows: Vec<Option<Row>>,
     bounds: Rect,
@@ -393,7 +499,23 @@ pub struct TerminalView {
     /// Fractional scroll lines (trackpads), carried between events.
     scroll_acc: f32,
     focused: bool,
+    /// The link under the mouse while ⌘ is held: its row, columns and target.
+    hover_link: Option<(usize, std::ops::Range<usize>, LinkTarget)>,
+    /// Opens a file link (path, 1-based line and column).
+    on_open_file: Option<OpenFile>,
+    /// When the caret last moved or the user typed: blinking restarts.
+    blink_epoch: std::time::Instant,
+    /// The mouse button a program is being told about (mouse reporting).
+    reporting: Option<u8>,
+    /// The last mouse position (wheel reports need one).
+    mouse: (f32, f32),
 }
+
+/// Opens a file a link points at: its path and 1-based line and column.
+pub type OpenFile = Box<dyn FnMut(std::path::PathBuf, Option<(u32, u32)>)>;
+
+/// The caret is shown and hidden for this long each.
+const BLINK: std::time::Duration = std::time::Duration::from_millis(530);
 
 impl TerminalView {
     pub fn new(session: Session) -> Self {
@@ -402,19 +524,137 @@ impl TerminalView {
             style: TextStyle {
                 family: FONT.into(),
                 size: 13.0,
-                line_height: 1.25,
+                // The font's own height: box drawing and prompt
+                // separators span the whole cell, as designed (D-135).
+                line_height: 0.0,
                 cell_grid: true,
                 weight: 400.0,
             },
             char_w: 8.0,
             line_h: 16.0,
+            baseline: 12.0,
             scale: 0.0,
             rows: Vec::new(),
             bounds: Rect::default(),
             clipboard: arboard::Clipboard::new().ok(),
             scroll_acc: 0.0,
             focused: false,
+            hover_link: None,
+            on_open_file: None,
+            blink_epoch: std::time::Instant::now(),
+            reporting: None,
+            mouse: (0.0, 0.0),
         }
+    }
+
+    /// Where file links open (the editor).
+    pub fn on_open_file(
+        mut self,
+        f: impl FnMut(std::path::PathBuf, Option<(u32, u32)>) + 'static,
+    ) -> Self {
+        self.on_open_file = Some(Box::new(f));
+        self
+    }
+
+    /// A visible row's characters, one per column.
+    fn row_chars(&self, row: usize) -> Vec<char> {
+        let term = self.session.term.lock();
+        let grid = term.grid();
+        let line = Line(row as i32 - grid.display_offset() as i32);
+        (0..grid.columns())
+            .map(|c| {
+                let cell = &grid[line][Column(c)];
+                if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                    ' '
+                } else {
+                    cell.c
+                }
+            })
+            .collect()
+    }
+
+    /// The link at a visible row and column: a program's own hyperlink
+    /// (OSC 8) first, else one found in the text.
+    fn link_at(&self, row: usize, col: usize) -> Option<(std::ops::Range<usize>, LinkTarget)> {
+        {
+            let term = self.session.term.lock();
+            let grid = term.grid();
+            let line = Line(row as i32 - grid.display_offset() as i32);
+            let cols = grid.columns();
+            if col < cols
+                && let Some(link) = grid[line][Column(col)].hyperlink()
+            {
+                let same = |c: usize| grid[line][Column(c)].hyperlink().as_ref() == Some(&link);
+                let mut a = col;
+                while a > 0 && same(a - 1) {
+                    a -= 1;
+                }
+                let mut b = col + 1;
+                while b < cols && same(b) {
+                    b += 1;
+                }
+                return Some((a..b, LinkTarget::Url(link.uri().to_string())));
+            }
+        }
+        let cwd = self.session.cwd.clone();
+        let exists = move |p: &str| {
+            let p = std::path::Path::new(p);
+            if p.is_absolute() {
+                p.exists()
+            } else {
+                cwd.join(p).exists()
+            }
+        };
+        find_link(&self.row_chars(row), col, &exists)
+    }
+
+    /// The visible row and column under `pos`.
+    fn cell_at(&self, pos: (f32, f32)) -> (usize, usize) {
+        let col = ((pos.0 - self.bounds.x - PAD).max(0.0) / self.char_w) as usize;
+        let row = ((pos.1 - self.bounds.y - PAD).max(0.0) / self.line_h) as usize;
+        (
+            col.min(self.session.size.cols.saturating_sub(1)),
+            row.min(self.session.size.rows.saturating_sub(1)),
+        )
+    }
+
+    fn row_rect(&self, row: usize) -> Rect {
+        let b = self.bounds;
+        Rect::new(b.x, b.y + PAD + row as f32 * self.line_h, b.w, self.line_h)
+    }
+
+    /// Open a link: the system for web addresses, the editor for files.
+    fn open_link(&mut self, target: LinkTarget) {
+        match target {
+            LinkTarget::Url(u) => {
+                oxide_ui::open_url(&u);
+            }
+            LinkTarget::File { path, line, col } => {
+                let p = std::path::Path::new(&path);
+                let full = if p.is_absolute() {
+                    p.to_path_buf()
+                } else {
+                    self.session.cwd.join(p)
+                };
+                if let Some(f) = &mut self.on_open_file {
+                    f(full, line.map(|l| (l, col.unwrap_or(1))));
+                }
+            }
+        }
+    }
+
+    /// Does the program want the mouse (and the user isn't selecting)?
+    fn wants_mouse(&self, shift: bool) -> bool {
+        !shift
+            && self.mode().intersects(
+                TermMode::MOUSE_REPORT_CLICK | TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION,
+            )
+    }
+
+    fn report(&self, button: u8, pos: (f32, f32), pressed: bool) {
+        let sgr = self.mode().contains(TermMode::SGR_MOUSE);
+        self.session
+            .write(mouse_report(sgr, button, self.cell_at(pos), pressed));
     }
 
     /// After a wake: take the shell's output. Returns the rects to repaint
@@ -423,6 +663,8 @@ impl TerminalView {
         if !self.session.drain() {
             return Vec::new();
         }
+        // Output: the caret shows again and blinking restarts.
+        self.blink_epoch = std::time::Instant::now();
         self.damage()
     }
 
@@ -455,6 +697,7 @@ impl TerminalView {
 
     /// Type: back to the bottom of the scrollback, then send.
     fn send(&mut self, bytes: Vec<u8>) {
+        self.blink_epoch = std::time::Instant::now();
         self.session.term.lock().scroll_display(Scroll::Bottom);
         self.session.write(bytes);
     }
@@ -568,7 +811,8 @@ impl Widget for TerminalView {
                 .text
                 .shape_line("0000000000", &[], FOREGROUND, &self.style, s);
             self.char_w = m.width / s / 10.0;
-            self.line_h = (m.height / s * s).round() / s;
+            self.line_h = m.height.round() / s;
+            self.baseline = m.baseline / s;
         }
         if self.bounds != b {
             self.bounds = b;
@@ -687,12 +931,46 @@ impl Widget for TerminalView {
                 self.rows[r] = Some(Row { key, line });
             }
             if let Some(row) = &self.rows[r] {
-                cx.text.paint_line(cx.scene, &row.line, (x0, y));
+                // Every row's baseline at the same place in its cell, even a
+                // row whose fallback glyphs (prompt icons) make it taller.
+                let top = y + self.baseline - row.line.baseline / s;
+                // Clipped to the row: fallback glyphs taller than the cell
+                // (a prompt's separators) don't spill into the next.
+                cx.scene.push_clip(Rect::new(b.x, y, b.w, self.line_h));
+                cx.text.paint_line(cx.scene, &row.line, (x0, top));
+                cx.scene.pop_clip();
             }
         }
-        // The cursor, unless scrolled away or hidden.
+        // The ⌘-hovered link, underlined.
+        if let Some((row, cols, _)) = &self.hover_link
+            && *row < rows
+        {
+            let y = b.y + PAD + *row as f32 * self.line_h + self.baseline + 2.0;
+            let r = Rect::new(
+                x0 + cols.start as f32 * self.char_w,
+                (y * s).round() / s,
+                (cols.end - cols.start) as f32 * self.char_w,
+                1.0,
+            );
+            cx.scene.quad(Quad::fill(r, Color::hex(0x589df6)));
+        }
+        // The cursor, unless scrolled away or hidden; blinking while focused
+        // (timed redraws of its cell only).
         let row = cursor.point.line.0 + offset;
-        if cursor.shape != CursorShape::Hidden && row >= 0 && (row as usize) < rows {
+        let visible = if focused {
+            let elapsed = self.blink_epoch.elapsed();
+            let phase = elapsed.as_millis() / BLINK.as_millis();
+            if row >= 0 && (row as usize) < rows {
+                let next = self.blink_epoch + BLINK * (phase as u32 + 1);
+                let x = x0 + cursor.point.column.0 as f32 * self.char_w;
+                let y = b.y + PAD + row as f32 * self.line_h;
+                cx.set_needs_display_in_at(Rect::new(x, y, self.char_w, self.line_h), next);
+            }
+            phase.is_multiple_of(2)
+        } else {
+            true
+        };
+        if visible && cursor.shape != CursorShape::Hidden && row >= 0 && (row as usize) < rows {
             let x = x0 + cursor.point.column.0 as f32 * self.char_w;
             let y = b.y + PAD + row as f32 * self.line_h;
             let r = Rect::new(x, y, self.char_w, self.line_h);
@@ -748,6 +1026,43 @@ impl Widget for TerminalView {
                     None => false,
                 }
             }
+            Event::MouseMoved { pos } => {
+                self.mouse = *pos;
+                // ⌘ over a link: underline it (⌘-click opens it).
+                let link = if cx.modifiers().super_key() {
+                    let (col, row) = self.cell_at(*pos);
+                    self.link_at(row, col).map(|(cols, t)| (row, cols, t))
+                } else {
+                    None
+                };
+                if link != self.hover_link {
+                    for (row, ..) in [&self.hover_link, &link].into_iter().flatten() {
+                        cx.set_needs_display_in(self.row_rect(*row));
+                    }
+                    self.hover_link = link;
+                }
+                if self.reporting.is_none() && self.mode().contains(TermMode::MOUSE_MOTION) {
+                    self.report(35, *pos, true);
+                }
+                true
+            }
+            Event::MouseExited => {
+                if let Some((row, ..)) = self.hover_link.take() {
+                    cx.set_needs_display_in(self.row_rect(row));
+                }
+                true
+            }
+            Event::Scroll { dy, .. } if self.wants_mouse(cx.modifiers().shift_key()) => {
+                // Programs that want the mouse get the wheel too.
+                self.scroll_acc += dy / self.line_h;
+                let lines = self.scroll_acc.trunc() as i32;
+                self.scroll_acc -= lines as f32;
+                let button = if lines > 0 { 65 } else { 64 };
+                for _ in 0..lines.unsigned_abs() {
+                    self.report(button, self.mouse, true);
+                }
+                true
+            }
             Event::Scroll { dy, .. } => {
                 let mode = self.mode();
                 self.scroll_acc += dy / self.line_h;
@@ -780,23 +1095,56 @@ impl Widget for TerminalView {
                 true
             }
             Event::MouseDown {
-                pos, click_count, ..
+                pos,
+                click_count,
+                button,
             } => {
                 cx.request_focus();
+                self.mouse = *pos;
+                // ⌘-click on a link opens it.
+                if cx.modifiers().super_key() {
+                    let (col, row) = self.cell_at(*pos);
+                    if let Some((_, target)) = self.link_at(row, col) {
+                        self.open_link(target);
+                        return true;
+                    }
+                }
+                if self.wants_mouse(cx.modifiers().shift_key()) {
+                    let b = match button {
+                        winit::event::MouseButton::Left => 0,
+                        winit::event::MouseButton::Middle => 1,
+                        winit::event::MouseButton::Right => 2,
+                        _ => return true,
+                    };
+                    self.reporting = Some(b);
+                    self.report(b, *pos, true);
+                    return true;
+                }
                 let (point, side) = self.point_at(*pos);
                 let kind = match click_count {
                     2 => SelectionType::Semantic,
                     3.. => SelectionType::Lines,
                     _ => SelectionType::Simple,
                 };
-                let mut term = self.session.term.lock();
-                term.selection = (*click_count > 1 || term.selection.is_some())
-                    .then(|| Selection::new(kind, point, side));
-                if *click_count <= 1 {
-                    term.selection = Some(Selection::new(kind, point, side));
-                }
-                drop(term);
+                self.session.term.lock().selection = Some(Selection::new(kind, point, side));
                 cx.set_needs_display();
+                true
+            }
+            Event::MouseDragged { pos } if self.reporting.is_some() => {
+                self.mouse = *pos;
+                if self
+                    .mode()
+                    .intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION)
+                    && let Some(b) = self.reporting
+                {
+                    self.report(b + 32, *pos, true);
+                }
+                true
+            }
+            Event::MouseUp { pos, .. } if self.reporting.is_some() => {
+                if let Some(b) = self.reporting.take() {
+                    self.report(b, *pos, false);
+                }
                 true
             }
             Event::MouseDragged { pos } => {
@@ -818,6 +1166,7 @@ impl Widget for TerminalView {
                 true
             }
             Event::FocusGained | Event::FocusLost => {
+                self.blink_epoch = std::time::Instant::now();
                 cx.set_needs_display();
                 true
             }
@@ -942,6 +1291,65 @@ mod tests {
     }
 
     #[test]
+    fn links_are_urls_or_existing_paths_with_positions() {
+        let row = |s: &str| s.chars().collect::<Vec<char>>();
+        let exists = |p: &str| p == "src/main.rs" || p == "Cargo.toml";
+        let text = row("see https://example.com/a?b=1. and (src/main.rs:12:5) or Cargo.toml.");
+        let url = find_link(&text, 6, &exists).unwrap();
+        assert_eq!(url.1, LinkTarget::Url("https://example.com/a?b=1".into()));
+        assert_eq!(url.0, 4..29, "the full stop isn't part of it");
+        let file = find_link(&text, 40, &exists).unwrap();
+        assert_eq!(
+            file.1,
+            LinkTarget::File {
+                path: "src/main.rs".into(),
+                line: Some(12),
+                col: Some(5)
+            }
+        );
+        let toml = find_link(&text, text.len() - 3, &exists).unwrap();
+        assert_eq!(
+            toml.1,
+            LinkTarget::File {
+                path: "Cargo.toml".into(),
+                line: None,
+                col: None
+            }
+        );
+        assert_eq!(
+            find_link(&text, 0, &exists),
+            None,
+            "plain words aren't links"
+        );
+        assert_eq!(find_link(&row("nope/missing.rs"), 2, &exists), None);
+    }
+
+    #[test]
+    fn mouse_reports_in_both_encodings() {
+        assert_eq!(
+            mouse_report(true, 0, (4, 2), true),
+            b"\x1b[<0;5;3M".to_vec()
+        );
+        assert_eq!(
+            mouse_report(true, 0, (4, 2), false),
+            b"\x1b[<0;5;3m".to_vec()
+        );
+        assert_eq!(
+            mouse_report(true, 65, (0, 0), true),
+            b"\x1b[<65;1;1M".to_vec()
+        );
+        assert_eq!(
+            mouse_report(false, 0, (4, 2), true),
+            vec![0x1b, b'[', b'M', 32, 37, 35]
+        );
+        assert_eq!(
+            mouse_report(false, 0, (4, 2), false)[3],
+            32 + 3,
+            "legacy release"
+        );
+    }
+
+    #[test]
     fn the_256_colour_palette() {
         assert_eq!(indexed(1), Color::hex(ANSI[1]));
         assert_eq!(indexed(16), Color::hex(0x000000));
@@ -970,6 +1378,61 @@ mod tests {
         s.write(b"sleep 1\r".to_vec());
         assert!(wait_for(&mut s, true), "busy while sleep runs");
         assert!(wait_for(&mut s, false), "idle again after");
+    }
+
+    /// With a real shell: printed paths and URLs are links (the path one
+    /// opens through the callback, 1-based), and a program can turn on
+    /// mouse reporting.
+    #[cfg(unix)]
+    #[test]
+    fn printed_links_open_and_programs_can_ask_for_the_mouse() {
+        let dir = std::env::temp_dir().join(format!("oxide-term-links-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("notes.txt"), "a\nb\nc\n").unwrap();
+        let s = Session::spawn(&dir, Arc::new(|| {})).expect("spawn");
+        let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let o = opened.clone();
+        let mut v = TerminalView::new(s).on_open_file(move |p, at| o.borrow_mut().push((p, at)));
+        v.session
+            .write(b"echo LINK notes.txt:3:2 https://example.com/x\r".to_vec());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut found = None;
+        while found.is_none() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            v.session.drain();
+            found = (0..v.session.size.rows).find_map(|r| {
+                let text: String = v.row_chars(r).into_iter().collect();
+                (text.starts_with("LINK")).then_some((r, text))
+            });
+        }
+        let (row, text) = found.expect("the echo's output");
+        let at = |needle: &str| text.find(needle).unwrap() + 1;
+        let (_, file) = v.link_at(row, at("notes.txt")).expect("a file link");
+        assert_eq!(
+            file,
+            LinkTarget::File {
+                path: "notes.txt".into(),
+                line: Some(3),
+                col: Some(2)
+            }
+        );
+        let (_, url) = v.link_at(row, at("https")).expect("a url");
+        assert_eq!(url, LinkTarget::Url("https://example.com/x".into()));
+        v.open_link(file);
+        assert_eq!(*opened.borrow(), [(dir.join("notes.txt"), Some((3, 2)))]);
+        // A program asks for the mouse (click reports, SGR encoding).
+        assert!(!v.wants_mouse(false));
+        v.session
+            .write(b"printf '\\033[?1000h\\033[?1006h'\r".to_vec());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !v.wants_mouse(false) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            v.session.drain();
+        }
+        assert!(v.wants_mouse(false), "mouse reporting on");
+        assert!(!v.wants_mouse(true), "⇧ still selects");
+        assert!(v.mode().contains(TermMode::SGR_MOUSE));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A real shell: what it prints reaches the grid.

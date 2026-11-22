@@ -533,7 +533,12 @@ impl Workbench {
                     ..Default::default()
                 }),
             );
-            tree.add_child(header, Label::new(tw.title.clone()).size(12.0));
+            tree.add_child(
+                header,
+                Label::new(tw.title.clone())
+                    .size(13.0)
+                    .color(theme::UI_TEXT),
+            );
             if let Some(accessory) = tw.title_accessory {
                 let a = accessory(tree, &handle);
                 let holder = tree.add_child(

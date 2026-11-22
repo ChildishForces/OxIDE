@@ -110,6 +110,9 @@ pub struct Terminal {
     was_shown: bool,
     /// Asked for (⌘T, a click on +).
     new_requested: bool,
+    /// Opens files (the terminal's file links), once the tool window's
+    /// content is built.
+    handle: Rc<RefCell<Option<crate::WorkbenchHandle>>>,
 }
 
 impl Terminal {
@@ -117,6 +120,7 @@ impl Terminal {
     pub fn tool_window(&self) -> ToolWindow {
         let (ids, requests, plus) = (self.ids.clone(), self.requests.clone(), self.plus.clone());
         let bar_cell: Rc<Cell<Option<WidgetId>>> = Rc::default();
+        let handle = self.handle.clone();
         let bar_for_content = bar_cell.clone();
         ToolWindow {
             id: "terminal".into(),
@@ -160,7 +164,8 @@ impl Terminal {
                 bar_cell.set(Some(bar));
                 row
             })),
-            content: Box::new(move |tree: &mut WidgetTree, _| {
+            content: Box::new(move |tree: &mut WidgetTree, wb| {
+                *handle.borrow_mut() = Some(wb.clone());
                 let deck = tree.add(Panel::new(Style {
                     flex_direction: FlexDirection::Column,
                     flex_grow: 1.0,
@@ -237,7 +242,19 @@ impl Terminal {
             let w = w.clone();
             match Session::spawn(cwd, Arc::new(move || w.wake())) {
                 Ok(s) => {
-                    let view = tree.add_child(deck, TerminalView::new(s));
+                    // File links open in the editor (1-based positions).
+                    let h = self.handle.borrow().clone();
+                    let view = TerminalView::new(s).on_open_file(move |path, at| {
+                        if let Some(h) = &h {
+                            match at {
+                                Some((l, c)) => {
+                                    h.open_at(path, (l.saturating_sub(1), c.saturating_sub(1)))
+                                }
+                                None => h.open(path),
+                            }
+                        }
+                    });
+                    let view = tree.add_child(deck, view);
                     let n = (1..)
                         .find(|n| self.sessions.iter().all(|(_, m)| m != n))
                         .unwrap_or(1);
