@@ -24,6 +24,7 @@ oxide-lang-rust = { path = "crates/oxide-lang-rust" }
 oxide-lang-markdown = { path = "crates/oxide-lang-markdown" }
 oxide-profile-rust = { path = "crates/oxide-profile-rust" }
 oxide-terminal = { path = "crates/oxide-terminal" }
+oxide-git = { path = "crates/oxide-git" }
 core-spike = { path = "spikes/core-spike" }
 wgpu = "30"
 winit = "0.30"

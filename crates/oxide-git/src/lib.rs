@@ -1,0 +1,423 @@
+//! Git (ADR 0007, D-151): what the workbench shows and does with a
+//! project's repository.
+//!
+//! - **Reads go through gitoxide** (pure Rust, in process): status, a
+//!   file's text at `HEAD`, branches, the log, blame.
+//! - **Writes and the network go through the user's `git`** ([`cli`]):
+//!   commit, push, pull, fetch, checkout, rollback. That's what the
+//!   terminal does, so hooks, signing, SSH agents and credential helpers
+//!   behave the same.
+//!
+//! Everything here blocks: call it off the UI thread (the workbench's Git
+//! service runs it on a worker).
+
+pub mod cli;
+pub mod diff;
+
+use std::path::{Path, PathBuf};
+
+pub use diff::{LineChange, LineChangeKind, line_changes, word_changes};
+
+/// A changed file, as Git sees it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileStatus {
+    /// Absolute.
+    pub path: PathBuf,
+    pub kind: StatusKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum StatusKind {
+    Modified,
+    Added,
+    Deleted,
+    Renamed,
+    Untracked,
+    Conflicted,
+}
+
+/// A commit in the log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Commit {
+    /// Full hex id.
+    pub id: String,
+    pub parents: Vec<String>,
+    pub author: String,
+    pub email: String,
+    /// Seconds since the epoch.
+    pub time: i64,
+    /// The message's first line.
+    pub summary: String,
+    pub message: String,
+}
+
+impl Commit {
+    pub fn short(&self) -> &str {
+        &self.id[..self.id.len().min(8)]
+    }
+}
+
+/// A run of lines blamed on one commit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlameRange {
+    /// 0-based lines in the file at `HEAD`.
+    pub lines: std::ops::Range<usize>,
+    pub commit: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Branches {
+    /// The current branch's short name, or `None` when `HEAD` is detached.
+    pub current: Option<String>,
+    pub local: Vec<String>,
+    /// `origin/main` and so on.
+    pub remote: Vec<String>,
+}
+
+/// A repository, for reading from any thread (each call opens a
+/// thread-local handle, which is cheap).
+#[derive(Clone)]
+pub struct Repo {
+    repo: gix::ThreadSafeRepository,
+    root: PathBuf,
+}
+
+fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+impl Repo {
+    /// The repository `path` is in, if any.
+    pub fn discover(path: &Path) -> Option<Repo> {
+        let repo = gix::discover(path).ok()?;
+        let root = repo.workdir()?.to_path_buf();
+        let root = root.canonicalize().unwrap_or(root);
+        Some(Repo {
+            repo: repo.into_sync(),
+            root,
+        })
+    }
+
+    /// The working tree's root.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    fn local(&self) -> gix::Repository {
+        self.repo.to_thread_local()
+    }
+
+    fn rela(&self, path: &Path) -> Option<String> {
+        let rel = path.strip_prefix(&self.root).ok()?;
+        Some(
+            rel.components()
+                .map(|c| c.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/"),
+        )
+    }
+
+    /// Changed and untracked files (untracked folders listed file by
+    /// file), sorted by path.
+    pub fn status(&self) -> Result<Vec<FileStatus>, String> {
+        use gix::status::index_worktree::iter::Summary;
+        let repo = self.local();
+        let iter = repo
+            .status(gix::progress::Discard)
+            .map_err(err)?
+            .untracked_files(gix::status::UntrackedFiles::Files)
+            .into_iter(None)
+            .map_err(err)?;
+        let mut out: std::collections::BTreeMap<PathBuf, StatusKind> = Default::default();
+        for item in iter {
+            let item = item.map_err(err)?;
+            let rel = item.location().to_string();
+            let kind = match &item {
+                gix::status::Item::IndexWorktree(i) => match i.summary() {
+                    Some(Summary::Added) => StatusKind::Untracked,
+                    Some(Summary::Removed) => StatusKind::Deleted,
+                    Some(Summary::Modified | Summary::TypeChange) => StatusKind::Modified,
+                    Some(Summary::Renamed | Summary::Copied) => StatusKind::Renamed,
+                    Some(Summary::IntentToAdd) => StatusKind::Added,
+                    Some(Summary::Conflict) => StatusKind::Conflicted,
+                    None => continue,
+                },
+                gix::status::Item::TreeIndex(c) => match c {
+                    gix::diff::index::Change::Addition { .. } => StatusKind::Added,
+                    gix::diff::index::Change::Deletion { .. } => StatusKind::Deleted,
+                    gix::diff::index::Change::Modification { .. } => StatusKind::Modified,
+                    gix::diff::index::Change::Rewrite { .. } => StatusKind::Renamed,
+                },
+            };
+            let path = self.root.join(&rel);
+            // Staged and changed again: one entry. An added file stays
+            // added when modified; a conflict wins over everything.
+            let e = out.entry(path).or_insert(kind);
+            if kind == StatusKind::Conflicted || (*e == StatusKind::Untracked && kind != *e) {
+                *e = kind;
+            } else if *e == StatusKind::Modified && kind == StatusKind::Added {
+                *e = StatusKind::Added;
+            }
+        }
+        Ok(out
+            .into_iter()
+            .map(|(path, kind)| FileStatus { path, kind })
+            .collect())
+    }
+
+    /// `path`'s bytes at `HEAD`, or `None` if it isn't in `HEAD` (new,
+    /// untracked, or no commits yet).
+    pub fn head_bytes(&self, path: &Path) -> Option<Vec<u8>> {
+        let rel = self.rela(path)?;
+        let repo = self.local();
+        let tree = repo.head_commit().ok()?.tree().ok()?;
+        let entry = tree.lookup_entry_by_path(&rel).ok()??;
+        let obj = entry.object().ok()?;
+        Some(obj.data.clone())
+    }
+
+    /// `path`'s text at `HEAD` with `\n` line ends (as the editor keeps
+    /// it), if it's text there.
+    pub fn head_text(&self, path: &Path) -> Option<String> {
+        oxide_text::decode(&self.head_bytes(path)?)
+            .ok()
+            .map(|(t, _)| t)
+    }
+
+    /// `path`'s text at `rev` (a commit id), if it's text there.
+    pub fn text_at(&self, rev: &str, path: &Path) -> Option<String> {
+        let rel = self.rela(path)?;
+        let repo = self.local();
+        let id = gix::ObjectId::from_hex(rev.as_bytes()).ok()?;
+        let tree = repo.find_commit(id).ok()?.tree().ok()?;
+        let entry = tree.lookup_entry_by_path(&rel).ok()??;
+        let obj = entry.object().ok()?;
+        oxide_text::decode(&obj.data).ok().map(|(t, _)| t)
+    }
+
+    pub fn branches(&self) -> Result<Branches, String> {
+        let repo = self.local();
+        let current = repo
+            .head_name()
+            .map_err(err)?
+            .map(|n| n.shorten().to_string());
+        let refs = repo.references().map_err(err)?;
+        let names = |iter: gix::reference::iter::Iter<'_, '_>| -> Vec<String> {
+            let mut v: Vec<String> = iter
+                .flatten()
+                .map(|r| r.name().shorten().to_string())
+                .filter(|n| !n.ends_with("/HEAD"))
+                .collect();
+            v.sort();
+            v
+        };
+        let local = names(refs.local_branches().map_err(err)?);
+        let remote = names(refs.remote_branches().map_err(err)?);
+        Ok(Branches {
+            current,
+            local,
+            remote,
+        })
+    }
+
+    /// Up to `limit` commits from `HEAD` (and, with `all`, every branch),
+    /// newest first.
+    pub fn log(&self, limit: usize, all: bool) -> Result<Vec<Commit>, String> {
+        let repo = self.local();
+        let mut tips: Vec<gix::ObjectId> = Vec::new();
+        if let Ok(id) = repo.head_id() {
+            tips.push(id.detach());
+        }
+        if all && let Ok(refs) = repo.references() {
+            for r in refs
+                .local_branches()
+                .map_err(err)?
+                .chain(refs.remote_branches().map_err(err)?)
+                .flatten()
+            {
+                if let Some(id) = r.try_id() {
+                    tips.push(id.detach());
+                }
+            }
+        }
+        if tips.is_empty() {
+            return Ok(Vec::new());
+        }
+        let walk = repo
+            .rev_walk(tips)
+            .sorting(gix::revision::walk::Sorting::ByCommitTime(
+                Default::default(),
+            ))
+            .all()
+            .map_err(err)?;
+        let mut out = Vec::new();
+        for info in walk.take(limit) {
+            let info = info.map_err(err)?;
+            let commit = repo.find_commit(info.id).map_err(err)?;
+            let author = commit.author().map_err(err)?;
+            let message = commit.message_raw_sloppy().to_string();
+            out.push(Commit {
+                id: info.id.to_string(),
+                parents: commit.parent_ids().map(|p| p.to_string()).collect(),
+                author: author.name.to_string(),
+                email: author.email.to_string(),
+                time: author.time().map(|t| t.seconds).unwrap_or(0),
+                summary: message.lines().next().unwrap_or("").to_string(),
+                message: message.trim_end().to_string(),
+            });
+        }
+        Ok(out)
+    }
+
+    /// Who last changed each line of `path` at `HEAD`, in line order.
+    pub fn blame(&self, path: &Path) -> Result<Vec<BlameRange>, String> {
+        let rel = self.rela(path).ok_or("not in the repository")?;
+        let repo = self.local();
+        let head = repo.head_id().map_err(err)?.detach();
+        let outcome = repo
+            .blame_file(rel.as_str().into(), head, Default::default())
+            .map_err(err)?;
+        Ok(outcome
+            .entries
+            .iter()
+            .map(|e| {
+                let start = e.start_in_blamed_file as usize;
+                BlameRange {
+                    lines: start..start + e.len.get() as usize,
+                    commit: e.commit_id.to_string(),
+                }
+            })
+            .collect())
+    }
+
+    /// One commit, by id.
+    pub fn commit(&self, id: &str) -> Result<Commit, String> {
+        let repo = self.local();
+        let oid = gix::ObjectId::from_hex(id.as_bytes()).map_err(err)?;
+        let commit = repo.find_commit(oid).map_err(err)?;
+        let author = commit.author().map_err(err)?;
+        let message = commit.message_raw_sloppy().to_string();
+        Ok(Commit {
+            id: oid.to_string(),
+            parents: commit.parent_ids().map(|p| p.to_string()).collect(),
+            author: author.name.to_string(),
+            email: author.email.to_string(),
+            time: author.time().map(|t| t.seconds).unwrap_or(0),
+            summary: message.lines().next().unwrap_or("").to_string(),
+            message: message.trim_end().to_string(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A repository with one commit: `a.txt` and `src/b.txt`.
+    fn repo() -> (PathBuf, Repo) {
+        let dir = std::env::temp_dir().join(format!(
+            "oxide-git-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let g = |args: &[&str]| cli::git(&dir, args).unwrap();
+        g(&["init", "-q", "-b", "main"]);
+        g(&["config", "user.name", "Tester"]);
+        g(&["config", "user.email", "t@example.com"]);
+        g(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(dir.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+        std::fs::write(dir.join("src/b.txt"), "bee\r\n").unwrap();
+        g(&["add", "-A"]);
+        g(&["commit", "-q", "-m", "First\n\nBody"]);
+        let repo = Repo::discover(&dir.join("src")).unwrap();
+        (dir, repo)
+    }
+
+    #[test]
+    fn status_head_text_log_blame_and_branches() {
+        let (dir, repo) = repo();
+        assert_eq!(repo.root(), dir);
+        assert!(repo.status().unwrap().is_empty(), "clean");
+        std::fs::write(dir.join("a.txt"), "one\nTWO\nthree\n").unwrap();
+        std::fs::write(dir.join("new.txt"), "x\n").unwrap();
+        std::fs::remove_file(dir.join("src/b.txt")).unwrap();
+        let st = repo.status().unwrap();
+        let kinds: Vec<(String, StatusKind)> = st
+            .iter()
+            .map(|f| {
+                (
+                    f.path.strip_prefix(&dir).unwrap().display().to_string(),
+                    f.kind,
+                )
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                ("a.txt".into(), StatusKind::Modified),
+                ("new.txt".into(), StatusKind::Untracked),
+                ("src/b.txt".into(), StatusKind::Deleted),
+            ]
+        );
+        assert_eq!(
+            repo.head_text(&dir.join("a.txt")).unwrap(),
+            "one\ntwo\nthree\n"
+        );
+        assert_eq!(
+            repo.head_text(&dir.join("src/b.txt")).unwrap(),
+            "bee\n",
+            "line ends as the editor keeps them"
+        );
+        assert!(repo.head_text(&dir.join("new.txt")).is_none());
+        let log = repo.log(10, false).unwrap();
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].summary, "First");
+        assert_eq!(log[0].author, "Tester");
+        let blame = repo.blame(&dir.join("a.txt")).unwrap();
+        assert_eq!(blame.len(), 1);
+        assert_eq!(blame[0].lines, 0..3);
+        assert_eq!(blame[0].commit, log[0].id);
+        let b = repo.branches().unwrap();
+        assert_eq!(b.current.as_deref(), Some("main"));
+        assert_eq!(b.local, ["main"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn commit_selected_files_rollback_and_switch_branches() {
+        let (dir, repo) = repo();
+        std::fs::write(dir.join("a.txt"), "changed\n").unwrap();
+        std::fs::write(dir.join("new.txt"), "x\n").unwrap();
+        std::fs::write(dir.join("src/b.txt"), "changed too\n").unwrap();
+        // Commit two of the three.
+        cli::commit(
+            &dir,
+            &[dir.join("a.txt"), dir.join("new.txt")],
+            "Second",
+            false,
+        )
+        .unwrap();
+        let st = repo.status().unwrap();
+        assert_eq!(st.len(), 1, "{st:?}");
+        assert_eq!(st[0].path, dir.join("src/b.txt"));
+        assert_eq!(repo.log(10, false).unwrap()[0].summary, "Second");
+        let files = cli::commit_files(&dir, &repo.log(1, false).unwrap()[0].id).unwrap();
+        assert_eq!(files.len(), 2);
+        // Roll back the rest.
+        cli::rollback(&dir, &st).unwrap();
+        assert!(repo.status().unwrap().is_empty());
+        assert_eq!(
+            std::fs::read_to_string(dir.join("src/b.txt")).unwrap(),
+            "bee\r\n"
+        );
+        // A new branch, and back.
+        cli::new_branch(&dir, "feature").unwrap();
+        assert_eq!(repo.branches().unwrap().current.as_deref(), Some("feature"));
+        cli::checkout(&dir, "main", false).unwrap();
+        assert_eq!(repo.branches().unwrap().local, ["feature", "main"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -2056,6 +2056,12 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **A real bug found:** applying a workspace edit (rename, a fix) to a file not open in an editor read it with `read_to_string(..).unwrap_or_default()`, so a file that wasn't UTF-8 would have been overwritten with the edits alone. Such files are now left alone with an error, and edited files keep their line separator and encoding.
 - **Verified:** unit tests (tab stops and positions; UTF-16 round trips both ways with CRLF, a surrogate pair and errors; disk edits keeping CRLF and refusing binary; a UTF-16 file opening, showing UTF-16LE and saving byte for byte); editor-spike: 4 new tab steps (typing one, the caret across it both ways, typing after it), 0 differing pixels; a snapshot of a tab-indented file.
 
+### D-151 · Git: hybrid gitoxide + git CLI, a Commit tool window (user, ADR 0007)
+- **What (Chris):** Git integration, decided in ADR 0007: gitoxide for reads and the user's `git` for writes and the network; the first milestone covers changes in the editor, a Commit tool window (non-modal), a side-by-side diff viewer, and the Log, blame, branches and push/pull.
+- **`oxide-git`:** `Repo` (discover, status, a file's text at `HEAD` or a commit, branches, the log, blame, one commit), `diff` (line hunks and word changes, imara-diff histogram), `cli` (commit the files chosen, rollback, push with upstream on first push, pull, fetch, switch or create branches, a commit's files).
+- **Dependencies:** gix 0.90 without default features (`status`, `blame`, `revision`, `blob-diff`, `dirwalk`, `index`, `excludes`, `attributes`, `sha1`); 165 crates, no `-sys` crates (zlib is `zlib-rs`). imara-diff 0.2. All MIT or Apache-2.0.
+- **Verified:** unit tests against real temporary repositories (status kinds, `HEAD` text with CRLF normalised, log, blame, branches; committing two of three changed files, rollback restoring CRLF content, creating and switching branches).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
