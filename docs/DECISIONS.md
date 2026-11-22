@@ -1672,6 +1672,14 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Not changed:** the editor and panel colours (Darcula); IntelliJ's Islands theme also changes those, and that belongs with theme import.
 - **Verified:** unit tests (split spring); all verifiers pixel-exact with islands; a headless snapshot of the app (Project, editor and Problems islands on the shell). **Not verified live:** the spring's feel.
 
+### D-109 · Animations start with one frame's step; tabs as floating pills
+- **Chris's recording** (120 fps) showed the tool-window spring jump. Measured from it, frame by frame, at the editor island's left edge: opening went 96 → 313 px in one frame (217 of 266 px), then crept the rest; closing went 362 → 152 in one frame.
+- **Cause:** the host passed each frame "time since the last frame" as `dt`. An animation's first frame comes after idle, so that was seconds, clamped by the spring to 0.1 s, and 0.1 s of a spring with ω = 30 covers 80% of the way. The old eased slide (D-073) had the same flaw at a smaller scale.
+- **Fix (host):** when the previous frame wasn't animating, `dt` is at most one display refresh (`refresh_ms`); while animating it's the real time, so a dropped frame doesn't slow it down. It applies to every animation (springs, momentum scrolling, slides).
+- **Tabs (asked by Chris):** rounded pills floating free of the bar's edges (inset 5 px, 4 px apart, 6 px radius; the selected one filled, hover fainter), no accent underline, and a plain 1 px border under the bar in the shell colour. The bar takes the island's background. A tab's slot keeps the bar's full height for clicks and repaints.
+- **Verified:** tab unit tests; a headless snapshot of three tabs; all tests and verifiers.
+- **Not verified live:** Chris's own OxIDE was running. Bringing a second one forward brought his instead (same process name), so I didn't record. The split unit test steps at 1/120 s and checks the spring's shape. Expected now: about 24 px per frame at its fastest across a 266 px pane, over about 0.3 s. **To check:** a new recording, measured the same way.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

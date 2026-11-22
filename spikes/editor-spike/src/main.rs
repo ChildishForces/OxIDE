@@ -700,7 +700,14 @@ fn build_ui(editor: EditorView, project: FileTree) -> Ui {
     };
     let project_island = island(&mut tree, project, oxide_ui::theme::PANEL);
     let editor_island = island(&mut tree, editor, oxide_ui::theme::BG);
-    let split = split_view(&mut tree, content, project_island, editor_island, 260.0, 120.0);
+    let split = split_view(
+        &mut tree,
+        content,
+        project_island,
+        editor_island,
+        260.0,
+        120.0,
+    );
     let status = tree.add_child(
         root,
         Panel::new(Style {

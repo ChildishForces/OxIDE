@@ -1,6 +1,7 @@
 //! A tab bar (editor tabs): titles with a modified dot, a close button on
-//! hover or selection, the selected tab joined to the content below by an
-//! accent underline, and horizontal scrolling when tabs overflow.
+//! hover or selection, tabs as rounded pills floating free of the bar's
+//! edges (the selected one filled), a plain border below the bar, and
+//! horizontal scrolling when tabs overflow.
 //!
 //! The bar only shows tabs and reports clicks (`on_select`, `on_close`);
 //! the owner (e.g. the workbench's editor area) changes the model through
@@ -20,7 +21,14 @@ pub const TAB_BAR_HEIGHT: f32 = 34.0;
 const PAD: f32 = 12.0;
 const CLOSE: f32 = 16.0;
 const GAP: f32 = 6.0;
-const ACCENT: Color = Color::hex(0x3574f0);
+/// Tabs float free of the bar's edges as rounded pills (D-109): inset this
+/// much top and bottom, this far apart, and from the bar's left.
+const INSET: f32 = 5.0;
+const SPACING: f32 = 4.0;
+const LEFT: f32 = 6.0;
+const RADIUS: f32 = 6.0;
+const SELECTED: Color = Color::hex(0x43474a);
+const HOVER: Color = Color::hex(0x36393b);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct TabItem {
@@ -153,7 +161,14 @@ impl TabBar {
         self.layout.last().map_or(0.0, |&(x, w)| x + w)
     }
 
-    /// The tab's rect in window coordinates (as last drawn).
+    /// The tab's pill: its rect inset from the bar's edges.
+    fn pill_rect(&self, i: usize) -> Rect {
+        let r = self.tab_rect(i);
+        Rect::new(r.x, r.y + INSET, r.w, r.h - 2.0 * INSET - 1.0)
+    }
+
+    /// The tab's rect in window coordinates (as last drawn): its slot, the
+    /// bar's full height (what repaints and takes clicks).
     pub fn tab_rect(&self, i: usize) -> Rect {
         match self.layout.get(i) {
             Some(&(x, w)) => Rect::new(
@@ -167,7 +182,7 @@ impl TabBar {
     }
 
     fn close_rect(&self, i: usize) -> Rect {
-        let t = self.tab_rect(i);
+        let t = self.pill_rect(i);
         Rect::new(
             t.x + t.w - PAD - CLOSE + 4.0,
             t.y + (t.h - CLOSE) / 2.0,
@@ -207,7 +222,7 @@ impl TabBar {
             return;
         }
         let style = ui_style(theme::UI_FONT_SIZE);
-        let mut x = 0.0;
+        let mut x = LEFT;
         self.layout.clear();
         for (i, tab) in self.tabs.iter().enumerate() {
             let line = match &self.shaped[i] {
@@ -220,7 +235,7 @@ impl TabBar {
             };
             let w = PAD + line.width / scale + GAP + CLOSE + PAD;
             self.layout.push((x, w.round()));
-            x += w.round();
+            x += w.round() + SPACING;
         }
     }
 }
@@ -246,11 +261,11 @@ impl Widget for TabBar {
         self.bounds = b;
         let scale = cx.scale;
         self.ensure_layout(cx.text, scale);
-        cx.scene.quad(Quad::fill(b, theme::PANEL));
-        // Bottom border, interrupted under the selected tab.
+        cx.scene.quad(Quad::fill(b, theme::BG));
+        // A plain border separates the bar from what's below.
         cx.scene.quad(Quad::fill(
             Rect::new(b.x, b.y + b.h - 1.0, b.w, 1.0),
-            theme::BORDER,
+            theme::SHELL,
         ));
         for i in 0..self.tabs.len() {
             let r = self.tab_rect(i);
@@ -258,21 +273,15 @@ impl Widget for TabBar {
                 continue;
             }
             let selected = self.selected == Some(i);
+            let pill = self.pill_rect(i);
             if selected {
-                cx.scene.quad(Quad::fill(r, theme::BG));
-                cx.scene.quad(Quad::fill(
-                    Rect::new(r.x, r.y + r.h - 2.0, r.w, 2.0),
-                    ACCENT,
-                ));
+                cx.scene.quad(Quad::fill(pill, SELECTED).rounded(RADIUS));
             } else if self.hover == Some(i) {
-                cx.scene.quad(Quad::fill(
-                    Rect::new(r.x, r.y, r.w, r.h - 1.0),
-                    Color::hex(0x45494a),
-                ));
+                cx.scene.quad(Quad::fill(pill, HOVER).rounded(RADIUS));
             }
             if let Some((_, line)) = &self.shaped[i] {
                 let line = line.clone();
-                let y = r.y + (r.h - line.height / scale) / 2.0;
+                let y = pill.y + (pill.h - line.height / scale) / 2.0;
                 let x = (r.x + PAD) * scale;
                 cx.text.paint_line(cx.scene, &line, (x.round() / scale, y));
             }

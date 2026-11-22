@@ -463,9 +463,18 @@ impl<V: View> Host<V> {
 
     fn frame(&mut self) {
         let now = Instant::now();
-        let dt = (now - self.last_frame).as_secs_f32();
+        let since = (now - self.last_frame).as_secs_f32();
         self.last_frame = now;
         let (cx, gfx) = (self.cx.as_mut().unwrap(), self.gfx.as_mut().unwrap());
+        // An animation's first step is one display frame, not the time
+        // spent idle before it started (which once moved a tool window 80%
+        // of the way in its first frame, D-109); later steps take the real
+        // time, so a dropped frame doesn't slow it down.
+        let dt = if self.animating {
+            since
+        } else {
+            since.min(cx.refresh_ms / 1000.0)
+        };
 
         let start = Instant::now();
         self.paced_until = None;
