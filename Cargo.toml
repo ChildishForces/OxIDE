@@ -20,6 +20,8 @@ oxide-editor = { path = "crates/oxide-editor" }
 oxide-lsp = { path = "crates/oxide-lsp" }
 oxide-syntax = { path = "crates/oxide-syntax" }
 oxide-workbench = { path = "crates/oxide-workbench" }
+oxide-lang-rust = { path = "crates/oxide-lang-rust" }
+oxide-lang-markdown = { path = "crates/oxide-lang-markdown" }
 oxide-profile-rust = { path = "crates/oxide-profile-rust" }
 oxide-terminal = { path = "crates/oxide-terminal" }
 core-spike = { path = "spikes/core-spike" }

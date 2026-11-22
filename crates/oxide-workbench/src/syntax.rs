@@ -27,7 +27,7 @@ use oxide_text::TextChange;
 use oxide_ui::Waker;
 use oxide_ui::kit::{WidgetId, WidgetTree};
 
-use crate::profile::GrammarContribution;
+use crate::language::GrammarContribution;
 use crate::semantic::{self, Rows};
 use crate::syntax_theme::Highlight;
 

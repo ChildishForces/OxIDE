@@ -1,0 +1,24 @@
+[package]
+name = "oxide-lang-rust"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# The Rust language (ADR 0006): grammar and queries, file icon, symbols
+# and scopes, rust-analyzer, runnables. No tooling: Cargo is in
+# `oxide-profile-rust`.
+[dependencies]
+oxide-ui.workspace = true
+oxide-editor.workspace = true
+oxide-render.workspace = true
+oxide-syntax.workspace = true
+oxide-workbench.workspace = true
+serde_json = "1"
+# The Rust grammar (C, MIT; D-072/D-077).
+tree-sitter-rust = "0.24"
+
+[dev-dependencies]
+# Doc comments are Markdown (D-080).
+oxide-lang-markdown.workspace = true

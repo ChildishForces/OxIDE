@@ -1,17 +1,20 @@
-//! Language Profiles (D-070): everything language-specific reaches the
-//! workbench as a contribution from a profile. The platform never names a
-//! language; the Rust profile is the first implementation, TypeScript next.
+//! Profiles (D-070, ADR 0006): a language's tooling (its build tool,
+//! project model and commands) as contributions. A profile is picked when
+//! it fits the project; the languages themselves (`crate::language`) are
+//! installed separately and active everywhere. The platform never names a
+//! language or tool; the Rust profile (Cargo) is the first, TypeScript
+//! next.
 
 use std::path::{Path, PathBuf};
 
-use oxide_editor::Highlighter;
 use oxide_ui::Waker;
 use oxide_ui::kit::{Action, WidgetTree};
 
 use crate::ToolWindow;
+use crate::language::{FileIcon, Runnable};
 
-/// A language profile: detects whether it fits a project and contributes
-/// features for it.
+/// A profile: detects whether it fits a project and contributes tooling
+/// for it.
 pub trait LanguageProfile {
     /// Stable id, e.g. `"rust"`.
     fn id(&self) -> &'static str;
@@ -49,33 +52,11 @@ pub fn project_root(profiles: &[Box<dyn LanguageProfile>], path: &Path) -> PathB
     path.parent().unwrap_or(Path::new(".")).to_path_buf()
 }
 
-/// File extensions (without the dot) and the highlighter for them.
-pub type HighlighterContribution = (Vec<&'static str>, fn() -> Highlighter);
-
-/// A tree-sitter grammar for some file extensions (D-077). `make` loads it
-/// (compiling its queries) the first time a matching file opens or another
-/// grammar injects it.
-pub struct GrammarContribution {
-    /// Language names it answers to in injections (D-080), e.g.
-    /// `["rust", "rs"]`: an `injection.language` or a Markdown code
-    /// block's info string. Matched without case.
-    pub names: Vec<&'static str>,
-    /// File extensions it highlights (none for grammars only injected).
-    pub extensions: Vec<&'static str>,
-    pub make: fn() -> Result<oxide_syntax::Grammar, String>,
-}
-
-/// What a profile adds to the workbench.
+/// What a profile adds to the workbench: a build tool's features, on top
+/// of the languages (`crate::language`, ADR 0006).
 #[derive(Default)]
 pub struct Contributions {
     pub tool_windows: Vec<ToolWindow>,
-    /// File extensions (without the dot) → highlighter (a line-based
-    /// fallback for languages without a grammar).
-    pub highlighters: Vec<HighlighterContribution>,
-    /// tree-sitter grammars (preferred over `highlighters`).
-    pub grammars: Vec<GrammarContribution>,
-    /// Language servers to run for matching files (used from D-075 on).
-    pub language_servers: Vec<LanguageServer>,
     /// Actions with a title and optional keys; handled by a task's
     /// `perform`.
     pub actions: Vec<(Action, String, Option<String>)>,
@@ -84,13 +65,27 @@ pub struct Contributions {
     /// Folder names to leave out of the project view and search (build
     /// output, e.g. `target`).
     pub excluded_dirs: Vec<&'static str>,
-    /// File icons (D-112): the language's source files and well-known
-    /// project files, ahead of the platform's generic ones.
+    /// Icons for the tool's project files (manifests, lock files; D-112).
     pub file_icons: Vec<FileIcon>,
-    /// Run markers (D-142): for files with these extensions, the places
-    /// that can be run (a `main`, a test) and what runs.
-    pub run_markers: Vec<(Vec<&'static str>, RunMarkers)>,
+    /// Commands for a language's runnables (D-142): the language finds
+    /// them, the profile runs them.
+    pub runners: Vec<Runner>,
+    /// Settings merged over a language server's own, by its
+    /// `language_id` (e.g. the tool's linter on save).
+    pub server_settings: Vec<(&'static str, serde_json::Value)>,
 }
+
+/// Turns a language's runnables into commands.
+pub struct Runner {
+    /// The language's id.
+    pub language: &'static str,
+    /// The command for a runnable in `file`, or `None` if this tool can't
+    /// run it (e.g. a `main` outside a binary).
+    pub run: RunCommand,
+}
+
+/// The command for a runnable in a file, if the tool can run it.
+pub type RunCommand = Box<dyn Fn(&Path, &Runnable) -> Option<RunConfig>>;
 
 /// A command to run: a run configuration (D-142).
 #[derive(Clone, Debug, PartialEq)]
@@ -113,79 +108,6 @@ pub struct RunMarker {
 
 /// Finds a file's run markers from its path and text.
 pub type RunMarkers = Box<dyn Fn(&Path, &str) -> Vec<RunMarker>>;
-
-/// An icon for files with these exact names or extensions.
-#[derive(Clone)]
-pub struct FileIcon {
-    pub names: Vec<&'static str>,
-    pub extensions: Vec<&'static str>,
-    pub icon: oxide_render::Icon,
-}
-
-/// The contributed icon for a file named `name`, if any: exact names
-/// first, then extensions.
-pub fn file_icon(icons: &[FileIcon], name: &str) -> Option<oxide_render::Icon> {
-    let ext = name.rsplit_once('.').map(|(_, e)| e);
-    icons
-        .iter()
-        .find(|i| i.names.contains(&name))
-        .or_else(|| {
-            icons
-                .iter()
-                .find(|i| ext.is_some_and(|e| i.extensions.contains(&e)))
-        })
-        .map(|i| i.icon.clone())
-}
-
-/// A language server a profile provides.
-pub struct LanguageServer {
-    /// LSP `languageId`, e.g. `"rust"`.
-    pub language_id: &'static str,
-    pub extensions: Vec<&'static str>,
-    /// Executable, e.g. `"rust-analyzer"`.
-    pub command: String,
-    pub settings: serde_json::Value,
-    /// The server's workspace root for a file (e.g. its Cargo workspace).
-    pub root_for: fn(&Path) -> Option<PathBuf>,
-    /// The highlight capture (tree-sitter names, e.g. `function.method`)
-    /// for a semantic token's type and modifiers, or `None` to keep the
-    /// grammar's colour. Servers add their own types to LSP's standard
-    /// ones; map those first and fall back to
-    /// [`standard_semantic_capture`].
-    pub semantic_capture: fn(ty: &str, modifiers: &[&str]) -> Option<&'static str>,
-}
-
-/// Captures for LSP's standard semantic token types and modifiers (LSP
-/// 3.17). Operators and unknown types keep the grammar's colour.
-pub fn standard_semantic_capture(ty: &str, modifiers: &[&str]) -> Option<&'static str> {
-    let has = |m| modifiers.contains(&m);
-    Some(match ty {
-        // Static members in italics, read-only variables as constants.
-        "variable" | "property" if has("static") => "constant.static",
-        "variable" if has("readonly") => "constant",
-        "namespace" => "module",
-        "type" | "class" | "enum" | "struct" => "type",
-        "interface" => "type.interface",
-        "typeParameter" => "type.parameter",
-        "parameter" => "variable.parameter",
-        "variable" => "variable",
-        "property" | "event" => "property",
-        "enumMember" => "constant",
-        "function" => "function",
-        "method" => "function.method",
-        "macro" => "function.macro",
-        "keyword" | "modifier" => "keyword",
-        // The grammar colours comments, and injections their contents
-        // (Markdown in doc comments); a token over the whole comment would
-        // hide those.
-        "comment" => return None,
-        "string" => "string",
-        "regexp" => "string.regexp",
-        "number" => "number",
-        "decorator" => "attribute",
-        _ => return None,
-    })
-}
 
 /// A long-running task, as the background tasks indicator shows it
 /// (D-118).
@@ -234,28 +156,14 @@ pub fn activate(
         ids.push(p.name());
         let c = p.activate(root);
         all.tool_windows.extend(c.tool_windows);
-        all.highlighters.extend(c.highlighters);
-        all.grammars.extend(c.grammars);
-        all.language_servers.extend(c.language_servers);
         all.actions.extend(c.actions);
         all.tasks.extend(c.tasks);
         all.excluded_dirs.extend(c.excluded_dirs);
         all.file_icons.extend(c.file_icons);
-        all.run_markers.extend(c.run_markers);
+        all.runners.extend(c.runners);
+        all.server_settings.extend(c.server_settings);
     }
     (ids, all)
-}
-
-/// The highlighter for `path` from contributions, or plain text.
-pub fn highlighter_for(highlighters: &[HighlighterContribution], path: &Path) -> Highlighter {
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-    highlighters
-        .iter()
-        .find(|(exts, _)| exts.contains(&ext))
-        .map_or_else(
-            || Box::new(|_: &str| Vec::new()) as Highlighter,
-            |(_, make)| make(),
-        )
 }
 
 #[cfg(test)]

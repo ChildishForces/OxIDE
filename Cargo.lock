@@ -1197,8 +1197,9 @@ dependencies = [
  "accesskit",
  "core-spike",
  "oxide-editor",
+ "oxide-lang-markdown",
+ "oxide-lang-rust",
  "oxide-lsp",
- "oxide-profile-rust",
  "oxide-render",
  "oxide-syntax",
  "oxide-text",
@@ -2949,6 +2950,8 @@ name = "oxide-app"
 version = "0.0.0"
 dependencies = [
  "oxide-editor",
+ "oxide-lang-markdown",
+ "oxide-lang-rust",
  "oxide-profile-rust",
  "oxide-ui",
  "oxide-workbench",
@@ -2969,6 +2972,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxide-lang-markdown"
+version = "0.0.0"
+dependencies = [
+ "oxide-syntax",
+ "oxide-workbench",
+ "tree-sitter-md",
+]
+
+[[package]]
+name = "oxide-lang-rust"
+version = "0.0.0"
+dependencies = [
+ "oxide-editor",
+ "oxide-lang-markdown",
+ "oxide-render",
+ "oxide-syntax",
+ "oxide-ui",
+ "oxide-workbench",
+ "serde_json",
+ "tree-sitter-rust",
+]
+
+[[package]]
 name = "oxide-lsp"
 version = "0.0.0"
 dependencies = [
@@ -2980,15 +3006,11 @@ dependencies = [
 name = "oxide-profile-rust"
 version = "0.0.0"
 dependencies = [
- "oxide-editor",
- "oxide-lsp",
+ "oxide-lang-rust",
  "oxide-render",
- "oxide-syntax",
  "oxide-ui",
  "oxide-workbench",
  "serde_json",
- "tree-sitter-md",
- "tree-sitter-rust",
 ]
 
 [[package]]

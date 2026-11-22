@@ -1,15 +1,18 @@
-//! Run markers for Rust files (D-142), as RustRover's gutter ▶: `fn main`
-//! in a binary or example runs it (`cargo run`), a `#[test]` function runs
-//! that test, and a `mod` holding tests runs them all (`cargo test`).
+//! Cargo commands for the Rust language's runnables (D-142, ADR 0006), as
+//! RustRover's gutter ▶: `fn main` in a binary or example runs it (`cargo
+//! run`), a test runs that test, and a test module runs them all (`cargo
+//! test`).
 //!
-//! The target comes from where the file sits in its package (`src/main.rs`,
-//! `src/bin/*`, `src/lib.rs`, `tests/*`, `examples/*`); a test's path from
-//! the file's module path plus the inline `mod` blocks around it. The scan
-//! is line-based with brace counting, which is enough for rustfmt'd code.
+//! The language finds the runnables and their paths within the file
+//! (`oxide_lang_rust::runnables`); here the target comes from where the
+//! file sits in its package (`src/main.rs`, `src/bin/*`, `src/lib.rs`,
+//! `tests/*`, `examples/*`), and the module path from its place under
+//! `src/`.
 
 use std::path::{Path, PathBuf};
 
-use oxide_workbench::profile::{RunConfig, RunMarker};
+use oxide_workbench::language::{Runnable, RunnableKind};
+use oxide_workbench::profile::RunConfig;
 
 /// What `cargo` calls the target a file belongs to.
 #[derive(Clone, Debug, PartialEq)]
@@ -93,135 +96,60 @@ fn locate(pkg_dir: &Path, pkg: &str, file: &Path) -> Option<(Target, Vec<String>
     }
 }
 
-/// The name after `fn ` on a line (`pub async fn name(`), if any.
-fn fn_name(line: &str) -> Option<&str> {
-    let i = line.find("fn ")?;
-    let before = line[..i].trim();
-    if !before
-        .split_whitespace()
-        .all(|w| ["pub", "pub(crate)", "async", "const", "unsafe", "extern"].contains(&w))
-    {
-        return None;
-    }
-    let rest = &line[i + 3..];
-    let end = rest.find(|c: char| !(c.is_alphanumeric() || c == '_'))?;
-    Some(&rest[..end])
-}
-
-/// `mod name {` on a line.
-fn mod_name(line: &str) -> Option<&str> {
-    let l = line.trim_start();
-    let l = l.strip_prefix("pub ").unwrap_or(l);
-    let rest = l.strip_prefix("mod ")?;
-    let end = rest.find(|c: char| !(c.is_alphanumeric() || c == '_'))?;
-    rest[end..]
-        .trim_start()
-        .starts_with('{')
-        .then_some(&rest[..end])
-}
-
-/// The run markers in `text` (the file at `file`).
-pub fn markers(file: &Path, text: &str) -> Vec<RunMarker> {
-    let Some((pkg_dir, pkg)) = package(file) else {
-        return Vec::new();
+/// The Cargo command for `runnable` in `file`, if Cargo can run it.
+pub fn run(file: &Path, runnable: &Runnable) -> Option<RunConfig> {
+    let (pkg_dir, pkg) = package(file)?;
+    let (target, base) = locate(&pkg_dir, &pkg, file)?;
+    let full = |path: &[String]| -> String {
+        base.iter()
+            .chain(path)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("::")
     };
-    let Some((target, base)) = locate(&pkg_dir, &pkg, file) else {
-        return Vec::new();
+    let (name, args) = match &runnable.kind {
+        RunnableKind::Main => {
+            let (title, which) = match &target {
+                Target::Bin(b) => (format!("Run {b}"), vec!["--bin".into(), b.clone()]),
+                Target::Example(e) => (format!("Run {e}"), vec!["--example".into(), e.clone()]),
+                _ => return None,
+            };
+            let mut args = vec!["run".into(), "--package".into(), pkg.clone()];
+            args.extend(which);
+            (title, args)
+        }
+        RunnableKind::Test { path } => {
+            let mut args = vec!["test".into(), "--package".into(), pkg.clone()];
+            args.extend(target.args());
+            args.extend(["--".into(), full(path), "--exact".into()]);
+            (format!("Test {}", path.last()?), args)
+        }
+        RunnableKind::TestGroup { path } => {
+            let mut args = vec!["test".into(), "--package".into(), pkg.clone()];
+            args.extend(target.args());
+            args.extend(["--".into(), full(path)]);
+            (format!("Tests in {}", full(path)), args)
+        }
     };
-    let cargo = |name: String, args: Vec<String>| RunConfig {
+    Some(RunConfig {
         name,
         program: "cargo".into(),
         args,
-        cwd: pkg_dir.clone(),
-    };
-    let mut out = Vec::new();
-    // Inline modules open: (name, the brace depth inside it, its line,
-    // whether it has tests).
-    let mut mods: Vec<(String, i32, usize, bool)> = Vec::new();
-    let mut depth = 0i32;
-    let mut test_attr = false;
-    for (i, line) in text.lines().enumerate() {
-        let t = line.trim();
-        if t.starts_with("#[") && t.contains("test") && t.ends_with(']') {
-            test_attr = true;
-        } else if let Some(name) = fn_name(t) {
-            let path: Vec<String> = base
-                .iter()
-                .cloned()
-                .chain(mods.iter().map(|m| m.0.clone()))
-                .chain([name.to_string()])
-                .collect();
-            if test_attr {
-                let mut args = vec!["test".into(), "--package".into(), pkg.clone()];
-                args.extend(target.args());
-                args.extend(["--".into(), path.join("::"), "--exact".into()]);
-                out.push(RunMarker {
-                    line: i,
-                    config: cargo(format!("Test {name}"), args),
-                });
-                for m in &mut mods {
-                    m.3 = true;
-                }
-            } else if name == "main" && mods.is_empty() && depth == 0 {
-                let run = match &target {
-                    Target::Bin(b) => Some((format!("Run {b}"), vec!["--bin".into(), b.clone()])),
-                    Target::Example(e) => {
-                        Some((format!("Run {e}"), vec!["--example".into(), e.clone()]))
-                    }
-                    _ => None,
-                };
-                if let Some((title, which)) = run {
-                    let mut args = vec!["run".into(), "--package".into(), pkg.clone()];
-                    args.extend(which);
-                    out.push(RunMarker {
-                        line: i,
-                        config: cargo(title, args),
-                    });
-                }
-            }
-            test_attr = false;
-        } else if let Some(name) = mod_name(t) {
-            mods.push((name.to_string(), depth + 1, i, false));
-            test_attr = false;
-        } else if !t.is_empty() && !t.starts_with("//") && !t.starts_with("#[") {
-            test_attr = false;
-        }
-        for c in line.chars() {
-            match c {
-                '{' => depth += 1,
-                '}' => {
-                    depth -= 1;
-                    // A module closing: a marker for it if it had tests.
-                    while mods.last().is_some_and(|m| depth < m.1) {
-                        let (name, _, at, tests) = mods.pop().unwrap();
-                        if tests {
-                            let path: Vec<String> = base
-                                .iter()
-                                .cloned()
-                                .chain(mods.iter().map(|m| m.0.clone()))
-                                .chain([name.clone()])
-                                .collect();
-                            let mut args = vec!["test".into(), "--package".into(), pkg.clone()];
-                            args.extend(target.args());
-                            args.extend(["--".into(), path.join("::")]);
-                            out.push(RunMarker {
-                                line: at,
-                                config: cargo(format!("Tests in {}", path.join("::")), args),
-                            });
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    out.sort_by_key(|m| m.line);
-    out
+        cwd: pkg_dir,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The Rust language's runnables, as Cargo runs them.
+    fn markers(file: &Path, text: &str) -> Vec<(usize, RunConfig)> {
+        oxide_lang_rust::runnables::find(file, text)
+            .iter()
+            .filter_map(|r| Some((r.line, run(file, r)?)))
+            .collect()
+    }
 
     fn package_dir(lib: bool) -> PathBuf {
         let dir =
@@ -247,13 +175,10 @@ mod tests {
             "use x;\n\nfn main() {\n    run();\n}\n",
         );
         assert_eq!(m.len(), 1);
-        assert_eq!(m[0].line, 2);
-        assert_eq!(m[0].config.name, "Run svc");
-        assert_eq!(
-            m[0].config.args,
-            ["run", "--package", "svc", "--bin", "svc"]
-        );
-        assert_eq!(m[0].config.cwd, dir);
+        assert_eq!(m[0].0, 2);
+        assert_eq!(m[0].1.name, "Run svc");
+        assert_eq!(m[0].1.args, ["run", "--package", "svc", "--bin", "svc"]);
+        assert_eq!(m[0].1.cwd, dir);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -262,8 +187,7 @@ mod tests {
         let dir = package_dir(true);
         let src = "pub fn add() {}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn adds() {\n        assert!(true);\n    }\n\n    #[tokio::test]\n    async fn later() {}\n}\n";
         let m = markers(&dir.join("src/routes/mod.rs"), src);
-        let names: Vec<(usize, &str)> =
-            m.iter().map(|m| (m.line, m.config.name.as_str())).collect();
+        let names: Vec<(usize, &str)> = m.iter().map(|(l, c)| (*l, c.name.as_str())).collect();
         assert_eq!(
             names,
             [
@@ -273,7 +197,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            m[1].config.args,
+            m[1].1.args,
             [
                 "test",
                 "--package",
@@ -285,7 +209,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            m[0].config.args,
+            m[0].1.args,
             ["test", "--package", "svc", "--lib", "--", "routes::tests"]
         );
         // A plain fn isn't a marker; neither is `main` inside a module.

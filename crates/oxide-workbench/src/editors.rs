@@ -37,7 +37,7 @@ pub struct EditorArea {
     pub selected: Option<usize>,
     pub requests: Rc<RefCell<Vec<TabRequest>>>,
     /// Profiles' file icons, for the tabs (before the generic ones).
-    pub icons: Rc<Vec<crate::profile::FileIcon>>,
+    pub icons: Rc<Vec<crate::language::FileIcon>>,
 }
 
 fn fill_column() -> Style {
@@ -254,7 +254,7 @@ impl EditorArea {
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                let icon = crate::profile::file_icon(&self.icons, &name)
+                let icon = crate::language::file_icon(&self.icons, &name)
                     .unwrap_or_else(|| oxide_ui::icons::for_file(&name).clone());
                 TabItem {
                     title,

@@ -26,6 +26,7 @@ mod find;
 mod find_in_files;
 mod hover;
 mod intentions;
+pub mod language;
 mod navigation;
 mod params;
 mod problems;
@@ -63,7 +64,8 @@ use oxide_ui::kit::{
 use oxide_ui::{Cx, Waker, theme};
 
 use analysis::Analysis;
-use profile::{BackgroundTask, GrammarContribution, LanguageServer};
+use language::{GrammarContribution, LanguageServer};
+use profile::BackgroundTask;
 use syntax::Syntax;
 
 pub use editors::{Document, EditorArea, TabRequest};
@@ -171,7 +173,7 @@ struct Area {
 /// cell its choice lands in.
 type Conflict = (PathBuf, WidgetId, Rc<std::cell::Cell<Option<usize>>>);
 
-/// Chooses a highlighter for a file (contributed by profiles).
+/// Chooses a highlighter for a file (contributed by languages).
 pub type HighlighterFor = Box<dyn Fn(&Path) -> Highlighter>;
 
 pub struct Workbench {
@@ -666,12 +668,13 @@ impl Workbench {
         self.handle.clone()
     }
 
-    /// Grammars contributed by profiles (D-077).
+    /// Grammars contributed by languages (D-077, ADR 0006).
     pub fn set_grammars(&mut self, grammars: Vec<GrammarContribution>) {
         self.syntax = Syntax::new(grammars);
     }
 
-    /// Language servers contributed by profiles (D-076).
+    /// Language servers contributed by languages and tuned by profiles
+    /// (D-076, ADR 0006).
     pub fn set_language_servers(&mut self, specs: Vec<LanguageServer>) {
         self.analysis = Analysis::new(specs);
         self.analysis.project_root = Some(self.root_dir.clone());
@@ -929,7 +932,8 @@ impl Workbench {
         self.tasks.extend(tasks.into_iter().map(|t| (t, None)));
     }
 
-    /// Profiles' run markers (D-142).
+    /// Run markers (D-142): languages' runnables with profiles' runners
+    /// (`language::run_markers`).
     pub fn set_run_markers(&mut self, markers: Vec<(Vec<&'static str>, profile::RunMarkers)>) {
         self.run_markers = markers;
     }
@@ -1011,7 +1015,7 @@ impl Workbench {
     }
 
     /// Profiles' file icons (D-112), for editor tabs too (D-131).
-    pub fn set_file_icons(&mut self, icons: Vec<profile::FileIcon>) {
+    pub fn set_file_icons(&mut self, icons: Vec<language::FileIcon>) {
         let icons = Rc::new(icons);
         self.editors.icons = icons.clone();
         for g in &mut self.other_groups {
@@ -2017,7 +2021,7 @@ impl Workbench {
             if i + 1 < n {
                 out.push(folder(p));
             } else {
-                let icon = profile::file_icon(&self.editors.icons, &p)
+                let icon = language::file_icon(&self.editors.icons, &p)
                     .unwrap_or_else(|| oxide_ui::icons::for_file(&p).clone());
                 out.push(Crumb {
                     text: p,

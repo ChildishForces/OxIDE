@@ -788,7 +788,7 @@ fn main() {
     let mut editor = EditorView::new(
         &text,
         path.clone(),
-        Box::new(oxide_profile_rust::highlight::rust_like),
+        Box::new(oxide_lang_rust::highlight::rust_like),
     );
     // Start with the caret on the first function, below the header.
     if path.is_none() && bench_secs.is_none() {
@@ -803,7 +803,7 @@ fn main() {
     let cwd = path
         .as_deref()
         .and_then(|p| std::fs::canonicalize(p).ok())
-        .and_then(|p| oxide_profile_rust::cargo_root(&p))
+        .and_then(|p| oxide_lang_rust::workspace_root(&p))
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
     let project = FileTree::scan_with(&cwd, &["target", ".git"])
         .unwrap_or_else(|_| FileTree::scan_with(std::path::Path::new("."), &[]).expect("scan"));
@@ -886,7 +886,7 @@ fn main() {
 /// interaction, re-rendering only the damage over the previous frame must
 /// match a from-scratch render exactly.
 mod verify {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::ops::Range;
     use std::rc::Rc;
 
@@ -1355,10 +1355,13 @@ mod verify {
                 Box::new(move |t: &mut WidgetTree| {
                     let e = t.get_mut_quiet::<EditorView>(editor).unwrap();
                     e.buffer.track_changes();
-                    // The Rust profile's grammars, with injections (D-080).
-                    use oxide_workbench::profile::LanguageProfile;
-                    let grammars: Vec<_> = oxide_profile_rust::RustProfile
-                        .activate(std::path::Path::new("."))
+                    // Rust's and Markdown's grammars, with injections
+                    // (D-080).
+                    let langs: Vec<Box<dyn oxide_workbench::language::Language>> = vec![
+                        Box::new(oxide_lang_rust::Rust),
+                        Box::new(oxide_lang_markdown::Markdown),
+                    ];
+                    let grammars: Vec<_> = oxide_workbench::language::contributions(&langs)
                         .grammars
                         .into_iter()
                         .map(|g| (g.names, std::sync::Arc::new((g.make)().unwrap())))
@@ -1383,17 +1386,28 @@ mod verify {
                 }),
             ));
         }
+        // The line `/*` went on, for `*/` three lines later.
+        let opened: Rc<Cell<usize>> = Rc::default();
         for (name, text) in [
             ("type `/*` (recolours rows below)", "/*"),
             ("close it: `*/`", "*/"),
         ] {
             let syntax = syntax.clone();
+            let opened = opened.clone();
             steps.push((
                 name,
                 Box::new(move |t: &mut WidgetTree| {
                     // `/*` at the start of a function: everything below
-                    // becomes comment; `*/` three lines later ends it.
-                    let line = code_line(t, editor) + if text == "*/" { 3 } else { 0 };
+                    // becomes comment; `*/` three lines below it ends it
+                    // (typing may have scrolled the view, so not three
+                    // below the first function in view).
+                    let line = if text == "*/" {
+                        opened.get() + 3
+                    } else {
+                        let l = code_line(t, editor);
+                        opened.set(l);
+                        l
+                    };
                     // Click into the row, as a user would (the editor
                     // repaints the row the caret leaves).
                     let row = t

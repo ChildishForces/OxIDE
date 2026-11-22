@@ -1,0 +1,66 @@
+//! The Markdown language (ADR 0006): block and inline grammars. Files
+//! open as Markdown, and other languages inject it by name (rustdoc
+//! comments, D-080). It has no tooling, so there is no Markdown profile.
+
+use oxide_workbench::language::{GrammarContribution, Language, LanguageContributions};
+
+const MARKDOWN_INJECTIONS: &str = include_str!("../queries/injections.scm");
+
+pub struct Markdown;
+
+impl Language for Markdown {
+    fn id(&self) -> &'static str {
+        "markdown"
+    }
+
+    fn name(&self) -> &'static str {
+        "Markdown"
+    }
+
+    fn contributions(&self) -> LanguageContributions {
+        LanguageContributions {
+            grammars: vec![
+                GrammarContribution {
+                    names: vec!["markdown", "md"],
+                    extensions: vec!["md"],
+                    make: markdown_grammar,
+                },
+                GrammarContribution {
+                    names: vec!["markdown_inline"],
+                    extensions: vec![],
+                    make: markdown_inline_grammar,
+                },
+            ],
+            ..Default::default()
+        }
+    }
+}
+
+fn markdown_grammar() -> Result<oxide_syntax::Grammar, String> {
+    oxide_syntax::Grammar::new(
+        "markdown",
+        tree_sitter_md::LANGUAGE.into(),
+        tree_sitter_md::HIGHLIGHT_QUERY_BLOCK,
+    )?
+    .with_injections(MARKDOWN_INJECTIONS)
+}
+
+fn markdown_inline_grammar() -> Result<oxide_syntax::Grammar, String> {
+    oxide_syntax::Grammar::new(
+        "markdown_inline",
+        tree_sitter_md::INLINE_LANGUAGE.into(),
+        tree_sitter_md::HIGHLIGHT_QUERY_INLINE,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_grammars_load() {
+        for g in Markdown.contributions().grammars {
+            (g.make)().expect("grammar and queries load");
+        }
+    }
+}

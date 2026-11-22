@@ -1997,6 +1997,19 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Not yet like IntelliJ:** clicking a folder or file crumb does nothing (IntelliJ opens a popup of siblings); no symbol icons; long paths clip on the right rather than collapsing from the left.
 - **Verified:** a profile test (`api` › `impl<T> Display for Thing<T>` › `fmt()` for a position inside, nothing outside any item); a workbench test (path crumbs with icons); a headless snapshot (`axum-service › src › routes › todos.rs › router()`, `13:1` on the right); all tests, clippy and the three verifiers.
 
+### D-144 · Languages separate from profiles (user, ADR 0006)
+- **What (Chris):** language support is its own thing, separate from a profile's tooling. ADR 0006 has the model and Chris's three choices: the language brings its server and a profile may tune it; `oxide-lang-*` and `oxide-profile-*` crates; the language finds runnables and the profile runs them.
+- **Supersedes in part:** D-070 (profiles carried all language-specific features). Profiles still exist and still never appear in platform crates; they now hold only tooling.
+- **Done:**
+  - `oxide_workbench::language`: the `Language` trait and `LanguageContributions` (grammars, highlighters, file icons, language servers, runnables); `tune_servers` (deep merge), `run_markers` (runnables × runners); `FileIcon`, `GrammarContribution`, `LanguageServer` moved here from `profile`;
+  - `profile::Contributions` slimmed to tool windows, actions, tasks, excluded folders, project-file icons, `runners` and `server_settings`;
+  - `oxide-lang-rust`: the grammar, queries, scopes and symbols, `rustFile` icon, rust-analyzer (with `checkOnSave` off), runnables (the line scan from D-142, now reporting in-file paths), `workspace_root`;
+  - `oxide-lang-markdown`: the block and inline grammars;
+  - `oxide-profile-rust`: Cargo sync and tool window, Cargo icons, `target` excluded, the Cargo runner (targets and module paths), Clippy on save as `server_settings`;
+  - a second boundary test: language crates run no processes and name no build-tool commands. Checked by adding a `"cargo"` literal to a language crate (it fails).
+- **Found on the way (correction to D-143):** editor-spike's verifier failed at the previous commit (1d0e2ed), and in this change too: the `*/` step asserts the comment's end recolours rows below, but `/*` had gone on the last visible line, typing it scrolled the view, and `*/` went three lines below a *different* function. D-143 recorded the three verifiers as passing; this one cannot have passed at that commit, or it depends on something I can't see. `*/` now goes three lines below where `/*` went. With that fixed, a later step showed a real bug it had hidden: an edit with no re-parse yet left a line with `日` holding another line's spans, and parley panicked slicing inside the character. `oxide-render` now fits span ranges to whole characters (and drops ones past the end) before shaping; unit-tested.
+- **Verified:** unit tests (settings merge, runnables with and without a runner, Rust runnables, Cargo commands for them, the profile's Clippy settings over the language's, spans inside a character); all tests, clippy and the three verifiers (0 differing pixels); a headless snapshot of the fixture (colours, the Rust and Cargo icons, ▶ on `main`, Cargo synced, rust-analyzer loading).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
@@ -2029,7 +2042,7 @@ Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-RE
 - [x] LSP client as the editor's analysis backend in `editor-spike` (rust-analyzer on the Axum fixture) (D-068)
 - [x] rust-analyzer memory on a typical project: ~1 GB (D-064, D-065)
 - [x] Editor "lag" on horizontal caret/selection moves: a damage bug, fixed (D-067)
-- [ ] Later (Chris, D-062): ecosystem-mode system (an ADR, Phase 1)
+- [x] Ecosystem-mode system: languages and profiles (ADR 0006, D-144, user)
 - [ ] Later (Chris, D-061): design system + public component API for plugins (an ADR)
 - [x] Native menu bar from actions with muda (D-057, user)
 - [ ] Windows + Linux runs. Windows `cargo check` passes; a Linux cross-check needs fontconfig (C) for parley's `fontique` (D-057)

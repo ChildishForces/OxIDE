@@ -432,6 +432,13 @@ impl TextSystem {
         }));
         builder.push_default(StyleProperty::Brush(default_color));
         for (range, s) in spans {
+            // Spans can be stale for a moment (an edit's line before its
+            // re-parse lands, D-077): fit them to this text's characters
+            // rather than slice inside one.
+            let Some(range) = fit_to_chars(text, range) else {
+                continue;
+            };
+            let range = &range;
             builder.push(StyleProperty::Brush(s.color), range.clone());
             if s.bold {
                 builder.push(StyleProperty::FontWeight(FontWeight::BOLD), range.clone());
@@ -749,6 +756,19 @@ impl Default for TextSystem {
     }
 }
 
+/// `range` within `text`, widened to whole characters; `None` if empty.
+fn fit_to_chars(text: &str, range: &Range<usize>) -> Option<Range<usize>> {
+    let mut start = range.start.min(text.len());
+    while !text.is_char_boundary(start) {
+        start -= 1;
+    }
+    let mut end = range.end.min(text.len());
+    while !text.is_char_boundary(end) {
+        end += 1;
+    }
+    (start < end).then_some(start..end)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -980,6 +1000,25 @@ mod tests {
                 b as f32 * w
             );
         }
+    }
+
+    /// Stale spans (from another line's text) don't panic: they're fitted
+    /// to whole characters, or dropped past the end.
+    #[test]
+    fn spans_inside_a_character_are_fitted() {
+        assert_eq!(fit_to_chars("a日b", &(2..3)), Some(1..4));
+        assert_eq!(fit_to_chars("a日b", &(0..2)), Some(0..4));
+        assert_eq!(fit_to_chars("ab", &(5..9)), None);
+        let mut text = TextSystem::new();
+        let red = Color::hex(0xff0000);
+        let line = text.shape_line(
+            "日本",
+            &[(0..2, red), (4..20, red)],
+            Color::hex(0xffffff),
+            &style(),
+            1.0,
+        );
+        assert!(line.x_for_byte(6) > 0.0);
     }
 
     #[test]

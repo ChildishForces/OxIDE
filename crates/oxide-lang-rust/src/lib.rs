@@ -1,0 +1,377 @@
+//! The Rust language (ADR 0006): what OxIDE knows about Rust, whatever
+//! builds it. Contributes:
+//! - the tree-sitter grammar with OxIDE's curated queries (D-077), its
+//!   sticky-header scopes (D-141) and breadcrumb symbols (D-143);
+//! - the `.rs` file icon;
+//! - rust-analyzer as the language server (D-065), rooted at the
+//!   workspace it would load, with rust-analyzer's semantic token types;
+//! - runnables: `fn main`, tests and test modules (D-142).
+//!
+//! Cargo (sync, the tool window, run commands, Clippy on save) is the
+//! Rust profile's (`oxide-profile-rust`).
+
+pub mod highlight;
+pub mod runnables;
+
+use std::path::{Path, PathBuf};
+
+use oxide_editor::Highlighter;
+use oxide_workbench::language::{
+    FileIcon, GrammarContribution, Language, LanguageContributions, LanguageServer,
+    RunnablesContribution, standard_semantic_capture,
+};
+use serde_json::json;
+
+pub struct Rust;
+
+impl Language for Rust {
+    fn id(&self) -> &'static str {
+        "rust"
+    }
+
+    fn name(&self) -> &'static str {
+        "Rust"
+    }
+
+    fn contributions(&self) -> LanguageContributions {
+        LanguageContributions {
+            grammars: vec![GrammarContribution {
+                names: vec!["rust", "rs"],
+                extensions: vec!["rs"],
+                make: rust_grammar,
+            }],
+            highlighters: Vec::new(),
+            // intellij-rust's New UI icon (MIT; see icons/README.md).
+            file_icons: vec![FileIcon {
+                names: vec![],
+                extensions: vec!["rs"],
+                icon: oxide_render::Icon::from_svg(include_bytes!("../icons/rustFile.svg"))
+                    .expect("bundled icon is valid SVG"),
+            }],
+            language_servers: vec![LanguageServer {
+                language_id: "rust",
+                extensions: vec!["rs"],
+                command: "rust-analyzer".into(),
+                settings: json!({
+                    "cachePriming": { "enable": true },
+                    // Checking on save runs the build tool: off unless a
+                    // profile turns it on (the Rust profile runs Clippy,
+                    // D-125).
+                    "checkOnSave": false,
+                    "diagnostics": { "experimental": { "enable": false } },
+                    // Search Everywhere's Symbols tab wants functions too,
+                    // not only types (D-081).
+                    "workspace": { "symbol": { "search": { "kind": "all_symbols" } } },
+                    // Inlay hints as RustRover shows them (D-101): types,
+                    // parameter names and chains; no `// fn name` after
+                    // long blocks' closing braces.
+                    "inlayHints": { "closingBraceHints": { "enable": false } },
+                }),
+                root_for: workspace_root,
+                semantic_capture,
+            }],
+            runnables: vec![RunnablesContribution {
+                language: "rust",
+                extensions: vec!["rs"],
+                find: Box::new(runnables::find),
+            }],
+        }
+    }
+}
+
+/// The workspace rust-analyzer loads for `file`: the outermost directory
+/// above it with a `Cargo.toml`, stopping at one that declares
+/// `[workspace]` (a workspace's members have their own manifests).
+pub fn workspace_root(file: &Path) -> Option<PathBuf> {
+    let mut found = None;
+    let mut dir = file.parent();
+    while let Some(d) = dir {
+        let manifest = d.join("Cargo.toml");
+        if manifest.is_file() {
+            found = Some(d.to_path_buf());
+            // A `[workspace]` table ends the search: that's the root.
+            if std::fs::read_to_string(&manifest).is_ok_and(|t| t.contains("[workspace]")) {
+                break;
+            }
+        }
+        dir = d.parent();
+    }
+    found
+}
+
+/// The highlights query: tree-sitter-rust's, curated for OxIDE (see the
+/// header of `queries/highlights.scm`; MIT, licence alongside).
+pub const RUST_HIGHLIGHTS: &str = include_str!("../queries/highlights.scm");
+pub const RUST_INJECTIONS: &str = include_str!("../queries/injections.scm");
+
+/// rust-analyzer's semantic token types (beyond LSP's standard ones) as
+/// highlight captures. Punctuation and operator subtypes keep the
+/// grammar's colours.
+fn semantic_capture(ty: &str, modifiers: &[&str]) -> Option<&'static str> {
+    Some(match ty {
+        "builtinType" => "type.builtin",
+        "typeAlias" | "union" => "type",
+        "lifetime" => "lifetime",
+        "label" => "label",
+        "selfKeyword" => "variable.builtin",
+        "selfTypeKeyword" => "keyword",
+        "const" => "constant",
+        "static" => "constant.static",
+        "boolean" => "boolean",
+        "character" => "character",
+        "escapeSequence" | "formatSpecifier" => "escape",
+        "invalidEscapeSequence" | "unresolvedReference" => "error",
+        "attribute" | "builtinAttribute" | "derive" | "deriveHelper" | "toolModule" => "attribute",
+        "procMacro" | "macroBang" => "function.macro",
+        "variable" | "parameter" if modifiers.contains(&"mutable") => "variable.mutable",
+        _ => return standard_semantic_capture(ty, modifiers),
+    })
+}
+
+/// Blocks that get sticky headers (D-141): items, then control flow and
+/// closures, as RustRover's sticky lines.
+const RUST_SCOPES: &[&str] = &[
+    "mod_item",
+    "impl_item",
+    "trait_item",
+    "function_item",
+    "struct_item",
+    "enum_item",
+    "union_item",
+    "macro_definition",
+    "if_expression",
+    "match_expression",
+    "for_expression",
+    "while_expression",
+    "loop_expression",
+    "closure_expression",
+];
+
+/// Symbols in breadcrumbs (D-143), with a suffix for each label.
+const RUST_SYMBOLS: &[(&str, &str)] = &[
+    ("mod_item", ""),
+    ("impl_item", ""),
+    ("trait_item", ""),
+    ("function_item", "()"),
+    ("function_signature_item", "()"),
+    ("struct_item", ""),
+    ("enum_item", ""),
+    ("union_item", ""),
+    ("macro_definition", "!"),
+];
+
+fn rust_grammar() -> Result<oxide_syntax::Grammar, String> {
+    Ok(
+        oxide_syntax::Grammar::new("Rust", tree_sitter_rust::LANGUAGE.into(), RUST_HIGHLIGHTS)?
+            .with_injections(RUST_INJECTIONS)?
+            .with_scopes(RUST_SCOPES)
+            .with_symbols(RUST_SYMBOLS),
+    )
+}
+
+/// The interim line highlighter (kept for the editor spike).
+pub fn rust_highlighter() -> Highlighter {
+    Box::new(highlight::rust_like)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn contributes_the_grammar_server_and_runnables() {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/axum-service")
+            .canonicalize()
+            .unwrap();
+        let c = Rust.contributions();
+        assert_eq!(c.language_servers[0].command, "rust-analyzer");
+        assert_eq!(
+            (c.language_servers[0].root_for)(&fixture.join("src/main.rs")).unwrap(),
+            fixture
+        );
+        assert!(c.grammars[0].extensions.contains(&"rs"));
+        let g = (c.grammars[0].make)().expect("the Rust grammar and query load");
+        assert!(g.capture_names().contains(&"keyword"));
+        assert!(RUST_HIGHLIGHTS.contains("(field_identifier) @property"));
+        assert_eq!(c.runnables[0].language, Rust.id());
+    }
+
+    #[test]
+    fn workspace_root_stops_at_the_workspace() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/axum-service")
+            .canonicalize()
+            .unwrap();
+        // The fixture declares its own `[workspace]`, so OxIDE's root (which
+        // also has a Cargo.toml further up) isn't chosen.
+        assert_eq!(
+            workspace_root(&root.join("src/routes/todos.rs")),
+            Some(root)
+        );
+    }
+}
+
+#[cfg(test)]
+mod highlight_tests {
+    use super::*;
+    use oxide_syntax::SyntaxDoc;
+
+    /// Breadcrumb symbols (D-143): named items by name (functions with
+    /// `()`), an `impl` by its header.
+    #[test]
+    fn symbols_around_a_position_for_breadcrumbs() {
+        let src = "mod api {\n    impl<T> Display for Thing<T> where T: Clone {\n        fn fmt(&self) {\n            let x = 1;\n        }\n    }\n}\n";
+        let rope = oxide_syntax::Rope::from_str(src);
+        let doc = SyntaxDoc::new(
+            std::sync::Arc::new(rust_grammar().unwrap()),
+            &oxide_syntax::Languages::none(),
+            &rope,
+        );
+        let at = src.find("x = 1").unwrap();
+        assert_eq!(
+            doc.symbols_at(&rope, at),
+            [
+                ("api".to_string(), 0),
+                ("impl<T> Display for Thing<T>".to_string(), 1),
+                ("fmt()".to_string(), 2)
+            ]
+        );
+        assert!(
+            doc.symbols_at(&rope, src.len()).is_empty(),
+            "outside everything"
+        );
+    }
+
+    /// Sticky header scopes (D-141): the blocks around a line, outermost
+    /// first, by their first and last lines; one-line blocks left out.
+    #[test]
+    fn scopes_around_a_line_for_sticky_headers() {
+        let src = "impl Foo {\n    #[inline]\n    fn bar(&self) {\n        if self.x {\n            a();\n        }\n        let f = |y| y + 1;\n    }\n}\n";
+        let rope = oxide_syntax::Rope::from_str(src);
+        let doc = SyntaxDoc::new(
+            std::sync::Arc::new(rust_grammar().unwrap()),
+            &oxide_syntax::Languages::none(),
+            &rope,
+        );
+        assert_eq!(doc.scopes_at(&rope, 4), [(0, 8), (2, 7), (3, 5)]);
+        // A blank-ish line in the fn body, and the closure on one line.
+        assert_eq!(doc.scopes_at(&rope, 6), [(0, 8), (2, 7)]);
+        // The attribute isn't part of the fn: the header is the `fn` line.
+        assert_eq!(doc.scopes_at(&rope, 1), [(0, 8)]);
+    }
+
+    /// (text, capture) for each span on `row` of `src`.
+    fn spans(src: &str, row: usize) -> Vec<(String, String)> {
+        let rope = oxide_syntax::Rope::from_str(src);
+        let doc = SyntaxDoc::new(
+            std::sync::Arc::new(rust_grammar().unwrap()),
+            &oxide_syntax::Languages::none(),
+            &rope,
+        );
+        let line = rope.line(row).to_string();
+        doc.highlight_lines(&rope, row..row + 1)[0]
+            .iter()
+            .map(|s| {
+                (
+                    line[s.bytes.clone()].to_string(),
+                    doc.grammar().capture_names()[s.capture as usize].to_string(),
+                )
+            })
+            .collect()
+    }
+
+    /// Rust's and Markdown's grammars, found by name as the workbench
+    /// finds them.
+    fn languages() -> oxide_syntax::Languages {
+        let langs: Vec<Box<dyn Language>> =
+            vec![Box::new(Rust), Box::new(oxide_lang_markdown::Markdown)];
+        let grammars: Vec<_> = oxide_workbench::language::contributions(&langs)
+            .grammars
+            .into_iter()
+            .map(|g| (g.names, std::sync::Arc::new((g.make)().unwrap())))
+            .collect();
+        oxide_syntax::Languages::new(move |name| {
+            grammars
+                .iter()
+                .find(|(names, _)| names.contains(&name))
+                .map(|(_, g)| g.clone())
+        })
+    }
+
+    #[test]
+    fn doc_comments_are_markdown() {
+        let src = "/// Returns **all** items, see [`Todo`].
+///
+/// ```
+/// let n = list().len();
+/// ```
+fn list() -> Vec<Todo> { vec![] }
+";
+        let rope = oxide_syntax::Rope::from_str(src);
+        let langs = languages();
+        let rust = langs.get("rust").unwrap();
+        let doc = SyntaxDoc::new(rust, &langs, &rope);
+        let names: Vec<_> = doc.injections().iter().map(|i| i.grammar.name).collect();
+        assert!(
+            names.contains(&"markdown") && names.contains(&"markdown_inline"),
+            "{names:?}"
+        );
+        let layers = doc.highlight_layers(&rope, 0..1);
+        let line = rope.line(0).to_string();
+        let captured: Vec<(String, String)> = layers
+            .iter()
+            .flat_map(|l| {
+                let n = l.grammar.capture_names();
+                l.rows[0]
+                    .iter()
+                    .map(|s| {
+                        (
+                            line[s.bytes.clone()].to_string(),
+                            n[s.capture as usize].to_string(),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        assert!(
+            captured.contains(&("all".into(), "text.strong".into())),
+            "{captured:?}"
+        );
+        assert!(
+            captured
+                .iter()
+                .any(|(t, c)| t.contains("Todo") && c == "text.literal"),
+            "{captured:?}"
+        );
+    }
+
+    #[test]
+    fn the_curated_query_colours_like_intellij() {
+        let src =
+            "/// Docs\nfn f(s: &S) {\n    s.items.read().unwrap();\n    let x = MAX_LEN;\n}\n";
+        let l2 = spans(src, 2);
+        assert!(
+            l2.contains(&("items".into(), "property".into())),
+            "a field: {l2:?}"
+        );
+        assert!(
+            l2.contains(&("read".into(), "function.method".into())),
+            "a method call: {l2:?}"
+        );
+        assert!(
+            l2.contains(&("unwrap".into(), "function.method".into())),
+            "{l2:?}"
+        );
+        let l0 = spans(src, 0);
+        assert!(
+            l0.iter().any(|(_, c)| c == "comment.documentation"),
+            "doc comment: {l0:?}"
+        );
+        let l3 = spans(src, 3);
+        assert!(
+            l3.contains(&("MAX_LEN".into(), "constant".into())),
+            "{l3:?}"
+        );
+    }
+}

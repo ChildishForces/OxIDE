@@ -114,7 +114,7 @@ IntelliJ's in-place rename (`rename.rs`):
 
 ## Project view icons (D-112)
 
-The Project tool window shows IntelliJ's New UI icons. Profiles contribute file icons (`Contributions::file_icons`, by exact name, then extension); the Rust profile's are intellij-rust's Rust file, `Cargo.toml` and `Cargo.lock` icons. Anything else gets the platform's generic icon for its type (`oxide_ui::icons::for_file`).
+The Project tool window shows IntelliJ's New UI icons. Languages and profiles contribute file icons (`file_icons`, by exact name, then extension): the Rust language's `.rs` icon and the Rust profile's `Cargo.toml` and `Cargo.lock` icons, all intellij-rust's. Anything else gets the platform's generic icon for its type (`oxide_ui::icons::for_file`).
 
 ## Title bar (D-111)
 
@@ -148,7 +148,7 @@ The active editor shows the server's inlay hints (`textDocument/inlayHint`): typ
 - **Asked for** the visible lines plus 100 either side, once the server has loaded the workspace and after the frame's `didChange`; asked again when the text changes, the view scrolls past what's covered, or the server sends `workspace/inlayHint/refresh`. Answers apply only to the version on screen.
 - **Between answers** each hint is held by a buffer marker, so it moves with the text while you type.
 - **Drawing** (`oxide_editor::inlay`): a line with hints is shaped as a display line with the labels spliced in. Every position (caret, selection, squiggles, links, snippet stops, clicks) maps between buffer and display bytes. The caret sits before a type hint and after a parameter-name hint, and a click on a hint lands where it sits.
-- **The Rust profile** turns off rust-analyzer's closing-brace hints (RustRover doesn't show them).
+- **The Rust language** turns off rust-analyzer's closing-brace hints (RustRover doesn't show them).
 
 ## Find and replace in the file (D-115)
 
@@ -171,14 +171,14 @@ The Terminal tool window (bottom, ⌥F12; `terminal.rs`, over the `oxide-termina
 
 ## Run configurations (D-142)
 
-- **Run markers:** profiles contribute `run_markers` per file extension: for a file's path and text, the lines that can be run and a `RunConfig` for each (name, program, arguments, folder). The workbench recomputes them when an editor's text changes and shows a green ▶ (IntelliJ's gutter run icon) in the gutter's icon column after the line numbers (`EditorView::set_gutter_markers`); a click runs it.
-- **The Rust profile** (`oxide-profile-rust/src/run.rs`): `fn main` in a binary or example → `cargo run --package P --bin B` (`--example E`); a `#[test]` (any `#[…test]` attribute, e.g. `#[tokio::test]`) → `cargo test --package P --lib|--bin B|--test T -- module::path::name --exact`; a `mod` holding tests → its tests (no `--exact`). The target comes from where the file sits in its package; the module path from the file's place under `src/` plus inline `mod` blocks (a line scan with brace counting). Commands run in the package's folder.
+- **Run markers** (ADR 0006): a language finds a file's runnables, and a profile's runner turns each into a `RunConfig` (name, program, arguments, folder); `language::run_markers` pairs them per file extension. The workbench recomputes them when an editor's text changes and shows a green ▶ (IntelliJ's gutter run icon) in the gutter's icon column after the line numbers (`EditorView::set_gutter_markers`); a click runs it.
+- **Rust** (runnables in `oxide-lang-rust/src/runnables.rs`, commands in `oxide-profile-rust/src/run.rs`): `fn main` in a binary or example → `cargo run --package P --bin B` (`--example E`); a `#[test]` (any `#[…test]` attribute, e.g. `#[tokio::test]`) → `cargo test --package P --lib|--bin B|--test T -- module::path::name --exact`; a `mod` holding tests → its tests (no `--exact`). The target comes from where the file sits in its package; the module path from the file's place under `src/` plus inline `mod` blocks (a line scan with brace counting). Commands run in the package's folder.
 - **The Run tool window** (bottom, ⌘4; `run.rs`): a small tab per configuration, in the title row. Each run is a terminal session running the command (`Session::spawn_program`), so output keeps colours and progress bars and `file:line` links open in the editor. The command line is printed first, dimmed; a tab spins while its process runs; when it ends, "Process finished with exit code N" (128 + the signal when killed: ⌃C is 130), and the tab stays. Running a configuration again reuses its tab, stopping the old process.
 - **Actions:** Run ▸ Run (⌃R) runs the last configuration (else the context one); Run ▸ Run Context Configuration (⌃⇧R) runs the ▶ at or above the caret; Run ▸ Stop (⌘F2) sends ⌃C to the shown run (else any running one); ⌘R in the Run window reruns, as in IntelliJ.
 
 ## Breadcrumbs (D-143)
 
-The status bar's left side is IntelliJ's navigation bar (`breadcrumbs.rs`): the project, the folders and the file (with their icons), then the symbols around the caret, separated by chevrons, e.g. `axum-service › src › routes › todos.rs › router()`. Symbols come from the grammar's symbol kinds (`Grammar::with_symbols`; the Rust profile's: modules, impls, traits, functions with `()`, structs, enums, unions, macros with `!`), labelled by their `name` (an `impl` by its header, e.g. `impl<T> Display for Thing<T>`). Clicking a symbol goes to its line. A message (a save, an error) replaces the crumbs while it shows; the caret's `line:column` is the first segment on the right, as in IntelliJ.
+The status bar's left side is IntelliJ's navigation bar (`breadcrumbs.rs`): the project, the folders and the file (with their icons), then the symbols around the caret, separated by chevrons, e.g. `axum-service › src › routes › todos.rs › router()`. Symbols come from the grammar's symbol kinds (`Grammar::with_symbols`; the Rust language's: modules, impls, traits, functions with `()`, structs, enums, unions, macros with `!`), labelled by their `name` (an `impl` by its header, e.g. `impl<T> Display for Thing<T>`). Clicking a symbol goes to its line. A message (a save, an error) replaces the crumbs while it shows; the caret's `line:column` is the first segment on the right, as in IntelliJ.
 
 ## Mouse cursor in the editor
 
@@ -187,14 +187,14 @@ As IntelliJ: an I-beam over the text, the arrow over the gutter, the scrollbar a
 ## Sticky headers (D-141)
 
 As the editor scrolls into a block, the block's first line sticks to the top of the editor, one header per level, so you can see how deep you are (IntelliJ's sticky lines):
-- **Which blocks:** the grammar's scope kinds, contributed by the profile (`Grammar::with_scopes`; the Rust profile's: `mod`, `impl`, `trait`, `fn`, `struct`, `enum`, `union`, `macro_rules!`, `if`, `match`, `for`, `while`, `loop`, closures). `scopes_at(line)` walks from the line's first non-blank character up the syntax tree, keeping multi-line nodes of those kinds. The workbench hands the editor a `Scopes` provider over the document's tree (shared with split views); the editor stays language-free.
+- **Which blocks:** the grammar's scope kinds, contributed by the language (`Grammar::with_scopes`; the Rust language's: `mod`, `impl`, `trait`, `fn`, `struct`, `enum`, `union`, `macro_rules!`, `if`, `match`, `for`, `while`, `loop`, closures). `scopes_at(line)` walks from the line's first non-blank character up the syntax tree, keeping multi-line nodes of those kinds. The workbench hands the editor a `Scopes` provider over the document's tree (shared with split views); the editor stays language-free.
 - **The stack:** for each level in turn, the line under the headers so far is looked up; its block at that level gets a header if the block's first line has scrolled above the slot. At most 5. Each header is pushed up by its block's last line, so it leaves with the block and the closing brace is never hidden.
 - **Drawing:** each header is its line drawn as in the editor (number, syntax colours) on the editor's background, on its own layer, deepest first, so an outer header covers an inner one sliding under it. The last header has the light line that also separates the editor from its tabs (`theme::SHELL`) and a very slight shadow; the others have neither. Clicking a header goes to its line.
 - **Damage:** headers are fixed over scrolled rows. A scroll repaints the header area as it was and as it will be, and wherever the blit lays its old pixels; an edit that changes the stack repaints it; a parse that lands and changes it is caught when drawing and repainted the next frame. editor-spike's verifier scrolls 900, 1, 7, 20, 333, −3 and −400 px with headers showing, all with 0 differing pixels.
 
 ## Reformat Code (D-124)
 
-⌥⌘L asks the document's language server to format it, after that frame's edits reach the server. With a selection it asks for the selection only (`textDocument/rangeFormatting`). If the server refuses (rust-analyzer does without nightly rustfmt's range support), it formats the whole file, as IntelliJ does. The edits apply as one undo step, with the caret held by a marker, and only if the text hasn't changed since the request. "Already formatted" when there's nothing to change. Saving never reformats (Chris's choice). The Rust profile's server formats with rustfmt.
+⌥⌘L asks the document's language server to format it, after that frame's edits reach the server. With a selection it asks for the selection only (`textDocument/rangeFormatting`). If the server refuses (rust-analyzer does without nightly rustfmt's range support), it formats the whole file, as IntelliJ does. The edits apply as one undo step, with the caret held by a marker, and only if the text hasn't changed since the request. "Already formatted" when there's nothing to change. Saving never reformats (Chris's choice). rust-analyzer formats with rustfmt.
 
 ## Background tasks (D-118)
 
@@ -240,44 +240,63 @@ IntelliJ's New UI popup (kit's `SearchPopup`) with the tabs All, Classes, Files,
 
 Tool-window content gets a `WorkbenchHandle`. `handle.open(path)` queues a file, and the workbench opens it in `will_draw`, on the next frame. The Project view (`TreeView::on_open`) uses it: Enter or a double-click on a file opens it; on a folder, they expand it.
 
-## Language Profiles (D-070, D-075)
+## Languages and profiles (D-070, ADR 0006)
 
-`oxide_workbench::profile` holds the contract:
+Language-specific features come in two kinds, and the platform names neither:
+- **Languages** (`oxide_workbench::language`, crates `oxide-lang-<name>`): what the IDE knows about a language. Every installed language is active in every project.
+- **Profiles** (`oxide_workbench::profile`, crates `oxide-profile-<name>`): a build tool's features, activated when they detect the project.
 
 ```rust
+trait Language {
+    fn id(&self) -> &'static str;                    // "rust"
+    fn name(&self) -> &'static str;                  // "Rust"
+    fn contributions(&self) -> LanguageContributions;
+}
+
 trait LanguageProfile {
     fn id(&self) -> &'static str;           // "rust"
     fn name(&self) -> &'static str;         // "Rust"
     fn detect(&self, root: &Path) -> bool;  // does it fit this project?
     fn activate(&self, root: &Path) -> Contributions;
+    fn project_root(&self, file: &Path) -> Option<PathBuf>; // D-127
 }
 ```
 
-`Contributions` holds:
+`LanguageContributions` holds:
+- grammars (with queries, scopes and symbols) and fallback highlighters;
+- icons for its source files;
+- its language server (command, default settings, workspace root per file, semantic token captures);
+- **runnables:** for a file's path and text, the lines that can be run (`Main`, `Test { path }`, `TestGroup { path }`, paths within the file).
+
+Profile `Contributions` hold:
 - tool windows;
-- highlighters by file extension;
-- language servers (command, settings, workspace root per file);
 - actions with titles and keys;
-- **background tasks**.
+- **background tasks**;
+- excluded folders (build output);
+- icons for the tool's project files;
+- **runners:** a `RunConfig` for a language's runnable, or `None` if the tool can't run it;
+- **server settings** by `language_id`, deep-merged over the language's own (`language::tune_servers`).
 
 A task is started on the first frame with a `Waker` and does its work on its own thread. It's polled on the UI thread when woken (and each frame) to apply results and report status-bar text, and it handles the profile's actions.
 
-The app activates every installed profile whose `detect` matches and merges their contributions. Each language is one crate:
+The app merges every installed language's contributions, activates every profile whose `detect` matches, tunes the servers, and pairs runnables with runners (`language::run_markers`: a runnable no runner accepts gets no ▶):
+- **`oxide-lang-rust`:** tree-sitter-rust with OxIDE's queries, scopes and symbols; the `.rs` icon; rust-analyzer rooted at the workspace it would load (`workspace_root`), with checking on save off; runnables from a line scan.
+- **`oxide-lang-markdown`:** the block and inline grammars (for `.md` files and doc-comment injections).
 - **`oxide-profile-rust`** detects `Cargo.toml` and contributes:
-  - the Rust line highlighter (interim, until tree-sitter, D-072);
-  - rust-analyzer rooted at the Cargo workspace (`cargo_root`);
   - the **Cargo** tool window (right): packages and targets;
-  - **Cargo sync** (`cargo metadata` on a worker thread, at start and via *Sync Cargo Project*).
-- TypeScript is next.
+  - **Cargo sync** (`cargo metadata` on a worker thread, at start, when a manifest changes and via *Sync Cargo Project*);
+  - the `Cargo.toml`/`Cargo.lock` icons and the `target` folder excluded;
+  - the Cargo runner and Clippy on save.
+- TypeScript is next: a language crate, plus a profile per tool (npm, Deno, …).
 
-**The boundary is enforced:** `crates/oxide-workbench/tests/profile_boundary.rs` fails if a platform crate's code names a language or its tools (`cargo`, `rust-analyzer`, `typescript`, …).
+**The boundary is enforced:** `crates/oxide-workbench/tests/profile_boundary.rs` fails if a platform crate's code names a language or its tools (`cargo`, `rust-analyzer`, `typescript`, …), or if a language crate runs a process or names a build tool's command (`"cargo"`, `clippy`, …).
 
 ## Language servers and completion (D-076)
 
-`Analysis` runs the language servers that profiles contribute (`LanguageServer`): one per (server, workspace root), started when its first matching document opens.
+`Analysis` runs the language servers that languages contribute (`LanguageServer`, tuned by profiles): one per (server, workspace root), started when its first matching document opens.
 - **Reconciled each frame** against the open documents: new ones get `didOpen` (and their buffer starts recording changes), closed ones get `didClose`.
 - **Edits** go out as one incremental `didChange` per frame with a new version, followed by a diagnostics pull. Results apply only to the version they were computed for.
-- **Saves** are noticed by the saved-text hash changing (`Analysis::send_saves`, each frame and right after the save on switching apps) and sent as `didSave`. The Rust profile has rust-analyzer run `cargo clippy` then (D-125). Its results come pushed (`publishDiagnostics`) and are merged with the pulled ones, without duplicates. They were computed for the file as saved, so each is placed in the text kept at the save (`Buffer::saved_text`, a rope clone plus the splice number), mapped through edits made since (`Buffer::map_from`), and held by a marker so it follows later edits until the next check replaces the set. Its progress shows in the background tasks.
+- **Saves** are noticed by the saved-text hash changing (`Analysis::send_saves`, each frame and right after the save on switching apps) and sent as `didSave`. The Rust profile's server settings have rust-analyzer run `cargo clippy` then (D-125). Its results come pushed (`publishDiagnostics`) and are merged with the pulled ones, without duplicates. They were computed for the file as saved, so each is placed in the text kept at the save (`Buffer::saved_text`, a rope clone plus the splice number), mapped through edits made since (`Buffer::map_from`), and held by a marker so it follows later edits until the next check replaces the set. Its progress shows in the background tasks.
 - **Completion** serves the active editor: requested after identifier characters, `.` or `::`, or on ⌃Space; a new request cancels the previous one; results show only if caret and version still match. The lookup (`Completion`) takes arrows and Enter/Tab first (D-083):
   - **filtering:** fuzzy and camel-hump (`oxide_ui::fuzzy`): an exact match of what was typed first, then prefix matches, then the rest, the server's `sortText` within each; an exact match is selected, else the server's preselected item;
   - **rows:** a kind badge, the label with matches highlighted, `labelDetails.detail` muted after it (`(…)`, `(use std::…)`), and the type on the right;
@@ -294,7 +313,7 @@ Profiles contribute grammars (`GrammarContribution`: extensions, plus a loader f
 - **feeds each frame's edits** (the same drained change log the language server gets) to the document's tree with `Tree::edit` at once, and to the syntax thread for a re-parse;
 - **adopts each finished parse** and repaints only the rows it changed.
 
-**Injections** (D-080): a grammar may bring an `injections.scm`. The Rust profile's injects Markdown into doc comments (one document per block of `///` lines, markers excluded) and Rust into macro bodies, and its Markdown grammar injects inline Markdown and fenced code blocks by their info string. Grammars are found by name (`GrammarContribution::names`), loaded lazily on whichever thread needs them first. `oxide-syntax` parses injected layers on the syntax thread and returns them with each parse. `highlight_layers` gives the document's own spans plus one layer per (grammar, depth), and `syntax_theme::layer_styles` paints them in order, keeping the colour below where a style has none.
+**Injections** (D-080): a grammar may bring an `injections.scm`. The Rust language's injects Markdown into doc comments (one document per block of `///` lines, markers excluded) and Rust into macro bodies, and its Markdown grammar injects inline Markdown and fenced code blocks by their info string. Grammars are found by name (`GrammarContribution::names`), loaded lazily on whichever thread needs them first. `oxide-syntax` parses injected layers on the syntax thread and returns them with each parse. `highlight_layers` gives the document's own spans plus one layer per (grammar, depth), and `syntax_theme::layer_styles` paints them in order, keeping the colour below where a style has none.
 
 Capture names map to Darcula colours in `syntax_theme` (`keyword`, `string`, `comment`, `comment.documentation`, `function`, `function.method`, `function.macro`, `type`, `constant`, `property`, `attribute`, `lifetime`, `error`, …), falling back by prefix.
 

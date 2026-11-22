@@ -1,0 +1,333 @@
+//! Languages (ADR 0006, D-144): what the IDE knows about a language,
+//! separate from the tooling a profile brings. A language contributes its
+//! grammar and queries, file icons, symbols and scopes (through the
+//! grammar), its language server, and where in a file something can be run.
+//! Every installed language is active in every project; profiles
+//! (`crate::profile`) are picked per project and add a build tool's
+//! features on top: they tune a language's server and turn its runnables
+//! into commands.
+//!
+//! The platform never names a language: languages live in
+//! `oxide-lang-<name>` crates, tooling in `oxide-profile-<name>` crates.
+
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use oxide_editor::Highlighter;
+
+use crate::profile::{RunMarker, RunMarkers, Runner};
+
+/// A language: knows its files and contributes features for them.
+pub trait Language {
+    /// Stable id, e.g. `"rust"`; profiles refer to it (`Runner::language`,
+    /// `Contributions::server_settings`).
+    fn id(&self) -> &'static str;
+    /// Shown to the user, e.g. `"Rust"`.
+    fn name(&self) -> &'static str;
+    fn contributions(&self) -> LanguageContributions;
+}
+
+/// File extensions (without the dot) and the highlighter for them.
+pub type HighlighterContribution = (Vec<&'static str>, fn() -> Highlighter);
+
+/// A tree-sitter grammar for some file extensions (D-077). `make` loads it
+/// (compiling its queries) the first time a matching file opens or another
+/// grammar injects it.
+pub struct GrammarContribution {
+    /// Language names it answers to in injections (D-080), e.g.
+    /// `["rust", "rs"]`: an `injection.language` or a Markdown code
+    /// block's info string. Matched without case.
+    pub names: Vec<&'static str>,
+    /// File extensions it highlights (none for grammars only injected).
+    pub extensions: Vec<&'static str>,
+    pub make: fn() -> Result<oxide_syntax::Grammar, String>,
+}
+
+/// What a language adds to the workbench.
+#[derive(Default)]
+pub struct LanguageContributions {
+    /// tree-sitter grammars (preferred over `highlighters`).
+    pub grammars: Vec<GrammarContribution>,
+    /// A line-based fallback for languages without a grammar.
+    pub highlighters: Vec<HighlighterContribution>,
+    /// Icons for the language's source files (D-112).
+    pub file_icons: Vec<FileIcon>,
+    /// Its language server (D-075); profiles may tune its settings.
+    pub language_servers: Vec<LanguageServer>,
+    /// Where files of these extensions can be run (D-142).
+    pub runnables: Vec<RunnablesContribution>,
+}
+
+/// Something in a file that can be run: a ▶ in the gutter once a profile's
+/// runner knows how.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Runnable {
+    /// 0-based.
+    pub line: usize,
+    pub kind: RunnableKind,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum RunnableKind {
+    /// An entry point (`fn main`) at the top of the file.
+    Main,
+    /// A test; `path` is its name within the file, after the modules,
+    /// classes or groups around it (e.g. `["tests", "adds"]`).
+    Test { path: Vec<String> },
+    /// A group of tests (a test module or suite), by its path in the file.
+    TestGroup { path: Vec<String> },
+}
+
+/// Finds a file's runnables from its path and text.
+pub type FindRunnables = Box<dyn Fn(&Path, &str) -> Vec<Runnable>>;
+
+pub struct RunnablesContribution {
+    /// The language's id, matched with profiles' runners.
+    pub language: &'static str,
+    pub extensions: Vec<&'static str>,
+    pub find: FindRunnables,
+}
+
+/// An icon for files with these exact names or extensions.
+#[derive(Clone)]
+pub struct FileIcon {
+    pub names: Vec<&'static str>,
+    pub extensions: Vec<&'static str>,
+    pub icon: oxide_render::Icon,
+}
+
+/// The contributed icon for a file named `name`, if any: exact names
+/// first, then extensions.
+pub fn file_icon(icons: &[FileIcon], name: &str) -> Option<oxide_render::Icon> {
+    let ext = name.rsplit_once('.').map(|(_, e)| e);
+    icons
+        .iter()
+        .find(|i| i.names.contains(&name))
+        .or_else(|| {
+            icons
+                .iter()
+                .find(|i| ext.is_some_and(|e| i.extensions.contains(&e)))
+        })
+        .map(|i| i.icon.clone())
+}
+
+/// A language server a language provides.
+pub struct LanguageServer {
+    /// LSP `languageId`, e.g. `"rust"`; profiles tune it by this.
+    pub language_id: &'static str,
+    pub extensions: Vec<&'static str>,
+    /// Executable, e.g. `"rust-analyzer"`.
+    pub command: String,
+    /// The language's defaults; profiles' `server_settings` merge over
+    /// them ([`tune_servers`]).
+    pub settings: serde_json::Value,
+    /// The server's workspace root for a file.
+    pub root_for: fn(&Path) -> Option<PathBuf>,
+    /// The highlight capture (tree-sitter names, e.g. `function.method`)
+    /// for a semantic token's type and modifiers, or `None` to keep the
+    /// grammar's colour. Servers add their own types to LSP's standard
+    /// ones; map those first and fall back to
+    /// [`standard_semantic_capture`].
+    pub semantic_capture: fn(ty: &str, modifiers: &[&str]) -> Option<&'static str>,
+}
+
+/// Captures for LSP's standard semantic token types and modifiers (LSP
+/// 3.17). Operators and unknown types keep the grammar's colour.
+pub fn standard_semantic_capture(ty: &str, modifiers: &[&str]) -> Option<&'static str> {
+    let has = |m| modifiers.contains(&m);
+    Some(match ty {
+        // Static members in italics, read-only variables as constants.
+        "variable" | "property" if has("static") => "constant.static",
+        "variable" if has("readonly") => "constant",
+        "namespace" => "module",
+        "type" | "class" | "enum" | "struct" => "type",
+        "interface" => "type.interface",
+        "typeParameter" => "type.parameter",
+        "parameter" => "variable.parameter",
+        "variable" => "variable",
+        "property" | "event" => "property",
+        "enumMember" => "constant",
+        "function" => "function",
+        "method" => "function.method",
+        "macro" => "function.macro",
+        "keyword" | "modifier" => "keyword",
+        // The grammar colours comments, and injections their contents
+        // (Markdown in doc comments); a token over the whole comment would
+        // hide those.
+        "comment" => return None,
+        "string" => "string",
+        "regexp" => "string.regexp",
+        "number" => "number",
+        "decorator" => "attribute",
+        _ => return None,
+    })
+}
+
+/// Every installed language's contributions, merged.
+pub fn contributions(languages: &[Box<dyn Language>]) -> LanguageContributions {
+    let mut all = LanguageContributions::default();
+    for l in languages {
+        let c = l.contributions();
+        all.grammars.extend(c.grammars);
+        all.highlighters.extend(c.highlighters);
+        all.file_icons.extend(c.file_icons);
+        all.language_servers.extend(c.language_servers);
+        all.runnables.extend(c.runnables);
+    }
+    all
+}
+
+/// The highlighter for `path` from contributions, or plain text.
+pub fn highlighter_for(highlighters: &[HighlighterContribution], path: &Path) -> Highlighter {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    highlighters
+        .iter()
+        .find(|(exts, _)| exts.contains(&ext))
+        .map_or_else(
+            || Box::new(|_: &str| Vec::new()) as Highlighter,
+            |(_, make)| make(),
+        )
+}
+
+/// Profiles' server settings (by `language_id`) merged over the
+/// languages' own.
+pub fn tune_servers(
+    servers: &mut [LanguageServer],
+    settings: &[(&'static str, serde_json::Value)],
+) {
+    for s in servers {
+        for (_, over) in settings.iter().filter(|(id, _)| *id == s.language_id) {
+            merge(&mut s.settings, over);
+        }
+    }
+}
+
+/// Deep-merge `over` into `base`: objects key by key, anything else
+/// replaced.
+pub fn merge(base: &mut serde_json::Value, over: &serde_json::Value) {
+    match (base, over) {
+        (serde_json::Value::Object(b), serde_json::Value::Object(o)) => {
+            for (k, v) in o {
+                merge(b.entry(k.clone()).or_insert(serde_json::Value::Null), v);
+            }
+        }
+        (b, o) => *b = o.clone(),
+    }
+}
+
+/// Run markers (D-142): each language's runnables, kept where one of the
+/// profiles' runners for that language makes a command of it. A language
+/// with no runner (no profile for its tooling) shows no ▶.
+pub fn run_markers(
+    runnables: Vec<RunnablesContribution>,
+    runners: Vec<Runner>,
+) -> Vec<(Vec<&'static str>, RunMarkers)> {
+    let runners: Vec<Rc<Runner>> = runners.into_iter().map(Rc::new).collect();
+    runnables
+        .into_iter()
+        .filter_map(|r| {
+            let mine: Vec<Rc<Runner>> = runners
+                .iter()
+                .filter(|x| x.language == r.language)
+                .cloned()
+                .collect();
+            if mine.is_empty() {
+                return None;
+            }
+            let find = r.find;
+            let markers: RunMarkers = Box::new(move |file, text| {
+                find(file, text)
+                    .into_iter()
+                    .filter_map(|run| {
+                        let config = mine.iter().find_map(|x| (x.run)(file, &run))?;
+                        Some(RunMarker {
+                            line: run.line,
+                            config,
+                        })
+                    })
+                    .collect()
+            });
+            Some((r.extensions, markers))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::profile::RunConfig;
+    use serde_json::json;
+
+    #[test]
+    fn profile_settings_merge_over_the_languages() {
+        let mut s = vec![LanguageServer {
+            language_id: "lang",
+            extensions: vec!["x"],
+            command: "server".into(),
+            settings: json!({ "a": 1, "check": { "on": false, "keep": true } }),
+            root_for: |_| None,
+            semantic_capture: standard_semantic_capture,
+        }];
+        tune_servers(
+            &mut s,
+            &[
+                ("lang", json!({ "check": { "on": true, "tool": "lint" } })),
+                ("other", json!({ "a": 2 })),
+            ],
+        );
+        assert_eq!(
+            s[0].settings,
+            json!({ "a": 1, "check": { "on": true, "keep": true, "tool": "lint" } })
+        );
+    }
+
+    #[test]
+    fn runnables_become_markers_only_through_a_runner() {
+        let find = || -> FindRunnables {
+            Box::new(|_, _| {
+                vec![
+                    Runnable {
+                        line: 0,
+                        kind: RunnableKind::Main,
+                    },
+                    Runnable {
+                        line: 3,
+                        kind: RunnableKind::Test {
+                            path: vec!["t".into()],
+                        },
+                    },
+                ]
+            })
+        };
+        let runnables = || {
+            vec![RunnablesContribution {
+                language: "lang",
+                extensions: vec!["x"],
+                find: find(),
+            }]
+        };
+        // No profile for the language's tooling: nothing to run.
+        assert!(run_markers(runnables(), Vec::new()).is_empty());
+        // A runner that only runs tests.
+        let runner = Runner {
+            language: "lang",
+            run: Box::new(|_, r| match &r.kind {
+                RunnableKind::Test { path } => Some(RunConfig {
+                    name: format!("Test {}", path.join("::")),
+                    program: "tool".into(),
+                    args: vec!["test".into()],
+                    cwd: PathBuf::new(),
+                }),
+                _ => None,
+            }),
+        };
+        let m = run_markers(runnables(), vec![runner]);
+        assert_eq!(m[0].0, ["x"]);
+        let found = (m[0].1)(Path::new("a.x"), "");
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            (found[0].line, found[0].config.name.as_str()),
+            (3, "Test t")
+        );
+    }
+}

@@ -1,6 +1,12 @@
 //! D-070: platform crates never name a language or its tools; those live in
-//! Language Profiles. This fails if one does (comments and the LSP crate's
-//! end-to-end test against a real server are allowed).
+//! language crates (`oxide-lang-*`) and profiles (`oxide-profile-*`). This
+//! fails if one does (comments and the LSP crate's end-to-end test against
+//! a real server are allowed).
+//!
+//! ADR 0006: language crates hold what a language is, not its tooling.
+//! They may name their language server and the files it loads projects
+//! from, but never run a build tool or name its commands: that's a
+//! profile's.
 
 use std::path::Path;
 
@@ -25,6 +31,17 @@ const FORBIDDEN: &[&str] = &[
 const ALLOWED_FILES: &[&str] = &[
     "oxide-lsp/src/tests.rs",
     "oxide-workbench/tests/profile_boundary.rs",
+];
+
+/// Tools a language crate must leave to profiles: running processes, and
+/// build tools' commands (as string literals).
+const NOT_IN_LANGUAGES: &[&str] = &[
+    "std::process",
+    "Command::new",
+    "\"cargo\"",
+    "clippy",
+    "\"npm\"",
+    "\"tsc\"",
 ];
 
 fn sources(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
@@ -71,6 +88,43 @@ fn platform_crates_name_no_language() {
     assert!(
         found.is_empty(),
         "language-specific code in platform crates (move it to a profile):\n{}",
+        found.join("\n")
+    );
+}
+
+#[test]
+fn language_crates_bring_no_tooling() {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut found = Vec::new();
+    let mut checked = 0;
+    for e in std::fs::read_dir(&crates).unwrap().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if !name.starts_with("oxide-lang-") {
+            continue;
+        }
+        checked += 1;
+        let mut files = Vec::new();
+        sources(&e.path().join("src"), &mut files);
+        for f in files {
+            let rel = f
+                .strip_prefix(&crates)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            for (n, line) in std::fs::read_to_string(&f).unwrap().lines().enumerate() {
+                let code = line.split("//").next().unwrap_or("");
+                for word in NOT_IN_LANGUAGES {
+                    if code.to_lowercase().contains(&word.to_lowercase()) {
+                        found.push(format!("{rel}:{}: `{word}`: {}", n + 1, line.trim()));
+                    }
+                }
+            }
+        }
+    }
+    assert!(checked > 0, "no language crates found");
+    assert!(
+        found.is_empty(),
+        "tooling in language crates (move it to a profile):\n{}",
         found.join("\n")
     );
 }

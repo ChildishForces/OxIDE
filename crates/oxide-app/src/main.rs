@@ -13,10 +13,19 @@ use std::path::PathBuf;
 use oxide_ui::kit::{KitWindow, WidgetTree};
 use oxide_ui::tree::{FileTree, TreeView};
 use oxide_ui::{HostOptions, theme};
+use oxide_workbench::language::{self, Language};
 use oxide_workbench::profile::{self, LanguageProfile};
 use oxide_workbench::{Anchor, ToolWindow, Workbench};
 
-/// Installed Language Profiles (D-070). TypeScript is next.
+/// Installed languages (ADR 0006): active in every project.
+fn languages() -> Vec<Box<dyn Language>> {
+    vec![
+        Box::new(oxide_lang_rust::Rust),
+        Box::new(oxide_lang_markdown::Markdown),
+    ]
+}
+
+/// Installed profiles (D-070): a language's tooling, for projects it fits.
 fn profiles() -> Vec<Box<dyn LanguageProfile>> {
     vec![Box::new(oxide_profile_rust::RustProfile)]
 }
@@ -28,7 +37,7 @@ const EXCLUDED: &[&str] = &[".git", "node_modules", ".idea"];
 fn project_tool_window(
     root: PathBuf,
     excluded: Vec<String>,
-    icons: Vec<profile::FileIcon>,
+    icons: Vec<language::FileIcon>,
 ) -> ToolWindow {
     ToolWindow {
         id: "project".into(),
@@ -49,7 +58,7 @@ fn project_tool_window(
                 TreeView::new(files)
                     .icons(move |name, is_dir| {
                         (!is_dir)
-                            .then(|| profile::file_icon(&icons, name))
+                            .then(|| language::file_icon(&icons, name))
                             .flatten()
                     })
                     .on_open(move |_, path| handle.open(path)),
@@ -81,27 +90,38 @@ fn main() {
         .map(|s| s.to_string())
         .collect();
     let mut contributions = contributions;
-    let file_icons = std::mem::take(&mut contributions.file_icons);
+    // The languages' features, tuned and run by the profiles' tooling.
+    let mut languages = language::contributions(&languages());
+    language::tune_servers(
+        &mut languages.language_servers,
+        &contributions.server_settings,
+    );
+    let run_markers = language::run_markers(
+        std::mem::take(&mut languages.runnables),
+        std::mem::take(&mut contributions.runners),
+    );
+    let mut file_icons = std::mem::take(&mut contributions.file_icons);
+    file_icons.extend(languages.file_icons);
     let mut tool_windows = vec![project_tool_window(
         root.clone(),
         excluded.clone(),
         file_icons.clone(),
     )];
     tool_windows.extend(contributions.tool_windows);
-    let highlighters = contributions.highlighters;
+    let highlighters = languages.highlighters;
     let mut tree = WidgetTree::new();
     let mut wb = Workbench::build(
         &mut tree,
         root.clone(),
         tool_windows,
-        Box::new(move |path| profile::highlighter_for(&highlighters, path)),
+        Box::new(move |path| language::highlighter_for(&highlighters, path)),
     );
     wb.add_profile_work(contributions.actions, contributions.tasks);
-    wb.set_language_servers(contributions.language_servers);
+    wb.set_language_servers(languages.language_servers);
     wb.set_excluded(excluded);
     wb.set_file_icons(file_icons);
-    wb.set_run_markers(std::mem::take(&mut contributions.run_markers));
-    wb.set_grammars(contributions.grammars);
+    wb.set_run_markers(run_markers);
+    wb.set_grammars(languages.grammars);
     wb.profiles = active;
     // Headless snapshots leave the remembered state alone, unless pointed
     // at a state folder of their own.

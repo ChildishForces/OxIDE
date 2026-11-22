@@ -6,16 +6,11 @@ rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 
-# The Rust Language Profile (D-070, D-075): everything Rust-specific.
+# The Rust profile (D-070, ADR 0006): Cargo. The language is
+# `oxide-lang-rust`.
 [dependencies]
 oxide-ui.workspace = true
-oxide-editor.workspace = true
-oxide-lsp.workspace = true
 oxide-workbench.workspace = true
-serde_json = "1"
-oxide-syntax.workspace = true
-# The Rust grammar (C, MIT; D-072/D-077).
-tree-sitter-rust = "0.24"
-# Markdown, for doc comments (and .md files); C, MIT (D-080).
-tree-sitter-md = "0.5"
+oxide-lang-rust.workspace = true
 oxide-render.workspace = true
+serde_json = "1"

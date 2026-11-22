@@ -6,9 +6,10 @@
 //! code N" is printed and the tab stays. Running a configuration again
 //! reuses its tab (the old process, if still running, is stopped).
 //!
-//! What can be run comes from profiles (`Contributions::run_markers`): the
-//! gutter's ▶, Run ▸ Run Context Configuration (⌃⇧R) at the caret, and Run
-//! ▸ Run (⌃R) for the last one. Stop is ⌘F2; ⌘R in the Run window reruns.
+//! What can be run comes from languages' runnables and profiles' runners
+//! (`language::run_markers`, ADR 0006): the gutter's ▶, Run ▸ Run Context
+//! Configuration (⌃⇧R) at the caret, and Run ▸ Run (⌃R) for the last one.
+//! Stop is ⌘F2; ⌘R in the Run window reruns.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;

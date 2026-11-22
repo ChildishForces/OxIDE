@@ -31,7 +31,8 @@ use oxide_ui::Waker;
 use oxide_ui::kit::{WidgetId, WidgetTree};
 
 use crate::completion::Completion;
-use crate::profile::{LanguageServer, TaskProgress};
+use crate::language::LanguageServer;
+use crate::profile::TaskProgress;
 use crate::syntax_theme::{Highlight, capture_style};
 
 struct Server {

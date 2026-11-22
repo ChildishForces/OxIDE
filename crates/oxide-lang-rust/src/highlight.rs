@@ -1,6 +1,7 @@
 //! A tiny lexical highlighter for Rust. Stands in for real syntax
 //! highlighting (tree-sitter + semantic tokens, D-072). Moved here from
-//! `oxide-editor`: language code belongs in its profile (D-070).
+//! `oxide-editor`: language code belongs in its language crate (D-070,
+//! ADR 0006).
 
 use std::ops::Range;
 
