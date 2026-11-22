@@ -1,0 +1,258 @@
+//! A pop-up button (`NSPopUpButton`, IntelliJ's combo box): the chosen
+//! option's title and a chevron in a field-like box; a click, Space, Enter
+//! or ↓ opens the options below it, the chosen one selected (a `PopupList`
+//! in an overlay). Choosing calls `on_change` with the option's index.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use oxide_render::{Color, Quad, Rect, ShapedLine};
+use taffy::{Dimension, Style};
+use winit::keyboard::{Key, NamedKey};
+
+use super::basic::ui_style;
+use super::popup::{Popup, PopupItem, PopupList};
+use crate::kit::{
+    AccessCx, Action, DrawCx, Event, EventCx, MeasureCx, OverlayOptions, Placement, Widget,
+    WidgetId, actions,
+};
+use crate::theme;
+
+const H: f32 = 28.0;
+
+type OnChange = Rc<RefCell<Option<Box<dyn FnMut(&mut EventCx, usize)>>>>;
+
+pub struct PopUpButton {
+    /// The options' titles.
+    options: Vec<String>,
+    /// The chosen option (shared with the open list's callback).
+    selected: Rc<Cell<usize>>,
+    on_change: OnChange,
+    /// The open list's overlay.
+    open: Option<WidgetId>,
+    shaped: Option<(f32, String, ShapedLine)>,
+    width: Dimension,
+}
+
+impl PopUpButton {
+    pub fn new(options: Vec<String>, selected: usize) -> Self {
+        Self {
+            options,
+            selected: Rc::new(Cell::new(selected)),
+            on_change: Rc::default(),
+            open: None,
+            shaped: None,
+            width: Dimension::auto(),
+        }
+    }
+
+    pub fn width(mut self, w: f32) -> Self {
+        self.width = Dimension::length(w);
+        self
+    }
+
+    pub fn on_change(self, f: impl FnMut(&mut EventCx, usize) + 'static) -> Self {
+        *self.on_change.borrow_mut() = Some(Box::new(f));
+        self
+    }
+
+    pub fn selected(&self) -> usize {
+        self.selected.get()
+    }
+
+    /// Through `tree.get_mut` (repaints it).
+    pub fn set_selected(&mut self, i: usize) {
+        self.selected
+            .set(i.min(self.options.len().saturating_sub(1)));
+    }
+
+    /// Through `tree.get_mut` (re-measures it).
+    pub fn set_options(&mut self, options: Vec<String>) {
+        self.options = options;
+        self.set_selected(self.selected.get());
+    }
+
+    fn title(&self) -> &str {
+        self.options
+            .get(self.selected.get())
+            .map_or("", String::as_str)
+    }
+
+    fn open_list(&mut self, cx: &mut EventCx) {
+        if self.open.is_some_and(|o| cx.is_overlay(o)) || self.options.is_empty() {
+            return;
+        }
+        let b = cx.bounds();
+        let overlay = cx.show_overlay(
+            Popup::default(),
+            b,
+            OverlayOptions {
+                placement: Placement::Below,
+                gap: 2.0,
+                takes_keys_first: true,
+                dismiss_on_outside_click: true,
+            },
+        );
+        let items = self
+            .options
+            .iter()
+            .map(|t| PopupItem {
+                label: t.clone(),
+                ..Default::default()
+            })
+            .collect();
+        let (selected, on_change, me) = (self.selected.clone(), self.on_change.clone(), cx.id());
+        let mut list = PopupList::new(items, 0).ui_font().on_accept(move |cx, i| {
+            let changed = selected.get() != i;
+            selected.set(i);
+            if let Some(r) = cx.widget_frame(me) {
+                cx.invalidate(r);
+            }
+            if changed && let Some(f) = on_change.borrow_mut().as_mut() {
+                f(cx, i);
+            }
+        });
+        list.set_selected(self.selected.get());
+        list.overlay = Some(overlay);
+        cx.add_child(overlay, list);
+        self.open = Some(overlay);
+    }
+}
+
+impl Widget for PopUpButton {
+    fn style(&self) -> Style {
+        Style {
+            size: taffy::Size {
+                width: self.width,
+                height: Dimension::length(H),
+            },
+            flex_shrink: 1.0,
+            ..Default::default()
+        }
+    }
+
+    fn overdraw(&self) -> f32 {
+        3.0 // the focus ring
+    }
+
+    fn measure(&mut self, cx: &mut MeasureCx, _w: Option<f32>) -> (f32, f32) {
+        let widest = self
+            .options
+            .iter()
+            .map(|o| {
+                cx.text
+                    .shape_line(
+                        o,
+                        &[],
+                        theme::TEXT,
+                        &ui_style(theme::UI_FONT_SIZE),
+                        cx.scale,
+                    )
+                    .width
+                    / cx.scale
+            })
+            .fold(0.0, f32::max);
+        (widest + 8.0 + 8.0 + 16.0 + 6.0, H)
+    }
+
+    fn accepts_focus(&self) -> bool {
+        true
+    }
+
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        let s = cx.scale;
+        if cx.is_focused() && cx.is_window_focused() {
+            let ring = Rect::new(b.x - 2.0, b.y - 2.0, b.w + 4.0, b.h + 4.0);
+            cx.scene
+                .quad(Quad::fill(ring, theme::FOCUS_RING).rounded(6.0));
+        }
+        let bg = if cx.is_hovered() {
+            Color::hex(0x313338)
+        } else {
+            Color::hex(0x2b2d30)
+        };
+        cx.scene.quad(
+            Quad::fill(b, bg)
+                .rounded(4.0)
+                .border(1.0, Color::hex(0x4e5157)),
+        );
+        let title = self.title().to_string();
+        if self
+            .shaped
+            .as_ref()
+            .is_none_or(|(sc, t, _)| *sc != s || *t != title)
+        {
+            let l = cx.text.shape_line(
+                &title,
+                &[],
+                theme::UI_TEXT,
+                &ui_style(theme::UI_FONT_SIZE),
+                s,
+            );
+            self.shaped = Some((s, title, l));
+        }
+        let line = &self.shaped.as_ref().unwrap().2;
+        cx.scene
+            .push_clip(Rect::new(b.x, b.y, (b.w - 28.0).max(0.0), b.h));
+        cx.text.paint_line(
+            cx.scene,
+            line,
+            (b.x + 8.0, b.y + (b.h - line.height / s) / 2.0),
+        );
+        cx.scene.pop_clip();
+        cx.text.paint_icon(
+            cx.scene,
+            crate::icons::chevron_down(),
+            (b.x + b.w - 8.0 - 16.0, b.y + (b.h - 16.0) / 2.0),
+            16.0,
+            0.8,
+        );
+    }
+
+    fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
+        match event {
+            Event::MouseDown { .. } => {
+                let me = cx.id();
+                cx.focus(me);
+                self.open_list(cx);
+                true
+            }
+            Event::MouseUp { .. } | Event::MouseDragged { .. } => true,
+            Event::MouseEntered | Event::MouseExited => {
+                cx.set_needs_display();
+                false
+            }
+            Event::KeyDown(k) if matches!(k.logical_key, Key::Named(NamedKey::Space)) => {
+                self.open_list(cx);
+                true
+            }
+            Event::FocusGained | Event::FocusLost => {
+                let b = cx.bounds();
+                cx.set_needs_display_in(Rect::new(b.x - 3.0, b.y - 3.0, b.w + 6.0, b.h + 6.0));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn perform(&mut self, cx: &mut EventCx, action: &Action) -> bool {
+        if *action == actions::INSERT_NEWLINE || *action == actions::MOVE_DOWN {
+            self.open_list(cx);
+            return true;
+        }
+        false
+    }
+
+    fn validate(&self, action: &Action) -> bool {
+        *action == actions::INSERT_NEWLINE || *action == actions::MOVE_DOWN
+    }
+
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::ComboBox);
+        cx.node.set_value(self.title());
+        cx.node.add_action(accesskit::Action::Click);
+    }
+
+    crate::impl_as_any!();
+}

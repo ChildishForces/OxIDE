@@ -39,8 +39,15 @@ pub struct ConfigField {
     pub title: &'static str,
     pub kind: FieldKind,
     pub default: &'static str,
+    /// Shown in an empty text field (e.g. "Project root").
+    pub placeholder: &'static str,
+    /// Under the field.
     pub help: &'static str,
 }
+
+/// The key of a working directory field: stored relative to the project
+/// (empty for its root), whatever made the value.
+pub const CWD: &str = "cwd";
 
 /// A configuration's command, from the project root and its values.
 pub type MakeCommand = Box<dyn Fn(&Path, &Values) -> Result<RunConfig, String>>;
@@ -61,9 +68,17 @@ pub struct ConfigType {
     pub debug: Option<MakeDebug>,
     /// The language whose runnables (the ▶) it runs, and how.
     pub runnables: Option<(&'static str, FromRunnable)>,
+    /// Brings values saved by an older version up to date (fields renamed
+    /// or split), when configurations load.
+    pub upgrade: Option<fn(&mut Values)>,
 }
 
 impl ConfigType {
+    /// The language whose debug adapter debugs it (its runnables').
+    pub fn language(&self) -> Option<&'static str> {
+        self.runnables.as_ref().map(|(l, _)| *l)
+    }
+
     /// Values for a new configuration of this type: the defaults.
     pub fn defaults(&self) -> Values {
         self.fields
@@ -85,21 +100,24 @@ pub fn program_type() -> ConfigType {
                 title: "Program",
                 kind: FieldKind::Text,
                 default: "",
-                help: "An executable: a name on the PATH or a path",
+                placeholder: "A name on the PATH, or a path",
+                help: "",
             },
             ConfigField {
                 key: "args",
                 title: "Arguments",
                 kind: FieldKind::Text,
                 default: "",
-                help: "Separated by spaces; quote one with spaces in it",
+                placeholder: "",
+                help: "Separated by spaces; quote one that has spaces",
             },
             ConfigField {
-                key: "cwd",
+                key: CWD,
                 title: "Working directory",
                 kind: FieldKind::Text,
                 default: "",
-                help: "Empty: the project's folder",
+                placeholder: "Project root",
+                help: "",
             },
         ],
         command: Box::new(|root, v| {
@@ -111,12 +129,13 @@ pub fn program_type() -> ConfigType {
                 name: String::new(),
                 program: program.to_string(),
                 args: split_args(v.get("args").map_or("", |a| a.as_str())),
-                cwd: folder(root, v.get("cwd")),
+                cwd: folder(root, v.get(CWD)),
                 env: Vec::new(),
             })
         }),
         debug: None,
         runnables: None,
+        upgrade: None,
     }
 }
 
@@ -220,6 +239,21 @@ pub struct RunConfigs {
     /// The title bar's (by name).
     pub selected: Option<String>,
     pub types: Rc<Vec<ConfigType>>,
+    /// The project's folder (working directories are relative to it).
+    pub root: PathBuf,
+}
+
+/// The value key of a debuggable configuration's debug adapter (its
+/// `adapterID`; empty: the language's first).
+pub const ADAPTER: &str = "adapter";
+
+/// A working directory relative to `root` (empty for the root itself);
+/// one elsewhere stays absolute.
+pub fn relative(root: &Path, dir: &str) -> String {
+    match Path::new(dir).strip_prefix(root) {
+        Ok(rel) => rel.to_string_lossy().into_owned(),
+        Err(_) => dir.to_string(),
+    }
 }
 
 /// Where shared configurations live, in the project.
@@ -292,6 +326,21 @@ impl RunConfigs {
         Ok(plan)
     }
 
+    /// Every field of its type present (defaults where missing), so an
+    /// editor showing them changes nothing until something is edited.
+    pub fn complete(&self, c: &mut RunConfiguration) {
+        if let Some(t) = self.kind(&c.kind) {
+            for f in &t.fields {
+                c.values
+                    .entry(f.key.to_string())
+                    .or_insert_with(|| f.default.to_string());
+            }
+            if t.debug.is_some() {
+                c.values.entry(ADAPTER.to_string()).or_default();
+            }
+        }
+    }
+
     /// The configuration for a runnable (a ▶): its type, name and values.
     pub fn for_runnable(
         &self,
@@ -313,6 +362,12 @@ impl RunConfigs {
     /// temporary one if there's none (the oldest temporary ones beyond
     /// five go). Returns its name.
     pub fn temporary(&mut self, kind: &str, name: &str, values: Values) -> String {
+        let mut values = values;
+        if let Some(d) = values.get_mut(CWD)
+            && !self.root.as_os_str().is_empty()
+        {
+            *d = relative(&self.root, d);
+        }
         if let Some(c) = self
             .list
             .iter()
@@ -487,6 +542,22 @@ impl RunConfigs {
                 shared: false,
                 temporary: c["temporary"].as_bool().unwrap_or(false),
             });
+        }
+        // Older values brought up to date; working directories relative.
+        let types = self.types.clone();
+        for c in &mut self.list {
+            if let Some(up) = types
+                .iter()
+                .find(|t| t.id == c.kind)
+                .and_then(|t| t.upgrade)
+            {
+                up(&mut c.values);
+            }
+            if let Some(d) = c.values.get_mut(CWD)
+                && !self.root.as_os_str().is_empty()
+            {
+                *d = relative(&self.root, d);
+            }
         }
         self.selected = local["selected"]
             .as_str()

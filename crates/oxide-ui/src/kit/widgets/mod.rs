@@ -4,9 +4,11 @@ mod basic;
 mod dialog;
 pub mod doc_popup;
 pub mod find_action;
+pub mod icon_bar;
 mod inline_edit;
 mod list;
 mod popup;
+pub mod popup_button;
 mod scroll;
 pub mod search_popup;
 mod split;
@@ -19,9 +21,11 @@ pub use basic::{Button, Callback, Label, Panel, ui_style};
 pub use dialog::Dialog;
 pub use doc_popup::{CodeStyler, DocPopup};
 pub use find_action::{FindAction, FindActionEntry};
+pub use icon_bar::IconBar;
 pub use inline_edit::InlineEdit;
 pub use list::{ListView, ROW_HEIGHT, StyledRow};
 pub use popup::{OnAccept, POPUP_ROW, Popup, PopupItem, PopupList};
+pub use popup_button::PopUpButton;
 pub use scroll::{Document, ScrollView, scroll_view};
 pub use search_popup::{
     SearchEvent, SearchItem, SearchOutbox, SearchPopup, SearchScope, SearchSection,

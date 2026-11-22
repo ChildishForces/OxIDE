@@ -1296,6 +1296,7 @@ impl Workbench {
     /// Loads the project's shared configurations.
     pub fn set_run_config_types(&mut self, types: Rc<Vec<run_configs::ConfigType>>) {
         self.run_configs.types = types;
+        self.run_configs.root = self.root_dir.clone();
         self.load_run_configs(&serde_json::Value::Null);
     }
 
@@ -1338,10 +1339,17 @@ impl Workbench {
                 return;
             }
         };
+        // The configuration's adapter, else the language's first.
+        let want = c
+            .values
+            .get(run_configs::ADAPTER)
+            .cloned()
+            .unwrap_or_default();
         let Some(a) = self
             .debug_adapters
             .iter()
-            .find(|a| a.language == plan.language)
+            .filter(|a| a.language == plan.language)
+            .find(|a| want.is_empty() || a.adapter_id == want)
         else {
             self.notice = Some(format!("No debugger for {}", plan.language));
             return;
@@ -1427,13 +1435,12 @@ impl Workbench {
 
     /// Open Edit Configurations with the selected one.
     fn edit_run_configs(&mut self, tree: &mut WidgetTree) {
-        let selected = self.run_configs.selected.clone();
-        self.run_dialog.show(
-            tree,
-            &self.run_configs.list,
-            selected.as_deref(),
-            self.run_configs.types.clone(),
-        );
+        let adapters = self
+            .debug_adapters
+            .iter()
+            .map(|a| (a.language, a.adapter_id))
+            .collect();
+        self.run_dialog.show(tree, &self.run_configs, adapters);
     }
 
     /// Keep the dialog's draft: names tidied, the selection following
@@ -1569,17 +1576,25 @@ impl Workbench {
                 run_widget::Choice::Edit => self.edit_run_configs(tree),
             }
         }
-        // Edit Configurations: Apply and OK keep the draft.
+        // Edit Configurations: Apply, OK, Run and Debug keep the draft;
+        // Run and Debug then run or debug the selected one.
         if let Some(outcome) = self.run_dialog.poll(tree) {
-            if matches!(
-                outcome,
-                settings_dialog::Outcome::Ok | settings_dialog::Outcome::Apply
-            ) && let Some(d) = self.run_dialog.draft()
+            use run_configs_dialog::Outcome;
+            if outcome != Outcome::Cancel
+                && let Some(d) = self.run_dialog.draft()
             {
                 self.apply_run_configs(d);
+                self.run_dialog.applied();
             }
-            if outcome != settings_dialog::Outcome::Apply {
+            if outcome != Outcome::Apply {
                 self.run_dialog.close(tree);
+            }
+            if let Some(n) = self.run_configs.selected.clone() {
+                match outcome {
+                    Outcome::Run => self.run_configuration(&n),
+                    Outcome::Debug => self.debug_configuration(tree, &n),
+                    _ => {}
+                }
             }
         }
         let current = self.run_configs.current();

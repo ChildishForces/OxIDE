@@ -1,30 +1,57 @@
-//! Edit Configurations (ADR 0010, D-172), IntelliJ's dialog: the
-//! configurations on the left, grouped by type, with Add (a type to
-//! choose), Remove and Copy above them; the selected one's form on the
-//! right (declarative, ADR 0003): its name, whether it's stored in the
-//! project, its type's fields and its environment variables. Edits go to
-//! a draft; Apply and OK hand it back, Cancel drops it.
+//! Run/Debug Configurations (ADR 0010, D-172, D-173), IntelliJ's dialog.
+//! On the left, a toolbar (Add, Remove, Copy, Move Up, Move Down) over the
+//! configurations in a tree, a group per type. On the right, the selected
+//! configuration's form (declarative, ADR 0003) in two columns, labels
+//! then fields:
+//! - its name with "Store as project file";
+//! - a heading with its type, then the type's fields (help under them);
+//! - environment variables and, when it can be debugged, the debug
+//!   adapter;
+//! - the command line it runs.
+//!
+//! Below: Run and Debug on the left (apply, then run or debug the selected
+//! one), Cancel, Apply (once something changed) and OK on the right. Edits
+//! go to a draft; Cancel or Escape drop it.
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use oxide_render::{Color, Icon, Quad, Rect, ShapedLine};
 use oxide_ui::kit::taffy::{
-    AlignItems, Dimension, FlexDirection, LengthPercentage, LengthPercentageAuto, Style,
+    AlignItems, Dimension, FlexDirection, JustifyContent, LengthPercentage, LengthPercentageAuto,
+    Style,
 };
 use oxide_ui::kit::view::{
-    self, AnyView, Component, Hosted, State, ViewCx, ViewExt, button, label, text_field, toggle,
+    self, AnyView, Component, Hosted, State, ViewCx, ViewExt, button, divider, label, picker,
+    text_field, toggle,
 };
-use oxide_ui::kit::widgets::{Button, Label, Panel, Popup, PopupItem, scroll_view, ui_style};
+use oxide_ui::kit::widgets::{
+    Button, IconBar, Label, Panel, Popup, PopupItem, scroll_view, ui_style,
+};
 use oxide_ui::kit::{
     AccessCx, Action, DrawCx, Event, EventCx, OverlayOptions, Placement, Widget, WidgetId,
     WidgetTree, actions,
 };
 use oxide_ui::theme;
 
-use crate::run_configs::{ConfigField, ConfigType, FieldKind, RunConfiguration};
-use crate::settings_dialog::{Outcome, Scrim};
+use crate::run_configs::{
+    ADAPTER, ConfigField, ConfigType, FieldKind, RunConfigs, RunConfiguration, join_args,
+};
+use crate::settings_dialog::{self, Scrim};
 use crate::status::Choices;
+
+/// How the dialog ended (or was asked to apply).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Ok,
+    Apply,
+    Cancel,
+    /// Apply, close, and run (or debug) the selected configuration.
+    Run,
+    Debug,
+}
 
 /// The dialog's edits.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -45,32 +72,66 @@ impl PartialEq for Shared {
     }
 }
 
+/// What the form needs besides the draft: the types (for the command
+/// line), the project, and the debug adapters by language.
+#[derive(Clone)]
+struct Context {
+    types: Rc<Vec<ConfigType>>,
+    root: PathBuf,
+    /// (language, adapter id).
+    adapters: Rc<Vec<(&'static str, &'static str)>>,
+}
+
+impl PartialEq for Context {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.types, &other.types)
+            && self.root == other.root
+            && Rc::ptr_eq(&self.adapters, &other.adapters)
+    }
+}
+
 // ── The form (declarative) ──────────────────────────────────────────────
+
+/// The label column's width, the fields', and the gap between.
+const LABEL_W: f32 = 140.0;
+const GAP: f32 = 12.0;
+const FIELD_W: f32 = 420.0;
+const FORM_W: f32 = LABEL_W + GAP + FIELD_W;
 
 #[derive(Clone, PartialEq)]
 struct Form {
     draft: Shared,
     index: usize,
-    fields: Vec<ConfigField>,
-    type_name: &'static str,
+    cx: Context,
 }
 
-fn titled(title: &str, control: AnyView) -> AnyView {
-    oxide_ui::hstack![label(title.to_string()).width(150.0), control]
-        .spacing(10.0)
+/// A row: its label in the label column, then the control.
+fn row(title: &str, control: AnyView) -> AnyView {
+    oxide_ui::hstack![label(title.to_string()).width(LABEL_W), control]
+        .spacing(GAP)
         .alignment(view::Alignment::Center)
+        .boxed()
+}
+
+/// Help under a field, in the field column.
+fn help(text: impl Into<String>) -> AnyView {
+    oxide_ui::hstack![label("").width(LABEL_W), label(text).secondary().size(12.0)]
+        .spacing(GAP)
         .boxed()
 }
 
 impl Component for Form {
     fn body(&self, cx: &mut ViewCx) -> impl view::View {
         let c = self.draft.0.borrow().list[self.index].clone();
+        let kind = self.cx.types.iter().find(|t| t.id == c.kind);
+        let fields: Vec<ConfigField> = kind.map(|t| t.fields.clone()).unwrap_or_default();
         let name: State<String> = cx.state(|| c.name.clone());
         let shared: State<bool> = cx.state(|| c.shared);
         let temporary: State<bool> = cx.state(|| c.temporary);
         let env: State<String> = cx.state(|| c.env.clone());
-        let texts: Vec<State<String>> = self
-            .fields
+        let adapter: State<String> =
+            cx.state(|| c.values.get(ADAPTER).cloned().unwrap_or_default());
+        let texts: Vec<State<String>> = fields
             .iter()
             .map(|f| {
                 let v = c
@@ -81,41 +142,42 @@ impl Component for Form {
                 cx.state(move || v)
             })
             .collect();
-        let flags: Vec<State<bool>> = self
-            .fields
+        let flags: Vec<State<bool>> = fields
             .iter()
             .map(|f| {
                 let on = c.values.get(f.key).map_or(f.default, |v| v.as_str()) == "true";
                 cx.state(move || on)
             })
             .collect();
+        let debuggable = kind.is_some_and(|t| t.debug.is_some());
         // The controls' values go into the draft as they change.
-        {
+        let now = {
             let mut d = self.draft.0.borrow_mut();
             let e = &mut d.list[self.index];
             e.name = name.get();
             e.shared = shared.get();
             e.temporary = temporary.get();
             e.env = env.get();
-            for (i, f) in self.fields.iter().enumerate() {
+            for (i, f) in fields.iter().enumerate() {
                 let v = match f.kind {
                     FieldKind::Toggle => flags[i].get().to_string(),
                     _ => texts[i].get(),
                 };
                 e.values.insert(f.key.to_string(), v);
             }
-        }
-        let mut items: Vec<AnyView> = vec![
-            titled("Name", text_field("", name).width(380.0).boxed()),
-            label(format!("Type: {}", self.type_name))
-                .secondary()
-                .size(12.0)
-                .boxed(),
-        ];
+            if debuggable {
+                e.values.insert(ADAPTER.to_string(), adapter.get());
+            }
+            e.clone()
+        };
+        let mut items: Vec<AnyView> = Vec::new();
+        // A note on where it came from.
         if temporary.get() {
             items.push(
                 oxide_ui::hstack![
-                    label("Temporary: made by a ▶, kept until saved").secondary(),
+                    label("Made from a ▶ in the gutter; temporary until saved.")
+                        .secondary()
+                        .size(12.0),
                     button("Save").on_click(move || temporary.set(false)),
                 ]
                 .spacing(10.0)
@@ -124,116 +186,215 @@ impl Component for Form {
             );
         }
         items.push(
-            oxide_ui::vstack![
+            oxide_ui::hstack![
+                label("Name").width(LABEL_W),
+                text_field("", name).width(FIELD_W - 180.0),
                 toggle("Store as project file", shared),
-                label("In .oxide/run.toml, to share it with the project")
-                    .secondary()
-                    .size(12.0),
             ]
-            .spacing(4.0)
+            .spacing(GAP)
+            .alignment(view::Alignment::Center)
             .boxed(),
         );
-        for (i, f) in self.fields.iter().enumerate() {
-            let control: AnyView = match &f.kind {
-                FieldKind::Text => titled(f.title, text_field("", texts[i]).width(380.0).boxed()),
-                FieldKind::Toggle => toggle(f.title, flags[i]).boxed(),
-                FieldKind::Choice(options) => {
-                    let text = texts[i];
-                    let buttons: Vec<view::ButtonView> = options
-                        .iter()
-                        .map(|&(value, title)| {
-                            let b = button(title).on_click(move || text.set(value.to_string()));
-                            if text.get() == value {
-                                b.default_button()
-                            } else {
-                                b
-                            }
-                        })
-                        .collect();
-                    titled(f.title, view::hstack(buttons).spacing(4.0).boxed())
-                }
-            };
-            items.push(
-                oxide_ui::vstack![
-                    control,
-                    (!f.help.is_empty()).then(|| label(f.help).secondary().size(12.0)),
-                ]
-                .spacing(4.0)
+        items.push(divider().boxed());
+        items.push(
+            label(kind.map_or(c.kind.as_str(), |t| t.name).to_string())
+                .bold()
                 .boxed(),
-            );
+        );
+        for (i, f) in fields.iter().enumerate() {
+            match &f.kind {
+                FieldKind::Text => items.push(row(
+                    f.title,
+                    text_field(f.placeholder, texts[i]).width(FIELD_W).boxed(),
+                )),
+                FieldKind::Toggle => items.push(
+                    oxide_ui::hstack![label("").width(LABEL_W), toggle(f.title, flags[i])]
+                        .spacing(GAP)
+                        .boxed(),
+                ),
+                FieldKind::Choice(options) => items.push(row(
+                    f.title,
+                    picker(
+                        options
+                            .iter()
+                            .map(|(v, t)| (v.to_string(), t.to_string()))
+                            .collect(),
+                        texts[i],
+                    )
+                    .width(FIELD_W)
+                    .boxed(),
+                )),
+            }
+            if !f.help.is_empty() {
+                items.push(help(f.help));
+            }
+        }
+        items.push(row(
+            "Environment variables",
+            text_field("", env).width(FIELD_W).boxed(),
+        ));
+        items.push(help(
+            "Separate variables with semicolons: VAR=value; VAR1=value1",
+        ));
+        if debuggable {
+            let language = kind.and_then(|t| t.language());
+            let mut options: Vec<(String, String)> = self
+                .cx
+                .adapters
+                .iter()
+                .filter(|(l, _)| Some(*l) == language)
+                .map(|(_, id)| (id.to_string(), id.to_string()))
+                .collect();
+            if let Some(first) = options.first().cloned() {
+                // Empty: the language's first adapter.
+                options.insert(0, (String::new(), format!("Default ({})", first.1)));
+            } else {
+                options.push((String::new(), "None installed".into()));
+            }
+            items.push(row(
+                "Debug adapter",
+                picker(options, adapter).width(FIELD_W).boxed(),
+            ));
+        }
+        // The command line it runs (or why it can't).
+        let configs = RunConfigs {
+            types: self.cx.types.clone(),
+            root: self.cx.root.clone(),
+            ..Default::default()
+        };
+        let (line, ok) = match configs.command(&self.cx.root, &now) {
+            Ok(cmd) => {
+                let mut all = vec![cmd.program.clone()];
+                all.extend(cmd.args.iter().cloned());
+                (join_args(&all), true)
+            }
+            Err(e) => (e, false),
+        };
+        let mut lines: Vec<AnyView> = vec![label("Command line").secondary().size(12.0).boxed()];
+        for l in wrap(&line, COMMAND_COLUMNS) {
+            lines.push(if ok {
+                label(l).mono().size(12.0).boxed()
+            } else {
+                label(l).size(12.0).color(Color::hex(0xdb5c5c)).boxed()
+            });
         }
         items.push(
-            oxide_ui::vstack![
-                titled(
-                    "Environment variables",
-                    text_field("NAME=value;OTHER=value", env)
-                        .width(380.0)
-                        .boxed()
-                ),
-                label("Separated by semicolons").secondary().size(12.0),
-            ]
-            .spacing(4.0)
-            .boxed(),
+            view::vstack(lines)
+                .spacing(4.0)
+                .padding(10.0)
+                .frame(Some(FORM_W), None)
+                .background(Color::hex(0x313338))
+                .rounded(6.0)
+                .boxed(),
         );
-        view::vstack(items).spacing(14.0).padding(16.0)
+        view::vstack(items).spacing(12.0).padding(20.0)
     }
 }
 
-// ── The list (imperative) ───────────────────────────────────────────────
+/// The command line's characters per line (12 px monospace in the box).
+const COMMAND_COLUMNS: usize = 72;
+
+/// `text` in lines of at most `width` characters, broken at spaces (a
+/// longer word gets a line of its own, unbroken).
+fn wrap(text: &str, width: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for word in text.split(' ') {
+        let len = cur.chars().count();
+        if len > 0 && len + 1 + word.chars().count() > width {
+            lines.push(std::mem::take(&mut cur));
+        }
+        if !cur.is_empty() {
+            cur.push(' ');
+        }
+        cur.push_str(word);
+    }
+    lines.push(cur);
+    lines
+}
+
+// ── The tree (imperative) ───────────────────────────────────────────────
 
 const ROW: f32 = 24.0;
 
-/// A list row: a type's heading, or a configuration (its draft index).
+/// A row: a type's group (its id), or a configuration (its draft index).
 #[derive(Clone, Debug, PartialEq)]
-struct ListRow {
+enum Item {
+    Group(&'static str),
+    Config(usize),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct TreeRow {
+    item: Item,
     label: String,
     icon: Option<Icon>,
-    index: Option<usize>,
+    /// A group: open.
+    open: bool,
+    /// Temporary (dimmed) or of an unknown type.
     muted: bool,
 }
 
-struct ConfigList {
-    rows: Vec<ListRow>,
+/// What the tree tells the dialog.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum TreeEvent {
+    Select(usize),
+    /// Open or close a group (its index in `rows`).
+    Toggle(usize),
+}
+
+struct ConfigTree {
+    rows: Vec<TreeRow>,
     /// The selected configuration (draft index).
     selected: Option<usize>,
-    chosen: Rc<Cell<Option<usize>>>,
+    events: Rc<RefCell<Vec<TreeEvent>>>,
     shaped: Vec<Option<(f32, ShapedLine)>>,
 }
 
-impl ConfigList {
-    fn set_rows(&mut self, rows: Vec<ListRow>) {
+impl ConfigTree {
+    fn set_rows(&mut self, rows: Vec<TreeRow>) {
         self.shaped = vec![None; rows.len()];
         self.rows = rows;
     }
 
-    fn row_of(&self, index: usize) -> Option<usize> {
-        self.rows.iter().position(|r| r.index == Some(index))
+    fn selected_row(&self) -> Option<usize> {
+        let s = self.selected?;
+        self.rows.iter().position(|r| r.item == Item::Config(s))
     }
 
-    fn step(&mut self, down: bool) -> Option<usize> {
-        let at = self.selected.and_then(|s| self.row_of(s));
-        let picks: Vec<usize> = (0..self.rows.len())
-            .filter(|&i| self.rows[i].index.is_some())
+    /// The configuration in the row after (or before) the selected one.
+    fn step(&self, down: bool) -> Option<usize> {
+        let at = self.selected_row();
+        let picks: Vec<(usize, usize)> = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter_map(|(i, r)| match r.item {
+                Item::Config(c) => Some((i, c)),
+                Item::Group(_) => None,
+            })
             .collect();
-        let next = match at {
-            None => picks.first().copied(),
-            Some(r) if down => picks.iter().copied().find(|&p| p > r).or(Some(r)),
-            Some(r) => picks.iter().rev().copied().find(|&p| p < r).or(Some(r)),
-        }?;
-        self.rows[next].index
+        match at {
+            None => picks.first().map(|p| p.1),
+            Some(r) if down => picks.iter().find(|p| p.0 > r).map(|p| p.1),
+            Some(r) => picks.iter().rev().find(|p| p.0 < r).map(|p| p.1),
+        }
     }
 }
 
-impl Widget for ConfigList {
+impl Widget for ConfigTree {
     fn style(&self) -> Style {
         Style {
-            flex_grow: 1.0,
             size: oxide_ui::kit::taffy::Size {
                 width: Dimension::percent(1.0),
                 height: Dimension::auto(),
             },
             ..Default::default()
         }
+    }
+
+    fn measure(&mut self, _cx: &mut oxide_ui::kit::MeasureCx, _w: Option<f32>) -> (f32, f32) {
+        (100.0, self.rows.len() as f32 * ROW)
     }
 
     fn accepts_focus(&self) -> bool {
@@ -246,10 +407,7 @@ impl Widget for ConfigList {
         let focused = cx.is_focused();
         for (i, row) in self.rows.iter().enumerate() {
             let y = b.y + i as f32 * ROW;
-            if y > b.y + b.h {
-                break;
-            }
-            if row.index.is_some() && row.index == self.selected {
+            if Some(i) == self.selected_row() {
                 let c = if focused {
                     theme::SELECTION
                 } else {
@@ -259,11 +417,24 @@ impl Widget for ConfigList {
                     Quad::fill(Rect::new(b.x + 4.0, y + 1.0, b.w - 8.0, ROW - 2.0), c).rounded(4.0),
                 );
             }
-            let indent = if row.index.is_some() { 28.0 } else { 8.0 };
-            let mut x = b.x + indent;
+            let mut x = b.x + 8.0;
+            match row.item {
+                Item::Group(_) => {
+                    let chevron = if row.open {
+                        oxide_ui::icons::chevron_down()
+                    } else {
+                        oxide_ui::icons::chevron_right()
+                    };
+                    cx.text
+                        .paint_icon(cx.scene, chevron, (x, y + (ROW - 16.0) / 2.0), 16.0, 0.8);
+                    x += 18.0;
+                }
+                Item::Config(_) => x += 36.0,
+            }
             if let Some(icon) = &row.icon {
+                let o = if row.muted { 0.6 } else { 1.0 };
                 cx.text
-                    .paint_icon(cx.scene, icon, (x, y + (ROW - 16.0) / 2.0), 16.0, 1.0);
+                    .paint_icon(cx.scene, icon, (x, y + (ROW - 16.0) / 2.0), 16.0, o);
                 x += 22.0;
             }
             let line = match &self.shaped[i] {
@@ -281,7 +452,7 @@ impl Widget for ConfigList {
                     l
                 }
             };
-            cx.scene.push_clip(Rect::new(b.x, y, b.w - 6.0, ROW));
+            cx.scene.push_clip(Rect::new(b.x, y, b.w - 8.0, ROW));
             cx.text
                 .paint_line(cx.scene, &line, (x, y + (ROW - line.height / s) / 2.0));
             cx.scene.pop_clip();
@@ -295,10 +466,16 @@ impl Widget for ConfigList {
                 cx.focus(me);
                 let i = ((pos.1 - cx.bounds().y) / ROW).floor();
                 if i >= 0.0
-                    && let Some(index) = self.rows.get(i as usize).and_then(|r| r.index)
+                    && let Some(row) = self.rows.get(i as usize)
                 {
-                    self.selected = Some(index);
-                    self.chosen.set(Some(index));
+                    let e = match row.item {
+                        Item::Group(_) => TreeEvent::Toggle(i as usize),
+                        Item::Config(c) => {
+                            self.selected = Some(c);
+                            TreeEvent::Select(c)
+                        }
+                    };
+                    self.events.borrow_mut().push(e);
                 }
                 cx.set_needs_display();
                 true
@@ -320,9 +497,9 @@ impl Widget for ConfigList {
         } else {
             return false;
         };
-        if let Some(i) = self.step(down) {
-            self.selected = Some(i);
-            self.chosen.set(Some(i));
+        if let Some(c) = self.step(down) {
+            self.selected = Some(c);
+            self.events.borrow_mut().push(TreeEvent::Select(c));
             cx.set_needs_display();
         }
         true
@@ -340,29 +517,89 @@ impl Widget for ConfigList {
     oxide_ui::impl_as_any!();
 }
 
+/// The tree's rows: a group per type (in the types' order) with its
+/// configurations under it unless closed; configurations of types no
+/// longer contributed last.
+fn tree_rows(
+    types: &[ConfigType],
+    list: &[RunConfiguration],
+    closed: &BTreeSet<&'static str>,
+) -> Vec<TreeRow> {
+    let mut rows = Vec::new();
+    for t in types {
+        let mine: Vec<usize> = (0..list.len()).filter(|&i| list[i].kind == t.id).collect();
+        if mine.is_empty() {
+            continue;
+        }
+        let open = !closed.contains(t.id);
+        rows.push(TreeRow {
+            item: Item::Group(t.id),
+            label: t.name.to_string(),
+            icon: t.icon.clone(),
+            open,
+            muted: false,
+        });
+        if !open {
+            continue;
+        }
+        for i in mine {
+            let c = &list[i];
+            rows.push(TreeRow {
+                item: Item::Config(i),
+                label: if c.name.is_empty() {
+                    "Unnamed".into()
+                } else {
+                    c.name.clone()
+                },
+                icon: t.icon.clone(),
+                open: false,
+                muted: c.temporary,
+            });
+        }
+    }
+    for (i, c) in list.iter().enumerate() {
+        if !types.iter().any(|t| t.id == c.kind) {
+            rows.push(TreeRow {
+                item: Item::Config(i),
+                label: format!("{} ({}: unknown type)", c.name, c.kind),
+                icon: None,
+                open: false,
+                muted: true,
+            });
+        }
+    }
+    rows
+}
+
 // ── The dialog ──────────────────────────────────────────────────────────
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Tool {
-    Add,
-    Remove,
-    Copy,
-}
+const ADD: usize = 0;
+const REMOVE: usize = 1;
+const COPY: usize = 2;
+const UP: usize = 3;
+const DOWN: usize = 4;
 
 struct Open {
     overlay: WidgetId,
-    list: WidgetId,
-    title: WidgetId,
+    tree: WidgetId,
+    bar: WidgetId,
     doc: WidgetId,
-    add: WidgetId,
+    apply: WidgetId,
+    debug: WidgetId,
+    run: WidgetId,
     form: Option<Hosted<Form>>,
-    shown: Option<usize>,
-    rows: Vec<ListRow>,
-    chosen: Rc<Cell<Option<usize>>>,
-    tools: Rc<RefCell<Vec<Tool>>>,
-    outcome: Rc<Cell<Option<Outcome>>>,
+    /// The draft index and type the form shows.
+    shown: Option<(usize, String)>,
+    rows: Vec<TreeRow>,
+    closed: BTreeSet<&'static str>,
+    events: Rc<RefCell<Vec<TreeEvent>>>,
+    tools: Rc<RefCell<Vec<usize>>>,
+    outcome: Rc<Cell<Option<settings_dialog::Outcome>>>,
+    footer: Rc<Cell<Option<Outcome>>>,
     draft: Shared,
-    types: Rc<Vec<ConfigType>>,
+    /// The list as last applied (Apply is enabled when it differs).
+    applied: Vec<RunConfiguration>,
+    cx: Context,
     add_menu: Choices<&'static str>,
 }
 
@@ -371,60 +608,50 @@ pub struct RunConfigsDialog {
     open: Option<Open>,
 }
 
-/// The list's rows: a heading per type (in the types' order) with its
-/// configurations under it.
-fn list_rows(types: &[ConfigType], list: &[RunConfiguration]) -> Vec<ListRow> {
-    let mut rows = Vec::new();
-    for t in types {
-        let mine: Vec<usize> = (0..list.len()).filter(|&i| list[i].kind == t.id).collect();
-        if mine.is_empty() {
-            continue;
-        }
-        rows.push(ListRow {
-            label: t.name.to_string(),
-            icon: t.icon.clone(),
-            index: None,
-            muted: false,
-        });
-        for i in mine {
-            let c = &list[i];
-            rows.push(ListRow {
-                label: if c.name.is_empty() {
-                    "Unnamed".into()
-                } else {
-                    c.name.clone()
-                },
-                icon: t.icon.clone(),
-                index: Some(i),
-                muted: c.temporary,
-            });
-        }
+fn fill(dir: FlexDirection) -> Style {
+    Style {
+        flex_direction: dir,
+        flex_grow: 1.0,
+        min_size: oxide_ui::kit::taffy::Size {
+            width: LengthPercentageAuto::length(0.0),
+            height: LengthPercentageAuto::length(0.0),
+        },
+        ..Default::default()
     }
-    // Configurations of types no longer contributed (a profile gone).
-    for (i, c) in list.iter().enumerate() {
-        if !types.iter().any(|t| t.id == c.kind) {
-            rows.push(ListRow {
-                label: format!("{} ({}: unknown type)", c.name, c.kind),
-                icon: None,
-                index: Some(i),
-                muted: true,
-            });
-        }
-    }
-    rows
+}
+
+/// A one-pixel line between parts of the dialog.
+fn hairline(tree: &mut WidgetTree, parent: WidgetId, vertical: bool) {
+    let (w, h) = if vertical {
+        (Dimension::length(1.0), Dimension::percent(1.0))
+    } else {
+        (Dimension::percent(1.0), Dimension::length(1.0))
+    };
+    tree.add_child(
+        parent,
+        Panel::new(Style {
+            flex_shrink: 0.0,
+            size: oxide_ui::kit::taffy::Size {
+                width: w,
+                height: h,
+            },
+            ..Default::default()
+        })
+        .background(Color::hex(0x393b40)),
+    );
 }
 
 impl RunConfigsDialog {
-    /// Open it with a draft of `list`, `selected` selected.
+    /// Open it with a draft of `configs`' list, its selection selected;
+    /// `adapters`: (language, adapter id) for the Debug adapter field.
     pub fn show(
         &mut self,
         tree: &mut WidgetTree,
-        list: &[RunConfiguration],
-        selected: Option<&str>,
-        types: Rc<Vec<ConfigType>>,
+        configs: &RunConfigs,
+        adapters: Vec<(&'static str, &'static str)>,
     ) {
         self.close(tree);
-        let outcome: Rc<Cell<Option<Outcome>>> = Rc::default();
+        let outcome: Rc<Cell<Option<settings_dialog::Outcome>>> = Rc::default();
         let overlay = tree.show_overlay(
             Scrim {
                 outcome: outcome.clone(),
@@ -445,101 +672,103 @@ impl RunConfigsDialog {
                 flex_direction: FlexDirection::Column,
                 size: oxide_ui::kit::taffy::Size {
                     width: Dimension::length(900.0),
-                    height: Dimension::length(580.0),
+                    height: Dimension::length(620.0),
                 },
                 ..Default::default()
             }),
         );
-        let fill = |dir: FlexDirection| Style {
-            flex_direction: dir,
-            flex_grow: 1.0,
-            min_size: oxide_ui::kit::taffy::Size {
-                width: LengthPercentageAuto::length(0.0),
-                height: LengthPercentageAuto::length(0.0),
-            },
-            ..Default::default()
-        };
+        // The title.
+        let title = tree.add_child(
+            frame,
+            Panel::new(Style {
+                flex_direction: FlexDirection::Row,
+                flex_shrink: 0.0,
+                align_items: AlignItems::CENTER,
+                justify_content: JustifyContent::CENTER,
+                size: oxide_ui::kit::taffy::Size {
+                    width: Dimension::percent(1.0),
+                    height: Dimension::length(36.0),
+                },
+                ..Default::default()
+            }),
+        );
+        tree.add_child(
+            title,
+            Label::new("Run/Debug Configurations")
+                .color(theme::UI_TEXT)
+                .text_style(oxide_render::TextStyle {
+                    weight: 600.0,
+                    ..ui_style(13.0)
+                }),
+        );
+        hairline(tree, frame, false);
         let body = tree.add_child(frame, Panel::new(fill(FlexDirection::Row)));
-        let pad = LengthPercentage::length(10.0);
+        // The left: toolbar over the tree.
         let left = tree.add_child(
             body,
             Panel::new(Style {
                 flex_direction: FlexDirection::Column,
                 flex_shrink: 0.0,
                 gap: oxide_ui::kit::taffy::Size {
-                    width: pad,
-                    height: pad,
+                    width: LengthPercentage::length(0.0),
+                    height: LengthPercentage::length(6.0),
                 },
                 padding: oxide_ui::kit::taffy::Rect {
-                    left: pad,
-                    right: pad,
-                    top: pad,
-                    bottom: pad,
+                    left: LengthPercentage::length(6.0),
+                    right: LengthPercentage::length(6.0),
+                    top: LengthPercentage::length(6.0),
+                    bottom: LengthPercentage::length(6.0),
                 },
                 size: oxide_ui::kit::taffy::Size {
                     width: Dimension::length(270.0),
                     height: Dimension::percent(1.0),
                 },
                 ..Default::default()
-            })
-            .background(theme::POPUP),
-        );
-        let bar = tree.add_child(
-            left,
-            Panel::new(Style {
-                flex_direction: FlexDirection::Row,
-                flex_shrink: 0.0,
-                gap: oxide_ui::kit::taffy::Size {
-                    width: LengthPercentage::length(4.0),
-                    height: LengthPercentage::length(0.0),
-                },
-                ..Default::default()
             }),
         );
-        let tools: Rc<RefCell<Vec<Tool>>> = Rc::default();
-        let mut add = None;
-        for (title, tool) in [("+", Tool::Add), ("−", Tool::Remove), ("Copy", Tool::Copy)] {
-            let t = tools.clone();
-            let id = tree.add_child(
-                bar,
-                Button::new(title).on_click(move |_| t.borrow_mut().push(tool)),
-            );
-            if tool == Tool::Add {
-                add = Some(id);
-            }
-        }
-        let chosen: Rc<Cell<Option<usize>>> = Rc::default();
-        let (_, list_doc) = scroll_view(tree, left, fill(FlexDirection::Column));
-        let list_id = tree.add_child(
-            list_doc,
-            ConfigList {
+        let tools: Rc<RefCell<Vec<usize>>> = Rc::default();
+        let t = tools.clone();
+        let bar = tree.add_child(
+            left,
+            IconBar::new(vec![
+                (
+                    oxide_ui::icons::general_add().clone(),
+                    "Add New Configuration".into(),
+                ),
+                (
+                    oxide_ui::icons::general_remove().clone(),
+                    "Remove Configuration".into(),
+                ),
+                (
+                    oxide_ui::icons::general_copy().clone(),
+                    "Copy Configuration".into(),
+                ),
+                (oxide_ui::icons::general_move_up().clone(), "Move Up".into()),
+                (
+                    oxide_ui::icons::general_move_down().clone(),
+                    "Move Down".into(),
+                ),
+            ])
+            .on_click(move |_, i| t.borrow_mut().push(i)),
+        );
+        let events: Rc<RefCell<Vec<TreeEvent>>> = Rc::default();
+        let (_, tree_doc) = scroll_view(tree, left, fill(FlexDirection::Column));
+        let tree_id = tree.add_child(
+            tree_doc,
+            ConfigTree {
                 rows: Vec::new(),
                 selected: None,
-                chosen: chosen.clone(),
+                events: events.clone(),
                 shaped: Vec::new(),
             },
         );
-        let right = tree.add_child(
-            body,
-            Panel::new(fill(FlexDirection::Column)).background(theme::BG),
-        );
-        let title = tree.add_child(
-            right,
-            Label::new("")
-                .size(15.0)
-                .color(theme::UI_TEXT)
-                .with_style(Style {
-                    margin: oxide_ui::kit::taffy::Rect {
-                        left: LengthPercentageAuto::length(16.0),
-                        right: LengthPercentageAuto::length(16.0),
-                        top: LengthPercentageAuto::length(14.0),
-                        bottom: LengthPercentageAuto::length(0.0),
-                    },
-                    ..Default::default()
-                }),
-        );
-        let host = tree.add_child(right, Panel::new(fill(FlexDirection::Column)));
-        let (_, doc) = scroll_view(tree, host, Style::default());
+        hairline(tree, body, true);
+        // The right: the form.
+        let right = tree.add_child(body, Panel::new(fill(FlexDirection::Column)));
+        let (_, doc) = scroll_view(tree, right, Style::default());
+        hairline(tree, frame, false);
+        // The footer: Run and Debug, then Cancel, Apply, OK.
+        let pad = LengthPercentage::length(12.0);
         let footer = tree.add_child(
             frame,
             Panel::new(Style {
@@ -559,6 +788,21 @@ impl RunConfigsDialog {
                 ..Default::default()
             }),
         );
+        let footer_cell: Rc<Cell<Option<Outcome>>> = Rc::default();
+        let button_to = |tree: &mut WidgetTree, b: Button, o: Outcome| {
+            let f = footer_cell.clone();
+            tree.add_child(footer, b.on_click(move |_| f.set(Some(o))))
+        };
+        let run = button_to(
+            tree,
+            Button::new("Run").icon(oxide_ui::icons::run_run().clone()),
+            Outcome::Run,
+        );
+        let debug = button_to(
+            tree,
+            Button::new("Debug").icon(oxide_ui::icons::run_debug().clone()),
+            Outcome::Debug,
+        );
         tree.add_child(
             footer,
             Panel::new(Style {
@@ -566,43 +810,49 @@ impl RunConfigsDialog {
                 ..Default::default()
             }),
         );
-        for (name, which, default) in [
-            ("Cancel", Outcome::Cancel, false),
-            ("Apply", Outcome::Apply, false),
-            ("OK", Outcome::Ok, true),
-        ] {
-            let o = outcome.clone();
-            let mut b = Button::new(name).on_click(move |_| o.set(Some(which)));
-            if default {
-                b = b.default_button();
-            }
-            tree.add_child(footer, b);
+        button_to(tree, Button::new("Cancel"), Outcome::Cancel);
+        let apply = button_to(tree, Button::new("Apply"), Outcome::Apply);
+        button_to(tree, Button::new("OK").default_button(), Outcome::Ok);
+        // Every field present, so nothing differs until edited.
+        let mut list = configs.list.clone();
+        for c in &mut list {
+            configs.complete(c);
         }
         let draft = Draft {
-            list: list.to_vec(),
             original: list.iter().map(|c| Some(c.name.clone())).collect(),
-            selected: selected
-                .and_then(|n| list.iter().position(|c| c.name == n))
+            selected: configs
+                .selected
+                .as_ref()
+                .and_then(|n| list.iter().position(|c| &c.name == n))
                 .or((!list.is_empty()).then_some(0)),
+            list: list.clone(),
         };
-        tree.set_focus(Some(list_id));
+        tree.set_focus(Some(tree_id));
         self.open = Some(Open {
             overlay,
-            list: list_id,
-            title,
+            tree: tree_id,
+            bar,
             doc,
-            add: add.expect("an Add button"),
+            apply,
+            debug,
+            run,
             form: None,
             shown: None,
             rows: Vec::new(),
-            chosen,
+            closed: BTreeSet::new(),
+            events,
             tools,
             outcome,
+            footer: footer_cell,
             draft: Shared(Rc::new(RefCell::new(draft))),
-            types,
+            applied: list,
+            cx: Context {
+                types: configs.types.clone(),
+                root: configs.root.clone(),
+                adapters: Rc::new(adapters),
+            },
             add_menu: Choices::default(),
         });
-        // The list and the form straight away.
         self.poll(tree);
     }
 
@@ -611,19 +861,23 @@ impl RunConfigsDialog {
         self.open.as_ref().map(|o| o.draft.0.borrow().clone())
     }
 
-    /// Each frame: Add/Remove/Copy, the list and the form; returns how it
-    /// ended (once).
+    /// Applied: Apply compares with this from now on.
+    pub fn applied(&mut self) {
+        if let Some(o) = &mut self.open {
+            o.applied = o.draft.0.borrow().list.clone();
+        }
+    }
+
+    /// Each frame: the toolbar, the tree and the form; returns how it ended
+    /// (once).
     pub fn poll(&mut self, tree: &mut WidgetTree) -> Option<Outcome> {
         let o = self.open.as_mut()?;
-        // Add, Remove, Copy.
-        let tools: Vec<Tool> = o.tools.borrow_mut().drain(..).collect();
+        let tools: Vec<usize> = o.tools.borrow_mut().drain(..).collect();
         for t in tools {
-            let mut d = o.draft.0.borrow_mut();
-            match t {
-                Tool::Add => {
-                    let anchor = tree.frame(o.add);
-                    let rows = o
-                        .types
+            if t == ADD {
+                let anchor = tree.frame(o.bar);
+                let rows =
+                    o.cx.types
                         .iter()
                         .map(|t| {
                             (
@@ -636,116 +890,161 @@ impl RunConfigsDialog {
                             )
                         })
                         .collect();
-                    drop(d);
-                    o.add_menu
-                        .show_items(tree, anchor, rows, Some(0), Placement::Below);
+                let anchor = Rect::new(anchor.x, anchor.y, 26.0, anchor.h);
+                o.add_menu
+                    .show_items(tree, anchor, rows, Some(0), Placement::Below);
+                continue;
+            }
+            let mut d = o.draft.0.borrow_mut();
+            let Some(i) = d.selected.filter(|&i| i < d.list.len()) else {
+                continue;
+            };
+            match t {
+                REMOVE => {
+                    d.list.remove(i);
+                    d.original.remove(i);
+                    d.selected = (!d.list.is_empty()).then(|| i.min(d.list.len() - 1));
+                    o.shown = None;
                 }
-                Tool::Remove => {
-                    if let Some(i) = d.selected.filter(|&i| i < d.list.len()) {
-                        d.list.remove(i);
-                        d.original.remove(i);
-                        d.selected = if d.list.is_empty() {
-                            None
-                        } else {
-                            Some(i.min(d.list.len() - 1))
-                        };
+                COPY => {
+                    let mut c = d.list[i].clone();
+                    c.name = unique(&d.list, &c.name);
+                    c.temporary = false;
+                    d.list.insert(i + 1, c);
+                    d.original.insert(i + 1, None);
+                    d.selected = Some(i + 1);
+                }
+                UP | DOWN => {
+                    // Within its type's group: past the next one of its type.
+                    let kind = d.list[i].kind.clone();
+                    let other = if t == UP {
+                        (0..i).rev().find(|&j| d.list[j].kind == kind)
+                    } else {
+                        (i + 1..d.list.len()).find(|&j| d.list[j].kind == kind)
+                    };
+                    if let Some(j) = other {
+                        d.list.swap(i, j);
+                        d.original.swap(i, j);
+                        d.selected = Some(j);
                         o.shown = None;
                     }
                 }
-                Tool::Copy => {
-                    if let Some(i) = d.selected.filter(|&i| i < d.list.len()) {
-                        let mut c = d.list[i].clone();
-                        c.name = unique(&d.list, &c.name);
-                        c.temporary = false;
-                        d.list.insert(i + 1, c);
-                        d.original.insert(i + 1, None);
-                        d.selected = Some(i + 1);
-                    }
-                }
+                _ => {}
             }
         }
         if let Some(id) = o.add_menu.chosen(tree)
-            && let Some(t) = o.types.iter().find(|t| t.id == id)
+            && let Some(t) = o.cx.types.iter().find(|t| t.id == id)
         {
             let mut d = o.draft.0.borrow_mut();
             let name = unique(&d.list, "Unnamed");
-            d.list.push(RunConfiguration {
+            let mut c = RunConfiguration {
                 name,
                 kind: t.id.to_string(),
                 values: t.defaults(),
                 env: String::new(),
                 shared: false,
                 temporary: false,
-            });
+            };
+            if t.debug.is_some() {
+                c.values.insert(ADAPTER.to_string(), String::new());
+            }
+            d.list.push(c);
             d.original.push(None);
             d.selected = Some(d.list.len() - 1);
+            o.closed.remove(t.id);
         }
-        if let Some(i) = o.chosen.take() {
-            o.draft.0.borrow_mut().selected = Some(i);
+        let events: Vec<TreeEvent> = o.events.borrow_mut().drain(..).collect();
+        for e in events {
+            match e {
+                TreeEvent::Select(i) => o.draft.0.borrow_mut().selected = Some(i),
+                TreeEvent::Toggle(r) => {
+                    if let Some(Item::Group(id)) = o.rows.get(r).map(|r| r.item.clone())
+                        && !o.closed.remove(id)
+                    {
+                        o.closed.insert(id);
+                    }
+                }
+            }
         }
-        // The list follows the draft (names, order, temporary ones).
+        // The tree follows the draft (names, order, groups).
         let (rows, selected) = {
             let d = o.draft.0.borrow();
-            (list_rows(&o.types, &d.list), d.selected)
+            (tree_rows(&o.cx.types, &d.list, &o.closed), d.selected)
         };
         if rows != o.rows {
             o.rows = rows.clone();
-            if let Some(l) = tree.get_mut::<ConfigList>(o.list) {
+            if let Some(l) = tree.get_mut::<ConfigTree>(o.tree) {
                 l.set_rows(rows);
             }
             tree.set_needs_layout();
         }
-        if let Some(l) = tree.get_mut_quiet::<ConfigList>(o.list)
+        if let Some(l) = tree.get_mut_quiet::<ConfigTree>(o.tree)
             && l.selected != selected
         {
             l.selected = selected;
-            let f = tree.frame(o.list);
+            let f = tree.frame(o.tree);
             tree.invalidate(f);
         }
         // The form, rebuilt when another configuration is selected.
-        if selected != o.shown {
-            o.shown = selected;
+        let want = selected.and_then(|i| {
+            let d = o.draft.0.borrow();
+            d.list.get(i).map(|c| (i, c.kind.clone()))
+        });
+        if want != o.shown {
+            o.shown = want.clone();
             if let Some(f) = o.form.take() {
                 f.remove(tree);
             }
-            let kind = selected.and_then(|i| {
-                let d = o.draft.0.borrow();
-                let k = d.list.get(i)?.kind.clone();
-                o.types.iter().find(|t| t.id == k)
-            });
-            if let (Some(i), Some(t)) = (selected, kind) {
+            if let Some((i, _)) = want {
                 o.form = Some(view::host(
                     tree,
                     o.doc,
                     Form {
                         draft: o.draft.clone(),
                         index: i,
-                        fields: t.fields.clone(),
-                        type_name: t.name,
+                        cx: o.cx.clone(),
                     },
                 ));
             }
             tree.set_needs_layout();
         }
-        let heading = {
+        // The buttons: Apply once something changed; Run and Debug with a
+        // configuration selected (Debug when it can be).
+        let (changed, can_run, can_debug, any) = {
             let d = o.draft.0.borrow();
-            match selected.and_then(|i| d.list.get(i)) {
-                Some(c) if c.name.is_empty() => "Unnamed".to_string(),
-                Some(c) => c.name.clone(),
-                None if d.list.is_empty() => {
-                    "No configurations: add one with +, or use a ▶ in the gutter".into()
-                }
-                None => String::new(),
-            }
+            let current = selected.and_then(|i| d.list.get(i));
+            let kind = current.and_then(|c| o.cx.types.iter().find(|t| t.id == c.kind));
+            (
+                d.list != o.applied,
+                kind.is_some(),
+                kind.is_some_and(|t| t.debug.is_some()),
+                current.is_some(),
+            )
         };
-        if tree
-            .get_mut_quiet::<Label>(o.title)
-            .is_some_and(|l| l.text() != heading)
-            && let Some(l) = tree.get_mut::<Label>(o.title)
-        {
-            l.set_text(heading);
+        for (id, on) in [(o.apply, changed), (o.run, can_run), (o.debug, can_debug)] {
+            if tree
+                .get_mut_quiet::<Button>(id)
+                .is_some_and(|b| b.set_enabled(on))
+            {
+                let f = tree.frame(id);
+                tree.invalidate(f);
+            }
         }
-        o.outcome.take()
+        if let Some(b) = tree.get_mut_quiet::<IconBar>(o.bar) {
+            let mut rects = Vec::new();
+            for i in [REMOVE, COPY, UP, DOWN] {
+                rects.extend(b.set_enabled(i, any));
+            }
+            for r in rects {
+                tree.invalidate(r);
+            }
+        }
+        // Escape and Enter come through the scrim; the buttons directly.
+        let scrim = o.outcome.take().map(|s| match s {
+            settings_dialog::Outcome::Cancel => Outcome::Cancel,
+            _ => Outcome::Ok,
+        });
+        o.footer.take().or(scrim)
     }
 
     pub fn close(&mut self, tree: &mut WidgetTree) {
@@ -800,26 +1099,42 @@ mod tests {
     }
 
     #[test]
-    fn the_list_groups_by_type_and_names_are_tidied() {
+    fn the_command_line_wraps_at_spaces() {
+        assert_eq!(wrap("tool run --lib", 72), ["tool run --lib"]);
+        assert_eq!(
+            wrap("tool run --package app -- x", 12),
+            ["tool run", "--package", "app -- x"]
+        );
+        assert_eq!(wrap("a verylongword b", 4), ["a", "verylongword", "b"]);
+    }
+
+    #[test]
+    fn the_tree_groups_by_type_closes_groups_and_names_are_tidied() {
         let types = vec![program_type()];
         let list = vec![
             config("a", "program", false),
             config("gone", "old", false),
             config("t", "program", true),
         ];
-        let rows = list_rows(&types, &list);
-        let labels: Vec<(&str, Option<usize>, bool)> = rows
-            .iter()
-            .map(|r| (r.label.as_str(), r.index, r.muted))
-            .collect();
+        let labels = |closed: &BTreeSet<&'static str>| -> Vec<(String, bool)> {
+            tree_rows(&types, &list, closed)
+                .into_iter()
+                .map(|r| (r.label, r.muted))
+                .collect()
+        };
         assert_eq!(
-            labels,
+            labels(&BTreeSet::new()),
             [
-                ("Program", None, false),
-                ("a", Some(0), false),
-                ("t", Some(2), true),
-                ("gone (old: unknown type)", Some(1), true),
+                ("Program".to_string(), false),
+                ("a".into(), false),
+                ("t".into(), true),
+                ("gone (old: unknown type)".into(), true),
             ]
+        );
+        assert_eq!(
+            labels(&BTreeSet::from(["program"])).len(),
+            2,
+            "a closed group hides its configurations"
         );
         let mut l = vec![
             config("x", "program", false),
@@ -832,25 +1147,30 @@ mod tests {
     }
 
     #[test]
-    fn the_dialog_adds_copies_removes_and_edits_into_the_draft() {
+    fn the_dialog_edits_a_draft_and_apply_follows_changes() {
         let mut tree = WidgetTree::new();
         let root = tree.add(Panel::new(Style::default()));
         tree.set_root(root);
         let mut text = oxide_render::TextSystem::new();
-        let types = Rc::new(vec![program_type()]);
+        let configs = RunConfigs {
+            list: vec![
+                config("Serve", "program", false),
+                config("Other", "program", false),
+            ],
+            selected: Some("Serve".into()),
+            types: Rc::new(vec![program_type()]),
+            root: PathBuf::from("/p"),
+        };
         let mut d = RunConfigsDialog::default();
-        d.show(
-            &mut tree,
-            &[config("Serve", "program", false)],
-            Some("Serve"),
-            types,
-        );
+        d.show(&mut tree, &configs, Vec::new());
         tree.layout((1200.0, 800.0), 1.0, &mut text);
         view::flush(&mut tree);
-        assert_eq!(d.draft().unwrap().selected, Some(0));
-        // Copy, then remove the copy.
-        d.open.as_ref().unwrap().tools.borrow_mut().push(Tool::Copy);
         d.poll(&mut tree);
+        let o = d.open.as_ref().unwrap();
+        let apply_enabled =
+            |tree: &mut WidgetTree, id| tree.get_mut_quiet::<Button>(id).unwrap().is_enabled();
+        let apply = o.apply;
+        assert!(!apply_enabled(&mut tree, apply), "nothing changed yet");
         let names = |d: &RunConfigsDialog| -> Vec<String> {
             d.draft()
                 .unwrap()
@@ -859,26 +1179,21 @@ mod tests {
                 .map(|c| c.name.clone())
                 .collect()
         };
-        assert_eq!(names(&d), ["Serve", "Serve (2)"]);
-        assert_eq!(d.draft().unwrap().original, [Some("Serve".into()), None]);
-        d.open
-            .as_ref()
-            .unwrap()
-            .tools
-            .borrow_mut()
-            .push(Tool::Remove);
+        // Copy, move it down past Other, remove it.
+        d.open.as_ref().unwrap().tools.borrow_mut().push(COPY);
         d.poll(&mut tree);
-        assert_eq!(names(&d), ["Serve"]);
-        // The form writes its defaults (and edits) into the draft.
-        tree.layout((1200.0, 800.0), 1.0, &mut text);
-        view::flush(&mut tree);
+        assert_eq!(names(&d), ["Serve", "Serve (2)", "Other"]);
+        assert!(apply_enabled(&mut tree, apply), "changed");
+        d.open.as_ref().unwrap().tools.borrow_mut().push(DOWN);
         d.poll(&mut tree);
-        let c = &d.draft().unwrap().list[0];
-        assert_eq!(c.values.get("program").map(String::as_str), Some(""));
-        assert!(c.values.contains_key("args"));
-        // Cancel.
-        d.open.as_ref().unwrap().outcome.set(Some(Outcome::Cancel));
-        assert_eq!(d.poll(&mut tree), Some(Outcome::Cancel));
+        assert_eq!(names(&d), ["Serve", "Other", "Serve (2)"]);
+        d.open.as_ref().unwrap().tools.borrow_mut().push(REMOVE);
+        d.poll(&mut tree);
+        assert_eq!(names(&d), ["Serve", "Other"]);
+        assert!(!apply_enabled(&mut tree, apply), "back as it was");
+        // The footer's Run.
+        d.open.as_ref().unwrap().footer.set(Some(Outcome::Run));
+        assert_eq!(d.poll(&mut tree), Some(Outcome::Run));
         d.close(&mut tree);
         assert!(tree.overlays().is_empty());
     }

@@ -221,6 +221,11 @@ impl Label {
         self
     }
 
+    pub fn text_style(mut self, style: TextStyle) -> Self {
+        self.text_style = style;
+        self
+    }
+
     pub fn text(&self) -> &str {
         &self.text
     }
@@ -238,6 +243,22 @@ impl Label {
     pub fn set_color(&mut self, c: Color) {
         if c != self.color {
             self.color = c;
+            self.shaped = None;
+        }
+    }
+
+    /// The text's font (family, weight…), e.g. bold or monospace.
+    pub fn set_text_style(&mut self, style: TextStyle) {
+        let t = &self.text_style;
+        if (
+            &style.family,
+            style.size,
+            style.weight,
+            style.line_height,
+            style.cell_grid,
+        ) != (&t.family, t.size, t.weight, t.line_height, t.cell_grid)
+        {
+            self.text_style = style;
             self.shaped = None;
         }
     }
@@ -292,6 +313,10 @@ pub type Callback = Box<dyn FnMut(&mut EventCx)>;
 pub struct Button {
     title: String,
     pub default: bool,
+    /// Before the title (16 px), e.g. a dialog's Run and Debug.
+    icon: Option<oxide_render::Icon>,
+    /// Disabled: dimmed, ignores clicks and keys (`set_enabled`).
+    enabled: bool,
     on_click: Option<Callback>,
     pressed: bool,
     shaped: Option<(f32, ShapedLine)>,
@@ -302,10 +327,32 @@ impl Button {
         Self {
             title: title.into(),
             default: false,
+            icon: None,
+            enabled: true,
             on_click: None,
             pressed: false,
             shaped: None,
         }
+    }
+
+    /// An icon before the title.
+    pub fn icon(mut self, icon: oxide_render::Icon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+
+    /// Enable or disable it; returns whether that changed (repaint it).
+    pub fn set_enabled(&mut self, enabled: bool) -> bool {
+        let changed = enabled != self.enabled;
+        self.enabled = enabled;
+        if !enabled {
+            self.pressed = false;
+        }
+        changed
     }
 
     /// The default button (blue, like a dialog's OK).
@@ -337,6 +384,9 @@ impl Button {
     }
 
     fn click(&mut self, cx: &mut EventCx) {
+        if !self.enabled {
+            return;
+        }
         if let Some(f) = &mut self.on_click {
             f(cx);
         }
@@ -377,12 +427,15 @@ impl Widget for Button {
             cx.scale,
         );
         // The measured size is the outer size: include the side padding.
-        (line.width / cx.scale + 2.0 * 14.0, 28.0)
+        let icon = if self.icon.is_some() { 16.0 + 6.0 } else { 0.0 };
+        (line.width / cx.scale + icon + 2.0 * 14.0, 28.0)
     }
 
     fn draw(&mut self, cx: &mut DrawCx) {
         let b = cx.bounds();
-        let (bg, border) = match (self.default, self.pressed, cx.is_hovered()) {
+        let hovered = cx.is_hovered() && self.enabled;
+        let (bg, border) = match (self.default, self.pressed, hovered) {
+            (_, _, _) if !self.enabled => (Color::hex(0x2b2d30), Color::hex(0x43454a)),
             (true, true, _) => (Color::hex(0x2b4a70), Color::hex(0x4c708c)),
             (true, false, true) => (Color::hex(0x3d6489), Color::hex(0x4c708c)),
             (true, false, false) => (Color::hex(0x365880), Color::hex(0x4c708c)),
@@ -406,9 +459,27 @@ impl Widget for Button {
             self.shaped = Some((scale, line));
         }
         let line = &self.shaped.as_ref().unwrap().1;
-        let x = b.x + (b.w - line.width / scale) / 2.0;
+        let icon_w = if self.icon.is_some() { 16.0 + 6.0 } else { 0.0 };
+        let mut x = b.x + (b.w - line.width / scale - icon_w) / 2.0;
+        let opacity = if self.enabled { 1.0 } else { 0.45 };
+        if let Some(icon) = &self.icon {
+            cx.text
+                .paint_icon(cx.scene, icon, (x, b.y + (b.h - 16.0) / 2.0), 16.0, opacity);
+            x += icon_w;
+        }
         let y = b.y + (b.h - line.height / scale) / 2.0;
-        cx.text.paint_line(cx.scene, line, (x, y));
+        if self.enabled {
+            cx.text.paint_line(cx.scene, line, (x, y));
+        } else {
+            let dim = cx.text.shape_line(
+                &self.title,
+                &[],
+                theme::TEXT_MUTED,
+                &ui_style(theme::UI_FONT_SIZE),
+                scale,
+            );
+            cx.text.paint_line(cx.scene, &dim, (x, y));
+        }
     }
 
     fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
@@ -421,11 +492,13 @@ impl Widget for Button {
                 cx.set_needs_display();
                 true
             }
+            Event::MouseDown { .. } if !self.enabled => true,
             Event::MouseDown { .. } => {
                 self.pressed = true;
                 cx.set_needs_display();
                 true
             }
+            Event::MouseDragged { .. } | Event::MouseUp { .. } if !self.enabled => true,
             Event::MouseDragged { pos } => {
                 let p = inside(cx, *pos);
                 if p != self.pressed {
@@ -476,12 +549,15 @@ impl Widget for Button {
     }
 
     fn accepts_focus(&self) -> bool {
-        true
+        self.enabled
     }
 
     fn accessibility(&mut self, cx: &mut AccessCx) {
         cx.node.set_role(accesskit::Role::Button);
         cx.node.set_label(self.title.as_str());
+        if !self.enabled {
+            cx.node.set_disabled();
+        }
         cx.node.add_action(accesskit::Action::Click);
         cx.node.add_action(accesskit::Action::Focus);
     }

@@ -57,6 +57,11 @@ icon!(vcs_fetch, "vcsFetch.svg");
 icon!(vcs_push, "vcsPush.svg");
 icon!(vcs_update, "vcsUpdate.svg");
 icon!(refresh, "refresh.svg");
+icon!(general_add, "generalAdd.svg");
+icon!(general_remove, "generalRemove.svg");
+icon!(general_copy, "generalCopy.svg");
+icon!(general_move_up, "generalMoveUp.svg");
+icon!(general_move_down, "generalMoveDown.svg");
 // The debugger (D-167): its tool window and toolbar.
 icon!(tool_window_debug, "toolWindowDebug.svg");
 icon!(run_run, "runRun.svg");

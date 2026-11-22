@@ -157,6 +157,11 @@ impl WidgetTree {
 
     // ── Hierarchy ───────────────────────────────────────────────────────
 
+    /// Whether `id` is (still) in the tree.
+    pub fn contains(&self, id: WidgetId) -> bool {
+        self.node(id).is_some()
+    }
+
     fn node(&self, id: WidgetId) -> Option<&Node> {
         let slot = self.slots.get(id.index as usize)?;
         (slot.generation == id.generation).then_some(slot.node.as_ref()?)

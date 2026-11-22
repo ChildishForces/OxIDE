@@ -13,7 +13,7 @@ use oxide_render::Color;
 use taffy::{AlignItems, Dimension, FlexDirection, LengthPercentage, Style};
 
 use super::{AnyView, BuildCx, State, View, ViewSeq};
-use crate::kit::widgets::{Button, Label, Panel, TextField, Toggle};
+use crate::kit::widgets::{Button, Label, Panel, PopUpButton, TextField, Toggle};
 use crate::kit::{Action, Widget, WidgetId};
 use crate::theme;
 
@@ -25,6 +25,8 @@ pub struct LabelView {
     color: Color,
     size: f32,
     width: Option<f32>,
+    bold: bool,
+    mono: bool,
 }
 
 /// Static text.
@@ -34,6 +36,8 @@ pub fn label(text: impl Into<String>) -> LabelView {
         color: theme::TEXT,
         size: theme::UI_FONT_SIZE,
         width: None,
+        bold: false,
+        mono: false,
     }
 }
 
@@ -51,6 +55,29 @@ impl LabelView {
     /// Secondary text (`.foregroundStyle(.secondary)`).
     pub fn secondary(self) -> Self {
         self.color(theme::TEXT_MUTED)
+    }
+
+    /// Semibold, e.g. a form's section heading.
+    pub fn bold(mut self) -> Self {
+        self.bold = true;
+        self
+    }
+
+    /// The monospace font, e.g. a command line.
+    pub fn mono(mut self) -> Self {
+        self.mono = true;
+        self
+    }
+
+    fn text_style(&self) -> oxide_render::TextStyle {
+        let mut s = crate::kit::widgets::ui_style(self.size);
+        if self.mono {
+            s.family = std::borrow::Cow::Borrowed(theme::MONO_FONT);
+        }
+        if self.bold {
+            s.weight = 600.0;
+        }
+        s
     }
 
     /// A fixed width (`.frame(width:)`), e.g. to line up a form's labels.
@@ -83,7 +110,8 @@ impl View for LabelView {
             Label::new(self.text.clone())
                 .color(self.color)
                 .size(self.size)
-                .with_style(label_style(self.width)),
+                .with_style(label_style(self.width))
+                .text_style(self.text_style()),
         )
     }
 
@@ -94,6 +122,7 @@ impl View for LabelView {
             l.set_text(self.text.clone());
             l.set_color(self.color);
             l.set_size(self.size);
+            l.set_text_style(self.text_style());
             if self.width != prev.width {
                 l.style = label_style(self.width);
             }
@@ -477,6 +506,84 @@ impl<W: Widget, F: Fn() -> W + 'static> View for Embed<W, F> {
     }
 
     fn rebuild(&self, _prev: &Self, _id: &mut WidgetId, cx: &mut BuildCx) {
+        cx.skip();
+    }
+
+    fn teardown(&self, _id: &mut WidgetId) {}
+}
+
+// ── picker ──────────────────────────────────────────────────────────────
+
+/// A pop-up button bound to `value`: the options are (value, title).
+#[derive(Clone, PartialEq)]
+pub struct PickerView {
+    options: Vec<(String, String)>,
+    value: State<String>,
+    width: Option<f32>,
+}
+
+/// A choice from a list, as a pop-up button (`Picker` with the menu
+/// style); a value not in `options` shows the first.
+pub fn picker(options: Vec<(String, String)>, value: State<String>) -> PickerView {
+    PickerView {
+        options,
+        value,
+        width: None,
+    }
+}
+
+impl PickerView {
+    pub fn width(mut self, w: f32) -> Self {
+        self.width = Some(w);
+        self
+    }
+
+    fn index(&self) -> usize {
+        let v = self.value.get();
+        self.options.iter().position(|(o, _)| *o == v).unwrap_or(0)
+    }
+}
+
+impl View for PickerView {
+    type State = WidgetId;
+
+    fn build(&self, cx: &mut BuildCx) -> WidgetId {
+        let (value, values) = (
+            self.value,
+            self.options
+                .iter()
+                .map(|(v, _)| v.clone())
+                .collect::<Vec<_>>(),
+        );
+        let mut p = PopUpButton::new(
+            self.options.iter().map(|(_, t)| t.clone()).collect(),
+            self.index(),
+        )
+        .on_change(move |_, i| {
+            if let Some(v) = values.get(i) {
+                value.set(v.clone());
+            }
+        });
+        if let Some(w) = self.width {
+            p = p.width(w);
+        }
+        cx.insert(p)
+    }
+
+    fn rebuild(&self, prev: &Self, id: &mut WidgetId, cx: &mut BuildCx) {
+        let i = self.index();
+        let differs = cx
+            .tree
+            .get_mut_quiet::<PopUpButton>(*id)
+            .is_some_and(|p| p.selected() != i);
+        if (differs || self.options != prev.options)
+            && let Some(p) = cx.tree.get_mut::<PopUpButton>(*id)
+        {
+            if self.options != prev.options {
+                p.set_options(self.options.iter().map(|(_, t)| t.clone()).collect());
+            }
+            p.set_selected(i);
+        }
         cx.skip();
     }
 

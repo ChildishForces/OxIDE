@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use oxide_workbench::language::{Runnable, RunnableKind};
 use oxide_workbench::profile::{DebugPlan, RunConfig};
 use oxide_workbench::run_configs::{
-    ConfigField, ConfigType, FieldKind, Values, folder, join_args, split_args,
+    CWD, ConfigField, ConfigType, FieldKind, Values, folder, join_args, split_args,
 };
 
 /// What `cargo` calls the target a file belongs to.
@@ -156,27 +156,37 @@ pub fn config_type(icon: Option<oxide_render::Icon>) -> ConfigType {
                 key: "command",
                 title: "Command",
                 kind: FieldKind::Text,
-                default: "run",
-                help: "Cargo's arguments, e.g. test --package app --lib -- tests::adds --exact",
+                default: "cargo",
+                placeholder: "cargo",
+                help: "",
             },
             ConfigField {
-                key: "cwd",
+                key: "args",
+                title: "Arguments",
+                kind: FieldKind::Text,
+                default: "run",
+                placeholder: "run --bin app",
+                help: "",
+            },
+            ConfigField {
+                key: CWD,
                 title: "Working directory",
                 kind: FieldKind::Text,
                 default: "",
-                help: "Empty: the project's folder",
+                placeholder: "Project root",
+                help: "",
             },
         ],
         command: Box::new(|root, v| {
-            let args = split_args(v.get("command").map_or("", |c| c.as_str()));
+            let (program, args) = cargo_command(v);
             if args.is_empty() {
-                return Err("No Cargo command".into());
+                return Err("No Cargo arguments".into());
             }
             Ok(RunConfig {
                 name: String::new(),
-                program: "cargo".into(),
+                program,
                 args,
-                cwd: folder(root, v.get("cwd")),
+                cwd: folder(root, v.get(CWD)),
                 env: Vec::new(),
             })
         }),
@@ -186,12 +196,21 @@ pub fn config_type(icon: Option<oxide_render::Icon>) -> ConfigType {
             Box::new(|file, r| {
                 let c = run(file, r)?;
                 let values = Values::from([
-                    ("command".to_string(), join_args(&c.args)),
-                    ("cwd".to_string(), c.cwd.to_string_lossy().into_owned()),
+                    ("command".to_string(), "cargo".to_string()),
+                    ("args".to_string(), join_args(&c.args)),
+                    (CWD.to_string(), c.cwd.to_string_lossy().into_owned()),
                 ]);
                 Some((c.name, values))
             }),
         )),
+        // The first version kept Cargo's arguments in `command`.
+        upgrade: Some(|v| {
+            if !v.contains_key("args")
+                && let Some(c) = v.insert("command".into(), "cargo".into())
+            {
+                v.insert("args".into(), c);
+            }
+        }),
     }
 }
 
@@ -201,7 +220,7 @@ pub fn config_type(icon: Option<oxide_render::Icon>) -> ConfigType {
 /// console), then launch the executable with what came after `--` and the
 /// toolchain's Rust pretty-printers loaded.
 pub fn debug(root: &Path, values: &Values) -> Result<DebugPlan, String> {
-    let all = split_args(values.get("command").map_or("", |c| c.as_str()));
+    let (program, all) = cargo_command(values);
     let (cargo, rest) = match all.iter().position(|a| a == "--") {
         Some(i) => (&all[..i], all[i + 1..].to_vec()),
         None => (&all[..], Vec::new()),
@@ -231,14 +250,14 @@ pub fn debug(root: &Path, values: &Values) -> Result<DebugPlan, String> {
     if !args.iter().any(|a| a.starts_with("--message-format")) {
         args.push("--message-format=json-render-diagnostics".into());
     }
-    let cwd = folder(root, values.get("cwd"));
+    let cwd = folder(root, values.get(CWD));
     let launch_cwd = cwd.clone();
     Ok(DebugPlan {
         name: String::new(),
         language: "rust",
         build: Some(RunConfig {
             name: "Build".into(),
-            program: "cargo".into(),
+            program,
             args,
             cwd,
             env: Vec::new(),
@@ -253,6 +272,19 @@ pub fn debug(root: &Path, values: &Values) -> Result<DebugPlan, String> {
             }))
         }),
     })
+}
+
+/// The program (`command`, Cargo by default) and its arguments (`args`).
+/// Before `args` existed, `command` held the arguments: read that too.
+fn cargo_command(values: &Values) -> (String, Vec<String>) {
+    let command = values.get("command").map_or("", |c| c.trim());
+    match values.get("args") {
+        Some(args) => (
+            if command.is_empty() { "cargo" } else { command }.to_string(),
+            split_args(args),
+        ),
+        None => ("cargo".to_string(), split_args(command)),
+    }
 }
 
 /// The executable cargo built (the last one; a test harness when `test`),
@@ -319,8 +351,9 @@ mod tests {
         let file = dir.join("src/routes/mod.rs");
         let (name, values) = make(&file, &t(&["tests", "adds"])).unwrap();
         assert_eq!(name, "Test adds");
+        assert_eq!(values["command"], "cargo");
         assert_eq!(
-            values["command"],
+            values["args"],
             "test --package svc --lib -- routes::tests::adds --exact"
         );
         let run = (cargo.command)(&dir, &values).unwrap();
@@ -354,10 +387,10 @@ mod tests {
             "nothing built"
         );
         // `run` builds; what follows `--` goes to the program.
-        let v = Values::from([(
-            "command".to_string(),
-            "run --bin app -- --port 80".to_string(),
-        )]);
+        let v = Values::from([
+            ("command".to_string(), "cargo".to_string()),
+            ("args".to_string(), "run --bin app -- --port 80".to_string()),
+        ]);
         let plan = debug(&dir, &v).unwrap();
         assert_eq!(
             plan.build.unwrap().args,
@@ -373,8 +406,13 @@ mod tests {
         let launch = (plan.launch)(out).unwrap();
         assert_eq!(launch["program"], "/t/app");
         assert_eq!(launch["args"], serde_json::json!(["--port", "80"]));
-        let v = Values::from([("command".to_string(), "fmt".to_string())]);
+        let v = Values::from([("args".to_string(), "fmt".to_string())]);
         assert!(debug(&dir, &v).is_err(), "nothing to launch");
+        // The first version kept the arguments in `command`.
+        let old = Values::from([("command".to_string(), "test --lib".to_string())]);
+        let run = (cargo.command)(&dir, &old).unwrap();
+        assert_eq!(run.program, "cargo");
+        assert_eq!(run.args, ["test", "--lib"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

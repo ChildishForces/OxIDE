@@ -264,6 +264,32 @@ impl EventCx<'_> {
         self.tree.pending_reveal.push((id, rect));
     }
 
+    /// Open an overlay from an event (e.g. a pop-up button's list), as
+    /// `WidgetTree::show_overlay`; add its content with `add_child`.
+    pub fn show_overlay<W: Widget>(
+        &mut self,
+        widget: W,
+        anchor: Rect,
+        options: OverlayOptions,
+    ) -> WidgetId {
+        self.tree.show_overlay(widget, anchor, options)
+    }
+
+    /// Add a child to a widget made from this event (an overlay's content).
+    pub fn add_child<W: Widget>(&mut self, parent: WidgetId, widget: W) -> WidgetId {
+        self.tree.add_child(parent, widget)
+    }
+
+    /// Another widget's frame (window px), e.g. to repaint it.
+    pub fn widget_frame(&self, id: WidgetId) -> Option<Rect> {
+        self.tree.contains(id).then(|| self.tree.frame(id))
+    }
+
+    /// Whether an overlay is still open.
+    pub fn is_overlay(&self, id: WidgetId) -> bool {
+        self.tree.is_overlay(id)
+    }
+
     /// Close an overlay (e.g. a popup closing itself on Escape).
     pub fn close_overlay(&mut self, id: WidgetId) {
         self.tree.pending_close.push(id);
