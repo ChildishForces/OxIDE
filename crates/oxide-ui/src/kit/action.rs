@@ -157,6 +157,12 @@ fn named(key: &NamedKey) -> Option<&'static str> {
         NamedKey::F4 => "f4",
         NamedKey::F5 => "f5",
         NamedKey::F6 => "f6",
+        NamedKey::F7 => "f7",
+        NamedKey::F8 => "f8",
+        NamedKey::F9 => "f9",
+        NamedKey::F10 => "f10",
+        NamedKey::F11 => "f11",
+        NamedKey::F12 => "f12",
         _ => return None,
     })
 }
@@ -529,6 +535,47 @@ mod tests {
         assert!(!k.is_text());
         assert!(Keystroke::parse("a").unwrap().is_text());
         assert!(!Keystroke::parse("cmd+a").unwrap().is_text());
+    }
+
+    /// Every function key the default keymap binds can come from the
+    /// keyboard: F7 and up were once missing, so ⌥F7 and ⌥⌘F7 worked only
+    /// from the menu.
+    #[test]
+    fn every_bound_function_key_is_reachable() {
+        let keys = [
+            NamedKey::F1,
+            NamedKey::F2,
+            NamedKey::F3,
+            NamedKey::F4,
+            NamedKey::F5,
+            NamedKey::F6,
+            NamedKey::F7,
+            NamedKey::F8,
+            NamedKey::F9,
+            NamedKey::F10,
+            NamedKey::F11,
+            NamedKey::F12,
+        ];
+        let km = Keymap::default_macos();
+        let mut bound = 0;
+        for k in km.bindings.keys() {
+            let Some(n) = k
+                .key
+                .strip_prefix('f')
+                .and_then(|n| n.parse::<usize>().ok())
+            else {
+                continue;
+            };
+            let mut mods = ModifiersState::empty();
+            mods.set(ModifiersState::SUPER, k.cmd);
+            mods.set(ModifiersState::CONTROL, k.ctrl);
+            mods.set(ModifiersState::ALT, k.alt);
+            mods.set(ModifiersState::SHIFT, k.shift);
+            let from_key = Keystroke::from_key(&Key::Named(keys[n - 1]), mods);
+            assert_eq!(from_key.as_ref(), Some(k), "{k:?}");
+            bound += 1;
+        }
+        assert!(bound >= 4, "F1, ⇧F6, ⌥F7, ⌥⌘F7 at least");
     }
 
     #[test]

@@ -1561,6 +1561,13 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 
   **Not verified live.**
 
+### D-100 · Function keys F7–F12 reach the keymap; the session's features tested live
+- **Found testing live:** ⌥F7 did nothing. The window received F7, but the key-name table stopped at F6, so the keystroke was never built. ⌥F7 and ⌥⌘F7 worked only from the menu. Headless runs perform actions directly and couldn't catch it. F7–F12 are now named, and a test requires every function key the default keymap binds to come from the real winit key.
+- **Tested live** with real keystrokes (temp copy; the frontmost-app check before each key):
+  - ⌥Enter → Import, then ⌘Z: the import is gone, the rows repaint correctly, and no completion list appears (D-096's fix);
+  - ⇧F6 opens the in-place editor over `LIMIT`; typing `MAX_ITEMS` and Enter renames all three (D-097);
+  - ⌥F7 lists the usage in the Find tool window, and Enter goes there (D-099).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
