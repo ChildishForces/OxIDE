@@ -148,6 +148,8 @@ pub trait Scopes {
 /// The gutter after the line numbers: room for an icon (a run marker,
 /// D-142) 4 px clear of the number, as IntelliJ's icon column.
 const NUMBER_RIGHT: f32 = 22.0;
+/// The breakpoints' column, left of the line numbers (D-168).
+const BREAKPOINT_COLUMN: f32 = 18.0;
 
 /// At most this many sticky headers (RustRover's default).
 const MAX_STICKY: usize = 5;
@@ -1001,7 +1003,7 @@ impl EditorView {
             return 0.0;
         }
         let digits = self.buffer.line_count().to_string().len().max(3) as f32;
-        digits * self.char_w + 14.0 + NUMBER_RIGHT + self.annotation_w
+        BREAKPOINT_COLUMN + digits * self.char_w + 4.0 + NUMBER_RIGHT + self.annotation_w
     }
 
     fn text_x(&self) -> f32 {
@@ -2292,7 +2294,7 @@ impl Widget for EditorView {
                 cx.text.paint_line(cx.scene, &a, (bounds.x + 8.0, y));
                 cx.scene.pop_clip();
             }
-            // A breakpoint covers the number, as IntelliJ's (D-167).
+            // A breakpoint, in its column left of the number (D-168).
             let bp = self
                 .breakpoints
                 .iter()
@@ -2300,7 +2302,7 @@ impl Widget for EditorView {
                 .map(|m| m.kind);
             if let Some(kind) = bp {
                 let d = 12.0;
-                let cxp = bounds.x + gutter - NUMBER_RIGHT - 9.0;
+                let cxp = bounds.x + self.annotation_w + BREAKPOINT_COLUMN / 2.0 + 1.0;
                 let r = Rect::new(cxp - d / 2.0, y + (self.line_h - d) / 2.0, d, d);
                 let q = match kind {
                     BreakpointKind::Line => Quad::fill(r, BREAKPOINT).rounded(d / 2.0),
@@ -2318,7 +2320,7 @@ impl Widget for EditorView {
                 cx.scene.quad(q);
             }
             // Line number, right-aligned in the gutter.
-            if self.gutter && bp.is_none() {
+            if self.gutter {
                 let style = &self.style;
                 let num = self.numbers.entry(line).or_insert_with(|| {
                     cx.text

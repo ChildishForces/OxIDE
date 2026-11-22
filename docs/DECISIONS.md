@@ -2179,6 +2179,10 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - headless runs on a fixture copy with a test added: ⌘F8 then ⌃⇧D built it, stopped at the breakpoint (execution line, the frames, `tags`, `todo`, `count` after F8 with Rust values, `todo` expanded to its fields); Resume ran the test to `ok` and exit code 0 in the Console, and the execution line went away. The first run reported "The build failed": the copy didn't compile after earlier typing tests, and the Console showed cargo's errors, as it should.
 - **Not yet:** inline values, Evaluate Expression and watches (stage 3); the breakpoint popup for conditions, hit counts and log messages, the Breakpoints dialog, a ▶ popup offering Debug, Run to Cursor (stage 4); attaching to a process; several threads (the stopped one is used); a divider between Frames and Variables.
 
+### D-168 · Breakpoints left of the line numbers (user)
+- **What (Chris):** a breakpoint shows to the left of its line number, not instead of it (D-167 covered the number, as IntelliJ's New UI does). The gutter gained an 18 px breakpoint column before the numbers (8 px wider than before, in every editor with a gutter); a click anywhere in the column or on a number toggles one.
+- **Verified:** a snapshot with one breakpoint clicked and one set with ⌘F8, both dots left of their numbers; all tests, clippy and the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

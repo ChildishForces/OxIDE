@@ -1480,9 +1480,9 @@ mod verify {
         // ⌘ over a word underlines it as a link (D-082); moving to the
         // next word moves the underline; releasing ⌘ clears it.
         for (name, x, cmd) in [
-            ("⌘-hover a word (link underline)", 120.0, true),
-            ("⌘-hover the next word", 160.0, true),
-            ("move without ⌘ (underline gone)", 161.0, false),
+            ("⌘-hover a word (link underline)", 128.0, true),
+            ("⌘-hover the next word", 168.0, true),
+            ("move without ⌘ (underline gone)", 169.0, false),
         ] {
             steps.push((
                 name,
