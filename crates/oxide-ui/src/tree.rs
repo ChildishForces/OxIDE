@@ -403,6 +403,35 @@ impl TreeView {
         }
     }
 
+    /// Replace the tree (the folder changed on disk), keeping which
+    /// folders are expanded, the selected path (else the row index) and
+    /// the scroll. Repaint the whole view afterwards.
+    pub fn set_tree(&mut self, tree: FileTree) {
+        let old = &self.tree;
+        let expanded: std::collections::HashSet<String> = (1..old.nodes.len())
+            .filter(|&i| self.expanded[i])
+            .map(|i| old.path(i as u32))
+            .collect();
+        let selected = old.path(self.selected_node());
+        self.expanded = (0..tree.nodes.len())
+            .map(|i| i == 0 || (tree.nodes[i].is_dir && expanded.contains(&tree.path(i as u32))))
+            .collect();
+        self.tree = tree;
+        self.labels.clear();
+        self.rows = self.visible_descendants(0);
+        self.rows.insert(0, 0);
+        let row = self
+            .rows
+            .iter()
+            .position(|&r| self.tree.path(r) == selected)
+            .unwrap_or(self.selected);
+        self.selected = row.min(self.rows.len() - 1);
+        self.scroll = self.snap(self.scroll.clamp(0.0, self.max_scroll()));
+        if self.search.is_some() {
+            self.search_matched = self.find_match(self.selected, true, true).is_some();
+        }
+    }
+
     pub fn expand_all(&mut self) {
         let selected = self.selected_node();
         for (i, n) in self.tree.nodes.iter().enumerate() {
@@ -1141,6 +1170,37 @@ mod tests {
         tree.perform_action(&crate::kit::actions::MOVE_DOWN);
         tree.perform_action(&crate::kit::actions::INSERT_NEWLINE);
         assert_eq!(*opened.borrow(), [root.join("src/main.rs")]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_new_tree_keeps_expanded_folders_and_the_selected_path() {
+        let root = std::env::temp_dir().join(format!("oxide-tree-set-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for d in ["a", "b"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        std::fs::write(root.join("a/x.rs"), "").unwrap();
+        std::fs::write(root.join("b/z.rs"), "").unwrap();
+        let mut v = TreeView::new(FileTree::scan(&root).unwrap());
+        v.set_expanded(2, true); // b
+        v.select(3); // b/z.rs
+        // A file appears in `a` (collapsed) and one in `b` (expanded).
+        std::fs::write(root.join("a/w.rs"), "").unwrap();
+        std::fs::write(root.join("b/y.rs"), "").unwrap();
+        v.set_tree(FileTree::scan(&root).unwrap());
+        let names: Vec<&str> = v
+            .rows
+            .iter()
+            .map(|&r| &*v.tree.nodes[r as usize].name)
+            .collect();
+        assert_eq!(names[1..], ["a", "b", "y.rs", "z.rs"]);
+        assert_eq!(v.tree.path(v.selected_node()), "b/z.rs");
+        // The selected file goes: the selection stays on its row.
+        std::fs::remove_file(root.join("b/z.rs")).unwrap();
+        v.set_tree(FileTree::scan(&root).unwrap());
+        assert_eq!(v.rows.len(), 4);
+        assert_eq!(v.tree.path(v.selected_node()), "b/y.rs");
         let _ = std::fs::remove_dir_all(&root);
     }
 

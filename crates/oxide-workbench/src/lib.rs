@@ -36,6 +36,7 @@ mod stripe;
 mod syntax;
 pub mod syntax_theme;
 mod usages;
+mod watch;
 mod workspace_edit;
 
 use std::cell::RefCell;
@@ -197,6 +198,10 @@ pub struct Workbench {
     syntax: Syntax,
     /// Search Everywhere (D-081).
     search: search::Search,
+    /// Changes on disk from other apps (D-117); started on the first
+    /// frame, leaving out `excluded` folders.
+    watch: Option<watch::Watch>,
+    excluded: Vec<String>,
     /// Go to declaration, Back/Forward (D-082).
     nav: navigation::Navigation,
     /// A go-to asked for this frame, sent after the frame's edits.
@@ -530,6 +535,8 @@ impl Workbench {
             analysis: Analysis::new(Vec::new()),
             syntax: Syntax::new(Vec::new()),
             search: search::Search::new(root_dir_for_search),
+            watch: None,
+            excluded: Vec::new(),
             nav: navigation::Navigation::default(),
             pending_goto: None,
             intentions: intentions::Intentions::default(),
@@ -799,6 +806,7 @@ impl Workbench {
     /// Folder names left out of search (and, in the app, the project
     /// view): generic ones plus profiles' (D-081).
     pub fn set_excluded(&mut self, dirs: Vec<String>) {
+        self.excluded = dirs.clone();
         self.search.set_excluded(dirs);
     }
 
@@ -1333,6 +1341,94 @@ impl Workbench {
         }
     }
 
+    /// Changes on disk from other apps (D-117): swap in the rescanned
+    /// Project view and file index, reload open documents, and tell the
+    /// profiles.
+    fn run_watch(&mut self, tree: &mut WidgetTree) {
+        let Some(watch) = &self.watch else { return };
+        let batches = watch.take();
+        if batches.is_empty() {
+            return;
+        }
+        let mut paths = Vec::new();
+        let mut rescan = None;
+        for b in batches {
+            paths.extend(b.paths);
+            if b.rescan.is_some() {
+                rescan = b.rescan;
+            }
+        }
+        paths.sort();
+        paths.dedup();
+        if let Some((files_tree, files)) = rescan {
+            self.search.set_files(files);
+            let mut files_tree = Some(files_tree);
+            let bodies: Vec<WidgetId> = self
+                .areas
+                .iter()
+                .flat_map(|a| a.windows.iter().map(|w| w.1))
+                .flat_map(|content| tree.children(content).to_vec())
+                .collect();
+            for body in bodies {
+                if let Some(view) = tree.get_mut_quiet::<oxide_ui::tree::TreeView>(body)
+                    && view.tree.root == self.root_dir
+                    && let Some(t) = files_tree.take()
+                {
+                    view.set_tree(t);
+                    let f = tree.frame(body);
+                    tree.invalidate(f);
+                }
+            }
+        }
+        self.reload_changed(tree, &paths);
+        if let Some(w) = &self.waker {
+            for (t, _) in &mut self.tasks {
+                t.files_changed(&paths, w);
+            }
+        }
+    }
+
+    /// Open documents another app changed: reload those without unsaved
+    /// edits (as one undoable edit, so carets stay put); keep the others
+    /// and say so. Our own saves match the saved hash and are skipped.
+    fn reload_changed(&mut self, tree: &mut WidgetTree, paths: &[PathBuf]) {
+        let mut seen = std::collections::HashSet::new();
+        let mut conflicts = Vec::new();
+        for (editor, path) in self.all_docs() {
+            if !paths.contains(&path) || !seen.insert(path.clone()) {
+                continue;
+            }
+            // Gone, unreadable or not text: keep the editor as it is.
+            let Ok(disk) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+                continue;
+            };
+            if e.buffer.saved_hash() == Some(oxide_text::hash_text(&disk)) {
+                continue;
+            }
+            if e.is_dirty() {
+                conflicts.push(path);
+                continue;
+            }
+            let (range, text) = watch::splice(&e.buffer.text(), &disk);
+            let rects = e.apply_edits_keeping_caret(vec![(range, text)]);
+            e.buffer.mark_saved();
+            for r in rects {
+                tree.invalidate(r);
+            }
+        }
+        if let Some(p) = conflicts.first() {
+            let name = p.strip_prefix(&self.root_dir).unwrap_or(p).display();
+            set_label(
+                tree,
+                self.status_left,
+                format!("{name} changed on disk; kept your unsaved changes"),
+            );
+        }
+    }
+
     /// Start tasks once a waker exists, then apply their results.
     fn run_tasks(&mut self, tree: &mut WidgetTree, waker: Option<Waker>) {
         if self.waker.is_none()
@@ -1340,6 +1436,11 @@ impl Workbench {
         {
             let sw = w.clone();
             self.search.start(std::sync::Arc::new(move || sw.wake()));
+            let ww = w.clone();
+            match watch::Watch::start(&self.root_dir, self.excluded.clone(), move || ww.wake()) {
+                Ok(watch) => self.watch = Some(watch),
+                Err(e) => eprintln!("not watching {}: {e}", self.root_dir.display()),
+            }
             for (t, _) in &mut self.tasks {
                 t.start(w.clone());
             }
@@ -1872,6 +1973,7 @@ impl WindowDelegate for Workbench {
 
     fn wake(&mut self, tree: &mut WidgetTree, _cx: &mut Cx) {
         self.run_tasks(tree, None);
+        self.run_watch(tree);
         self.analysis.poll(tree);
         self.apply_semantic(tree);
         self.syntax.poll(tree);
@@ -2049,6 +2151,50 @@ mod tests {
         assert!(!tree.get_mut::<EditorView>(left).unwrap().is_dirty());
         // Unsplit needs a split.
         assert!(!wb.validate_action(&actions::UNSPLIT));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn changes_on_disk_reload_clean_documents_and_skip_our_own_saves() {
+        let (mut tree, mut wb, dir) = bench();
+        let a = dir.join("a.txt");
+        wb.open(&mut tree, &a).unwrap();
+        let editor = wb.editors.docs[0].editor;
+        let text =
+            |tree: &mut WidgetTree| tree.get_mut::<EditorView>(editor).unwrap().buffer.text();
+        let status = |tree: &mut WidgetTree, wb: &Workbench| {
+            tree.get_mut::<Label>(wb.status_left)
+                .unwrap()
+                .text()
+                .to_string()
+        };
+        // Another app changes it: reloaded, the caret kept, not modified.
+        tree.get_mut::<EditorView>(editor)
+            .unwrap()
+            .buffer
+            .set_caret(3, false);
+        std::fs::write(&a, "an alpha\n").unwrap();
+        wb.reload_changed(&mut tree, std::slice::from_ref(&a));
+        let e = tree.get_mut::<EditorView>(editor).unwrap();
+        assert_eq!(e.buffer.text(), "an alpha\n");
+        assert_eq!(e.buffer.caret(), 6, "the caret moves with its text");
+        assert!(!e.is_dirty());
+        // We save, then type on before the event for our save arrives:
+        // nothing reloads and nothing is reported.
+        e.buffer.insert("X");
+        e.save();
+        e.buffer.insert("Y");
+        wb.reload_changed(&mut tree, std::slice::from_ref(&a));
+        assert_eq!(text(&mut tree), "an alpXYha\n");
+        assert!(!status(&mut tree, &wb).contains("changed on disk"));
+        // Another app changes it while we have unsaved edits: ours stay.
+        std::fs::write(&a, "other\n").unwrap();
+        wb.reload_changed(&mut tree, std::slice::from_ref(&a));
+        assert_eq!(text(&mut tree), "an alpXYha\n");
+        assert_eq!(
+            status(&mut tree, &wb),
+            "a.txt changed on disk; kept your unsaved changes"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

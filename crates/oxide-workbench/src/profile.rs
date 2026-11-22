@@ -148,6 +148,11 @@ pub trait BackgroundTask {
         let _ = (action, waker);
         false
     }
+    /// Files in the project changed on disk (created, changed or removed;
+    /// D-117), e.g. a manifest to re-sync from.
+    fn files_changed(&mut self, paths: &[PathBuf], waker: &Waker) {
+        let _ = (paths, waker);
+    }
 }
 
 /// Pick the profiles that fit `root`, and merge their contributions.

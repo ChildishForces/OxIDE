@@ -370,6 +370,17 @@ impl BackgroundTask for CargoSync {
         }
     }
 
+    /// A manifest changed: sync again, as RustRover does by default for
+    /// external changes. Not on `Cargo.lock`: `cargo metadata` writes it.
+    fn files_changed(&mut self, paths: &[PathBuf], waker: &Waker) {
+        if paths
+            .iter()
+            .any(|p| p.file_name().is_some_and(|n| n == "Cargo.toml"))
+        {
+            self.spawn(waker.clone());
+        }
+    }
+
     fn perform(&mut self, action: &Action, waker: &Waker) -> bool {
         if *action == SYNC {
             self.spawn(waker.clone());

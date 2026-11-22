@@ -145,7 +145,7 @@ fn match_chunk(paths: &[String], query: &str) -> Vec<FileHit> {
 
 /// List `root`'s files, skipping `excluded` folder names and symlinked
 /// folders.
-fn walk(root: &Path, excluded: &[String]) -> Vec<String> {
+pub(crate) fn walk(root: &Path, excluded: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
@@ -221,6 +221,13 @@ impl Search {
         index
             .ready
             .then(|| index.paths.iter().map(|p| self.root.join(p)).collect())
+    }
+
+    /// Replace the file list (the project changed on disk, D-117).
+    pub fn set_files(&mut self, paths: Vec<String>) {
+        if let Ok(mut index) = self.index.write() {
+            *index = FileIndex { paths, ready: true };
+        }
     }
 
     pub fn set_excluded(&mut self, excluded: Vec<String>) {

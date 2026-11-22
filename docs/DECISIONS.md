@@ -1746,6 +1746,20 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Not yet like IntelliJ:** no preview pane in the popup (results are in the tool window instead); no file mask, directory or scope filters; no Replace in Files; regex matches don't span lines.
 - **Verified:** a unit test (files and unsaved open text searched in the background; cancellation isn't tested); a headless snapshot on the fixture: "AppState" shows "13 matches in 4 files" in the popup, Enter closes it and focuses the Find tool window, which lists the matches with the term highlighted; the keymap test now expects ⇧⌘F; all tests, clippy and the three verifiers.
 
+### D-117 · Watching the project on disk
+- **What:** milestone 2's first step. Changes from other apps reach the Project view, the file index (Search Everywhere, Find in Files), open editors and profiles (`docs/workbench.md`, "Changes on disk").
+- **`notify` 9** (CC0-1.0; `notify-types` MIT/Apache-2.0): FSEvents through `objc2-core-services` on macOS, inotify on Linux, ReadDirectoryChangesW on Windows. These are platform bindings, not a C library (D-003). One recursive watch on the project root. Events are debounced on a thread (100 ms of quiet), excluded folders are filtered there, and rescans (tree and file list) run there too. The UI thread only swaps results in. Idle cost: two threads blocked on channels.
+- **Rescan, not patch:** any create, remove, rename, unknown kind or lost events rescans the whole tree and file list (off the UI thread). That's simple and always right; FSEvents' event kinds are imprecise anyway. **Revisit** if rescans of a very large project get slow: patch the affected folders instead.
+- **Reloading:** a clean document reloads as one minimal edit (common prefix and suffix), keeping carets and undo, as IntelliJ does. To tell our own saves from external writes, the shared text keeps a hash of what was last saved or loaded (`Buffer::saved_hash`; SipHash over the rope's chunks, computed on save and load). Comparing modification times would race with typing after a save.
+- **Not yet like IntelliJ:** a document with unsaved edits keeps them, and the status bar says the file changed; IntelliJ asks (File Cache Conflict) and offers a diff. A deleted file's tab stays open (IntelliJ closes it). Nothing outside the project root is watched.
+- **Language servers:** nothing sent. We don't offer `didChangeWatchedFiles` registration, so rust-analyzer uses its own watcher (including reloading the workspace when a manifest changes).
+- **Profiles:** `BackgroundTask::files_changed`. Cargo syncs again when any `Cargo.toml` changes. It ignores `Cargo.lock`, which a sync may write itself, which would loop.
+- **Verified:**
+  - unit tests: `splice` (including multi-byte text), excluded paths, a real watch seeing a new file and rescanning while ignoring `target`, `set_tree` keeping expansion and selection, and `saved_hash` across rope chunks;
+  - a workbench test: a clean document reloads with its caret moved along; our own save followed by more typing is not reported; an external change with unsaved edits keeps them and reports it;
+  - headless snapshots of the temporary fixture copy: rewriting `main.rs` from another process showed in the open editor (no modified dot), a new root file appeared in the Project view, and bumping `Cargo.toml`'s version re-synced the Cargo tool window (0.9.9);
+  - all tests, clippy and the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

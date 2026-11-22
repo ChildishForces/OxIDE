@@ -117,6 +117,9 @@ struct Text {
     /// The version last saved (or loaded): every view of the text agrees
     /// whether it's modified.
     saved: u64,
+    /// [`hash_text`] of the text as last saved (see `Buffer::mark_saved`):
+    /// tells a file watcher's event for our own write from another app's.
+    saved_hash: Option<u64>,
     /// Char ranges that follow edits, like IntelliJ's range markers.
     markers: Vec<Option<Range<usize>>>,
     /// Every splice: (sequence number, range replaced, chars inserted).
@@ -188,6 +191,13 @@ fn follow(m: Range<usize>, edit: Range<usize>, n: usize) -> Range<usize> {
     }
 }
 
+/// A hash of `text`, comparable with [`Buffer::saved_hash`].
+pub fn hash_text(text: &str) -> u64 {
+    let mut h = std::hash::DefaultHasher::new();
+    std::hash::Hasher::write(&mut h, text.as_bytes());
+    std::hash::Hasher::finish(&h)
+}
+
 impl Buffer {
     pub fn new(text: &str) -> Self {
         Self {
@@ -201,6 +211,7 @@ impl Buffer {
                 longest: std::cell::Cell::new((u64::MAX, 0)),
                 read_only: false,
                 saved: 0,
+                saved_hash: None,
                 markers: Vec::new(),
                 log: std::collections::VecDeque::new(),
                 seq: 0,
@@ -292,10 +303,21 @@ impl Buffer {
         d.version != d.saved
     }
 
-    /// The text as it is now has been saved.
+    /// The text as it is now has been saved (or is what's on disk, after
+    /// loading it). Hashes it, for [`Buffer::saved_hash`].
     pub fn mark_saved(&mut self) {
         let mut d = self.doc.borrow_mut();
         d.saved = d.version;
+        let mut h = std::hash::DefaultHasher::new();
+        for chunk in d.rope.chunks() {
+            std::hash::Hasher::write(&mut h, chunk.as_bytes());
+        }
+        d.saved_hash = Some(std::hash::Hasher::finish(&h));
+    }
+
+    /// [`hash_text`] of the text when `mark_saved` was last called.
+    pub fn saved_hash(&self) -> Option<u64> {
+        self.doc.borrow().saved_hash
     }
 
     /// Start recording changes for [`Buffer::take_changes`] (e.g. for a
@@ -981,6 +1003,25 @@ fn grow(dirty: Option<Range<usize>>, range: Range<usize>, n: usize) -> Range<usi
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn saved_hash_matches_the_text_saved_whatever_the_rope_chunks() {
+        use super::{Buffer, hash_text};
+        // Big enough for several rope chunks.
+        let text: String = (0..5000).map(|i| format!("line {i}\n")).collect();
+        let mut b = Buffer::new(&text);
+        assert_eq!(b.saved_hash(), None);
+        b.mark_saved();
+        assert_eq!(b.saved_hash(), Some(hash_text(&text)));
+        b.apply_edits(vec![(0..0, "x".into())], 0);
+        assert_eq!(
+            b.saved_hash(),
+            Some(hash_text(&text)),
+            "edits don't move it"
+        );
+        b.mark_saved();
+        assert_eq!(b.saved_hash(), Some(hash_text(&format!("x{text}"))));
+    }
+
     #[test]
     fn markers_follow_edits() {
         use super::follow;

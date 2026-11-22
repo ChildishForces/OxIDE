@@ -130,6 +130,9 @@ impl EditorArea {
         let mut view = EditorView::new(&text, Some(path.to_path_buf()), highlighter);
         // Language servers and the syntax layer read its edits (D-076/77).
         view.buffer.track_changes();
+        // What's on disk, for telling our own saves from other apps' (the
+        // file watcher, D-117).
+        view.buffer.mark_saved();
         Ok(self.add_view(tree, path, view))
     }
 

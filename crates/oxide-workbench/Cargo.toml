@@ -21,3 +21,4 @@ regex = "1"
 oxide-lsp.workspace = true
 oxide-syntax.workspace = true
 ropey.workspace = true
+notify = "9.0.0"
