@@ -69,6 +69,18 @@ pub trait LineStyles {
     ) -> Vec<Vec<(Range<usize>, SpanStyle)>>;
 }
 
+/// The blocks around a line, for sticky headers (D-141): each as (first
+/// line, last line), outermost first. The syntax layer implements it from
+/// the profile's scope kinds.
+pub trait Scopes {
+    fn scopes_at(&self, rope: &ropey::Rope, line: usize) -> Vec<(usize, usize)>;
+}
+
+/// At most this many sticky headers (RustRover's default).
+const MAX_STICKY: usize = 5;
+/// The last header's shadow reaches this far below it.
+const STICKY_SHADOW: f32 = 8.0;
+
 /// What the view looked like, for working out what an event changed.
 #[derive(Clone, PartialEq)]
 struct ViewState {
@@ -98,6 +110,10 @@ pub struct EditorView {
     /// overriding `highlight`.
     line_spans: HashMap<usize, Vec<(Range<usize>, SpanStyle)>>,
     styles: Option<std::rc::Rc<dyn LineStyles>>,
+    /// Blocks for sticky headers (D-141), and the headers last drawn:
+    /// (line, top relative to the view).
+    scopes: Option<std::rc::Rc<dyn Scopes>>,
+    sticky_drawn: Vec<(usize, f32)>,
     style: TextStyle,
     pub scroll_y: f32,
     pub scroll_x: f32,
@@ -211,6 +227,71 @@ impl EditorView {
         self.line_spans.clear();
     }
 
+    /// Take block scopes from `scopes` (the syntax layer) for sticky
+    /// headers (D-141).
+    pub fn set_scopes(&mut self, scopes: std::rc::Rc<dyn Scopes>) {
+        self.scopes = Some(scopes);
+    }
+
+    /// The sticky headers for the current scroll (D-141): each block whose
+    /// first line has scrolled above its slot keeps that line pinned at the
+    /// top, one slot per level, outermost first. Each is pushed up by its
+    /// block's last line, so it leaves with the block. (line, top relative
+    /// to the view.)
+    fn sticky(&self) -> Vec<(usize, f32)> {
+        let Some(scopes) = &self.scopes else {
+            return Vec::new();
+        };
+        let rope = self.buffer.rope();
+        let n = self.buffer.line_count();
+        let mut stack: Vec<(usize, usize)> = Vec::new();
+        while stack.len() < MAX_STICKY {
+            let d = stack.len();
+            let slot = self.scroll_y + d as f32 * LINE_HEIGHT;
+            // The line under the headers so far.
+            let probe = (slot / LINE_HEIGHT) as usize;
+            if probe >= n {
+                break;
+            }
+            let chain = scopes.scopes_at(&rope, probe);
+            if chain.len() <= d || chain[..d] != stack[..] {
+                break;
+            }
+            let (start, end) = chain[d];
+            // Its first line must be above the slot (else it's in view).
+            if start as f32 * LINE_HEIGHT >= slot {
+                break;
+            }
+            stack.push((start, end));
+        }
+        stack
+            .iter()
+            .enumerate()
+            .map(|(i, &(start, end))| {
+                let pushed = end as f32 * LINE_HEIGHT - self.scroll_y - LINE_HEIGHT;
+                (start, (i as f32 * LINE_HEIGHT).min(pushed))
+            })
+            .filter(|&(_, y)| y > -LINE_HEIGHT)
+            .collect()
+    }
+
+    /// The lines shown as sticky headers now (D-141), outermost first.
+    pub fn sticky_lines(&self) -> Vec<usize> {
+        self.sticky().into_iter().map(|(l, _)| l).collect()
+    }
+
+    /// The area sticky headers cover (with the shadow), as a window rect.
+    fn sticky_area(&self, headers: &[(usize, f32)]) -> Option<Rect> {
+        let bottom = headers
+            .iter()
+            .map(|&(_, y)| y + LINE_HEIGHT)
+            .fold(0.0f32, f32::max);
+        (bottom > 0.0).then(|| {
+            let c = self.content_rect();
+            Rect::new(c.x, c.y, c.w, (bottom + STICKY_SHADOW).min(c.h))
+        })
+    }
+
     /// The window rect covering `rows` (clipped to the view), e.g. to
     /// repaint rows whose colours changed.
     pub fn rows_rect(&self, rows: Range<usize>) -> Rect {
@@ -232,6 +313,8 @@ impl EditorView {
             highlight,
             line_spans: HashMap::new(),
             styles: None,
+            scopes: None,
+            sticky_drawn: Vec::new(),
             center_caret: false,
             link: None,
             link_candidate: None,
@@ -296,6 +379,7 @@ impl EditorView {
         let mut view = Self::new("", self.path.clone(), highlight);
         view.buffer = self.buffer.share();
         view.styles = self.styles.clone();
+        view.scopes = self.scopes.clone();
         view.diagnostics = self.diagnostics.clone();
         // The hints as they stand (fresh ones reach every view).
         let len = self.buffer.len_chars();
@@ -845,6 +929,22 @@ impl EditorView {
     /// the track repaints.
     fn scroll_damage(&self, cx: &mut EventCx, before: (f32, f32)) {
         let (dsx, dsy) = (self.scroll_x - before.0, self.scroll_y - before.1);
+        // Sticky headers are fixed (D-141): repaint them as they were and
+        // will be, and wherever the blit lays their old pixels.
+        if dsx != 0.0 || dsy != 0.0 {
+            let c = self.content_rect();
+            let now = self.sticky();
+            for a in [self.sticky_area(&self.sticky_drawn), self.sticky_area(&now)]
+                .into_iter()
+                .flatten()
+            {
+                cx.set_needs_display_in(a);
+                let moved = Rect::new(a.x, a.y - dsy, a.w, a.h).intersect(&c);
+                if moved.w > 0.0 && moved.h > 0.0 {
+                    cx.set_needs_display_in(moved);
+                }
+            }
+        }
         if dsy != 0.0 {
             cx.scroll_rect(self.content_rect(), 0.0, -dsy);
         }
@@ -861,6 +961,16 @@ impl EditorView {
         let after = self.state();
         if after == before.clone() {
             return;
+        }
+        // Text changes can change the sticky headers (D-141).
+        let now = self.sticky();
+        if now != self.sticky_drawn {
+            for a in [self.sticky_area(&self.sticky_drawn), self.sticky_area(&now)]
+                .into_iter()
+                .flatten()
+            {
+                cx.set_needs_display_in(a);
+            }
         }
         // The lines the text changed on (in the new text): an undo or a
         // fix may change text far from the caret.
@@ -1211,6 +1321,105 @@ impl EditorView {
         }
     }
 
+    /// Sticky headers over the top rows (D-141): each a block's first line
+    /// (number and coloured text) on the editor's background, deepest drawn
+    /// first so an outer header covers an inner one sliding under it. The
+    /// last one has a light border below and a soft shadow.
+    fn draw_sticky(&mut self, cx: &mut DrawCx) {
+        let headers = self.sticky();
+        if headers != self.sticky_drawn {
+            // Whatever this frame's damage didn't cover (a parse that just
+            // landed changed them), repaint next frame.
+            for a in [
+                self.sticky_area(&self.sticky_drawn),
+                self.sticky_area(&headers),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                cx.set_needs_display_in_at(a, Instant::now());
+            }
+            self.sticky_drawn = headers.clone();
+        }
+        if headers.is_empty() {
+            return;
+        }
+        let b = self.bounds;
+        let s = cx.scale;
+        let c = self.content_rect();
+        let gutter = self.gutter_width();
+        let text_x = self.text_x();
+        let last = headers.len() - 1;
+        if let Some(styles) = self.styles.clone() {
+            for &(line, _) in &headers {
+                if !self.line_spans.contains_key(&line) {
+                    let rows = styles.line_styles(&self.buffer.rope(), line..line + 1);
+                    if let Some(sp) = rows.into_iter().next() {
+                        self.line_spans.insert(line, sp);
+                    }
+                }
+            }
+        }
+        cx.scene.push_clip(c);
+        for (i, &(line, top)) in headers.iter().enumerate().rev() {
+            cx.scene.push_layer();
+            let y = ((b.y + top) * s).round() / s;
+            let row = Rect::new(c.x, y, c.w, LINE_HEIGHT);
+            if i == last {
+                // A very slight shadow, only under the last header.
+                cx.scene.quad(
+                    Quad::fill(
+                        Rect::new(c.x, y + LINE_HEIGHT - 4.0, c.w, 6.0),
+                        Color::rgba(0.0, 0.0, 0.0, 0.35),
+                    )
+                    .blur(4.0),
+                );
+            }
+            cx.scene.quad(Quad::fill(row, theme::BG));
+            cx.scene.quad(Quad::fill(
+                Rect::new(c.x, y, gutter, LINE_HEIGHT),
+                theme::GUTTER,
+            ));
+            if i == last {
+                // The light line that also separates the editor from its
+                // tabs.
+                cx.scene.quad(Quad::fill(
+                    Rect::new(c.x, y + LINE_HEIGHT - 1.0, c.w, 1.0),
+                    theme::SHELL,
+                ));
+            }
+            let style = &self.style;
+            let num = self.numbers.entry(line).or_insert_with(|| {
+                cx.text
+                    .shape_line(&(line + 1).to_string(), &[], theme::LINE_NUMBER, style, s)
+            });
+            let nx = b.x + gutter - 14.0 - num.width / s;
+            cx.text.paint_line(cx.scene, num, (nx, y));
+            cx.scene.push_clip(self.text_rect());
+            let disp = self.display(line);
+            let shaped = self.shaped(cx, line, &disp);
+            cx.text.paint_line(cx.scene, &shaped, (text_x, y));
+            cx.scene.pop_clip();
+        }
+        cx.scene.pop_clip();
+    }
+
+    /// The sticky header under `pos`, if any: its line.
+    fn sticky_at(&self, pos: (f32, f32)) -> Option<usize> {
+        let c = self.content_rect();
+        if pos.0 < c.x || pos.0 >= c.x + c.w {
+            return None;
+        }
+        // The topmost header drawn at that height (outer ones cover inner).
+        self.sticky_drawn
+            .iter()
+            .find(|&&(_, top)| {
+                let y = self.bounds.y + top;
+                pos.1 >= y && pos.1 < y + LINE_HEIGHT
+            })
+            .map(|&(line, _)| line)
+    }
+
     fn shaped(&mut self, cx: &mut DrawCx, line: usize, d: &inlay::Display) -> ShapedLine {
         if !d.is_empty() {
             // With hints: the display line, its spans moved around them.
@@ -1548,6 +1757,8 @@ impl Widget for EditorView {
             cx.scene.pop_clip();
         }
 
+        self.draw_sticky(cx);
+
         // Right edge: its own column with error stripe + scrollbar.
         let track = self.track_rect();
         cx.scene.quad(Quad::fill(track, theme::BG));
@@ -1666,6 +1877,31 @@ impl Widget for EditorView {
                     self.momentum.wheel(*dy);
                     cx.request_animation();
                 }
+                true
+            }
+            Event::MouseDown {
+                pos, click_count, ..
+            } if self.sticky_at(*pos).is_some() => {
+                // A sticky header: go to its line, which scrolls to sit
+                // where the header was (D-141).
+                let line = self.sticky_at(*pos).unwrap_or(0);
+                let slot = self
+                    .sticky_drawn
+                    .iter()
+                    .position(|&(l, _)| l == line)
+                    .unwrap_or(0);
+                let _ = click_count;
+                self.blink_epoch = Instant::now();
+                let indent = self
+                    .buffer
+                    .line(line)
+                    .chars()
+                    .take_while(|c| c.is_whitespace())
+                    .count();
+                self.buffer
+                    .set_caret(self.buffer.line_col_to_char(line, indent), false);
+                let to = (line.saturating_sub(slot)) as f32 * LINE_HEIGHT;
+                self.scroll_y = self.snap(to.clamp(0.0, self.max_scroll_y()));
                 true
             }
             Event::MouseDown {

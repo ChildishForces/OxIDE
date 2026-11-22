@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use oxide_editor::{EditorView, LineStyles, SpanStyle};
+use oxide_editor::{EditorView, LineStyles, Scopes, SpanStyle};
 use std::sync::OnceLock;
 
 use oxide_syntax::{DocSyntax, Grammar, Languages, Rope, SyntaxService};
@@ -71,6 +71,15 @@ impl LineStyles for Styles {
                     .collect()
             })
             .collect()
+    }
+}
+
+/// Blocks for sticky headers (D-141), from the document's syntax tree.
+struct DocScopes(Rc<RefCell<DocSyntax>>);
+
+impl Scopes for DocScopes {
+    fn scopes_at(&self, rope: &Rope, line: usize) -> Vec<(usize, usize)> {
+        self.0.borrow().scopes_at(rope, line)
     }
 }
 
@@ -203,6 +212,9 @@ impl Syntax {
                 syntax: parse.as_ref().map(|(_, s)| s.clone()),
                 semantic: semantic.clone(),
             }));
+            if let Some((_, s)) = &parse {
+                editor.set_scopes(Rc::new(DocScopes(s.clone())));
+            }
             if parse.is_some() {
                 let r = tree.frame(*id);
                 tree.invalidate(r);

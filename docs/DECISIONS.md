@@ -1963,6 +1963,17 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   Applied to the editor, the kit's scroll view, list view and the Project tree. Trackpads (precise deltas) are unchanged.
 - **Verified:** unit tests (ten 4 px wheel events move the editor 60 px; the same for momentum plus snapping on its own; the sliding pane); all tests, clippy and the three verifiers. Not felt with a real mouse: Chris to try.
 
+### D-141 · Code-aware sticky headers (user)
+- **What (Chris):** stick the top of a block's declaration to the top of the editor, unsticking once scrolled past the whole block, stacked per level. Only the last header gets a slight light border (like the editor/tabs separator) and a very slight shadow. `docs/workbench.md` has the details.
+- **Language-free platform:** the editor knows only a `Scopes` trait (blocks around a line, as line ranges). `oxide-syntax` answers from the tree with the grammar's `scope_kinds`, and the Rust profile lists its node kinds. Attributes are separate nodes in tree-sitter-rust, so an `fn`'s header is its `fn` line, not `#[test]`.
+- **Choices:** at most 5 headers (RustRover's default). A header is pushed up by its block's *last* line, so the closing brace shows below the header as it leaves. Headers are drawn on per-header layers (deepest first) so a pushed inner header slides under the outer one. Clicking a header goes to that line, scrolled to where the header was.
+- **Not yet:** a setting to turn it off or change the maximum; sticky headers for files without a grammar (LSP folding ranges could supply them); a header for a block whose first line is wider than the view (it clips).
+- **Verified:**
+  - a profile test (blocks around lines: nesting, a one-line closure left out, an attribute not part of its `fn`);
+  - editor-spike's verifier: 7 new scroll steps under sticky headers, 0 differing pixels, headers shown in 5 of them;
+  - headless snapshots of a deeply nested file: five headers stacked, then unwinding as the `impl`'s and `mod`'s closing braces arrive;
+  - all tests, clippy and the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

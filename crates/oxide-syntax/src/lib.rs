@@ -30,6 +30,9 @@ pub struct Grammar {
     language: Language,
     highlights: Query,
     injections: Option<inject::InjectionQuery>,
+    /// Node kinds that open a block worth a sticky header (D-141): a
+    /// function, an impl, an `if`… Contributed by the profile.
+    scope_kinds: Vec<&'static str>,
 }
 
 impl Grammar {
@@ -42,7 +45,14 @@ impl Grammar {
             language,
             highlights,
             injections: None,
+            scope_kinds: Vec::new(),
         })
+    }
+
+    /// The node kinds that open blocks for sticky headers (D-141).
+    pub fn with_scopes(mut self, kinds: &[&'static str]) -> Self {
+        self.scope_kinds = kinds.to_vec();
+        self
     }
 
     /// Add the grammar's `injections.scm` query.
@@ -128,7 +138,49 @@ fn end_of(start: usize, start_point: (usize, usize), text: &str) -> (usize, Poin
     )
 }
 
+/// The blocks containing `line` that the grammar lists as scopes (D-141),
+/// as (first line, last line), outermost first; one-line blocks are left
+/// out (they'd never need a header).
+pub(crate) fn scopes_at(
+    grammar: &Grammar,
+    tree: &Tree,
+    rope: &Rope,
+    line: usize,
+) -> Vec<(usize, usize)> {
+    if grammar.scope_kinds.is_empty() || line >= rope.len_lines() {
+        return Vec::new();
+    }
+    // The line's first non-blank byte (else its start): inside whatever
+    // the line belongs to.
+    let start = rope.line_to_byte(line);
+    let indent = rope
+        .line(line)
+        .chars()
+        .take_while(|c| *c == ' ' || *c == '\t')
+        .count();
+    let at = start + indent;
+    let mut node = tree.root_node().descendant_for_byte_range(at, at);
+    let mut out = Vec::new();
+    while let Some(n) = node {
+        let (a, b) = (n.start_position().row, n.end_position().row);
+        if b > a && grammar.scope_kinds.contains(&n.kind()) {
+            out.push((a, b));
+        }
+        node = n.parent();
+    }
+    out.reverse();
+    out
+}
+
 impl SyntaxDoc {
+    /// See [`scopes_at`].
+    pub fn scopes_at(&self, rope: &Rope, line: usize) -> Vec<(usize, usize)> {
+        match &self.tree {
+            Some(t) => scopes_at(&self.grammar, t, rope, line),
+            None => Vec::new(),
+        }
+    }
+
     pub fn new(grammar: Arc<Grammar>, languages: &Languages, rope: &Rope) -> Self {
         let mut parser = Parser::new();
         parser

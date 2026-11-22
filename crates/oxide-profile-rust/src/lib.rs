@@ -220,9 +220,31 @@ fn semantic_capture(ty: &str, modifiers: &[&str]) -> Option<&'static str> {
     })
 }
 
+/// Blocks that get sticky headers (D-141): items, then control flow and
+/// closures, as RustRover's sticky lines.
+const RUST_SCOPES: &[&str] = &[
+    "mod_item",
+    "impl_item",
+    "trait_item",
+    "function_item",
+    "struct_item",
+    "enum_item",
+    "union_item",
+    "macro_definition",
+    "if_expression",
+    "match_expression",
+    "for_expression",
+    "while_expression",
+    "loop_expression",
+    "closure_expression",
+];
+
 fn rust_grammar() -> Result<oxide_syntax::Grammar, String> {
-    oxide_syntax::Grammar::new("Rust", tree_sitter_rust::LANGUAGE.into(), RUST_HIGHLIGHTS)?
-        .with_injections(RUST_INJECTIONS)
+    Ok(
+        oxide_syntax::Grammar::new("Rust", tree_sitter_rust::LANGUAGE.into(), RUST_HIGHLIGHTS)?
+            .with_injections(RUST_INJECTIONS)?
+            .with_scopes(RUST_SCOPES),
+    )
 }
 
 fn markdown_grammar() -> Result<oxide_syntax::Grammar, String> {
@@ -467,6 +489,24 @@ mod tests {
 mod highlight_tests {
     use super::*;
     use oxide_syntax::SyntaxDoc;
+
+    /// Sticky header scopes (D-141): the blocks around a line, outermost
+    /// first, by their first and last lines; one-line blocks left out.
+    #[test]
+    fn scopes_around_a_line_for_sticky_headers() {
+        let src = "impl Foo {\n    #[inline]\n    fn bar(&self) {\n        if self.x {\n            a();\n        }\n        let f = |y| y + 1;\n    }\n}\n";
+        let rope = oxide_syntax::Rope::from_str(src);
+        let doc = SyntaxDoc::new(
+            std::sync::Arc::new(rust_grammar().unwrap()),
+            &oxide_syntax::Languages::none(),
+            &rope,
+        );
+        assert_eq!(doc.scopes_at(&rope, 4), [(0, 8), (2, 7), (3, 5)]);
+        // A blank-ish line in the fn body, and the closure on one line.
+        assert_eq!(doc.scopes_at(&rope, 6), [(0, 8), (2, 7)]);
+        // The attribute isn't part of the fn: the header is the `fn` line.
+        assert_eq!(doc.scopes_at(&rope, 1), [(0, 8)]);
+    }
 
     /// (text, capture) for each span on `row` of `src`.
     fn spans(src: &str, row: usize) -> Vec<(String, String)> {

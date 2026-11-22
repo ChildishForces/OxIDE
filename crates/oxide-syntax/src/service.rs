@@ -250,6 +250,15 @@ impl DocSyntax {
         &self.injections
     }
 
+    /// The blocks containing `line` that open sticky headers (D-141), as
+    /// (first line, last line), outermost first.
+    pub fn scopes_at(&self, rope: &Rope, line: usize) -> Vec<(usize, usize)> {
+        match &self.tree {
+            Some(t) => crate::scopes_at(&self.grammar, t, rope, line),
+            None => Vec::new(),
+        }
+    }
+
     /// Whether a tree has arrived yet.
     pub fn ready(&self) -> bool {
         self.tree.is_some()

@@ -890,7 +890,7 @@ mod verify {
     use std::ops::Range;
     use std::rc::Rc;
 
-    use oxide_editor::{EditorDiagnostic, EditorView, LineStyles, SpanStyle};
+    use oxide_editor::{EditorDiagnostic, EditorView, LineStyles, Scopes, SpanStyle};
     use oxide_syntax::{Rope, SyntaxDoc};
 
     /// The workbench's colour path (D-077), synchronously: the editor pulls
@@ -901,6 +901,15 @@ mod verify {
     /// A grammar span and the test styles it gets: (italic, underline,
     /// strikethrough).
     type Mark = (Range<usize>, (bool, bool, bool));
+
+    /// Blocks for sticky headers (D-141), from the same tree.
+    struct Blocks(Rc<RefCell<SyntaxDoc>>);
+
+    impl Scopes for Blocks {
+        fn scopes_at(&self, rope: &Rope, line: usize) -> Vec<(usize, usize)> {
+            self.0.borrow().scopes_at(rope, line)
+        }
+    }
 
     impl LineStyles for Colors {
         fn line_styles(
@@ -1367,6 +1376,7 @@ mod verify {
                         &e.buffer.rope(),
                     )));
                     e.set_line_styles(Rc::new(Colors(doc.clone())));
+                    e.set_scopes(Rc::new(Blocks(doc.clone())));
                     *syntax.borrow_mut() = Some(doc);
                     let f = t.frame(editor);
                     t.invalidate(f);
@@ -1665,6 +1675,31 @@ mod verify {
             ));
         }
 
+        // Sticky headers (D-141): fixed over scrolled rows, so blits must
+        // never carry them. The smallest moves too. Most steps must land
+        // where headers show (checked after the run).
+        let with_headers = Rc::new(std::cell::Cell::new(0usize));
+        for (name, dy) in [
+            ("sticky: scroll into a block (900 px)", 900.0),
+            ("sticky: scroll 1 px", 1.0),
+            ("sticky: scroll 7 px", 7.0),
+            ("sticky: scroll a row", 20.0),
+            ("sticky: scroll 333 px", 333.0),
+            ("sticky: scroll 3 px back", -3.0),
+            ("sticky: scroll 400 px back", -400.0),
+        ] {
+            steps.push((name, {
+                let with_headers = with_headers.clone();
+                Box::new(move |t: &mut WidgetTree| {
+                    t.scroll((ef.x + 200.0, ef.y + 200.0), 0.0, dy, true);
+                    let e = t.get_mut_quiet::<EditorView>(editor).unwrap();
+                    if !e.sticky_lines().is_empty() {
+                        with_headers.set(with_headers.get() + 1);
+                    }
+                })
+            }));
+        }
+
         let mut ok = true;
         println!("== editor-spike partial-redraw verification ==");
         for (step_no, (name, step)) in steps.into_iter().enumerate() {
@@ -1795,6 +1830,9 @@ mod verify {
             );
             ok &= differing == 0;
         }
+        let n = with_headers.get();
+        println!("sticky headers showed in {n} of 7 sticky steps");
+        ok &= n >= 5;
         ok
     }
 }
