@@ -136,6 +136,9 @@ struct Divider {
     max_fraction: f32,
     drag_from: Option<(f32, f32)>,
     gap: Option<f32>,
+    /// Its thickness now: the gap (or line), shrinking to 0 over the last
+    /// stretch of a collapse (the container sets it).
+    thick: Rc<Cell<f32>>,
 }
 
 impl Divider {
@@ -157,11 +160,7 @@ impl Divider {
 impl Widget for Divider {
     fn style(&self) -> Style {
         // Hidden along with a fully collapsed pane.
-        let thick = if self.size.get() > 0.0 {
-            self.gap.unwrap_or(DIVIDER)
-        } else {
-            0.0
-        };
+        let thick = self.thick.get();
         Style {
             flex_shrink: 0.0,
             size: along(self.axis, Dimension::length(thick), Dimension::percent(1.0)),
@@ -246,11 +245,29 @@ impl Widget for Divider {
 struct SplitContainer {
     axis: Axis,
     size: Rc<Cell<f32>>,
+    /// The divider's thickness now, and when open (gap or line).
+    thick: Rc<Cell<f32>>,
+    full: f32,
     /// The size to restore when shown again.
     open_size: f32,
-    /// Collapsing or opening: a spring towards the target size, so a
-    /// reversal mid-way keeps its speed (D-108).
+    /// Collapsing or opening: a spring over the pane *and* its divider
+    /// together (D-108, D-110), so the gap closes with the pane rather
+    /// than vanishing at the end; a reversal mid-way keeps its speed.
     slide: Option<Spring>,
+}
+
+impl SplitContainer {
+    /// Pane plus divider, as the spring sees it.
+    fn extent(&self) -> f32 {
+        self.size.get() + self.thick.get()
+    }
+
+    /// Split an extent between the divider (last to go when closing,
+    /// first to come when opening) and the pane.
+    fn set_extent(&self, e: f32) {
+        self.thick.set(e.min(self.full));
+        self.size.set((e - self.full).max(0.0));
+    }
 }
 
 impl SplitContainer {
@@ -291,19 +308,19 @@ impl Widget for SplitContainer {
         // never below zero.
         let s = cx.scale();
         let v = ((sp.value.max(0.0)) * s).round() / s;
-        if v != self.size.get() {
-            self.size.set(v);
-            cx.set_needs_layout();
-        }
+        let target = (sp.target * s).round() / s;
         // Done once it's at the target to the device pixel (the rest of
         // the spring's tail would change nothing on screen).
-        let target = (sp.target * s).round() / s;
-        if !moving || (v == target && sp.velocity.abs() < 60.0) {
-            self.size.set(target);
+        let done = !moving || (v == target && sp.velocity.abs() < 60.0);
+        if done {
             self.slide = None;
-            return false;
         }
-        true
+        let v = if done { target } else { v };
+        if v != self.extent() {
+            self.set_extent(v);
+            cx.set_needs_layout();
+        }
+        !done
     }
 
     crate::impl_as_any!();
@@ -320,11 +337,15 @@ pub fn split(
     options: SplitOptions,
 ) -> WidgetId {
     let shared = Rc::new(Cell::new(options.size));
+    let full = options.gap.unwrap_or(DIVIDER);
+    let thick = Rc::new(Cell::new(if options.size > 0.0 { full } else { 0.0 }));
     let container = tree.add_child(
         parent,
         SplitContainer {
             axis: options.axis,
             size: shared.clone(),
+            thick: thick.clone(),
+            full,
             open_size: options.size,
             slide: None,
         },
@@ -347,6 +368,7 @@ pub fn split(
         max_fraction: options.max_fraction,
         drag_from: None,
         gap: options.gap,
+        thick,
     };
     let first = match options.sized {
         Side::Leading => sized_pane(tree),
@@ -393,17 +415,19 @@ pub fn set_pane_visible(tree: &mut WidgetTree, split: WidgetId, visible: bool, a
     if now > 0.0 && c.slide.is_none() {
         c.open_size = now;
     }
-    let to = if visible { c.open_size } else { 0.0 };
+    let to = if visible { c.open_size + c.full } else { 0.0 };
     if animated {
         // Retarget a spring already moving (keeping its speed), or start
-        // one from where the pane is.
-        let mut sp = c.slide.unwrap_or_else(|| Spring::new(now, STIFFNESS));
+        // one from where the pane and its divider are.
+        let mut sp = c
+            .slide
+            .unwrap_or_else(|| Spring::new(c.extent(), STIFFNESS));
         sp.target = to;
         c.slide = Some(sp);
         tree.start_animation(split);
     } else {
         c.slide = None;
-        c.size.set(to);
+        c.set_extent(to);
         tree.set_needs_layout();
     }
 }
@@ -459,6 +483,55 @@ mod tests {
             flex_grow: 1.0,
             ..Default::default()
         })
+    }
+
+    /// With a gap (islands), the gap closes with the pane: no jump of the
+    /// gap's width when the pane reaches zero (D-110), either way.
+    #[test]
+    fn a_gap_closes_and_opens_with_its_pane() {
+        let mut tree = WidgetTree::new();
+        let root = tree.add(fill());
+        tree.set_root(root);
+        let a = tree.add(fill());
+        let b = tree.add(fill());
+        let split = split(
+            &mut tree,
+            root,
+            a,
+            b,
+            SplitOptions {
+                gap: Some(6.0),
+                ..SplitOptions::new(Axis::Horizontal, Side::Leading, 200.0)
+            },
+        );
+        let mut text = oxide_render::TextSystem::new();
+        let mut layout = |t: &mut WidgetTree| t.layout((800.0, 600.0), 2.0, &mut text);
+        layout(&mut tree);
+        assert_eq!(tree.frame(b).x, 206.0, "pane plus gap");
+        for (visible, end) in [(false, 0.0), (true, 206.0)] {
+            set_leading_visible(&mut tree, split, visible, true);
+            let mut xs = vec![tree.frame(b).x];
+            while tree.update(1.0 / 120.0) {
+                layout(&mut tree);
+                xs.push(tree.frame(b).x);
+            }
+            layout(&mut tree);
+            xs.push(tree.frame(b).x);
+            assert_eq!(*xs.last().unwrap(), end);
+            let steps: Vec<f32> = xs.windows(2).map(|w| (w[1] - w[0]).abs()).collect();
+            // One smooth spring: moves grow to a peak, then only shrink
+            // (a pixel of layout rounding aside). The gap vanishing at the
+            // end was a 7 px step after 2 px ones.
+            let peak = steps
+                .iter()
+                .enumerate()
+                .fold((0, 0.0f32), |m, (i, &v)| if v > m.1 { (i, v) } else { m })
+                .0;
+            assert!(
+                steps[peak..].windows(2).all(|w| w[1] <= w[0] + 1.0),
+                "{visible}: {steps:?}"
+            );
+        }
     }
 
     #[test]

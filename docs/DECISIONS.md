@@ -1680,6 +1680,11 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Verified:** tab unit tests; a headless snapshot of three tabs; all tests and verifiers.
 - **Not verified live:** Chris's own OxIDE was running. Bringing a second one forward brought his instead (same process name), so I didn't record. The split unit test steps at 1/120 s and checks the spring's shape. Expected now: about 24 px per frame at its fastest across a 266 px pane, over about 0.3 s. **To check:** a new recording, measured the same way.
 
+### D-110 · A collapsing pane takes its gap with it
+- **Chris saw a jump** at the end of a tool window's collapse (and the start of its opening): the 6 px island gap (D-108) appeared or vanished all at once as the pane reached zero, after the spring had already slowed to 2 px a frame.
+- **Fix:** the spring animates the pane and its divider as one extent. The divider is last to go when closing and first to come when opening (`SplitContainer::set_extent`: divider = min(extent, gap), pane = the rest), so the edge moves continuously. The same holds for the 1 px line of ordinary splits.
+- **Verified:** a test that the moves rise to one peak and then only shrink (one pixel of layout rounding allowed), both ways, for a 6 px gap. With the old behaviour it fails on the measured steps …2, 2, 2, **7**; with the fix it passes. Existing split tests and all verifiers pass. **Not verified live** (Chris's window was running).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
