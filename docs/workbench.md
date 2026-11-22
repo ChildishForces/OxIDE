@@ -176,6 +176,10 @@ The Terminal tool window (bottom, ⌥F12; `terminal.rs`, over the `oxide-termina
 - **The Run tool window** (bottom, ⌘4; `run.rs`): a small tab per configuration, in the title row. Each run is a terminal session running the command (`Session::spawn_program`), so output keeps colours and progress bars and `file:line` links open in the editor. The command line is printed first, dimmed; a tab spins while its process runs; when it ends, "Process finished with exit code N" (128 + the signal when killed: ⌃C is 130), and the tab stays. Running a configuration again reuses its tab, stopping the old process.
 - **Actions:** Run ▸ Run (⌃R) runs the last configuration (else the context one); Run ▸ Run Context Configuration (⌃⇧R) runs the ▶ at or above the caret; Run ▸ Stop (⌘F2) sends ⌃C to the shown run (else any running one); ⌘R in the Run window reruns, as in IntelliJ.
 
+## Mouse cursor in the editor
+
+As IntelliJ: an I-beam over the text, the arrow over the gutter, the scrollbar and sticky headers, and a pointing hand over a gutter icon (▶) or a ⌘-hovered link (`EditorView::update_cursor`, on every mouse move, after the link under the mouse is known).
+
 ## Sticky headers (D-141)
 
 As the editor scrolls into a block, the block's first line sticks to the top of the editor, one header per level, so you can see how deep you are (IntelliJ's sticky lines):

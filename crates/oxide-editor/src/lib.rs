@@ -322,6 +322,33 @@ impl EditorView {
         Rect::new(x, y + (LINE_HEIGHT - 14.0) / 2.0, 14.0, 14.0)
     }
 
+    /// The mouse cursor for what's under `pos`, as IntelliJ's: an I-beam
+    /// over text, an arrow over the gutter, scrollbar and sticky headers, a
+    /// pointing hand over a gutter icon or a ⌘-hovered link.
+    fn update_cursor(&self, cx: &mut EventCx, pos: (f32, f32)) {
+        use winit::window::CursorIcon;
+        let icon = if self.sticky_at(pos).is_some() {
+            CursorIcon::Default
+        } else if self
+            .markers
+            .iter()
+            .any(|(l, _)| contains(&self.marker_rect(*l), pos))
+        {
+            CursorIcon::Pointer
+        } else if contains(&self.text_rect(), pos) {
+            if cx.modifiers().super_key() && self.link_candidate.is_some() {
+                CursorIcon::Pointer
+            } else {
+                CursorIcon::Text
+            }
+        } else {
+            CursorIcon::Default
+        };
+        if let Some(w) = cx.window() {
+            w.set_cursor(icon);
+        }
+    }
+
     /// The lines shown as sticky headers now (D-141), outermost first.
     pub fn sticky_lines(&self) -> Vec<usize> {
         self.sticky().into_iter().map(|(l, _)| l).collect()
@@ -2055,6 +2082,8 @@ impl Widget for EditorView {
                     })
                     .map(|(_, i)| *i);
                 self.hover = hover;
+                // After the link candidate is known for this position.
+                self.update_cursor(cx, *pos);
                 true
             }
             Event::MouseExited => {
@@ -2062,6 +2091,9 @@ impl Widget for EditorView {
                 self.hover = None;
                 self.link = None;
                 self.link_candidate = None;
+                if let Some(w) = cx.window() {
+                    w.set_cursor(winit::window::CursorIcon::Default);
+                }
                 true
             }
             Event::FocusGained | Event::FocusLost => {
