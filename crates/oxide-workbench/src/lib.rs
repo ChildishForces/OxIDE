@@ -92,6 +92,8 @@ pub mod workbench_actions {
     pub const TOGGLE_MINIMAP: Action = Action::new("editor.toggleMinimap");
     /// Git ▸ Annotate with Git Blame: who last changed each line (D-156).
     pub const GIT_ANNOTATE: Action = Action::new("git.annotate");
+    /// Git ▸ Create Git Repository… (D-158).
+    pub const GIT_INIT: Action = Action::new("git.init");
     /// Git ▸ Branches…: the branches popup (D-156).
     pub const GIT_BRANCHES: Action = Action::new("git.branches");
     /// IntelliJ `GotoLine`, Navigate ▸ Line/Column… (⌘L).
@@ -566,7 +568,9 @@ impl Workbench {
         let commit = commit::Commit::new();
         let git_log = log::Log::new();
         let file_icons: Rc<RefCell<Rc<Vec<language::FileIcon>>>> = Rc::default();
-        if git.repo.is_some() {
+        // Always there, offering Create Git Repository… until there's one
+        // (D-158).
+        {
             let icons = file_icons.clone();
             let icon_for: Rc<dyn Fn(&str) -> oxide_render::Icon> = Rc::new(move |name: &str| {
                 language::file_icon(&icons.borrow(), name)
@@ -1943,6 +1947,7 @@ impl Workbench {
             (GIT_PULL, "Pull"),
             (GIT_ANNOTATE, "Annotate with Git Blame"),
             (GIT_BRANCHES, "Branches…"),
+            (GIT_INIT, "Create Git Repository…"),
         ] {
             if registry.title(&action).is_none() {
                 registry.register_owned(action, title.to_string());
@@ -2001,6 +2006,8 @@ impl Workbench {
                             MenuItem::Action(GIT_FETCH),
                             MenuItem::Action(GIT_PULL),
                             MenuItem::Action(GIT_PUSH),
+                            MenuItem::Separator,
+                            MenuItem::Action(GIT_INIT),
                         ],
                     ),
                 );
@@ -2579,6 +2586,11 @@ impl Workbench {
                 }
             }
         }
+        // Without a repository the Git windows offer to create one; one
+        // created (here or in a terminal) switches them on (D-158).
+        let has = self.git.repo.is_some();
+        self.commit.set_repository(tree, has);
+        self.git_log.set_repository(tree, has);
         self.run_commit(tree);
         // The Log asks once it's built (the window opened).
         if self.git_log.built() && !self.log_asked {
@@ -2588,6 +2600,7 @@ impl Workbench {
         for r in self.git_log.take() {
             match r {
                 log::Request::Select(id) => self.git.commit_files(&id),
+                log::Request::Init => self.git.init(),
                 log::Request::Diff {
                     commit,
                     parent,
@@ -2762,6 +2775,7 @@ impl Workbench {
         for r in self.commit.take(tree) {
             match r {
                 commit::Request::Refresh => self.git.refresh(),
+                commit::Request::Init => self.git.init(),
                 commit::Request::Diff(p) => self.show_diff(tree, &p),
                 commit::Request::Rollback => {
                     let files = self.commit.for_rollback(tree);
@@ -3250,6 +3264,8 @@ impl Workbench {
             if let Some(m) = self.commit.message() {
                 tree.set_focus(Some(m));
             }
+        } else if *action == GIT_INIT {
+            self.git.init();
         } else if *action == GIT_ANNOTATE {
             self.toggle_annotate(tree);
         } else if *action == GIT_BRANCHES {
@@ -3386,6 +3402,7 @@ impl WindowDelegate for Workbench {
             || [run::RUN, run::RUN_CONTEXT].contains(action)
             || (*action == GOTO_LINE && self.editors.active().is_some())
             || *action == TOGGLE_MINIMAP
+            || (*action == GIT_INIT && self.git.repo.is_none())
             || (self.git.repo.is_some()
                 && [GIT_FETCH, GIT_PULL, GIT_PUSH, GIT_COMMIT, GIT_BRANCHES].contains(action))
             || (*action == GIT_ANNOTATE

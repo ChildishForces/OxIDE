@@ -23,11 +23,50 @@ use crate::{Anchor, ToolWindow};
 /// What the window asks the workbench to do.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Request {
-    Commit { push: bool },
+    Commit {
+        push: bool,
+    },
     Rollback,
     Diff(PathBuf),
     Refresh,
     Amend(bool),
+    /// Create Git Repository… (no repository yet; D-158).
+    Init,
+}
+
+/// What the Git windows show without a repository (D-158): a line saying
+/// so and Create Git Repository…, centred. Returns the panel (hidden once
+/// there is one).
+pub fn no_repository(
+    tree: &mut WidgetTree,
+    parent: WidgetId,
+    on_create: impl FnMut(&mut EventCx) + 'static,
+) -> WidgetId {
+    use oxide_ui::kit::taffy::{AlignItems, JustifyContent};
+    use oxide_ui::kit::widgets::Label;
+    let panel = tree.add_child(
+        parent,
+        Panel::new(Style {
+            flex_direction: FlexDirection::Column,
+            flex_grow: 1.0,
+            align_items: AlignItems::CENTER,
+            justify_content: JustifyContent::CENTER,
+            gap: oxide_ui::kit::taffy::Size {
+                width: LengthPercentage::length(10.0),
+                height: LengthPercentage::length(10.0),
+            },
+            ..Default::default()
+        }),
+    );
+    tree.add_child(
+        panel,
+        Label::new("This project isn't in a Git repository").color(theme::UI_TEXT_SECONDARY),
+    );
+    tree.add_child(
+        panel,
+        Button::new("Create Git Repository…").on_click(on_create),
+    );
+    panel
 }
 
 pub type Requests = Rc<RefCell<Vec<Request>>>;
@@ -543,6 +582,23 @@ struct Ids {
     list: WidgetId,
     message: WidgetId,
     amend: WidgetId,
+    /// The window's parts, and what shows instead without a repository.
+    parts: [WidgetId; 3],
+    empty: WidgetId,
+}
+
+/// Show `parts` or, without a repository, `empty` (D-158).
+pub fn show_repository(tree: &mut WidgetTree, parts: &[WidgetId], empty: WidgetId, has: bool) {
+    let mut changed = false;
+    for (id, hide) in parts.iter().map(|&p| (p, !has)).chain([(empty, has)]) {
+        if tree.is_hidden(id) != hide {
+            tree.set_hidden(id, hide);
+            changed = true;
+        }
+    }
+    if changed {
+        tree.set_needs_layout();
+    }
 }
 
 pub struct Commit {
@@ -584,7 +640,9 @@ impl Commit {
                     },
                     ..Default::default()
                 }));
-                tree.add_child(
+                let r = requests.clone();
+                let empty = no_repository(tree, col, move |_| r.borrow_mut().push(Request::Init));
+                let bar = tree.add_child(
                     col,
                     IconBar {
                         buttons: vec![
@@ -689,9 +747,19 @@ impl Commit {
                     list,
                     message,
                     amend,
+                    parts: [bar, list_host, bottom],
+                    empty,
                 });
                 col
             }),
+        }
+    }
+
+    /// Whether there's a repository: the window's parts, or Create Git
+    /// Repository… (D-158).
+    pub fn set_repository(&self, tree: &mut WidgetTree, has: bool) {
+        if let Some(ids) = *self.ids.borrow() {
+            show_repository(tree, &ids.parts, ids.empty, has);
         }
     }
 

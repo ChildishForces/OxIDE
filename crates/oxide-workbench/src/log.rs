@@ -30,6 +30,8 @@ pub enum Request {
         parent: Option<String>,
         path: PathBuf,
     },
+    /// Create Git Repository… (D-158).
+    Init,
 }
 
 pub type Requests = Rc<RefCell<Vec<Request>>>;
@@ -583,6 +585,8 @@ impl Widget for Details {
 struct Ids {
     view: WidgetId,
     details: WidgetId,
+    parts: [WidgetId; 2],
+    empty: WidgetId,
 }
 
 /// The Git tool window and its state.
@@ -635,6 +639,10 @@ impl Log {
                     },
                     ..Default::default()
                 }));
+                let r = requests.clone();
+                let empty = crate::commit::no_repository(tree, row, move |_| {
+                    r.borrow_mut().push(Request::Init)
+                });
                 let left = tree.add_child(row, Panel::new(fill(2.0)));
                 let (_, doc) = scroll_view(tree, left, Style::default());
                 let view = tree.add_child(
@@ -665,9 +673,22 @@ impl Log {
                         requests: requests.clone(),
                     },
                 );
-                *ids.borrow_mut() = Some(Ids { view, details });
+                *ids.borrow_mut() = Some(Ids {
+                    view,
+                    details,
+                    parts: [left, right],
+                    empty,
+                });
                 row
             }),
+        }
+    }
+
+    /// Whether there's a repository: the log, or Create Git Repository…
+    /// (D-158).
+    pub fn set_repository(&self, tree: &mut WidgetTree, has: bool) {
+        if let Some(ids) = *self.ids.borrow() {
+            crate::commit::show_repository(tree, &ids.parts, ids.empty, has);
         }
     }
 

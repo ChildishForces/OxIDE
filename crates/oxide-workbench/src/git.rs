@@ -158,6 +158,9 @@ pub struct Git {
     pub hunks: HashMap<WidgetId, Vec<Hunk>>,
     /// Operations running: their titles.
     pub running: Vec<String>,
+    /// The project folder: where to look for a repository again (one may
+    /// be created later, D-158), and where `git init` runs.
+    project: PathBuf,
 }
 
 impl Git {
@@ -175,18 +178,28 @@ impl Git {
             asked: HashMap::new(),
             hunks: HashMap::new(),
             running: Vec::new(),
+            project: root.to_path_buf(),
         }
+    }
+
+    /// Create a repository in the project folder (`git init`; D-158). It's
+    /// found on the next refresh.
+    pub fn init(&mut self) {
+        let project = self.project.clone();
+        self.run_in(project, "Create Git Repository", |root| {
+            oxide_git::cli::git(root, &["init"])
+        });
     }
 
     /// Start the reader thread (on the first frame, with the waker).
     fn start(&mut self, waker: &Waker) {
+        self.waker = Some(waker.clone());
         if self.jobs.is_some() {
             return;
         }
         let Some(repo) = self.repo.clone() else {
             return;
         };
-        self.waker = Some(waker.clone());
         let (tx, rx) = channel::<Job>();
         let done = self.done_tx.clone();
         let w = waker.clone();
@@ -349,6 +362,17 @@ impl Git {
     /// Ask for status again (and re-diff every editor: `HEAD` may have
     /// moved).
     pub fn refresh(&mut self) {
+        // No repository yet: perhaps one was created since (`git init` in
+        // the terminal or from the Commit window, D-158).
+        if self.repo.is_none() {
+            self.repo = Repo::discover(&self.project);
+            if self.repo.is_some()
+                && let Some(w) = self.waker.clone()
+            {
+                self.start(&w);
+                return;
+            }
+        }
         if let Some(tx) = &self.jobs {
             let _ = tx.send(Job::Status);
             self.asked.clear();
@@ -430,6 +454,16 @@ impl Git {
     ) {
         let Some(repo) = &self.repo else { return };
         let root = repo.root().to_path_buf();
+        self.run_in(root, title, op);
+    }
+
+    /// Run `op` in `root` off the UI thread.
+    fn run_in(
+        &mut self,
+        root: PathBuf,
+        title: &str,
+        op: impl FnOnce(&Path) -> Result<String, String> + Send + 'static,
+    ) {
         let done = self.done_tx.clone();
         let waker = self.waker.clone();
         let t = title.to_string();

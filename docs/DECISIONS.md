@@ -2109,6 +2109,11 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **On this repository** (release build, `oxide-git`'s ignored `timing` test): status 6.5 ms cold, 3.5 ms warm; the log (127 commits, every branch) 2.6 ms; its graph 0.02 ms; blame of the workbench's `lib.rs` (4,072 lines, 617 ranges) 34 ms; that file's `HEAD` text 0.9 ms; its diff against the working copy 0.25 ms (no changes; imara-diff's histogram on 4,000 lines).
 - **All run on the reader thread**, so none of this is on the UI thread; status runs after every watcher batch, which this cost allows. **Revisit** on a large repository (rust-lang/rust): status and blame there will be much slower, and status may need debouncing or restricting to changed paths.
 
+### D-158 · Git features without a repository, and noticing one created later (user)
+- **What (Chris):** he opened a folder with no repository, ran `git init`, and none of the Git features appeared: the repository was only looked for when the window opened, and the Commit and Git windows were only added if it existed then. Chris: make them appear even without a repository.
+- **Now, as IntelliJ:** the windows and the Git menu are always there. Without a repository the windows show "This project isn't in a Git repository" and Create Git Repository… (also Git ▸ Create Git Repository…). Every status refresh, which runs after each watcher batch, looks again. So `git init` from the button or a terminal switches everything on with no restart.
+- **Verified:** headless runs on a fresh folder: the Commit window's placeholder; clicking Create Git Repository… made `.git` and switched the window to its changes (the file unversioned, `Git: main` in the status bar); and with the app running, `git init` from a shell did the same through the watcher.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
