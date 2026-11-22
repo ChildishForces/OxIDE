@@ -53,9 +53,25 @@ pub fn commit(
     }
     let rels: Vec<String> = paths.iter().map(|p| rel(root, p)).collect();
     if !rels.is_empty() {
-        let mut add = vec!["add", "-A", "--"];
-        add.extend(rels.iter().map(String::as_str));
-        git(root, &add)?;
+        // Tracked files (changed or deleted) with `add -u`, which doesn't
+        // refuse ones under an ignored folder; new files with `add`.
+        let mut ls = vec!["ls-files", "--"];
+        ls.extend(rels.iter().map(String::as_str));
+        let tracked: std::collections::HashSet<String> =
+            git(root, &ls)?.lines().map(str::to_string).collect();
+        let (old, new): (Vec<&String>, Vec<&String>) = rels
+            .iter()
+            .partition(|r| tracked.contains(r.as_str()) || tracked.contains(&r.replace('\\', "/")));
+        if !old.is_empty() {
+            let mut add = vec!["add", "-u", "--"];
+            add.extend(old.iter().map(|s| s.as_str()));
+            git(root, &add)?;
+        }
+        if !new.is_empty() {
+            let mut add = vec!["add", "--"];
+            add.extend(new.iter().map(|s| s.as_str()));
+            git(root, &add)?;
+        }
     }
     let mut args = vec!["commit", "-m", message];
     if amend {

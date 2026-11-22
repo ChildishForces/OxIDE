@@ -6,7 +6,10 @@ variants, from
 (`nodes/folder`, `nodes/module`, `general/chevronRight`, `general/chevronDown`,
 `fileTypes/*`, and the 20×20 `toolwindows/project`, `problems`, `find` and `run` as `toolWindow*.svg`,
 `gutter/run` as `gutterRun.svg`, `general/closeSmall` and
-`closeSmallHovered` (tabs' close button); and
+`closeSmallHovered` (tabs' close button); the 20×20 `toolwindows/commit`
+and `toolwindows/vcs` as `toolWindowCommit.svg` and `toolWindowVcs.svg`,
+`vcs/revert`, `diff`, `fetch`, `push` and `update` as `vcsRevert.svg` and
+so on, and `general/refresh`; and
 the Terminal plugin's `plugins/terminal/resources/icons/expui/toolwindow/terminal`
 as `toolWindowTerminal.svg`). Licensed under the Apache License 2.0 (`LICENSE.txt`), with
 IntelliJ's `NOTICE.txt`.

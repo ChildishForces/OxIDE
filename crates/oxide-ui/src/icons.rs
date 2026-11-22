@@ -48,6 +48,15 @@ icon!(close_small, "closeSmall.svg");
 icon!(close_small_hovered, "closeSmallHovered.svg");
 // The gutter's run marker (14×14, D-142).
 icon!(gutter_run, "gutterRun.svg");
+// Git (D-154): the Commit and Git tool windows, and toolbar actions.
+icon!(tool_window_commit, "toolWindowCommit.svg");
+icon!(tool_window_vcs, "toolWindowVcs.svg");
+icon!(vcs_revert, "vcsRevert.svg");
+icon!(vcs_diff, "vcsDiff.svg");
+icon!(vcs_fetch, "vcsFetch.svg");
+icon!(vcs_push, "vcsPush.svg");
+icon!(vcs_update, "vcsUpdate.svg");
+icon!(refresh, "refresh.svg");
 
 /// The generic icon for a file named `name` (by extension, or a few well
 /// known names), as IntelliJ's file types do.

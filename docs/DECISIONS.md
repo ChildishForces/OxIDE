@@ -2079,6 +2079,15 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Verified:** unit tests (lines mapped across insertions and deletions both ways; word highlights on a modified line); a snapshot of a diff with a deletion, a modification and an addition, the bands joining them.
 - **Not yet:** diffs between two commits (the Log will need them); next/previous change keys; a unified view.
 
+### D-154 · The Commit tool window (user, ADR 0007)
+- **What:** ADR 0007's non-modal Commit tool window (Chris's choice over the modal dialog). `docs/workbench.md` (Git) has the behaviour.
+- **Keys:** ⌘0 toggles it and ⌘K opens it with the message focused (IntelliJ's macOS keys); Git ▸ Commit….
+- **The message box is an `EditorView` in a new plain mode** (`EditorView::plain`: no gutter, line numbers or minimap, and a placeholder). Multi-line editing, undo and the keymap come with it.
+- **A real-world case found while testing:** `git add -A -- <path>` refuses a path under an ignored folder even if the file is tracked, so the first live commit failed. Tracked files are now staged with `git add -u` and new ones with `git add`. Unit-tested.
+- **Icons:** IntelliJ's New UI `toolwindows/commit` and `vcs` (20×20), and `vcs/revert`, `diff`, `fetch`, `push`, `update` and `general/refresh` (Apache-2.0, credited in `oxide-ui/icons/README.md`). I couldn't find the branch icon's path in intellij-community, so the branches widget will be text only for now.
+- **Verified:** a unit test of the list (changes ticked, unversioned not, ticks kept across status updates, group boxes); the CLI test above; headless runs on a fixture copy: the window with both groups, and a commit made by typing a message and clicking Commit (`[main f353d6b] Add a health route`; the message cleared, the change markers and tab colour gone).
+- **Not yet:** changelists, partial commits (chunks), commit checks (IntelliJ's reformat or analyse before commit), a confirmation before Rollback (IntelliJ asks), keyboard toggling of checkboxes (Space).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

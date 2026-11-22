@@ -411,6 +411,13 @@ mod tests {
         assert_eq!(repo.log(10, false).unwrap()[0].summary, "Second");
         let files = cli::commit_files(&dir, &repo.log(1, false).unwrap()[0].id).unwrap();
         assert_eq!(files.len(), 2);
+        // A tracked file under a folder that's ignored now commits too
+        // (`git add` refuses those by name).
+        std::fs::write(dir.join(".gitignore"), "src/\n").unwrap();
+        cli::commit(&dir, &[dir.join("src/b.txt")], "Ignored folder", false).unwrap();
+        cli::git(&dir, &["reset", "-q", "--soft", "HEAD~1"]).unwrap();
+        cli::git(&dir, &["reset", "-q"]).unwrap();
+        std::fs::remove_file(dir.join(".gitignore")).unwrap();
         // Roll back the rest.
         cli::rollback(&dir, &st).unwrap();
         assert!(repo.status().unwrap().is_empty());

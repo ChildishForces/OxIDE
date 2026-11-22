@@ -178,6 +178,10 @@ pub struct EditorView {
     /// line between rows), and character ranges within them.
     line_bgs: Vec<(Range<usize>, Color)>,
     char_bgs: Vec<(Range<usize>, Color)>,
+    /// Line numbers and the gutter (off for a plain text box, e.g. a
+    /// commit message; D-154), and the hint shown while it's empty.
+    gutter: bool,
+    placeholder: Option<String>,
     style: TextStyle,
     pub scroll_y: f32,
     pub scroll_x: f32,
@@ -531,6 +535,8 @@ impl EditorView {
             change_clicks: Vec::new(),
             line_bgs: Vec::new(),
             char_bgs: Vec::new(),
+            gutter: true,
+            placeholder: None,
             sticky_drawn: Vec::new(),
             center_caret: false,
             link: None,
@@ -808,7 +814,19 @@ impl EditorView {
         rects
     }
 
+    /// A plain text box (D-154): no gutter or minimap, `placeholder` shown
+    /// while it's empty.
+    pub fn plain(mut self, placeholder: &str) -> Self {
+        self.gutter = false;
+        self.minimap = false;
+        self.placeholder = Some(placeholder.to_string());
+        self
+    }
+
     fn gutter_width(&self) -> f32 {
+        if !self.gutter {
+            return 0.0;
+        }
         let digits = self.buffer.line_count().to_string().len().max(3) as f32;
         digits * self.char_w + 14.0 + NUMBER_RIGHT
     }
@@ -2015,13 +2033,15 @@ impl Widget for EditorView {
             }
 
             // Line number, right-aligned in the gutter.
-            let style = &self.style;
-            let num = self.numbers.entry(line).or_insert_with(|| {
-                cx.text
-                    .shape_line(&(line + 1).to_string(), &[], theme::LINE_NUMBER, style, s)
-            });
-            let nx = bounds.x + gutter - NUMBER_RIGHT - num.width / s;
-            cx.text.paint_line(cx.scene, num, (nx, y));
+            if self.gutter {
+                let style = &self.style;
+                let num = self.numbers.entry(line).or_insert_with(|| {
+                    cx.text
+                        .shape_line(&(line + 1).to_string(), &[], theme::LINE_NUMBER, style, s)
+                });
+                let nx = bounds.x + gutter - NUMBER_RIGHT - num.width / s;
+                cx.text.paint_line(cx.scene, num, (nx, y));
+            }
             // Its change marker (D-152): a bar in the gutter's last column.
             for c in self.changes.iter().filter(|c| c.lines.contains(&line)) {
                 let r = self.change_rect(c);
@@ -2161,6 +2181,17 @@ impl Widget for EditorView {
                 );
             }
             cx.text.paint_line(cx.scene, &shaped, (text_x, y));
+            // The placeholder, while there's no text (D-154).
+            if line == 0
+                && self.buffer.len_chars() == 0
+                && self.preedit.is_none()
+                && let Some(p) = &self.placeholder
+            {
+                let hint = cx
+                    .text
+                    .shape_line(p, &[], theme::TEXT_MUTED, &self.style, s);
+                cx.text.paint_line(cx.scene, &hint, (text_x, y));
+            }
 
             // Snippet tab stops: outlined, the current one brighter.
             if let Some((stops, at)) = self.snippet_stops() {

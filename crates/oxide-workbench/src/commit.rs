@@ -1,0 +1,814 @@
+//! The Commit tool window (ADR 0007, D-154), IntelliJ's non-modal one
+//! (⌘0, ⌘K to commit): a toolbar (refresh, rollback, show diff), the
+//! changed files with checkboxes in two groups (Changes, ticked; Unversioned
+//! Files, not), Amend, the message, and Commit / Commit and Push. Double-
+//! click or Enter on a file shows its diff.
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use oxide_editor::EditorView;
+use oxide_git::{FileStatus, StatusKind};
+use oxide_render::{Color, Icon, Quad, Rect, ShapedLine};
+use oxide_ui::kit::taffy::{Dimension, FlexDirection, LengthPercentage, Style};
+use oxide_ui::kit::widgets::{Button, Panel, Toggle, scroll_view, ui_style};
+use oxide_ui::kit::{
+    AccessCx, Action, DrawCx, Event, EventCx, MeasureCx, Widget, WidgetId, WidgetTree, actions,
+};
+use oxide_ui::theme;
+
+use crate::{Anchor, ToolWindow};
+
+/// What the window asks the workbench to do.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Request {
+    Commit { push: bool },
+    Rollback,
+    Diff(PathBuf),
+    Refresh,
+    Amend(bool),
+}
+
+pub type Requests = Rc<RefCell<Vec<Request>>>;
+
+const ROW: f32 = 24.0;
+const BOX: f32 = 14.0;
+const ICON: f32 = 16.0;
+const CHECKED: Color = Color::hex(0x3574f0);
+
+#[derive(Clone, Debug, PartialEq)]
+struct Entry {
+    status: FileStatus,
+    checked: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Row {
+    /// A group: 0 Changes, 1 Unversioned Files.
+    Group(usize),
+    /// An entry, by index.
+    File(usize),
+}
+
+/// The changed files, grouped, with checkboxes.
+pub struct ChangesList {
+    root: PathBuf,
+    entries: Vec<Entry>,
+    expanded: [bool; 2],
+    rows: Vec<Row>,
+    selected: Option<usize>,
+    requests: Requests,
+    icon_for: Rc<dyn Fn(&str) -> Icon>,
+    shaped: Vec<Option<(f32, ShapedLine)>>,
+}
+
+fn is_unversioned(s: &FileStatus) -> bool {
+    s.kind == StatusKind::Untracked
+}
+
+impl ChangesList {
+    fn new(root: PathBuf, requests: Requests, icon_for: Rc<dyn Fn(&str) -> Icon>) -> Self {
+        let mut l = Self {
+            root,
+            entries: Vec::new(),
+            expanded: [true, true],
+            rows: Vec::new(),
+            selected: None,
+            requests,
+            icon_for,
+            shaped: Vec::new(),
+        };
+        l.rebuild_rows();
+        l
+    }
+
+    /// New status: keeps each file's tick; new changes ticked, new
+    /// unversioned files not (IntelliJ's defaults).
+    fn set_status(&mut self, files: &[FileStatus]) -> bool {
+        let entries: Vec<Entry> = files
+            .iter()
+            .map(|f| Entry {
+                checked: self
+                    .entries
+                    .iter()
+                    .find(|e| e.status.path == f.path)
+                    .map_or(!is_unversioned(f), |e| e.checked),
+                status: f.clone(),
+            })
+            .collect();
+        if entries == self.entries {
+            return false;
+        }
+        let selected = self.selected_path();
+        self.entries = entries;
+        self.rebuild_rows();
+        self.selected = selected.and_then(|p| {
+            self.rows
+                .iter()
+                .position(|r| matches!(r, Row::File(i) if self.entries[*i].status.path == p))
+        });
+        true
+    }
+
+    fn rebuild_rows(&mut self) {
+        let mut rows = Vec::new();
+        for g in 0..2 {
+            let members: Vec<usize> = (0..self.entries.len())
+                .filter(|&i| is_unversioned(&self.entries[i].status) == (g == 1))
+                .collect();
+            if members.is_empty() && g == 1 {
+                continue;
+            }
+            rows.push(Row::Group(g));
+            if self.expanded[g] {
+                rows.extend(members.into_iter().map(Row::File));
+            }
+        }
+        self.rows = rows;
+        self.shaped = vec![None; self.rows.len()];
+    }
+
+    fn selected_path(&self) -> Option<PathBuf> {
+        match self.rows.get(self.selected?)? {
+            Row::File(i) => Some(self.entries[*i].status.path.clone()),
+            Row::Group(_) => None,
+        }
+    }
+
+    /// The ticked files.
+    pub fn checked(&self) -> Vec<PathBuf> {
+        self.entries
+            .iter()
+            .filter(|e| e.checked)
+            .map(|e| e.status.path.clone())
+            .collect()
+    }
+
+    /// The files to roll back: the selected one, else the ticked ones.
+    pub fn for_rollback(&self) -> Vec<FileStatus> {
+        if let Some(p) = self.selected_path() {
+            return self
+                .entries
+                .iter()
+                .filter(|e| e.status.path == p)
+                .map(|e| e.status.clone())
+                .collect();
+        }
+        self.entries
+            .iter()
+            .filter(|e| e.checked)
+            .map(|e| e.status.clone())
+            .collect()
+    }
+
+    fn group_state(&self, g: usize) -> (usize, usize) {
+        let members = self
+            .entries
+            .iter()
+            .filter(|e| is_unversioned(&e.status) == (g == 1));
+        let (mut n, mut on) = (0, 0);
+        for e in members {
+            n += 1;
+            on += usize::from(e.checked);
+        }
+        (n, on)
+    }
+
+    fn toggle(&mut self, row: usize) {
+        match self.rows.get(row).copied() {
+            Some(Row::File(i)) => self.entries[i].checked = !self.entries[i].checked,
+            Some(Row::Group(g)) => {
+                let (n, on) = self.group_state(g);
+                let to = on < n;
+                for e in &mut self.entries {
+                    if is_unversioned(&e.status) == (g == 1) {
+                        e.checked = to;
+                    }
+                }
+            }
+            None => {}
+        }
+        self.shaped.iter_mut().for_each(|s| *s = None);
+    }
+
+    fn label(&self, row: usize) -> (String, String, Color) {
+        match self.rows[row] {
+            Row::Group(g) => {
+                let (n, _) = self.group_state(g);
+                let title = if g == 0 {
+                    "Changes"
+                } else {
+                    "Unversioned Files"
+                };
+                (
+                    title.to_string(),
+                    format!("{n} file{}", if n == 1 { "" } else { "s" }),
+                    theme::UI_TEXT,
+                )
+            }
+            Row::File(i) => {
+                let s = &self.entries[i].status;
+                let name = s
+                    .path
+                    .file_name()
+                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                let dir = s
+                    .path
+                    .parent()
+                    .and_then(|p| p.strip_prefix(&self.root).ok())
+                    .map_or_else(String::new, |p| p.display().to_string());
+                (name, dir, crate::git::status_color(s.kind))
+            }
+        }
+    }
+
+    fn row_at(&self, y: f32, b: Rect) -> Option<usize> {
+        let r = ((y - b.y) / ROW).floor();
+        (r >= 0.0 && (r as usize) < self.rows.len()).then_some(r as usize)
+    }
+
+    fn indent(&self, row: usize) -> f32 {
+        match self.rows[row] {
+            Row::Group(_) => 8.0,
+            Row::File(_) => 28.0,
+        }
+    }
+}
+
+impl Widget for ChangesList {
+    fn style(&self) -> Style {
+        Style {
+            size: oxide_ui::kit::taffy::Size {
+                width: Dimension::percent(1.0),
+                height: Dimension::auto(),
+            },
+            ..Default::default()
+        }
+    }
+
+    fn measure(&mut self, _cx: &mut MeasureCx, _width: Option<f32>) -> (f32, f32) {
+        (100.0, self.rows.len().max(1) as f32 * ROW)
+    }
+
+    fn accepts_focus(&self) -> bool {
+        true
+    }
+
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        let s = cx.scale;
+        let focused = cx.is_focused();
+        let style = ui_style(theme::UI_FONT_SIZE);
+        if self.rows.is_empty() || self.entries.is_empty() {
+            let l = cx
+                .text
+                .shape_line("No changes", &[], theme::TEXT_MUTED, &style, s);
+            cx.text.paint_line(cx.scene, &l, (b.x + 12.0, b.y + 4.0));
+            return;
+        }
+        for row in 0..self.rows.len() {
+            let y = b.y + row as f32 * ROW;
+            if Some(row) == self.selected {
+                let c = if focused {
+                    theme::SELECTION
+                } else {
+                    Color::hex(0x393b40)
+                };
+                cx.scene.quad(
+                    Quad::fill(Rect::new(b.x + 4.0, y + 1.0, b.w - 8.0, ROW - 2.0), c).rounded(4.0),
+                );
+            }
+            let mut x = b.x + self.indent(row);
+            if let Row::Group(g) = self.rows[row] {
+                let chevron = if self.expanded[g] {
+                    oxide_ui::icons::chevron_down()
+                } else {
+                    oxide_ui::icons::chevron_right()
+                };
+                cx.text.paint_icon(
+                    cx.scene,
+                    chevron,
+                    (x - 2.0, y + (ROW - 16.0) / 2.0),
+                    16.0,
+                    1.0,
+                );
+                x += 16.0;
+            }
+            // The checkbox: ticked, partly (a group), or not.
+            let r = Rect::new(x, y + (ROW - BOX) / 2.0, BOX, BOX);
+            let (on, partial) = match self.rows[row] {
+                Row::File(i) => (self.entries[i].checked, false),
+                Row::Group(g) => {
+                    let (n, on) = self.group_state(g);
+                    (n > 0 && on == n, on > 0 && on < n)
+                }
+            };
+            if on || partial {
+                cx.scene.quad(Quad::fill(r, CHECKED).rounded(3.0));
+                let mark = if on { "✓" } else { "–" };
+                let m = cx
+                    .text
+                    .shape_line(mark, &[], Color::hex(0xffffff), &ui_style(11.0), s);
+                cx.text.paint_line(
+                    cx.scene,
+                    &m,
+                    (
+                        r.x + (r.w - m.width / s) / 2.0,
+                        r.y + (r.h - m.height / s) / 2.0,
+                    ),
+                );
+            } else {
+                cx.scene.quad(
+                    Quad::fill(r, Color::hex(0x43494a))
+                        .rounded(3.0)
+                        .border(1.0, Color::hex(0x6b6b6b)),
+                );
+            }
+            x += BOX + 6.0;
+            if let Row::File(i) = self.rows[row] {
+                let name = self.entries[i]
+                    .status
+                    .path
+                    .file_name()
+                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                let icon = (self.icon_for)(&name);
+                cx.text
+                    .paint_icon(cx.scene, &icon, (x, y + (ROW - ICON) / 2.0), ICON, 1.0);
+                x += ICON + 6.0;
+            }
+            let line = match &self.shaped[row] {
+                Some((sc, l)) if *sc == s => l.clone(),
+                _ => {
+                    let (name, detail, color) = self.label(row);
+                    let text = format!("{name}  {detail}");
+                    let spans = [
+                        (
+                            0..name.len(),
+                            oxide_render::SpanStyle {
+                                color,
+                                ..Default::default()
+                            },
+                        ),
+                        (
+                            name.len()..text.len(),
+                            oxide_render::SpanStyle {
+                                color: theme::UI_TEXT_SECONDARY,
+                                ..Default::default()
+                            },
+                        ),
+                    ];
+                    let l = cx
+                        .text
+                        .shape_line_styled(&text, &spans, theme::UI_TEXT, &style, s);
+                    self.shaped[row] = Some((s, l.clone()));
+                    l
+                }
+            };
+            cx.text
+                .paint_line(cx.scene, &line, (x, y + (ROW - line.height / s) / 2.0));
+        }
+    }
+
+    fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
+        let b = cx.bounds();
+        match event {
+            Event::MouseDown {
+                pos, click_count, ..
+            } => {
+                let Some(row) = self.row_at(pos.1, b) else {
+                    return true;
+                };
+                let me = cx.id();
+                cx.focus(me);
+                self.selected = Some(row);
+                let x = b.x
+                    + self.indent(row)
+                    + if matches!(self.rows[row], Row::Group(_)) {
+                        16.0
+                    } else {
+                        0.0
+                    };
+                if let Row::Group(g) = self.rows[row]
+                    && pos.0 < x
+                {
+                    self.expanded[g] = !self.expanded[g];
+                    self.rebuild_rows();
+                    cx.set_needs_layout();
+                } else if pos.0 >= x - 2.0 && pos.0 < x + BOX + 2.0 {
+                    self.toggle(row);
+                } else if *click_count == 2
+                    && let Row::File(i) = self.rows[row]
+                {
+                    let p = self.entries[i].status.path.clone();
+                    self.requests.borrow_mut().push(Request::Diff(p));
+                }
+                cx.set_needs_display();
+                true
+            }
+            Event::MouseUp { .. } | Event::MouseDragged { .. } => true,
+            _ => false,
+        }
+    }
+
+    fn perform(&mut self, cx: &mut EventCx, action: &Action) -> bool {
+        let n = self.rows.len();
+        if n == 0 {
+            return false;
+        }
+        if *action == actions::MOVE_DOWN || *action == actions::MOVE_UP {
+            let down = *action == actions::MOVE_DOWN;
+            self.selected = Some(match self.selected {
+                None => 0,
+                Some(i) if down => (i + 1).min(n - 1),
+                Some(i) => i.saturating_sub(1),
+            });
+            cx.set_needs_display();
+            return true;
+        }
+        if *action == actions::INSERT_NEWLINE {
+            if let Some(p) = self.selected_path() {
+                self.requests.borrow_mut().push(Request::Diff(p));
+            }
+            return true;
+        }
+        false
+    }
+
+    fn validate(&self, action: &Action) -> bool {
+        [
+            actions::MOVE_DOWN,
+            actions::MOVE_UP,
+            actions::INSERT_NEWLINE,
+        ]
+        .contains(action)
+    }
+
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::List);
+        let names: Vec<String> = (0..self.rows.len()).map(|r| self.label(r).0).collect();
+        cx.node.set_label(format!("Changes: {}", names.join(", ")));
+    }
+
+    oxide_ui::impl_as_any!();
+}
+
+/// A row of icon buttons (IntelliJ's tool window toolbar).
+struct IconBar {
+    buttons: Vec<(Icon, Request, &'static str)>,
+    hover: Option<usize>,
+    requests: Requests,
+}
+
+const ICON_BTN: f32 = 26.0;
+
+impl Widget for IconBar {
+    fn style(&self) -> Style {
+        Style {
+            flex_shrink: 0.0,
+            size: oxide_ui::kit::taffy::Size {
+                width: Dimension::percent(1.0),
+                height: Dimension::length(ICON_BTN + 4.0),
+            },
+            ..Default::default()
+        }
+    }
+
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        for (i, (icon, _, _)) in self.buttons.iter().enumerate() {
+            let r = Rect::new(
+                b.x + 6.0 + i as f32 * ICON_BTN,
+                b.y + 2.0,
+                ICON_BTN - 2.0,
+                ICON_BTN - 2.0,
+            );
+            if self.hover == Some(i) {
+                cx.scene
+                    .quad(Quad::fill(r, Color::hex(0x393b40)).rounded(4.0));
+            }
+            cx.text.paint_icon(
+                cx.scene,
+                icon,
+                (r.x + (r.w - 16.0) / 2.0, r.y + (r.h - 16.0) / 2.0),
+                16.0,
+                1.0,
+            );
+        }
+    }
+
+    fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
+        let b = cx.bounds();
+        let at = |x: f32| {
+            let i = ((x - b.x - 6.0) / ICON_BTN).floor();
+            (i >= 0.0 && (i as usize) < self.buttons.len()).then_some(i as usize)
+        };
+        match event {
+            Event::MouseMoved { pos } => {
+                let h = at(pos.0);
+                if h != self.hover {
+                    self.hover = h;
+                    cx.set_needs_display();
+                }
+                true
+            }
+            Event::MouseExited => {
+                if self.hover.take().is_some() {
+                    cx.set_needs_display();
+                }
+                true
+            }
+            Event::MouseDown { pos, .. } => {
+                if let Some(i) = at(pos.0) {
+                    self.requests.borrow_mut().push(self.buttons[i].1.clone());
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::Toolbar);
+        let names: Vec<&str> = self.buttons.iter().map(|b| b.2).collect();
+        cx.node.set_label(names.join(", "));
+    }
+
+    oxide_ui::impl_as_any!();
+}
+
+/// The window's widgets, once built.
+#[derive(Clone, Copy)]
+struct Ids {
+    list: WidgetId,
+    message: WidgetId,
+    amend: WidgetId,
+}
+
+pub struct Commit {
+    requests: Requests,
+    ids: Rc<RefCell<Option<Ids>>>,
+}
+
+impl Commit {
+    pub fn new() -> Self {
+        Self {
+            requests: Rc::default(),
+            ids: Rc::default(),
+        }
+    }
+
+    /// The Commit tool window (left, ⌘0).
+    pub fn tool_window(&self, root: PathBuf, icon_for: Rc<dyn Fn(&str) -> Icon>) -> ToolWindow {
+        let (requests, ids) = (self.requests.clone(), self.ids.clone());
+        ToolWindow {
+            id: "commit".into(),
+            title: "Commit".into(),
+            anchor: Anchor::Left,
+            icon: Some(oxide_ui::icons::tool_window_commit().clone()),
+            stripe_label: "Co".into(),
+            keys: Some("cmd+0".into()),
+            open: false,
+            title_accessory: None,
+            content: Box::new(move |tree: &mut WidgetTree, _| {
+                let col = tree.add(Panel::new(Style {
+                    flex_direction: FlexDirection::Column,
+                    flex_grow: 1.0,
+                    size: oxide_ui::kit::taffy::Size {
+                        width: Dimension::percent(1.0),
+                        height: Dimension::auto(),
+                    },
+                    min_size: oxide_ui::kit::taffy::Size {
+                        width: oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0),
+                        height: oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0),
+                    },
+                    ..Default::default()
+                }));
+                tree.add_child(
+                    col,
+                    IconBar {
+                        buttons: vec![
+                            (
+                                oxide_ui::icons::refresh().clone(),
+                                Request::Refresh,
+                                "Refresh",
+                            ),
+                            (
+                                oxide_ui::icons::vcs_revert().clone(),
+                                Request::Rollback,
+                                "Rollback",
+                            ),
+                            (
+                                oxide_ui::icons::vcs_diff().clone(),
+                                Request::Diff(PathBuf::new()),
+                                "Show Diff",
+                            ),
+                        ],
+                        hover: None,
+                        requests: requests.clone(),
+                    },
+                );
+                let list_host = tree.add_child(
+                    col,
+                    Panel::new(Style {
+                        flex_direction: FlexDirection::Column,
+                        flex_grow: 1.0,
+                        min_size: oxide_ui::kit::taffy::Size {
+                            width: oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0),
+                            height: oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0),
+                        },
+                        ..Default::default()
+                    }),
+                );
+                let (_, doc) = scroll_view(tree, list_host, Style::default());
+                let list = tree.add_child(
+                    doc,
+                    ChangesList::new(root.clone(), requests.clone(), icon_for.clone()),
+                );
+                let pad = LengthPercentage::length(8.0);
+                let bottom = tree.add_child(
+                    col,
+                    Panel::new(Style {
+                        flex_direction: FlexDirection::Column,
+                        flex_shrink: 0.0,
+                        gap: oxide_ui::kit::taffy::Size {
+                            width: pad,
+                            height: LengthPercentage::length(6.0),
+                        },
+                        padding: oxide_ui::kit::taffy::Rect {
+                            left: pad,
+                            right: pad,
+                            top: pad,
+                            bottom: pad,
+                        },
+                        ..Default::default()
+                    }),
+                );
+                let r = requests.clone();
+                let amend = tree.add_child(
+                    bottom,
+                    Toggle::new("Amend", false)
+                        .on_change(move |_, on| r.borrow_mut().push(Request::Amend(on))),
+                );
+                let message_box = tree.add_child(
+                    bottom,
+                    Panel::new(Style {
+                        flex_direction: FlexDirection::Column,
+                        size: oxide_ui::kit::taffy::Size {
+                            width: Dimension::percent(1.0),
+                            height: Dimension::length(110.0),
+                        },
+                        ..Default::default()
+                    }),
+                );
+                let message = tree.add_child(
+                    message_box,
+                    EditorView::new("", None, Box::new(|_| Vec::new())).plain("Commit Message"),
+                );
+                let buttons = tree.add_child(
+                    bottom,
+                    Panel::new(Style {
+                        flex_direction: FlexDirection::Row,
+                        gap: oxide_ui::kit::taffy::Size {
+                            width: pad,
+                            height: pad,
+                        },
+                        ..Default::default()
+                    }),
+                );
+                for (title, push) in [("Commit", false), ("Commit and Push…", true)] {
+                    let r = requests.clone();
+                    let mut b = Button::new(title)
+                        .on_click(move |_| r.borrow_mut().push(Request::Commit { push }));
+                    if !push {
+                        b = b.default_button();
+                    }
+                    tree.add_child(buttons, b);
+                }
+                *ids.borrow_mut() = Some(Ids {
+                    list,
+                    message,
+                    amend,
+                });
+                col
+            }),
+        }
+    }
+
+    /// The message box, if built (to focus it on ⌘K).
+    pub fn message(&self) -> Option<WidgetId> {
+        self.ids.borrow().map(|i| i.message)
+    }
+
+    /// New status: the list follows it.
+    pub fn set_status(&self, tree: &mut WidgetTree, files: &[FileStatus]) {
+        let Some(ids) = *self.ids.borrow() else {
+            return;
+        };
+        if tree
+            .get_mut_quiet::<ChangesList>(ids.list)
+            .is_some_and(|l| l.set_status(files))
+        {
+            let f = tree.frame(ids.list);
+            tree.invalidate(f);
+            tree.set_needs_layout();
+        }
+    }
+
+    /// Requests since the last call. A Show Diff from the toolbar becomes
+    /// one for the selected file.
+    pub fn take(&self, tree: &mut WidgetTree) -> Vec<Request> {
+        let reqs: Vec<Request> = self.requests.borrow_mut().drain(..).collect();
+        let ids = *self.ids.borrow();
+        reqs.into_iter()
+            .filter_map(|r| match r {
+                Request::Diff(p) if p.as_os_str().is_empty() => ids
+                    .and_then(|i| tree.get_mut_quiet::<ChangesList>(i.list))
+                    .and_then(|l| l.selected_path())
+                    .map(Request::Diff),
+                r => Some(r),
+            })
+            .collect()
+    }
+
+    /// What to commit: the ticked files and the message.
+    pub fn commit_input(&self, tree: &mut WidgetTree) -> Option<(Vec<PathBuf>, String, bool)> {
+        let ids = (*self.ids.borrow())?;
+        let files = tree.get_mut_quiet::<ChangesList>(ids.list)?.checked();
+        let message = tree.get_mut_quiet::<EditorView>(ids.message)?.buffer.text();
+        let amend = tree
+            .get_mut_quiet::<Toggle>(ids.amend)
+            .is_some_and(|t| t.is_on());
+        Some((files, message, amend))
+    }
+
+    pub fn for_rollback(&self, tree: &mut WidgetTree) -> Vec<FileStatus> {
+        let Some(ids) = *self.ids.borrow() else {
+            return Vec::new();
+        };
+        tree.get_mut_quiet::<ChangesList>(ids.list)
+            .map(|l| l.for_rollback())
+            .unwrap_or_default()
+    }
+
+    /// Replace the message (amend fills in the last commit's; a commit
+    /// clears it).
+    pub fn set_message(&self, tree: &mut WidgetTree, text: &str) {
+        let Some(ids) = *self.ids.borrow() else {
+            return;
+        };
+        if let Some(e) = tree.get_mut::<EditorView>(ids.message) {
+            let len = e.buffer.len_chars();
+            e.apply_edits_keeping_caret(vec![(0..len, text.to_string())]);
+        }
+    }
+
+    /// After committing: untick Amend.
+    pub fn committed(&self, tree: &mut WidgetTree) {
+        self.set_message(tree, "");
+        let Some(ids) = *self.ids.borrow() else {
+            return;
+        };
+        if let Some(t) = tree.get_mut::<Toggle>(ids.amend) {
+            t.set_on(false);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn st(p: &str, kind: StatusKind) -> FileStatus {
+        FileStatus {
+            path: PathBuf::from("/r").join(p),
+            kind,
+        }
+    }
+
+    #[test]
+    fn changes_ticked_unversioned_not_and_ticks_kept() {
+        let mut l = ChangesList::new(
+            PathBuf::from("/r"),
+            Rc::default(),
+            Rc::new(|_| oxide_ui::icons::text().clone()),
+        );
+        l.set_status(&[
+            st("a.rs", StatusKind::Modified),
+            st("new.rs", StatusKind::Untracked),
+        ]);
+        assert_eq!(l.rows.len(), 4, "two groups, two files");
+        assert_eq!(l.checked(), [PathBuf::from("/r/a.rs")]);
+        // Tick the unversioned group; a new status keeps the ticks.
+        l.toggle(2);
+        l.set_status(&[
+            st("a.rs", StatusKind::Modified),
+            st("b.rs", StatusKind::Added),
+            st("new.rs", StatusKind::Untracked),
+        ]);
+        assert_eq!(l.checked().len(), 3);
+        // Untick the Changes group.
+        l.toggle(0);
+        assert_eq!(l.checked(), [PathBuf::from("/r/new.rs")]);
+    }
+}

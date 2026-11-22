@@ -20,6 +20,7 @@
 mod analysis;
 mod background;
 mod breadcrumbs;
+mod commit;
 mod completion;
 mod diff;
 mod editors;
@@ -96,6 +97,8 @@ pub mod workbench_actions {
     pub const GIT_FETCH: Action = Action::new("git.fetch");
     pub const GIT_PULL: Action = Action::new("git.pull");
     pub const GIT_PUSH: Action = Action::new("git.push");
+    /// Git ▸ Commit… (⌘K): the Commit tool window, its message focused.
+    pub const GIT_COMMIT: Action = Action::new("git.commit");
 }
 use workbench_actions::*;
 
@@ -290,6 +293,9 @@ pub struct Workbench {
     /// The project's Git repository (ADR 0007, D-152).
     git: git::Git,
     hunk_popup: git::HunkPopup,
+    /// The Commit tool window (D-154), and the file icons it shows.
+    commit: commit::Commit,
+    file_icons: Rc<RefCell<Rc<Vec<language::FileIcon>>>>,
     /// Open diffs (D-153), and the ones waiting for their old text: (path,
     /// the revision it's from, the title for the old side).
     diffs: Vec<diff::DiffTab>,
@@ -540,6 +546,18 @@ impl Workbench {
         let run = run::Run::default();
         let git = git::Git::new(&root_dir);
         tool_windows.push(run.tool_window());
+        // Commit, after Project on the left, in a repository (D-154).
+        let commit = commit::Commit::new();
+        let file_icons: Rc<RefCell<Rc<Vec<language::FileIcon>>>> = Rc::default();
+        if git.repo.is_some() {
+            let icons = file_icons.clone();
+            let icon_for: Rc<dyn Fn(&str) -> oxide_render::Icon> = Rc::new(move |name: &str| {
+                language::file_icon(&icons.borrow(), name)
+                    .unwrap_or_else(|| oxide_ui::icons::for_file(name).clone())
+            });
+            let at = tool_windows.len().min(1);
+            tool_windows.insert(at, commit.tool_window(root_dir.clone(), icon_for));
+        }
         let mut registered = Vec::new();
         let stripe_clicked: Rc<std::cell::Cell<bool>> = Rc::default();
         let mut bottom_buttons = Vec::new();
@@ -693,6 +711,8 @@ impl Workbench {
             run,
             git,
             hunk_popup: git::HunkPopup::default(),
+            commit,
+            file_icons,
             diffs: Vec::new(),
             diff_wanted: Vec::new(),
             run_markers: Vec::new(),
@@ -1065,6 +1085,7 @@ impl Workbench {
     /// Profiles' file icons (D-112), for editor tabs too (D-131).
     pub fn set_file_icons(&mut self, icons: Vec<language::FileIcon>) {
         let icons = Rc::new(icons);
+        *self.file_icons.borrow_mut() = icons.clone();
         self.editors.icons = icons.clone();
         for g in &mut self.other_groups {
             g.icons = icons.clone();
@@ -1874,6 +1895,7 @@ impl Workbench {
             ("cmd+f2", run::STOP, "Stop"),
             ("cmd+l", GOTO_LINE, "Line/Column…"),
             ("cmd+shift+k", GIT_PUSH, "Push…"),
+            ("cmd+k", GIT_COMMIT, "Commit…"),
             ("ctrl+right", NEXT_TAB, "Select Next Tab"),
             ("cmd+shift+]", NEXT_TAB, "Select Next Tab"),
             ("ctrl+left", PREVIOUS_TAB, "Select Previous Tab"),
@@ -1944,6 +1966,7 @@ impl Workbench {
                     oxide_ui::kit::Menu::new(
                         "Git",
                         vec![
+                            MenuItem::Action(GIT_COMMIT),
                             MenuItem::Action(GIT_SHOW_DIFF),
                             MenuItem::Separator,
                             MenuItem::Action(GIT_FETCH),
@@ -2415,7 +2438,10 @@ impl Workbench {
     fn run_git(&mut self, tree: &mut WidgetTree) {
         for done in self.git.poll(self.waker.as_ref()) {
             match done {
-                git::Done::Status(Ok(_), _) => self.apply_git_colors(tree),
+                git::Done::Status(Ok(files), _) => {
+                    self.apply_git_colors(tree);
+                    self.commit.set_status(tree, &files);
+                }
                 git::Done::Status(Err(e), _) => self.notice = Some(format!("Git: {e}")),
                 git::Done::Diff {
                     editor,
@@ -2444,6 +2470,9 @@ impl Workbench {
                     }
                 }
                 git::Done::Op(title, result) => {
+                    if title.starts_with("Commit") && result.is_ok() {
+                        self.commit.committed(tree);
+                    }
                     self.notice = Some(match result {
                         Ok(out) => {
                             let last = out.lines().last().unwrap_or("").trim().to_string();
@@ -2464,6 +2493,7 @@ impl Workbench {
                 }
             }
         }
+        self.run_commit(tree);
         // Open diffs: re-diff after edits, keep their sides level; forget
         // closed ones.
         let open: Vec<WidgetId> = self.all_docs().into_iter().map(|(e, _)| e).collect();
@@ -2580,6 +2610,78 @@ impl Workbench {
         let container = tab.container;
         self.editors.add_widget(tree, &title, container);
         self.diffs.push(tab);
+    }
+
+    /// The Commit window's requests (D-154).
+    fn run_commit(&mut self, tree: &mut WidgetTree) {
+        for r in self.commit.take(tree) {
+            match r {
+                commit::Request::Refresh => self.git.refresh(),
+                commit::Request::Diff(p) => self.show_diff(tree, &p),
+                commit::Request::Rollback => {
+                    let files = self.commit.for_rollback(tree);
+                    if files.is_empty() {
+                        self.notice = Some("Nothing to roll back".into());
+                        continue;
+                    }
+                    // Editors keep unsaved edits; save them first so the
+                    // rollback isn't undone by an autosave.
+                    self.save_everything(tree);
+                    self.git.run("Rollback", move |root| {
+                        oxide_git::cli::rollback(root, &files).map(|_| String::new())
+                    });
+                }
+                commit::Request::Amend(on) => {
+                    let empty = self
+                        .commit
+                        .commit_input(tree)
+                        .is_some_and(|(_, m, _)| m.trim().is_empty());
+                    if on
+                        && empty
+                        && let Some(last) = self
+                            .git
+                            .repo
+                            .as_ref()
+                            .and_then(|r| r.log(1, false).ok())
+                            .and_then(|l| l.into_iter().next())
+                    {
+                        self.commit.set_message(tree, &last.message);
+                    }
+                }
+                commit::Request::Commit { push } => {
+                    let Some((files, message, amend)) = self.commit.commit_input(tree) else {
+                        continue;
+                    };
+                    if message.trim().is_empty() {
+                        self.notice = Some("Commit message is empty".into());
+                        continue;
+                    }
+                    if files.is_empty() && !amend {
+                        self.notice = Some("No files selected to commit".into());
+                        continue;
+                    }
+                    // What's committed is what's on disk: save first.
+                    self.save_everything(tree);
+                    let title = if push { "Commit and Push" } else { "Commit" };
+                    self.git.run(title, move |root| {
+                        let out = oxide_git::cli::commit(root, &files, &message, amend)?;
+                        if push {
+                            oxide_git::cli::push(root)
+                        } else {
+                            Ok(out.lines().next().unwrap_or("").to_string())
+                        }
+                    });
+                }
+            }
+        }
+    }
+
+    /// Save every modified document, in every group.
+    fn save_everything(&mut self, tree: &mut WidgetTree) {
+        self.editors.save_all(tree);
+        for g in &mut self.other_groups {
+            g.save_all(tree);
+        }
     }
 
     /// Status colours on the Project tree's names and the editor tabs.
@@ -2850,6 +2952,12 @@ impl Workbench {
                 Some(p) => self.show_diff(tree, &p),
                 None => self.notice = Some("No file to compare".into()),
             }
+        } else if *action == GIT_COMMIT {
+            let tw = Action::new("toolwindow.commit");
+            self.show_tool_window(tree, &tw, true);
+            if let Some(m) = self.commit.message() {
+                tree.set_focus(Some(m));
+            }
         } else if *action == GIT_FETCH {
             self.git.run("Fetch", oxide_git::cli::fetch);
         } else if *action == GIT_PULL {
@@ -2977,7 +3085,8 @@ impl WindowDelegate for Workbench {
             || [run::RUN, run::RUN_CONTEXT].contains(action)
             || (*action == GOTO_LINE && self.editors.active().is_some())
             || *action == TOGGLE_MINIMAP
-            || (self.git.repo.is_some() && [GIT_FETCH, GIT_PULL, GIT_PUSH].contains(action))
+            || (self.git.repo.is_some()
+                && [GIT_FETCH, GIT_PULL, GIT_PUSH, GIT_COMMIT].contains(action))
             || (*action == GIT_SHOW_DIFF
                 && self.git.repo.is_some()
                 && self.editors.active().is_some())
