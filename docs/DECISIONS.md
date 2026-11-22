@@ -1924,6 +1924,12 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   
   Not tested live: ⌘-hovering, clicking, blinking in a window, vim's mouse mode.
 
+### D-136 · Static Inter files, not the variable font (revisit)
+- **What:** D-135 bundles Inter as three static TTFs (Regular, Medium, Bold, 1.25 MB), not `InterVariable.ttf` (one 880 KB file with every weight, from 100 to 900).
+- **Why:** OxIDE's glyph rasterization doesn't apply font variations. `TextSystem` takes a run's synthesis (skew, embolden) but never passes its variation coordinates (`normalized_coords`, e.g. `wght`) to swash's scaler. A variable font would draw every weight at its default instance, so medium and bold text would come out regular. Static files work with what's there.
+- **Revisit when:** we want weights other than 400/500/700 (IntelliJ uses SemiBold in places), a smaller download, optical sizing (Inter's `opsz` axis), or variable fonts from users or themes (e.g. a variable JetBrains Mono). It needs: passing parley's per-run normalized coordinates to swash's `ScaleContext::builder(...).normalized_coords(..)`; adding them to the glyph cache key (`GlyphKey`), since the same glyph id rasterizes differently per instance; and re-measuring weight against Core Text (`text-sample` vs `tools/coretext-sample.js`, D-069).
+- **(user)** Chris asked for this to be on record for revisiting.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
@@ -1963,3 +1969,4 @@ Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-RE
 - [ ] Skia and Vello versions of the same scene for comparison (D-016): proposed to drop (PHASE0-REPORT §7)
 - [x] Text weight vs Core Text measured and matched on macOS (D-069)
 - [ ] LCD subpixel AA + per-platform text matching on Windows/Linux (D-016, D-069): with the Windows port
+- [ ] Variable fonts: apply variation coordinates when rasterizing, then consider the variable Inter (D-136)
