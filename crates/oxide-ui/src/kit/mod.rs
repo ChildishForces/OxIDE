@@ -488,6 +488,13 @@ pub trait Widget: Any {
         false
     }
 
+    /// The radius of the rounded corners this widget draws over its
+    /// children (an island, D-108), or 0. A scroll blit that touches one
+    /// of those corners repaints it, so blits never carry corners.
+    fn island_radius(&self) -> f32 {
+        0.0
+    }
+
     /// Px this widget draws *outside* its frame (a focus ring, a popup's
     /// shadow): it's clipped and culled to that area, and moving it
     /// repaints that area too.

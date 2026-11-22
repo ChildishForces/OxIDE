@@ -271,16 +271,24 @@ impl Workbench {
         highlighter_for: HighlighterFor,
     ) -> Self {
         let root_dir_for_search = root_dir.clone();
-        let root = tree.add(Panel::new(column(false)).background(theme::BG));
+        // The shell (D-108): dark, with the editor groups and tool windows
+        // as rounded islands on it.
+        let root = tree.add(Panel::new(column(false)).background(theme::SHELL));
         tree.set_root(root);
         let main = tree.add_child(
             root,
             Panel::new(Style {
                 flex_direction: FlexDirection::Row,
+                padding: oxide_ui::kit::taffy::Rect {
+                    left: LengthPercentage::length(0.0),
+                    right: LengthPercentage::length(0.0),
+                    top: LengthPercentage::length(theme::ISLAND_GAP),
+                    bottom: LengthPercentage::length(0.0),
+                },
                 ..column(true)
             }),
         );
-        let left_stripe = tree.add_child(main, Panel::new(stripe_style()).background(theme::PANEL));
+        let left_stripe = tree.add_child(main, Panel::new(stripe_style()).background(theme::SHELL));
         // The bottom tool windows' buttons sit at the bottom of the left
         // stripe, as in IntelliJ's new UI.
         let spacer = Panel::new(Style {
@@ -290,21 +298,24 @@ impl Workbench {
 
         // left | (center: editor / bottom) | right
         let decks: Vec<WidgetId> = (0..3)
-            .map(|_| tree.add(Panel::new(column(true)).background(theme::PANEL).clipping()))
+            .map(|_| {
+                tree.add(
+                    Panel::new(column(true))
+                        .background(theme::PANEL)
+                        .island(theme::ISLAND_RADIUS, theme::SHELL),
+                )
+            })
             .collect();
         let editors = EditorArea::new(tree);
-        // Groups sit in a row (or column), a 1 px border between them.
-        let groups_box = tree.add(
-            Panel::new(Style {
-                flex_direction: FlexDirection::Row,
-                gap: oxide_ui::kit::taffy::Size {
-                    width: LengthPercentage::length(1.0),
-                    height: LengthPercentage::length(1.0),
-                },
-                ..column(true)
-            })
-            .background(theme::BORDER),
-        );
+        // Groups sit in a row (or column), islands with the shell between.
+        let groups_box = tree.add(Panel::new(Style {
+            flex_direction: FlexDirection::Row,
+            gap: oxide_ui::kit::taffy::Size {
+                width: LengthPercentage::length(theme::ISLAND_GAP),
+                height: LengthPercentage::length(theme::ISLAND_GAP),
+            },
+            ..column(true)
+        }));
         tree.append(groups_box, editors.container);
         let center = split(
             tree,
@@ -313,6 +324,7 @@ impl Workbench {
             decks[1],
             SplitOptions {
                 min: 60.0,
+                gap: Some(theme::ISLAND_GAP),
                 ..SplitOptions::new(Axis::Vertical, Side::Trailing, 220.0)
             },
         );
@@ -324,7 +336,10 @@ impl Workbench {
             main,
             center,
             decks[2],
-            SplitOptions::new(Axis::Horizontal, Side::Trailing, 300.0),
+            SplitOptions {
+                gap: Some(theme::ISLAND_GAP),
+                ..SplitOptions::new(Axis::Horizontal, Side::Trailing, 300.0)
+            },
         );
         tree.detach(inner);
         let outer = split(
@@ -332,10 +347,13 @@ impl Workbench {
             main,
             decks[0],
             inner,
-            SplitOptions::new(Axis::Horizontal, Side::Leading, 260.0),
+            SplitOptions {
+                gap: Some(theme::ISLAND_GAP),
+                ..SplitOptions::new(Axis::Horizontal, Side::Leading, 260.0)
+            },
         );
         let right_stripe =
-            tree.add_child(main, Panel::new(stripe_style()).background(theme::PANEL));
+            tree.add_child(main, Panel::new(stripe_style()).background(theme::SHELL));
         let _ = outer;
         let splits = [outer, center, inner];
 
@@ -358,8 +376,7 @@ impl Workbench {
                 },
                 ..Default::default()
             })
-            .background(theme::PANEL)
-            .border(1.0, theme::BORDER)
+            .background(theme::SHELL)
             .labeled("Status bar"),
         );
         let status_left = tree.add_child(

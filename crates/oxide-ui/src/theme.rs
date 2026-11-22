@@ -4,6 +4,11 @@
 use oxide_render::Color;
 
 pub const BG: Color = Color::hex(0x2b2b2b);
+/// The window's shell around the islands (D-108): darker than any panel.
+pub const SHELL: Color = Color::hex(0x1b1c1e);
+/// Islands: rounded panels on the shell, this far apart (logical px).
+pub const ISLAND_RADIUS: f32 = 8.0;
+pub const ISLAND_GAP: f32 = 6.0;
 pub const PANEL: Color = Color::hex(0x3c3f41);
 pub const GUTTER: Color = Color::hex(0x313335);
 pub const CURRENT_LINE: Color = Color::hex(0x323232);

@@ -1659,6 +1659,19 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - live with real keys: Split Right from the Window menu, typing in one view shows in both, ⌘Z undoes in both;
   - clippy, tests, verifiers pixel-exact.
 
+### D-108 · Islands on a darker shell; collapsing on a spring
+- **Asked by Chris:** IntelliJ-style "Islands" instead of hard borders, a darker shell, and collapsing on a spring.
+- **What:**
+  - `theme::SHELL` (#1b1c1e) for the window, the stripes and the status bar, with no borders;
+  - the editor groups and the three tool-window areas are islands: `Panel::island(radius, outside)`, 8 px radius, 6 px of shell between them and above;
+  - splits take `SplitOptions::gap` (an empty gap) instead of the 1 px line;
+  - `set_pane_visible` slides on the critically damped `Spring` (stiffness 900, about 0.3 s, no overshoot, retargetable mid-way keeping its speed) instead of the 180 ms ease-out. It stops once the size reaches the target to the device pixel, so the spring's sub-pixel tail costs no frames.
+- **How content gets rounded corners:** an island draws, over its children (`draw_over`, inside its clip), a ring of the outside colour whose inner edge is the rounded outline. So scrolling content (editor, tree, lists) is clipped to the shape without each widget knowing.
+- **Blits:** the old rule kept blits clear of corners widget by widget (D-085). Now kit does it once: `scroll_rect` repaints every island corner square a blit touches, both where corner pixels are taken from and where they'd land (`Widget::island_radius`, `island_corners`). **Verified it's needed:** with the repair off, kit-spike's list scroll inside an island has 268 differing pixels and 50 of editor-spike's 100 steps fail; with it, all are pixel-exact. Both spikes now run inside islands for good.
+- **Spring, not ease-out:** a spring from rest gathers speed then settles (the split test checks that shape, no overshoot, whole device px, and a smooth mid-way reversal). **Revisit:** a slightly underdamped spring if a little bounce is wanted; that needs clamping at 0 for a closing pane.
+- **Not changed:** the editor and panel colours (Darcula); IntelliJ's Islands theme also changes those, and that belongs with theme import.
+- **Verified:** unit tests (split spring); all verifiers pixel-exact with islands; a headless snapshot of the app (Project, editor and Problems islands on the shell). **Not verified live:** the spring's feel.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

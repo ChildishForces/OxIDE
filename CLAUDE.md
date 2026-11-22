@@ -95,7 +95,7 @@ The framework is AppKit-style retained widgets, chosen by Chris. A SwiftUI-style
 - **Draw only inside `cx.bounds()`**, or inside the `overdraw()` margin you declare (focus rings, shadows). Clipping and culling use that margin.
 - **Avoid full-height or full-width damage strips.** They merge with every row repaint; use separate columns.
 - **Scroll offsets must be whole device pixels**, or blits won't match a fresh render.
-- **A scrolled (blitted) rect must hold only scrolling content:** keep it clear of rounded corners, borders and anything fixed, or the blit carries them along (D-081, D-085).
+- **A scrolled (blitted) rect must hold only scrolling content:** keep it clear of rounded corners, borders and anything fixed, or the blit carries them along (D-081, D-085). Islands' corners are the exception: `scroll_rect` repaints any island corner a blit touches (D-108), so content in an island may scroll under them.
 - **Change snapshots must cover everything drawing depends on.** If a widget diffs a "view state" to decide what to repaint, include every input to its drawing (the caret's offset, not just its line; D-067).
 - **Verifiers need the smallest steps too:** one character, one row, one pixel, not just big jumps. A bug that repaints nothing for small moves hides behind other damage (D-067).
 

@@ -106,6 +106,10 @@ IntelliJ's in-place rename (`rename.rs`):
 - **Editing in place:** the name becomes editable where it stands: kit's `InlineEdit`, placed exactly over it (`Placement::At`) in the editor's font, selected so typing replaces it. Escape or a click elsewhere cancels.
 - **Enter** sends `textDocument/rename`. Its edits are applied like a code action's (`workspace_edit`, D-095): open files in their editor (one undo step each), others on disk. The status bar says how many files changed. The buffer isn't touched while you type, so occurrences don't update live (IntelliJ updates those in the same file).
 
+## Shell and islands (D-108)
+
+The window is a dark shell (`theme::SHELL`) with the editor groups and the three tool-window areas on it as **islands**: rounded panels (`ISLAND_RADIUS` 8) with `ISLAND_GAP` (6 px) of shell between them and above. The tool-window stripes and the status bar sit on the shell, without borders. Splits between islands are gaps, not lines; tool-window areas collapse and open on a spring.
+
 ## Splits (D-106, D-107)
 
 - **Window → Split Right / Split Down** show the current file again in a new editor group beside or below the current one. Both are views of **one document**: shared text and undo history, each with its own caret, scroll and hints. **Unsplit** closes the current group; **⌥⇥** (Goto Next Splitter) moves between groups.

@@ -9,12 +9,14 @@ use oxide_render::Quad;
 use taffy::{Dimension, FlexDirection, LengthPercentageAuto, Style};
 use winit::window::CursorIcon;
 
+use crate::anim::Spring;
 use crate::kit::{DrawCx, Event, EventCx, Widget, WidgetId, WidgetTree};
 use crate::theme;
 
 const DIVIDER: f32 = 1.0;
-/// Tool-window slide duration.
-const SLIDE: f32 = 0.18;
+/// The collapse/open spring's stiffness (D-108): critically damped, so it
+/// never overshoots; about 0.3 s to settle across a tool window's width.
+const STIFFNESS: f32 = 900.0;
 /// The divider is 1 px wide, but grabbable over a wider strip.
 const GRAB: f32 = 6.0;
 
@@ -46,6 +48,9 @@ pub struct SplitOptions {
     pub min: f32,
     /// Largest, as a fraction of the window along the axis.
     pub max_fraction: f32,
+    /// Between the panes: `None` a 1 px line, `Some(px)` an empty gap
+    /// that shows what's behind (islands, D-108).
+    pub gap: Option<f32>,
 }
 
 impl SplitOptions {
@@ -56,6 +61,7 @@ impl SplitOptions {
             size,
             min: 80.0,
             max_fraction: 0.8,
+            gap: None,
         }
     }
 }
@@ -129,6 +135,7 @@ struct Divider {
     min: f32,
     max_fraction: f32,
     drag_from: Option<(f32, f32)>,
+    gap: Option<f32>,
 }
 
 impl Divider {
@@ -150,7 +157,11 @@ impl Divider {
 impl Widget for Divider {
     fn style(&self) -> Style {
         // Hidden along with a fully collapsed pane.
-        let thick = if self.size.get() > 0.0 { DIVIDER } else { 0.0 };
+        let thick = if self.size.get() > 0.0 {
+            self.gap.unwrap_or(DIVIDER)
+        } else {
+            0.0
+        };
         Style {
             flex_shrink: 0.0,
             size: along(self.axis, Dimension::length(thick), Dimension::percent(1.0)),
@@ -159,7 +170,9 @@ impl Widget for Divider {
     }
 
     fn draw(&mut self, cx: &mut DrawCx) {
-        cx.scene.quad(Quad::fill(cx.bounds(), theme::BORDER));
+        if self.gap.is_none() {
+            cx.scene.quad(Quad::fill(cx.bounds(), theme::BORDER));
+        }
     }
 
     fn hit_slop(&self) -> f32 {
@@ -235,14 +248,15 @@ struct SplitContainer {
     size: Rc<Cell<f32>>,
     /// The size to restore when shown again.
     open_size: f32,
-    /// `(from, to, progress 0..1)`.
-    slide: Option<(f32, f32, f32)>,
+    /// Collapsing or opening: a spring towards the target size, so a
+    /// reversal mid-way keeps its speed (D-108).
+    slide: Option<Spring>,
 }
 
 impl SplitContainer {
     fn target_visible(&self) -> bool {
         self.slide
-            .map_or(self.size.get() > 0.0, |(_, to, _)| to > 0.0)
+            .map_or(self.size.get() > 0.0, |sp| sp.target > 0.0)
     }
 }
 
@@ -269,21 +283,27 @@ impl Widget for SplitContainer {
     fn draw(&mut self, _cx: &mut DrawCx) {}
 
     fn update(&mut self, cx: &mut EventCx, dt: f32) -> bool {
-        let Some((from, to, t)) = self.slide else {
+        let Some(sp) = &mut self.slide else {
             return false;
         };
-        let t = (t + dt / SLIDE).min(1.0);
-        // Ease out (cubic): fast start, gentle stop.
-        let e = 1.0 - (1.0 - t).powi(3);
-        // Whole device pixels, so the other pane's content stays sharp.
+        let moving = sp.step(dt);
+        // Whole device pixels, so the other pane's content stays sharp;
+        // never below zero.
         let s = cx.scale();
-        let v = ((from + (to - from) * e) * s).round() / s;
+        let v = ((sp.value.max(0.0)) * s).round() / s;
         if v != self.size.get() {
             self.size.set(v);
             cx.set_needs_layout();
         }
-        self.slide = (t < 1.0).then_some((from, to, t));
-        t < 1.0
+        // Done once it's at the target to the device pixel (the rest of
+        // the spring's tail would change nothing on screen).
+        let target = (sp.target * s).round() / s;
+        if !moving || (v == target && sp.velocity.abs() < 60.0) {
+            self.size.set(target);
+            self.slide = None;
+            return false;
+        }
+        true
     }
 
     crate::impl_as_any!();
@@ -326,6 +346,7 @@ pub fn split(
         min: options.min,
         max_fraction: options.max_fraction,
         drag_from: None,
+        gap: options.gap,
     };
     let first = match options.sized {
         Side::Leading => sized_pane(tree),
@@ -374,7 +395,11 @@ pub fn set_pane_visible(tree: &mut WidgetTree, split: WidgetId, visible: bool, a
     }
     let to = if visible { c.open_size } else { 0.0 };
     if animated {
-        c.slide = Some((now, to, 0.0));
+        // Retarget a spring already moving (keeping its speed), or start
+        // one from where the pane is.
+        let mut sp = c.slide.unwrap_or_else(|| Spring::new(now, STIFFNESS));
+        sp.target = to;
+        c.slide = Some(sp);
         tree.start_animation(split);
     } else {
         c.slide = None;
@@ -462,17 +487,45 @@ mod tests {
         layout(&mut tree);
         assert_eq!(tree.frame(b).x, 0.0, "fully shut, divider hidden too");
         assert!(
-            xs.len() >= 20 && xs.len() <= 23,
-            "about 180 ms at 120 Hz: {}",
+            (25..=40).contains(&xs.len()),
+            "about 0.3 s at 120 Hz: {}",
             xs.len()
         );
-        assert!(xs.windows(2).all(|w| w[1] <= w[0]), "monotonic");
+        assert!(
+            xs.windows(2).all(|w| w[1] <= w[0]),
+            "monotonic: no overshoot"
+        );
         assert!(
             xs.iter().all(|x| (x * 2.0).fract() == 0.0),
             "whole device px: {xs:?}"
         );
-        // Ease-out: the first step is the biggest.
-        assert!(201.0 - xs[0] > xs[xs.len() - 2] - xs[xs.len() - 1]);
+        // A spring from rest: it gathers speed, then settles.
+        let steps: Vec<f32> = std::iter::once(201.0)
+            .chain(xs.iter().copied())
+            .collect::<Vec<_>>()
+            .windows(2)
+            .map(|w| w[0] - w[1])
+            .collect();
+        let peak = steps.iter().cloned().fold(0.0, f32::max);
+        assert!(steps[0] < peak && steps[steps.len() - 1] < peak);
+
+        // Reversed mid-way, it turns around smoothly: no jump in position.
+        set_leading_visible(&mut tree, split, true, true);
+        for _ in 0..6 {
+            tree.update(1.0 / 120.0);
+        }
+        layout(&mut tree);
+        let mid = tree.frame(b).x;
+        set_leading_visible(&mut tree, split, false, true);
+        tree.update(1.0 / 120.0);
+        layout(&mut tree);
+        assert!(
+            (tree.frame(b).x - mid).abs() < 20.0,
+            "continues from where it was"
+        );
+        while tree.update(1.0 / 120.0) {}
+        layout(&mut tree);
+        assert_eq!(tree.frame(b).x, 0.0);
 
         set_leading_visible(&mut tree, split, true, false);
         layout(&mut tree);

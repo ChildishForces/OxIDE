@@ -679,7 +679,28 @@ fn build_ui(editor: EditorView, project: FileTree) -> Ui {
     );
     let project = tree.add(TreeView::new(project));
     let editor = tree.add(editor);
-    let split = split_view(&mut tree, content, project, editor, 260.0, 120.0);
+    // Both in islands (D-108): every scroll and edit step checks that
+    // blits never carry their rounded corners.
+    let island = |t: &mut WidgetTree, child: WidgetId, bg| {
+        let i = t.add(
+            Panel::new(Style {
+                flex_grow: 1.0,
+                flex_direction: FlexDirection::Column,
+                min_size: oxide_ui::kit::taffy::Size {
+                    width: oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0),
+                    height: oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0),
+                },
+                ..Default::default()
+            })
+            .background(bg)
+            .island(oxide_ui::theme::ISLAND_RADIUS, oxide_ui::theme::SHELL),
+        );
+        t.append(i, child);
+        i
+    };
+    let project_island = island(&mut tree, project, oxide_ui::theme::PANEL);
+    let editor_island = island(&mut tree, editor, oxide_ui::theme::BG);
+    let split = split_view(&mut tree, content, project_island, editor_island, 260.0, 120.0);
     let status = tree.add_child(
         root,
         Panel::new(Style {

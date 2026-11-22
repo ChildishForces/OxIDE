@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use oxide_render::{Color, Quad, ShapedLine, TextStyle};
+use oxide_render::{Color, Quad, Rect, ShapedLine, TextStyle};
 use taffy::{Dimension, Style};
 use winit::keyboard::{Key, NamedKey};
 
@@ -28,6 +28,10 @@ pub struct Panel {
     /// Clip children to the frame. Off by default, as for `NSView`
     /// (`clipsToBounds`), so children's focus rings aren't cut off.
     pub clips: bool,
+    /// An island (D-108): rounded corners drawn over the children in this
+    /// colour (what's around the island), so content is clipped to the
+    /// rounded shape.
+    pub island: Option<Color>,
 }
 
 impl Panel {
@@ -39,7 +43,17 @@ impl Panel {
             radius: 0.0,
             label: None,
             clips: false,
+            island: None,
         }
+    }
+
+    /// An island (IntelliJ's New UI "Islands"): rounded by `radius`, its
+    /// children clipped to that shape, on a background of `outside`.
+    pub fn island(mut self, radius: f32, outside: Color) -> Self {
+        self.radius = radius;
+        self.island = Some(outside);
+        self.clips = true;
+        self
     }
 
     /// Clip children to the frame (and cull the subtree with it).
@@ -94,6 +108,32 @@ impl Widget for Panel {
 
     fn clips_to_bounds(&self) -> bool {
         self.clips
+    }
+
+    fn draw_over(&mut self, cx: &mut DrawCx) {
+        // An island's corners, over its children: a ring of the outside
+        // colour whose inner edge is the island's rounded outline (the
+        // panel's clip keeps it inside the frame).
+        if let Some(outside) = self.island {
+            let r = self.radius;
+            let b = cx.bounds();
+            cx.scene.quad(
+                Quad::fill(
+                    Rect::new(b.x - r, b.y - r, b.w + 2.0 * r, b.h + 2.0 * r),
+                    Color::TRANSPARENT,
+                )
+                .rounded(2.0 * r)
+                .border(r, outside),
+            );
+        }
+    }
+
+    fn island_radius(&self) -> f32 {
+        if self.island.is_some() {
+            self.radius
+        } else {
+            0.0
+        }
     }
 
     fn accessibility(&mut self, cx: &mut AccessCx) {

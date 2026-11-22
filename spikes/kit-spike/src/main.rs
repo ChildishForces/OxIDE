@@ -358,7 +358,23 @@ fn build_ui(all: Rc<Vec<String>>) -> (WidgetTree, Ids) {
         far_field = tree.add_child(row, TextField::new(format!("Value {i}")).width(240.0));
     }
 
-    split_view(&mut tree, content, list, detail_pane, 380.0, 160.0);
+    // The list in an island (D-108), so its scroll blits meet rounded
+    // corners: the verifier checks they're repainted, never carried.
+    let list_island = tree.add(
+        Panel::new(Style {
+            flex_grow: 1.0,
+            flex_direction: FlexDirection::Column,
+            min_size: oxide_ui::kit::taffy::Size {
+                width: oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0),
+                height: oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0),
+            },
+            ..Default::default()
+        })
+        .background(oxide_ui::theme::PANEL)
+        .island(oxide_ui::theme::ISLAND_RADIUS, oxide_ui::theme::SHELL),
+    );
+    tree.append(list_island, list);
+    split_view(&mut tree, content, list_island, detail_pane, 380.0, 160.0);
 
     // Status bar.
     let status = tree.add_child(

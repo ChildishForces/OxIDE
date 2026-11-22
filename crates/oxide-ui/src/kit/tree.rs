@@ -463,6 +463,49 @@ impl WidgetTree {
         }
     }
 
+    /// The corner squares of every shown island (D-108).
+    fn island_corners(&self) -> Vec<Rect> {
+        let mut out = Vec::new();
+        for (i, slot) in self.slots.iter().enumerate() {
+            let Some(node) = &slot.node else { continue };
+            let r = node.widget.as_ref().map_or(0.0, |w| w.island_radius());
+            if r <= 0.0 {
+                continue;
+            }
+            let id = WidgetId {
+                index: i as u32,
+                generation: slot.generation,
+            };
+            if !self.is_shown(id) {
+                continue;
+            }
+            let f = node.frame;
+            for (x, y) in [
+                (f.x, f.y),
+                (f.x + f.w - r, f.y),
+                (f.x, f.y + f.h - r),
+                (f.x + f.w - r, f.y + f.h - r),
+            ] {
+                out.push(Rect::new(x, y, r, r));
+            }
+        }
+        out
+    }
+
+    /// Neither it nor an ancestor is hidden.
+    fn is_shown(&self, mut id: WidgetId) -> bool {
+        loop {
+            let Some(n) = self.node(id) else { return false };
+            if n.hidden {
+                return false;
+            }
+            match n.parent {
+                Some(p) => id = p,
+                None => return true,
+            }
+        }
+    }
+
     /// Actions queued with `EventCx::dispatch_action`, in order.
     pub fn take_pending_actions(&mut self) -> Vec<Action> {
         std::mem::take(&mut self.pending_actions)
@@ -691,6 +734,19 @@ impl WidgetTree {
         self.blits.push(Blit { rect, dx, dy });
         for r in moved {
             self.invalidate(r);
+        }
+        // Islands' rounded corners (D-108) are fixed: where the blit takes
+        // one or lays pixels over one, repaint it.
+        for corner in self.island_corners() {
+            for c in [
+                corner,
+                Rect::new(corner.x + dx, corner.y + dy, corner.w, corner.h),
+            ] {
+                let r = c.intersect(&rect);
+                if r.w > 0.0 && r.h > 0.0 {
+                    self.invalidate(r);
+                }
+            }
         }
         // The strips the move exposes.
         if dy > 0.0 {

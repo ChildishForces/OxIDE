@@ -71,7 +71,7 @@ impl EditorArea {
                 ..Default::default()
             })
             .background(theme::BG)
-            .clipping(),
+            .island(theme::ISLAND_RADIUS, theme::SHELL),
         );
         let (sel, close) = (requests.clone(), requests.clone());
         let tab_bar = tree.add_child(
