@@ -71,7 +71,14 @@ pub struct ConfigType {
     /// Brings values saved by an older version up to date (fields renamed
     /// or split), when configurations load.
     pub upgrade: Option<fn(&mut Values)>,
+    /// The configurations the project suggests (its programs and test
+    /// suites), from its folder: names and values. Runs on a worker thread
+    /// (it may run the language's tools).
+    pub detect: Option<Detect>,
 }
+
+/// Finds a project's configurations (see `ConfigType::detect`).
+pub type Detect = fn(&Path) -> Vec<(String, Values)>;
 
 impl ConfigType {
     /// The language whose debug adapter debugs it (its runnables').
@@ -136,6 +143,7 @@ pub fn program_type() -> ConfigType {
         debug: None,
         runnables: None,
         upgrade: None,
+        detect: None,
     }
 }
 
@@ -148,7 +156,7 @@ pub fn folder(root: &Path, value: Option<&String>) -> PathBuf {
 }
 
 /// A configuration.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct RunConfiguration {
     pub name: String,
     /// Its type's id.
@@ -160,6 +168,9 @@ pub struct RunConfiguration {
     pub shared: bool,
     /// Made by a ▶ and not saved yet.
     pub temporary: bool,
+    /// Found in the project by its type (`ConfigType::detect`): not
+    /// saved; editing it makes a user configuration that overrides it.
+    pub detected: bool,
 }
 
 /// How many temporary configurations are kept.
@@ -385,6 +396,7 @@ impl RunConfigs {
             env: String::new(),
             shared: false,
             temporary: true,
+            detected: false,
         });
         while self.list.iter().filter(|c| c.temporary).count() > TEMPORARY_LIMIT {
             let oldest = self
@@ -396,6 +408,39 @@ impl RunConfigs {
         }
         self.selected = Some(name.clone());
         name
+    }
+
+    /// Take the project's detected configurations (replacing the last
+    /// ones): each goes before the others unless a configuration of the
+    /// same name overrides it. Nothing selected yet: the first is.
+    pub fn merge_detected(&mut self, found: Vec<RunConfiguration>) {
+        self.list.retain(|c| !c.detected);
+        let mut add: Vec<RunConfiguration> = found
+            .into_iter()
+            .filter(|f| self.get(&f.name).is_none())
+            .map(|mut f| {
+                f.detected = true;
+                self.complete(&mut f);
+                f
+            })
+            .collect();
+        add.append(&mut self.list);
+        self.list = add;
+        if self.current().is_none() {
+            self.selected = self.list.first().map(|c| c.name.clone());
+        }
+    }
+
+    /// After an edit: a detected configuration that no longer matches what
+    /// was detected becomes the user's (saved, overriding it).
+    pub fn adopt_edited(&mut self, detected: &[RunConfiguration]) {
+        for c in self.list.iter_mut().filter(|c| c.detected) {
+            let mut plain = c.clone();
+            plain.detected = true;
+            if !detected.contains(&plain) {
+                c.detected = false;
+            }
+        }
     }
 
     /// Keep a temporary configuration.
@@ -413,7 +458,11 @@ impl RunConfigs {
     pub fn shared_toml(&self, root: &Path) -> String {
         let root_s = root.to_string_lossy().to_string();
         let mut tables = Vec::new();
-        for c in self.list.iter().filter(|c| c.shared && !c.temporary) {
+        for c in self
+            .list
+            .iter()
+            .filter(|c| c.shared && !c.temporary && !c.detected)
+        {
             let mut t = toml::Table::new();
             t.insert("name".into(), c.name.clone().into());
             t.insert("type".into(), c.kind.clone().into());
@@ -477,6 +526,7 @@ impl RunConfigs {
                     .to_string(),
                 shared: true,
                 temporary: false,
+                detected: false,
             });
         }
         Ok(out)
@@ -485,7 +535,11 @@ impl RunConfigs {
     /// Write the shared ones (the file goes when there are none).
     pub fn save_shared(&self, root: &Path) -> std::io::Result<()> {
         let path = shared_file(root);
-        if !self.list.iter().any(|c| c.shared && !c.temporary) {
+        if !self
+            .list
+            .iter()
+            .any(|c| c.shared && !c.temporary && !c.detected)
+        {
             if path.exists() {
                 std::fs::remove_file(&path)?;
             }
@@ -505,7 +559,7 @@ impl RunConfigs {
     /// state.
     pub fn local_json(&self) -> Value {
         json!({
-            "configurations": self.list.iter().filter(|c| !c.shared || c.temporary).map(|c| json!({
+            "configurations": self.list.iter().filter(|c| !c.detected && (!c.shared || c.temporary)).map(|c| json!({
                 "name": c.name,
                 "type": c.kind,
                 "values": c.values,
@@ -541,6 +595,7 @@ impl RunConfigs {
                 env: c["env"].as_str().unwrap_or("").to_string(),
                 shared: false,
                 temporary: c["temporary"].as_bool().unwrap_or(false),
+                detected: false,
             });
         }
         // Older values brought up to date; working directories relative.
@@ -648,6 +703,40 @@ mod tests {
             c.debug_plan(Path::new("/p"), &c.list[0]).is_err(),
             "Program can't debug"
         );
+    }
+
+    #[test]
+    fn detected_ones_come_first_yield_to_saved_ones_and_become_the_users_when_edited() {
+        let mut c = configs();
+        c.temporary("program", "Mine", values("ls"));
+        c.save_temporary("Mine");
+        let found = |name: &str, p: &str| RunConfiguration {
+            name: name.into(),
+            kind: "program".into(),
+            values: values(p),
+            ..Default::default()
+        };
+        c.merge_detected(vec![found("Serve", "serve"), found("Mine", "other")]);
+        let names: Vec<&str> = c.list.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["Serve", "Mine"],
+            "the saved Mine overrides the detected one"
+        );
+        assert!(c.list[0].detected && !c.list[1].detected);
+        assert_eq!(c.get("Mine").unwrap().values["program"], "ls");
+        // Not stored anywhere.
+        assert!(!c.local_json().to_string().contains("Serve"));
+        // Detecting again replaces them; an edit makes it the user's.
+        let before = c.list.clone();
+        c.merge_detected(vec![found("Serve", "serve")]);
+        assert_eq!(c.list, before);
+        let detected: Vec<RunConfiguration> =
+            c.list.iter().filter(|c| c.detected).cloned().collect();
+        c.list[0].env = "PORT=1".into();
+        c.adopt_edited(&detected);
+        assert!(!c.list[0].detected, "edited: the user's now");
+        assert!(c.local_json().to_string().contains("Serve"));
     }
 
     #[test]

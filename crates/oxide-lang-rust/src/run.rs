@@ -203,6 +203,8 @@ pub fn config_type(icon: Option<oxide_render::Icon>) -> ConfigType {
                 Some((c.name, values))
             }),
         )),
+        // The workspace's binaries and test suites (D-175).
+        detect: Some(detect),
         // The first version kept Cargo's arguments in `command`.
         upgrade: Some(|v| {
             if !v.contains_key("args")
@@ -212,6 +214,82 @@ pub fn config_type(icon: Option<oxide_render::Icon>) -> ConfigType {
             }
         }),
     }
+}
+
+/// The configurations a Cargo workspace suggests (D-175), as RustRover's
+/// detected ones: `cargo run <bin>` for each binary of each member, then
+/// `cargo test <package>` for each member, by name. From `cargo metadata --no-deps`
+/// (about 20 ms; nothing is fetched).
+fn detect(root: &Path) -> Vec<(String, Values)> {
+    let Ok(out) = std::process::Command::new("cargo")
+        .args(["metadata", "--no-deps", "--format-version", "1"])
+        .current_dir(root)
+        .stderr(std::process::Stdio::null())
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    serde_json::from_slice(&out.stdout)
+        .map(|m| detected(&m))
+        .unwrap_or_default()
+}
+
+/// `detect`'s configurations from `cargo metadata`'s JSON.
+fn detected(metadata: &serde_json::Value) -> Vec<(String, Values)> {
+    let members: Vec<&str> = metadata["workspace_members"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|m| m.as_str()).collect())
+        .unwrap_or_default();
+    let packages: Vec<&serde_json::Value> = metadata["packages"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter(|p| p["id"].as_str().is_some_and(|id| members.contains(&id)))
+                .collect()
+        })
+        .unwrap_or_default();
+    let config = |args: String| {
+        Values::from([
+            ("command".to_string(), "cargo".to_string()),
+            ("args".to_string(), args),
+            (CWD.to_string(), String::new()),
+        ])
+    };
+    let mut runs = Vec::new();
+    let mut tests = Vec::new();
+    for p in packages {
+        let Some(pkg) = p["name"].as_str() else {
+            continue;
+        };
+        for t in p["targets"].as_array().into_iter().flatten() {
+            let is_bin = t["kind"]
+                .as_array()
+                .is_some_and(|k| k.iter().any(|k| k == "bin"));
+            if is_bin && let Some(bin) = t["name"].as_str() {
+                runs.push((
+                    format!("cargo run {bin}"),
+                    config(join_args(&[
+                        "run".into(),
+                        "-p".into(),
+                        pkg.into(),
+                        "--bin".into(),
+                        bin.into(),
+                    ])),
+                ));
+            }
+        }
+        tests.push((
+            format!("cargo test {pkg}"),
+            config(join_args(&["test".into(), "-p".into(), pkg.into()])),
+        ));
+    }
+    // Tests by package name, as RustRover lists them.
+    tests.sort_by(|a, b| a.0.cmp(&b.0));
+    runs.extend(tests);
+    runs
 }
 
 /// How to debug a Cargo configuration (D-167, ADR 0010): build what its
@@ -414,6 +492,38 @@ mod tests {
         assert_eq!(run.program, "cargo");
         assert_eq!(run.args, ["test", "--lib"]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_workspace_suggests_its_binaries_then_its_tests() {
+        let m = serde_json::json!({
+            "workspace_members": ["path+file:///w/app#0.1.0", "path+file:///w/core#0.1.0"],
+            "packages": [
+                { "id": "path+file:///w/app#0.1.0", "name": "app", "targets": [
+                    { "name": "app", "kind": ["bin"] },
+                    { "name": "tool", "kind": ["bin"] },
+                    { "name": "bench", "kind": ["bench"] },
+                ]},
+                { "id": "path+file:///w/core#0.1.0", "name": "core", "targets": [
+                    { "name": "core", "kind": ["lib"] },
+                ]},
+                { "id": "registry+serde#1.0.0", "name": "serde", "targets": [] },
+            ]
+        });
+        let found = detected(&m);
+        let names: Vec<&str> = found.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "cargo run app",
+                "cargo run tool",
+                "cargo test app",
+                "cargo test core"
+            ]
+        );
+        assert_eq!(found[1].1["args"], "run -p app --bin tool");
+        assert_eq!(found[3].1["args"], "test -p core");
+        assert_eq!(found[0].1[CWD], "", "the project root");
     }
 
     /// The Rust language's runnables, as Cargo runs them.

@@ -2227,6 +2227,15 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Done:** the Cargo type (`run.rs`, with its tests) moved from `oxide-profile-rust` to `oxide-lang-rust`, with the Cargo icon (intellij-rust, MIT; credited). `LanguageContributions::config_types` replaces `profile::Contributions::config_types`. The boundary test allows tools in a language crate's `src/run.rs` only. CLAUDE.md's language and profile rules, `workbench.md` and the code comments that described profiles' runners are updated.
 - **Verified:** all tests (the moved Cargo tests now run in `oxide-lang-rust`; the boundary test passes with the new rule), clippy and the three verifiers; a headless run on a fixture copy: ⌃⇧R made and ran the test's configuration through the language's type, and the dialog shows it as before.
 
+### D-175 · Detected run configurations from the Cargo workspace
+- **What (Chris):** "populate the run configuration with sensible defaults based on the cargo config", as his reference dialog does. A configuration type may detect configurations (`ConfigType::detect`); Cargo's, in the language's run templates (ADR 0011), lists `cargo run <bin>` for every binary of every workspace member and `cargo test <package>` for every member (sorted by name), from `cargo metadata --no-deps`.
+- **Choices:**
+  - detected configurations aren't stored; editing one makes it the user's (`adopt_edited`) and a saved one of the same name overrides the detected one, as the reference's note says. They can't be removed, since they'd come back on the next detection;
+  - detection runs on a worker thread (it starts a process; 21 ms on this 22-package workspace, ~20 ms on the fixture), when the project opens and when the dialog opens. **Not yet:** on a manifest change (the profile's sync sees those; the language's templates don't). **Revisit** if new targets not showing until the dialog opens gets in the way;
+  - examples, benches and per-target test configurations aren't suggested, to keep the list short (the reference doesn't either); the ▶ makes those;
+  - with nothing selected, the first detected configuration becomes the title bar's.
+- **Verified:** unit tests (a workspace's binaries then its tests from `cargo metadata` JSON, non-members left out; detected ones first, yielding to a saved one, not stored, replaced on re-detection, and the user's once edited); all tests, clippy and the three verifiers; headless runs: the fixture's `cargo run axum-service` and `cargo test axum-service` with the note, Remove disabled and Apply off; OxIDE's own workspace (opened read-only with a state folder of its own) listing `cargo run oxide`, the spikes and a `cargo test` per crate, `cargo run oxide` selected in the title bar.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

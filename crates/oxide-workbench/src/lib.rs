@@ -340,6 +340,12 @@ pub struct Workbench {
     run_clicks: Rc<RefCell<Vec<run_widget::Click>>>,
     run_menu: status::Choices<run_widget::Choice>,
     run_dialog: run_configs_dialog::RunConfigsDialog,
+    /// Detecting the project's configurations (D-175): the worker's answer,
+    /// whether it has run since the project opened, and what it found last
+    /// (to tell an edited one).
+    run_detect: Option<std::sync::mpsc::Receiver<Vec<run_configs::RunConfiguration>>>,
+    run_detect_started: bool,
+    run_detected: Vec<run_configs::RunConfiguration>,
     markers: std::collections::HashMap<WidgetId, (u64, Vec<profile::RunMarker>)>,
     /// The find bar (D-115).
     find: find::Find,
@@ -803,6 +809,9 @@ impl Workbench {
             run_clicks,
             run_menu: status::Choices::default(),
             run_dialog: run_configs_dialog::RunConfigsDialog::default(),
+            run_detect: None,
+            run_detect_started: false,
+            run_detected: Vec::new(),
             markers: std::collections::HashMap::new(),
             find: find::Find::default(),
             find_in_files: find_in_files::FindInFiles::default(),
@@ -1434,8 +1443,51 @@ impl Workbench {
         )
     }
 
+    /// Ask the configuration types what the project suggests, on a worker
+    /// thread (they may run tools); `run_title_widget` merges the answer.
+    fn detect_run_configs(&mut self) {
+        let Some(waker) = self.waker.clone() else {
+            return;
+        };
+        let finders: Vec<(&'static str, run_configs::Detect)> = self
+            .run_configs
+            .types
+            .iter()
+            .filter_map(|t| Some((t.id, t.detect?)))
+            .collect();
+        self.run_detect_started = true;
+        if finders.is_empty() {
+            return;
+        }
+        let root = self.root_dir.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.run_detect = Some(rx);
+        std::thread::Builder::new()
+            .name("detect-run-configs".into())
+            .spawn(move || {
+                let found = finders
+                    .into_iter()
+                    .flat_map(|(kind, detect)| {
+                        detect(&root).into_iter().map(move |(name, values)| {
+                            run_configs::RunConfiguration {
+                                name,
+                                kind: kind.to_string(),
+                                values,
+                                ..Default::default()
+                            }
+                        })
+                    })
+                    .collect();
+                let _ = tx.send(found);
+                waker.wake();
+            })
+            .expect("spawn detect-run-configs");
+    }
+
     /// Open Edit Configurations with the selected one.
     fn edit_run_configs(&mut self, tree: &mut WidgetTree) {
+        // Look again: targets may have come or gone.
+        self.detect_run_configs();
         let adapters = self
             .debug_adapters
             .iter()
@@ -1456,6 +1508,8 @@ impl Workbench {
             .and_then(|i| d.list.get(i))
             .map(|c| c.name.clone());
         self.run_configs.list = d.list;
+        // An edited detected configuration is the user's now (D-175).
+        self.run_configs.adopt_edited(&self.run_detected);
         self.run_configs.selected =
             selected.or_else(|| self.run_configs.list.first().map(|c| c.name.clone()));
         if let Err(e) = self.run_configs.save_shared(&self.root_dir) {
@@ -1521,6 +1575,21 @@ impl Workbench {
     /// The title bar's run widget (ADR 0010): its clicks, the popups'
     /// choices, and showing the selected configuration.
     fn run_title_widget(&mut self, tree: &mut WidgetTree) {
+        // The project's suggested configurations (D-175).
+        if !self.run_detect_started {
+            self.detect_run_configs();
+        }
+        if let Some(found) = self.run_detect.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.run_detect = None;
+            self.run_configs.merge_detected(found);
+            self.run_detected = self
+                .run_configs
+                .list
+                .iter()
+                .filter(|c| c.detected)
+                .cloned()
+                .collect();
+        }
         let clicks: Vec<run_widget::Click> = self.run_clicks.borrow_mut().drain(..).collect();
         for click in clicks {
             match click {

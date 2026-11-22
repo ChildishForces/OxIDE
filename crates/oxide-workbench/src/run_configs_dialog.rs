@@ -172,6 +172,14 @@ impl Component for Form {
         };
         let mut items: Vec<AnyView> = Vec::new();
         // A note on where it came from.
+        if c.detected {
+            items.push(
+                label("Detected from the project. Changes are saved as a user configuration that overrides it.")
+                    .secondary()
+                    .size(12.0)
+                    .boxed(),
+            );
+        }
         if temporary.get() {
             items.push(
                 oxide_ui::hstack![
@@ -900,6 +908,7 @@ impl RunConfigsDialog {
                 continue;
             };
             match t {
+                REMOVE if d.list[i].detected => {}
                 REMOVE => {
                     d.list.remove(i);
                     d.original.remove(i);
@@ -910,6 +919,7 @@ impl RunConfigsDialog {
                     let mut c = d.list[i].clone();
                     c.name = unique(&d.list, &c.name);
                     c.temporary = false;
+                    c.detected = false;
                     d.list.insert(i + 1, c);
                     d.original.insert(i + 1, None);
                     d.selected = Some(i + 1);
@@ -944,6 +954,7 @@ impl RunConfigsDialog {
                 env: String::new(),
                 shared: false,
                 temporary: false,
+                detected: false,
             };
             if t.debug.is_some() {
                 c.values.insert(ADAPTER.to_string(), String::new());
@@ -1018,7 +1029,7 @@ impl RunConfigsDialog {
                 d.list != o.applied,
                 kind.is_some(),
                 kind.is_some_and(|t| t.debug.is_some()),
-                current.is_some(),
+                current.map(|c| c.detected),
             )
         };
         for (id, on) in [(o.apply, changed), (o.run, can_run), (o.debug, can_debug)] {
@@ -1032,8 +1043,10 @@ impl RunConfigsDialog {
         }
         if let Some(b) = tree.get_mut_quiet::<IconBar>(o.bar) {
             let mut rects = Vec::new();
-            for i in [REMOVE, COPY, UP, DOWN] {
-                rects.extend(b.set_enabled(i, any));
+            // A detected configuration can't be removed (it would come back).
+            rects.extend(b.set_enabled(REMOVE, any == Some(false)));
+            for i in [COPY, UP, DOWN] {
+                rects.extend(b.set_enabled(i, any.is_some()));
             }
             for r in rects {
                 tree.invalidate(r);
@@ -1095,6 +1108,7 @@ mod tests {
             env: String::new(),
             shared: false,
             temporary,
+            detected: false,
         }
     }
 
