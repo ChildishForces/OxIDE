@@ -119,7 +119,7 @@ On macOS the app asks the host for a transparent title bar (`HostOptions::transp
 
 ## Shell and islands (D-108)
 
-The window is a dark shell (`theme::SHELL`) with the editor groups and the three tool-window areas on it as **islands**: rounded panels (`ISLAND_RADIUS` 8) with `ISLAND_GAP` (6 px) of shell between them and above. The tool-window stripes and the status bar sit on the shell, without borders. Splits between islands are gaps, not lines; tool-window areas collapse and open on a spring.
+The window is a shell (`theme::SHELL`, #26282b) with the editor groups and the three tool-window areas on it as **islands**, all one darker colour (`theme::BG` = `PANEL` = `GUTTER`, #1b1c1e; popups are lighter, `theme::POPUP` #2b2d30, D-119): rounded panels (`ISLAND_RADIUS` 8) with `ISLAND_GAP` (6 px) of shell between them and above. The tool-window stripes and the status bar sit on the shell, without borders. Splits between islands are gaps, not lines; tool-window areas collapse and open on a spring.
 
 ## Splits (D-106, D-107)
 

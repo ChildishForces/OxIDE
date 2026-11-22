@@ -3,16 +3,21 @@
 
 use oxide_render::Color;
 
-pub const BG: Color = Color::hex(0x2b2b2b);
-/// The window's shell around the islands (D-108): darker than any panel.
-pub const SHELL: Color = Color::hex(0x1b1c1e);
+/// The editor, its gutter and the tool windows share one colour (D-119).
+pub const BG: Color = Color::hex(0x1b1c1e);
+/// The window's chrome around the islands (D-108): a little lighter than
+/// them (D-119).
+pub const SHELL: Color = Color::hex(0x26282b);
 /// Islands: rounded panels on the shell, this far apart (logical px).
 pub const ISLAND_RADIUS: f32 = 8.0;
 pub const ISLAND_GAP: f32 = 6.0;
-/// Tool windows, lists and popups (IntelliJ New UI dark, D-113).
-pub const PANEL: Color = Color::hex(0x2b2d30);
-pub const GUTTER: Color = Color::hex(0x313335);
-pub const CURRENT_LINE: Color = Color::hex(0x323232);
+/// Tool windows and their lists: the editor's colour (D-119).
+pub const PANEL: Color = BG;
+/// Popups, tooltips and fields over panels: lifted off them (IntelliJ New
+/// UI dark's panel colour, D-113).
+pub const POPUP: Color = Color::hex(0x2b2d30);
+pub const GUTTER: Color = BG;
+pub const CURRENT_LINE: Color = Color::hex(0x232428);
 pub const BORDER: Color = Color::hex(0x515658);
 pub const TEXT: Color = Color::hex(0xa9b7c6);
 pub const TEXT_MUTED: Color = Color::hex(0x808080);

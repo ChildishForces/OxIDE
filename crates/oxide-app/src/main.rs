@@ -139,7 +139,7 @@ fn main() {
         HostOptions {
             title,
             size: (1400.0, 900.0),
-            background: theme::BG,
+            background: theme::SHELL,
             snapshot,
             transparent_titlebar: true,
         },

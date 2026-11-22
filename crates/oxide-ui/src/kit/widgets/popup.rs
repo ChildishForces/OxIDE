@@ -51,7 +51,7 @@ impl Widget for Popup {
             .blur(SHADOW * 0.7),
         );
         cx.scene.quad(
-            Quad::fill(b, theme::PANEL)
+            Quad::fill(b, theme::POPUP)
                 .rounded(RADIUS)
                 .border(1.0, theme::BORDER),
         );

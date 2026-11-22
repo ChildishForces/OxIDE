@@ -15,7 +15,7 @@ use crate::theme;
 const BLINK: Duration = Duration::from_millis(500);
 /// Text inset from the outline (logical px).
 const PAD: f32 = 2.0;
-const BG: Color = Color::hex(0x2b2b2b);
+const BG: Color = theme::BG;
 const OUTLINE: Color = Color::hex(0x3574f0);
 const SELECTION: Color = Color::hex(0x214283);
 

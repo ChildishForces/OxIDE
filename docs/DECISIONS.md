@@ -1768,6 +1768,17 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Not yet like RustRover:** no cancel (×) per task (LSP's `window/workDoneProgress/cancel` and stopping a sync); no pause; the popup doesn't scroll if very many tasks run.
 - **Verified:** a unit test (shows and hides with tasks, a click opens and a second closes, the popup follows the tasks, the linger); headless snapshots on the fixture: "rust-analyzer: Roots Scanned +1" with a bar at 0.3 s, an indeterminate "Building CrateGraph" at 0.8 s, and the popup with "rust-analyzer: Indexing", its bar and "4/90 (core) · 4%"; all tests, clippy and the three verifiers.
 
+### D-119 · One colour for the editor and panels; lighter chrome (user)
+- **What:** Chris asked for a slightly lighter window chrome, and for the editor, gutter and panels all to take the shell's old colour. Supersedes the colours in D-108 and D-113.
+- **Values:**
+  - `BG` = `PANEL` = `GUTTER` = #1b1c1e;
+  - `SHELL` = #26282b (my pick for "a little lighter");
+  - `CURRENT_LINE` = #232428, re-tuned so it's still faint on the darker editor;
+  - the in-place rename field follows `BG`.
+- **Popups keep the old panel colour,** as a new `theme::POPUP` (#2b2d30): popups, Search Everywhere, Find Action, documentation popups and the editor's floating message. The Project view's speed-search field uses it too. Otherwise popups would sink into the panels they float over.
+- **Revisit** with theme import (`.theme.json`, PLAN §2.7); the values are one-line changes in `oxide_ui::theme`.
+- **Verified:** headless snapshots (the editor, the Project and Cargo tool windows, and Search Everywhere over the editor); all tests, clippy and the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

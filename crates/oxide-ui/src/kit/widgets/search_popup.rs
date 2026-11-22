@@ -567,7 +567,7 @@ impl Widget for SearchPopup {
             .blur(SHADOW * 0.7),
         );
         cx.scene.quad(
-            Quad::fill(b, theme::PANEL)
+            Quad::fill(b, theme::POPUP)
                 .rounded(10.0)
                 .border(1.0, theme::BORDER),
         );

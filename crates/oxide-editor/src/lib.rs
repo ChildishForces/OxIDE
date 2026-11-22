@@ -1561,7 +1561,7 @@ impl Widget for EditorView {
                     .blur(10.0),
             );
             cx.scene.quad(
-                Quad::fill(rect, theme::PANEL)
+                Quad::fill(rect, theme::POPUP)
                     .rounded(6.0)
                     .border(1.0, theme::BORDER),
             );

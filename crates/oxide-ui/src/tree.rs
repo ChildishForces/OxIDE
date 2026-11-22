@@ -768,7 +768,7 @@ impl Widget for TreeView {
             cx.scene.quad(Quad::fill(
                 field,
                 if matched {
-                    theme::BG
+                    theme::POPUP
                 } else {
                     theme::SEARCH_NO_MATCH
                 },

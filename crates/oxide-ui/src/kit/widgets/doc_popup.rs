@@ -27,7 +27,7 @@ const RADIUS: f32 = 8.0;
 const CODE_PAD: f32 = 6.0;
 const CODE_RADIUS: f32 = 4.0;
 const LINK: Color = Color::hex(0x589df6);
-const BG: Color = Color::hex(0x2b2d30);
+const BG: Color = theme::POPUP;
 const CODE_BG: Color = Color::hex(0x1e1f22);
 
 /// Styles for the lines of a code block: `(language, code)` → per line,
