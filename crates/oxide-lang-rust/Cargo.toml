@@ -7,7 +7,8 @@ publish.workspace = true
 license.workspace = true
 
 # The Rust language (ADR 0006): grammar and queries, file icon, symbols
-# and scopes, rust-analyzer, runnables. No tooling: Cargo is in
+# and scopes, rust-analyzer, runnables, lldb-dap, and its run configuration
+# templates (Cargo, `src/run.rs`, ADR 0011). Cargo's tool window and sync are in
 # `oxide-profile-rust`.
 [dependencies]
 oxide-ui.workspace = true

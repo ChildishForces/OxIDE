@@ -418,7 +418,7 @@ mod tests {
 
     /// The Rust language's runnables, as Cargo runs them.
     fn markers(file: &Path, text: &str) -> Vec<(usize, RunConfig)> {
-        oxide_lang_rust::runnables::find(file, text)
+        crate::runnables::find(file, text)
             .iter()
             .filter_map(|r| Some((r.line, run(file, r)?)))
             .collect()

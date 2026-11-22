@@ -2222,6 +2222,11 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Left out of the reference:** "Run on" (no remote targets), Modify options, the "open the tool window when started" option, the folder and macro buttons beside Working directory (no native folder picker yet) and the environment table editor, "Edit configuration templates…". The Commit and Debug windows still have their own copies of the icon toolbar; they can move to `IconBar`.
 - **Verified:** unit tests (the tree's groups, closed groups and unknown types; names tidied; Copy, Move Down, Remove, Apply enabled only while the draft differs, Run from the footer; the command line wrapping; Cargo's old shape still running); all tests, clippy and the three verifiers; headless snapshots on a fixture copy: the dialog with an upgraded configuration (cargo / its arguments / Project root / RUST_LOG=debug / Default (lldb-dap) / the command line on two lines), the debug adapter list open, and Add's list of types.
 
+### D-174 · Run configuration templates move to languages (user, ADR 0011)
+- **What (Chris):** "all the run configuration templates live with the language; the profile contains mostly OxIDE extensions like tool windows, automatic pulling of deps." ADR 0011, partly superseding ADR 0006's "language crates run no tools" and moving ADR 0010's types out of profiles. The ▶ keeps coming from the language's runnables through a configuration type (Chris's second answer), now the language's.
+- **Done:** the Cargo type (`run.rs`, with its tests) moved from `oxide-profile-rust` to `oxide-lang-rust`, with the Cargo icon (intellij-rust, MIT; credited). `LanguageContributions::config_types` replaces `profile::Contributions::config_types`. The boundary test allows tools in a language crate's `src/run.rs` only. CLAUDE.md's language and profile rules, `workbench.md` and the code comments that described profiles' runners are updated.
+- **Verified:** all tests (the moved Cargo tests now run in `oxide-lang-rust`; the boundary test passes with the new rule), clippy and the three verifiers; a headless run on a fixture copy: ⌃⇧R made and ran the test's configuration through the language's type, and the dialog shows it as before.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

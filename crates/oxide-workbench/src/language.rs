@@ -65,12 +65,16 @@ pub struct LanguageContributions {
     pub symbol_icons: Vec<SymbolIcons>,
     /// Its debug adapter (ADR 0009).
     pub debug_adapters: Vec<DebugAdapter>,
+    /// Run configuration templates (types, D-174): how the language's
+    /// programs and tests run and debug with its tools, and the
+    /// configurations its runnables (the ▶) make.
+    pub config_types: Vec<crate::run_configs::ConfigType>,
 }
 
 /// A language's debug adapter (ADR 0009, D-167): the program that speaks
 /// the Debug Adapter Protocol for it, like its language server.
 pub struct DebugAdapter {
-    /// The language's id (profiles' debug runners name it).
+    /// The language's id (its configuration types' plans name it).
     pub language: &'static str,
     /// Files whose breakpoints it takes.
     pub extensions: Vec<&'static str>,
@@ -156,7 +160,7 @@ pub enum RunnableKind {
 pub type FindRunnables = Box<dyn Fn(&Path, &str) -> Vec<Runnable>>;
 
 pub struct RunnablesContribution {
-    /// The language's id, matched with profiles' runners.
+    /// The language's id, matched with configuration types' runnables.
     pub language: &'static str,
     pub extensions: Vec<&'static str>,
     pub find: FindRunnables,
@@ -252,6 +256,7 @@ pub fn contributions(languages: &[Box<dyn Language>]) -> LanguageContributions {
         all.settings.extend(c.settings);
         all.server_config.extend(c.server_config);
         all.debug_adapters.extend(c.debug_adapters);
+        all.config_types.extend(c.config_types);
     }
     all
 }

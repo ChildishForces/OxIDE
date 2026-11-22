@@ -173,8 +173,8 @@ The Terminal tool window (bottom, ⌥F12; `terminal.rs`, over the `oxide-termina
 ## Run configurations (D-142, ADR 0010, D-170)
 
 - **Configurations** (`run_configs.rs`): a name, a type and the type's values, plus environment variables (`A=1;B=two`). **Shared** ones are stored in the project, in `.oxide/run.toml` (a `[[configuration]]` table each; paths under the project written as `$PROJECT_DIR$`); the rest, the **temporary** ones and the selection go in the workspace state. A ▶ makes a temporary configuration (or selects the one with the same values); the five newest temporary ones are kept until saved.
-- **Types** (`run_configs::ConfigType`): fields (text, choice, toggle, with defaults), the command they make, a debug plan if the type can debug, and a configuration for a language's runnable. Profiles contribute them (`Contributions::config_types`); the platform adds **Program** (any executable, its arguments, a working directory; not debuggable yet).
-- **Cargo** (`oxide-profile-rust/src/run.rs`): the command (`cargo`), its arguments and a working directory (relative to the project; empty for its root). From a ▶: `fn main` in a binary or example → `run --package P --bin B` (`--example E`); a `#[test]` (any `#[…test]` attribute) → `test --package P --lib|--bin B|--test T -- module::path::name --exact`; a `mod` holding tests → its tests. The target comes from where the file sits in its package, the module path from the file's place under `src/` plus inline `mod` blocks. Debugging the configuration derives the build from its command (`run` → `build`, `test` → `test --no-run`) and passes what follows `--` to the program.
+- **Types** (`run_configs::ConfigType`): fields (text, choice, toggle, with defaults), the command they make, a debug plan if the type can debug, and a configuration for a language's runnable. Languages contribute them (`LanguageContributions::config_types`, ADR 0011); the platform adds **Program** (any executable, its arguments, a working directory; not debuggable yet).
+- **Cargo** (`oxide-lang-rust/src/run.rs`): the command (`cargo`), its arguments and a working directory (relative to the project; empty for its root). From a ▶: `fn main` in a binary or example → `run --package P --bin B` (`--example E`); a `#[test]` (any `#[…test]` attribute) → `test --package P --lib|--bin B|--test T -- module::path::name --exact`; a `mod` holding tests → its tests. The target comes from where the file sits in its package, the module path from the file's place under `src/` plus inline `mod` blocks. Debugging the configuration derives the build from its command (`run` → `build`, `test` → `test --no-run`) and passes what follows `--` to the program.
 - **The title bar's run widget** (`run_widget.rs`), right-aligned: the selected configuration (its type's icon and name; a dropdown listing them all, with Save for a temporary one), Run, Debug, and a red Stop while something runs; tooltips name what each does.
 - **Run/Debug Configurations** (Run ▸ Edit Configurations…, and the last row of the dropdown and the Run…/Debug… popups; `run_configs_dialog.rs`), IntelliJ's dialog (D-173): on the left, Add (a type to choose), Remove, Copy, Move Up and Move Down over a tree with a group per type (a chevron opens and closes it; temporary configurations dimmed). On the right, a two-column form: the name with Store as project file; the type's heading and fields (placeholders such as "Project root", help under the field); environment variables; the debug adapter for a debuggable type (the language's adapters, "Default" being its first); and the command line it runs, wrapped, or why it can't. A temporary configuration says where it came from and offers Save. Below: Run and Debug (apply, close, then run or debug the selected one), Cancel, Apply (enabled once something changed) and OK. Applying tidies names (an empty one becomes "Unnamed", a repeat gets "(2)"), keeps the selection through renames and rewrites `.oxide/run.toml` (removed when nothing is shared).
 - **A ▶ click** opens a menu below it: Run 'name' and, when the type can debug, Debug 'name'.
@@ -338,7 +338,9 @@ trait LanguageProfile {
 - grammars (with queries, scopes and symbols) and fallback highlighters;
 - icons for its source files;
 - its language server (command, default settings, workspace root per file, semantic token captures);
-- **runnables:** for a file's path and text, the lines that can be run (`Main`, `Test { path }`, `TestGroup { path }`, paths within the file).
+- **runnables:** for a file's path and text, the lines that can be run (`Main`, `Test { path }`, `TestGroup { path }`, paths within the file);
+- its **debug adapter** (ADR 0009);
+- **run configuration templates** (`config_types`, ADR 0011): how its programs and tests run and debug with its tools, and the configuration each runnable makes. They're the only part of a language crate that may run tools (`src/run.rs`).
 
 Profile `Contributions` hold:
 - tool windows;
@@ -346,22 +348,21 @@ Profile `Contributions` hold:
 - **background tasks**;
 - excluded folders (build output);
 - icons for the tool's project files;
-- **runners:** a `RunConfig` for a language's runnable, or `None` if the tool can't run it;
 - **server settings** by `language_id`, deep-merged over the language's own (`language::tune_servers`).
 
 A task is started on the first frame with a `Waker` and does its work on its own thread. It's polled on the UI thread when woken (and each frame) to apply results and report status-bar text, and it handles the profile's actions.
 
-The app merges every installed language's contributions, activates every profile whose `detect` matches, tunes the servers, and pairs runnables with runners (`language::run_markers`: a runnable no runner accepts gets no ▶):
-- **`oxide-lang-rust`:** tree-sitter-rust with OxIDE's queries, scopes and symbols; the `.rs` icon; rust-analyzer rooted at the workspace it would load (`workspace_root`), with checking on save off; runnables from a line scan.
+The app merges every installed language's contributions, activates every profile whose `detect` matches, tunes the servers, and pairs runnables with the languages' configuration types (`language::run_markers`: a runnable no type makes a configuration of gets no ▶):
+- **`oxide-lang-rust`:** tree-sitter-rust with OxIDE's queries, scopes and symbols; the `.rs` icon; rust-analyzer rooted at the workspace it would load (`workspace_root`), with checking on save off; runnables from a line scan; lldb-dap; the Cargo configuration type.
 - **`oxide-lang-markdown`:** the block and inline grammars (for `.md` files and doc-comment injections).
 - **`oxide-profile-rust`** detects `Cargo.toml` and contributes:
   - the **Cargo** tool window (right): packages and targets;
   - **Cargo sync** (`cargo metadata` on a worker thread, at start, when a manifest changes and via *Sync Cargo Project*);
   - the `Cargo.toml`/`Cargo.lock` icons and the `target` folder excluded;
-  - the Cargo runner and Clippy on save.
+  - Clippy on save.
 - TypeScript is next: a language crate, plus a profile per tool (npm, Deno, …).
 
-**The boundary is enforced:** `crates/oxide-workbench/tests/profile_boundary.rs` fails if a platform crate's code names a language or its tools (`cargo`, `rust-analyzer`, `typescript`, …), or if a language crate runs a process or names a build tool's command (`"cargo"`, `clippy`, …).
+**The boundary is enforced:** `crates/oxide-workbench/tests/profile_boundary.rs` fails if a platform crate's code names a language or its tools (`cargo`, `rust-analyzer`, `typescript`, …), or if a language crate runs a process or names a build tool's command (`"cargo"`, `clippy`, …) outside its run configuration templates (`src/run.rs`).
 
 ## Language servers and completion (D-076)
 

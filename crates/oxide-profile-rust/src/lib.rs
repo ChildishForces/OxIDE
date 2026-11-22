@@ -8,8 +8,6 @@
 //! - `cargo run` / `cargo test` for the language's runnables (D-142);
 //! - Clippy on save, as rust-analyzer settings (D-125).
 
-pub mod run;
-
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -62,11 +60,6 @@ impl LanguageProfile for RustProfile {
         Contributions {
             // Cargo's build output.
             excluded_dirs: vec!["target"],
-            // Cargo run configurations, and the ▶ in the gutter on mains
-            // and tests (D-142, ADR 0010).
-            config_types: vec![run::config_type(Some(icon(include_bytes!(
-                "../icons/cargo.svg"
-            ))))],
             // Clippy after every save, autosaves included (D-125, Chris's
             // choice); results are pushed per file.
             server_settings: Vec::new(),
@@ -363,8 +356,6 @@ mod tests {
         );
         let c = RustProfile.activate(&fixture);
         assert_eq!(c.tool_windows[0].anchor, Anchor::Right);
-        let (lang_id, _) = c.config_types[0].runnables.as_ref().unwrap();
-        assert_eq!(*lang_id, oxide_lang_rust::Rust.id());
         // Clippy on save, from the settings' defaults, over the language's
         // settings (D-160).
         let lang = oxide_lang_rust::Rust.contributions();

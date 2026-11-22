@@ -5,8 +5,10 @@
 //!
 //! ADR 0006: language crates hold what a language is, not its tooling.
 //! They may name their language server and the files it loads projects
-//! from, but never run a build tool or name its commands: that's a
-//! profile's.
+//! from, but never run a build tool or name its commands, with one
+//! exception (D-174, Chris): their run configuration templates, in
+//! `src/run.rs`, which run and debug the language's programs with its
+//! tools.
 
 use std::path::Path;
 
@@ -35,8 +37,9 @@ const ALLOWED_FILES: &[&str] = &[
     "oxide-workbench/tests/profile_boundary.rs",
 ];
 
-/// Tools a language crate must leave to profiles: running processes, and
-/// build tools' commands (as string literals).
+/// Tools a language crate keeps to its run configuration templates
+/// (`RUN_TEMPLATES`): running processes, and build tools' commands (as
+/// string literals).
 const NOT_IN_LANGUAGES: &[&str] = &[
     "std::process",
     "Command::new",
@@ -45,6 +48,9 @@ const NOT_IN_LANGUAGES: &[&str] = &[
     "\"npm\"",
     "\"tsc\"",
 ];
+
+/// Where a language crate's run configuration templates live (D-174).
+const RUN_TEMPLATES: &str = "src/run.rs";
 
 fn sources(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -113,6 +119,9 @@ fn language_crates_bring_no_tooling() {
                 .unwrap()
                 .to_string_lossy()
                 .replace('\\', "/");
+            if rel == format!("{name}/{RUN_TEMPLATES}") {
+                continue;
+            }
             for (n, line) in std::fs::read_to_string(&f).unwrap().lines().enumerate() {
                 let code = line.split("//").next().unwrap_or("");
                 for word in NOT_IN_LANGUAGES {
@@ -126,7 +135,8 @@ fn language_crates_bring_no_tooling() {
     assert!(checked > 0, "no language crates found");
     assert!(
         found.is_empty(),
-        "tooling in language crates (move it to a profile):\n{}",
+        "tooling in language crates (only their run configuration templates, src/run.rs, \
+         may run tools; the rest belongs to a profile):\n{}",
         found.join("\n")
     );
 }

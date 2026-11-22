@@ -12,6 +12,7 @@
 //! Rust profile's (`oxide-profile-rust`).
 
 pub mod highlight;
+pub mod run;
 pub mod runnables;
 
 use std::path::{Path, PathBuf};
@@ -113,6 +114,12 @@ impl Language for Rust {
                 command: |s| s.text("rust.debugger.path"),
                 launch: |_| json!({ "sourceLanguages": ["rust"] }),
             }],
+            // Its run configuration templates (D-174): Cargo, which the
+            // ▶ on mains and tests makes.
+            config_types: vec![run::config_type(Some(
+                oxide_render::Icon::from_svg(include_bytes!("../icons/cargo.svg"))
+                    .expect("our own SVG"),
+            ))],
         }
     }
 }

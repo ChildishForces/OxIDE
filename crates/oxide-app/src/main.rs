@@ -96,9 +96,9 @@ fn main() {
         &mut languages.language_servers,
         &contributions.server_settings,
     );
-    // Run configuration types: the profiles', then the platform's
-    // (ADR 0010).
-    let mut config_types = std::mem::take(&mut contributions.config_types);
+    // Run configuration templates: the languages', then the platform's
+    // (ADR 0010, D-174).
+    let mut config_types = std::mem::take(&mut languages.config_types);
     config_types.push(oxide_workbench::run_configs::program_type());
     let config_types = std::rc::Rc::new(config_types);
     let run_markers = language::run_markers(

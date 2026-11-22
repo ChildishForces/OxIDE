@@ -1281,7 +1281,8 @@ impl Workbench {
         self.tasks.extend(tasks.into_iter().map(|t| (t, None)));
     }
 
-    /// Run markers (D-142): languages' runnables with profiles' runners
+    /// Run markers (D-142): languages' runnables with their configuration
+    /// types (ADR 0011)
     /// (`language::run_markers`).
     pub fn set_run_markers(&mut self, markers: Vec<(Vec<&'static str>, profile::RunMarkers)>) {
         self.run_markers = markers;

@@ -67,10 +67,6 @@ pub struct Contributions {
     pub excluded_dirs: Vec<&'static str>,
     /// Icons for the tool's project files (manifests, lock files; D-112).
     pub file_icons: Vec<FileIcon>,
-    /// Run configuration types (ADR 0010): how its tool runs and debugs
-    /// things, including a language's runnables (the language finds them,
-    /// the profile runs them).
-    pub config_types: Vec<crate::run_configs::ConfigType>,
     /// Settings merged over a language server's own, by its
     /// `language_id` (e.g. the tool's linter on save).
     pub server_settings: Vec<(&'static str, serde_json::Value)>,
@@ -182,7 +178,6 @@ pub fn activate(
         all.tasks.extend(c.tasks);
         all.excluded_dirs.extend(c.excluded_dirs);
         all.file_icons.extend(c.file_icons);
-        all.config_types.extend(c.config_types);
         all.server_settings.extend(c.server_settings);
         all.settings.extend(c.settings);
         all.server_config.extend(c.server_config);
