@@ -2183,6 +2183,10 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **What (Chris):** a breakpoint shows to the left of its line number, not instead of it (D-167 covered the number, as IntelliJ's New UI does). The gutter gained an 18 px breakpoint column before the numbers (8 px wider than before, in every editor with a gutter); a click anywhere in the column or on a number toggles one.
 - **Verified:** a snapshot with one breakpoint clicked and one set with ⌘F8, both dots left of their numbers; all tests, clippy and the three verifiers.
 
+### D-169 · Tooltips: the next one at once (user)
+- **What (Chris):** with a tooltip showing, hovering another trigger within 0.25 s shows its tooltip immediately. Leaving a shown tooltip's trigger (to anywhere: a gap, or a widget without one) starts a 250 ms grace; a trigger reached in it shows its tooltip without the 600 ms wait, and that one starts a new grace when left, so running along the rail shows each in turn. A click or key ends the grace, as they close the tooltip. It also covers one widget with several answers (the Debug toolbar's buttons).
+- **Verified:** a kit test (two buttons with a gap: across the gap at once; after the grace, the full wait again; none after a click); a snapshot with the Find tooltip up 150 ms after moving to it from Problems' tooltip; all tests, clippy and the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

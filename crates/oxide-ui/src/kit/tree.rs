@@ -78,6 +78,9 @@ pub struct WidgetTree {
     /// or shown (its overlay, widget and text; D-164).
     tooltip_due: Option<(WidgetId, String, (f32, f32), Instant)>,
     tooltip_shown: Option<(WidgetId, WidgetId, String)>,
+    /// Until when the next tooltip shows at once: the mouse just left
+    /// one that was showing (D-169).
+    tooltip_warm_until: Option<Instant>,
     /// Actions widgets asked the window to perform through the *whole*
     /// chain (window + delegate included); drained by `KitWindow`.
     pub(crate) pending_actions: Vec<Action>,
@@ -142,6 +145,7 @@ impl WidgetTree {
             pending_reveal: Vec::new(),
             tooltip_due: None,
             tooltip_shown: None,
+            tooltip_warm_until: None,
             pending_actions: Vec::new(),
             animating: HashSet::new(),
             a11y_dirty: true,
@@ -1168,6 +1172,9 @@ impl WidgetTree {
 
     /// How long the mouse rests before a tooltip shows.
     const TOOLTIP_DELAY: std::time::Duration = std::time::Duration::from_millis(600);
+    /// After leaving a shown tooltip's trigger, how long another trigger
+    /// shows its tooltip straight away.
+    const TOOLTIP_GRACE: std::time::Duration = std::time::Duration::from_millis(250);
 
     /// The mouse moved over `hit`: keep a tooltip that still applies, or
     /// start waiting for the new one (a timer brings a frame then).
@@ -1182,8 +1189,21 @@ impl WidgetTree {
         if same_shown {
             return;
         }
+        let now = Instant::now();
+        let warm_until = if self.tooltip_shown.is_some() {
+            Some(now + Self::TOOLTIP_GRACE)
+        } else {
+            self.tooltip_warm_until.filter(|&until| now < until)
+        };
+        let warm = warm_until.is_some();
         self.hide_tooltip();
+        self.tooltip_warm_until = warm_until;
         match (hit, text) {
+            (Some(h), Some(t)) if warm => {
+                // Moving from one tooltip to the next: no wait.
+                self.tooltip_due = Some((h, t, pos, Instant::now()));
+                self.show_due_tooltip();
+            }
             (Some(h), Some(t)) => {
                 if self
                     .tooltip_due
@@ -1204,6 +1224,7 @@ impl WidgetTree {
     /// Close the tooltip (and forget a pending one).
     pub fn hide_tooltip(&mut self) {
         self.tooltip_due = None;
+        self.tooltip_warm_until = None;
         if let Some((overlay, ..)) = self.tooltip_shown.take() {
             self.close_overlay(overlay);
         }
@@ -1925,6 +1946,69 @@ mod tests {
     }
 
     #[test]
+    fn the_next_tooltip_shows_at_once_soon_after_one_was_showing() {
+        // Two buttons side by side with a gap between them.
+        struct Tipped(&'static str);
+        impl Widget for Tipped {
+            fn style(&self) -> Style {
+                Style {
+                    size: taffy::Size {
+                        width: Dimension::length(40.0),
+                        height: Dimension::length(40.0),
+                    },
+                    margin: taffy::Rect {
+                        left: taffy::LengthPercentageAuto::length(0.0),
+                        right: taffy::LengthPercentageAuto::length(20.0),
+                        top: taffy::LengthPercentageAuto::length(0.0),
+                        bottom: taffy::LengthPercentageAuto::length(0.0),
+                    },
+                    ..Default::default()
+                }
+            }
+            fn draw(&mut self, _cx: &mut DrawCx) {}
+            fn tooltip(&self, _pos: (f32, f32)) -> Option<String> {
+                Some(self.0.into())
+            }
+            crate::impl_as_any!();
+        }
+        let tip = |tree: &WidgetTree| -> Vec<String> {
+            tree.tooltip_shown.iter().map(|t| t.2.clone()).collect()
+        };
+        let mut tree = WidgetTree::new();
+        let root = tree.add(crate::kit::widgets::Panel::new(Style {
+            flex_direction: FlexDirection::Row,
+            ..Default::default()
+        }));
+        tree.add_child(root, Tipped("Project"));
+        tree.add_child(root, Tipped("Commit"));
+        tree.set_root(root);
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((200.0, 200.0), 1.0, &mut text);
+        tree.mouse_moved((10.0, 10.0));
+        std::thread::sleep(WidgetTree::TOOLTIP_DELAY + std::time::Duration::from_millis(30));
+        tree.update(0.0);
+        assert_eq!(tip(&tree), ["Project"]);
+        // Across the gap (no tooltip there) and onto the next: at once.
+        tree.mouse_moved((50.0, 10.0));
+        assert!(tip(&tree).is_empty(), "closed over the gap");
+        tree.mouse_moved((70.0, 10.0));
+        assert_eq!(tip(&tree), ["Commit"], "no wait");
+        assert_eq!(tree.overlays().len(), 1, "the old one closed");
+        // Off it, and back after the grace period: the full wait again.
+        tree.mouse_moved((50.0, 10.0));
+        std::thread::sleep(WidgetTree::TOOLTIP_GRACE + std::time::Duration::from_millis(30));
+        tree.mouse_moved((10.0, 10.0));
+        assert!(tip(&tree).is_empty(), "waits again");
+        // A click ends the grace too.
+        std::thread::sleep(WidgetTree::TOOLTIP_DELAY + std::time::Duration::from_millis(30));
+        tree.update(0.0);
+        assert_eq!(tip(&tree), ["Project"]);
+        tree.mouse_down((10.0, 10.0), MouseButton::Left, 1);
+        tree.mouse_moved((70.0, 10.0));
+        assert!(tip(&tree).is_empty(), "no grace after a click");
+    }
+
+    #[test]
     fn overlays_place_flip_hit_test_and_dismiss() {
         use crate::kit::OverlayOptions;
         let mut f = fixture();
@@ -2341,7 +2425,7 @@ mod absolute_layout {
     #[test]
     fn an_absolute_child_resolves_against_a_relative_parent() {
         let mut tree = WidgetTree::new();
-        let root = tree.add(Panel::new(Style {
+        let root = tree.add(crate::kit::widgets::Panel::new(Style {
             flex_direction: FlexDirection::Row,
             size: Size {
                 width: percent(1.0),
