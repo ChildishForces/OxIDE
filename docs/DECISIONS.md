@@ -1760,6 +1760,14 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - headless snapshots of the temporary fixture copy: rewriting `main.rs` from another process showed in the open editor (no modified dot), a new root file appeared in the Project view, and bumping `Cargo.toml`'s version re-synced the Cargo tool window (0.9.9);
   - all tests, clippy and the three verifiers.
 
+### D-118 · Background tasks indicator (user)
+- **What:** Chris asked for RustRover's background tasks preview: running long tasks at the bottom, which can be opened to see them all. A status-bar indicator (first task, "+N", progress bar), a popup listing each task with its bar and detail, and Window ▸ Show Background Tasks (`docs/workbench.md`).
+- **Model:** a `TaskProgress { title, detail, fraction: Option<f32> }` list, gathered each frame from its sources: the file index, language servers (start-up plus every work-done progress token; `LspEvent::Progress` now carries its token), and profiles (`BackgroundTask::progress`; Cargo sync). The list is compared with what's shown, so steady tasks cost nothing to draw. The server's status-bar text no longer repeats its progress.
+- **Indeterminate bars** animate with timed rect redraws (about 30 fps, only the bar's rect, only while shown), within the energy rules (no polling; idle is untouched, since the indicator hides when nothing runs).
+- **Linger:** rust-analyzer ends one progress just before starting the next; without a delay the indicator and an open popup flickered shut between phases (seen in the first snapshot: the popup closed itself). The indicator now stays 500 ms after the last task ends, using a timed redraw to come back and hide.
+- **Not yet like RustRover:** no cancel (×) per task (LSP's `window/workDoneProgress/cancel` and stopping a sync); no pause; the popup doesn't scroll if very many tasks run.
+- **Verified:** a unit test (shows and hides with tasks, a click opens and a second closes, the popup follows the tasks, the linger); headless snapshots on the fixture: "rust-analyzer: Roots Scanned +1" with a bar at 0.3 s, an indeterminate "Building CrateGraph" at 0.8 s, and the popup with "rust-analyzer: Indexing", its bar and "4/90 (core) · 4%"; all tests, clippy and the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

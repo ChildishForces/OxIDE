@@ -182,6 +182,8 @@ impl MenuBar {
                         A(UNSPLIT),
                         A(NEXT_SPLITTER),
                         Sep,
+                        A(SHOW_BACKGROUND_TASKS),
+                        Sep,
                         Sys(SystemItem::BringAllToFront),
                     ],
                 )

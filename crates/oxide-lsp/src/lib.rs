@@ -413,7 +413,9 @@ pub enum LspEvent {
         semantic_legend: Option<SemanticLegend>,
     },
     /// Work-done progress (rust-analyzer: indexing, cache priming…).
+    /// Several can run at once, told apart by `token`.
     Progress {
+        token: String,
         title: String,
         message: Option<String>,
         percentage: Option<u32>,
@@ -1285,6 +1287,7 @@ fn handle(
                         titles.remove(&token);
                     }
                     Some(LspEvent::Progress {
+                        token,
                         title,
                         message: v["message"].as_str().map(str::to_string),
                         percentage: v["percentage"].as_u64().map(|p| p as u32),

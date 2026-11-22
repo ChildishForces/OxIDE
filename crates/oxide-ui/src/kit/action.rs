@@ -122,6 +122,9 @@ pub mod actions {
     pub const FIND_PREVIOUS: Action = Action::new("editor.findPrevious");
     /// ⌘⇧F: Find in Files (IntelliJ's Find in Path, D-116).
     pub const FIND_IN_FILES: Action = Action::new("ide.findInPath");
+    /// Window ▸ Background Tasks: the running tasks' popup (IntelliJ's
+    /// `ShowProcessWindow`, D-118).
+    pub const SHOW_BACKGROUND_TASKS: Action = Action::new("ide.showBackgroundTasks");
     /// Editor splits (D-107): the current file again beside or below.
     pub const SPLIT_RIGHT: Action = Action::new("editor.splitRight");
     pub const SPLIT_DOWN: Action = Action::new("editor.splitDown");
@@ -525,6 +528,7 @@ impl ActionRegistry {
             (FIND_NEXT, "Find Next Occurrence"),
             (FIND_PREVIOUS, "Find Previous Occurrence"),
             (FIND_IN_FILES, "Find in Files…"),
+            (SHOW_BACKGROUND_TASKS, "Show Background Tasks"),
             (SPLIT_RIGHT, "Split Right"),
             (SPLIT_DOWN, "Split Down"),
             (UNSPLIT, "Unsplit"),

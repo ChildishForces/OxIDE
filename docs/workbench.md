@@ -155,6 +155,18 @@ The active editor shows the server's inlay hints (`textDocument/inlayHint`): typ
 
 ⇧⌘F opens a popup at the top of the window (`find_in_files.rs`), seeded with a one-line selection, with the same options as the find bar (`Cc`, `W`, `.*`; `find::Query`). Typing searches the project on a background thread, cancelling the previous search: every file Search Everywhere indexed (so excluded folders stay out), open editors' unsaved text in place of the file on disk, skipping files over 2 MB and anything not UTF-8, line by line, at most 5,000 matches. Results stream back in batches and the status shows "13 matches in 4 files" (or "Indexing…" until the file list is ready). They show as they arrive in the Find tool window, grouped by file as for Find Usages (`Usages::show_titled`, "Find in Files: 'AppState'"); Enter closes the popup and focuses the list, Escape closes it and keeps the results.
 
+## Background tasks (D-118)
+
+As in RustRover, long-running work shows at the right of the status bar (`background.rs`):
+- **The indicator** shows the first task's title, "+N" for any others, and a progress bar. Clicking it, or Window ▸ Show Background Tasks (`ide.showBackgroundTasks`, IntelliJ's `ShowProcessWindow`), opens a popup above it. The popup lists every task with its bar and what it's working on (e.g. "4/90 (core) · 4%"). It closes on a second click, on a click elsewhere, or when the last task ends.
+- **Sources,** gathered on each frame and wake:
+  - the file index while it's built;
+  - each language server while it starts, then each of its work-done progress tokens (`LspEvent::Progress` carries the token, since several run at once), titled with the server's command, e.g. "rust-analyzer: Indexing";
+  - profiles' `BackgroundTask::progress` (the Rust profile: "Syncing Cargo project").
+
+  The server's status-bar segment stays empty while the indicator covers its work.
+- **Drawing:** nothing repaints while the tasks don't change. A task that gives no percentage gets an indeterminate bar, a sliding segment that redraws only the bar's rect at about 30 fps, only while it's shown. The indicator stays 500 ms after the last task ends, so a server moving from one phase to the next doesn't make it flicker.
+
 ## Changes on disk (D-117)
 
 The workbench watches the project folder (`watch.rs`, the `notify` crate: FSEvents, inotify or ReadDirectoryChangesW), so changes made by other apps (git, a formatter, another editor) show up as in IntelliJ:

@@ -23,7 +23,7 @@ use oxide_ui::kit::{Action, WidgetId, WidgetTree};
 use oxide_ui::theme;
 use oxide_workbench::profile::{
     BackgroundTask, Contributions, FileIcon, GrammarContribution, LanguageProfile, LanguageServer,
-    standard_semantic_capture,
+    TaskProgress, standard_semantic_capture,
 };
 
 /// A bundled icon (our own SVGs: parsing can't fail at run time).
@@ -368,6 +368,14 @@ impl BackgroundTask for CargoSync {
                 Some("Cargo sync failed".into())
             }
         }
+    }
+
+    fn progress(&self) -> Option<TaskProgress> {
+        self.rx.is_some().then(|| TaskProgress {
+            title: "Syncing Cargo project".into(),
+            detail: Some("cargo metadata".into()),
+            fraction: None,
+        })
     }
 
     /// A manifest changed: sync again, as RustRover does by default for

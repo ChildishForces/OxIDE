@@ -223,6 +223,11 @@ impl Search {
             .then(|| index.paths.iter().map(|p| self.root.join(p)).collect())
     }
 
+    /// The file index is being built (started, not ready).
+    pub fn indexing(&self) -> bool {
+        self.matcher.is_some() && self.index.read().is_ok_and(|i| !i.ready)
+    }
+
     /// Replace the file list (the project changed on disk, D-117).
     pub fn set_files(&mut self, paths: Vec<String>) {
         if let Ok(mut index) = self.index.write() {

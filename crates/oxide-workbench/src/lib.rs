@@ -18,6 +18,7 @@
 //! app, language ones by Language Profiles.
 
 mod analysis;
+mod background;
 mod completion;
 mod editors;
 mod find;
@@ -178,6 +179,8 @@ pub struct Workbench {
     areas: [Area; 3],
     status_left: WidgetId,
     status_right: WidgetId,
+    /// The background tasks indicator and its popup (D-118).
+    background: background::Background,
     /// Extra right-hand status text (e.g. a language server's state).
     pub status_segments: Vec<String>,
     handle: WorkbenchHandle,
@@ -431,6 +434,7 @@ impl Workbench {
                     ..Default::default()
                 }),
         );
+        let background = background::Background::new(tree, status);
         let status_right =
             tree.add_child(status, Label::new("").color(theme::TEXT_MUTED).size(12.0));
 
@@ -524,6 +528,7 @@ impl Workbench {
             areas,
             status_left,
             status_right,
+            background,
             status_segments: Vec::new(),
             handle,
             highlighter_for,
@@ -1667,6 +1672,18 @@ impl Workbench {
         }
         let right = segments.join("  ·  ");
         set_label(tree, self.status_right, right);
+        // Long-running work, RustRover's background tasks.
+        let mut running = Vec::new();
+        if self.search.indexing() {
+            running.push(profile::TaskProgress {
+                title: "Indexing project files".into(),
+                detail: None,
+                fraction: None,
+            });
+        }
+        running.extend(self.analysis.tasks());
+        running.extend(self.tasks.iter().filter_map(|(t, _)| t.progress()));
+        self.background.sync(tree, running);
     }
 }
 
@@ -1703,6 +1720,10 @@ impl Workbench {
             let group = self.editors.container;
             self.find
                 .open(tree, group, seed, *action == actions::REPLACE);
+            return true;
+        }
+        if *action == actions::SHOW_BACKGROUND_TASKS {
+            self.background.toggle();
             return true;
         }
         if *action == actions::FIND_IN_FILES {
@@ -1848,6 +1869,7 @@ impl WindowDelegate for Workbench {
                 && !self.editors.docs.is_empty())
             || ((*action == actions::SPLIT_RIGHT || *action == actions::SPLIT_DOWN)
                 && self.editors.active().is_some())
+            || (*action == actions::SHOW_BACKGROUND_TASKS && self.background.has_tasks())
             || ((*action == actions::UNSPLIT || *action == actions::NEXT_SPLITTER)
                 && !self.other_groups.is_empty())
             || ((*action == actions::FIND || *action == actions::REPLACE)

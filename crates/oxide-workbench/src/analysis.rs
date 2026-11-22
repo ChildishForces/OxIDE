@@ -31,7 +31,7 @@ use oxide_ui::Waker;
 use oxide_ui::kit::{WidgetId, WidgetTree};
 
 use crate::completion::Completion;
-use crate::profile::LanguageServer;
+use crate::profile::{LanguageServer, TaskProgress};
 use crate::syntax_theme::{Highlight, capture_style};
 
 struct Server {
@@ -39,7 +39,10 @@ struct Server {
     spec: usize,
     client: Option<LspClient>,
     name: String,
+    /// Its state before it's working: starting, not found, exited.
     progress: Option<String>,
+    /// Work-done progress under way, by token (D-118).
+    work: Vec<(String, TaskProgress)>,
     quiescent: bool,
     started: Instant,
     ready_after: Option<f32>,
@@ -343,6 +346,7 @@ impl Analysis {
             client,
             name: s.command.clone(),
             progress,
+            work: Vec::new(),
             quiescent: false,
             started: Instant::now(),
             ready_after: None,
@@ -839,21 +843,41 @@ impl Analysis {
                 self.servers[s].legend = semantic_legend;
             }
             LspEvent::Progress {
+                token,
                 title,
                 message,
                 percentage,
                 done,
             } => {
-                self.servers[s].progress = (!done).then(|| {
-                    let mut t = title;
-                    if let Some(m) = message {
-                        t = format!("{t} {m}");
+                // The command, not the long name it reports with its version.
+                let name = self.specs[self.servers[s].spec].command.clone();
+                let server = &mut self.servers[s];
+                server.progress = None;
+                let at = server.work.iter().position(|(t, _)| *t == token);
+                match (at, done) {
+                    (Some(i), true) => {
+                        server.work.remove(i);
                     }
-                    if let Some(p) = percentage {
-                        t = format!("{t} ({p}%)");
+                    (_, true) => {}
+                    (at, false) => {
+                        let task = TaskProgress {
+                            title: format!("{name}: {title}"),
+                            detail: message,
+                            fraction: percentage.map(|p| p.min(100) as f32 / 100.0),
+                        };
+                        match at {
+                            // A report without a message keeps the last.
+                            Some(i) => {
+                                let old = &mut server.work[i].1;
+                                old.fraction = task.fraction.or(old.fraction);
+                                if task.detail.is_some() {
+                                    old.detail = task.detail;
+                                }
+                            }
+                            None => server.work.push((token, task)),
+                        }
                     }
-                    t
-                });
+                }
             }
             LspEvent::Status { quiescent, .. } => {
                 let server = &mut self.servers[s];
@@ -1317,14 +1341,39 @@ impl Analysis {
                     }
                 }
             }
-            LspEvent::Exited => self.servers[s].progress = Some("exited".into()),
+            LspEvent::Exited => {
+                self.servers[s].progress = Some("exited".into());
+                self.servers[s].work.clear();
+            }
         }
     }
 
-    /// Status-bar text, one segment per server.
+    /// Servers' work under way, for the background tasks indicator
+    /// (D-118): starting, then each work-done progress.
+    pub fn tasks(&self) -> Vec<TaskProgress> {
+        let mut out = Vec::new();
+        for s in &self.servers {
+            if s.client.is_some() && s.progress.as_deref() == Some("starting") {
+                out.push(TaskProgress {
+                    title: format!("Starting {}", s.name),
+                    detail: None,
+                    fraction: None,
+                });
+            }
+            out.extend(s.work.iter().map(|(_, t)| t.clone()));
+        }
+        out
+    }
+
+    /// Status-bar text, one segment per server; none while it reports
+    /// work (the background tasks indicator shows that).
     pub fn status(&self) -> Vec<String> {
         self.servers
             .iter()
+            .filter(|s| {
+                s.work.is_empty()
+                    && !(s.client.is_some() && s.progress.as_deref() == Some("starting"))
+            })
             .map(|s| match &s.progress {
                 Some(p) => format!("{}: {p}", s.name),
                 None if s.quiescent => format!(

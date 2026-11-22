@@ -181,6 +181,7 @@ impl LspMode {
                     message,
                     percentage,
                     done,
+                    ..
                 } => {
                     self.progress = (!done).then(|| {
                         let mut s = title;

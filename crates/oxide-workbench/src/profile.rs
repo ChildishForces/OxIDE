@@ -135,6 +135,17 @@ pub fn standard_semantic_capture(ty: &str, modifiers: &[&str]) -> Option<&'stati
     })
 }
 
+/// A long-running task, as the background tasks indicator shows it
+/// (D-118).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TaskProgress {
+    pub title: String,
+    /// What it's on now (e.g. a crate being indexed).
+    pub detail: Option<String>,
+    /// 0 to 1, or `None` if it can't tell (an indeterminate bar).
+    pub fraction: Option<f32>,
+}
+
 /// Work a profile runs off the UI thread (e.g. `cargo metadata`).
 pub trait BackgroundTask {
     /// Start, on the first frame. Call `waker.wake()` when results are
@@ -147,6 +158,11 @@ pub trait BackgroundTask {
     fn perform(&mut self, action: &Action, waker: &Waker) -> bool {
         let _ = (action, waker);
         false
+    }
+    /// What it's doing, while it runs: shown by the background tasks
+    /// indicator (D-118).
+    fn progress(&self) -> Option<TaskProgress> {
+        None
     }
     /// Files in the project changed on disk (created, changed or removed;
     /// D-117), e.g. a manifest to re-sync from.
