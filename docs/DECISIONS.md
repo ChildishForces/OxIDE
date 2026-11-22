@@ -1862,6 +1862,19 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Hover docs switching (Chris):** moving the mouse from a word into its documentation popup crossed other words. The editor kept the last one as "hovered" (on purpose, so the popup knows it's still about it), and after half a second asked for its docs, replacing the popup while the mouse was inside it. `hover_request` now asks nothing once the mouse has left the editor (`MouseExited`, which an overlay over it causes). Back over a word, it asks again.
 - **Verified:** a unit test for the hover rule, which fails without the fix; headless snapshots (zoomed tree text; the Problems row spanning the Project, editor and Cargo columns); all tests, clippy and the three verifiers.
 
+### D-129 · Terminal (user)
+- **What:** PLAN §2.9's integrated terminal, the last big Phase 1 feature. A Terminal tool window (bottom, ⌥F12) with tabs from the start (Chris), running `$SHELL` as a login shell in the project root (Chris), on **alacritty_terminal 0.26** (Chris: Apache-2.0, pure Rust; VT parser, grid, scrollback, selection and its own pty, so no separate pty crate). `docs/workbench.md` has the behaviour.
+- **New platform crate `oxide-terminal`:** `Session` (model, pty, I/O thread) and `TerminalView` (a kit widget). The workbench's `terminal.rs` owns tabs and lifecycle. The UI never waits on the shell: input is queued to the I/O thread, and output arrives as a wake that repaints only the rows alacritty reports damaged. Idle cost: the I/O thread blocks in `poll`; there are no timers (the cursor doesn't blink).
+- **Keys:** OxIDE's keymap turns most keys into actions before widgets see them (ADR 0002). The terminal therefore maps editing actions back to terminal bytes (`action_bytes`), and handles unbound keys (⌃-letters, F-keys, characters) from `KeyDown`. ⌘T is New Session wherever the focus is. In IntelliJ ⌘T is Update Project outside the terminal, which OxIDE doesn't have; revisit when VCS arrives.
+- **Fonts:** the editor's JetBrains Mono, then Nerd Fonts (MesloLGS NF, Symbols Nerd Font Mono, Hack Nerd Font Mono). Chris's powerlevel10k prompt showed boxes for its icons until MesloLGS NF (installed) was added to the fallback list.
+- **Not yet:** mouse reporting to programs (vim's mouse mode), hyperlinks, search in the terminal, blinking cursor, renaming tabs and showing the running command in them, a settings page (font, shell). Wide CJK glyphs may not span exactly two cells.
+- **Verified:**
+  - unit tests: key bytes (⌃C, application cursor arrows, F5, ⌥ as Meta); the 256-colour palette; a real login shell whose `echo` output reaches the grid;
+  - headless snapshots in a fresh fixture copy with Chris's zsh (oh-my-zsh, powerlevel10k): the prompt with colours and icons, `ls -G` output coloured; ⌘T opened "Local (2)" and `echo second` ran there; `exit` closed it, leaving "Local"; `exit` in the last session hid the tool window;
+  - all tests, clippy and the three verifiers.
+  
+  Not tested: typing in a live window, full-screen programs (vim, htop), heavy output throughput.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

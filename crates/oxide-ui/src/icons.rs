@@ -41,6 +41,7 @@ icon!(editor_config, "editorConfig.svg");
 icon!(tool_window_project, "toolWindowProject.svg");
 icon!(tool_window_problems, "toolWindowProblems.svg");
 icon!(tool_window_find, "toolWindowFind.svg");
+icon!(tool_window_terminal, "toolWindowTerminal.svg");
 
 /// The generic icon for a file named `name` (by extension, or a few well
 /// known names), as IntelliJ's file types do.

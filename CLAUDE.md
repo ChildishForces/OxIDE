@@ -60,7 +60,7 @@ These rules apply to anyone (human or agent) working in this repo.
 
 | Path | Contents |
 |---|---|
-| `crates/` | Product crates. Platform: `oxide-render`, `oxide-ui` (incl. `kit`), `oxide-text`, `oxide-editor`, `oxide-lsp`, `oxide-syntax`, `oxide-workbench`. Language Profiles: `oxide-profile-rust`. App: `oxide-app` (the `oxide` binary) |
+| `crates/` | Product crates. Platform: `oxide-render`, `oxide-ui` (incl. `kit`), `oxide-text`, `oxide-editor`, `oxide-lsp`, `oxide-syntax`, `oxide-terminal`, `oxide-workbench`. Language Profiles: `oxide-profile-rust`. App: `oxide-app` (the `oxide` binary) |
 | `spikes/` | Experiments that measure and verify things. Each has a README |
 | `plugins/` | WASM plugins, built for `wasm32-wasip2` in their own workspaces (excluded from the main workspace) |
 | `wit/` | The plugin interface (`oxide:plugin`) |

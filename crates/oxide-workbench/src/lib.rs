@@ -37,6 +37,7 @@ pub mod state;
 mod stripe;
 mod syntax;
 pub mod syntax_theme;
+mod terminal;
 mod usages;
 mod watch;
 mod workspace_edit;
@@ -248,6 +249,8 @@ pub struct Workbench {
     usages_for: Option<String>,
     /// The Problems tool window (D-104).
     problems: problems::Problems,
+    /// The Terminal tool window's sessions (D-129).
+    terminal: terminal::Terminal,
     /// The find bar (D-115).
     find: find::Find,
     /// Find in Files (D-116).
@@ -472,6 +475,8 @@ impl Workbench {
         let mut tool_windows = tool_windows;
         tool_windows.push(problems.tool_window());
         tool_windows.push(usages.tool_window());
+        let terminal = terminal::Terminal::default();
+        tool_windows.push(terminal.tool_window());
         let mut registered = Vec::new();
         let stripe_clicked: Rc<std::cell::Cell<bool>> = Rc::default();
         let mut bottom_buttons = Vec::new();
@@ -580,6 +585,7 @@ impl Workbench {
             usages,
             usages_for: None,
             problems,
+            terminal,
             find: find::Find::default(),
             find_in_files: find_in_files::FindInFiles::default(),
             persist: true,
@@ -1527,6 +1533,24 @@ impl Workbench {
         }
     }
 
+    /// The Terminal tool window's sessions (D-129): start one when it
+    /// opens empty, take output, hide it when the last one closes.
+    fn run_terminal(&mut self, tree: &mut WidgetTree) {
+        let action = Action(format!("toolwindow.{}", "terminal").into());
+        let Some((a, w)) = self.find_tool_window(&action) else {
+            return;
+        };
+        let shown = self.areas[a].shown == Some(w) && is_pane_visible(tree, self.areas[a].split);
+        let root = self.root_dir.clone();
+        let out = self.terminal.sync(tree, shown, &root, self.waker.as_ref());
+        if out.hide && self.areas[a].shown == Some(w) {
+            self.hide_area(tree, a);
+        }
+        if let Some(n) = out.notice {
+            self.notice = Some(n);
+        }
+    }
+
     /// The File Cache Conflict dialog (D-126): a file with unsaved edits
     /// changed on disk. Load File System Changes replaces the text (one
     /// undo step); Keep Memory Changes keeps it, to be saved over the
@@ -1611,6 +1635,7 @@ impl Workbench {
     ) {
         for (keys, action, title) in [
             ("cmd+w", CLOSE_TAB, "Close Tab"),
+            ("cmd+t", terminal::NEW_SESSION, "New Terminal Session"),
             ("ctrl+right", NEXT_TAB, "Select Next Tab"),
             ("cmd+shift+]", NEXT_TAB, "Select Next Tab"),
             ("ctrl+left", PREVIOUS_TAB, "Select Previous Tab"),
@@ -1915,6 +1940,17 @@ impl Workbench {
             return self.unsplit(tree);
         } else if *action == actions::NEXT_SPLITTER {
             return self.next_splitter(tree);
+        } else if *action == CLOSE_TAB
+            && tree
+                .focused()
+                .is_some_and(|f| self.terminal.contains(tree, f))
+        {
+            // ⌘W in the terminal closes its session.
+            self.terminal.close_current();
+        } else if *action == terminal::NEW_SESSION {
+            self.terminal.request_new();
+            let tw = Action(format!("toolwindow.{}", "terminal").into());
+            self.show_tool_window(tree, &tw, true);
         } else if *action == CLOSE_TAB {
             if let Some(i) = self.editors.selected {
                 self.editors.close(tree, i);
@@ -2017,7 +2053,8 @@ impl WindowDelegate for Workbench {
     }
 
     fn validate_action(&self, action: &Action) -> bool {
-        self.find_tool_window(action).is_some()
+        *action == terminal::NEW_SESSION
+            || self.find_tool_window(action).is_some()
             || self.profile_actions.iter().any(|(a, _, _)| a == action)
             || [
                 HIDE_ALL_TOOL_WINDOWS,
@@ -2118,6 +2155,7 @@ impl WindowDelegate for Workbench {
         self.run_search(tree);
         self.run_find_in_files(tree);
         self.run_conflicts(tree);
+        self.run_terminal(tree);
         // The find bar searches the shown editor of the group it's in.
         if self.find.is_open() {
             let editor = self.editors.active().map(|d| d.editor);
@@ -2176,6 +2214,7 @@ impl WindowDelegate for Workbench {
 
     fn wake(&mut self, tree: &mut WidgetTree, _cx: &mut Cx) {
         self.run_tasks(tree, None);
+        self.run_terminal(tree);
         self.run_watch(tree);
         self.analysis.poll(tree);
         self.apply_semantic(tree);

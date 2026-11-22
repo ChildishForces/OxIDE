@@ -62,6 +62,7 @@ The IDE frame, built on `kit` (D-074). It never names a language: tool windows, 
 | `editor.find` / `editor.replace` (Edit menu) | ⌘F / ⌘R |
 | `ide.findInPath` (Find in Files, Edit menu) | ⇧⌘F |
 | `editor.reformatCode` (Reformat Code, Code menu) | ⌥⌘L |
+| `toolwindow.terminal` (Terminal) / `terminal.newSession` | ⌥F12 / ⌘T |
 | `editor.findNext` / `editor.findPrevious` | ⌘G, F3 / ⇧⌘G, ⇧F3 |
 | `toolwindow.find` (Find tool window) | ⌘3 |
 
@@ -155,6 +156,15 @@ The active editor shows the server's inlay hints (`textDocument/inlayHint`): typ
 ## Find in Files (D-116)
 
 ⇧⌘F opens a popup at the top of the window (`find_in_files.rs`), seeded with a one-line selection, with the same options as the find bar (`Cc`, `W`, `.*`; `find::Query`). Typing searches the project on a background thread, cancelling the previous search: every file Search Everywhere indexed (so excluded folders stay out), open editors' unsaved text in place of the file on disk, skipping files over 2 MB and anything not UTF-8, line by line, at most 5,000 matches. Results stream back in batches and the status shows "13 matches in 4 files" (or "Indexing…" until the file list is ready). They show as they arrive in the Find tool window, grouped by file as for Find Usages (`Usages::show_titled`, "Find in Files: 'AppState'"); Enter closes the popup and focuses the list, Escape closes it and keeps the results.
+
+## Terminal (D-129)
+
+The Terminal tool window (bottom, ⌥F12; `terminal.rs`, over the `oxide-terminal` crate) runs your login shell (`$SHELL -l`) in the project root, one session per tab ("Local", "Local (2)", …):
+- **Sessions:** opening the tool window with none starts one. + after the tabs, or ⌘T (anywhere), adds one; a tab's ×, or ⌘W with the focus in the terminal, closes one; a shell that exits closes its tab, and the last one closing hides the tool window.
+- **The model** is alacritty_terminal's (`Session`): VT parsing, the grid, 10,000 lines of scrollback, selection, and its pty, whose I/O thread parses output and wakes the UI. `TERM=xterm-256color`, `COLORTERM=truecolor`.
+- **Drawing** (`TerminalView`): each row is one shaped line in the editor's monospace font on its pixel grid, cached until the row changes, with background runs as quads, then the cursor (block, beam or underline; hollow when unfocused). Colours: 16 ANSI colours approximating IntelliJ's New UI dark console, the 256-colour cube and greys, truecolor, and colours programs set. Only rows the terminal reports damaged repaint. The font list continues with Nerd Fonts (MesloLGS NF, Symbols Nerd Font Mono, …), so prompts like powerlevel10k get their icons when one is installed.
+- **Input:** typed text and IME commits go to the shell. Keys the keymap turns into actions are sent as a terminal would send them: Enter, Tab, ⇧Tab, Backspace, Delete, Escape, arrows (application cursor mode honoured), ⌥←/→ as word motion, ⌘←/→ as ⌃A/⌃E, ⌥⌫ and ⌘⌫. ⌃-letters, F-keys and other unbound keys are mapped directly, ⌥ as Meta. ⌘C copies the selection, ⌘V pastes (bracketed when the program asks), ⌘A selects all, ⌘↑/⌘↓ jump through the scrollback. Typing scrolls back to the bottom.
+- **Mouse:** drag to select (double-click words, triple-click lines); the wheel scrolls the scrollback, or sends arrows to full-screen programs (less, vim) on the alternate screen.
 
 ## Reformat Code (D-124)
 

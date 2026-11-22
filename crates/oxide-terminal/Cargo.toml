@@ -1,0 +1,17 @@
+[package]
+name = "oxide-terminal"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+oxide-render.workspace = true
+oxide-ui.workspace = true
+accesskit.workspace = true
+winit.workspace = true
+# The terminal model: VT parser, grid, scrollback, selection and its pty
+# (D-129; Apache-2.0, pure Rust).
+alacritty_terminal = "0.26"
+arboard.workspace = true
