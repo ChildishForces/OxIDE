@@ -2997,6 +2997,7 @@ dependencies = [
  "oxide-syntax",
  "oxide-text",
  "oxide-ui",
+ "regex",
  "ropey",
  "serde_json",
  "winit",

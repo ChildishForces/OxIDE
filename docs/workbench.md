@@ -59,6 +59,8 @@ The IDE frame, built on `kit` (D-074). It never names a language: tool windows, 
 | `refactoring.rename` (Refactor menu) | ⇧F6 |
 | `editor.showUsages` (Edit menu) | ⌥⌘F7 |
 | `editor.findUsages` (Edit menu) | ⌥F7 |
+| `editor.find` / `editor.replace` (Edit menu) | ⌘F / ⌘R |
+| `editor.findNext` / `editor.findPrevious` | ⌘G, F3 / ⇧⌘G, ⇧F3 |
 | `toolwindow.find` (Find tool window) | ⌘3 |
 
 ## Code navigation (D-082)
@@ -143,6 +145,10 @@ The active editor shows the server's inlay hints (`textDocument/inlayHint`): typ
 - **Between answers** each hint is held by a buffer marker, so it moves with the text while you type.
 - **Drawing** (`oxide_editor::inlay`): a line with hints is shaped as a display line with the labels spliced in. Every position (caret, selection, squiggles, links, snippet stops, clicks) maps between buffer and display bytes. The caret sits before a type hint and after a parameter-name hint, and a click on a hint lands where it sits.
 - **The Rust profile** turns off rust-analyzer's closing-brace hints (RustRover doesn't show them).
+
+## Find and replace in the file (D-115)
+
+⌘F opens the find bar (`find.rs`) in the current editor group, under its tab bar, seeded with a one-line selection. Typing searches the whole file as you go, highlights every match (`EditorView::set_search`), and selects the first from the selection's start. The count shows "3/12". Enter / ⌘G go to the next match, ⇧Enter / ⇧⌘G to the previous, both wrapping; Escape or × closes and clears the highlights. Options: match case (`Cc`), whole words (`W`), regex (`.*`); case-insensitive by default, as IntelliJ. ⌘R adds a replace row: **Replace** replaces the current match and moves on; **Replace All** is one undo step. In regex mode `$1` expands. Matching uses the `regex` crate (plain text escaped, whole words as `\b…\b`), at most 10,000 matches. The bar searches again whenever the text changes.
 
 ## Parameter Info (D-090)
 

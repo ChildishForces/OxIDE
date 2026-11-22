@@ -145,6 +145,9 @@ pub struct EditorView {
     inlays: Vec<(usize, Inlay)>,
     /// The most hint characters on one line (for horizontal scrolling).
     inlay_extra: usize,
+    /// Find in file (D-115): every match (chars, sorted), highlighted
+    /// under the text.
+    search: Vec<Range<usize>>,
 }
 
 /// How long the mouse rests on a word before its docs are asked for.
@@ -235,6 +238,7 @@ impl EditorView {
             hover_asked: None,
             inlays: Vec::new(),
             inlay_extra: 0,
+            search: Vec::new(),
             style: TextStyle {
                 family: theme::MONO_FONT.into(),
                 size: FONT_SIZE,
@@ -315,6 +319,25 @@ impl EditorView {
         } else {
             Vec::new()
         }
+    }
+
+    /// Highlight these matches (chars, sorted; empty to clear). Returns
+    /// what to repaint.
+    pub fn set_search(&mut self, matches: Vec<Range<usize>>) -> Vec<Rect> {
+        if matches == self.search {
+            return Vec::new();
+        }
+        self.search = matches;
+        vec![self.bounds]
+    }
+
+    /// Select `range` (chars) and scroll it into view, as Find does with
+    /// the current match. Returns what to repaint.
+    pub fn select_range(&mut self, range: Range<usize>) -> Vec<Rect> {
+        self.buffer.set_caret(range.start, false);
+        self.buffer.set_caret(range.end, true);
+        self.reveal_caret();
+        vec![self.bounds]
     }
 
     /// Replace the inlay hints. Returns the rows to repaint (those whose
@@ -1324,6 +1347,30 @@ impl Widget for EditorView {
             let tp = |b: usize| disp.text_pos(b);
             let ep = |b: usize| disp.end_pos(b);
             let cp = |b: usize| disp.caret_pos(b);
+
+            // Find matches, under the selection and text.
+            if !self.search.is_empty() {
+                let line_end = line_start + line_len;
+                let from = self.search.partition_point(|r| r.end < line_start);
+                for r in self.search[from..]
+                    .iter()
+                    .take_while(|r| r.start <= line_end)
+                {
+                    let c0 = r.start.saturating_sub(line_start).min(line_len);
+                    let c1 = r.end.saturating_sub(line_start).min(line_len);
+                    let x0 =
+                        shaped_plain.x_for_byte(tp(self.buffer.line_col_to_byte(line, c0))) / s;
+                    let x1 =
+                        shaped_plain.x_for_byte(ep(self.buffer.line_col_to_byte(line, c1))) / s;
+                    cx.scene.quad(
+                        Quad::fill(
+                            Rect::new(text_x + x0, y + 1.0, (x1 - x0).max(2.0), LINE_HEIGHT - 2.0),
+                            theme::SEARCH_MATCH,
+                        )
+                        .rounded(2.0),
+                    );
+                }
+            }
 
             // Selection.
             if !sel.is_empty() && sel.start <= line_start + line_len && sel.end >= line_start {

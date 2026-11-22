@@ -115,6 +115,11 @@ pub mod actions {
     pub const FIND_USAGES: Action = Action::new("editor.findUsages");
     /// ⌥⌘F7: the usages of the symbol at the caret, in a popup (D-098).
     pub const SHOW_USAGES: Action = Action::new("editor.showUsages");
+    /// Find and replace in the file (D-115).
+    pub const FIND: Action = Action::new("editor.find");
+    pub const REPLACE: Action = Action::new("editor.replace");
+    pub const FIND_NEXT: Action = Action::new("editor.findNext");
+    pub const FIND_PREVIOUS: Action = Action::new("editor.findPrevious");
     /// Editor splits (D-107): the current file again beside or below.
     pub const SPLIT_RIGHT: Action = Action::new("editor.splitRight");
     pub const SPLIT_DOWN: Action = Action::new("editor.splitDown");
@@ -397,9 +402,15 @@ impl Keymap {
             ("alt+enter", SHOW_INTENTION_ACTIONS),  // ShowIntentionActions
             ("shift+f6", RENAME),                   // RenameElement
             ("alt+tab", NEXT_SPLITTER),             // NextSplitter
-            ("alt+cmd+f7", SHOW_USAGES),            // ShowUsages
-            ("alt+f7", FIND_USAGES),                // FindUsages
-            ("cmd+1", PROJECT_TOOL_WINDOW),         // ActivateProjectToolWindow
+            ("cmd+f", FIND),                        // Find
+            ("cmd+r", REPLACE),                     // Replace
+            ("cmd+g", FIND_NEXT),                   // FindNext
+            ("f3", FIND_NEXT),
+            ("cmd+shift+g", FIND_PREVIOUS), // FindPrevious
+            ("shift+f3", FIND_PREVIOUS),
+            ("alt+cmd+f7", SHOW_USAGES),    // ShowUsages
+            ("alt+f7", FIND_USAGES),        // FindUsages
+            ("cmd+1", PROJECT_TOOL_WINDOW), // ActivateProjectToolWindow
             ("cmd+alt+shift+f", FLASH_REPAINTS),
         ] {
             m.bind(keys, action);
@@ -506,6 +517,10 @@ impl ActionRegistry {
             (SHOW_INTENTION_ACTIONS, "Show Context Actions"),
             (RENAME, "Rename…"),
             (SHOW_USAGES, "Show Usages"),
+            (FIND, "Find…"),
+            (REPLACE, "Replace…"),
+            (FIND_NEXT, "Find Next Occurrence"),
+            (FIND_PREVIOUS, "Find Previous Occurrence"),
             (SPLIT_RIGHT, "Split Right"),
             (SPLIT_DOWN, "Split Down"),
             (UNSPLIT, "Unsplit"),

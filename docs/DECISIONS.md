@@ -1732,6 +1732,14 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Startup:** a headless snapshot (process start through project scan, profiles, opening the file, first parse, layout and first frame, then the PNG) takes 0.23–0.28 s on the fixture and on OxIDE's own repo. A shown window adds macOS's activation (D-060: ~0.25 s). Within the 1 s budget.
 - **Verdict:** CPU budgets hold with a wide margin; the open item is compositor drawable waits, not our work.
 
+### D-115 · Find and replace in the file
+- **What:** IntelliJ's find bar, ⌘F / ⌘R / ⌘G / ⇧⌘G (and F3 / ⇧F3), in the Edit menu (`docs/workbench.md`).
+- **Matching:** the `regex` crate (already in the tree; pure Rust, MIT/Apache) on the whole text. Plain text is escaped; whole words are `\b(?:…)\b`; case-insensitive unless Match Case. Byte matches map to chars in one forward walk, at most 10,000 matches. It re-searches when the query, the text version or the editor changes. **Revisit** with incremental search (matches as markers, re-searching only edited lines) if large files make it slow: it's one regex pass over the text per edit while the bar is open.
+- **The bar is imperative**, not `kit::view` (ADR 0003's default for forms): its container takes Enter (next), ⇧Enter (previous; the same action, told apart by the Shift modifier, so the editor's keymap stays as it is) and Escape from the text fields through the responder chain.
+- **Editor:** `set_search` highlights matches under the text (green, IntelliJ's); `select_range` selects the current match and scrolls it into view.
+- **Not yet like IntelliJ:** option toggles are checkboxes, not icon buttons in the field; no red field for no results; the current match is shown by the selection only; no search history; no "in selection" scope. Find in Files (⌘⇧F) is next.
+- **Verified:** unit tests (plain, case, whole word, regex, `$1` replacement, a bad pattern; typing selects the first match, next and previous wrap, Escape closes and clears; Replace then Replace All, the latter one undo step); a headless snapshot (6 matches of `state`, "3/6" after two Find Next); all tests and verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

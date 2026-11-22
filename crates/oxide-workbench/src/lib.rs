@@ -20,6 +20,7 @@
 mod analysis;
 mod completion;
 mod editors;
+mod find;
 mod hover;
 mod intentions;
 mod navigation;
@@ -219,6 +220,8 @@ pub struct Workbench {
     usages_for: Option<String>,
     /// The Problems tool window (D-104).
     problems: problems::Problems,
+    /// The find bar (D-115).
+    find: find::Find,
     /// Remember open tabs and the tool-window layout (D-105). Off for
     /// headless snapshots unless `OXIDE_STATE_DIR` points elsewhere.
     pub persist: bool,
@@ -533,6 +536,7 @@ impl Workbench {
             usages,
             usages_for: None,
             problems,
+            find: find::Find::default(),
             persist: true,
             last_probe: None,
             hover: hover::Hover::default(),
@@ -1543,6 +1547,25 @@ impl Workbench {
             self.toggle_tool_window(tree, action);
             return true;
         }
+        if *action == actions::FIND || *action == actions::REPLACE {
+            let Some(d) = self.editors.active() else {
+                return false;
+            };
+            let seed = tree
+                .get_mut_quiet::<EditorView>(d.editor)
+                .map(|e| e.buffer.selected_text());
+            let group = self.editors.container;
+            self.find
+                .open(tree, group, seed, *action == actions::REPLACE);
+            return true;
+        }
+        if *action == actions::FIND_NEXT || *action == actions::FIND_PREVIOUS {
+            if !self.find.is_open() {
+                return false;
+            }
+            self.find.step(*action == actions::FIND_NEXT);
+            return true;
+        }
         if *action == actions::SPLIT_RIGHT || *action == actions::SPLIT_DOWN {
             let dir = if *action == actions::SPLIT_RIGHT {
                 FlexDirection::Row
@@ -1671,6 +1694,10 @@ impl WindowDelegate for Workbench {
                 && self.editors.active().is_some())
             || ((*action == actions::UNSPLIT || *action == actions::NEXT_SPLITTER)
                 && !self.other_groups.is_empty())
+            || ((*action == actions::FIND || *action == actions::REPLACE)
+                && self.editors.active().is_some())
+            || ((*action == actions::FIND_NEXT || *action == actions::FIND_PREVIOUS)
+                && self.find.is_open())
     }
 
     fn will_draw(&mut self, tree: &mut WidgetTree, cx: &Cx) {
@@ -1733,6 +1760,15 @@ impl WindowDelegate for Workbench {
         }
         self.run_analysis(tree);
         self.run_search(tree);
+        // The find bar searches the shown editor of the group it's in.
+        if self.find.is_open() {
+            let editor = self.editors.active().map(|d| d.editor);
+            if self.find.sync(tree, editor)
+                && let Some(e) = editor
+            {
+                tree.set_focus(Some(e));
+            }
+        }
         self.editors.sync_modified(tree);
         for g in &mut self.other_groups {
             g.sync_modified(tree);
