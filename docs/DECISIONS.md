@@ -1793,6 +1793,17 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - a click on a stripe button hides a shown tool window whether or not it's focused, as in IntelliJ (the button sets a flag the toggle reads). Keys and the menu keep the focus-first rule.
 - **Verified:** the toggle test now also covers a stripe click on an unfocused, shown tool window; a headless snapshot toggling Cargo twice leaves it closed; all tests, clippy and the three verifiers. There's no unit test for a tool window with nothing focusable (the test bench's tool windows hold text fields).
 
+### D-122 · Revealing the caret counts inlay hints
+- **Bug (Chris):** moving the caret horizontally didn't scroll the editor to keep it in view. `reveal_caret` placed the caret at its buffer column times the cell width, ignoring inlay hints (D-101) before it on the line. On Rust code most lines with a `let` carry a type hint, so the caret could sit up to a hint's width past the right edge while the editor thought it was visible.
+- **Not the cause:** a tool window opening beside the editor (Chris's guess; my repro had Cargo open too). The editor's bounds shrink with its pane (761 → 748 px as the spring settled), and on lines without hints the caret is revealed correctly with Cargo open.
+- **Fix:** `reveal_caret` uses the caret's display column (`display_col`, now shared with `char_rect`): the hints before it count, as they're drawn.
+- **Still open:** hints that arrive after the caret moved can push it out of view without a scroll (IntelliJ doesn't re-scroll for them either, as far as I know).
+- **Verified:**
+  - a unit test (a 30-char hint pushes the line end past the edge; Move to Line End scrolls it into view), which fails without the fix;
+  - a test moving right along a 300-char line;
+  - headless snapshots with Cargo open: the end of a line with a `TcpListener` hint scrolls into view; moving right along a hint-free line stays in view;
+  - all tests, clippy and the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

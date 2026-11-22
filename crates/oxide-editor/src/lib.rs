@@ -414,19 +414,24 @@ impl EditorView {
         inlay::Display::new(&self.buffer.line(line), inserts)
     }
 
+    /// The column the caret at `line`, `col` is drawn in: past the inlay
+    /// hints before it (D-101).
+    fn display_col(&self, line: usize, col: usize) -> usize {
+        let d = self.display(line);
+        if d.is_empty() {
+            return col;
+        }
+        let b = d.caret_pos(self.buffer.line_col_to_byte(line, col));
+        d.text[..b.min(d.text.len())].chars().count()
+    }
+
     /// Window rect (logical px) of the character cell at char index `at`,
     /// from the current scroll position: for anchoring popups (completion
     /// anchors at the start of the word, so it doesn't move while typing).
     /// Uses the monospace cell width, which is exact for ASCII.
     pub fn char_rect(&self, at: usize) -> Rect {
         let (line, col) = self.buffer.char_to_line_col(at);
-        let d = self.display(line);
-        let col = if d.is_empty() {
-            col
-        } else {
-            let b = d.caret_pos(self.buffer.line_col_to_byte(line, col));
-            d.text[..b.min(d.text.len())].chars().count()
-        };
+        let col = self.display_col(line, col);
         let x = self.text_x() + col as f32 * self.char_w;
         let y = self.bounds.y + line as f32 * LINE_HEIGHT - self.scroll_y;
         Rect::new(x, y, self.char_w, LINE_HEIGHT)
@@ -980,8 +985,9 @@ impl EditorView {
         } else if top + LINE_HEIGHT > self.scroll_y + self.bounds.h - margin {
             self.scroll_y = top + LINE_HEIGHT - self.bounds.h + margin;
         }
-        // Monospace approximation is fine for horizontal reveal.
-        let x = col as f32 * self.char_w;
+        // Monospace approximation is fine for horizontal reveal; inlay
+        // hints before the caret push it right.
+        let x = self.display_col(line, col) as f32 * self.char_w;
         let visible = self.text_viewport_width();
         if x < self.scroll_x {
             self.scroll_x = x - 40.0;
@@ -1955,6 +1961,57 @@ mod tests {
         e.buffer.insert("");
         e.scroll_by(1.0, 0.0);
         assert_eq!(e.scroll_x, 0.0);
+    }
+
+    #[test]
+    fn moving_the_caret_scrolls_it_into_view_horizontally() {
+        use oxide_ui::kit::actions::*;
+        let long = "x".repeat(300);
+        let (mut tree, id) = in_tree(&format!("{long}\n"));
+        let mut text = oxide_render::TextSystem::new();
+        let visible = {
+            let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+            e.text_viewport_width()
+        };
+        for _ in 0..300 {
+            tree.perform_action(&MOVE_RIGHT);
+            tree.layout((800.0, 600.0), 1.0, &mut text);
+            let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+            let x = e.buffer.caret() as f32 * e.char_w - e.scroll_x;
+            assert!(
+                (0.0..=visible).contains(&x),
+                "caret at {} is {x} px into a {visible} px view (scroll {})",
+                e.buffer.caret(),
+                e.scroll_x
+            );
+        }
+    }
+
+    #[test]
+    fn inlay_hints_before_the_caret_count_when_revealing_it() {
+        use oxide_ui::kit::actions::*;
+        // 90 chars fit the 800 px editor; a 30-char hint pushes the end out.
+        let line = "y".repeat(90);
+        let (mut tree, id) = in_tree(&format!("{line}\n"));
+        let mut text = oxide_render::TextSystem::new();
+        tree.get_mut::<EditorView>(id)
+            .unwrap()
+            .set_inlays(vec![Inlay {
+                at: 10,
+                label: ": ".to_string() + &"T".repeat(28),
+                before_next: false,
+                pad_left: false,
+                pad_right: false,
+            }]);
+        tree.layout((800.0, 600.0), 1.0, &mut text);
+        tree.perform_action(&MOVE_TO_END_OF_LINE);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        let x = (90 + 30) as f32 * e.char_w - e.scroll_x;
+        assert!(e.scroll_x > 0.0, "scrolled");
+        assert!(
+            x <= e.text_viewport_width(),
+            "the caret, after the hint, is in view"
+        );
     }
 
     /// An editor as the root of a widget tree, focused, laid out.
