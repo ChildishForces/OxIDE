@@ -35,6 +35,8 @@ pub const STOP: Action = Action::new("run.stop");
 /// from a popup (ADR 0010).
 pub const CHOOSE_RUN: Action = Action::new("run.chooseRun");
 pub const CHOOSE_DEBUG: Action = Action::new("run.chooseDebug");
+/// Run ▸ Edit Configurations… (ADR 0010).
+pub const EDIT_CONFIGS: Action = Action::new("run.editConfigurations");
 
 struct RunTab {
     view: WidgetId,

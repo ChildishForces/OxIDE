@@ -2204,6 +2204,14 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - all tests, clippy and the three verifiers;
   - headless runs on a fixture copy: the ▶ menu (Run and Debug 'Test todo_keeps_its_tags'); ⌃⇧D making the temporary configuration, the title bar showing it with Cargo's icon and a red Stop, the debugger stopping at the breakpoint; the dropdown with the configuration marked temporary and Save; the configuration and selection back after a restart from the workspace state; the Run… popup.
 
+### D-172 · Run configurations, stage 2: Edit Configurations
+- **What:** ADR 0010's dialog; `docs/workbench.md` (Run configurations) has the behaviour. It reuses the Settings dialog's frame (its scrim, now shared) with an imperative list and a declarative form per configuration, rebuilt when another is selected, as the Settings pages are. New kit API: `LabelView::width`, so a form's labels line up.
+- **Choices:**
+  - a temporary configuration edited in the dialog stays temporary until Save, as in IntelliJ; Copy makes a kept one;
+  - names are tidied only when applied (an empty one becomes "Unnamed", a repeat gets "(2)"), so typing a name never fights the field;
+  - the shared file's keys come out sorted (`toml`'s table), so `name` and `type` aren't first. **Revisit** with `toml`'s `preserve_order` if it reads badly; it would also order `settings.toml`.
+- **Verified:** unit tests (the list grouped by type, unknown types kept at the end, names tidied; Copy and Remove in the draft, the form's defaults written into it, Cancel closing it); all tests, clippy and the three verifiers; headless runs on a fixture copy: the dialog with the temporary configuration; Save, Store as project file and `RUST_LOG=debug` then OK wrote `.oxide/run.toml` (`cwd = "$PROJECT_DIR$"`, the environment) and left only the selection in the workspace state; after a restart, ⌃R ran it from the file and the test passed.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

@@ -220,7 +220,7 @@ let host = hosting(&mut tree, parent, Appearance); // NSHostingView
 - **When it runs:** `KitWindow` calls `view::flush(&mut tree)` after every event. Tests call it after simulating input.
 - **Use it for** forms and dialogs. Big, hand-tuned widgets (the editor, the project tree, lists with 100k rows) stay imperative.
 
-Views so far: `label`, `button`, `toggle`, `text_field`, `vstack!`/`hstack!` (leading-aligned by default), `spacer`, `divider`, `embed`; modifiers `.padding`, `.frame`, `.grow`, `.background`, `.boxed`.
+Views so far: `label`, `button`, `toggle`, `text_field`, `vstack!`/`hstack!` (leading-aligned by default), `spacer`, `divider`, `embed`; modifiers `.padding`, `.frame`, `.grow`, `.background`, `.boxed`. A `label` takes `.width(w)` to line up a form's labels (D-172).
 
 ## 8. Not yet
 

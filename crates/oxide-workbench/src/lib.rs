@@ -40,6 +40,7 @@ pub mod profile;
 mod rename;
 mod run;
 pub mod run_configs;
+mod run_configs_dialog;
 mod run_widget;
 mod search;
 mod semantic;
@@ -338,6 +339,7 @@ pub struct Workbench {
     run_widget: WidgetId,
     run_clicks: Rc<RefCell<Vec<run_widget::Click>>>,
     run_menu: status::Choices<run_widget::Choice>,
+    run_dialog: run_configs_dialog::RunConfigsDialog,
     markers: std::collections::HashMap<WidgetId, (u64, Vec<profile::RunMarker>)>,
     /// The find bar (D-115).
     find: find::Find,
@@ -800,6 +802,7 @@ impl Workbench {
             run_widget,
             run_clicks,
             run_menu: status::Choices::default(),
+            run_dialog: run_configs_dialog::RunConfigsDialog::default(),
             markers: std::collections::HashMap::new(),
             find: find::Find::default(),
             find_in_files: find_in_files::FindInFiles::default(),
@@ -1411,6 +1414,47 @@ impl Workbench {
         );
     }
 
+    /// The popups' last row.
+    fn edit_item() -> (oxide_ui::kit::widgets::PopupItem, run_widget::Choice) {
+        (
+            oxide_ui::kit::widgets::PopupItem {
+                label: "Edit Configurations…".into(),
+                ..Default::default()
+            },
+            run_widget::Choice::Edit,
+        )
+    }
+
+    /// Open Edit Configurations with the selected one.
+    fn edit_run_configs(&mut self, tree: &mut WidgetTree) {
+        let selected = self.run_configs.selected.clone();
+        self.run_dialog.show(
+            tree,
+            &self.run_configs.list,
+            selected.as_deref(),
+            self.run_configs.types.clone(),
+        );
+    }
+
+    /// Keep the dialog's draft: names tidied, the selection following
+    /// renames (the dialog's selection wins), shared ones written to the
+    /// project.
+    fn apply_run_configs(&mut self, mut d: run_configs_dialog::Draft) {
+        run_configs_dialog::tidy(&mut d.list);
+        let old = self.run_configs.selected.clone();
+        let selected = d
+            .selected
+            .or_else(|| d.original.iter().position(|o| *o == old))
+            .and_then(|i| d.list.get(i))
+            .map(|c| c.name.clone());
+        self.run_configs.list = d.list;
+        self.run_configs.selected =
+            selected.or_else(|| self.run_configs.list.first().map(|c| c.name.clone()));
+        if let Err(e) = self.run_configs.save_shared(&self.root_dir) {
+            self.notice = Some(format!("Can't write .oxide/run.toml: {e}"));
+        }
+    }
+
     /// A configuration as a popup row.
     fn config_item(
         &self,
@@ -1454,10 +1498,8 @@ impl Workbench {
                 (self.config_item(c, c.name.clone()), choice)
             })
             .collect();
-        if rows.is_empty() {
-            self.notice = Some("No run configurations yet: use a ▶ in the gutter".into());
-            return;
-        }
+        let mut rows = rows;
+        rows.push(Self::edit_item());
         let selected = self
             .run_configs
             .selected
@@ -1495,11 +1537,7 @@ impl Workbench {
                             run_widget::Choice::Save(c.name.clone()),
                         ));
                     }
-                    if rows.is_empty() {
-                        self.notice =
-                            Some("No run configurations yet: use a ▶ in the gutter".into());
-                        continue;
-                    }
+                    rows.push(Self::edit_item());
                     let selected = self
                         .run_configs
                         .selected
@@ -1528,6 +1566,20 @@ impl Workbench {
                     self.debug_configuration(tree, &n);
                 }
                 run_widget::Choice::Save(n) => self.run_configs.save_temporary(&n),
+                run_widget::Choice::Edit => self.edit_run_configs(tree),
+            }
+        }
+        // Edit Configurations: Apply and OK keep the draft.
+        if let Some(outcome) = self.run_dialog.poll(tree) {
+            if matches!(
+                outcome,
+                settings_dialog::Outcome::Ok | settings_dialog::Outcome::Apply
+            ) && let Some(d) = self.run_dialog.draft()
+            {
+                self.apply_run_configs(d);
+            }
+            if outcome != settings_dialog::Outcome::Apply {
+                self.run_dialog.close(tree);
             }
         }
         let current = self.run_configs.current();
@@ -2592,6 +2644,7 @@ impl Workbench {
         for (action, title) in [
             (TOGGLE_MINIMAP, "Minimap"),
             (debug::PAUSE, "Pause Program"),
+            (run::EDIT_CONFIGS, "Edit Configurations…"),
             (GIT_SHOW_DIFF, "Show Diff"),
             (GIT_FETCH, "Fetch"),
             (GIT_PULL, "Pull"),
@@ -2634,6 +2687,7 @@ impl Workbench {
                             MenuItem::Action(debug::DEBUG_CONTEXT),
                             MenuItem::Action(run::CHOOSE_RUN),
                             MenuItem::Action(run::CHOOSE_DEBUG),
+                            MenuItem::Action(run::EDIT_CONFIGS),
                             MenuItem::Separator,
                             MenuItem::Action(run::STOP),
                             MenuItem::Separator,
@@ -3967,6 +4021,8 @@ impl Workbench {
             self.run.rerun_current();
         } else if *action == run::RUN || *action == run::RUN_CONTEXT {
             self.run_or_debug(tree, false, *action == run::RUN_CONTEXT);
+        } else if *action == run::EDIT_CONFIGS {
+            self.edit_run_configs(tree);
         } else if *action == run::CHOOSE_RUN || *action == run::CHOOSE_DEBUG {
             self.show_run_popup(tree, *action == run::CHOOSE_DEBUG);
         } else if *action == TOGGLE_MINIMAP {
@@ -4189,6 +4245,7 @@ impl WindowDelegate for Workbench {
                 run::RUN_CONTEXT,
                 run::CHOOSE_RUN,
                 run::CHOOSE_DEBUG,
+                run::EDIT_CONFIGS,
             ]
             .contains(action)
             || (*action == GOTO_LINE && self.editors.active().is_some())

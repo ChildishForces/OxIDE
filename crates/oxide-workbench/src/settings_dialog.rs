@@ -311,9 +311,12 @@ impl Widget for PageList {
 // ── The dialog's frame (imperative) ─────────────────────────────────────
 
 /// The window-filling overlay: dims what's behind and swallows input
-/// outside the box; Escape cancels, Enter is OK.
-struct Scrim {
-    outcome: Rc<Cell<Option<Outcome>>>,
+/// outside the box; Escape cancels, Enter is OK. Shared by the workbench's
+/// dialogs (Edit Configurations too).
+pub(crate) struct Scrim {
+    pub outcome: Rc<Cell<Option<Outcome>>>,
+    /// The dialog's name, for accessibility.
+    pub label: &'static str,
 }
 
 impl Widget for Scrim {
@@ -365,7 +368,7 @@ impl Widget for Scrim {
 
     fn accessibility(&mut self, cx: &mut AccessCx) {
         cx.node.set_role(accesskit::Role::Dialog);
-        cx.node.set_label("Settings");
+        cx.node.set_label(self.label);
     }
 
     oxide_ui::impl_as_any!();
@@ -461,6 +464,7 @@ impl SettingsDialog {
         let overlay = tree.show_overlay(
             Scrim {
                 outcome: outcome.clone(),
+                label: "Settings",
             },
             Rect::default(),
             OverlayOptions {

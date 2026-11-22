@@ -34,6 +34,8 @@ pub enum Choice {
     DebugMarker(crate::profile::RunMarker),
     /// Keep a temporary configuration.
     Save(String),
+    /// Open Edit Configurations.
+    Edit,
 }
 
 const H: f32 = 26.0;

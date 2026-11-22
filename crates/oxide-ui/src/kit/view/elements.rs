@@ -24,6 +24,7 @@ pub struct LabelView {
     text: String,
     color: Color,
     size: f32,
+    width: Option<f32>,
 }
 
 /// Static text.
@@ -32,6 +33,7 @@ pub fn label(text: impl Into<String>) -> LabelView {
         text: text.into(),
         color: theme::TEXT,
         size: theme::UI_FONT_SIZE,
+        width: None,
     }
 }
 
@@ -50,6 +52,27 @@ impl LabelView {
     pub fn secondary(self) -> Self {
         self.color(theme::TEXT_MUTED)
     }
+
+    /// A fixed width (`.frame(width:)`), e.g. to line up a form's labels.
+    pub fn width(mut self, w: f32) -> Self {
+        self.width = Some(w);
+        self
+    }
+}
+
+/// A label's layout for a fixed width (or none).
+fn label_style(width: Option<f32>) -> Style {
+    match width {
+        Some(w) => Style {
+            flex_shrink: 0.0,
+            size: taffy::Size {
+                width: Dimension::length(w),
+                height: Dimension::auto(),
+            },
+            ..Default::default()
+        },
+        None => Style::default(),
+    }
 }
 
 impl View for LabelView {
@@ -59,7 +82,8 @@ impl View for LabelView {
         cx.insert(
             Label::new(self.text.clone())
                 .color(self.color)
-                .size(self.size),
+                .size(self.size)
+                .with_style(label_style(self.width)),
         )
     }
 
@@ -70,6 +94,9 @@ impl View for LabelView {
             l.set_text(self.text.clone());
             l.set_color(self.color);
             l.set_size(self.size);
+            if self.width != prev.width {
+                l.style = label_style(self.width);
+            }
         }
         cx.skip();
     }
