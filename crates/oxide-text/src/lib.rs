@@ -16,6 +16,10 @@ use std::rc::Rc;
 
 use ropey::Rope;
 
+mod format;
+pub use format::{FileFormat, Indent, LineEnding, decode, detect_indent, encode, read_text};
+
+/// The default indent width (spaces), when a file doesn't show its own.
 pub const INDENT: usize = 4;
 const MERGE_WINDOW: Duration = Duration::from_secs(1);
 
@@ -131,6 +135,10 @@ struct Text {
     /// front; a view further behind just clamps its selection.
     log: std::collections::VecDeque<(u64, Range<usize>, usize)>,
     seq: u64,
+    /// Line separator, encoding and indent (D-146), and as last saved: a
+    /// changed separator is a change to save.
+    format: FileFormat,
+    saved_format: FileFormat,
 }
 
 /// A view of a text buffer: its own selection (and the column it aims
@@ -220,6 +228,8 @@ impl Buffer {
                 markers: Vec::new(),
                 log: std::collections::VecDeque::new(),
                 seq: 0,
+                format: FileFormat::default(),
+                saved_format: FileFormat::default(),
             })),
             sel: Selection::default(),
             goal_col: None,
@@ -328,6 +338,20 @@ impl Buffer {
     pub fn is_modified(&self) -> bool {
         let d = self.doc.borrow();
         d.version != d.saved
+            || d.format.line_ending != d.saved_format.line_ending
+            || d.format.bom != d.saved_format.bom
+    }
+
+    /// The file's line separator, encoding and indent (D-146).
+    pub fn format(&self) -> FileFormat {
+        self.doc.borrow().format
+    }
+
+    /// Change the format: the indent applies to editing from now on; a
+    /// different line separator or BOM is a change to save (every view of
+    /// the text shares it).
+    pub fn set_format(&mut self, format: FileFormat) {
+        self.doc.borrow_mut().format = format;
     }
 
     /// The text as it is now has been saved (or is what's on disk, after
@@ -335,6 +359,7 @@ impl Buffer {
     pub fn mark_saved(&mut self) {
         let mut d = self.doc.borrow_mut();
         d.saved = d.version;
+        d.saved_format = d.format;
         let mut h = std::hash::DefaultHasher::new();
         for chunk in d.rope.chunks() {
             std::hash::Hasher::write(&mut h, chunk.as_bytes());
@@ -843,10 +868,13 @@ impl Buffer {
         }
         let (line, col) = self.char_to_line_col(self.sel.range().start);
         let text = self.line(line);
-        let indent: String = text.chars().take_while(|c| *c == ' ').collect();
+        let indent: String = text
+            .chars()
+            .take_while(|c| *c == ' ' || *c == '\t')
+            .collect();
         let before: String = text.chars().take(col).collect();
         let extra = if before.trim_end().ends_with('{') {
-            " ".repeat(INDENT)
+            self.format().indent.unit()
         } else {
             String::new()
         };
@@ -863,8 +891,13 @@ impl Buffer {
         if self.read_only() {
             return;
         }
+        let indent = self.format().indent;
+        if indent.tabs {
+            self.replace(self.sel.range(), "\t", EditKind::Other);
+            return;
+        }
         let (_, col) = self.char_to_line_col(self.sel.range().start);
-        let n = INDENT - col % INDENT;
+        let n = indent.width - col % indent.width;
         self.replace(self.sel.range(), &" ".repeat(n), EditKind::Other);
     }
 
@@ -884,8 +917,9 @@ impl Buffer {
         // In leading whitespace, delete back to the previous tab stop.
         let (line, col) = self.char_to_line_col(at);
         let prefix: String = self.line(line).chars().take(col).collect();
+        let width = self.format().indent.width.max(1);
         let start = if col > 0 && prefix.chars().all(|c| c == ' ') {
-            at - ((col - 1) % INDENT + 1)
+            at - ((col - 1) % width + 1)
         } else {
             at - 1
         };
@@ -1044,6 +1078,37 @@ fn grow(dirty: Option<Range<usize>>, range: Range<usize>, n: usize) -> Range<usi
 
 #[cfg(test)]
 mod tests {
+    /// Tab, Enter after `{` and Backspace follow the file's indent
+    /// (D-146).
+    #[test]
+    fn editing_follows_the_files_indent() {
+        use super::{Buffer, Indent};
+        let mut b = Buffer::new("");
+        let mut f = b.format();
+        f.indent = Indent {
+            tabs: false,
+            width: 2,
+        };
+        b.set_format(f);
+        b.tab();
+        assert_eq!(b.text(), "  ");
+        b.tab();
+        b.backspace();
+        assert_eq!(b.text(), "  ", "back to the previous 2-column stop");
+        b.insert("{");
+        b.newline();
+        assert_eq!(b.text(), "  {\n    ");
+        let mut b = Buffer::new("");
+        let mut f = b.format();
+        f.indent.tabs = true;
+        b.set_format(f);
+        assert!(!b.is_modified(), "the indent isn't a change to save");
+        b.insert("{");
+        b.newline();
+        b.tab();
+        assert_eq!(b.text(), "{\n\t\t");
+    }
+
     #[test]
     fn positions_map_from_an_earlier_splice() {
         use super::Buffer;

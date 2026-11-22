@@ -430,8 +430,9 @@ impl<V: View> Host<V> {
                             cx,
                             &WindowEvent::Ime(winit::event::Ime::Commit(t.to_string())),
                         ),
-                        // `click:x,y`: a left click at logical px.
-                        Some(("click", xy)) => {
+                        // `click:x,y`: a left click at logical px; `move:x,y`
+                        // moves the mouse there (hover).
+                        Some((kind @ ("click" | "move"), xy)) => {
                             let mut it = xy.split(',').map(|v| v.trim().parse::<f32>());
                             if let (Some(Ok(x)), Some(Ok(y))) = (it.next(), it.next()) {
                                 cx.cursor = Some((x, y));
@@ -447,10 +448,14 @@ impl<V: View> Host<V> {
                                         position: at,
                                     },
                                 );
+                                let presses = if kind == "click" { 2 } else { 0 };
                                 for state in [
                                     winit::event::ElementState::Pressed,
                                     winit::event::ElementState::Released,
-                                ] {
+                                ]
+                                .into_iter()
+                                .take(presses)
+                                {
                                     self.view.event(
                                         cx,
                                         &WindowEvent::MouseInput {

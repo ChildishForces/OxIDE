@@ -37,6 +37,7 @@ mod search;
 mod semantic;
 mod services;
 pub mod state;
+mod status;
 mod stripe;
 mod syntax;
 pub mod syntax_theme;
@@ -83,6 +84,8 @@ pub mod workbench_actions {
     pub const PREVIOUS_TAB: Action = Action::new("editor.previousTab");
     /// IntelliJ `HideAllWindows` (⌘⇧F12).
     pub const HIDE_ALL_TOOL_WINDOWS: Action = Action::new("toolwindow.hideAll");
+    /// IntelliJ `GotoLine`, Navigate ▸ Line/Column… (⌘L).
+    pub const GOTO_LINE: Action = Action::new("editor.gotoLine");
 }
 use workbench_actions::*;
 
@@ -202,6 +205,12 @@ pub struct Workbench {
     /// Languages' symbol icons, for breadcrumbs (D-145).
     symbol_icons: Vec<language::SymbolIcons>,
     status_right: WidgetId,
+    status_clicks: Rc<RefCell<Vec<status::Button>>>,
+    /// The status bar's popups (D-146).
+    line_endings: status::Choices<oxide_text::LineEnding>,
+    encodings: status::Choices<bool>,
+    indents: status::Choices<oxide_text::Indent>,
+    goto_line: status::GoToLine,
     /// Set by a stripe button just before it sends its toggle action: a
     /// click hides a shown tool window even when it isn't focused.
     stripe_clicked: Rc<std::cell::Cell<bool>>,
@@ -487,8 +496,8 @@ impl Workbench {
         );
         let background = background::Background::new(tree, status);
         let services = services::Services::new(tree, status);
-        let status_right =
-            tree.add_child(status, Label::new("").color(theme::TEXT_MUTED).size(12.0));
+        let status_clicks: Rc<RefCell<Vec<status::Button>>> = Rc::default();
+        let status_right = tree.add_child(status, status::Segments::new(status_clicks.clone()));
 
         let mut areas: [Area; 3] = [0, 1, 2].map(|i| Area {
             split: splits[i],
@@ -623,6 +632,11 @@ impl Workbench {
             crumb_popup: breadcrumbs::CrumbPopup::default(),
             symbol_icons: Vec::new(),
             status_right,
+            status_clicks,
+            line_endings: status::Choices::default(),
+            encodings: status::Choices::default(),
+            indents: status::Choices::default(),
+            goto_line: status::GoToLine::default(),
             background,
             services,
             status_segments: Vec::new(),
@@ -779,7 +793,7 @@ impl Workbench {
         };
         let text_of = |p: &Path| match texts.get(p) {
             Some(t) => Some(t.clone()),
-            None => std::fs::read_to_string(p).ok(),
+            None => oxide_text::read_text(p).ok().map(|(t, _)| t),
         };
         let root = self.root_dir.clone();
         self.usages
@@ -1094,7 +1108,7 @@ impl Workbench {
         let text_of = |p: &Path| -> Option<String> {
             match open.iter().find(|(q, _)| q == p) {
                 Some((_, rope)) => Some(rope.to_string()),
-                None => std::fs::read_to_string(p).ok(),
+                None => oxide_text::read_text(p).ok().map(|(t, _)| t),
             }
         };
         if let Some(msg) = self
@@ -1222,7 +1236,7 @@ impl Workbench {
             .collect();
         let text_of = |p: &Path| match open.iter().find(|(q, _)| q == p) {
             Some((_, t)) => Some(t.clone()),
-            None => std::fs::read_to_string(p).ok(),
+            None => oxide_text::read_text(p).ok().map(|(t, _)| t),
         };
         let root = self.root_dir.clone();
         self.usages.show(tree, name, found, &root, &text_of);
@@ -1629,13 +1643,16 @@ impl Workbench {
                 continue;
             }
             // Gone, unreadable or not text: keep the editor as it is.
-            let Ok(disk) = std::fs::read_to_string(&path) else {
+            let Ok((disk, format)) = oxide_text::read_text(&path) else {
                 continue;
             };
             let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
                 continue;
             };
-            if e.buffer.saved_hash() == Some(oxide_text::hash_text(&disk)) {
+            let mine = e.buffer.format();
+            if e.buffer.saved_hash() == Some(oxide_text::hash_text(&disk))
+                && (mine.line_ending, mine.bom) == (format.line_ending, format.bom)
+            {
                 continue;
             }
             if e.is_dirty() {
@@ -1645,19 +1662,28 @@ impl Workbench {
                 }
                 continue;
             }
-            Self::load_from_disk(tree, editor, &disk);
+            Self::load_from_disk(tree, editor, &disk, format);
         }
         self.close_deleted(tree, paths);
     }
 
     /// Replace an editor's text with `disk` as one undoable edit (carets
     /// and markers kept around the change), now matching the file.
-    fn load_from_disk(tree: &mut WidgetTree, editor: WidgetId, disk: &str) {
+    fn load_from_disk(
+        tree: &mut WidgetTree,
+        editor: WidgetId,
+        disk: &str,
+        format: oxide_text::FileFormat,
+    ) {
         let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
             return;
         };
         let (range, text) = watch::splice(&e.buffer.text(), disk);
         let rects = e.apply_edits_keeping_caret(vec![(range, text)]);
+        // The file's separator and BOM; the indent stays as it was.
+        let mut f = e.buffer.format();
+        (f.line_ending, f.bom) = (format.line_ending, format.bom);
+        e.buffer.set_format(f);
         e.buffer.mark_saved();
         for r in rects {
             tree.invalidate(r);
@@ -1729,10 +1755,10 @@ impl Workbench {
             tree.close_overlay(overlay);
             self.conflict = None;
             if c == 0
-                && let Ok(disk) = std::fs::read_to_string(&path)
+                && let Ok((disk, format)) = oxide_text::read_text(&path)
                 && let Some((editor, _)) = self.all_docs().into_iter().find(|(_, p)| *p == path)
             {
-                Self::load_from_disk(tree, editor, &disk);
+                Self::load_from_disk(tree, editor, &disk, format);
             }
             self.focus_editor(tree);
         }
@@ -1741,7 +1767,7 @@ impl Workbench {
             let Some((editor, _)) = self.all_docs().into_iter().find(|(_, p)| *p == path) else {
                 continue;
             };
-            let Ok(disk) = std::fs::read_to_string(&path) else {
+            let Ok((disk, _)) = oxide_text::read_text(&path) else {
                 continue;
             };
             let still = tree.get_mut_quiet::<EditorView>(editor).is_some_and(|e| {
@@ -1810,6 +1836,7 @@ impl Workbench {
                 "Run Context Configuration",
             ),
             ("cmd+f2", run::STOP, "Stop"),
+            ("cmd+l", GOTO_LINE, "Line/Column…"),
             ("ctrl+right", NEXT_TAB, "Select Next Tab"),
             ("cmd+shift+]", NEXT_TAB, "Select Next Tab"),
             ("ctrl+left", PREVIOUS_TAB, "Select Previous Tab"),
@@ -1857,6 +1884,24 @@ impl Workbench {
                         ],
                     ),
                 );
+            }
+            // Navigate › Line/Column…, after the Go to items.
+            for m in &mut bar.menus {
+                if m.title == "Navigate"
+                    && !m
+                        .items
+                        .iter()
+                        .any(|i| matches!(i, MenuItem::Action(a) if *a == GOTO_LINE))
+                {
+                    let at = m
+                        .items
+                        .iter()
+                        .position(
+                            |i| matches!(i, MenuItem::Action(a) if *a == actions::GOTO_SYMBOL),
+                        )
+                        .map_or(m.items.len(), |i| i + 1);
+                    m.items.insert(at, MenuItem::Action(GOTO_LINE));
+                }
             }
             // View › Tool Windows lists every tool window.
             for m in &mut bar.menus {
@@ -2180,6 +2225,114 @@ impl Workbench {
         }
     }
 
+    /// The status bar's buttons and popups (D-146), and Go to Line.
+    fn run_status(&mut self, tree: &mut WidgetTree) {
+        use oxide_text::{Indent, LineEnding};
+        use status::Button;
+        let clicks: Vec<Button> = self.status_clicks.borrow_mut().drain(..).collect();
+        let format = self
+            .editors
+            .active()
+            .and_then(|d| tree.get_mut_quiet::<EditorView>(d.editor))
+            .map(|e| e.buffer.format());
+        for b in clicks {
+            let Some(f) = format else { continue };
+            let Some(anchor) = tree
+                .get_mut_quiet::<status::Segments>(self.status_right)
+                .and_then(|s| s.button_rect(b))
+            else {
+                continue;
+            };
+            match b {
+                Button::Position => self.show_goto_line(tree),
+                Button::LineEnding => {
+                    let rows = vec![
+                        ("LF - Unix and macOS (\\n)".to_string(), LineEnding::Lf),
+                        ("CRLF - Windows (\\r\\n)".to_string(), LineEnding::CrLf),
+                        ("CR - Classic Mac OS (\\r)".to_string(), LineEnding::Cr),
+                    ];
+                    let at = rows.iter().position(|(_, e)| *e == f.line_ending);
+                    self.line_endings.show(tree, anchor, rows, at);
+                }
+                Button::Encoding => {
+                    let rows = vec![
+                        ("UTF-8".to_string(), false),
+                        ("UTF-8 with BOM".to_string(), true),
+                    ];
+                    self.encodings
+                        .show(tree, anchor, rows, Some(usize::from(f.bom)));
+                }
+                Button::Indent => {
+                    let mut rows: Vec<(String, Indent)> = [2, 4, 8]
+                        .map(|width| Indent { tabs: false, width })
+                        .into_iter()
+                        .map(|i| (i.label(), i))
+                        .collect();
+                    // Tabs don't render yet (they draw as missing glyphs):
+                    // offered only to a file already indented with them.
+                    if f.indent.tabs {
+                        rows.push(("Tab".into(), f.indent));
+                    }
+                    let at = rows.iter().position(|(_, i)| *i == f.indent);
+                    self.indents.show(tree, anchor, rows, at);
+                }
+            }
+        }
+        let change =
+            |tree: &mut WidgetTree, wb: &Self, edit: &dyn Fn(&mut oxide_text::FileFormat)| {
+                if let Some(e) = wb
+                    .editors
+                    .active()
+                    .and_then(|d| tree.get_mut_quiet::<EditorView>(d.editor))
+                {
+                    let mut f = e.buffer.format();
+                    edit(&mut f);
+                    e.buffer.set_format(f);
+                }
+            };
+        if let Some(e) = self.line_endings.chosen(tree) {
+            change(tree, self, &|f| f.line_ending = e);
+        }
+        if let Some(bom) = self.encodings.chosen(tree) {
+            change(tree, self, &|f| f.bom = bom);
+        }
+        if let Some(i) = self.indents.chosen(tree) {
+            change(tree, self, &|f| f.indent = i);
+        }
+        if let Some((line, col)) = self.goto_line.take(tree)
+            && let Some(d) = self.editors.active()
+        {
+            let editor = d.editor;
+            // Back returns here, as after any navigation.
+            let here = self.here(tree);
+            self.nav.leaving(here);
+            if let Some(e) = tree.get_mut::<EditorView>(editor) {
+                let line = line.min(e.buffer.line_count().saturating_sub(1));
+                e.go_to(line as u32, col as u32);
+            }
+            tree.set_focus(Some(editor));
+        }
+    }
+
+    /// Go to Line:Column (⌘L) over the top of the active editor.
+    fn show_goto_line(&mut self, tree: &mut WidgetTree) {
+        let Some(d) = self.editors.active() else {
+            return;
+        };
+        let editor = d.editor;
+        let frame = tree.frame(editor);
+        let hint = tree
+            .get_mut_quiet::<EditorView>(editor)
+            .map(|e| {
+                let (l, c) = e.buffer.char_to_line_col(e.buffer.caret());
+                format!("{}:{}", l + 1, c + 1)
+            })
+            .unwrap_or_default();
+        let anchor =
+            oxide_render::Rect::new(frame.x + (frame.w - 264.0) / 2.0, frame.y + 8.0, 0.0, 0.0);
+        self.goto_line.show(tree, anchor, &hint);
+    }
+
     /// Put the active editor's caret at the start of `line`, focused.
     fn go_to_line(&mut self, tree: &mut WidgetTree, line: usize) {
         if let Some(d) = self.editors.active() {
@@ -2225,22 +2378,48 @@ impl Workbench {
             tree.set_hidden(self.status_left, !show_message);
         }
         set_label(tree, self.status_left, message.unwrap_or_default());
-        let mut segments: Vec<String> = Vec::new();
-        // The caret's line and column, at the right, as IntelliJ.
-        segments.extend(position);
+        // IntelliJ's widgets: work and problems, then the file's position,
+        // line separator, encoding and indent (D-146), then the profiles.
+        use status::{Button, Segment};
+        let mut segments: Vec<Segment> = Vec::new();
+        segments.extend(
+            self.tasks
+                .iter()
+                .filter_map(|(_, s)| s.clone())
+                .chain(self.status_segments.iter().cloned())
+                .map(Segment::text),
+        );
         if let Some(d) = self.editors.active() {
             let n = Analysis::problems(tree, d.editor);
             if n > 0 {
-                segments.push(format!("{n} problem{}", if n == 1 { "" } else { "s" }));
+                segments.push(Segment::text(format!(
+                    "{n} problem{}",
+                    if n == 1 { "" } else { "s" }
+                )));
+            }
+            if let Some(p) = position {
+                segments.push(Segment::button(p, Button::Position));
+            }
+            if let Some(f) = tree
+                .get_mut_quiet::<EditorView>(d.editor)
+                .map(|e| e.buffer.format())
+            {
+                segments.push(Segment::button(f.line_ending.label(), Button::LineEnding));
+                segments.push(Segment::button(f.encoding_label(), Button::Encoding));
+                segments.push(Segment::button(f.indent.label(), Button::Indent));
             }
         }
-        segments.extend(self.tasks.iter().filter_map(|(_, s)| s.clone()));
-        segments.extend(self.status_segments.iter().cloned());
         if !self.profiles.is_empty() {
-            segments.push(self.profiles.join(" + "));
+            segments.push(Segment::text(self.profiles.join(" + ")));
         }
-        let right = segments.join("  ·  ");
-        set_label(tree, self.status_right, right);
+        if tree
+            .get_mut_quiet::<status::Segments>(self.status_right)
+            .is_some_and(|s| s.segments() != segments.as_slice())
+            && let Some(s) = tree.get_mut::<status::Segments>(self.status_right)
+        {
+            s.set_segments(segments);
+            tree.set_needs_layout();
+        }
         // Long-running work, RustRover's background tasks.
         let mut running = Vec::new();
         if self.search.indexing() {
@@ -2356,6 +2535,8 @@ impl Workbench {
                 Some(c) => self.run.start(c),
                 None => self.notice = Some("Nothing to run here".into()),
             }
+        } else if *action == GOTO_LINE {
+            self.show_goto_line(tree);
         } else if *action == run::RUN_CONTEXT {
             match self.context_marker(tree) {
                 Some(c) => self.run.start(c),
@@ -2473,6 +2654,7 @@ impl WindowDelegate for Workbench {
     fn validate_action(&self, action: &Action) -> bool {
         *action == terminal::NEW_SESSION
             || [run::RUN, run::RUN_CONTEXT].contains(action)
+            || (*action == GOTO_LINE && self.editors.active().is_some())
             || (*action == run::STOP && self.run.running())
             || self.find_tool_window(action).is_some()
             || self.profile_actions.iter().any(|(a, _, _)| a == action)
@@ -2585,6 +2767,7 @@ impl WindowDelegate for Workbench {
         self.run_terminal(tree);
         self.run_runs(tree);
         self.run_crumbs(tree);
+        self.run_status(tree);
         // The find bar searches the shown editor of the group it's in.
         if self.find.is_open() {
             let editor = self.editors.active().map(|d| d.editor);
@@ -2612,7 +2795,6 @@ impl WindowDelegate for Workbench {
                 }
             }
         }
-        self.terminal.sync_focus(tree);
         self.sync_problems(tree);
         self.update_status(tree);
     }
@@ -3016,6 +3198,66 @@ mod tests {
         tree.perform_action(&oxide_ui::kit::actions::INSERT_NEWLINE);
         wb.run_crumbs(&mut tree);
         assert_eq!(wb.editors.active().unwrap().path, dir.join("sub/d.txt"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The status bar's file format (D-146): a CRLF file shows CRLF, is
+    /// `\n` in memory and saves as CRLF; switching to LF from the popup
+    /// is a change to save, and saves LF.
+    #[test]
+    fn line_separators_show_convert_and_save() {
+        let (mut tree, mut wb, dir) = bench();
+        let f = dir.join("crlf.txt");
+        std::fs::write(&f, "one\r\n  two\r\n").unwrap();
+        wb.open(&mut tree, &f).unwrap();
+        wb.update_status(&mut tree);
+        let texts: Vec<String> = tree
+            .get_mut_quiet::<status::Segments>(wb.status_right)
+            .unwrap()
+            .segments()
+            .iter()
+            .map(|s| s.text.clone())
+            .collect();
+        assert_eq!(texts, ["1:1", "CRLF", "UTF-8", "4 spaces"]);
+        let editor = wb.editors.docs[0].editor;
+        let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
+        assert_eq!(e.buffer.text(), "one\n  two\n");
+        assert!(!e.is_dirty());
+        // Choose LF in the popup.
+        let anchor = oxide_render::Rect::new(900.0, 780.0, 30.0, 20.0);
+        let rows = vec![
+            ("LF".to_string(), oxide_text::LineEnding::Lf),
+            ("CRLF".to_string(), oxide_text::LineEnding::CrLf),
+        ];
+        wb.line_endings.show(&mut tree, anchor, rows, Some(1));
+        tree.perform_action(&oxide_ui::kit::actions::MOVE_UP);
+        tree.perform_action(&oxide_ui::kit::actions::INSERT_NEWLINE);
+        wb.run_status(&mut tree);
+        let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
+        assert!(e.is_dirty(), "a new separator is a change to save");
+        wb.editors.save_all(&mut tree);
+        assert_eq!(std::fs::read(&f).unwrap(), b"one\n  two\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Go to Line:Column (⌘L): `line:column`, 1-based; Back returns.
+    #[test]
+    fn go_to_line_and_column() {
+        let (mut tree, mut wb, dir) = bench();
+        std::fs::write(dir.join("long.txt"), "a\nbcd\nefg\n").unwrap();
+        wb.open(&mut tree, &dir.join("long.txt")).unwrap();
+        perform(&mut wb, &mut tree, &GOTO_LINE);
+        assert!(wb.goto_line.is_open());
+        tree.key_event(&oxide_ui::kit::Event::Ime(winit::event::Ime::Commit(
+            "3:2".into(),
+        )));
+        tree.perform_action(&oxide_ui::kit::actions::INSERT_NEWLINE);
+        wb.run_status(&mut tree);
+        assert!(!wb.goto_line.is_open());
+        let editor = wb.editors.docs[0].editor;
+        let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
+        assert_eq!(e.buffer.char_to_line_col(e.buffer.caret()), (2, 1));
+        assert_eq!(tree.focused(), Some(editor));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

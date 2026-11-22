@@ -129,8 +129,10 @@ impl EditorArea {
             self.select(tree, i);
             return Ok(i);
         }
-        let text = std::fs::read_to_string(path)?;
+        // `\n` line ends in memory; the file's own on saving (D-146).
+        let (text, format) = oxide_text::read_text(path)?;
         let mut view = EditorView::new(&text, Some(path.to_path_buf()), highlighter);
+        view.buffer.set_format(format);
         // Language servers and the syntax layer read its edits (D-076/77).
         view.buffer.track_changes();
         // What's on disk, for telling our own saves from other apps' (the

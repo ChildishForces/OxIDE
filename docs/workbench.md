@@ -36,7 +36,7 @@ The IDE frame, built on `kit` (D-074). It never names a language: tool windows, 
   - closing **saves** a modified file (IntelliJ autosaves) and selects a neighbour;
   - duplicate names get their folder in the tab title;
   - modified dots update per tab.
-- **Status bar.** Left: the active file and caret (or the editor's status message). Right: `Workbench::status_segments` (contributed).
+- **Status bar.** Left: breadcrumbs (or a status message). Right: background work and problems, then the file's `line:column`, line separator, encoding and indent, then the profiles (see *File format in the status bar*).
 
 ## Actions (IntelliJ macOS keys)
 
@@ -161,6 +161,7 @@ The active editor shows the server's inlay hints (`textDocument/inlayHint`): typ
 ## Terminal (D-129)
 
 The Terminal tool window (bottom, ⌥F12; `terminal.rs`, over the `oxide-terminal` crate) runs your login shell (`$SHELL -l`) in the project root, one session per tab ("Local", "Local (2)", …), a tab showing a spinner while a command runs in it (the pty's foreground process group isn't the shell's; checked on output and input, never polled). The tabs and + are its title accessory, on the header row after "Terminal" (an inline `TabBar`, as wide as its tabs):
+- **Tabs** are small tabs in the title row; the selected one stays grey with the focus in a session, as RustRover's terminal (editor tabs turn blue; D-146).
 - **Sessions:** opening the tool window with none starts one. + after the tabs, or ⌘T (anywhere), adds one; a tab's ×, or ⌘W with the focus in the terminal, closes one; a shell that exits closes its tab, and the last one closing hides the tool window.
 - **The model** is alacritty_terminal's (`Session`): VT parsing, the grid, 10,000 lines of scrollback, selection, and its pty, whose I/O thread parses output and wakes the UI. `TERM=xterm-256color`, `COLORTERM=truecolor`.
 - **Drawing** (`TerminalView`): each row is one shaped line in the editor's monospace font on its pixel grid, cached until the row changes, with background runs as quads, then the cursor (block, beam or underline; hollow when unfocused). Colours: 16 ANSI colours approximating IntelliJ's New UI dark console, the 256-colour cube and greys, truecolor, and colours programs set. Only rows the terminal reports damaged repaint. The font list continues with Nerd Fonts (MesloLGS NF, Symbols Nerd Font Mono, …), so prompts like powerlevel10k get their icons when one is installed.
@@ -180,9 +181,19 @@ The Terminal tool window (bottom, ⌥F12; `terminal.rs`, over the `oxide-termina
 
 The status bar's left side is IntelliJ's navigation bar (`breadcrumbs.rs`): the project, the folders and the file (with their icons), then the symbols around the caret, separated by chevrons, e.g. `axum-service › src › routes › todos.rs › router()`. Symbols come from the grammar's symbol kinds (`Grammar::with_symbols`; the Rust language's: modules, impls, traits, functions with `()`, structs, enums, unions, macros with `!`, type aliases, consts, statics, enum variants, fields), labelled by their `name` (an `impl` by its header, e.g. `impl<T> Display for Thing<T>`), with the language's icon for each (`LanguageContributions::symbol_icons`, by node kind and the kind of the symbol around it: a function in an `impl` is a method).
 
-Clicking a crumb lists what's inside it in a popup above it (D-145), as IntelliJ's navigation bar does, with the next crumb along selected: a folder's folders then files (excluded folders left out; choosing a folder lists that one in the same place, choosing a file opens it), a file's top-level symbols, a symbol's members (`SyntaxDoc::symbol_children`: the nearest symbols below it, not their members). A symbol with nothing inside goes straight to its line. When the path is wider than the bar, crumbs collapse from the left behind `…`; the last always shows. A message (a save, an error) replaces the crumbs while it shows; the caret's `line:column` is the first segment on the right, as in IntelliJ.
+Clicking a crumb lists what's inside it in a popup above it (D-145), as IntelliJ's navigation bar does, with the next crumb along selected: a folder's folders then files (excluded folders left out; choosing a folder lists that one in the same place, choosing a file opens it), a file's top-level symbols, a symbol's members (`SyntaxDoc::symbol_children`: the nearest symbols below it, not their members). A symbol with nothing inside goes straight to its line. When the path is wider than the bar, crumbs collapse from the left behind `…`; the last always shows. A message (a save, an error) replaces the crumbs while it shows.
+
+## File format in the status bar (D-146)
+
+The right of the status bar is a row of segments (`status.rs`), IntelliJ's widgets: background work and `Workbench::status_segments`, problems, then for the active file `13:19`, `LF`, `UTF-8` and `4 spaces`, then the active profiles. The file's segments are buttons, highlighted on hover:
+- **Position:** Go to Line:Column (⌘L, Navigate ▸ Line/Column…), a popup over the editor's top: `line` or `line:column`, 1-based, with the caret's position as the hint. Back returns.
+- **Line separator:** LF, CRLF or CR. Text is `\n` in memory whatever the file has (`oxide_text::read_text` on every read: opening, reloading, conflicts, results in closed files); a file saves with its own separator (`oxide_text::encode`). Choosing another converts the file: a change to save, so autosave writes it.
+- **Encoding:** UTF-8, with or without a byte-order mark (kept on saving; choosing adds or removes it). Other encodings still don't open.
+- **Indent:** detected when the file opens (tabs if most indented lines start with one, else the most common step: 2, 4 or 8 spaces; 4 if it can't tell), and used by Tab, Enter after `{` and Backspace in leading spaces. The popup changes it for the file (not a change to save). Tab is offered only to files already indented with tabs: the editor doesn't render tab characters yet.
 
 ## Mouse cursor in the editor
+
+Dragging the scrollbar's thumb scrolls (it follows the mouse from where it was grabbed); a press elsewhere in the track centres the thumb there (D-146).
 
 As IntelliJ: an I-beam over the text, the arrow over the gutter, the scrollbar and sticky headers, and a pointing hand over a gutter icon (▶) or a ⌘-hovered link (`EditorView::update_cursor`, on every mouse move, after the link under the mouse is known).
 

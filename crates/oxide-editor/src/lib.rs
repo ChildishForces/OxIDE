@@ -157,6 +157,8 @@ pub struct EditorView {
     hover: Option<usize>,
     tooltip_rect: Option<Rect>,
     dragging: bool,
+    /// Dragging the scrollbar thumb: where in the thumb it was grabbed.
+    thumb_grab: Option<f32>,
     /// Scroll the caret to the top third on the next draw (`go_to`).
     center_caret: bool,
     /// ⌘ held over a word that resolves: (line, byte columns), underlined
@@ -428,6 +430,7 @@ impl EditorView {
             hover: None,
             tooltip_rect: None,
             dragging: false,
+            thumb_grab: None,
         }
     }
 
@@ -762,6 +765,24 @@ impl EditorView {
             0.0
         };
         (track.y + at * (track.h - h), h)
+    }
+
+    /// Scroll so the thumb, grabbed `thumb_grab` below its top, sits under
+    /// the mouse at `y`.
+    fn drag_thumb(&mut self, y: f32) {
+        let Some(grab) = self.thumb_grab else {
+            return;
+        };
+        let track = self.track_rect();
+        let (_, h) = self.thumb(track);
+        let room = track.h - 2.0 * SCROLLBAR_PAD - h;
+        let at = if room > 0.0 {
+            ((y - grab - (track.y + SCROLLBAR_PAD)) / room).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        self.momentum.velocity = 0.0;
+        self.scroll_y = self.snap(at * self.max_scroll_y());
     }
 
     fn track_rect(&self) -> Rect {
@@ -1272,7 +1293,9 @@ impl EditorView {
             self.status = Some("No file to save to (start with a path to edit a file)".into());
             return;
         };
-        match std::fs::write(path, self.buffer.text()) {
+        // In the file's own line separator and encoding (D-146).
+        let bytes = oxide_text::encode(&self.buffer.text(), &self.buffer.format());
+        match std::fs::write(path, bytes) {
             Ok(()) => {
                 self.buffer.mark_saved();
                 self.status = Some(format!("Saved {}", path.display()));
@@ -1972,6 +1995,19 @@ impl Widget for EditorView {
                 }
                 true
             }
+            // The scrollbar: grab the thumb where pressed, or centre it on
+            // the press elsewhere in the track, then follow the mouse.
+            Event::MouseDown { pos, .. } if contains(&self.track_rect(), *pos) => {
+                let (top, h) = self.thumb(self.track_rect());
+                let grab = if pos.1 >= top && pos.1 < top + h {
+                    pos.1 - top
+                } else {
+                    h / 2.0
+                };
+                self.thumb_grab = Some(grab);
+                self.drag_thumb(pos.1);
+                true
+            }
             Event::MouseDown { pos, .. }
                 if self.sticky_at(*pos).is_none()
                     && self
@@ -2041,6 +2077,10 @@ impl Widget for EditorView {
                 self.dragging = *click_count == 1;
                 true
             }
+            Event::MouseDragged { pos } if self.thumb_grab.is_some() => {
+                self.drag_thumb(pos.1);
+                true
+            }
             Event::MouseDragged { pos } => {
                 if self.dragging {
                     let at = self.hit(pos.0, pos.1, cx.scale());
@@ -2051,6 +2091,7 @@ impl Widget for EditorView {
             }
             Event::MouseUp { .. } => {
                 self.dragging = false;
+                self.thumb_grab = None;
                 true
             }
             Event::MouseMoved { pos } => {
@@ -2358,6 +2399,46 @@ mod tests {
             (y + h - (track.y + track.h - SCROLLBAR_PAD)).abs() < 0.01,
             "ends with the track, padded"
         );
+    }
+
+    /// The scrollbar drags (D-146): grabbed thumbs follow the mouse,
+    /// keeping where they were grabbed; a press elsewhere in the track
+    /// centres the thumb there. The caret doesn't move.
+    #[test]
+    fn the_scrollbar_thumb_drags() {
+        use winit::event::MouseButton;
+        let text: String = (0..1000).map(|i| format!("{i}\n")).collect();
+        let (mut tree, id) = in_tree(&text);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        let track = e.track_rect();
+        let (top, h) = e.thumb(track);
+        let max = e.max_scroll_y();
+        let x = track.x + track.w / 2.0;
+        // Grab the thumb 5 px down; move 100 px.
+        tree.mouse_down((x, top + 5.0), MouseButton::Left, 1);
+        tree.mouse_moved((x, top + 105.0));
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        let room = track.h - 2.0 * SCROLLBAR_PAD - h;
+        assert!(
+            (e.scroll_y - 100.0 / room * max).abs() <= 1.0,
+            "{}",
+            e.scroll_y
+        );
+        assert_eq!(e.buffer.caret(), 0, "the caret stays");
+        let (moved, _) = e.thumb(track);
+        assert!((moved - (top + 100.0)).abs() <= 1.0);
+        // Past the end: as far as it goes.
+        tree.mouse_moved((x, track.y + track.h + 50.0));
+        tree.mouse_up((x, track.y + track.h + 50.0), MouseButton::Left);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(e.scroll_y, e.snap(max));
+        // A press in the track centres the thumb on it.
+        let mid = track.y + track.h / 2.0;
+        tree.mouse_down((x, mid), MouseButton::Left, 1);
+        tree.mouse_up((x, mid), MouseButton::Left);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        let (top, h) = e.thumb(track);
+        assert!((top + h / 2.0 - mid).abs() <= 1.0);
     }
 
     #[test]

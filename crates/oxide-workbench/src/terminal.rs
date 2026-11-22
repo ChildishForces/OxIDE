@@ -191,21 +191,6 @@ impl Terminal {
             .is_some_and(|(_, deck)| tree.is_descendant_or_self(id, deck))
     }
 
-    /// The selected tab is blue while a session has the focus (D-131).
-    pub fn sync_focus(&self, tree: &mut WidgetTree) {
-        let Some((bar, deck)) = self.ids.get() else {
-            return;
-        };
-        let f = tree
-            .focused()
-            .is_some_and(|f| tree.is_descendant_or_self(f, deck));
-        if let Some(b) = tree.get_mut_quiet::<TabBar>(bar) {
-            for r in b.set_focused(f) {
-                tree.invalidate(r);
-            }
-        }
-    }
-
     /// ⌘T: a new session on the next `sync`.
     pub fn request_new(&mut self) {
         self.new_requested = true;

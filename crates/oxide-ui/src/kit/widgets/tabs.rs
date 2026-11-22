@@ -2,7 +2,9 @@
 //! (D-131): each tab an icon and a title, then a spinner while it's
 //! working, then a close button (on the selected and hovered tab) or a
 //! modified dot. The selected tab is an outlined pill: grey, or blue while
-//! the bar's group has the keyboard focus. A plain border runs below the
+//! the bar's group has the keyboard focus if the owner says so
+//! (`set_focused`: editor tabs; tool window tabs stay grey, as RustRover's
+//! terminal, D-146). A plain border runs below the
 //! bar; tabs scroll horizontally when they overflow.
 //!
 //! The bar only shows tabs and reports clicks (`on_select`, `on_close`);

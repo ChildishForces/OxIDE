@@ -2021,6 +2021,18 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Verified:** unit tests (Rust symbols inside a file, an `impl` and a struct, and their icons, method vs function; collapsing widths; a workbench test choosing a file and drilling into a folder through the popup with keys); all tests, clippy and the three verifiers; headless snapshots on the fixture: `src`'s popup (`routes` selected, Rust file icons), `todos.rs`'s (its six functions, `router()` selected), and `impl AppState`'s (six methods with the method icon, `list()` selected).
 - **Not yet:** a popup's rows for a folder don't expand in place (IntelliJ's don't either; it drills down); keyboard access to the bar itself (IntelliJ's ⌘↑ "Jump to Navigation Bar"); symbols for files without a grammar.
 
+### D-146 · Tool window tabs stay grey; editor scrollbar drags; line separator, encoding and indent in the status bar; Go to Line (user)
+- **Tab close button on hover (Chris's reference, RustRover's terminal):** our hovered `closeSmallHovered` already matched it pixel for pixel (a 16 px circle of `#F0F1F2` at 13%, an 8×8 × in `#80838A`). The difference was the tab beneath: RustRover's selected tool window tab stays grey (`#26282C`, border `#40434A`) while its terminal has the focus; ours turned blue, tinting the circle. Terminal tabs now stay grey; editor tabs still turn blue with focus.
+- **Editor scrollbar:** the thumb drags (following the mouse from where it was grabbed, stopping at the ends); a press elsewhere in the track centres the thumb there, as the kit's scroll views. It used to place the caret instead.
+- **Status bar (Chris: "file encoding, line indicator, indenting"):** the right side is now segments; the file's position, line separator, encoding and indent are buttons with popups (`docs/workbench.md`).
+  - Line separators were not handled at all: a CRLF file kept its `\r`s in the buffer. Now text is `\n` in memory and each file saves with its own separator (`oxide_text::{decode, encode, read_text}`); every read of a file the workbench compares with a buffer decodes the same way, or the watcher would see every CRLF file as changed elsewhere.
+  - Encoding: UTF-8 only, with a byte-order mark detected and kept. Other encodings still fail to open (as before).
+  - Indent: detected per file (2/4/8 spaces or tabs), used by Tab, Enter and Backspace; `oxide_text::INDENT` is now only the default.
+  - **Not yet:** tab characters render as missing glyphs (they always did); the popup offers Tab only to files already indented with tabs. Expanding tabs to tab stops (caret, hit-testing, selection) is its own job.
+- **Go to Line:Column (⌘L):** IntelliJ's macOS key, Navigate ▸ Line/Column…, and the position segment. Back returns.
+- **Snapshots:** `OXIDE_SNAPSHOT_INPUT` takes `move:x,y` (hover).
+- **Verified:** unit tests (format detection and round trips for LF, CRLF, CR and a BOM; indent detection; editing with 2 spaces and tabs; the scrollbar dragging, clamping and track presses; a CRLF file showing CRLF, converting to LF from the popup and saving LF; Go to Line); all tests, clippy and the three verifiers; snapshots of the segments, the indent popup and Go to Line.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
