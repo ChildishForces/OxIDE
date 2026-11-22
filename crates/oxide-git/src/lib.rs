@@ -561,3 +561,62 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[cfg(test)]
+mod timing {
+    /// Status, blame and log on this repository (`cargo test --release
+    /// -p oxide-git -- --ignored --nocapture`), for D-157's numbers.
+    #[test]
+    #[ignore]
+    fn this_repository() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let repo = super::Repo::discover(&root).unwrap();
+        for _ in 0..2 {
+            let t = std::time::Instant::now();
+            let st = repo.status().unwrap();
+            eprintln!(
+                "status: {} files in {:.1} ms",
+                st.len(),
+                t.elapsed().as_secs_f64() * 1e3
+            );
+        }
+        let t = std::time::Instant::now();
+        let log = repo.log(2000, true).unwrap();
+        eprintln!(
+            "log: {} commits in {:.1} ms",
+            log.len(),
+            t.elapsed().as_secs_f64() * 1e3
+        );
+        let t = std::time::Instant::now();
+        let g = super::graph::graph(&log);
+        eprintln!(
+            "graph: {} rows in {:.2} ms",
+            g.len(),
+            t.elapsed().as_secs_f64() * 1e3
+        );
+        let f = repo.root().join("crates/oxide-workbench/src/lib.rs");
+        let t = std::time::Instant::now();
+        let b = repo.blame(&f).unwrap();
+        eprintln!(
+            "blame lib.rs: {} ranges in {:.1} ms",
+            b.len(),
+            t.elapsed().as_secs_f64() * 1e3
+        );
+        let t = std::time::Instant::now();
+        let head = repo.head_text(&f).unwrap();
+        eprintln!(
+            "HEAD text: {} bytes in {:.2} ms",
+            head.len(),
+            t.elapsed().as_secs_f64() * 1e3
+        );
+        let now = std::fs::read_to_string(&f).unwrap();
+        let t = std::time::Instant::now();
+        let c = super::line_changes(&head, &now);
+        eprintln!(
+            "diff: {} hunks over {} lines in {:.2} ms",
+            c.len(),
+            now.lines().count(),
+            t.elapsed().as_secs_f64() * 1e3
+        );
+    }
+}

@@ -2105,6 +2105,10 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Verified:** unit tests (current lines mapped to `HEAD` lines through a change, an addition and a deletion; dates); editor-spike: 4 annotation steps (shown, a 1 px scroll, typing, hidden), 0 differing pixels; all tests, clippy and the three verifiers; headless runs on a fixture copy: annotations on every line, the branches popup, and switching to `feature` from it (the repository switched, and the status bar followed through the watcher).
 - **ADR 0007's first milestone is complete.** Not yet: merge conflict resolution (IntelliJ's three-way merge), stash/shelve, cherry-pick and rebase from the log, partial commits, git's progress percentages, blame's colour scale by age, a commit popup on hovering an annotation.
 
+### D-157 · Git read costs, measured
+- **On this repository** (release build, `oxide-git`'s ignored `timing` test): status 6.5 ms cold, 3.5 ms warm; the log (127 commits, every branch) 2.6 ms; its graph 0.02 ms; blame of the workbench's `lib.rs` (4,072 lines, 617 ranges) 34 ms; that file's `HEAD` text 0.9 ms; its diff against the working copy 0.25 ms (no changes; imara-diff's histogram on 4,000 lines).
+- **All run on the reader thread**, so none of this is on the UI thread; status runs after every watcher batch, which this cost allows. **Revisit** on a large repository (rust-lang/rust): status and blame there will be much slower, and status may need debouncing or restricting to changed paths.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
