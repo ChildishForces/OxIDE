@@ -9,7 +9,8 @@ pub const BG: Color = Color::hex(0x1b1c1e);
 /// them (D-119).
 pub const SHELL: Color = Color::hex(0x26282b);
 /// Islands: rounded panels on the shell, this far apart (logical px).
-pub const ISLAND_RADIUS: f32 = 8.0;
+/// IntelliJ's `Island.arc` is 20, a diameter: a 10 px radius (D-134).
+pub const ISLAND_RADIUS: f32 = 10.0;
 pub const ISLAND_GAP: f32 = 6.0;
 /// Tool windows and their lists: the editor's colour (D-119).
 pub const PANEL: Color = BG;

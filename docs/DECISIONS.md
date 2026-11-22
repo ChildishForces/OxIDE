@@ -1901,6 +1901,10 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Fix:** one constant, `RAIL` = a stripe button (28) plus its padding (2 × 6) = 40 px. The status bar is now that tall (its contents stay centred), and the band under the transparent title bar is at least that tall, more only if the system's title bar is taller. Measured after: 40 px on all four sides.
 - **Not verified live:** headless snapshots don't have a real title bar. In a window, the top equals the title bar's height if that's over 40 px.
 
+### D-134 · Island corners as IntelliJ's: 10 px (user)
+- **What (Chris):** panels' rounded corners should match IntelliJ's. JetBrains' "Supporting Islands Theme" guide gives `Island.arc` = 20 (16 compact) and says arcs are diameters: a 10 px radius. `theme::ISLAND_RADIUS` goes from 8 to 10; every island (editor groups, tool window areas, the spikes') uses it. `Island.borderWidth` (5) isn't taken: our 6 px gaps stay until a theme import (PLAN §2.7) brings the whole set.
+- **Verified:** a headless snapshot (corners at 10 px; no tab, tree row or scrollbar clipped by the larger corners); the three verifiers (blits still repaint the island corners they touch); all tests, clippy.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
