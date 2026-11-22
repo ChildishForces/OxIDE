@@ -74,6 +74,10 @@ pub struct WidgetTree {
     /// Rects widgets asked to be scrolled into view (a list's selected
     /// row), with the widget that asked.
     pub(crate) pending_reveal: Vec<(WidgetId, Rect)>,
+    /// A tooltip waiting for the mouse to rest (widget, text, where, when)
+    /// or shown (its overlay, widget and text; D-164).
+    tooltip_due: Option<(WidgetId, String, (f32, f32), Instant)>,
+    tooltip_shown: Option<(WidgetId, WidgetId, String)>,
     /// Actions widgets asked the window to perform through the *whole*
     /// chain (window + delegate included); drained by `KitWindow`.
     pub(crate) pending_actions: Vec<Action>,
@@ -136,6 +140,8 @@ impl WidgetTree {
             overlays: Vec::new(),
             pending_close: Vec::new(),
             pending_reveal: Vec::new(),
+            tooltip_due: None,
+            tooltip_shown: None,
             pending_actions: Vec::new(),
             animating: HashSet::new(),
             a11y_dirty: true,
@@ -1086,6 +1092,7 @@ impl WidgetTree {
     }
 
     pub fn mouse_down(&mut self, pos: (f32, f32), button: MouseButton, click_count: u8) -> bool {
+        self.hide_tooltip();
         // Clicking outside a dismissable overlay closes it (and the click
         // still goes to whatever is underneath, as in IntelliJ).
         let hit_overlay = self.hit_test(pos).and_then(|h| self.overlay_of(h));
@@ -1155,10 +1162,79 @@ impl WidgetTree {
         if let Some(h) = hit {
             handled |= self.bubble(h, &Event::MouseMoved { pos }).is_some();
         }
+        self.track_tooltip(hit, pos);
         handled
     }
 
+    /// How long the mouse rests before a tooltip shows.
+    const TOOLTIP_DELAY: std::time::Duration = std::time::Duration::from_millis(600);
+
+    /// The mouse moved over `hit`: keep a tooltip that still applies, or
+    /// start waiting for the new one (a timer brings a frame then).
+    fn track_tooltip(&mut self, hit: Option<WidgetId>, pos: (f32, f32)) {
+        let text = hit.and_then(|h| {
+            self.node(h)
+                .and_then(|n| n.widget.as_ref())
+                .and_then(|w| w.tooltip(pos))
+        });
+        let same_shown = matches!((&self.tooltip_shown, hit, &text),
+            (Some((_, id, t)), Some(h), Some(new)) if *id == h && t == new);
+        if same_shown {
+            return;
+        }
+        self.hide_tooltip();
+        match (hit, text) {
+            (Some(h), Some(t)) => {
+                if self
+                    .tooltip_due
+                    .as_ref()
+                    .is_some_and(|(id, old, _, _)| *id == h && *old == t)
+                {
+                    return;
+                }
+                let due = Instant::now() + Self::TOOLTIP_DELAY;
+                self.tooltip_due = Some((h, t, pos, due));
+                self.rect_timers
+                    .push((due, Rect::new(pos.0, pos.1, 1.0, 1.0)));
+            }
+            _ => self.tooltip_due = None,
+        }
+    }
+
+    /// Close the tooltip (and forget a pending one).
+    pub fn hide_tooltip(&mut self) {
+        self.tooltip_due = None;
+        if let Some((overlay, ..)) = self.tooltip_shown.take() {
+            self.close_overlay(overlay);
+        }
+    }
+
+    /// The pending tooltip, once the mouse has rested long enough.
+    fn show_due_tooltip(&mut self) {
+        let Some((id, _, _, due)) = &self.tooltip_due else {
+            return;
+        };
+        if Instant::now() < *due || self.hover != Some(*id) {
+            return;
+        }
+        let Some((id, text, pos, _)) = self.tooltip_due.take() else {
+            return;
+        };
+        let overlay = self.show_overlay(
+            super::widgets::Tooltip::new(text.clone()),
+            Rect::new(pos.0 + 4.0, pos.1 + 4.0, 1.0, 14.0),
+            super::OverlayOptions {
+                placement: super::Placement::Below,
+                gap: 2.0,
+                takes_keys_first: false,
+                dismiss_on_outside_click: true,
+            },
+        );
+        self.tooltip_shown = Some((overlay, id, text));
+    }
+
     pub fn mouse_left_window(&mut self) {
+        self.hide_tooltip();
         if let Some(old) = self.hover.take() {
             self.send(old, &Event::MouseExited);
         }
@@ -1261,6 +1337,7 @@ impl WidgetTree {
 
     /// Key and IME events go to the first responder, then up the chain.
     pub fn key_event(&mut self, event: &Event) -> bool {
+        self.hide_tooltip();
         // Overlays that take keys first (topmost first), e.g. a completion
         // lookup; an overlay containing the focus already gets it below.
         let firsts: Vec<WidgetId> = self
@@ -1428,6 +1505,7 @@ impl WidgetTree {
         for (_, r) in due {
             self.invalidate(r);
         }
+        self.show_due_tooltip();
         for id in self.animating.clone() {
             let still = self
                 .call(id, |w, cx| w.update(cx, dt))
@@ -1802,6 +1880,48 @@ mod tests {
             log,
             text,
         }
+    }
+
+    #[test]
+    fn tooltips_show_after_a_rest_and_close_on_moving_or_keys() {
+        struct Tipped;
+        impl Widget for Tipped {
+            fn style(&self) -> Style {
+                Style {
+                    size: taffy::Size {
+                        width: Dimension::length(40.0),
+                        height: Dimension::length(40.0),
+                    },
+                    ..Default::default()
+                }
+            }
+            fn draw(&mut self, _cx: &mut DrawCx) {}
+            fn tooltip(&self, _pos: (f32, f32)) -> Option<String> {
+                Some("Project  ⌘1".into())
+            }
+            crate::impl_as_any!();
+        }
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Tipped);
+        tree.set_root(root);
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((200.0, 200.0), 1.0, &mut text);
+        tree.mouse_moved((10.0, 10.0));
+        tree.update(0.0);
+        assert!(tree.overlays().is_empty(), "not straight away");
+        assert!(tree.next_timer().is_some(), "a frame is due for it");
+        std::thread::sleep(WidgetTree::TOOLTIP_DELAY + std::time::Duration::from_millis(30));
+        tree.update(0.0);
+        assert_eq!(tree.overlays().len(), 1, "after resting");
+        // Moving within the widget keeps it; a key closes it.
+        tree.mouse_moved((12.0, 10.0));
+        assert_eq!(tree.overlays().len(), 1);
+        tree.key_event(&Event::Ime(winit::event::Ime::Commit("x".into())));
+        assert!(tree.overlays().is_empty());
+        // Resting on after the key: it stays closed until the mouse moves.
+        std::thread::sleep(WidgetTree::TOOLTIP_DELAY + std::time::Duration::from_millis(30));
+        tree.update(0.0);
+        assert!(tree.overlays().is_empty());
     }
 
     #[test]

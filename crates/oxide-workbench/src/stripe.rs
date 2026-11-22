@@ -18,6 +18,8 @@ pub struct StripeButton {
     pub selected: bool,
     /// Set before the action goes out, so the toggle knows it was a click.
     clicked: Option<std::rc::Rc<std::cell::Cell<bool>>>,
+    /// Its shortcut, as shown in its tooltip (`⌘1`; D-164).
+    keys: Option<String>,
 }
 
 impl StripeButton {
@@ -29,7 +31,16 @@ impl StripeButton {
             action,
             selected: false,
             clicked: None,
+            keys: None,
         }
+    }
+
+    /// The shortcut its tooltip shows (`cmd+1`).
+    pub fn keys(mut self, keys: Option<&str>) -> Self {
+        self.keys = keys
+            .and_then(oxide_ui::kit::Keystroke::parse)
+            .map(|k| k.display_mac());
+        self
     }
 
     pub fn on_click(mut self, flag: std::rc::Rc<std::cell::Cell<bool>>) -> Self {
@@ -44,6 +55,14 @@ impl StripeButton {
 }
 
 impl Widget for StripeButton {
+    /// Its tool window's name and shortcut, as IntelliJ's (D-164).
+    fn tooltip(&self, _pos: (f32, f32)) -> Option<String> {
+        Some(match &self.keys {
+            Some(k) => format!("{}  {k}", self.title),
+            None => self.title.clone(),
+        })
+    }
+
     fn style(&self) -> Style {
         Style {
             flex_shrink: 0.0,

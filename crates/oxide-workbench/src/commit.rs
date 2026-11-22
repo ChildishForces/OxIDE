@@ -497,11 +497,21 @@ struct IconBar {
     buttons: Vec<(Icon, Request, &'static str)>,
     hover: Option<usize>,
     requests: Requests,
+    /// Its left edge as last drawn (for tooltips).
+    left: f32,
 }
 
 const ICON_BTN: f32 = 26.0;
 
 impl Widget for IconBar {
+    /// The button under the mouse's name (D-164).
+    fn tooltip(&self, pos: (f32, f32)) -> Option<String> {
+        let i = ((pos.0 - self.left - 6.0) / ICON_BTN).floor();
+        (i >= 0.0)
+            .then(|| self.buttons.get(i as usize).map(|b| b.2.to_string()))
+            .flatten()
+    }
+
     fn style(&self) -> Style {
         Style {
             flex_shrink: 0.0,
@@ -515,6 +525,7 @@ impl Widget for IconBar {
 
     fn draw(&mut self, cx: &mut DrawCx) {
         let b = cx.bounds();
+        self.left = b.x;
         for (i, (icon, _, _)) in self.buttons.iter().enumerate() {
             let r = Rect::new(
                 b.x + 6.0 + i as f32 * ICON_BTN,
@@ -664,6 +675,7 @@ impl Commit {
                         ],
                         hover: None,
                         requests: requests.clone(),
+                        left: 0.0,
                     },
                 );
                 let list_host = tree.add_child(

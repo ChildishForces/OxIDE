@@ -622,6 +622,7 @@ impl Workbench {
             };
             let button = StripeButton::new(&tw.stripe_label, &tw.title, action.clone())
                 .icon(tw.icon.clone())
+                .keys(tw.keys.as_deref())
                 .on_click(stripe_clicked.clone());
             let button = if tw.anchor == Anchor::Bottom {
                 let b = tree.add(button);

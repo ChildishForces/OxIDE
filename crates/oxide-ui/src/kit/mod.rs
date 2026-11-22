@@ -454,6 +454,13 @@ pub trait Widget: Any {
         false
     }
 
+    /// A tooltip for the mouse at `pos` (window px), shown after it rests
+    /// there a moment (D-164).
+    fn tooltip(&self, pos: (f32, f32)) -> Option<String> {
+        let _ = pos;
+        None
+    }
+
     /// Can become first responder (keyboard focus, Tab loop).
     fn accepts_focus(&self) -> bool {
         false

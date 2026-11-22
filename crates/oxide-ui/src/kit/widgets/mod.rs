@@ -14,6 +14,7 @@ mod tabs;
 mod text_field;
 mod toggle;
 
+mod tooltip;
 pub use basic::{Button, Callback, Label, Panel, ui_style};
 pub use dialog::Dialog;
 pub use doc_popup::{CodeStyler, DocPopup};
@@ -32,3 +33,4 @@ pub use split::{
 pub use tabs::{TAB_BAR_HEIGHT, TabBar, TabCallback, TabItem};
 pub use text_field::TextField;
 pub use toggle::Toggle;
+pub use tooltip::Tooltip;

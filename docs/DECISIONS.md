@@ -2151,6 +2151,11 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **What (Chris):** a hairline border between the line numbers and the code. It's the gutter's last pixel column, in `theme::SHELL` (the colour of the minimap's hairline and the editor/tabs separator). It sits in the gutter, so it never moves with horizontal scrolling or rides a blit, and sticky header rows draw it too. Plain editors (the commit message) have no gutter and no line.
 - **Verified:** a snapshot's pixels (one column of `#26282B` at the gutter's edge); all tests, clippy and the three verifiers.
 
+### D-164 · Tooltips (user)
+- **What (Chris):** tooltips on the rail icons. Built in the kit rather than in the stripe buttons: `Widget::tooltip(pos)`. The tree waits until the mouse has rested 600 ms (a timer, so idle stays idle), shows a `Tooltip` overlay below the pointer, and closes it when the mouse moves somewhere the answer differs, a button or key is pressed, or the pointer leaves the window.
+- **Using it:** tool window buttons show their name and shortcut (`Commit ⌘0`, from the tool window's keys), and the Commit window's toolbar its buttons' names.
+- **Verified:** a kit test (not straight away; after resting; kept while moving within; closed by a key; not back until the mouse moves); a snapshot of `Commit ⌘0` over the rail; all tests, clippy and the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
