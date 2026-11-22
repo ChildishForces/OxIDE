@@ -53,6 +53,9 @@ pub struct TabBar {
     bounds: Rect,
     on_select: Option<TabCallback>,
     on_close: Option<TabCallback>,
+    /// In a row with other things (a tool window's title, D-130): as tall
+    /// as its parent, sharing its width, no background or border.
+    inline: bool,
 }
 
 impl Default for TabBar {
@@ -74,7 +77,16 @@ impl TabBar {
             bounds: Rect::default(),
             on_select: None,
             on_close: None,
+            inline: false,
         }
+    }
+
+    /// For a row shared with other things, e.g. a tool window's title
+    /// accessory: as tall as the row, taking the width left, drawn over
+    /// the row's own background with no border below.
+    pub fn inline(mut self) -> Self {
+        self.inline = true;
+        self
     }
 
     pub fn on_select(mut self, f: impl FnMut(&mut EventCx, usize) + 'static) -> Self {
@@ -164,6 +176,9 @@ impl TabBar {
     /// The tab's pill: its rect inset from the bar's edges.
     fn pill_rect(&self, i: usize) -> Rect {
         let r = self.tab_rect(i);
+        if self.inline {
+            return Rect::new(r.x, r.y + 3.0, r.w, r.h - 6.0);
+        }
         Rect::new(r.x, r.y + INSET, r.w, r.h - 2.0 * INSET - 1.0)
     }
 
@@ -242,6 +257,23 @@ impl TabBar {
 
 impl Widget for TabBar {
     fn style(&self) -> Style {
+        if self.inline {
+            // As wide as its tabs (so what follows sits after them),
+            // shrinking (and scrolling) when the row runs out of room.
+            return Style {
+                flex_grow: 0.0,
+                flex_shrink: 1.0,
+                min_size: taffy::Size {
+                    width: taffy::LengthPercentageAuto::length(0.0),
+                    height: taffy::LengthPercentageAuto::auto(),
+                },
+                size: taffy::Size {
+                    width: Dimension::auto(),
+                    height: Dimension::percent(1.0),
+                },
+                ..Default::default()
+            };
+        }
         Style {
             flex_shrink: 0.0,
             size: taffy::Size {
@@ -252,8 +284,13 @@ impl Widget for TabBar {
         }
     }
 
-    fn measure(&mut self, _cx: &mut MeasureCx, _width: Option<f32>) -> (f32, f32) {
-        (0.0, TAB_BAR_HEIGHT)
+    fn measure(&mut self, cx: &mut MeasureCx, _width: Option<f32>) -> (f32, f32) {
+        if !self.inline {
+            return (0.0, TAB_BAR_HEIGHT);
+        }
+        self.ensure_layout(cx.text, cx.scale);
+        let w = self.layout.last().map_or(0.0, |(x, w)| x + w + LEFT);
+        (w, 26.0)
     }
 
     fn draw(&mut self, cx: &mut DrawCx) {
@@ -261,12 +298,14 @@ impl Widget for TabBar {
         self.bounds = b;
         let scale = cx.scale;
         self.ensure_layout(cx.text, scale);
-        cx.scene.quad(Quad::fill(b, theme::BG));
-        // A plain border separates the bar from what's below.
-        cx.scene.quad(Quad::fill(
-            Rect::new(b.x, b.y + b.h - 1.0, b.w, 1.0),
-            theme::SHELL,
-        ));
+        if !self.inline {
+            cx.scene.quad(Quad::fill(b, theme::BG));
+            // A plain border separates the bar from what's below.
+            cx.scene.quad(Quad::fill(
+                Rect::new(b.x, b.y + b.h - 1.0, b.w, 1.0),
+                theme::SHELL,
+            ));
+        }
         for i in 0..self.tabs.len() {
             let r = self.tab_rect(i);
             if r.x + r.w < b.x || r.x > b.x + b.w {

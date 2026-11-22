@@ -1875,6 +1875,11 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   
   Not tested: typing in a live window, full-screen programs (vim, htop), heavy output throughput.
 
+### D-130 · Tool window title accessories (user)
+- **What (Chris):** the Terminal's tabs belong on the tool window's title row, and this shouldn't be a special case. `ToolWindow::title_accessory` is an optional builder whose widget goes into the header after the title, getting the header's height and the width left. IntelliJ uses this place for tool window tabs and toolbars. All tool windows can use it; the Terminal's tabs and + are the first.
+- **`TabBar::inline()`** for shared rows: as tall as the row, as wide as its tabs (so + follows the last tab, as in IntelliJ), shrinking and scrolling when the row is short, no background or bottom border. It's measured from its tabs, so owners update it through `get_mut` to have it re-measured.
+- **Verified:** a workbench test (an accessory is in the header, on the title's row, after the title, not in the body); a headless snapshot (Terminal · Local · Local (2) ×, then + on the title row, the session below); all tests, clippy and the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

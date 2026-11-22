@@ -33,12 +33,12 @@ impl Widget for PlusButton {
         Style {
             flex_shrink: 0.0,
             size: oxide_ui::kit::taffy::Size {
-                width: Dimension::length(28.0),
-                height: Dimension::length(28.0),
+                width: Dimension::length(24.0),
+                height: Dimension::length(24.0),
             },
             margin: oxide_ui::kit::taffy::Rect {
                 left: LengthPercentageAuto::length(2.0),
-                right: LengthPercentageAuto::length(6.0),
+                right: LengthPercentageAuto::length(0.0),
                 top: LengthPercentageAuto::auto(),
                 bottom: LengthPercentageAuto::auto(),
             },
@@ -56,7 +56,7 @@ impl Widget for PlusButton {
         }
         let line = cx
             .text
-            .shape_line("+", &[], theme::UI_TEXT_SECONDARY, &ui_style(17.0), s);
+            .shape_line("+", &[], theme::UI_TEXT_SECONDARY, &ui_style(16.0), s);
         let x = b.x + (b.w - line.width / s) / 2.0;
         let y = b.y + (b.h - line.height / s) / 2.0;
         cx.text
@@ -114,6 +114,8 @@ impl Terminal {
     /// The Terminal tool window (bottom, ⌥F12).
     pub fn tool_window(&self) -> ToolWindow {
         let (ids, requests, plus) = (self.ids.clone(), self.requests.clone(), self.plus.clone());
+        let bar_cell: Rc<Cell<Option<WidgetId>>> = Rc::default();
+        let bar_for_content = bar_cell.clone();
         ToolWindow {
             id: "terminal".into(),
             title: "Terminal".into(),
@@ -122,8 +124,42 @@ impl Terminal {
             stripe_label: ">_".into(),
             keys: Some("alt+f12".into()),
             open: false,
+            // The session tabs and + sit in the header, after the title,
+            // as in IntelliJ (D-130).
+            title_accessory: Some(Box::new(move |tree: &mut WidgetTree, _| {
+                let row = tree.add(Panel::new(Style {
+                    flex_direction: FlexDirection::Row,
+                    align_items: oxide_ui::kit::taffy::AlignItems::CENTER,
+                    flex_grow: 1.0,
+                    min_size: oxide_ui::kit::taffy::Size {
+                        width: LengthPercentageAuto::length(0.0),
+                        height: LengthPercentageAuto::auto(),
+                    },
+                    size: oxide_ui::kit::taffy::Size {
+                        width: Dimension::auto(),
+                        height: Dimension::percent(1.0),
+                    },
+                    ..Default::default()
+                }));
+                let (sel, close) = (requests.clone(), requests.clone());
+                let bar = tree.add_child(
+                    row,
+                    TabBar::new()
+                        .inline()
+                        .on_select(move |_, i| sel.borrow_mut().push(TabRequest::Select(i)))
+                        .on_close(move |_, i| close.borrow_mut().push(TabRequest::Close(i))),
+                );
+                tree.add_child(
+                    row,
+                    PlusButton {
+                        clicked: plus.clone(),
+                    },
+                );
+                bar_cell.set(Some(bar));
+                row
+            })),
             content: Box::new(move |tree: &mut WidgetTree, _| {
-                let column = tree.add(Panel::new(Style {
+                let deck = tree.add(Panel::new(Style {
                     flex_direction: FlexDirection::Column,
                     flex_grow: 1.0,
                     min_size: oxide_ui::kit::taffy::Size {
@@ -132,41 +168,10 @@ impl Terminal {
                     },
                     ..Default::default()
                 }));
-                let header = tree.add_child(
-                    column,
-                    Panel::new(Style {
-                        flex_direction: FlexDirection::Row,
-                        flex_shrink: 0.0,
-                        ..Default::default()
-                    }),
-                );
-                let (sel, close) = (requests.clone(), requests.clone());
-                let bar = tree.add_child(
-                    header,
-                    TabBar::new()
-                        .on_select(move |_, i| sel.borrow_mut().push(TabRequest::Select(i)))
-                        .on_close(move |_, i| close.borrow_mut().push(TabRequest::Close(i))),
-                );
-                tree.add_child(
-                    header,
-                    PlusButton {
-                        clicked: plus.clone(),
-                    },
-                );
-                let deck = tree.add_child(
-                    column,
-                    Panel::new(Style {
-                        flex_direction: FlexDirection::Column,
-                        flex_grow: 1.0,
-                        min_size: oxide_ui::kit::taffy::Size {
-                            width: LengthPercentageAuto::length(0.0),
-                            height: LengthPercentageAuto::length(0.0),
-                        },
-                        ..Default::default()
-                    }),
-                );
-                ids.set(Some((bar, deck)));
-                column
+                if let Some(bar) = bar_for_content.get() {
+                    ids.set(Some((bar, deck)));
+                }
+                deck
             }),
         }
     }
@@ -300,9 +305,9 @@ impl Terminal {
                 modified: false,
             })
             .collect();
-        if let Some(b) = tree.get_mut_quiet::<TabBar>(bar) {
-            let r = b.set_tabs(items, self.selected);
-            tree.invalidate(r);
+        // Through `get_mut`: it's re-measured (as wide as its tabs).
+        if let Some(b) = tree.get_mut::<TabBar>(bar) {
+            b.set_tabs(items, self.selected);
         }
         tree.set_needs_layout();
     }

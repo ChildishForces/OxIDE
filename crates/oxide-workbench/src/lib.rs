@@ -120,6 +120,10 @@ pub struct ToolWindow {
     pub open: bool,
     /// Builds the content (an unparented widget) once.
     pub content: ToolWindowContent,
+    /// Builds a widget for the header, after the title (D-130): e.g. the
+    /// Terminal's session tabs, IntelliJ's tool window tabs and toolbars.
+    /// It gets the header's height and the width left.
+    pub title_accessory: Option<ToolWindowContent>,
 }
 
 impl ToolWindow {
@@ -524,6 +528,33 @@ impl Workbench {
                 }),
             );
             tree.add_child(header, Label::new(tw.title.clone()).size(12.0));
+            if let Some(accessory) = tw.title_accessory {
+                let a = accessory(tree, &handle);
+                let holder = tree.add_child(
+                    header,
+                    Panel::new(Style {
+                        flex_direction: FlexDirection::Row,
+                        align_items: AlignItems::CENTER,
+                        flex_grow: 1.0,
+                        min_size: oxide_ui::kit::taffy::Size {
+                            width: LengthPercentageAuto::length(0.0),
+                            height: LengthPercentageAuto::auto(),
+                        },
+                        size: oxide_ui::kit::taffy::Size {
+                            width: Dimension::auto(),
+                            height: Dimension::percent(1.0),
+                        },
+                        margin: oxide_ui::kit::taffy::Rect {
+                            left: LengthPercentageAuto::length(8.0),
+                            right: LengthPercentageAuto::length(0.0),
+                            top: LengthPercentageAuto::length(0.0),
+                            bottom: LengthPercentageAuto::length(0.0),
+                        },
+                        ..Default::default()
+                    }),
+                );
+                tree.append(holder, a);
+            }
             let body = (tw.content)(tree, &handle);
             tree.append(content, body);
             tree.set_hidden(content, true);
@@ -2274,6 +2305,7 @@ mod tests {
             stripe_label: id[..1].into(),
             keys: None,
             open,
+            title_accessory: None,
             content: Box::new(|tree: &mut WidgetTree, _| {
                 tree.add(oxide_ui::kit::widgets::TextField::new("focusable"))
             }),
@@ -2455,6 +2487,39 @@ mod tests {
         wb.reload_changed(&mut tree, std::slice::from_ref(&a));
         assert!(wb.editors.docs.is_empty());
         let _ = status(&mut tree, &wb);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_title_accessory_sits_in_the_header_after_the_title() {
+        let dir = files();
+        let mut tree = WidgetTree::new();
+        let made: Rc<std::cell::Cell<Option<WidgetId>>> = Rc::default();
+        let m = made.clone();
+        let mut tw = tool("tabs", Anchor::Bottom, true);
+        tw.title_accessory = Some(Box::new(move |tree: &mut WidgetTree, _| {
+            let id = tree.add(Label::new("accessory"));
+            m.set(Some(id));
+            id
+        }));
+        let wb = Workbench::build(
+            &mut tree,
+            dir.clone(),
+            vec![tw],
+            Box::new(|_| Box::new(|_| Vec::new())),
+        );
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((1200.0, 800.0), 1.0, &mut text);
+        let accessory = made.get().expect("built");
+        let content = wb.areas[1].windows[0].1;
+        let children = tree.children(content).to_vec();
+        let (header, body) = (children[0], children[1]);
+        assert!(tree.is_descendant_or_self(accessory, header));
+        assert!(!tree.is_descendant_or_self(accessory, body));
+        let (a, h) = (tree.frame(accessory), tree.frame(header));
+        let title = tree.frame(tree.children(header)[0]);
+        assert!(a.y >= h.y && a.y + a.h <= h.y + h.h, "on the header's row");
+        assert!(a.x >= title.x + title.w, "after the title");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -21,7 +21,7 @@ The IDE frame, built on `kit` (D-074). It never names a language: tool windows, 
   - `(left | (editors | right)) / bottom`, between the stripes: the bottom tool windows span all three columns and push them up (D-128).
 
   Each area's pane is the split's sized, collapsible side, so showing or hiding an area slides it (180 ms). The splits are assembled inside-out with `WidgetTree::detach`.
-- **Tool windows.** A `ToolWindow` has an id, title, `Anchor` (left, bottom or right), a stripe icon (with a short label as the fallback), optional keys, `open` at start, and a `content` builder.
+- **Tool windows.** A `ToolWindow` has an id, title, `Anchor` (left, bottom or right), a stripe icon (with a short label as the fallback), optional keys, `open` at start, a `content` builder, and an optional `title_accessory` builder: a widget placed in the header after the title, with the header's height and the width left (D-130; the Terminal's session tabs).
   - Its content is wrapped in a header (title) and put in its area's deck.
   - An area shows one tool window at a time; the others are `set_hidden`.
   - Its toggle action is `toolwindow.<id>`. Keys are bound, it's listed in View › Tool Windows, and Find Action finds it.
@@ -159,7 +159,7 @@ The active editor shows the server's inlay hints (`textDocument/inlayHint`): typ
 
 ## Terminal (D-129)
 
-The Terminal tool window (bottom, ⌥F12; `terminal.rs`, over the `oxide-terminal` crate) runs your login shell (`$SHELL -l`) in the project root, one session per tab ("Local", "Local (2)", …):
+The Terminal tool window (bottom, ⌥F12; `terminal.rs`, over the `oxide-terminal` crate) runs your login shell (`$SHELL -l`) in the project root, one session per tab ("Local", "Local (2)", …). The tabs and + are its title accessory, on the header row after "Terminal" (an inline `TabBar`, as wide as its tabs):
 - **Sessions:** opening the tool window with none starts one. + after the tabs, or ⌘T (anywhere), adds one; a tab's ×, or ⌘W with the focus in the terminal, closes one; a shell that exits closes its tab, and the last one closing hides the tool window.
 - **The model** is alacritty_terminal's (`Session`): VT parsing, the grid, 10,000 lines of scrollback, selection, and its pty, whose I/O thread parses output and wakes the UI. `TERM=xterm-256color`, `COLORTERM=truecolor`.
 - **Drawing** (`TerminalView`): each row is one shaped line in the editor's monospace font on its pixel grid, cached until the row changes, with background runs as quads, then the cursor (block, beam or underline; hollow when unfocused). Colours: 16 ANSI colours approximating IntelliJ's New UI dark console, the 256-colour cube and greys, truecolor, and colours programs set. Only rows the terminal reports damaged repaint. The font list continues with Nerd Fonts (MesloLGS NF, Symbols Nerd Font Mono, …), so prompts like powerlevel10k get their icons when one is installed.

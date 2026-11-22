@@ -38,6 +38,7 @@ fn project_tool_window(
         stripe_label: "Pr".into(),
         keys: Some("cmd+1".into()),
         open: true,
+        title_accessory: None,
         content: Box::new(move |tree: &mut WidgetTree, wb| {
             let excluded: Vec<&str> = excluded.iter().map(String::as_str).collect();
             let files = FileTree::scan_with(&root, &excluded)

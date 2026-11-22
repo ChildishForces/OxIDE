@@ -131,6 +131,7 @@ impl LanguageProfile for RustProfile {
                 stripe_label: "Ca".into(),
                 keys: None,
                 open: false,
+                title_accessory: None,
                 content: Box::new(move |tree: &mut WidgetTree, _| {
                     let host = tree.add(Panel::new(Style {
                         flex_direction: FlexDirection::Column,

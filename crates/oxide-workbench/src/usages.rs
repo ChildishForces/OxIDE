@@ -69,6 +69,7 @@ impl Usages {
             stripe_label: "F".into(),
             keys: Some("cmd+3".into()),
             open: false,
+            title_accessory: None,
             content: Box::new(move |tree: &mut WidgetTree, wb| {
                 let (r, a, handle) = (rows.clone(), rows.clone(), wb.clone());
                 let view = ListView::styled(0, move |i| style(r.borrow().get(i)))

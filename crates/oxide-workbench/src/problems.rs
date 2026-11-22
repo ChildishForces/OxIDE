@@ -54,6 +54,7 @@ impl Problems {
             stripe_label: "!".into(),
             keys: Some("cmd+6".into()),
             open: false,
+            title_accessory: None,
             content: Box::new(move |tree: &mut WidgetTree, wb| {
                 let (r, a, handle) = (rows.clone(), rows.clone(), wb.clone());
                 let n = r.borrow().len();
