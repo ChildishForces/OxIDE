@@ -1,0 +1,267 @@
+//! The part of the Debug Adapter Protocol the IDE uses: request arguments
+//! and the replies and events read back. Lines and columns are 1-based on
+//! the wire (we say so in `initialize`); the IDE's are 0-based, and
+//! conversion happens at its edge, not here.
+
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+
+/// `initialize`'s arguments for adapter `adapter_id`.
+pub fn initialize(adapter_id: &str) -> Value {
+    json!({
+        "clientID": "oxide",
+        "clientName": "OxIDE",
+        "adapterID": adapter_id,
+        "linesStartAt1": true,
+        "columnsStartAt1": true,
+        "pathFormat": "path",
+        "supportsVariableType": true,
+        "supportsVariablePaging": false,
+        "supportsRunInTerminalRequest": false,
+        "locale": "en",
+    })
+}
+
+/// A line breakpoint as the IDE asks for it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SourceBreakpoint {
+    /// 1-based.
+    pub line: u32,
+    /// Stop only when this expression is true.
+    pub condition: Option<String>,
+    /// Stop only on hits matching this (`3`, `>= 5`…, the adapter's syntax).
+    pub hit_condition: Option<String>,
+    /// Log this instead of stopping (a logpoint; `{expr}` interpolates).
+    pub log_message: Option<String>,
+}
+
+/// `setBreakpoints`' arguments: every breakpoint in `path` (replacing the
+/// file's previous set).
+pub fn set_breakpoints(path: &Path, breakpoints: &[SourceBreakpoint]) -> Value {
+    let bps: Vec<Value> = breakpoints
+        .iter()
+        .map(|b| {
+            let mut v = json!({ "line": b.line });
+            if let Some(c) = &b.condition {
+                v["condition"] = json!(c);
+            }
+            if let Some(h) = &b.hit_condition {
+                v["hitCondition"] = json!(h);
+            }
+            if let Some(l) = &b.log_message {
+                v["logMessage"] = json!(l);
+            }
+            v
+        })
+        .collect();
+    json!({
+        "source": { "path": path.to_string_lossy() },
+        "breakpoints": bps,
+        "sourceModified": false,
+    })
+}
+
+/// A breakpoint as the adapter set it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Breakpoint {
+    pub id: Option<i64>,
+    /// It resolved to code (else it shows hollow).
+    pub verified: bool,
+    /// Where it ended up (1-based), if the adapter moved it.
+    pub line: Option<u32>,
+    pub message: Option<String>,
+}
+
+pub fn breakpoints(body: &Value) -> Vec<Breakpoint> {
+    body["breakpoints"]
+        .as_array()
+        .map(|a| a.iter().map(breakpoint).collect())
+        .unwrap_or_default()
+}
+
+pub fn breakpoint(b: &Value) -> Breakpoint {
+    Breakpoint {
+        id: b["id"].as_i64(),
+        verified: b["verified"].as_bool().unwrap_or(false),
+        line: b["line"].as_u64().map(|l| l as u32),
+        message: b["message"].as_str().map(str::to_string),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Thread {
+    pub id: i64,
+    pub name: String,
+}
+
+pub fn threads(body: &Value) -> Vec<Thread> {
+    body["threads"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|t| Thread {
+                    id: t["id"].as_i64().unwrap_or(0),
+                    name: t["name"].as_str().unwrap_or("").to_string(),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// `stackTrace`'s arguments.
+pub fn stack_trace(thread: i64) -> Value {
+    json!({ "threadId": thread, "startFrame": 0, "levels": 200 })
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct StackFrame {
+    pub id: i64,
+    pub name: String,
+    /// The source file, if the frame has one.
+    pub path: Option<PathBuf>,
+    /// 1-based (0 when there's no source).
+    pub line: u32,
+    pub column: u32,
+}
+
+pub fn stack_frames(body: &Value) -> Vec<StackFrame> {
+    body["stackFrames"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|f| StackFrame {
+                    id: f["id"].as_i64().unwrap_or(0),
+                    name: f["name"].as_str().unwrap_or("").to_string(),
+                    path: f["source"]["path"].as_str().map(PathBuf::from),
+                    line: f["line"].as_u64().unwrap_or(0) as u32,
+                    column: f["column"].as_u64().unwrap_or(0) as u32,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Scope {
+    pub name: String,
+    pub variables_reference: i64,
+    /// Costly to fetch (globals, registers): not expanded by default.
+    pub expensive: bool,
+}
+
+pub fn scopes(body: &Value) -> Vec<Scope> {
+    body["scopes"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|s| Scope {
+                    name: s["name"].as_str().unwrap_or("").to_string(),
+                    variables_reference: s["variablesReference"].as_i64().unwrap_or(0),
+                    expensive: s["expensive"].as_bool().unwrap_or(false),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A variable (or a field, an element): expandable when its reference is
+/// non-zero.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Variable {
+    pub name: String,
+    pub value: String,
+    pub ty: Option<String>,
+    pub variables_reference: i64,
+}
+
+pub fn variables(body: &Value) -> Vec<Variable> {
+    body["variables"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|v| Variable {
+                    name: v["name"].as_str().unwrap_or("").to_string(),
+                    value: v["value"].as_str().unwrap_or("").to_string(),
+                    ty: v["type"].as_str().map(str::to_string),
+                    variables_reference: v["variablesReference"].as_i64().unwrap_or(0),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Where an `evaluate` comes from (adapters word results differently).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EvalContext {
+    Watch,
+    Hover,
+    Repl,
+}
+
+pub fn evaluate(expression: &str, frame: Option<i64>, context: EvalContext) -> Value {
+    let mut v = json!({
+        "expression": expression,
+        "context": match context {
+            EvalContext::Watch => "watch",
+            EvalContext::Hover => "hover",
+            EvalContext::Repl => "repl",
+        },
+    });
+    if let Some(f) = frame {
+        v["frameId"] = json!(f);
+    }
+    v
+}
+
+/// `evaluate`'s answer: the value, its type, and a reference to expand it.
+pub fn evaluated(body: &Value) -> Variable {
+    Variable {
+        name: String::new(),
+        value: body["result"].as_str().unwrap_or("").to_string(),
+        ty: body["type"].as_str().map(str::to_string),
+        variables_reference: body["variablesReference"].as_i64().unwrap_or(0),
+    }
+}
+
+/// A `stopped` event.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stopped {
+    /// `breakpoint`, `step`, `pause`, `exception`, `entry`…
+    pub reason: String,
+    pub thread: Option<i64>,
+    pub all_threads: bool,
+    pub description: Option<String>,
+    /// The breakpoints hit (their ids).
+    pub hit: Vec<i64>,
+}
+
+pub fn stopped(body: &Value) -> Stopped {
+    Stopped {
+        reason: body["reason"].as_str().unwrap_or("").to_string(),
+        thread: body["threadId"].as_i64(),
+        all_threads: body["allThreadsStopped"].as_bool().unwrap_or(false),
+        description: body["description"]
+            .as_str()
+            .or(body["text"].as_str())
+            .map(str::to_string),
+        hit: body["hitBreakpointIds"]
+            .as_array()
+            .map(|a| a.iter().filter_map(Value::as_i64).collect())
+            .unwrap_or_default(),
+    }
+}
+
+/// An `output` event: its category (`stdout`, `stderr`, `console`…) and
+/// text.
+pub fn output(body: &Value) -> (String, String) {
+    (
+        body["category"].as_str().unwrap_or("console").to_string(),
+        body["output"].as_str().unwrap_or("").to_string(),
+    )
+}
+
+/// `continue`, `next`, `stepIn`, `stepOut`, `pause`: they take the thread.
+pub fn thread_args(thread: i64) -> Value {
+    json!({ "threadId": thread })
+}

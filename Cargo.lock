@@ -3992,6 +3992,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxide-dap"
+version = "0.0.0"
+dependencies = [
+ "oxide-lsp",
+ "serde_json",
+]
+
+[[package]]
 name = "oxide-editor"
 version = "0.0.0"
 dependencies = [

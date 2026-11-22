@@ -583,7 +583,8 @@ mod timing {
     #[test]
     #[ignore]
     fn this_repository() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        // Tests run in the crate's folder.
+        let root = std::env::current_dir().unwrap().join("../..");
         let repo = super::Repo::discover(&root).unwrap();
         for _ in 0..2 {
             let t = std::time::Instant::now();

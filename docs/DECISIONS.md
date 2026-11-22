@@ -2156,6 +2156,15 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Using it:** tool window buttons show their name and shortcut (`Commit ⌘0`, from the tool window's keys), and the Commit window's toolbar its buttons' names.
 - **Verified:** a kit test (not straight away; after resting; kept while moving within; closed by a key; not back until the mouse moves); a snapshot of `Commit ⌘0` over the rail; all tests, clippy and the three verifiers.
 
+### D-165 · The debugger: DAP, the adapter from the language, the build from the profile (user, ADR 0009)
+- **What (Chris):** ADR 0009. The debug adapter is a component of the language (Rust: `lldb-dap`), the build a profile's (Cargo). The first milestone covers breakpoints and stepping, the Debug tool window, inline values and Evaluate, and conditional breakpoints, in IntelliJ's Debug window. Built in stages, each committed and logged.
+
+### D-166 · Debugger, stage 1: the DAP client (`oxide-dap`)
+- **What:** ADR 0009's protocol layer. `DapClient` starts the adapter as a child process, with a writer thread and a reader thread. Responses, events and the adapter's own requests arrive as `DapEvent`s with a waker, so the UI thread never waits. The framing is `oxide-lsp`'s (`Content-Length`), reused. `protocol` has the requests and replies used: initialize, setBreakpoints (conditions, hit counts, log messages), threads, stackTrace, scopes, variables, evaluate, stepping, and the stopped and output events.
+- **Finding the adapter (`find_adapter`):** a full path as given; otherwise on macOS Xcode's (`xcrun -f`) before the `PATH`. The swiftly `lldb-dap` found first on this Mac's `PATH` answers `initialize` but exits silently on `launch`; Xcode's works. I think its debug server isn't signed to debug other processes, but that's unconfirmed.
+- **Two lessons from the end-to-end test, for the IDE:** breakpoints must use the path the compiler was given (canonical here and in Cargo builds; a `/private/var` vs `/var` difference silently left one unresolved), and `launch`'s reply may come before or after `initialized`.
+- **Verified:** an end-to-end test against Xcode's `lldb-dap` with a Rust program compiled with debug info: a breakpoint stops it, the stack (`add` called from `main`, the right line and file), a local's value (`sum` = 42), evaluating `a + b`, stepping out, running to the exit. It skips, saying so, without an adapter or `rustc`. `oxide-git` and `oxide-dap` joined the platform boundary test.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

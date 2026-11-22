@@ -1,0 +1,13 @@
+[package]
+name = "oxide-dap"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# The Debug Adapter Protocol client (ADR 0009): debug adapters run out of
+# process, as language servers do.
+[dependencies]
+serde_json = "1"
+oxide-lsp.workspace = true
