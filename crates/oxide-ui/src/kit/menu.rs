@@ -161,6 +161,7 @@ impl MenuBar {
                     "Code",
                     vec![A(SHOW_INTENTION_ACTIONS), Sep, A(CODE_COMPLETION)],
                 ),
+                Menu::new("Refactor", vec![A(RENAME)]),
                 Menu::new(
                     "Window",
                     vec![
@@ -429,7 +430,7 @@ mod tests {
         assert_eq!(
             names,
             [
-                "OxIDE", "File", "Edit", "View", "Navigate", "Code", "Window", "Help"
+                "OxIDE", "File", "Edit", "View", "Navigate", "Code", "Refactor", "Window", "Help"
             ]
         );
         for a in bar.actions() {

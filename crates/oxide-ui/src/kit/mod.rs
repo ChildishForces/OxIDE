@@ -57,6 +57,9 @@ pub enum Placement {
     /// side's room as its width, so wrapping widgets can fit it.
     /// Follows it as it moves; the anchor rect is ignored.
     Beside(WidgetId),
+    /// Exactly at the anchor's top left, over what's there (an in-place
+    /// editor), kept inside the window.
+    At,
 }
 
 /// Options for [`WidgetTree::show_overlay`] (an `NSPanel`/`NSPopover`).

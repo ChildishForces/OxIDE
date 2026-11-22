@@ -234,6 +234,26 @@ pub struct Analysis {
     action_resolving: Option<(usize, RequestId, WidgetId, u64)>,
     /// The resolved action, if nothing changed meanwhile.
     pub action_resolved: Option<CodeAction>,
+    /// A prepareRename in flight: server, id, editor, version, caret.
+    rename_pending: Option<(usize, RequestId, WidgetId, u64, usize)>,
+    /// What can be renamed there, for the text on screen.
+    pub rename_target: Option<RenameTarget>,
+    /// A rename in flight: server, id, editor, version.
+    renaming: Option<(usize, RequestId, WidgetId, u64)>,
+    /// Its edits, if nothing changed meanwhile.
+    pub rename_edit: Option<oxide_lsp::WorkspaceEdit>,
+    /// Why a rename couldn't start or finish (the server's words).
+    pub rename_error: Option<String>,
+}
+
+/// Something to rename: editor, its chars, where it is (LSP), and the
+/// text to start from.
+#[derive(Clone, Debug)]
+pub struct RenameTarget {
+    pub editor: WidgetId,
+    pub range: Range<usize>,
+    pub at: (u32, u32),
+    pub name: String,
 }
 
 impl Analysis {
@@ -266,6 +286,11 @@ impl Analysis {
             actions_result: None,
             action_resolving: None,
             action_resolved: None,
+            rename_pending: None,
+            rename_target: None,
+            renaming: None,
+            rename_edit: None,
+            rename_error: None,
         }
     }
 
@@ -571,6 +596,40 @@ impl Analysis {
         let caret = e.buffer.caret();
         self.actions_pending = Some((doc.server, id, editor, e.buffer.version, caret));
         true
+    }
+
+    /// Ask what can be renamed at the caret (⇧F6). Call after the
+    /// frame's sync. False if no server serves the editor.
+    pub fn prepare_rename(&mut self, tree: &mut WidgetTree, editor: WidgetId) -> bool {
+        let Some(doc) = self.docs.get(&editor) else {
+            return false;
+        };
+        let Some(c) = &self.servers[doc.server].client else {
+            return false;
+        };
+        let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+            return false;
+        };
+        let caret = e.buffer.caret();
+        let id = c.prepare_rename(&doc.uri, e.buffer.utf16_position(caret));
+        self.rename_pending = Some((doc.server, id, editor, e.buffer.version, caret));
+        true
+    }
+
+    /// Rename what's at `at` (LSP) to `name`; the edits land in
+    /// `rename_edit`, or the reason in `rename_error`.
+    pub fn rename(&mut self, tree: &mut WidgetTree, editor: WidgetId, at: (u32, u32), name: &str) {
+        let Some(doc) = self.docs.get(&editor) else {
+            return;
+        };
+        let Some(c) = &self.servers[doc.server].client else {
+            return;
+        };
+        let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+            return;
+        };
+        let id = c.rename(&doc.uri, at, name);
+        self.renaming = Some((doc.server, id, editor, e.buffer.version));
     }
 
     /// Fill in a chosen action's edit; the answer lands in
@@ -1004,6 +1063,59 @@ impl Analysis {
                     self.action_resolved = action;
                 }
             }
+            LspEvent::PrepareRename {
+                id,
+                range,
+                placeholder,
+            } => {
+                let Some((server, want, editor, version, caret)) = self.rename_pending else {
+                    return;
+                };
+                if server != s || id != want {
+                    return;
+                }
+                self.rename_pending = None;
+                let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+                    return;
+                };
+                if e.buffer.version != version || e.buffer.caret() != caret {
+                    return; // moved on
+                }
+                let Some(r) = range else {
+                    self.rename_error = Some("Can't rename this".into());
+                    return;
+                };
+                let b = &e.buffer;
+                let chars = b.char_at_utf16(r.start.line, r.start.character)
+                    ..b.char_at_utf16(r.end.line, r.end.character);
+                let name = placeholder.unwrap_or_else(|| b.rope().slice(chars.clone()).to_string());
+                self.rename_target = Some(RenameTarget {
+                    editor,
+                    range: chars,
+                    at: (r.start.line, r.start.character),
+                    name,
+                });
+            }
+            LspEvent::Renamed { id, edit } => {
+                let Some((server, want, editor, version)) = self.renaming else {
+                    return;
+                };
+                if server != s || id != want {
+                    return;
+                }
+                self.renaming = None;
+                if tree
+                    .get_mut_quiet::<EditorView>(editor)
+                    .is_none_or(|e| e.buffer.version != version)
+                {
+                    self.rename_error = Some("The file changed; rename again".into());
+                    return;
+                }
+                match edit {
+                    Some(edit) => self.rename_edit = Some(edit),
+                    None => self.rename_error = Some("Nothing to rename".into()),
+                }
+            }
             LspEvent::WorkspaceSymbols { id, symbols, .. } => {
                 if let Some(i) = self
                     .symbol_requests
@@ -1014,7 +1126,18 @@ impl Analysis {
                     self.symbol_results.push((s, id, symbols));
                 }
             }
-            LspEvent::RequestFailed { id, .. } => {
+            LspEvent::RequestFailed { id, message } => {
+                // Rename refused: say why (e.g. "No references found at
+                // position", an invalid name).
+                let ours = |p: Option<(usize, RequestId)>| p == Some((s, id));
+                if ours(self.rename_pending.map(|p| (p.0, p.1))) {
+                    self.rename_pending = None;
+                    self.rename_error = Some(format!("Can't rename this: {message}"));
+                }
+                if ours(self.renaming.map(|p| (p.0, p.1))) {
+                    self.renaming = None;
+                    self.rename_error = Some(format!("Can't rename: {message}"));
+                }
                 if self
                     .goto_pending
                     .is_some_and(|(srv, r, ..)| srv == s && r == id)

@@ -589,6 +589,18 @@ impl WidgetTree {
                 }
                 continue;
             }
+            if options.placement == Placement::At {
+                let x = anchor.x.min(ww - w).max(0.0);
+                let y = anchor.y.min(wh - h).max(0.0);
+                let old = self.overdraw_rect(id);
+                if self.place_subtree(id, x, y) {
+                    let new = self.overdraw_rect(id);
+                    self.invalidate(old);
+                    self.invalidate(new);
+                    self.a11y_dirty = true;
+                }
+                continue;
+            }
             let below = anchor.y + anchor.h + options.gap;
             let above = anchor.y - options.gap - h;
             let fits_below = below + h <= y1;
@@ -598,7 +610,7 @@ impl WidgetTree {
                 Placement::Above if fits_above || !fits_below => clamp_y(above),
                 Placement::Below => clamp_y(above),
                 Placement::Above => clamp_y(below),
-                Placement::Beside(_) => unreachable!(),
+                Placement::Beside(_) | Placement::At => unreachable!(),
             };
             let x = clamp_x(anchor.x);
             let old = self.overdraw_rect(id);

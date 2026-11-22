@@ -3,6 +3,7 @@
 mod basic;
 pub mod doc_popup;
 pub mod find_action;
+mod inline_edit;
 mod list;
 mod popup;
 mod scroll;
@@ -15,6 +16,7 @@ mod toggle;
 pub use basic::{Button, Callback, Label, Panel, ui_style};
 pub use doc_popup::{CodeStyler, DocPopup};
 pub use find_action::{FindAction, FindActionEntry};
+pub use inline_edit::InlineEdit;
 pub use list::{ListView, ROW_HEIGHT};
 pub use popup::{OnAccept, POPUP_ROW, Popup, PopupItem, PopupList};
 pub use scroll::{Document, ScrollView, scroll_view};

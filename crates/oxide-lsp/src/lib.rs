@@ -457,6 +457,19 @@ pub enum LspEvent {
         id: RequestId,
         action: Option<CodeAction>,
     },
+    /// The result of [`LspClient::prepare_rename`]: what can be renamed
+    /// there (its range, and the text to start from), or nothing.
+    PrepareRename {
+        id: RequestId,
+        range: Option<Range>,
+        placeholder: Option<String>,
+    },
+    /// The result of [`LspClient::rename`]: the edits (`None`: nothing to
+    /// change).
+    Renamed {
+        id: RequestId,
+        edit: Option<WorkspaceEdit>,
+    },
     /// A request failed (including cancellation).
     RequestFailed { id: RequestId, message: String },
     /// The server's stdout closed.
@@ -486,6 +499,8 @@ enum Pending {
     SignatureHelp,
     CodeActions,
     ResolveCodeAction,
+    PrepareRename,
+    Rename,
     Ignore,
 }
 
@@ -821,6 +836,7 @@ impl LspClient {
                             "dataSupport": true,
                             "resolveSupport": { "properties": ["edit"] },
                         },
+                        "rename": { "prepareSupport": true },
                         "implementation": { "linkSupport": true },
                         "typeDefinition": { "linkSupport": true },
                         // Whole-document tokens, layered over tree-sitter
@@ -989,6 +1005,33 @@ impl LspClient {
                     "diagnostics": diagnostics.iter().map(diagnostic_json).collect::<Vec<_>>(),
                     "triggerKind": 1,
                 },
+            },
+        }));
+        id
+    }
+
+    /// What can be renamed at `at`. Answered as
+    /// [`LspEvent::PrepareRename`] (or `RequestFailed` with the server's
+    /// reason).
+    pub fn prepare_rename(&self, uri: &str, at: (u32, u32)) -> RequestId {
+        let id = self.next_id(Pending::PrepareRename);
+        self.send(json!({
+            "jsonrpc": "2.0", "id": id, "method": "textDocument/prepareRename",
+            "params": { "textDocument": { "uri": uri }, "position": position_json(at) },
+        }));
+        id
+    }
+
+    /// Rename the symbol at `at` to `new_name` everywhere. Answered as
+    /// [`LspEvent::Renamed`] (or `RequestFailed`, e.g. an invalid name).
+    pub fn rename(&self, uri: &str, at: (u32, u32), new_name: &str) -> RequestId {
+        let id = self.next_id(Pending::Rename);
+        self.send(json!({
+            "jsonrpc": "2.0", "id": id, "method": "textDocument/rename",
+            "params": {
+                "textDocument": { "uri": uri },
+                "position": position_json(at),
+                "newName": new_name,
             },
         }));
         id
@@ -1255,6 +1298,21 @@ fn handle(
                 Pending::ResolveCodeAction => Some(LspEvent::CodeActionResolved {
                     id,
                     action: code_action(result),
+                }),
+                // `Range`, `{ range, placeholder }`, `{ defaultBehavior }`
+                // or null.
+                Pending::PrepareRename => Some(LspEvent::PrepareRename {
+                    id,
+                    range: if result.get("start").is_some() {
+                        Some(range(result))
+                    } else {
+                        result.get("range").map(range)
+                    },
+                    placeholder: result["placeholder"].as_str().map(str::to_string),
+                }),
+                Pending::Rename => Some(LspEvent::Renamed {
+                    id,
+                    edit: result.is_object().then(|| workspace_edit(result)),
                 }),
                 Pending::Hover => Some(LspEvent::Hover {
                     id,

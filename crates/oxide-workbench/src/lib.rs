@@ -25,6 +25,7 @@ mod intentions;
 mod navigation;
 mod params;
 pub mod profile;
+mod rename;
 mod search;
 mod semantic;
 mod stripe;
@@ -180,6 +181,10 @@ pub struct Workbench {
     intentions: intentions::Intentions,
     /// ⌥Enter in this editor, asked after the frame's edits are sent.
     pending_actions: Option<WidgetId>,
+    /// In-place rename (D-097).
+    rename: rename::Rename,
+    /// ⇧F6 in this editor, asked after the frame's edits are sent.
+    pending_rename: Option<WidgetId>,
     /// A message for the status bar (e.g. nothing to go to), until the
     /// next action.
     notice: Option<String>,
@@ -418,6 +423,8 @@ impl Workbench {
             pending_goto: None,
             intentions: intentions::Intentions::default(),
             pending_actions: None,
+            rename: rename::Rename::default(),
+            pending_rename: None,
             last_probe: None,
             hover: hover::Hover::default(),
             params: params::ParamInfo::default(),
@@ -479,6 +486,11 @@ impl Workbench {
         {
             self.notice = Some("No language server for this file".into());
         }
+        if let Some(editor) = self.pending_rename.take()
+            && !self.analysis.prepare_rename(tree, editor)
+        {
+            self.notice = Some("No language server for this file".into());
+        }
         // ⌘-hover: ask whether the word under the mouse resolves.
         if let Some(d) = self.editors.active() {
             let editor = d.editor;
@@ -522,6 +534,22 @@ impl Workbench {
                 Some(edit) => self.apply_edit(tree, edit),
                 None => self.analysis.resolve_code_action(tree, editor, &action),
             }
+        }
+        // Rename: edit the name in place, then rename it everywhere.
+        if let Some(target) = self.analysis.rename_target.take() {
+            self.analysis.completion.close(tree);
+            self.params.close(tree);
+            self.intentions.close(tree);
+            self.rename.start(tree, target);
+        }
+        if let Some((target, name)) = self.rename.finished(tree) {
+            self.analysis.rename(tree, target.editor, target.at, &name);
+        }
+        if let Some(edit) = self.analysis.rename_edit.take() {
+            self.apply_edit(tree, &edit);
+        }
+        if let Some(msg) = self.analysis.rename_error.take() {
+            self.notice = Some(msg);
         }
         if let Some(action) = self.analysis.action_resolved.take() {
             match &action.edit {
@@ -1000,6 +1028,12 @@ impl Workbench {
                 return false;
             };
             self.params.show_for(d.editor);
+        } else if *action == actions::RENAME {
+            let Some(d) = self.editors.active() else {
+                return false;
+            };
+            // Asked after this frame's edits reach the server.
+            self.pending_rename = Some(d.editor);
         } else if *action == actions::SHOW_INTENTION_ACTIONS {
             let Some(d) = self.editors.active() else {
                 return false;
@@ -1061,7 +1095,8 @@ impl WindowDelegate for Workbench {
                 || *action == actions::CODE_COMPLETION
                 || *action == actions::QUICK_DOCUMENTATION
                 || *action == actions::PARAMETER_INFO
-                || *action == actions::SHOW_INTENTION_ACTIONS)
+                || *action == actions::SHOW_INTENTION_ACTIONS
+                || *action == actions::RENAME)
                 && self.editors.active().is_some())
             || (*action == actions::NAVIGATE_BACK && self.nav.can_go_back())
             || (*action == actions::NAVIGATE_FORWARD && self.nav.can_go_forward())

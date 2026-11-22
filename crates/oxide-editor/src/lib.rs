@@ -36,7 +36,7 @@ use oxide_ui::theme;
 use winit::event::Ime;
 
 pub const LINE_HEIGHT: f32 = 20.0;
-const FONT_SIZE: f32 = 13.0;
+pub const FONT_SIZE: f32 = 13.0;
 const ERROR: Color = Color::hex(0xbc3f3c);
 const ERROR_STRIPE: Color = Color::hex(0x9e2927);
 const SCROLLBAR: Color = Color::rgba(1.0, 1.0, 1.0, 0.12);

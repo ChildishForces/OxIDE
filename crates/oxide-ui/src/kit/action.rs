@@ -110,6 +110,8 @@ pub mod actions {
     pub const CODE_COMPLETION: Action = Action::new("editor.completeCode");
     /// ⌘P (D-090).
     pub const PARAMETER_INFO: Action = Action::new("editor.parameterInfo");
+    /// ⇧F6: rename the symbol at the caret everywhere, in place (D-097).
+    pub const RENAME: Action = Action::new("refactoring.rename");
     /// ⌥Enter: fixes and refactorings at the caret (D-095).
     pub const SHOW_INTENTION_ACTIONS: Action = Action::new("editor.showIntentionActions");
     /// F1 (D-085).
@@ -375,6 +377,7 @@ impl Keymap {
             ("f1", QUICK_DOCUMENTATION),            // QuickJavaDoc
             ("cmd+p", PARAMETER_INFO),              // ParameterInfo
             ("alt+enter", SHOW_INTENTION_ACTIONS),  // ShowIntentionActions
+            ("shift+f6", RENAME),                   // RenameElement
             ("cmd+1", PROJECT_TOOL_WINDOW),         // ActivateProjectToolWindow
             ("cmd+alt+shift+f", FLASH_REPAINTS),
         ] {
@@ -480,6 +483,7 @@ impl ActionRegistry {
             (QUICK_DOCUMENTATION, "Quick Documentation"),
             (PARAMETER_INFO, "Parameter Info"),
             (SHOW_INTENTION_ACTIONS, "Show Context Actions"),
+            (RENAME, "Rename…"),
             (PROJECT_TOOL_WINDOW, "Project"),
             (FLASH_REPAINTS, "Flash Repainted Regions (Debug)"),
         ] {

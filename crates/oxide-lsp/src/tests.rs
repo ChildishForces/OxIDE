@@ -579,6 +579,58 @@ fn rust_analyzer_diagnostics_and_completion() {
         "{edits:?}"
     );
 
+    // Rename: `router` (defined here, called from routes/mod.rs) is
+    // renameable at its name; renaming edits both files.
+    let row = b
+        .text()
+        .lines()
+        .position(|l| l.starts_with("pub fn router("))
+        .map(|r| r as u32)
+        .expect("todos.rs defines router");
+    {
+        let col = b.line(row as usize).find("router").unwrap() as u32 + 1;
+        let id = client.prepare_rename(&uri, (row, col));
+        let Some(LspEvent::PrepareRename { range, .. }) =
+            wait(&mut |e| matches!(e, LspEvent::PrepareRename { id: i, .. } if *i == id))
+        else {
+            panic!("prepareRename answered");
+        };
+        let r = range.expect("renameable");
+        assert_eq!(
+            (r.start.line, r.end.character - r.start.character),
+            (row, 6)
+        );
+        let id = client.rename(&uri, (row, col), "tally");
+        let Some(LspEvent::Renamed { edit, .. }) =
+            wait(&mut |e| matches!(e, LspEvent::Renamed { id: i, .. } if *i == id))
+        else {
+            panic!("rename answered");
+        };
+        let edit = edit.expect("edits");
+        let n: usize = edit
+            .changes
+            .iter()
+            .map(|c| match c {
+                FileChange::Edit { edits, .. } => edits.len(),
+                FileChange::Create { .. } => 0,
+            })
+            .sum();
+        eprintln!("rename: {n} edits in {} files", edit.changes.len());
+        assert!(n >= 2, "the definition and its use");
+        assert!(edit.changes.len() >= 2, "two files: {edit:?}");
+    }
+    // A keyword isn't renameable: the server says why.
+    let id = client.prepare_rename(&uri, (0, 0));
+    match wait(
+        &mut |e| matches!(e, LspEvent::PrepareRename { id: i, .. } | LspEvent::RequestFailed { id: i, .. } if *i == id),
+    ) {
+        Some(LspEvent::PrepareRename { range: None, .. }) => {}
+        Some(LspEvent::RequestFailed { message, .. }) => {
+            eprintln!("prepareRename at 0:0: {message}")
+        }
+        other => panic!("nothing renameable at 0:0: {other:?}"),
+    }
+
     // A cancelled request's answer is never delivered (the id is
     // forgotten whether or not the server answers before the cancel).
     let id = client.completion(&uri, b.utf16_position(at_char), Some('.'));

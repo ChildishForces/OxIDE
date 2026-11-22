@@ -1522,6 +1522,20 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Undo isn't typing:** after ⌘Z the completion list popped up, because any version change counted as typing. The buffer now says whether its last change was typing or deleting a character (`Buffer::typed`). Undo, redo, paste and programmatic edits don't count, so they no longer open completion or trigger Parameter Info, and an undo closes an open completion list as in IntelliJ.
 - **Verified:** unit tests for both; the verifier steps above; a headless ⌥Enter → Import → undo (the import is gone, no completion). **Not re-verified live:** the screen locked before the re-run. The frontmost-app check stopped the script with no keys sent.
 
+### D-097 · Rename (⇧F6), in place
+- **What:** IntelliJ's in-place rename. ⇧F6 (Refactor → Rename…) asks `prepareRename`. If the server says yes, an `InlineEdit` opens exactly over the name in the editor's font, with the name selected. Enter sends `rename` and applies its `WorkspaceEdit` through D-095's code; Escape or a click elsewhere cancels. The server's refusals (nothing renameable here, an invalid name) go to the status bar in its words.
+- **Why an overlay rather than editing the buffer:** typing straight into the buffer would mean putting the old name back before asking the server, which leaves extra undo steps and sends the server half-typed versions. The overlay leaves the text alone until Enter, so each file gets one undo step. **Cost:** other occurrences in the same file don't change as you type, as they do in IntelliJ. **Revisit** with a linked-editing session (the snippet machinery has the markers for it).
+- **Kit:** `InlineEdit` (a one-line editor in a given font, select-all on open, Enter/Escape callback) and `Placement::At`.
+- **Clicking elsewhere cancels.** IntelliJ commits the rename instead. Cancelling is the safer default while this is new.
+- **Verified:**
+  - rust-analyzer end to end: prepareRename on `router` gives its 6-character range; renaming edits two files (definition and the call in `routes/mod.rs`); a doc comment gives "No references found at position";
+  - InlineEdit unit tests: on its anchor, typing replaces the selection, arrows drop it, Escape cancels;
+  - headless snapshots:
+    - the editor over `LIMIT`; renamed to `MAX_ITEMS` at its definition and both uses;
+    - `router` → `todo_routes` across `todos.rs` (in its editor) and `mod.rs` (on disk), "Changed 2 files";
+    - ⇧F6 on `use` shows the server's reason.
+- **Not verified live** with real keystrokes yet.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

@@ -56,6 +56,7 @@ The IDE frame, built on `kit` (D-074). It never names a language: tool windows, 
 | `ide.back` / `ide.forward` | ⌘[ / ⌘] |
 | `editor.quickDocumentation` / `editor.parameterInfo` | F1 / ⌘P |
 | `editor.showIntentionActions` (Code menu) | ⌥↩ |
+| `refactoring.rename` (Refactor menu) | ⇧F6 |
 
 ## Code navigation (D-082)
 
@@ -92,6 +93,13 @@ The IDE frame, built on `kit` (D-074). It never names a language: tool windows, 
   An edit that renames or deletes files is refused for now.
 - **One other file** (e.g. "Generate function" in another module): that file opens in a tab first, so the change happens in its editor (undoable) and the caret lands on what was added.
 - **Edits made for you aren't typing:** completion and Parameter Info ignore them (`edited_for_user`).
+
+## Rename: ⇧F6 (D-097)
+
+IntelliJ's in-place rename (`rename.rs`):
+- **Asking:** ⇧F6 asks the server what can be renamed at the caret (`textDocument/prepareRename`, after the frame's `didChange`). Nothing renameable: the server's reason goes to the status bar ("Can't rename this: …").
+- **Editing in place:** the name becomes editable where it stands: kit's `InlineEdit`, placed exactly over it (`Placement::At`) in the editor's font, selected so typing replaces it. Escape or a click elsewhere cancels.
+- **Enter** sends `textDocument/rename`. Its edits are applied like a code action's (`workspace_edit`, D-095): open files in their editor (one undo step each), others on disk. The status bar says how many files changed. The buffer isn't touched while you type, so occurrences don't update live (IntelliJ updates those in the same file).
 
 ## Parameter Info (D-090)
 
