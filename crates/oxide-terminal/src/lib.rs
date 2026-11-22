@@ -86,6 +86,9 @@ pub struct Session {
     cell: (u16, u16),
     pub title: String,
     pub exited: bool,
+    /// The process's exit code, once it has exited (`None` if killed by a
+    /// signal, or not yet).
+    pub exit_code: Option<i32>,
     /// The folder the shell started in (relative file links resolve here).
     pub cwd: std::path::PathBuf,
     /// The pty (a duplicate of its descriptor) and the shell's process id,
@@ -99,18 +102,37 @@ impl Session {
     /// in `cwd`. `wake` is called on the I/O thread when there's output.
     pub fn spawn(cwd: &Path, wake: Arc<dyn Fn() + Send + Sync>) -> std::io::Result<Self> {
         let shell = default_shell();
+        let args = if cfg!(unix) {
+            vec!["-l".to_string()]
+        } else {
+            Vec::new()
+        };
+        let title = Path::new(&shell)
+            .file_name()
+            .map_or_else(|| shell.clone(), |n| n.to_string_lossy().into_owned());
+        Self::spawn_program(cwd, &shell, &args, &title, None, wake)
+    }
+
+    /// Run `program` with `args` in `cwd` on a pseudo-terminal (a run
+    /// configuration's command, D-142): its output in colour, as in a
+    /// terminal. [`Session::exited`] and [`Session::exit_code`] tell when
+    /// it's done.
+    ///
+    /// `banner` is written into the terminal before the program's first
+    /// output (e.g. the command line), never after it.
+    pub fn spawn_program(
+        cwd: &Path,
+        program: &str,
+        args: &[String],
+        title: &str,
+        banner: Option<&str>,
+        wake: Arc<dyn Fn() + Send + Sync>,
+    ) -> std::io::Result<Self> {
         let mut options = tty::Options {
             working_directory: Some(cwd.to_path_buf()),
+            shell: Some(tty::Shell::new(program.to_string(), args.to_vec())),
             ..Default::default()
         };
-        #[cfg(unix)]
-        {
-            options.shell = Some(tty::Shell::new(shell.clone(), vec!["-l".into()]));
-        }
-        #[cfg(not(unix))]
-        {
-            options.shell = Some(tty::Shell::new(shell.clone(), Vec::new()));
-        }
         options.env.insert("TERM".into(), "xterm-256color".into());
         options.env.insert("COLORTERM".into(), "truecolor".into());
         options.env.insert("TERM_PROGRAM".into(), "OxIDE".into());
@@ -130,12 +152,15 @@ impl Session {
             ..Default::default()
         };
         let term = Arc::new(FairMutex::new(Term::new(config, &size, listener.clone())));
+        if let Some(b) = banner {
+            let mut parser: alacritty_terminal::vte::ansi::Processor =
+                alacritty_terminal::vte::ansi::Processor::new();
+            parser.advance(&mut *term.lock(), b.as_bytes());
+        }
         let event_loop = EventLoop::new(term.clone(), listener, pty, false, false)?;
         let notifier = Notifier(event_loop.channel());
         event_loop.spawn();
-        let title = Path::new(&shell)
-            .file_name()
-            .map_or_else(|| shell.clone(), |n| n.to_string_lossy().into_owned());
+        let title = title.to_string();
         Ok(Self {
             term,
             notifier,
@@ -144,6 +169,7 @@ impl Session {
             cell,
             title,
             exited: false,
+            exit_code: None,
             cwd: cwd.to_path_buf(),
             #[cfg(unix)]
             foreground,
@@ -184,6 +210,19 @@ impl Session {
         self.notifier.on_resize(window_size(size, cell));
     }
 
+    /// Write `text` into the terminal as if the program had printed it
+    /// (e.g. "Process finished with exit code 0", D-142).
+    pub fn print(&self, text: &str) {
+        let mut parser: alacritty_terminal::vte::ansi::Processor =
+            alacritty_terminal::vte::ansi::Processor::new();
+        parser.advance(&mut *self.term.lock(), text.as_bytes());
+    }
+
+    /// Ask the program to stop: ⌃C to its foreground process group.
+    pub fn interrupt(&self) {
+        self.write(b"\x03".to_vec());
+    }
+
     /// Handle what the terminal reported. Returns whether its content
     /// changed.
     fn drain(&mut self) -> bool {
@@ -192,7 +231,21 @@ impl Session {
             match e {
                 TermEvent::Wakeup => changed = true,
                 TermEvent::Title(t) => self.title = t,
-                TermEvent::ChildExit(_) | TermEvent::Exit => self.exited = true,
+                TermEvent::ChildExit(status) => {
+                    self.exited = true;
+                    // Killed by a signal: 128 + its number, as shells and
+                    // IntelliJ report it (⌃C: 130).
+                    #[cfg(unix)]
+                    let code = {
+                        use std::os::unix::process::ExitStatusExt;
+                        status.code().or(status.signal().map(|n| 128 + n))
+                    };
+                    #[cfg(not(unix))]
+                    let code = status.code();
+                    self.exit_code = code;
+                    changed = true;
+                }
+                TermEvent::Exit => self.exited = true,
                 TermEvent::PtyWrite(s) => self.write(s.into_bytes()),
                 _ => {}
             }
@@ -1450,6 +1503,48 @@ mod tests {
         assert!(!v.wants_mouse(true), "⇧ still selects");
         assert!(v.mode().contains(TermMode::SGR_MOUSE));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A run configuration's command (D-142): it runs, exits with its code,
+    /// and a notice can be printed after it.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_runs_and_reports_its_exit_code() {
+        let mut s = Session::spawn_program(
+            &std::env::temp_dir(),
+            "/bin/sh",
+            &["-c".into(), "echo run-output; exit 3".into()],
+            "test",
+            Some("BANNER-LINE\r\n"),
+            Arc::new(|| {}),
+        )
+        .expect("spawn");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !s.exited && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            s.drain();
+        }
+        assert!(s.exited);
+        assert_eq!(s.exit_code, Some(3));
+        s.print("\r\nProcess finished with exit code 3\r\n");
+        let term = s.term.lock();
+        let grid = term.grid();
+        let text: String = (0..grid.screen_lines())
+            .map(|l| {
+                let row = &grid[Line(l as i32)];
+                (0..grid.columns())
+                    .map(|c| row[Column(c)].c)
+                    .collect::<String>()
+                    + "\n"
+            })
+            .collect();
+        assert!(text.contains("run-output"), "{text}");
+        let (b, o) = (
+            text.find("BANNER-LINE").unwrap(),
+            text.find("run-output").unwrap(),
+        );
+        assert!(b < o, "the banner comes before the program's output");
+        assert!(text.contains("Process finished with exit code 3"), "{text}");
     }
 
     /// A real shell: what it prints reaches the grid.

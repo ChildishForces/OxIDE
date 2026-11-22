@@ -1974,6 +1974,22 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - headless snapshots of a deeply nested file: five headers stacked, then unwinding as the `impl`'s and `mod`'s closing braces arrive;
   - all tests, clippy and the three verifiers.
 
+### D-142 · Run configurations, gutter run markers, the Run tool window
+- **What:** the next Phase 1 gap after the terminal: run mains and tests from the editor, as RustRover does. `docs/workbench.md` has the behaviour:
+  - green ▶ run markers in the gutter, contributed per extension by profiles (`Contributions::run_markers`);
+  - a Run tool window (⌘4) with a tab per configuration;
+  - Run (⌃R), Run Context Configuration (⌃⇧R) and Stop (⌘F2) in a new Run menu after Refactor, IntelliJ's macOS keys; ⌘R reruns inside the Run window.
+- **Runs are terminal sessions** (`Session::spawn_program`): a pty gives cargo's colours and progress bar for free, and the terminal's `file:line` links make compiler errors clickable. The command line is written into the grid before the process starts. Printing it after spawning lost a race with the program's own output. Stop sends ⌃C (a server's graceful shutdown runs); a signal death reports 128 + the signal.
+- **The Rust profile's markers** come from a line scan with brace counting, not the syntax tree: target from the file's place in its package, module path from the file path plus inline `mod`s, and tests from any `#[…test]` attribute. It's enough for rustfmt'd code. **Revisit** with the tree (or rust-analyzer's runnables, `experimental/runnables`) for macros-generated tests and odd formatting.
+- **Gutter:** an icon column after the line numbers (22 px instead of 14) holds the ▶, 4 px clear of the number, as IntelliJ's.
+- **A latent renderer bug found on the way:** `paint_line` culled glyphs by their pen position. JetBrains Mono draws the second `:` of `::` left of its pen, so when the pen fell just past a partial redraw's clip edge, the colon's ink, inside the redrawn area, was skipped. editor-spike's verifier caught it once the wider gutter shifted text onto a popup's damage edge (18–48 differing pixels, depending on the gutter width). Culling now allows a glyph's size of ink either side of the pen; the verifier is clean at gutter widths 21, 22 and 23.
+- **Verified:**
+  - unit tests: markers for `main` and for tests by full path (`routes::tests::adds`), plain functions and `main` in a module left out; a program's exit code and the banner before its output; the workbench's markers and context configuration with a made-up profile;
+  - headless runs on a fixture copy: Run Context Configuration on a test ran exactly `models::tests::adds_up` (passed, exit code 0); `cargo run` of the server, then Stop, ran its graceful shutdown with no process left;
+  - snapshots of the ▶ markers (on `mod tests`, each test, `#[tokio::main] async fn main`);
+  - all tests, clippy and the three verifiers.
+- **Not yet:** a run configurations editor (arguments, environment), Debug, a test tree with results (IntelliJ's test runner UI), pinned tabs, markers for files without a profile.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

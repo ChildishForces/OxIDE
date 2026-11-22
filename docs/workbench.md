@@ -63,6 +63,7 @@ The IDE frame, built on `kit` (D-074). It never names a language: tool windows, 
 | `ide.findInPath` (Find in Files, Edit menu) | ⇧⌘F |
 | `editor.reformatCode` (Reformat Code, Code menu) | ⌥⌘L |
 | `toolwindow.terminal` (Terminal) / `terminal.newSession` | ⌥F12 / ⌘T |
+| `run.run` / `run.runContext` / `run.stop` (Run menu); `toolwindow.run` | ⌃R / ⌃⇧R / ⌘F2; ⌘4 |
 | `editor.findNext` / `editor.findPrevious` | ⌘G, F3 / ⇧⌘G, ⇧F3 |
 | `toolwindow.find` (Find tool window) | ⌘3 |
 
@@ -167,6 +168,13 @@ The Terminal tool window (bottom, ⌥F12; `terminal.rs`, over the `oxide-termina
 - **Mouse:** drag to select (double-click words, triple-click lines); the wheel scrolls the scrollback, or sends arrows to full-screen programs (less, vim) on the alternate screen. Programs that ask for the mouse (vim's `mouse=a`, htop) get clicks, drags, motion and the wheel as SGR or legacy reports; ⇧ still selects (D-135).
 - **Links** (D-135): ⌘ over a link underlines it and shows a pointing hand, ⌘-click opens it. Programs' OSC 8 hyperlinks first, then URLs in the text (`http(s)://`, `file://`), then file paths that exist relative to the shell's start folder (or absolute), with `:line[:col]` as compilers print them, opened in the editor at that place.
 - **Rows** use the font's own line height (ascent + descent), so box drawing joins up; every row's baseline sits at the same place even when fallback glyphs (a prompt's Nerd Font icons) would make it taller, and each row is clipped to its cell. The caret blinks while focused (timed redraws of its cell; output and typing restart it).
+
+## Run configurations (D-142)
+
+- **Run markers:** profiles contribute `run_markers` per file extension: for a file's path and text, the lines that can be run and a `RunConfig` for each (name, program, arguments, folder). The workbench recomputes them when an editor's text changes and shows a green ▶ (IntelliJ's gutter run icon) in the gutter's icon column after the line numbers (`EditorView::set_gutter_markers`); a click runs it.
+- **The Rust profile** (`oxide-profile-rust/src/run.rs`): `fn main` in a binary or example → `cargo run --package P --bin B` (`--example E`); a `#[test]` (any `#[…test]` attribute, e.g. `#[tokio::test]`) → `cargo test --package P --lib|--bin B|--test T -- module::path::name --exact`; a `mod` holding tests → its tests (no `--exact`). The target comes from where the file sits in its package; the module path from the file's place under `src/` plus inline `mod` blocks (a line scan with brace counting). Commands run in the package's folder.
+- **The Run tool window** (bottom, ⌘4; `run.rs`): a small tab per configuration, in the title row. Each run is a terminal session running the command (`Session::spawn_program`), so output keeps colours and progress bars and `file:line` links open in the editor. The command line is printed first, dimmed; a tab spins while its process runs; when it ends, "Process finished with exit code N" (128 + the signal when killed: ⌃C is 130), and the tab stays. Running a configuration again reuses its tab, stopping the old process.
+- **Actions:** Run ▸ Run (⌃R) runs the last configuration (else the context one); Run ▸ Run Context Configuration (⌃⇧R) runs the ▶ at or above the caret; Run ▸ Stop (⌘F2) sends ⌃C to the shown run (else any running one); ⌘R in the Run window reruns, as in IntelliJ.
 
 ## Sticky headers (D-141)
 

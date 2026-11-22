@@ -133,6 +133,8 @@ Only left-to-right text is supported for now.
 
 ### 3.2 Painting a line (`TextSystem::paint_line`)
 
+Glyphs wholly outside the current clip are skipped, allowing a glyph's size of ink on either side of its pen: some draw left of their pen (JetBrains Mono's `::` alternates), and a glyph culled by its pen alone left a missing colon in partial redraws (D-142).
+
 Painting is where glyphs become sprites. For each glyph:
 
 1. **Position.** `x = origin.x * scale + glyph.x`. The line's y origin is rounded to a whole physical pixel, so baselines are crisp, and each glyph's own y offset is rounded too.

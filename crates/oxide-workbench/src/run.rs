@@ -1,0 +1,319 @@
+//! The Run tool window (⌘4, D-142): run configurations' output, a tab per
+//! configuration, as IntelliJ's. Each run is a terminal session running
+//! the command instead of a shell (`Session::spawn_program`), so output
+//! keeps its colours and progress bars, and `file:line` links work. A tab
+//! spins while its process runs; when it ends, "Process finished with exit
+//! code N" is printed and the tab stays. Running a configuration again
+//! reuses its tab (the old process, if still running, is stopped).
+//!
+//! What can be run comes from profiles (`Contributions::run_markers`): the
+//! gutter's ▶, Run ▸ Run Context Configuration (⌃⇧R) at the caret, and Run
+//! ▸ Run (⌃R) for the last one. Stop is ⌘F2; ⌘R in the Run window reruns.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::Arc;
+
+use oxide_terminal::{Session, TerminalView};
+use oxide_ui::Waker;
+use oxide_ui::kit::taffy::{Dimension, FlexDirection, LengthPercentageAuto, Style};
+use oxide_ui::kit::widgets::{Panel, TabBar, TabItem};
+use oxide_ui::kit::{Action, WidgetId, WidgetTree};
+
+use crate::editors::TabRequest;
+use crate::profile::RunConfig;
+use crate::{Anchor, ToolWindow, WorkbenchHandle};
+
+/// Run ▸ Run: the last configuration again (IntelliJ's `Run`, ⌃R).
+pub const RUN: Action = Action::new("run.run");
+/// Run ▸ Run Context Configuration: the ▶ at or above the caret (⌃⇧R).
+pub const RUN_CONTEXT: Action = Action::new("run.runContext");
+/// Run ▸ Stop (⌘F2).
+pub const STOP: Action = Action::new("run.stop");
+
+struct RunTab {
+    view: WidgetId,
+    config: RunConfig,
+    /// The "Process finished" line has been printed.
+    reported: bool,
+}
+
+/// What `sync` asks of the workbench.
+#[derive(Default)]
+pub struct Outcome {
+    /// Show the Run tool window (a run started).
+    pub show: bool,
+    pub notice: Option<String>,
+}
+
+#[derive(Default)]
+pub struct Run {
+    /// The tab bar and the deck of outputs, once built.
+    ids: Rc<Cell<Option<(WidgetId, WidgetId)>>>,
+    requests: Rc<RefCell<Vec<TabRequest>>>,
+    handle: Rc<RefCell<Option<WorkbenchHandle>>>,
+    tabs: Vec<RunTab>,
+    selected: Option<usize>,
+    /// Asked to start, waiting for the next `sync` (it needs the waker).
+    pending: Vec<RunConfig>,
+    /// The last configuration run (⌃R).
+    pub last: Option<RunConfig>,
+    shown_running: Vec<bool>,
+}
+
+impl Run {
+    /// The Run tool window (bottom, ⌘4).
+    pub fn tool_window(&self) -> ToolWindow {
+        let (ids, requests, handle) =
+            (self.ids.clone(), self.requests.clone(), self.handle.clone());
+        let bar_cell: Rc<Cell<Option<WidgetId>>> = Rc::default();
+        let bar_for_content = bar_cell.clone();
+        ToolWindow {
+            id: "run".into(),
+            title: "Run".into(),
+            anchor: Anchor::Bottom,
+            icon: Some(oxide_ui::icons::tool_window_run().clone()),
+            stripe_label: "▶".into(),
+            keys: Some("cmd+4".into()),
+            open: false,
+            title_accessory: Some(Box::new(move |tree: &mut WidgetTree, _| {
+                let (sel, close) = (requests.clone(), requests.clone());
+                let bar = tree.add(
+                    TabBar::new()
+                        .inline()
+                        .small()
+                        .on_select(move |_, i| sel.borrow_mut().push(TabRequest::Select(i)))
+                        .on_close(move |_, i| close.borrow_mut().push(TabRequest::Close(i))),
+                );
+                bar_cell.set(Some(bar));
+                bar
+            })),
+            content: Box::new(move |tree: &mut WidgetTree, wb| {
+                *handle.borrow_mut() = Some(wb.clone());
+                let deck = tree.add(Panel::new(Style {
+                    flex_direction: FlexDirection::Column,
+                    flex_grow: 1.0,
+                    min_size: oxide_ui::kit::taffy::Size {
+                        width: LengthPercentageAuto::length(0.0),
+                        height: LengthPercentageAuto::length(0.0),
+                    },
+                    size: oxide_ui::kit::taffy::Size {
+                        width: Dimension::percent(1.0),
+                        height: Dimension::auto(),
+                    },
+                    ..Default::default()
+                }));
+                if let Some(bar) = bar_for_content.get() {
+                    ids.set(Some((bar, deck)));
+                }
+                deck
+            }),
+        }
+    }
+
+    /// Run `config` on the next `sync`.
+    pub fn start(&mut self, config: RunConfig) {
+        self.last = Some(config.clone());
+        self.pending.push(config);
+    }
+
+    /// ⌘R in the Run window: the shown tab's configuration again.
+    pub fn rerun_current(&mut self) {
+        if let Some(c) = self
+            .selected
+            .and_then(|i| self.tabs.get(i))
+            .map(|t| t.config.clone())
+        {
+            self.start(c);
+        }
+    }
+
+    /// ⌘F2: interrupt the shown tab's process (⌃C), else any running one.
+    pub fn stop(&self, tree: &mut WidgetTree) -> bool {
+        let order = self.selected.into_iter().chain(0..self.tabs.len());
+        for i in order {
+            if let Some(v) = self
+                .tabs
+                .get(i)
+                .and_then(|t| tree.get_mut_quiet::<TerminalView>(t.view))
+                && !v.session.exited
+            {
+                v.session.interrupt();
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Is anything running (Stop is enabled)?
+    pub fn running(&self) -> bool {
+        self.shown_running.iter().any(|r| *r)
+    }
+
+    /// Is `id` in a run's output (the focus is in the Run window)?
+    pub fn contains(&self, tree: &WidgetTree, id: WidgetId) -> bool {
+        self.ids
+            .get()
+            .is_some_and(|(_, deck)| tree.is_descendant_or_self(id, deck))
+    }
+
+    /// Each frame and wake: start what was asked for, handle tab clicks,
+    /// take output, and report processes that ended.
+    pub fn sync(&mut self, tree: &mut WidgetTree, waker: Option<&Waker>) -> Outcome {
+        let mut out = Outcome::default();
+        let Some((bar, deck)) = self.ids.get() else {
+            return out;
+        };
+        if let Some(w) = waker {
+            for config in std::mem::take(&mut self.pending) {
+                let w = w.clone();
+                // The command line first, dimmed, as IntelliJ shows it.
+                let banner = format!(
+                    "\x1b[90m{} {}\x1b[0m\r\n",
+                    config.program,
+                    config.args.join(" ")
+                );
+                let session = match Session::spawn_program(
+                    &config.cwd,
+                    &config.program,
+                    &config.args,
+                    &config.name,
+                    Some(&banner),
+                    Arc::new(move || w.wake()),
+                ) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        out.notice = Some(format!("Can't run {}: {e}", config.program));
+                        continue;
+                    }
+                };
+                let h = self.handle.borrow().clone();
+                let view = TerminalView::new(session).on_open_file(move |path, at| {
+                    if let Some(h) = &h {
+                        match at {
+                            Some((l, c)) => {
+                                h.open_at(path, (l.saturating_sub(1), c.saturating_sub(1)))
+                            }
+                            None => h.open(path),
+                        }
+                    }
+                });
+                let view = tree.add_child(deck, view);
+                // Running again reuses the configuration's tab (dropping
+                // the old session stops its process).
+                let i = match self.tabs.iter().position(|t| t.config.name == config.name) {
+                    Some(i) => {
+                        tree.remove(self.tabs[i].view);
+                        self.tabs[i] = RunTab {
+                            view,
+                            config,
+                            reported: false,
+                        };
+                        i
+                    }
+                    None => {
+                        self.tabs.push(RunTab {
+                            view,
+                            config,
+                            reported: false,
+                        });
+                        self.tabs.len() - 1
+                    }
+                };
+                self.select(tree, bar, i);
+                self.refresh(tree, bar);
+                out.show = true;
+            }
+        }
+        let requests: Vec<TabRequest> = self.requests.borrow_mut().drain(..).collect();
+        for r in requests {
+            match r {
+                TabRequest::Select(i) => self.select(tree, bar, i),
+                TabRequest::Close(i) if i < self.tabs.len() => {
+                    let t = self.tabs.remove(i);
+                    tree.remove(t.view);
+                    let next = match self.selected {
+                        Some(s) if s > i => Some(s - 1),
+                        Some(s) if s == i => {
+                            (!self.tabs.is_empty()).then(|| i.min(self.tabs.len() - 1))
+                        }
+                        s => s,
+                    };
+                    self.selected = None;
+                    if let Some(n) = next {
+                        self.select(tree, bar, n);
+                    }
+                    self.refresh(tree, bar);
+                }
+                TabRequest::Close(_) => {}
+            }
+        }
+        // Output, and processes that ended.
+        for t in &mut self.tabs {
+            let Some(v) = tree.get_mut_quiet::<TerminalView>(t.view) else {
+                continue;
+            };
+            let mut rects = v.poll();
+            if v.session.exited && !t.reported {
+                t.reported = true;
+                let line = match v.session.exit_code {
+                    Some(code) => format!("Process finished with exit code {code}"),
+                    None => "Process finished (stopped)".to_string(),
+                };
+                v.session.print(&format!("\r\n\x1b[90m{line}\x1b[0m\r\n"));
+                rects.push(tree.frame(t.view));
+            }
+            for r in rects {
+                tree.invalidate(r);
+            }
+        }
+        if self.running_now(tree) != self.shown_running {
+            self.refresh(tree, bar);
+        }
+        out
+    }
+
+    fn running_now(&self, tree: &mut WidgetTree) -> Vec<bool> {
+        self.tabs
+            .iter()
+            .map(|t| {
+                tree.get_mut_quiet::<TerminalView>(t.view)
+                    .is_some_and(|v| !v.session.exited)
+            })
+            .collect()
+    }
+
+    fn select(&mut self, tree: &mut WidgetTree, bar: WidgetId, i: usize) {
+        if i >= self.tabs.len() {
+            return;
+        }
+        for (j, t) in self.tabs.iter().enumerate() {
+            tree.set_hidden(t.view, j != i);
+        }
+        self.selected = Some(i);
+        if let Some(b) = tree.get_mut_quiet::<TabBar>(bar) {
+            for r in b.set_selected(Some(i)) {
+                tree.invalidate(r);
+            }
+        }
+    }
+
+    fn refresh(&mut self, tree: &mut WidgetTree, bar: WidgetId) {
+        let running = self.running_now(tree);
+        let items: Vec<TabItem> = self
+            .tabs
+            .iter()
+            .zip(&running)
+            .map(|(t, r)| TabItem {
+                title: t.config.name.clone(),
+                working: *r,
+                ..Default::default()
+            })
+            .collect();
+        self.shown_running = running;
+        if let Some(b) = tree.get_mut::<TabBar>(bar) {
+            b.set_tabs(items, self.selected);
+        }
+        tree.set_needs_layout();
+    }
+}

@@ -87,7 +87,32 @@ pub struct Contributions {
     /// File icons (D-112): the language's source files and well-known
     /// project files, ahead of the platform's generic ones.
     pub file_icons: Vec<FileIcon>,
+    /// Run markers (D-142): for files with these extensions, the places
+    /// that can be run (a `main`, a test) and what runs.
+    pub run_markers: Vec<(Vec<&'static str>, RunMarkers)>,
 }
+
+/// A command to run: a run configuration (D-142).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunConfig {
+    /// Shown on its Run tab, e.g. "Test parses_metadata".
+    pub name: String,
+    pub program: String,
+    pub args: Vec<String>,
+    /// The folder it runs in.
+    pub cwd: PathBuf,
+}
+
+/// A line that can be run (a ▶ in the gutter) and what runs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunMarker {
+    /// 0-based.
+    pub line: usize,
+    pub config: RunConfig,
+}
+
+/// Finds a file's run markers from its path and text.
+pub type RunMarkers = Box<dyn Fn(&Path, &str) -> Vec<RunMarker>>;
 
 /// An icon for files with these exact names or extensions.
 #[derive(Clone)]
@@ -216,6 +241,7 @@ pub fn activate(
         all.tasks.extend(c.tasks);
         all.excluded_dirs.extend(c.excluded_dirs);
         all.file_icons.extend(c.file_icons);
+        all.run_markers.extend(c.run_markers);
     }
     (ids, all)
 }

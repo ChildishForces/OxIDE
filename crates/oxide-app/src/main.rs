@@ -100,6 +100,7 @@ fn main() {
     wb.set_language_servers(contributions.language_servers);
     wb.set_excluded(excluded);
     wb.set_file_icons(file_icons);
+    wb.set_run_markers(std::mem::take(&mut contributions.run_markers));
     wb.set_grammars(contributions.grammars);
     wb.profiles = active;
     // Headless snapshots leave the remembered state alone, unless pointed

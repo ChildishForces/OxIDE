@@ -8,6 +8,7 @@
 //!   start and on demand (Sync Cargo Project).
 
 pub mod highlight;
+pub mod run;
 
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -84,6 +85,8 @@ impl LanguageProfile for RustProfile {
             // Cargo's build output.
             excluded_dirs: vec!["target"],
             // intellij-rust's New UI icons (MIT; see icons/README.md).
+            // ▶ in the gutter on mains and tests (D-142).
+            run_markers: vec![(vec!["rs"], Box::new(run::markers))],
             file_icons: vec![
                 FileIcon {
                     names: vec!["Cargo.toml"],

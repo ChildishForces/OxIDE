@@ -30,6 +30,7 @@ mod params;
 mod problems;
 pub mod profile;
 mod rename;
+mod run;
 mod search;
 mod semantic;
 mod services;
@@ -255,6 +256,11 @@ pub struct Workbench {
     problems: problems::Problems,
     /// The Terminal tool window's sessions (D-129).
     terminal: terminal::Terminal,
+    /// The Run tool window, and profiles' run markers with each editor's
+    /// (for its text version) (D-142).
+    run: run::Run,
+    run_markers: Vec<(Vec<&'static str>, profile::RunMarkers)>,
+    markers: std::collections::HashMap<WidgetId, (u64, Vec<profile::RunMarker>)>,
     /// The find bar (D-115).
     find: find::Find,
     /// Find in Files (D-116).
@@ -487,6 +493,8 @@ impl Workbench {
         tool_windows.push(usages.tool_window());
         let terminal = terminal::Terminal::default();
         tool_windows.push(terminal.tool_window());
+        let run = run::Run::default();
+        tool_windows.push(run.tool_window());
         let mut registered = Vec::new();
         let stripe_clicked: Rc<std::cell::Cell<bool>> = Rc::default();
         let mut bottom_buttons = Vec::new();
@@ -628,6 +636,9 @@ impl Workbench {
             usages_for: None,
             problems,
             terminal,
+            run,
+            run_markers: Vec::new(),
+            markers: std::collections::HashMap::new(),
             find: find::Find::default(),
             find_in_files: find_in_files::FindInFiles::default(),
             persist: true,
@@ -907,6 +918,87 @@ impl Workbench {
     ) {
         self.profile_actions.extend(actions);
         self.tasks.extend(tasks.into_iter().map(|t| (t, None)));
+    }
+
+    /// Profiles' run markers (D-142).
+    pub fn set_run_markers(&mut self, markers: Vec<(Vec<&'static str>, profile::RunMarkers)>) {
+        self.run_markers = markers;
+    }
+
+    /// Run markers in open editors (recomputed when their text changes),
+    /// clicks on them, and the Run window's runs (D-142).
+    fn run_runs(&mut self, tree: &mut WidgetTree) {
+        if !self.run_markers.is_empty() {
+            let docs = self.all_docs();
+            self.markers.retain(|e, _| docs.iter().any(|(d, _)| d == e));
+            for (editor, path) in &docs {
+                let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+                let Some((_, find)) = self
+                    .run_markers
+                    .iter()
+                    .find(|(exts, _)| exts.contains(&ext))
+                else {
+                    continue;
+                };
+                let Some(e) = tree.get_mut_quiet::<EditorView>(*editor) else {
+                    continue;
+                };
+                let version = e.buffer.version();
+                if self.markers.get(editor).is_some_and(|(v, _)| *v == version) {
+                    continue;
+                }
+                let found = find(path, &e.buffer.text());
+                let icon = oxide_ui::icons::gutter_run().clone();
+                let rects =
+                    e.set_gutter_markers(found.iter().map(|m| (m.line, icon.clone())).collect());
+                self.markers.insert(*editor, (version, found));
+                for r in rects {
+                    tree.invalidate(r);
+                }
+            }
+            // ▶ clicked: run it.
+            for (editor, _) in &docs {
+                let clicks = tree
+                    .get_mut_quiet::<EditorView>(*editor)
+                    .map(|e| e.take_marker_clicks())
+                    .unwrap_or_default();
+                for line in clicks {
+                    if let Some(m) = self
+                        .markers
+                        .get(editor)
+                        .and_then(|(_, ms)| ms.iter().find(|m| m.line == line))
+                    {
+                        self.run.start(m.config.clone());
+                    }
+                }
+            }
+        }
+        let out = self.run.sync(tree, self.waker.as_ref());
+        if out.show {
+            let tw = Action(format!("toolwindow.{}", "run").into());
+            if let Some((a, w)) = self.find_tool_window(&tw)
+                && !(self.areas[a].shown == Some(w) && is_pane_visible(tree, self.areas[a].split))
+            {
+                self.show_tool_window(tree, &tw, false);
+            }
+        }
+        if let Some(n) = out.notice {
+            self.notice = Some(n);
+        }
+    }
+
+    /// The run marker at the caret's line or the nearest above it in the
+    /// active editor (Run Context Configuration).
+    fn context_marker(&self, tree: &mut WidgetTree) -> Option<profile::RunConfig> {
+        let editor = self.editors.active()?.editor;
+        let caret = tree
+            .get_mut_quiet::<EditorView>(editor)
+            .map(|e| e.buffer.char_to_line_col(e.buffer.caret()).0)?;
+        let (_, ms) = self.markers.get(&editor)?;
+        ms.iter()
+            .rev()
+            .find(|m| m.line <= caret)
+            .map(|m| m.config.clone())
     }
 
     /// Profiles' file icons (D-112), for editor tabs too (D-131).
@@ -1688,6 +1780,13 @@ impl Workbench {
         for (keys, action, title) in [
             ("cmd+w", CLOSE_TAB, "Close Tab"),
             ("cmd+t", terminal::NEW_SESSION, "New Terminal Session"),
+            ("ctrl+r", run::RUN, "Run"),
+            (
+                "ctrl+shift+r",
+                run::RUN_CONTEXT,
+                "Run Context Configuration",
+            ),
+            ("cmd+f2", run::STOP, "Stop"),
             ("ctrl+right", NEXT_TAB, "Select Next Tab"),
             ("cmd+shift+]", NEXT_TAB, "Select Next Tab"),
             ("ctrl+left", PREVIOUS_TAB, "Select Previous Tab"),
@@ -1716,6 +1815,26 @@ impl Workbench {
             }
         }
         if let Some(bar) = menu {
+            // A Run menu, after Refactor (D-142).
+            if !bar.menus.iter().any(|m| m.title == "Run") {
+                let at = bar
+                    .menus
+                    .iter()
+                    .position(|m| m.title == "Refactor")
+                    .map_or(bar.menus.len(), |i| i + 1);
+                bar.menus.insert(
+                    at,
+                    oxide_ui::kit::Menu::new(
+                        "Run",
+                        vec![
+                            MenuItem::Action(run::RUN),
+                            MenuItem::Action(run::RUN_CONTEXT),
+                            MenuItem::Separator,
+                            MenuItem::Action(run::STOP),
+                        ],
+                    ),
+                );
+            }
             // View › Tool Windows lists every tool window.
             for m in &mut bar.menus {
                 if m.title != "View" {
@@ -1999,6 +2118,25 @@ impl Workbench {
         {
             // ⌘W in the terminal closes its session.
             self.terminal.close_current();
+        } else if *action == actions::REPLACE
+            && tree.focused().is_some_and(|f| self.run.contains(tree, f))
+        {
+            // ⌘R in the Run window: run it again (IntelliJ's Rerun).
+            self.run.rerun_current();
+        } else if *action == run::RUN {
+            match self.run.last.clone().or_else(|| self.context_marker(tree)) {
+                Some(c) => self.run.start(c),
+                None => self.notice = Some("Nothing to run here".into()),
+            }
+        } else if *action == run::RUN_CONTEXT {
+            match self.context_marker(tree) {
+                Some(c) => self.run.start(c),
+                None => self.notice = Some("Nothing to run at the caret".into()),
+            }
+        } else if *action == run::STOP {
+            if !self.run.stop(tree) {
+                self.notice = Some("Nothing is running".into());
+            }
         } else if *action == terminal::NEW_SESSION {
             self.terminal.request_new();
             let tw = Action(format!("toolwindow.{}", "terminal").into());
@@ -2106,6 +2244,8 @@ impl WindowDelegate for Workbench {
 
     fn validate_action(&self, action: &Action) -> bool {
         *action == terminal::NEW_SESSION
+            || [run::RUN, run::RUN_CONTEXT].contains(action)
+            || (*action == run::STOP && self.run.running())
             || self.find_tool_window(action).is_some()
             || self.profile_actions.iter().any(|(a, _, _)| a == action)
             || [
@@ -2215,6 +2355,7 @@ impl WindowDelegate for Workbench {
         self.run_find_in_files(tree);
         self.run_conflicts(tree);
         self.run_terminal(tree);
+        self.run_runs(tree);
         // The find bar searches the shown editor of the group it's in.
         if self.find.is_open() {
             let editor = self.editors.active().map(|d| d.editor);
@@ -2289,6 +2430,7 @@ impl WindowDelegate for Workbench {
     fn wake(&mut self, tree: &mut WidgetTree, _cx: &mut Cx) {
         self.run_tasks(tree, None);
         self.run_terminal(tree);
+        self.run_runs(tree);
         self.run_watch(tree);
         self.analysis.poll(tree);
         self.apply_semantic(tree);
@@ -2563,6 +2705,38 @@ mod tests {
         let title = tree.frame(tree.children(header)[0]);
         assert!(a.y >= h.y && a.y + a.h <= h.y + h.h, "on the header's row");
         assert!(a.x >= title.x + title.w, "after the title");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Run markers (D-142): computed for open files of the profile's
+    /// extensions; Run Context Configuration takes the one at or above the
+    /// caret.
+    #[test]
+    fn run_markers_and_the_context_configuration() {
+        let (mut tree, mut wb, dir) = bench();
+        let config = profile::RunConfig {
+            name: "Run alpha".into(),
+            program: "/bin/echo".into(),
+            args: vec!["hi".into()],
+            cwd: dir.clone(),
+        };
+        let c = config.clone();
+        wb.set_run_markers(vec![(
+            vec!["txt"],
+            Box::new(move |_, _| {
+                vec![profile::RunMarker {
+                    line: 0,
+                    config: c.clone(),
+                }]
+            }),
+        )]);
+        wb.open(&mut tree, &dir.join("a.txt")).unwrap();
+        wb.run_runs(&mut tree);
+        let editor = wb.editors.docs[0].editor;
+        assert_eq!(wb.markers[&editor].1.len(), 1);
+        assert_eq!(wb.context_marker(&mut tree), Some(config.clone()));
+        perform(&mut wb, &mut tree, &run::RUN_CONTEXT);
+        assert_eq!(wb.run.last, Some(config));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

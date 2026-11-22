@@ -601,7 +601,12 @@ impl TextSystem {
         }
         for g in &line.glyphs {
             let x = ox + g.x;
-            if x > clip_px.x + clip_px.w || x + g.size_px * 2.0 < clip_px.x {
+            // Skip glyphs wholly outside the clip, allowing for ink on
+            // either side of the pen: a contextual alternate (JetBrains
+            // Mono's second `:` of `::`) draws left of its pen, and was
+            // skipped when its pen was just past a partial redraw's edge
+            // though its ink was inside (D-142).
+            if x - g.size_px > clip_px.x + clip_px.w || x + g.size_px * 2.0 < clip_px.x {
                 continue;
             }
             let x_floor = x.floor();

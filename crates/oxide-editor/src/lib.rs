@@ -69,12 +69,20 @@ pub trait LineStyles {
     ) -> Vec<Vec<(Range<usize>, SpanStyle)>>;
 }
 
+fn contains(r: &Rect, p: (f32, f32)) -> bool {
+    p.0 >= r.x && p.0 < r.x + r.w && p.1 >= r.y && p.1 < r.y + r.h
+}
+
 /// The blocks around a line, for sticky headers (D-141): each as (first
 /// line, last line), outermost first. The syntax layer implements it from
 /// the profile's scope kinds.
 pub trait Scopes {
     fn scopes_at(&self, rope: &ropey::Rope, line: usize) -> Vec<(usize, usize)>;
 }
+
+/// The gutter after the line numbers: room for an icon (a run marker,
+/// D-142) 4 px clear of the number, as IntelliJ's icon column.
+const NUMBER_RIGHT: f32 = 22.0;
 
 /// At most this many sticky headers (RustRover's default).
 const MAX_STICKY: usize = 5;
@@ -114,6 +122,10 @@ pub struct EditorView {
     /// (line, top relative to the view).
     scopes: Option<std::rc::Rc<dyn Scopes>>,
     sticky_drawn: Vec<(usize, f32)>,
+    /// Gutter icons by line (run markers, D-142), and clicks on them not
+    /// yet taken by the owner.
+    markers: Vec<(usize, oxide_render::Icon)>,
+    marker_clicks: Vec<usize>,
     style: TextStyle,
     pub scroll_y: f32,
     pub scroll_x: f32,
@@ -275,6 +287,41 @@ impl EditorView {
             .collect()
     }
 
+    /// Set the gutter icons (line, icon), e.g. run markers (D-142).
+    /// Returns the rows to repaint (those whose icon changed).
+    pub fn set_gutter_markers(&mut self, markers: Vec<(usize, oxide_render::Icon)>) -> Vec<Rect> {
+        if markers == self.markers {
+            return Vec::new();
+        }
+        let mut lines: Vec<usize> = self
+            .markers
+            .iter()
+            .chain(&markers)
+            .map(|(l, _)| *l)
+            .collect();
+        lines.sort_unstable();
+        lines.dedup();
+        self.markers = markers;
+        lines
+            .into_iter()
+            .map(|l| self.row_rect(l))
+            .filter(|r| r.h > 0.0)
+            .collect()
+    }
+
+    /// The gutter icons clicked since the last call: their lines.
+    pub fn take_marker_clicks(&mut self) -> Vec<usize> {
+        std::mem::take(&mut self.marker_clicks)
+    }
+
+    /// The gutter icon's rect on a line (window px): the space between the
+    /// line number and the text.
+    fn marker_rect(&self, line: usize) -> Rect {
+        let y = self.bounds.y + line as f32 * LINE_HEIGHT - self.scroll_y;
+        let x = self.bounds.x + self.gutter_width() - NUMBER_RIGHT + 4.0;
+        Rect::new(x, y + (LINE_HEIGHT - 14.0) / 2.0, 14.0, 14.0)
+    }
+
     /// The lines shown as sticky headers now (D-141), outermost first.
     pub fn sticky_lines(&self) -> Vec<usize> {
         self.sticky().into_iter().map(|(l, _)| l).collect()
@@ -314,6 +361,8 @@ impl EditorView {
             line_spans: HashMap::new(),
             styles: None,
             scopes: None,
+            markers: Vec::new(),
+            marker_clicks: Vec::new(),
             sticky_drawn: Vec::new(),
             center_caret: false,
             link: None,
@@ -585,7 +634,7 @@ impl EditorView {
 
     fn gutter_width(&self) -> f32 {
         let digits = self.buffer.line_count().to_string().len().max(3) as f32;
-        digits * self.char_w + 28.0
+        digits * self.char_w + 14.0 + NUMBER_RIGHT
     }
 
     fn text_x(&self) -> f32 {
@@ -1393,7 +1442,7 @@ impl EditorView {
                 cx.text
                     .shape_line(&(line + 1).to_string(), &[], theme::LINE_NUMBER, style, s)
             });
-            let nx = b.x + gutter - 14.0 - num.width / s;
+            let nx = b.x + gutter - NUMBER_RIGHT - num.width / s;
             cx.text.paint_line(cx.scene, num, (nx, y));
             cx.scene.push_clip(self.text_rect());
             let disp = self.display(line);
@@ -1570,8 +1619,15 @@ impl Widget for EditorView {
                 cx.text
                     .shape_line(&(line + 1).to_string(), &[], theme::LINE_NUMBER, style, s)
             });
-            let nx = bounds.x + gutter - 14.0 - num.width / s;
+            let nx = bounds.x + gutter - NUMBER_RIGHT - num.width / s;
             cx.text.paint_line(cx.scene, num, (nx, y));
+            // A gutter icon (a run marker), after the number.
+            if let Some((_, icon)) = self.markers.iter().find(|(l, _)| *l == line) {
+                let icon = icon.clone();
+                let r = self.marker_rect(line);
+                let at = ((r.x * s).round() / s, (r.y * s).round() / s);
+                cx.text.paint_icon(cx.scene, &icon, at, 14.0, 1.0);
+            }
 
             cx.scene.push_clip(text_clip);
             let line_start = self.buffer.rope().line_to_char(line);
@@ -1876,6 +1932,25 @@ impl Widget for EditorView {
                     self.scroll_by(*dx, 0.0);
                     self.momentum.wheel(*dy);
                     cx.request_animation();
+                }
+                true
+            }
+            Event::MouseDown { pos, .. }
+                if self.sticky_at(*pos).is_none()
+                    && self
+                        .markers
+                        .iter()
+                        .any(|(l, _)| contains(&self.marker_rect(*l), *pos)) =>
+            {
+                // A gutter icon: the owner acts on it (runs it, D-142).
+                if let Some((l, _)) = self
+                    .markers
+                    .iter()
+                    .find(|(l, _)| contains(&self.marker_rect(*l), *pos))
+                {
+                    self.marker_clicks.push(*l);
+                    // A frame, so the owner sees the click.
+                    cx.set_needs_display_in(self.marker_rect(*l));
                 }
                 true
             }
