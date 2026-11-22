@@ -95,6 +95,40 @@ pub struct CompletionItem {
     pub resolve: Option<Value>,
 }
 
+/// An inlay hint: a label shown at a position.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InlayHint {
+    pub position: Position,
+    /// The label's parts joined.
+    pub label: String,
+    /// 1 = type, 2 = parameter.
+    pub kind: Option<u32>,
+    pub padding_left: bool,
+    pub padding_right: bool,
+}
+
+/// Decode a `textDocument/inlayHint` result.
+pub fn inlay_hints(v: &Value) -> Vec<InlayHint> {
+    v.as_array().map_or_else(Vec::new, |a| {
+        a.iter()
+            .map(|h| InlayHint {
+                position: position(&h["position"]),
+                label: match &h["label"] {
+                    Value::String(s) => s.clone(),
+                    Value::Array(parts) => {
+                        parts.iter().filter_map(|p| p["value"].as_str()).collect()
+                    }
+                    _ => String::new(),
+                },
+                kind: h["kind"].as_u64().map(|k| k as u32),
+                padding_left: h["paddingLeft"].as_bool().unwrap_or(false),
+                padding_right: h["paddingRight"].as_bool().unwrap_or(false),
+            })
+            .filter(|h| !h.label.is_empty())
+            .collect()
+    })
+}
+
 /// One change of a [`WorkspaceEdit`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum FileChange {
@@ -459,6 +493,17 @@ pub enum LspEvent {
         id: RequestId,
         action: Option<CodeAction>,
     },
+    /// Inlay hints for `uri` at document `version`, for lines `lines`
+    /// (the result of [`LspClient::inlay_hints`]).
+    InlayHints {
+        uri: String,
+        version: i64,
+        lines: (u32, u32),
+        hints: Vec<InlayHint>,
+    },
+    /// The server asked us to fetch inlay hints again
+    /// (`workspace/inlayHint/refresh`, e.g. after indexing).
+    InlayHintsRefresh,
     /// The result of [`LspClient::prepare_rename`]: what can be renamed
     /// there (its range, and the text to start from), or nothing.
     PrepareRename {
@@ -503,6 +548,12 @@ enum Pending {
     ResolveCodeAction,
     PrepareRename,
     Rename,
+    /// Inlay hints for `uri` at `version`, lines `lines`.
+    InlayHints {
+        uri_index: usize,
+        version: i64,
+        lines: (u32, u32),
+    },
     Ignore,
 }
 
@@ -785,6 +836,7 @@ impl LspClient {
                         "symbol": { "dynamicRegistration": false },
                         "diagnostics": { "refreshSupport": true },
                         "semanticTokens": { "refreshSupport": true },
+                        "inlayHint": { "refreshSupport": true },
                         // Code actions' edits: versioned, across files,
                         // creating files; all or nothing.
                         "workspaceEdit": {
@@ -839,6 +891,7 @@ impl LspClient {
                             "resolveSupport": { "properties": ["edit"] },
                         },
                         "rename": { "prepareSupport": true },
+                        "inlayHint": { "dynamicRegistration": false },
                         "implementation": { "linkSupport": true },
                         "typeDefinition": { "linkSupport": true },
                         // Whole-document tokens, layered over tree-sitter
@@ -957,6 +1010,34 @@ impl LspClient {
         self.send(json!({
             "jsonrpc": "2.0", "id": id, "method": "textDocument/semanticTokens/full",
             "params": { "textDocument": { "uri": uri } },
+        }));
+        id
+    }
+
+    /// Inlay hints between `start` and `end` (line, UTF-16 column; inside
+    /// the document: rust-analyzer refuses positions past its end) of
+    /// `uri` at document `version`. Answered as [`LspEvent::InlayHints`]
+    /// with `lines` = (start line, end line).
+    pub fn inlay_hints(
+        &self,
+        uri: &str,
+        version: i64,
+        start: (u32, u32),
+        end: (u32, u32),
+    ) -> RequestId {
+        let uri_index = self.uri_index(uri);
+        let lines = (start.0, end.0);
+        let id = self.next_id(Pending::InlayHints {
+            uri_index,
+            version,
+            lines,
+        });
+        self.send(json!({
+            "jsonrpc": "2.0", "id": id, "method": "textDocument/inlayHint",
+            "params": {
+                "textDocument": { "uri": uri },
+                "range": { "start": position_json(start), "end": position_json(end) },
+            },
         }));
         id
     }
@@ -1173,6 +1254,7 @@ fn handle(
             match method {
                 "workspace/diagnostic/refresh" => Some(LspEvent::DiagnosticsRefresh),
                 "workspace/semanticTokens/refresh" => Some(LspEvent::SemanticTokensRefresh),
+                "workspace/inlayHint/refresh" => Some(LspEvent::InlayHintsRefresh),
                 _ => None,
             }
         }
@@ -1305,6 +1387,25 @@ fn handle(
                 }),
                 // `Range`, `{ range, placeholder }`, `{ defaultBehavior }`
                 // or null.
+                Pending::InlayHints {
+                    uri_index,
+                    version,
+                    lines,
+                } => {
+                    let uri = shared
+                        .uris
+                        .lock()
+                        .unwrap()
+                        .get(uri_index)
+                        .cloned()
+                        .unwrap_or_default();
+                    Some(LspEvent::InlayHints {
+                        uri,
+                        version,
+                        lines,
+                        hints: inlay_hints(result),
+                    })
+                }
                 Pending::PrepareRename => Some(LspEvent::PrepareRename {
                     id,
                     range: if result.get("start").is_some() {

@@ -281,8 +281,20 @@ impl Buffer {
     }
 
     pub fn add_marker(&mut self, range: Range<usize>) -> usize {
+        // Reuse a removed one's slot.
+        if let Some(i) = self.markers.iter().position(Option::is_none) {
+            self.markers[i] = Some(range);
+            return i;
+        }
         self.markers.push(Some(range));
         self.markers.len() - 1
+    }
+
+    /// Forget marker `id` (its slot may be reused).
+    pub fn remove_marker(&mut self, id: usize) {
+        if let Some(m) = self.markers.get_mut(id) {
+            *m = None;
+        }
     }
 
     pub fn marker(&self, id: usize) -> Option<Range<usize>> {

@@ -631,6 +631,43 @@ fn rust_analyzer_diagnostics_and_completion() {
         other => panic!("nothing renameable at 0:0: {other:?}"),
     }
 
+    // Inlay hints: `let state = AppState::new()`-style bindings get type
+    // hints, calls get parameter names.
+    b.insert("fn demo3() { let v = vec![1u8]; let n = v.len(); std::thread::sleep(Default::default()); }\n");
+    client.did_change(&uri, 5, &b.take_changes());
+    let end = b.utf16_position(b.len_chars());
+    let sent = Instant::now();
+    client.inlay_hints(&uri, 5, (0, 0), end);
+    let Some(LspEvent::InlayHints { hints, lines, .. }) =
+        wait(&mut |e| matches!(e, LspEvent::InlayHints { version: 5, .. }))
+    else {
+        panic!("inlay hints answered");
+    };
+    assert_eq!(lines, (0, end.0));
+    let row = end.0 - 1;
+    let on_row: Vec<_> = hints.iter().filter(|h| h.position.line == row).collect();
+    eprintln!(
+        "inlay hints: {} in {:.1} ms; demo3: {:?}",
+        hints.len(),
+        sent.elapsed().as_secs_f32() * 1000.0,
+        on_row
+            .iter()
+            .map(|h| (&h.label, h.kind))
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        on_row
+            .iter()
+            .any(|h| h.kind == Some(1) && h.label.contains("usize")),
+        "a type hint for n: {on_row:?}"
+    );
+    assert!(
+        on_row
+            .iter()
+            .any(|h| h.kind == Some(2) && h.label.contains("dur")),
+        "a parameter hint: {on_row:?}"
+    );
+
     // A cancelled request's answer is never delivered (the id is
     // forgotten whether or not the server answers before the cancel).
     let id = client.completion(&uri, b.utf16_position(at_char), Some('.'));

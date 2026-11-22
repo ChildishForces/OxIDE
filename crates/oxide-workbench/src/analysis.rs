@@ -159,6 +159,10 @@ struct Doc {
     tokens: Option<(RequestId, Instant)>,
     /// The server's problems for `doc_version` (context for code actions).
     diagnostics: Vec<oxide_lsp::Diagnostic>,
+    /// An inlay hints request in flight (D-101).
+    hints: Option<RequestId>,
+    /// The hints shown: for which document version and lines.
+    hints_for: Option<(i64, (u32, u32))>,
 }
 
 impl Doc {
@@ -388,6 +392,8 @@ impl Analysis {
                 pull: None,
                 tokens: None,
                 diagnostics: Vec::new(),
+                hints: None,
+                hints_for: None,
             };
             doc.request_tokens(&self.servers[server]);
             self.docs.insert(*id, doc);
@@ -416,6 +422,7 @@ impl Analysis {
             }
             doc.request_tokens(&self.servers[doc.server]);
         }
+        self.request_hints(tree, active);
         // Accepted items whose imports come with resolve.
         let queued: Vec<_> = self.completion.to_resolve.borrow_mut().drain(..).collect();
         for (editor, item, version, start) in queued {
@@ -754,6 +761,48 @@ impl Analysis {
         self.servers.iter().any(|s| s.client.is_some())
     }
 
+    /// Inlay hints for the active editor's visible lines (and 100 either
+    /// side), when what's shown is for older text or other lines. One
+    /// request at a time per document.
+    fn request_hints(&mut self, tree: &mut WidgetTree, active: Option<WidgetId>) {
+        let Some(editor) = active else { return };
+        let Some(doc) = self.docs.get_mut(&editor) else {
+            return;
+        };
+        let server = &self.servers[doc.server];
+        // Not before the workspace has loaded (every type would be unknown).
+        let Some(c) = server
+            .client
+            .as_ref()
+            .filter(|_| server.ready_after.is_some())
+        else {
+            return;
+        };
+        if doc.hints.is_some() {
+            return;
+        }
+        let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+            return;
+        };
+        let visible = e.visible_lines();
+        let fresh = doc.hints_for.is_some_and(|(v, (a, b))| {
+            v == doc.doc_version && a as usize <= visible.start && visible.end <= b as usize
+        });
+        if fresh || e.buffer.version != doc.sent_version {
+            return;
+        }
+        let lines = e.buffer.line_count();
+        let from = visible.start.saturating_sub(100);
+        let to = visible.end + 100;
+        // Inside the document: the server refuses positions past its end.
+        let end = if to >= lines {
+            e.buffer.utf16_position(e.buffer.len_chars())
+        } else {
+            (to as u32, 0)
+        };
+        doc.hints = Some(c.inlay_hints(&doc.uri, doc.doc_version, (from as u32, 0), end));
+    }
+
     fn tokens_all(&mut self, server: usize) {
         for doc in self.docs.values_mut().filter(|d| d.server == server) {
             doc.request_tokens(&self.servers[server]);
@@ -801,6 +850,49 @@ impl Analysis {
             }
             LspEvent::DiagnosticsRefresh => self.pull_all(s),
             LspEvent::SemanticTokensRefresh => self.tokens_all(s),
+            LspEvent::InlayHintsRefresh => {
+                for doc in self.docs.values_mut().filter(|d| d.server == s) {
+                    doc.hints_for = None;
+                }
+            }
+            LspEvent::InlayHints {
+                uri,
+                version,
+                lines,
+                hints,
+            } => {
+                let Some((&id, doc)) = self
+                    .docs
+                    .iter_mut()
+                    .find(|(_, d)| d.server == s && d.uri == uri)
+                else {
+                    return;
+                };
+                doc.hints = None;
+                let Some(e) = tree.get_mut_quiet::<EditorView>(id) else {
+                    return;
+                };
+                // Only for the text on screen (else ask again next frame).
+                if version != doc.doc_version || e.buffer.version != doc.sent_version {
+                    return;
+                }
+                doc.hints_for = Some((version, lines));
+                let b = &e.buffer;
+                let inlays = hints
+                    .into_iter()
+                    .map(|h| oxide_editor::Inlay {
+                        at: b.char_at_utf16(h.position.line, h.position.character),
+                        label: h.label,
+                        // Parameter names belong to the argument after them.
+                        before_next: h.kind == Some(2),
+                        pad_left: h.padding_left,
+                        pad_right: h.padding_right,
+                    })
+                    .collect();
+                for r in e.set_inlays(inlays) {
+                    tree.invalidate(r);
+                }
+            }
             LspEvent::SemanticTokens {
                 uri,
                 version,
@@ -1168,6 +1260,9 @@ impl Analysis {
                 for doc in self.docs.values_mut() {
                     if doc.pull == Some(id) {
                         doc.pull = None;
+                    }
+                    if doc.hints == Some(id) {
+                        doc.hints = None;
                     }
                     if doc.tokens.is_some_and(|(t, _)| t == id) {
                         doc.tokens = None;

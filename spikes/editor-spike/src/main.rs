@@ -1533,6 +1533,74 @@ mod verify {
                 t.perform_action(&oxide_ui::kit::actions::UNDO);
             }),
         ));
+        // Inlay hints (D-101): appearing on two rows, the caret stepping
+        // across one a character at a time, typing at one, then gone.
+        // Only the rows involved repaint.
+        steps.push((
+            "inlay hints appear",
+            Box::new(move |t: &mut WidgetTree| {
+                let e = t.get_mut_quiet::<EditorView>(editor).unwrap();
+                let a = e.buffer.line_col_to_char(20, 9);
+                let b = e.buffer.line_col_to_char(21, 4);
+                let rects = e.set_inlays(vec![
+                    oxide_editor::Inlay {
+                        at: a,
+                        label: ": Vec<u32>".into(),
+                        before_next: false,
+                        pad_left: false,
+                        pad_right: false,
+                    },
+                    oxide_editor::Inlay {
+                        at: b,
+                        label: "input:".into(),
+                        before_next: true,
+                        pad_left: false,
+                        pad_right: true,
+                    },
+                ]);
+                assert_eq!(rects.len(), 2, "two rows");
+                for r in rects {
+                    t.invalidate(r);
+                }
+            }),
+        ));
+        steps.push((
+            "caret to just before a hint",
+            Box::new(move |t: &mut WidgetTree| {
+                let e = t.get_mut_quiet::<EditorView>(editor).unwrap();
+                let at = e.buffer.line_col_to_char(20, 8);
+                e.buffer.set_caret(at, false);
+                let f = t.frame(editor);
+                t.invalidate(f); // setup: everything
+            }),
+        ));
+        for name in ["caret steps up to the hint", "caret steps past the hint"] {
+            steps.push((
+                name,
+                Box::new(|t: &mut WidgetTree| {
+                    t.perform_action(&oxide_ui::kit::actions::MOVE_RIGHT);
+                }),
+            ));
+        }
+        let sx = syntax.clone();
+        steps.push((
+            "type at a hint (it moves along)",
+            Box::new(move |t: &mut WidgetTree| {
+                t.perform_action(&oxide_ui::kit::actions::MOVE_LEFT);
+                t.key_event(&Event::Ime(Ime::Commit("q".into())));
+                let doc = sx.borrow().clone().unwrap();
+                reparse(t, editor, &doc);
+            }),
+        ));
+        steps.push((
+            "inlay hints gone",
+            Box::new(move |t: &mut WidgetTree| {
+                let e = t.get_mut_quiet::<EditorView>(editor).unwrap();
+                for r in e.set_inlays(Vec::new()) {
+                    t.invalidate(r);
+                }
+            }),
+        ));
         // Chris's report (D-067): runs of single-character caret and
         // selection steps along a line, one frame each.
         steps.push((

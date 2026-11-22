@@ -1568,6 +1568,26 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - ⇧F6 opens the in-place editor over `LIMIT`; typing `MAX_ITEMS` and Enter renames all three (D-097);
   - ⌥F7 lists the usage in the Find tool window, and Enter goes there (D-099).
 
+### D-101 · Inlay hints
+- **What:** rust-analyzer's inlay hints drawn in the editor: types, parameter names, chain types. They're requested for the visible lines ±100, after sync and once the workspace has loaded, again when stale. Answers apply only to the version on screen.
+- **How (editor):** a line with hints is drawn as a display line, the buffer line with labels spliced in, shaped once and cached. `inlay::Display` maps buffer to display bytes with three rules:
+  - text after a hint is drawn after it;
+  - a range ending at a hint ends before it;
+  - the caret sits before a type hint and after a parameter-name hint.
+
+  Clicks map back, and a click inside a hint lands where it sits. Hints are held by buffer markers, so they follow typing until fresh ones arrive. Horizontal scrolling counts the widest line's hint text.
+- **Why splice into the shaped line rather than add a renderer primitive:** one shaping pass gives exact x positions for everything (caret, selection, squiggles) from the same `x_for_byte`. Nothing in the renderer changed.
+- **Buffer markers can now be removed** (`remove_marker`, slots reused). Snippet sessions and completion used to clear *all* markers, which would have wiped the hints' markers.
+- **LSP:** `textDocument/inlayHint` (string and part labels, kind, padding) and `workspace/inlayHint/refresh`. **Found:** rust-analyzer refuses a range ending past the document ("Invalid offset"), so the end is clamped to the last position.
+- **Verified:**
+  - rust-analyzer end to end: 26 hints in 18 ms, including `: Vec<u8>`, `: usize` and `dur:`;
+  - unit tests for the display mapping and span splitting;
+  - editor-spike: six new steps (hints appear on two rows, the caret steps up to and past one, typing at one, hints gone), each repainting only its rows, pixel-exact (all 100 steps);
+  - a headless snapshot of `main.rs` with type, chain and parameter hints;
+  - live with real keys: hints show, and typing at `state`'s hint puts the text before `: AppState`.
+- **Flaky, unrelated:** in one editor-spike run, "wheel scroll down 7.3 lines" and "click item (accept, close)" showed 113 and 128 differing pixels. They didn't repeat in the next runs, and the second also appears once without these changes (stashed). **Revisit:** find the source.
+- **Not done:** hint tooltips and ⌘-click on hint parts, the toggle (IntelliJ's settings), and hints in non-active editors.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

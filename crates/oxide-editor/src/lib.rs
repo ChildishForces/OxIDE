@@ -18,8 +18,10 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+pub mod inlay;
 pub mod snippet;
 
+pub use inlay::Inlay;
 pub use oxide_render::SpanStyle;
 
 /// ⌘-hover link underline (Darcula's hyperlink blue).
@@ -140,6 +142,11 @@ pub struct EditorView {
     /// the mouse has rested there; the char last asked about.
     hover_word: Option<(Range<usize>, Instant)>,
     hover_asked: Option<usize>,
+    /// Inlay hints (D-101), each held by a buffer marker so it follows
+    /// edits until fresh ones arrive.
+    inlays: Vec<(usize, Inlay)>,
+    /// The most hint characters on one line (for horizontal scrolling).
+    inlay_extra: usize,
 }
 
 /// How long the mouse rests on a word before its docs are asked for.
@@ -229,6 +236,8 @@ impl EditorView {
             snippet: None,
             hover_word: None,
             hover_asked: None,
+            inlays: Vec::new(),
+            inlay_extra: 0,
             style: TextStyle {
                 family: theme::MONO_FONT.into(),
                 size: FONT_SIZE,
@@ -273,12 +282,93 @@ impl EditorView {
         (!first.is_ascii_digit()).then(|| (caret - (chars.len() - start), word))
     }
 
+    /// Replace the inlay hints. Returns the rows to repaint (those whose
+    /// hints changed).
+    pub fn set_inlays(&mut self, inlays: Vec<Inlay>) -> Vec<Rect> {
+        let before = self.inlays_by_line();
+        for (id, _) in self.inlays.drain(..) {
+            self.buffer.remove_marker(id);
+        }
+        let len = self.buffer.len_chars();
+        for i in inlays {
+            let at = i.at.min(len);
+            let id = self.buffer.add_marker(at..at);
+            self.inlays.push((id, i));
+        }
+        let after = self.inlays_by_line();
+        self.inlay_extra = after
+            .values()
+            .map(|v| v.iter().map(|i| i.text.chars().count()).sum::<usize>())
+            .max()
+            .unwrap_or(0);
+        let mut lines: Vec<usize> = before
+            .iter()
+            .filter(|(l, v)| after.get(l) != Some(v))
+            .map(|(l, _)| *l)
+            .chain(
+                after
+                    .iter()
+                    .filter(|(l, v)| before.get(l) != Some(v))
+                    .map(|(l, _)| *l),
+            )
+            .collect();
+        lines.sort_unstable();
+        lines.dedup();
+        lines.into_iter().map(|l| self.row_rect(l)).collect()
+    }
+
+    /// The hints, by line, as spliced in (where they are now).
+    fn inlays_by_line(&self) -> HashMap<usize, Vec<inlay::Insert>> {
+        let mut out: HashMap<usize, Vec<inlay::Insert>> = HashMap::new();
+        let len = self.buffer.len_chars();
+        for (id, i) in &self.inlays {
+            let Some(m) = self.buffer.marker(*id) else {
+                continue;
+            };
+            // Text typed at a hint's spot goes on the side it isn't on.
+            let at = if i.before_next { m.start } else { m.end }.min(len);
+            let (line, col) = self.buffer.char_to_line_col(at);
+            let byte = self.buffer.line_col_to_byte(line, col);
+            out.entry(line).or_default().push(inlay::insert(byte, i));
+        }
+        out
+    }
+
+    /// `line` as drawn: with its hints spliced in.
+    fn display(&self, line: usize) -> inlay::Display {
+        if self.inlays.is_empty() {
+            return inlay::Display::default();
+        }
+        let len = self.buffer.len_chars();
+        let inserts: Vec<inlay::Insert> = self
+            .inlays
+            .iter()
+            .filter_map(|(id, i)| {
+                let m = self.buffer.marker(*id)?;
+                let at = if i.before_next { m.start } else { m.end }.min(len);
+                let (l, col) = self.buffer.char_to_line_col(at);
+                (l == line).then(|| inlay::insert(self.buffer.line_col_to_byte(l, col), i))
+            })
+            .collect();
+        if inserts.is_empty() {
+            return inlay::Display::default();
+        }
+        inlay::Display::new(&self.buffer.line(line), inserts)
+    }
+
     /// Window rect (logical px) of the character cell at char index `at`,
     /// from the current scroll position: for anchoring popups (completion
     /// anchors at the start of the word, so it doesn't move while typing).
     /// Uses the monospace cell width, which is exact for ASCII.
     pub fn char_rect(&self, at: usize) -> Rect {
         let (line, col) = self.buffer.char_to_line_col(at);
+        let d = self.display(line);
+        let col = if d.is_empty() {
+            col
+        } else {
+            let b = d.caret_pos(self.buffer.line_col_to_byte(line, col));
+            d.text[..b.min(d.text.len())].chars().count()
+        };
         let x = self.text_x() + col as f32 * self.char_w;
         let y = self.bounds.y + line as f32 * LINE_HEIGHT - self.scroll_y;
         Rect::new(x, y, self.char_w, LINE_HEIGHT)
@@ -364,7 +454,7 @@ impl EditorView {
     /// Horizontal scrolling only exists when the longest line overflows the
     /// viewport, and stops a little past its end (D-039).
     fn max_scroll_x(&self) -> f32 {
-        let widest = self.buffer.longest_line_chars() as f32 * self.char_w;
+        let widest = (self.buffer.longest_line_chars() + self.inlay_extra) as f32 * self.char_w;
         (widest + 2.0 * self.char_w - self.text_viewport_width()).max(0.0)
     }
 
@@ -495,7 +585,7 @@ impl EditorView {
         edits.push((range, expanded.text.clone()));
         self.buffer.apply_edits(edits, 0);
         let at = self.buffer.marker(main).map_or(0, |m| m.start);
-        self.buffer.clear_markers();
+        self.buffer.remove_marker(main);
         let ids: Vec<usize> = expanded
             .stops
             .iter()
@@ -538,8 +628,9 @@ impl EditorView {
             .add_marker(self.buffer.caret()..self.buffer.caret());
         self.buffer.apply_edits(edits, 0);
         let at = self.buffer.marker(caret).map_or(0, |m| m.end);
+        self.buffer.remove_marker(caret);
         self.buffer.set_caret(at, false);
-        // The marker stays (harmless); rows moved, so everything repaints.
+        // Rows moved, so everything repaints.
         vec![self.bounds]
     }
 
@@ -556,8 +647,12 @@ impl EditorView {
     }
 
     fn end_snippet(&mut self) {
-        self.snippet = None;
-        self.buffer.clear_markers();
+        // Its own markers only: inlay hints hold markers too.
+        if let Some((ids, _)) = self.snippet.take() {
+            for id in ids {
+                self.buffer.remove_marker(id);
+            }
+        }
     }
 
     /// End the session if the caret left the current stop.
@@ -850,11 +945,23 @@ impl EditorView {
         let line = ((y - self.bounds.y + self.scroll_y) / LINE_HEIGHT).max(0.0) as usize;
         let line = line.min(self.buffer.line_count() - 1);
         let text = self.buffer.line(line);
-        let byte = match self.lines.get(&hash(&text)) {
-            Some(shaped) => shaped.byte_for_x((x - self.text_x()) * scale),
-            None => {
-                let col = ((x - self.text_x()) / self.char_w).round().max(0.0) as usize;
-                self.buffer.line_col_to_byte(line, col)
+        let d = self.display(line);
+        let byte = if !d.is_empty() {
+            // On the cell grid of the line as drawn, then back to the text.
+            let col = ((x - self.text_x()) / self.char_w).round().max(0.0) as usize;
+            let db = d
+                .text
+                .char_indices()
+                .nth(col)
+                .map_or(d.text.len(), |(b, _)| b);
+            d.buffer_pos(db)
+        } else {
+            match self.lines.get(&hash(&text)) {
+                Some(shaped) => shaped.byte_for_x((x - self.text_x()) * scale),
+                None => {
+                    let col = ((x - self.text_x()) / self.char_w).round().max(0.0) as usize;
+                    self.buffer.line_col_to_byte(line, col)
+                }
             }
         };
         let col = self.buffer.line_byte_to_col(line, byte);
@@ -1015,7 +1122,35 @@ impl EditorView {
         }
     }
 
-    fn shaped(&mut self, cx: &mut DrawCx, line: usize) -> ShapedLine {
+    fn shaped(&mut self, cx: &mut DrawCx, line: usize, d: &inlay::Display) -> ShapedLine {
+        if !d.is_empty() {
+            // With hints: the display line, its spans moved around them.
+            let base = match self.line_spans.get(&line) {
+                Some(sp) => sp.clone(),
+                None => (self.highlight)(&self.buffer.line(line))
+                    .into_iter()
+                    .map(|(r, color)| {
+                        (
+                            r,
+                            SpanStyle {
+                                color,
+                                ..SpanStyle::default()
+                            },
+                        )
+                    })
+                    .collect(),
+            };
+            let spans = d.spans(&base);
+            let key = hash_with_spans(&d.text, &spans);
+            if let Some(s) = self.lines.get(&key) {
+                return s.clone();
+            }
+            let shaped =
+                cx.text
+                    .shape_line_styled(&d.text, &spans, theme::TEXT, &self.style, cx.scale);
+            self.lines.insert(key, shaped.clone());
+            return shaped;
+        }
         let text = self.buffer.line(line);
         // The cache key covers the colours too: a line's text can stay the
         // same while its highlighting changes (an opened block comment).
@@ -1140,14 +1275,25 @@ impl Widget for EditorView {
             cx.scene.push_clip(text_clip);
             let line_start = self.buffer.rope().line_to_char(line);
             let line_len = self.buffer.line_len(line);
-            let shaped_plain = self.shaped(cx, line);
+            // Hints spliced in (none while composing on the caret line).
+            let disp = if self.preedit.is_some() && line == caret_line {
+                inlay::Display::default()
+            } else {
+                self.display(line)
+            };
+            let shaped_plain = self.shaped(cx, line, &disp);
+            // Buffer bytes → where they're drawn (unchanged without hints).
+            let tp = |b: usize| disp.text_pos(b);
+            let ep = |b: usize| disp.end_pos(b);
+            let cp = |b: usize| disp.caret_pos(b);
 
             // Selection.
             if !sel.is_empty() && sel.start <= line_start + line_len && sel.end >= line_start {
                 let c0 = sel.start.saturating_sub(line_start).min(line_len);
                 let c1 = (sel.end - line_start).min(line_len);
-                let x0 = shaped_plain.x_for_byte(self.buffer.line_col_to_byte(line, c0)) / s;
-                let mut x1 = shaped_plain.x_for_byte(self.buffer.line_col_to_byte(line, c1)) / s;
+                let x0 = shaped_plain.x_for_byte(cp(self.buffer.line_col_to_byte(line, c0))) / s;
+                let mut x1 =
+                    shaped_plain.x_for_byte(cp(self.buffer.line_col_to_byte(line, c1))) / s;
                 if sel.end > line_start + line_len {
                     x1 += self.char_w; // show the selected newline
                 }
@@ -1174,6 +1320,18 @@ impl Widget for EditorView {
                 }
                 None => shaped_plain,
             };
+            // Hint backgrounds, under their text.
+            for (r, _) in disp.label_ranges() {
+                let x0 = text_x + shaped.x_for_byte(r.start) / s;
+                let x1 = text_x + shaped.x_for_byte(r.end) / s;
+                cx.scene.quad(
+                    Quad::fill(
+                        Rect::new(x0 - 2.0, y + 2.0, x1 - x0 + 4.0, LINE_HEIGHT - 4.0),
+                        inlay::HINT_BG,
+                    )
+                    .rounded(3.0),
+                );
+            }
             cx.text.paint_line(cx.scene, &shaped, (text_x, y));
 
             // Snippet tab stops: outlined, the current one brighter.
@@ -1184,8 +1342,10 @@ impl Widget for EditorView {
                     if l0 != line || l1 != line || i + 1 == stops.len() {
                         continue; // one line each; not the final $0
                     }
-                    let x0 = text_x + shaped.x_for_byte(self.buffer.line_col_to_byte(line, c0)) / s;
-                    let x1 = text_x + shaped.x_for_byte(self.buffer.line_col_to_byte(line, c1)) / s;
+                    let x0 =
+                        text_x + shaped.x_for_byte(tp(self.buffer.line_col_to_byte(line, c0))) / s;
+                    let x1 =
+                        text_x + shaped.x_for_byte(ep(self.buffer.line_col_to_byte(line, c1))) / s;
                     let color = if i == at {
                         SNIPPET_CURRENT
                     } else {
@@ -1211,8 +1371,8 @@ impl Widget for EditorView {
             if let Some((l, r)) = &self.link
                 && *l == line
             {
-                let x0 = text_x + shaped.x_for_byte(r.start) / s;
-                let x1 = text_x + shaped.x_for_byte(r.end) / s;
+                let x0 = text_x + shaped.x_for_byte(tp(r.start)) / s;
+                let x1 = text_x + shaped.x_for_byte(ep(r.end)) / s;
                 let y = ((y + shaped.baseline / s + 2.0) * s).round() / s;
                 cx.scene.quad(Quad::fill(
                     Rect::new(x0, y, x1 - x0, (1.0 / s).max(1.0)),
@@ -1230,8 +1390,8 @@ impl Widget for EditorView {
             {
                 let b0 = d.start.min(text_len);
                 let b1 = d.end.min(text_len).max(b0);
-                let x0 = text_x + shaped.x_for_byte(b0) / s;
-                let x1 = (text_x + shaped.x_for_byte(b1) / s).max(x0 + self.char_w);
+                let x0 = text_x + shaped.x_for_byte(tp(b0)) / s;
+                let x1 = (text_x + shaped.x_for_byte(ep(b1)) / s).max(x0 + self.char_w);
                 wavy(cx, x0, x1, y + LINE_HEIGHT - 3.0);
                 self.diag_hitboxes
                     .push((Rect::new(x0, y, x1 - x0, LINE_HEIGHT), i));
@@ -1251,7 +1411,7 @@ impl Widget for EditorView {
                         ));
                         byte + p.cursor.map_or(len, |(_, e)| e)
                     }
-                    None => byte,
+                    None => cp(byte),
                 };
                 let cxp = text_x + shaped.x_for_byte(caret_byte) / s;
                 self.caret_rect = Rect::new(cxp, y + 2.0, 2.0, LINE_HEIGHT - 4.0);

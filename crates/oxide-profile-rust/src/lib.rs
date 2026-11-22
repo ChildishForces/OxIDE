@@ -84,6 +84,10 @@ impl LanguageProfile for RustProfile {
                     // Search Everywhere's Symbols tab wants functions too,
                     // not only types (D-081).
                     "workspace": { "symbol": { "search": { "kind": "all_symbols" } } },
+                    // Inlay hints as RustRover shows them (D-101): types,
+                    // parameter names and chains; no `// fn name` after
+                    // long blocks' closing braces.
+                    "inlayHints": { "closingBraceHints": { "enable": false } },
                 }),
                 root_for: cargo_root,
                 semantic_capture,

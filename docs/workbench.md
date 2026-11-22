@@ -106,6 +106,14 @@ IntelliJ's in-place rename (`rename.rs`):
 - **Editing in place:** the name becomes editable where it stands: kit's `InlineEdit`, placed exactly over it (`Placement::At`) in the editor's font, selected so typing replaces it. Escape or a click elsewhere cancels.
 - **Enter** sends `textDocument/rename`. Its edits are applied like a code action's (`workspace_edit`, D-095): open files in their editor (one undo step each), others on disk. The status bar says how many files changed. The buffer isn't touched while you type, so occurrences don't update live (IntelliJ updates those in the same file).
 
+## Inlay hints (D-101)
+
+The active editor shows the server's inlay hints (`textDocument/inlayHint`): types after bindings and chains, parameter names before arguments. They're grey on a darker rounded background, as in IntelliJ.
+- **Asked for** the visible lines plus 100 either side, once the server has loaded the workspace and after the frame's `didChange`; asked again when the text changes, the view scrolls past what's covered, or the server sends `workspace/inlayHint/refresh`. Answers apply only to the version on screen.
+- **Between answers** each hint is held by a buffer marker, so it moves with the text while you type.
+- **Drawing** (`oxide_editor::inlay`): a line with hints is shaped as a display line with the labels spliced in. Every position (caret, selection, squiggles, links, snippet stops, clicks) maps between buffer and display bytes. The caret sits before a type hint and after a parameter-name hint, and a click on a hint lands where it sits.
+- **The Rust profile** turns off rust-analyzer's closing-brace hints (RustRover doesn't show them).
+
 ## Parameter Info (D-090)
 
 ⌘P (View menu), typing `(` or `,` in a call, or accepting a completion that inserts a call (`with_capacity(capacity)`), asks the server for the signature (`textDocument/signatureHelp`) after that frame's `didChange`, and shows it above the caret as a `DocPopup` (`DocPopup::signatures`): each signature in code font, coloured by the document's grammar (`Syntax::code_styler`), with everything but the current parameter faded toward the background and the current parameter bold. While open it stays where it opened as the caret moves along the line (typing arguments), as in IntelliJ. A `(` or `,` anywhere in what was typed since the last look counts (a fast `(0` arrives in one frame). While it's open, every edit or caret move asks again (as a retrigger), so the bold follows the caret; an empty answer, Escape, a click elsewhere or switching tabs closes it. ⌘P with nothing to show says "No parameters to show". Answers apply only if the caret and text haven't changed (`params.rs`).
