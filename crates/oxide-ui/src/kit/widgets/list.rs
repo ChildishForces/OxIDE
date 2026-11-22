@@ -41,6 +41,8 @@ pub struct ListView {
     hover: Option<usize>,
     pub scroll: f32,
     momentum: Momentum,
+    /// What pixel snapping dropped from the wheel's last steps (D-140).
+    wheel_rest: crate::anim::SubpixelRest,
     labels: HashMap<usize, ShapedLine>,
     label_scale: f32,
     label: String,
@@ -58,6 +60,7 @@ impl ListView {
             hover: None,
             scroll: 0.0,
             momentum: Momentum { velocity: 0.0 },
+            wheel_rest: Default::default(),
             labels: HashMap::new(),
             label_scale: 0.0,
             label: "List".into(),
@@ -281,7 +284,7 @@ impl Widget for ListView {
                 if *precise {
                     self.scroll_to(cx, self.scroll + dy);
                 } else {
-                    self.momentum.velocity += dy * 20.0;
+                    self.momentum.wheel(*dy);
                     cx.request_animation();
                 }
                 true
@@ -350,9 +353,13 @@ impl Widget for ListView {
     }
 
     fn update(&mut self, cx: &mut EventCx, dt: f32) -> bool {
-        let d = self.momentum.step(dt);
+        let d = self
+            .wheel_rest
+            .take(self.momentum.step_at(dt, crate::anim::WHEEL_RATE));
         if d != 0.0 {
+            let before = self.scroll;
             self.scroll_to(cx, self.scroll + d);
+            self.wheel_rest.keep(d, self.scroll - before);
         }
         self.momentum.velocity != 0.0
     }

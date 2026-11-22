@@ -95,6 +95,47 @@ impl Widget for SizedPane {
                 Dimension::length(self.size.get()),
                 Dimension::percent(1.0),
             ),
+            overflow: taffy::Point {
+                x: taffy::Overflow::Hidden,
+                y: taffy::Overflow::Hidden,
+            },
+            ..Default::default()
+        }
+    }
+
+    fn draw(&mut self, _cx: &mut DrawCx) {}
+
+    /// While sliding, its content is laid out at the open size and the
+    /// pane reveals or clips it.
+    fn clips_to_bounds(&self) -> bool {
+        true
+    }
+
+    crate::impl_as_any!();
+}
+
+/// Holds the sized pane's content: at the pane's live size, or at its open
+/// size while it slides in or out (D-140), so the content never re-lays
+/// out (a terminal never resizes) mid-animation: the pane's moving edge
+/// reveals or clips it, the content staying aligned to the pane's start
+/// (a bottom pane's top).
+struct PaneContent {
+    axis: Axis,
+    size: Rc<Cell<f32>>,
+    /// The open size while sliding, else 0.
+    sliding: Rc<Cell<f32>>,
+}
+
+impl Widget for PaneContent {
+    fn style(&self) -> Style {
+        Style {
+            flex_direction: FlexDirection::Column,
+            flex_shrink: 0.0,
+            size: along(
+                self.axis,
+                Dimension::length(self.size.get().max(self.sliding.get())),
+                Dimension::percent(1.0),
+            ),
             ..Default::default()
         }
     }
@@ -250,6 +291,8 @@ struct SplitContainer {
     full: f32,
     /// The size to restore when shown again.
     open_size: f32,
+    /// The open size while sliding (the content's size then), else 0.
+    sliding: Rc<Cell<f32>>,
     /// Collapsing or opening: a spring over the pane *and* its divider
     /// together (D-108, D-110), so the gap closes with the pane rather
     /// than vanishing at the end; a reversal mid-way keeps its speed.
@@ -314,6 +357,9 @@ impl Widget for SplitContainer {
         let done = !moving || (v == target && sp.velocity.abs() < 60.0);
         if done {
             self.slide = None;
+            // Settled: the content follows the pane's size again.
+            self.sliding.set(0.0);
+            cx.set_needs_layout();
         }
         let v = if done { target } else { v };
         if v != self.extent() {
@@ -339,6 +385,7 @@ pub fn split(
     let shared = Rc::new(Cell::new(options.size));
     let full = options.gap.unwrap_or(DIVIDER);
     let thick = Rc::new(Cell::new(if options.size > 0.0 { full } else { 0.0 }));
+    let sliding: Rc<Cell<f32>> = Rc::default();
     let container = tree.add_child(
         parent,
         SplitContainer {
@@ -347,15 +394,25 @@ pub fn split(
             thick: thick.clone(),
             full,
             open_size: options.size,
+            sliding: sliding.clone(),
             slide: None,
         },
     );
+    // The sized pane, and its content holder (what children go into).
     let sized_pane = |t: &mut WidgetTree| {
-        t.add_child(
+        let pane = t.add_child(
             container,
             SizedPane {
                 axis: options.axis,
                 size: shared.clone(),
+            },
+        );
+        t.add_child(
+            pane,
+            PaneContent {
+                axis: options.axis,
+                size: shared.clone(),
+                sliding: sliding.clone(),
             },
         )
     };
@@ -417,6 +474,8 @@ pub fn set_pane_visible(tree: &mut WidgetTree, split: WidgetId, visible: bool, a
     }
     let to = if visible { c.open_size + c.full } else { 0.0 };
     if animated {
+        // The content keeps the open size while sliding (D-140).
+        c.sliding.set(c.open_size);
         // Retarget a spring already moving (keeping its speed), or start
         // one from where the pane and its divider are.
         let mut sp = c
@@ -427,6 +486,7 @@ pub fn set_pane_visible(tree: &mut WidgetTree, split: WidgetId, visible: bool, a
         tree.start_animation(split);
     } else {
         c.slide = None;
+        c.sliding.set(0.0);
         c.set_extent(to);
         tree.set_needs_layout();
     }
@@ -532,6 +592,47 @@ mod tests {
                 "{visible}: {steps:?}"
             );
         }
+    }
+
+    /// A bottom pane's content keeps its open size while sliding, aligned
+    /// to the pane's top (D-140): it never re-lays out mid-animation.
+    #[test]
+    fn sliding_content_keeps_its_open_size_and_stays_top_aligned() {
+        let mut tree = WidgetTree::new();
+        let root = tree.add(fill());
+        tree.set_root(root);
+        let top = tree.add(fill());
+        let bottom = tree.add(fill());
+        let split = split(
+            &mut tree,
+            root,
+            top,
+            bottom,
+            SplitOptions::new(Axis::Vertical, Side::Trailing, 200.0),
+        );
+        let mut text = oxide_render::TextSystem::new();
+        let mut layout = |t: &mut WidgetTree| t.layout((800.0, 600.0), 2.0, &mut text);
+        layout(&mut tree);
+        assert_eq!(tree.frame(bottom).h, 200.0);
+        for visible in [false, true] {
+            set_pane_visible(&mut tree, split, visible, true);
+            let mut frames = 0;
+            while tree.update(1.0 / 120.0) {
+                layout(&mut tree);
+                let pane = tree.frame(tree.parent(tree.parent(bottom).unwrap()).unwrap());
+                let content = tree.frame(bottom);
+                assert_eq!(content.h, 200.0, "the open height throughout");
+                assert_eq!(content.y, pane.y, "aligned to the pane's top");
+                frames += 1;
+            }
+            assert!(frames > 5, "it animated");
+            layout(&mut tree);
+        }
+        assert_eq!(tree.frame(bottom).h, 200.0, "open again, at its size");
+        // Dragging the divider (no slide) still resizes the content.
+        set_pane_size(&mut tree, split, 150.0);
+        layout(&mut tree);
+        assert_eq!(tree.frame(bottom).h, 150.0);
     }
 
     #[test]

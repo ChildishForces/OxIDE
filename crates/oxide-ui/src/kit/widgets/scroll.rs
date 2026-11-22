@@ -23,6 +23,8 @@ pub struct ScrollView {
     /// Document size, from the child's frame.
     content: (f32, f32),
     momentum: Momentum,
+    /// What pixel snapping dropped from the wheel's last steps (D-140).
+    wheel_rest: crate::anim::SubpixelRest,
     bounds: Rect,
     scale: f32,
     pub style: Style,
@@ -40,6 +42,7 @@ impl ScrollView {
             offset: (0.0, 0.0),
             content: (0.0, 0.0),
             momentum: Momentum { velocity: 0.0 },
+            wheel_rest: Default::default(),
             bounds: Rect::default(),
             scale: 1.0,
             style: Style {
@@ -163,7 +166,7 @@ impl Widget for ScrollView {
                     let (x, y) = (self.offset.0 + dx, self.offset.1 + dy);
                     self.scroll_to(cx, x, y);
                 } else {
-                    self.momentum.velocity += dy * 15.0;
+                    self.momentum.wheel(*dy);
                     cx.request_animation();
                 }
                 true
@@ -174,10 +177,14 @@ impl Widget for ScrollView {
 
     fn update(&mut self, cx: &mut EventCx, dt: f32) -> bool {
         self.sync(cx);
-        let d = self.momentum.step(dt);
+        let d = self
+            .wheel_rest
+            .take(self.momentum.step_at(dt, crate::anim::WHEEL_RATE));
         if d != 0.0 {
+            let before = self.offset.1;
             let (x, y) = (self.offset.0, self.offset.1 + d);
             self.scroll_to(cx, x, y);
+            self.wheel_rest.keep(d, self.offset.1 - before);
         }
         self.momentum.velocity != 0.0
     }

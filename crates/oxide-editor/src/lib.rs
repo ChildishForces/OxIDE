@@ -102,6 +102,8 @@ pub struct EditorView {
     pub scroll_y: f32,
     pub scroll_x: f32,
     momentum: Momentum,
+    /// What pixel snapping dropped from the wheel's last steps (D-140).
+    wheel_rest: oxide_ui::anim::SubpixelRest,
     /// Shaped lines by content hash, at `cache_scale`.
     lines: HashMap<u64, ShapedLine>,
     numbers: HashMap<usize, ShapedLine>,
@@ -249,6 +251,7 @@ impl EditorView {
             scroll_y: 0.0,
             scroll_x: 0.0,
             momentum: Momentum { velocity: 0.0 },
+            wheel_rest: Default::default(),
             lines: HashMap::new(),
             numbers: HashMap::new(),
             cache_scale: 0.0,
@@ -1660,7 +1663,7 @@ impl Widget for EditorView {
                     self.scroll_by(*dx, *dy);
                 } else {
                     self.scroll_by(*dx, 0.0);
-                    self.momentum.velocity += dy * 15.0;
+                    self.momentum.wheel(*dy);
                     cx.request_animation();
                 }
                 true
@@ -1852,10 +1855,13 @@ impl Widget for EditorView {
     }
 
     fn update(&mut self, cx: &mut EventCx, dt: f32) -> bool {
-        let d = self.momentum.step(dt);
+        let d = self
+            .wheel_rest
+            .take(self.momentum.step_at(dt, oxide_ui::anim::WHEEL_RATE));
         if d != 0.0 {
             let before = (self.scroll_x, self.scroll_y);
             self.scroll_by(0.0, d);
+            self.wheel_rest.keep(d, self.scroll_y - before.1);
             self.scroll_damage(cx, before);
         }
         self.momentum.velocity != 0.0
@@ -1957,6 +1963,31 @@ mod tests {
         let before = e.state();
         e.command(&oxide_ui::kit::actions::MOVE_RIGHT_SEL);
         assert!(e.state() != before, "selection grew again on the same line");
+    }
+
+    /// A smooth mouse wheel's tiny deltas scroll the editor: the pixel
+    /// snapping used to round every slow step away (D-140).
+    #[test]
+    fn small_wheel_deltas_scroll() {
+        let text: String = (0..500).map(|i| format!("{i}\n")).collect();
+        let (mut tree, id) = in_tree(&text);
+        let mut paint_text = oxide_render::TextSystem::new();
+        let mut scene = oxide_render::Scene::new(2.0);
+        tree.layout((800.0, 600.0), 2.0, &mut paint_text);
+        tree.paint(&mut scene, &mut paint_text);
+        let f = tree.frame(id);
+        for _ in 0..10 {
+            tree.scroll((f.x + 100.0, f.y + 100.0), 0.0, 4.0, false);
+            for _ in 0..12 {
+                tree.update(1.0 / 120.0);
+            }
+        }
+        while tree.update(1.0 / 120.0) {}
+        let y = tree.get_mut_quiet::<EditorView>(id).unwrap().scroll_y;
+        assert!(
+            (y - 60.0).abs() <= 1.0,
+            "ten 4 px wheel events ≈ 60 px, got {y}"
+        );
     }
 
     #[test]

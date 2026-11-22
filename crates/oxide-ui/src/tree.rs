@@ -225,6 +225,8 @@ pub struct TreeView {
     /// Logical px from the top of the rows.
     pub scroll: f32,
     momentum: Momentum,
+    /// What pixel snapping dropped from the wheel's last steps (D-140).
+    wheel_rest: crate::anim::SubpixelRest,
     /// Row labels shaped at `label_scale`, by node id.
     labels: HashMap<u32, ShapedLine>,
     label_scale: f32,
@@ -283,6 +285,7 @@ impl TreeView {
             selected: 0,
             scroll: 0.0,
             momentum: Momentum { velocity: 0.0 },
+            wheel_rest: Default::default(),
             labels: HashMap::new(),
             label_scale: 0.0,
             search: None,
@@ -901,7 +904,7 @@ impl Widget for TreeView {
                 if *precise {
                     self.scroll_by(*dy);
                 } else {
-                    self.momentum.velocity += dy * 15.0;
+                    self.momentum.wheel(*dy);
                     cx.request_animation();
                 }
                 true
@@ -982,10 +985,13 @@ impl Widget for TreeView {
     }
 
     fn update(&mut self, cx: &mut EventCx, dt: f32) -> bool {
-        let d = self.momentum.step(dt);
+        let d = self
+            .wheel_rest
+            .take(self.momentum.step_at(dt, crate::anim::WHEEL_RATE));
         if d != 0.0 {
             let before = self.scroll;
             self.scroll_by(d);
+            self.wheel_rest.keep(d, self.scroll - before);
             if self.scroll != before {
                 cx.scroll_rect(self.rows_rect(), 0.0, before - self.scroll);
             }

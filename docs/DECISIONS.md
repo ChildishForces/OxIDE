@@ -1953,6 +1953,16 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **What (Chris):** a very slight colour gradient over the blur, from the panel colour × 0.25 to transparent. `Backdrop::overlay` (and `Panel::backdrop_overlay`) is a colour mixed in after the blur and tint, at its alpha at the top edge and fading linearly to nothing at the bottom. kit-spike's header uses `theme::BG` at 0.25. I read "× 0.25" as alpha 0.25; the tint (with its t² curve) stays as it was.
 - **Verified:** a GPU test (flat grey under a red overlay at 0.25: the top row is a quarter of the way to red, halfway down about half that, the bottom row untouched); a headless verifier frame of kit-spike's header; all tests, clippy and the three verifiers.
 
+### D-140 · Sliding panes keep their content's size; mouse wheels scroll everywhere (user)
+- **The blur is parked (Chris):** D-138/D-139's backdrop blur stays in the renderer and kit-spike, unused in the app until there's a use for it.
+- **Bottom panels (Chris, with a recording):** while a tool window area slid, its content was re-laid out at every frame's size. The terminal resized its grid and the shell each frame and kept its cursor line in view, so the content jumped. Now the split's sized pane holds its content in a `PaneContent` at the pane's open size while sliding (its live size otherwise, so dragging the divider still resizes). The pane clips, and the moving edge reveals or hides content aligned to the pane's start: a bottom pane's top. Nothing resizes mid-animation. A split test checks a bottom pane's content stays 200 px tall and top-aligned through both slides, and that a divider change still resizes it.
+- **Mouse wheels (Chris: the editor only scrolled for big, fast wheel moves):** wheel scrolling feeds momentum, and every frame's step was snapped to whole device pixels on its own. A smooth mouse's fractional line deltas made steps under half a device pixel, and every one rounded away. Now:
+  - `SubpixelRest` carries what snapping drops into the next frame, so every wheel event's distance arrives;
+  - wheels settle faster and travel a set distance: `Momentum::wheel` with `WHEEL_RATE` 18/s and `WHEEL_GAIN` 1.5 (a 40 px notch → 60 px, three editor lines, over about 0.2 s). Before, it decayed at 4/s and travelled 3.75× the delta (150 px a notch) over about a second.
+
+  Applied to the editor, the kit's scroll view, list view and the Project tree. Trackpads (precise deltas) are unchanged.
+- **Verified:** unit tests (ten 4 px wheel events move the editor 60 px; the same for momentum plus snapping on its own; the sliding pane); all tests, clippy and the three verifiers. Not felt with a real mouse: Chris to try.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
