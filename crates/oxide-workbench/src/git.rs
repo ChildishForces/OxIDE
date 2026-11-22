@@ -22,6 +22,9 @@ use oxide_render::Color;
 use oxide_ui::Waker;
 use oxide_ui::kit::WidgetId;
 
+/// Commits the log loads.
+const LOG_LIMIT: usize = 2_000;
+
 /// A hunk against `HEAD`, with the text it replaced (for showing and
 /// rolling back).
 #[derive(Clone, Debug, PartialEq)]
@@ -34,6 +37,16 @@ pub struct Hunk {
 /// Work for the reader thread.
 enum Job {
     Status,
+    /// The log: every branch's history, and the refs.
+    Log,
+    /// A commit's files.
+    CommitFiles(String),
+    /// A file at two commits (`None`: not there), for a commit's diff.
+    Pair {
+        path: PathBuf,
+        old: Option<String>,
+        new: String,
+    },
     /// A file's text at `HEAD` (or at a commit), for a diff.
     Text {
         path: PathBuf,
@@ -61,6 +74,14 @@ pub enum Done {
         path: PathBuf,
         rev: Option<String>,
         text: Option<String>,
+    },
+    Log(Result<(Vec<oxide_git::Commit>, Vec<oxide_git::Ref>), String>),
+    CommitFiles(String, Vec<(char, PathBuf)>),
+    Pair {
+        path: PathBuf,
+        new_rev: String,
+        old: String,
+        new: String,
     },
     /// An operation finished: its title and git's answer.
     Op(String, Result<String, String>),
@@ -157,9 +178,15 @@ impl Git {
                     let mut status = false;
                     let mut diffs: Vec<Job> = Vec::new();
                     let mut texts: Vec<(PathBuf, Option<String>)> = Vec::new();
+                    let mut log = false;
+                    let mut files: Option<String> = None;
+                    let mut pairs: Vec<(PathBuf, Option<String>, String)> = Vec::new();
                     for job in std::iter::once(first).chain(rx.try_iter()) {
                         match job {
                             Job::Status => status = true,
+                            Job::Log => log = true,
+                            Job::CommitFiles(id) => files = Some(id),
+                            Job::Pair { path, old, new } => pairs.push((path, old, new)),
                             Job::Text { path, rev } => texts.push((path, rev)),
                             Job::Diff { editor, .. } => {
                                 diffs.retain(
@@ -178,6 +205,38 @@ impl Git {
                         let st = repo.status();
                         let br = repo.branches().unwrap_or_default();
                         if done.send(Done::Status(st, br)).is_err() {
+                            return;
+                        }
+                    }
+                    if log {
+                        let l = repo
+                            .log(LOG_LIMIT, true)
+                            .and_then(|c| Ok((c, repo.refs()?)));
+                        if done.send(Done::Log(l)).is_err() {
+                            return;
+                        }
+                    }
+                    if let Some(id) = files {
+                        let f = oxide_git::cli::commit_files(repo.root(), &id).unwrap_or_default();
+                        if done.send(Done::CommitFiles(id, f)).is_err() {
+                            return;
+                        }
+                    }
+                    for (path, old, new) in pairs {
+                        let old_text = old
+                            .as_deref()
+                            .and_then(|r| repo.text_at(r, &path))
+                            .unwrap_or_default();
+                        let new_text = repo.text_at(&new, &path).unwrap_or_default();
+                        if done
+                            .send(Done::Pair {
+                                path,
+                                new_rev: new,
+                                old: old_text,
+                                new: new_text,
+                            })
+                            .is_err()
+                        {
                             return;
                         }
                     }
@@ -259,6 +318,31 @@ impl Git {
             let _ = tx.send(Job::Text {
                 path: path.to_path_buf(),
                 rev,
+            });
+        }
+    }
+
+    /// Ask for the log (every branch, up to [`LOG_LIMIT`] commits).
+    pub fn log(&mut self) {
+        if let Some(tx) = &self.jobs {
+            let _ = tx.send(Job::Log);
+        }
+    }
+
+    /// Ask for a commit's files.
+    pub fn commit_files(&mut self, id: &str) {
+        if let Some(tx) = &self.jobs {
+            let _ = tx.send(Job::CommitFiles(id.to_string()));
+        }
+    }
+
+    /// Ask for `path` at `old` and `new` (commit ids).
+    pub fn pair(&mut self, path: &Path, old: Option<String>, new: &str) {
+        if let Some(tx) = &self.jobs {
+            let _ = tx.send(Job::Pair {
+                path: path.to_path_buf(),
+                old,
+                new: new.to_string(),
             });
         }
     }

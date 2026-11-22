@@ -1,0 +1,720 @@
+//! The Git tool window's Log (ADR 0007, D-155), IntelliJ's ⌘9: every
+//! branch's history newest first, with the commit graph, branch and tag
+//! labels, author and date; the selected commit's message and files on the
+//! right. Double-click a file to see what the commit changed in it.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use oxide_git::graph::GraphRow;
+use oxide_git::{Commit, Ref, RefKind};
+use oxide_render::{Color, Icon, Quad, Rect, ShapedLine, SpanStyle};
+use oxide_ui::kit::taffy::{Dimension, FlexDirection, LengthPercentageAuto, Style};
+use oxide_ui::kit::widgets::{Panel, scroll_view, ui_style};
+use oxide_ui::kit::{
+    AccessCx, Action, DrawCx, Event, EventCx, MeasureCx, Widget, WidgetId, WidgetTree, actions,
+};
+use oxide_ui::theme;
+
+use crate::{Anchor, ToolWindow};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Request {
+    /// A commit was selected: load its files.
+    Select(String),
+    /// Show what `commit` changed in `path` (against `parent`).
+    Diff {
+        commit: String,
+        parent: Option<String>,
+        path: PathBuf,
+    },
+}
+
+pub type Requests = Rc<RefCell<Vec<Request>>>;
+
+const ROW: f32 = 22.0;
+const LANE: f32 = 12.0;
+const AUTHOR_W: f32 = 150.0;
+const DATE_W: f32 = 130.0;
+
+/// The graph's line colours (IntelliJ's log palette, approximately).
+const LANES: [Color; 7] = [
+    Color::hex(0x4c9be8),
+    Color::hex(0x61b36d),
+    Color::hex(0xe0884a),
+    Color::hex(0xb07ad6),
+    Color::hex(0xd4b44a),
+    Color::hex(0x4fb5b0),
+    Color::hex(0xe06c75),
+];
+
+fn lane_color(i: usize) -> Color {
+    LANES[i % LANES.len()]
+}
+
+/// A line from (x0, y0) to (x1, y1), 2 px wide, as small quads (quads are
+/// all the renderer draws).
+fn line(cx: &mut DrawCx, (x0, y0): (f32, f32), (x1, y1): (f32, f32), color: Color) {
+    if (x0 - x1).abs() < 0.5 {
+        cx.scene.quad(Quad::fill(
+            Rect::new(x0 - 1.0, y0.min(y1), 2.0, (y1 - y0).abs()),
+            color,
+        ));
+        return;
+    }
+    let steps = ((y1 - y0).abs().max((x1 - x0).abs())).ceil() as usize;
+    for i in 0..steps {
+        let t = i as f32 / steps as f32;
+        let (x, y) = (x0 + (x1 - x0) * t, y0 + (y1 - y0) * t);
+        cx.scene
+            .quad(Quad::fill(Rect::new(x - 1.0, y - 1.0, 2.0, 2.0), color));
+    }
+}
+
+pub struct LogView {
+    commits: Vec<Commit>,
+    graph: Vec<GraphRow>,
+    refs: HashMap<String, Vec<Ref>>,
+    head: Option<String>,
+    selected: Option<usize>,
+    shaped: HashMap<usize, (f32, ShapedLine, ShapedLine, ShapedLine)>,
+    requests: Requests,
+    now: i64,
+}
+
+impl LogView {
+    fn set(&mut self, commits: Vec<Commit>, refs: Vec<Ref>, head: Option<String>) -> bool {
+        if commits == self.commits
+            && head == self.head
+            && self.refs.values().flatten().count() == refs.len()
+        {
+            return false;
+        }
+        let selected = self
+            .selected
+            .and_then(|i| self.commits.get(i))
+            .map(|c| c.id.clone());
+        self.graph = oxide_git::graph::graph(&commits);
+        self.commits = commits;
+        self.refs.clear();
+        for r in refs {
+            self.refs.entry(r.commit.clone()).or_default().push(r);
+        }
+        self.head = head;
+        self.selected = selected.and_then(|id| self.commits.iter().position(|c| c.id == id));
+        self.shaped.clear();
+        self.now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        true
+    }
+
+    fn select(&mut self, cx: &mut EventCx, i: usize) {
+        if i >= self.commits.len() {
+            return;
+        }
+        self.selected = Some(i);
+        self.requests
+            .borrow_mut()
+            .push(Request::Select(self.commits[i].id.clone()));
+        cx.set_needs_display();
+        // Keep it in view (inside the scroll view).
+        let b = cx.bounds();
+        cx.reveal_rect(Rect::new(b.x, b.y + i as f32 * ROW, b.w, ROW));
+    }
+}
+
+impl Widget for LogView {
+    fn style(&self) -> Style {
+        Style {
+            size: oxide_ui::kit::taffy::Size {
+                width: Dimension::percent(1.0),
+                height: Dimension::auto(),
+            },
+            ..Default::default()
+        }
+    }
+
+    fn measure(&mut self, _cx: &mut MeasureCx, _width: Option<f32>) -> (f32, f32) {
+        (200.0, self.commits.len().max(1) as f32 * ROW)
+    }
+
+    fn accepts_focus(&self) -> bool {
+        true
+    }
+
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        let s = cx.scale;
+        let clip = cx.scene.current_clip().intersect(&b);
+        if self.commits.is_empty() {
+            let l = cx
+                .text
+                .shape_line("No commits", &[], theme::TEXT_MUTED, &ui_style(12.0), s);
+            cx.text.paint_line(cx.scene, &l, (b.x + 12.0, b.y + 4.0));
+            return;
+        }
+        let first = (((clip.y - b.y) / ROW).floor().max(0.0)) as usize;
+        let last = ((((clip.y + clip.h) - b.y) / ROW).ceil() as usize).min(self.commits.len());
+        let focused = cx.is_focused();
+        let style = ui_style(12.0);
+        for i in first..last {
+            let y = b.y + i as f32 * ROW;
+            if Some(i) == self.selected {
+                let c = if focused {
+                    theme::SELECTION
+                } else {
+                    Color::hex(0x393b40)
+                };
+                cx.scene.quad(Quad::fill(Rect::new(b.x, y, b.w, ROW), c));
+            }
+            // The graph.
+            let g = &self.graph[i];
+            let gx = |lane: usize| b.x + 10.0 + lane as f32 * LANE;
+            let mid = y + ROW / 2.0;
+            for &(a, c) in &g.upper {
+                line(cx, (gx(a), y), (gx(c), mid), lane_color(a));
+            }
+            for &(a, c) in &g.lower {
+                line(cx, (gx(a), mid), (gx(c), y + ROW), lane_color(c));
+            }
+            let dot = 8.0;
+            cx.scene.quad(
+                Quad::fill(
+                    Rect::new(gx(g.lane) - dot / 2.0, mid - dot / 2.0, dot, dot),
+                    lane_color(g.lane),
+                )
+                .rounded(dot / 2.0),
+            );
+            // Subject, then the refs at its end; author; date.
+            let c = &self.commits[i];
+            let (subject, author, date) = match self.shaped.get(&i) {
+                Some((sc, a, b2, d)) if *sc == s => (a.clone(), b2.clone(), d.clone()),
+                _ => {
+                    let subject = cx
+                        .text
+                        .shape_line(&c.summary, &[], theme::UI_TEXT, &style, s);
+                    let author =
+                        cx.text
+                            .shape_line(&c.author, &[], theme::UI_TEXT_SECONDARY, &style, s);
+                    let date = cx.text.shape_line(
+                        &c.when(self.now),
+                        &[],
+                        theme::UI_TEXT_SECONDARY,
+                        &style,
+                        s,
+                    );
+                    self.shaped
+                        .insert(i, (s, subject.clone(), author.clone(), date.clone()));
+                    (subject, author, date)
+                }
+            };
+            let width = self
+                .graph
+                .iter()
+                .skip(first)
+                .take(last - first)
+                .map(|r| r.width)
+                .max()
+                .unwrap_or(1);
+            let sx = b.x + 16.0 + width as f32 * LANE;
+            let author_x = b.x + b.w - AUTHOR_W - DATE_W;
+            let ty = y + (ROW - subject.height / s) / 2.0;
+            // Labels right-aligned in the subject column.
+            let mut lx = author_x - 8.0;
+            if let Some(refs) = self.refs.get(&c.id) {
+                for r in refs.iter().rev() {
+                    let current = r.kind == RefKind::Local && self.head.as_deref() == Some(&r.name);
+                    let (bg, fg) = match r.kind {
+                        RefKind::Local => (Color::hex(0x3d4f36), Color::hex(0xb7d7a8)),
+                        RefKind::Remote => (Color::hex(0x47395a), Color::hex(0xcdb6e9)),
+                        RefKind::Tag => (Color::hex(0x55472c), Color::hex(0xe5cf98)),
+                    };
+                    let label = cx.text.shape_line_styled(
+                        &r.name,
+                        &[(
+                            0..r.name.len(),
+                            SpanStyle {
+                                color: fg,
+                                bold: current,
+                                ..Default::default()
+                            },
+                        )],
+                        fg,
+                        &ui_style(11.0),
+                        s,
+                    );
+                    let w = label.width / s + 10.0;
+                    lx -= w;
+                    if lx < sx + 40.0 {
+                        break;
+                    }
+                    cx.scene
+                        .quad(Quad::fill(Rect::new(lx, y + 3.0, w, ROW - 6.0), bg).rounded(4.0));
+                    cx.text.paint_line(
+                        cx.scene,
+                        &label,
+                        (lx + 5.0, y + (ROW - label.height / s) / 2.0),
+                    );
+                    lx -= 4.0;
+                }
+            }
+            cx.scene
+                .push_clip(Rect::new(sx, y, (lx - sx - 6.0).max(0.0), ROW));
+            cx.text.paint_line(cx.scene, &subject, (sx, ty));
+            cx.scene.pop_clip();
+            cx.scene
+                .push_clip(Rect::new(author_x, y, AUTHOR_W - 10.0, ROW));
+            cx.text.paint_line(cx.scene, &author, (author_x, ty));
+            cx.scene.pop_clip();
+            cx.text
+                .paint_line(cx.scene, &date, (b.x + b.w - DATE_W, ty));
+        }
+    }
+
+    fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
+        match event {
+            Event::MouseDown { pos, .. } => {
+                let b = cx.bounds();
+                let i = ((pos.1 - b.y) / ROW).floor();
+                if i >= 0.0 {
+                    let me = cx.id();
+                    cx.focus(me);
+                    self.select(cx, i as usize);
+                }
+                true
+            }
+            Event::MouseUp { .. } | Event::MouseDragged { .. } => true,
+            _ => false,
+        }
+    }
+
+    fn perform(&mut self, cx: &mut EventCx, action: &Action) -> bool {
+        let n = self.commits.len();
+        if n == 0 {
+            return false;
+        }
+        let to = match self.selected {
+            None => 0,
+            Some(i) if *action == actions::MOVE_DOWN => (i + 1).min(n - 1),
+            Some(i) if *action == actions::MOVE_UP => i.saturating_sub(1),
+            _ => return false,
+        };
+        self.select(cx, to);
+        true
+    }
+
+    fn validate(&self, action: &Action) -> bool {
+        *action == actions::MOVE_DOWN || *action == actions::MOVE_UP
+    }
+
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::List);
+        cx.node
+            .set_label(format!("Git log, {} commits", self.commits.len()));
+    }
+
+    oxide_ui::impl_as_any!();
+}
+
+/// The selected commit: its message, author, id and files.
+pub struct Details {
+    commit: Option<Commit>,
+    files: Vec<(char, PathBuf)>,
+    root: PathBuf,
+    lines: Vec<(f32, ShapedLine)>,
+    /// Where the file rows start (window y), as drawn.
+    files_top: f32,
+    selected: Option<usize>,
+    icon_for: Rc<dyn Fn(&str) -> Icon>,
+    requests: Requests,
+}
+
+const FILE_ROW: f32 = 22.0;
+
+impl Details {
+    fn set(&mut self, commit: Option<Commit>, files: Vec<(char, PathBuf)>) {
+        self.commit = commit;
+        self.files = files;
+        self.lines.clear();
+        self.selected = None;
+    }
+
+    fn open(&self, i: usize) {
+        let (Some(c), Some((_, path))) = (&self.commit, self.files.get(i)) else {
+            return;
+        };
+        self.requests.borrow_mut().push(Request::Diff {
+            commit: c.id.clone(),
+            parent: c.parents.first().cloned(),
+            path: path.clone(),
+        });
+    }
+}
+
+impl Widget for Details {
+    fn style(&self) -> Style {
+        Style {
+            size: oxide_ui::kit::taffy::Size {
+                width: Dimension::percent(1.0),
+                height: Dimension::auto(),
+            },
+            ..Default::default()
+        }
+    }
+
+    fn measure(&mut self, _cx: &mut MeasureCx, _width: Option<f32>) -> (f32, f32) {
+        let text_lines = self
+            .commit
+            .as_ref()
+            .map_or(1, |c| c.message.lines().count() + 3);
+        (
+            200.0,
+            text_lines as f32 * 18.0 + 20.0 + self.files.len() as f32 * FILE_ROW + 30.0,
+        )
+    }
+
+    fn accepts_focus(&self) -> bool {
+        true
+    }
+
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        let s = cx.scale;
+        let Some(c) = self.commit.clone() else {
+            let l = cx.text.shape_line(
+                "Select a commit",
+                &[],
+                theme::TEXT_MUTED,
+                &ui_style(12.0),
+                s,
+            );
+            cx.text.paint_line(cx.scene, &l, (b.x + 12.0, b.y + 8.0));
+            return;
+        };
+        if self.lines.is_empty() || self.lines[0].0 != s {
+            let mut out = Vec::new();
+            for (n, l) in c.message.lines().enumerate() {
+                let (color, bold) = if n == 0 {
+                    (theme::UI_TEXT, true)
+                } else {
+                    (theme::UI_TEXT, false)
+                };
+                out.push((
+                    s,
+                    cx.text.shape_line_styled(
+                        l,
+                        &[(
+                            0..l.len(),
+                            SpanStyle {
+                                color,
+                                bold,
+                                ..Default::default()
+                            },
+                        )],
+                        color,
+                        &ui_style(13.0),
+                        s,
+                    ),
+                ));
+            }
+            let meta = format!(
+                "{} <{}>  ·  {}",
+                c.author,
+                c.email,
+                &c.id[..c.id.len().min(10)]
+            );
+            out.push((
+                s,
+                cx.text
+                    .shape_line("", &[], theme::UI_TEXT, &ui_style(12.0), s),
+            ));
+            out.push((
+                s,
+                cx.text
+                    .shape_line(&meta, &[], theme::UI_TEXT_SECONDARY, &ui_style(12.0), s),
+            ));
+            let n = self.files.len();
+            out.push((
+                s,
+                cx.text.shape_line(
+                    &format!("{n} file{} changed", if n == 1 { "" } else { "s" }),
+                    &[],
+                    theme::UI_TEXT_SECONDARY,
+                    &ui_style(12.0),
+                    s,
+                ),
+            ));
+            self.lines = out;
+        }
+        let mut y = b.y + 10.0;
+        for (_, l) in &self.lines {
+            cx.text.paint_line(cx.scene, l, (b.x + 12.0, y));
+            y += 18.0;
+        }
+        y += 6.0;
+        self.files_top = y;
+        let focused = cx.is_focused();
+        for (i, (k, path)) in self.files.iter().enumerate() {
+            let ry = y + i as f32 * FILE_ROW;
+            if Some(i) == self.selected {
+                let col = if focused {
+                    theme::SELECTION
+                } else {
+                    Color::hex(0x393b40)
+                };
+                cx.scene.quad(
+                    Quad::fill(Rect::new(b.x + 4.0, ry, b.w - 8.0, FILE_ROW), col).rounded(4.0),
+                );
+            }
+            let name = path
+                .file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            let icon = (self.icon_for)(&name);
+            cx.text
+                .paint_icon(cx.scene, &icon, (b.x + 12.0, ry + 3.0), 16.0, 1.0);
+            let dir = path
+                .parent()
+                .and_then(|p| p.strip_prefix(&self.root).ok())
+                .map_or_else(String::new, |p| p.display().to_string());
+            let kind = match k {
+                'A' => oxide_git::StatusKind::Added,
+                'D' => oxide_git::StatusKind::Deleted,
+                _ => oxide_git::StatusKind::Modified,
+            };
+            let text = format!("{name}  {dir}");
+            let l = cx.text.shape_line_styled(
+                &text,
+                &[
+                    (
+                        0..name.len(),
+                        SpanStyle {
+                            color: crate::git::status_color(kind),
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        name.len()..text.len(),
+                        SpanStyle {
+                            color: theme::UI_TEXT_SECONDARY,
+                            ..Default::default()
+                        },
+                    ),
+                ],
+                theme::UI_TEXT,
+                &ui_style(12.0),
+                s,
+            );
+            cx.text.paint_line(
+                cx.scene,
+                &l,
+                (b.x + 34.0, ry + (FILE_ROW - l.height / s) / 2.0),
+            );
+        }
+    }
+
+    fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
+        match event {
+            Event::MouseDown {
+                pos, click_count, ..
+            } => {
+                let i = ((pos.1 - self.files_top) / FILE_ROW).floor();
+                if i >= 0.0 && (i as usize) < self.files.len() {
+                    let me = cx.id();
+                    cx.focus(me);
+                    self.selected = Some(i as usize);
+                    if *click_count == 2 {
+                        self.open(i as usize);
+                    }
+                    cx.set_needs_display();
+                }
+                true
+            }
+            Event::MouseUp { .. } | Event::MouseDragged { .. } => true,
+            _ => false,
+        }
+    }
+
+    fn perform(&mut self, cx: &mut EventCx, action: &Action) -> bool {
+        let n = self.files.len();
+        if n == 0 {
+            return false;
+        }
+        if *action == actions::INSERT_NEWLINE {
+            if let Some(i) = self.selected {
+                self.open(i);
+            }
+            return true;
+        }
+        self.selected = Some(match self.selected {
+            None => 0,
+            Some(i) if *action == actions::MOVE_DOWN => (i + 1).min(n - 1),
+            Some(i) if *action == actions::MOVE_UP => i.saturating_sub(1),
+            _ => return false,
+        });
+        cx.set_needs_display();
+        true
+    }
+
+    fn validate(&self, action: &Action) -> bool {
+        [
+            actions::MOVE_DOWN,
+            actions::MOVE_UP,
+            actions::INSERT_NEWLINE,
+        ]
+        .contains(action)
+    }
+
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::Group);
+        cx.node.set_label(
+            self.commit
+                .as_ref()
+                .map_or("No commit selected".to_string(), |c| c.message.clone()),
+        );
+    }
+
+    oxide_ui::impl_as_any!();
+}
+
+#[derive(Clone, Copy)]
+struct Ids {
+    view: WidgetId,
+    details: WidgetId,
+}
+
+/// The Git tool window and its state.
+pub struct Log {
+    requests: Requests,
+    ids: Rc<RefCell<Option<Ids>>>,
+}
+
+impl Log {
+    pub fn new() -> Self {
+        Self {
+            requests: Rc::default(),
+            ids: Rc::default(),
+        }
+    }
+
+    /// The Git tool window (bottom, ⌘9).
+    pub fn tool_window(&self, root: PathBuf, icon_for: Rc<dyn Fn(&str) -> Icon>) -> ToolWindow {
+        let (requests, ids) = (self.requests.clone(), self.ids.clone());
+        ToolWindow {
+            id: "git".into(),
+            title: "Git".into(),
+            anchor: Anchor::Bottom,
+            icon: Some(oxide_ui::icons::tool_window_vcs().clone()),
+            stripe_label: "Gi".into(),
+            keys: Some("cmd+9".into()),
+            open: false,
+            title_accessory: None,
+            content: Box::new(move |tree: &mut WidgetTree, _| {
+                let fill = |grow: f32| Style {
+                    flex_direction: FlexDirection::Column,
+                    flex_grow: grow,
+                    flex_basis: Dimension::length(0.0),
+                    min_size: oxide_ui::kit::taffy::Size {
+                        width: LengthPercentageAuto::length(0.0),
+                        height: LengthPercentageAuto::length(0.0),
+                    },
+                    ..Default::default()
+                };
+                let row = tree.add(Panel::new(Style {
+                    flex_direction: FlexDirection::Row,
+                    flex_grow: 1.0,
+                    size: oxide_ui::kit::taffy::Size {
+                        width: Dimension::percent(1.0),
+                        height: Dimension::auto(),
+                    },
+                    min_size: oxide_ui::kit::taffy::Size {
+                        width: LengthPercentageAuto::length(0.0),
+                        height: LengthPercentageAuto::length(0.0),
+                    },
+                    ..Default::default()
+                }));
+                let left = tree.add_child(row, Panel::new(fill(2.0)));
+                let (_, doc) = scroll_view(tree, left, Style::default());
+                let view = tree.add_child(
+                    doc,
+                    LogView {
+                        commits: Vec::new(),
+                        graph: Vec::new(),
+                        refs: HashMap::new(),
+                        head: None,
+                        selected: None,
+                        shaped: HashMap::new(),
+                        requests: requests.clone(),
+                        now: 0,
+                    },
+                );
+                let right = tree.add_child(row, Panel::new(fill(1.0)));
+                let (_, doc) = scroll_view(tree, right, Style::default());
+                let details = tree.add_child(
+                    doc,
+                    Details {
+                        commit: None,
+                        files: Vec::new(),
+                        root: root.clone(),
+                        lines: Vec::new(),
+                        files_top: 0.0,
+                        selected: None,
+                        icon_for: icon_for.clone(),
+                        requests: requests.clone(),
+                    },
+                );
+                *ids.borrow_mut() = Some(Ids { view, details });
+                row
+            }),
+        }
+    }
+
+    /// Whether the window has been built (so it wants the log).
+    pub fn built(&self) -> bool {
+        self.ids.borrow().is_some()
+    }
+
+    pub fn set_log(
+        &self,
+        tree: &mut WidgetTree,
+        commits: Vec<Commit>,
+        refs: Vec<Ref>,
+        head: Option<String>,
+    ) {
+        let Some(ids) = *self.ids.borrow() else {
+            return;
+        };
+        if tree
+            .get_mut_quiet::<LogView>(ids.view)
+            .is_some_and(|v| v.set(commits, refs, head))
+        {
+            let f = tree.frame(ids.view);
+            tree.invalidate(f);
+            tree.set_needs_layout();
+        }
+    }
+
+    /// A commit's files arrived: show it in the details.
+    pub fn set_details(&self, tree: &mut WidgetTree, id: &str, files: Vec<(char, PathBuf)>) {
+        let Some(ids) = *self.ids.borrow() else {
+            return;
+        };
+        let commit = tree.get_mut_quiet::<LogView>(ids.view).and_then(|v| {
+            let sel = v.selected?;
+            v.commits.get(sel).filter(|c| c.id == id).cloned()
+        });
+        if commit.is_none() {
+            return; // another commit is selected by now
+        }
+        if let Some(d) = tree.get_mut::<Details>(ids.details) {
+            d.set(commit, files);
+        }
+        tree.set_needs_layout();
+    }
+
+    pub fn take(&self) -> Vec<Request> {
+        self.requests.borrow_mut().drain(..).collect()
+    }
+}

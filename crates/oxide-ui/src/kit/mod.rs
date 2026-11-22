@@ -257,6 +257,13 @@ impl EventCx<'_> {
         self.tree.pending_focus = Some(Some(id));
     }
 
+    /// Scroll `rect` (window px, part of this widget, e.g. a selected row)
+    /// into view, through the scroll containers above it.
+    pub fn reveal_rect(&mut self, rect: Rect) {
+        let id = self.id();
+        self.tree.pending_reveal.push((id, rect));
+    }
+
     /// Close an overlay (e.g. a popup closing itself on Escape).
     pub fn close_overlay(&mut self, id: WidgetId) {
         self.tree.pending_close.push(id);

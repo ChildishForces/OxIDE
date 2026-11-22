@@ -71,6 +71,9 @@ pub struct WidgetTree {
     overlays: Vec<Overlay>,
     /// Overlays to close after the current dispatch.
     pub(crate) pending_close: Vec<WidgetId>,
+    /// Rects widgets asked to be scrolled into view (a list's selected
+    /// row), with the widget that asked.
+    pub(crate) pending_reveal: Vec<(WidgetId, Rect)>,
     /// Actions widgets asked the window to perform through the *whole*
     /// chain (window + delegate included); drained by `KitWindow`.
     pub(crate) pending_actions: Vec<Action>,
@@ -132,6 +135,7 @@ impl WidgetTree {
             blits: Vec::new(),
             overlays: Vec::new(),
             pending_close: Vec::new(),
+            pending_reveal: Vec::new(),
             pending_actions: Vec::new(),
             animating: HashSet::new(),
             a11y_dirty: true,
@@ -560,6 +564,9 @@ impl WidgetTree {
     fn apply_pending_close(&mut self) {
         for id in std::mem::take(&mut self.pending_close) {
             self.close_overlay(id);
+        }
+        for (id, rect) in std::mem::take(&mut self.pending_reveal) {
+            self.reveal_rect(id, rect);
         }
     }
 
@@ -1356,6 +1363,26 @@ impl WidgetTree {
             self.reveal(new);
         }
         self.a11y_dirty = true;
+    }
+
+    /// Scroll every scroll container above `id` so `rect` (window px, a
+    /// part of `id`) is visible.
+    pub fn reveal_rect(&mut self, id: WidgetId, rect: Rect) {
+        let mut cur = self.parent(id);
+        let mut rect = rect;
+        while let Some(anc) = cur {
+            let before = self.frame(id);
+            self.call(anc, |w, cx| w.scroll_to_reveal(cx, rect));
+            // The scroll moved `id`'s frame: move the rect with it.
+            let after = self.frame(id);
+            rect = Rect::new(
+                rect.x + after.x - before.x,
+                rect.y + after.y - before.y,
+                rect.w,
+                rect.h,
+            );
+            cur = self.parent(anc);
+        }
     }
 
     /// Scroll every scroll container above `id` so it's visible

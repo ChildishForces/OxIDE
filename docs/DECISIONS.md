@@ -2088,6 +2088,15 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Verified:** a unit test of the list (changes ticked, unversioned not, ticks kept across status updates, group boxes); the CLI test above; headless runs on a fixture copy: the window with both groups, and a commit made by typing a message and clicking Commit (`[main f353d6b] Add a health route`; the message cleared, the change markers and tab colour gone).
 - **Not yet:** changelists, partial commits (chunks), commit checks (IntelliJ's reformat or analyse before commit), a confirmation before Rollback (IntelliJ asks), keyboard toggling of checkboxes (Space).
 
+### D-155 · The Git log with its graph
+- **What:** ADR 0007's Log: the Git tool window (⌘9). `docs/workbench.md` (Git) has the behaviour.
+- **Graph layout** (`oxide_git::graph`, unit-tested): lanes keep their place so lines passing through stay straight; a first parent waiting in a lane further right bends into the commit's lane, keeping the main line on the left, as IntelliJ does.
+- **Lines are drawn as runs of 2 px quads** (no line primitive; a new primitive would need a decision, `rendering.md` §9). It's cheap for the few lanes in view; revisit if wide histories show it.
+- **Kit:** `EventCx::reveal_rect` / `WidgetTree::reveal_rect` scroll a part of a widget (the selected row) into view through the scroll views above it.
+- **Fixed while testing:** a merge's files came back empty (`git show --name-status` lists none for a merge); they're now listed against the first parent (`git diff-tree -m --first-parent --root`). Unit-tested along with a first commit's.
+- **Verified:** unit tests (one line of history; a branch and merge; dates as shown; refs; merge and first-commit files); headless runs on a fixture copy with a branch, a merge and a tag: the graph, labels, details, and a commit's diff of an added file.
+- **Not yet:** filters (branch, author, path, text), the branches tree on the left of the log, cherry-pick and other actions on commits, IntelliJ's colour per branch (colours here are per lane).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

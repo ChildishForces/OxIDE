@@ -30,6 +30,7 @@ mod git;
 mod hover;
 mod intentions;
 pub mod language;
+mod log;
 mod navigation;
 mod params;
 mod problems;
@@ -296,6 +297,10 @@ pub struct Workbench {
     /// The Commit tool window (D-154), and the file icons it shows.
     commit: commit::Commit,
     file_icons: Rc<RefCell<Rc<Vec<language::FileIcon>>>>,
+    /// The Git tool window's Log (D-155), and whether it has asked for the
+    /// log since it was built.
+    git_log: log::Log,
+    log_asked: bool,
     /// Open diffs (D-153), and the ones waiting for their old text: (path,
     /// the revision it's from, the title for the old side).
     diffs: Vec<diff::DiffTab>,
@@ -548,6 +553,7 @@ impl Workbench {
         tool_windows.push(run.tool_window());
         // Commit, after Project on the left, in a repository (D-154).
         let commit = commit::Commit::new();
+        let git_log = log::Log::new();
         let file_icons: Rc<RefCell<Rc<Vec<language::FileIcon>>>> = Rc::default();
         if git.repo.is_some() {
             let icons = file_icons.clone();
@@ -556,7 +562,9 @@ impl Workbench {
                     .unwrap_or_else(|| oxide_ui::icons::for_file(name).clone())
             });
             let at = tool_windows.len().min(1);
-            tool_windows.insert(at, commit.tool_window(root_dir.clone(), icon_for));
+            tool_windows.insert(at, commit.tool_window(root_dir.clone(), icon_for.clone()));
+            // The Git tool window's Log, at the bottom (D-155).
+            tool_windows.push(git_log.tool_window(root_dir.clone(), icon_for));
         }
         let mut registered = Vec::new();
         let stripe_clicked: Rc<std::cell::Cell<bool>> = Rc::default();
@@ -713,6 +721,8 @@ impl Workbench {
             hunk_popup: git::HunkPopup::default(),
             commit,
             file_icons,
+            git_log,
+            log_asked: false,
             diffs: Vec::new(),
             diff_wanted: Vec::new(),
             run_markers: Vec::new(),
@@ -2441,6 +2451,32 @@ impl Workbench {
                 git::Done::Status(Ok(files), _) => {
                     self.apply_git_colors(tree);
                     self.commit.set_status(tree, &files);
+                    // Commits and branch switches change the log too.
+                    if self.git_log.built() {
+                        self.git.log();
+                    }
+                }
+                git::Done::Log(Ok((commits, refs))) => {
+                    let head = self.git.branches.current.clone();
+                    self.git_log.set_log(tree, commits, refs, head);
+                }
+                git::Done::Log(Err(e)) => self.notice = Some(format!("Git log: {e}")),
+                git::Done::CommitFiles(id, files) => self.git_log.set_details(tree, &id, files),
+                git::Done::Pair {
+                    path,
+                    new_rev,
+                    old,
+                    new,
+                } => {
+                    let short = &new_rev[..new_rev.len().min(8)];
+                    self.open_diff_texts(
+                        tree,
+                        &path,
+                        old,
+                        new,
+                        "Before",
+                        &format!("Commit {short}"),
+                    );
                 }
                 git::Done::Status(Err(e), _) => self.notice = Some(format!("Git: {e}")),
                 git::Done::Diff {
@@ -2494,6 +2530,21 @@ impl Workbench {
             }
         }
         self.run_commit(tree);
+        // The Log asks once it's built (the window opened).
+        if self.git_log.built() && !self.log_asked {
+            self.log_asked = true;
+            self.git.log();
+        }
+        for r in self.git_log.take() {
+            match r {
+                log::Request::Select(id) => self.git.commit_files(&id),
+                log::Request::Diff {
+                    commit,
+                    parent,
+                    path,
+                } => self.git.pair(&path, parent, &commit),
+            }
+        }
         // Open diffs: re-diff after edits, keep their sides level; forget
         // closed ones.
         let open: Vec<WidgetId> = self.all_docs().into_iter().map(|(e, _)| e).collect();
@@ -2682,6 +2733,53 @@ impl Workbench {
         for g in &mut self.other_groups {
             g.save_all(tree);
         }
+    }
+
+    /// A diff tab of two fixed texts of `path` (a commit's change), both
+    /// read-only.
+    fn open_diff_texts(
+        &mut self,
+        tree: &mut WidgetTree,
+        path: &Path,
+        old: String,
+        new: String,
+        old_title: &str,
+        new_title: &str,
+    ) {
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_string();
+        let styler = self.syntax.code_styler();
+        let styles = |t: &str| (t.lines().count() < 5_000).then(|| styler(&ext, t));
+        let (old_styles, new_styles) = (styles(&old), styles(&new));
+        let mut right = EditorView::new(&new, None, (self.highlighter_for)(path));
+        right.buffer.set_read_only(true);
+        if let Some(rows) = new_styles.filter(|r| !r.is_empty()) {
+            right.set_line_styles(Rc::new(diff::Precomputed(rows)));
+        }
+        let tab = diff::DiffTab::new(
+            tree,
+            old,
+            old_title,
+            right,
+            new_title,
+            (self.highlighter_for)(path),
+        );
+        if let Some(rows) = old_styles.filter(|r| !r.is_empty())
+            && let Some(l) = tree.get_mut_quiet::<EditorView>(tab.left())
+        {
+            l.set_line_styles(Rc::new(diff::Precomputed(rows)));
+        }
+        let name = path
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        // The file's name last, so the tab finds its icon.
+        let title = path.with_file_name(format!("{new_title}: {name}"));
+        let container = tab.container;
+        self.editors.add_widget(tree, &title, container);
+        self.diffs.push(tab);
     }
 
     /// Status colours on the Project tree's names and the editor tabs.

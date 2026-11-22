@@ -153,11 +153,23 @@ pub fn new_branch(root: &Path, name: &str) -> Result<String, String> {
     git(root, &["switch", "-c", name])
 }
 
-/// The files a commit changed: (status letter, path).
+/// The files a commit changed: (status letter, path). A merge's are what
+/// it changed against its first parent, as IntelliJ shows them; the first
+/// commit's, everything it added.
 pub fn commit_files(root: &Path, id: &str) -> Result<Vec<(char, PathBuf)>, String> {
     let out = git(
         root,
-        &["show", "--name-status", "--format=", "--no-renames", id],
+        &[
+            "diff-tree",
+            "-r",
+            "--root",
+            "--no-commit-id",
+            "--name-status",
+            "--no-renames",
+            "-m",
+            "--first-parent",
+            id,
+        ],
     )?;
     Ok(out
         .lines()

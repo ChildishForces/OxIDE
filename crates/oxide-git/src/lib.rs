@@ -13,6 +13,7 @@
 
 pub mod cli;
 pub mod diff;
+pub mod graph;
 
 use std::path::{Path, PathBuf};
 
@@ -44,8 +45,9 @@ pub struct Commit {
     pub parents: Vec<String>,
     pub author: String,
     pub email: String,
-    /// Seconds since the epoch.
+    /// Seconds since the epoch, and the author's UTC offset (seconds).
     pub time: i64,
+    pub offset: i32,
     /// The message's first line.
     pub summary: String,
     pub message: String,
@@ -55,6 +57,39 @@ impl Commit {
     pub fn short(&self) -> &str {
         &self.id[..self.id.len().min(8)]
     }
+
+    /// When, as IntelliJ's log shows it, in the author's time zone:
+    /// `Today 14:02`, `Yesterday 09:30`, else `22/11/2026` (`now` is the
+    /// current time, seconds since the epoch).
+    pub fn when(&self, now: i64) -> String {
+        let local = self.time + self.offset as i64;
+        let (day, secs) = (local.div_euclid(86_400), local.rem_euclid(86_400));
+        let today = (now + self.offset as i64).div_euclid(86_400);
+        let hm = format!("{:02}:{:02}", secs / 3600, secs % 3600 / 60);
+        if day == today {
+            format!("Today {hm}")
+        } else if day == today - 1 {
+            format!("Yesterday {hm}")
+        } else {
+            let (y, m, d) = civil(day);
+            format!("{d:02}/{m:02}/{y}")
+        }
+    }
+}
+
+/// The calendar date of a day number since 1970-01-01 (Howard Hinnant's
+/// `civil_from_days`).
+fn civil(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    (y, m, d)
 }
 
 /// A run of lines blamed on one commit.
@@ -63,6 +98,21 @@ pub struct BlameRange {
     /// 0-based lines in the file at `HEAD`.
     pub lines: std::ops::Range<usize>,
     pub commit: String,
+}
+
+/// A branch or tag.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ref {
+    pub name: String,
+    pub commit: String,
+    pub kind: RefKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefKind {
+    Local,
+    Remote,
+    Tag,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -195,6 +245,34 @@ impl Repo {
         oxide_text::decode(&obj.data).ok().map(|(t, _)| t)
     }
 
+    /// Branches and tags and the commits they point at, for the log's
+    /// labels.
+    pub fn refs(&self) -> Result<Vec<Ref>, String> {
+        let repo = self.local();
+        let refs = repo.references().map_err(err)?;
+        let mut out = Vec::new();
+        for (iter, kind) in [
+            (refs.local_branches().map_err(err)?, RefKind::Local),
+            (refs.remote_branches().map_err(err)?, RefKind::Remote),
+            (refs.tags().map_err(err)?, RefKind::Tag),
+        ] {
+            for r in iter.flatten() {
+                let name = r.name().shorten().to_string();
+                if name.ends_with("/HEAD") {
+                    continue;
+                }
+                if let Ok(id) = r.into_fully_peeled_id() {
+                    out.push(Ref {
+                        name,
+                        commit: id.to_string(),
+                        kind,
+                    });
+                }
+            }
+        }
+        Ok(out)
+    }
+
     /// `HEAD`'s commit id, if there are commits.
     pub fn head_id(&self) -> Option<String> {
         self.local().head_id().ok().map(|id| id.to_string())
@@ -267,6 +345,7 @@ impl Repo {
                 author: author.name.to_string(),
                 email: author.email.to_string(),
                 time: author.time().map(|t| t.seconds).unwrap_or(0),
+                offset: author.time().map(|t| t.offset).unwrap_or(0),
                 summary: message.lines().next().unwrap_or("").to_string(),
                 message: message.trim_end().to_string(),
             });
@@ -308,6 +387,7 @@ impl Repo {
             author: author.name.to_string(),
             email: author.email.to_string(),
             time: author.time().map(|t| t.seconds).unwrap_or(0),
+            offset: author.time().map(|t| t.offset).unwrap_or(0),
             summary: message.lines().next().unwrap_or("").to_string(),
             message: message.trim_end().to_string(),
         })
@@ -339,6 +419,26 @@ mod tests {
         g(&["commit", "-q", "-m", "First\n\nBody"]);
         let repo = Repo::discover(&dir.join("src")).unwrap();
         (dir, repo)
+    }
+
+    #[test]
+    fn dates_as_the_log_shows_them() {
+        let mut c = Commit {
+            id: "x".into(),
+            parents: vec![],
+            author: String::new(),
+            email: String::new(),
+            time: 1_795_828_920, // 2026-11-28 01:22 UTC
+            offset: 3600,
+            summary: String::new(),
+            message: String::new(),
+        };
+        assert_eq!(c.when(1_795_840_000), "Today 02:22");
+        assert_eq!(c.when(1_795_840_000 + 86_400), "Yesterday 02:22");
+        assert_eq!(c.when(1_795_840_000 + 3 * 86_400), "28/11/2026");
+        c.time = 0;
+        c.offset = 0;
+        assert_eq!(c.when(1_795_840_000), "01/01/1970");
     }
 
     #[test]
@@ -385,6 +485,12 @@ mod tests {
         assert_eq!(blame.len(), 1);
         assert_eq!(blame[0].lines, 0..3);
         assert_eq!(blame[0].commit, log[0].id);
+        let refs = repo.refs().unwrap();
+        assert_eq!(refs.len(), 1);
+        assert_eq!(
+            (refs[0].name.as_str(), refs[0].kind, refs[0].commit.as_str()),
+            ("main", RefKind::Local, log[0].id.as_str())
+        );
         let b = repo.branches().unwrap();
         assert_eq!(b.current.as_deref(), Some("main"));
         assert_eq!(b.local, ["main"]);
@@ -411,6 +517,22 @@ mod tests {
         assert_eq!(repo.log(10, false).unwrap()[0].summary, "Second");
         let files = cli::commit_files(&dir, &repo.log(1, false).unwrap()[0].id).unwrap();
         assert_eq!(files.len(), 2);
+        // The first commit's: everything it added.
+        let first = repo.log(10, false).unwrap().last().unwrap().id.clone();
+        assert_eq!(cli::commit_files(&dir, &first).unwrap().len(), 2);
+        // A merge's: what it brought in against its first parent.
+        cli::new_branch(&dir, "side").unwrap();
+        std::fs::write(dir.join("side.txt"), "s\n").unwrap();
+        cli::commit(&dir, &[dir.join("side.txt")], "Side", false).unwrap();
+        cli::checkout(&dir, "main", false).unwrap();
+        cli::git(
+            &dir,
+            &["merge", "-q", "--no-ff", "side", "-m", "Merge side"],
+        )
+        .unwrap();
+        let merge = repo.log(1, false).unwrap()[0].id.clone();
+        let files = cli::commit_files(&dir, &merge).unwrap();
+        assert_eq!(files, [('A', dir.join("side.txt"))]);
         // A tracked file under a folder that's ignored now commits too
         // (`git add` refuses those by name).
         std::fs::write(dir.join(".gitignore"), "src/\n").unwrap();
@@ -429,7 +551,7 @@ mod tests {
         cli::new_branch(&dir, "feature").unwrap();
         assert_eq!(repo.branches().unwrap().current.as_deref(), Some("feature"));
         cli::checkout(&dir, "main", false).unwrap();
-        assert_eq!(repo.branches().unwrap().local, ["feature", "main"]);
+        assert_eq!(repo.branches().unwrap().local, ["feature", "main", "side"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
