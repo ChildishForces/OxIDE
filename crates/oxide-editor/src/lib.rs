@@ -679,6 +679,13 @@ impl EditorView {
         if after == before.clone() {
             return;
         }
+        // The lines the text changed on (in the new text): an undo or a
+        // fix may change text far from the caret.
+        let dirty = self.buffer.take_dirty().map(|r| {
+            let len = self.buffer.len_chars();
+            let line = |c: usize| self.buffer.char_to_line_col(c.min(len)).0;
+            line(r.start)..=line(r.end)
+        });
         let digits = |n: usize| n.to_string().len().max(3);
         if digits(after.line_count) != digits(before.line_count) {
             // The gutter changed width: everything moved.
@@ -687,7 +694,12 @@ impl EditorView {
         }
         let delta = after.line_count as isize - before.line_count as isize;
         if delta != 0 {
-            let first_shift = before.caret_line.min(after.caret_line) + 1;
+            let changed = dirty
+                .as_ref()
+                .map_or(usize::MAX, |d| *d.start())
+                .min(before.caret_line)
+                .min(after.caret_line);
+            let first_shift = changed + 1;
             // Squiggles below the edit move with their text, like
             // IntelliJ's range markers, until fresh analysis arrives.
             for d in &mut self.diagnostics {
@@ -710,7 +722,9 @@ impl EditorView {
                 })
                 .collect();
             self.line_spans = shifted;
-            let near = before.caret_line.abs_diff(after.caret_line) <= 1;
+            // Near the caret, and the change is there too.
+            let near = before.caret_line.abs_diff(after.caret_line) <= 1
+                && changed >= before.caret_line.min(after.caret_line);
             if delta.abs() == 1 && near && after.scroll == before.scroll {
                 // One line inserted or removed: move the text below it
                 // (not the gutter: line numbers stay put).
@@ -722,7 +736,7 @@ impl EditorView {
                 let gutter = self.rows_from(last);
                 cx.set_needs_display_in(Rect::new(gutter.x, gutter.y, g, gutter.h));
             } else {
-                let from = edited_line.min(before.caret_line).min(after.caret_line);
+                let from = edited_line.min(changed);
                 cx.set_needs_display_in(self.rows_from(from));
             }
             cx.set_needs_display_in(self.track_rect());
@@ -733,6 +747,13 @@ impl EditorView {
         let mut rows: Vec<usize> = vec![before.caret_line, after.caret_line];
         if after.version != before.version {
             rows.push(edited_line);
+            // Same line count: just the changed lines (all of them, after
+            // an undo of a multi-line change).
+            if let Some(d) = &dirty
+                && delta == 0
+            {
+                rows.extend(d.clone());
+            }
         }
         for (a, b) in [before.sel_lines, after.sel_lines].into_iter().flatten() {
             rows.extend(a..=b);
@@ -1323,6 +1344,7 @@ impl Widget for EditorView {
 
     fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
         self.bounds = cx.bounds();
+        self.buffer.take_dirty();
         let before = self.state();
         let edited_line = before.caret_line;
         let handled = match event {
@@ -1476,6 +1498,7 @@ impl Widget for EditorView {
             return false; // the input method owns the keyboard
         }
         self.bounds = cx.bounds();
+        self.buffer.take_dirty();
         let before = self.state();
         let edited_line = before.caret_line;
         self.blink_epoch = Instant::now();

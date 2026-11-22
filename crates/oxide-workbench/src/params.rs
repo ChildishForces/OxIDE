@@ -115,7 +115,9 @@ impl ParamInfo {
             // Typed `(` or `,` since the last look: anywhere in what was
             // typed, since a fast typist's `(0` arrives in one frame.
             let trigger = last
-                .filter(|&(le, lv, lc)| le == editor && lv != state.1 && lc < state.2)
+                .filter(|&(le, lv, lc)| {
+                    le == editor && lv != state.1 && lc < state.2 && e.buffer.typed
+                })
                 .and_then(|(.., from)| typed_trigger(e.buffer.rope(), from, state.2));
             if explicit == Some(editor)
                 || completed == Some(editor)

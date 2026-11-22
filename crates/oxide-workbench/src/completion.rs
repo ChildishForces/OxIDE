@@ -142,7 +142,8 @@ impl Completion {
         if (last_version, last_caret) == (state.1, state.2) {
             return None;
         }
-        let typed = state.1 != last_version;
+        // Typed, not undone, pasted or edited for the user.
+        let typed = state.1 != last_version && editor.buffer.typed;
         if !typed || self.just_accepted.replace(false) {
             self.close(tree);
             return Some(false);

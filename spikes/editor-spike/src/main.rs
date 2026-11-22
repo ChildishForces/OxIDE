@@ -1491,6 +1491,48 @@ mod verify {
                 t.perform_action(&oxide_ui::kit::actions::CANCEL);
             }),
         ));
+        // A fix or import far above the caret (D-095), then ⌘Z: the undo
+        // changes lines the caret isn't on, which must repaint (they once
+        // kept their old text). No re-parse here: its repaint hid the bug.
+        steps.push((
+            "a fix above the caret (two lines added)",
+            Box::new(move |t: &mut WidgetTree| {
+                let e = t.get_mut_quiet::<EditorView>(editor).unwrap();
+                // The caret well below the edit, as when fixing an import.
+                let caret = e.buffer.line_col_to_char(15, 4);
+                e.buffer.set_caret(caret, false);
+                let at = e.buffer.line_col_to_char(1, 0);
+                for r in e.apply_edits_keeping_caret(vec![(at..at, "use a;\n\n".to_string())]) {
+                    t.invalidate(r);
+                }
+            }),
+        ));
+        steps.push((
+            "undo it (lines above the caret move back)",
+            Box::new(move |t: &mut WidgetTree| {
+                t.perform_action(&oxide_ui::kit::actions::UNDO);
+            }),
+        ));
+        steps.push((
+            "a fix above the caret (same line count)",
+            Box::new(move |t: &mut WidgetTree| {
+                let e = t.get_mut_quiet::<EditorView>(editor).unwrap();
+                // The caret well below the edit, as when fixing an import.
+                let caret = e.buffer.line_col_to_char(15, 4);
+                e.buffer.set_caret(caret, false);
+                let at = e.buffer.line_col_to_char(9, 0); // on screen
+                // Replace a character (same length: the stale colours stay put).
+                for r in e.apply_edits_keeping_caret(vec![(at..at + 1, "#".to_string())]) {
+                    t.invalidate(r);
+                }
+            }),
+        ));
+        steps.push((
+            "undo it (that line repaints)",
+            Box::new(move |t: &mut WidgetTree| {
+                t.perform_action(&oxide_ui::kit::actions::UNDO);
+            }),
+        ));
         // Chris's report (D-067): runs of single-character caret and
         // selection steps along a line, one frame each.
         steps.push((

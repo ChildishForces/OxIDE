@@ -1507,6 +1507,21 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
     - ⌥Enter on `crate::models::make_thing(1)` offers "Generate make_thing function". Applied, `models.rs` opens with the caret on the new function, and ⌘Z restores it (on disk after autosave).
 - **Not verified live** with real keystrokes yet.
 
+### D-096 · Edits away from the caret repaint where they happened; undo isn't typing
+- **Found by testing ⌥Enter live with real keystrokes.** The Import fix worked: the list, the `use` line, the caret kept. ⌘Z then appeared to delete `fn demo() {` and keep the import. In fact the text was right but the screen wasn't. The editor's damage assumed every change happens at the caret, so it repainted from the caret's line down and blitted around it. The undo of an edit 20 lines above the caret left those rows showing their old, shifted text. Headless snapshots draw everything, so they can't show this; the partial-redraw verifier can.
+- **Fix:** the buffer keeps the range its splices touched since the last look (`Buffer::take_dirty`), mapped into the current text. `invalidate_changes` then:
+  - repaints from the first changed line when the line count changes;
+  - repaints the changed lines when it doesn't;
+  - moves squiggles and syntax spans from there, not from the caret;
+  - keeps the one-line blit only when the change really is at the caret.
+- **Verifier:** four editor-spike steps: a fix far above the caret (two lines; then the same line count, on screen), each undone. With the old code both undo steps fail (76,200 and 367 differing pixels); with the fix all 94 steps are pixel-exact. Two traps on the way:
+  - the first version re-parsed after each step, and the re-parse's repaint hid the bug;
+  - inserting a character shifted the spike's stale syntax colours, a false failure.
+
+  Hence no re-parse, and a same-length replacement.
+- **Undo isn't typing:** after ⌘Z the completion list popped up, because any version change counted as typing. The buffer now says whether its last change was typing or deleting a character (`Buffer::typed`). Undo, redo, paste and programmatic edits don't count, so they no longer open completion or trigger Parameter Info, and an undo closes an open completion list as in IntelliJ.
+- **Verified:** unit tests for both; the verifier steps above; a headless ⌥Enter → Import → undo (the import is gone, no completion). **Not re-verified live:** the screen locked before the re-run. The frontmost-app check stopped the script with no keys sent.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

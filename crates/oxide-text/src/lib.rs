@@ -105,6 +105,13 @@ pub struct Buffer {
     redo: Vec<UndoGroup>,
     /// Bumped on every text change.
     pub version: u64,
+    /// Chars changed since the last `take_dirty`, in the current text:
+    /// where to repaint after an edit away from the caret (undo, a fix).
+    dirty: Option<Range<usize>>,
+    /// The last change was typing or deleting a character at the caret,
+    /// not an undo, paste or programmatic edit (what completion and
+    /// Parameter Info react to).
+    pub typed: bool,
     /// Set by caret moves so the next edit starts a new undo group.
     break_group: bool,
     /// `(version, chars)` of the longest line, computed lazily.
@@ -167,6 +174,8 @@ impl Buffer {
             undo: Vec::new(),
             redo: Vec::new(),
             version: 0,
+            dirty: None,
+            typed: false,
             break_group: true,
             longest: std::cell::Cell::new((u64::MAX, 0)),
             read_only: false,
@@ -241,6 +250,22 @@ impl Buffer {
         self.rope.remove(range.clone());
         self.rope.insert(range.start, text);
         let n = text.chars().count();
+        self.typed = false;
+        // Grow the dirty range, mapping it into the new text.
+        let (s, e) = (range.start, range.end);
+        let map = |p: usize| {
+            if p <= s {
+                p
+            } else if p >= e {
+                p - (e - s) + n
+            } else {
+                s + n
+            }
+        };
+        self.dirty = Some(match self.dirty.take() {
+            None => s..s + n,
+            Some(d) => map(d.start).min(s)..map(d.end).max(s + n),
+        });
         for m in self.markers.iter_mut().flatten() {
             *m = follow(m.clone(), range.clone(), n);
         }
@@ -249,6 +274,12 @@ impl Buffer {
     /// Track `range` (chars) through later edits. Typing at either end of
     /// it, or into an empty one, grows it; replacing it all leaves it
     /// around the replacement.
+    /// The chars changed since the last call (in the current text), if
+    /// any.
+    pub fn take_dirty(&mut self) -> Option<Range<usize>> {
+        self.dirty.take()
+    }
+
     pub fn add_marker(&mut self, range: Range<usize>) -> usize {
         self.markers.push(Some(range));
         self.markers.len() - 1
@@ -574,6 +605,7 @@ impl Buffer {
             });
         }
         self.break_group = text.contains('\n');
+        self.typed = kind == EditKind::Delete;
     }
 
     /// Type `text` over the selection.
@@ -587,6 +619,7 @@ impl Buffer {
             EditKind::Other
         };
         self.replace(self.sel.range(), text, kind);
+        self.typed = true;
     }
 
     /// Paste: like insert, but always its own undo step.
@@ -1013,5 +1046,38 @@ mod tests {
         b.undo();
         assert_eq!(b.text(), "hello world");
         assert_eq!(b.selected_text(), "hello");
+    }
+
+    #[test]
+    fn typing_and_deleting_count_as_typed_undo_and_paste_dont() {
+        let mut b = Buffer::new("ab");
+        b.set_caret(2, false);
+        b.insert("c");
+        assert!(b.typed);
+        b.backspace();
+        assert!(b.typed, "backspace refilters completion");
+        b.undo();
+        assert!(!b.typed);
+        b.paste("xyz");
+        assert!(!b.typed);
+        b.apply_edits(vec![(0..0, "use a;\n".into())], 0);
+        assert!(!b.typed);
+    }
+
+    #[test]
+    fn the_dirty_range_covers_every_change_in_the_current_text() {
+        let mut b = Buffer::new("aaaa\nbbbb\ncccc\n");
+        assert_eq!(b.take_dirty(), None);
+        // Two edits apart: the range spans both, in the new text.
+        b.apply_edits(vec![(0..0, "X\n".into()), (10..14, "".into())], 0);
+        assert_eq!(b.text(), "X\naaaa\nbbbb\n\n");
+        assert_eq!(b.take_dirty(), Some(0..12));
+        assert_eq!(b.take_dirty(), None, "taken");
+        // An undo far from the caret is dirty where it changed, not at
+        // the caret.
+        b.set_caret(b.len_chars(), false);
+        b.undo();
+        assert_eq!(b.text(), "aaaa\nbbbb\ncccc\n");
+        assert_eq!(b.take_dirty(), Some(0..14));
     }
 }
