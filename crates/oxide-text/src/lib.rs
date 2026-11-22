@@ -11,6 +11,9 @@
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
+use std::cell::{Ref, RefCell};
+use std::rc::Rc;
+
 use ropey::Rope;
 
 pub const INDENT: usize = 4;
@@ -94,34 +97,52 @@ pub struct TextChange {
     pub old_end_point: (usize, usize),
 }
 
-pub struct Buffer {
+/// The text a document's views share (D-106): the rope, undo history,
+/// version, the change log for language servers and parsers, markers, and
+/// a log of edits so each view can map its selection through edits made
+/// in the others.
+struct Text {
     rope: Rope,
     /// Changes since the last `take_changes`, when tracking (`None` = off).
     changes: Option<Vec<TextChange>>,
-    pub sel: Selection,
-    /// Column the caret wants when moving vertically through short lines.
-    goal_col: Option<usize>,
     undo: Vec<UndoGroup>,
     redo: Vec<UndoGroup>,
     /// Bumped on every text change.
-    pub version: u64,
-    /// Chars changed since the last `take_dirty`, in the current text:
-    /// where to repaint after an edit away from the caret (undo, a fix).
-    dirty: Option<Range<usize>>,
-    /// The last change was typing or deleting a character at the caret,
-    /// not an undo, paste or programmatic edit (what completion and
-    /// Parameter Info react to).
-    pub typed: bool,
-    /// Set by caret moves so the next edit starts a new undo group.
-    break_group: bool,
+    version: u64,
+    /// The last change was typing or deleting a character at the caret.
+    typed: bool,
     /// `(version, chars)` of the longest line, computed lazily.
     longest: std::cell::Cell<(u64, usize)>,
-    /// Editing does nothing (e.g. library sources opened by navigation).
-    pub read_only: bool,
-    /// Char ranges that follow edits, like IntelliJ's range markers
-    /// (snippet tab stops). See [`Buffer::add_marker`].
+    read_only: bool,
+    /// Char ranges that follow edits, like IntelliJ's range markers.
     markers: Vec<Option<Range<usize>>>,
+    /// Every splice: (sequence number, range replaced, chars inserted).
+    /// Views catch up from the number they last saw. Trimmed from the
+    /// front; a view further behind just clamps its selection.
+    log: std::collections::VecDeque<(u64, Range<usize>, usize)>,
+    seq: u64,
 }
+
+/// A view of a text buffer: its own selection (and the column it aims
+/// for, and how typing groups into undo steps) over text that other views
+/// may share ([`Buffer::share`]).
+pub struct Buffer {
+    doc: Rc<RefCell<Text>>,
+    pub sel: Selection,
+    /// Column the caret wants when moving vertically through short lines.
+    goal_col: Option<usize>,
+    /// Chars changed since the last `take_dirty`, in the current text:
+    /// where to repaint after an edit away from the caret (undo, a fix,
+    /// typing in another view of the same text).
+    dirty: Option<Range<usize>>,
+    /// Set by caret moves so the next edit starts a new undo group.
+    break_group: bool,
+    /// The last splice this view has mapped its selection through.
+    seen: u64,
+}
+
+/// How many splices the log keeps.
+const LOG_MAX: usize = 4096;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CharClass {
@@ -167,31 +188,112 @@ fn follow(m: Range<usize>, edit: Range<usize>, n: usize) -> Range<usize> {
 impl Buffer {
     pub fn new(text: &str) -> Self {
         Self {
-            rope: Rope::from_str(text),
-            changes: None,
+            doc: Rc::new(RefCell::new(Text {
+                rope: Rope::from_str(text),
+                changes: None,
+                undo: Vec::new(),
+                redo: Vec::new(),
+                version: 0,
+                typed: false,
+                longest: std::cell::Cell::new((u64::MAX, 0)),
+                read_only: false,
+                markers: Vec::new(),
+                log: std::collections::VecDeque::new(),
+                seq: 0,
+            })),
             sel: Selection::default(),
             goal_col: None,
-            undo: Vec::new(),
-            redo: Vec::new(),
-            version: 0,
             dirty: None,
-            typed: false,
             break_group: true,
-            longest: std::cell::Cell::new((u64::MAX, 0)),
-            read_only: false,
-            markers: Vec::new(),
+            seen: 0,
         }
+    }
+
+    /// Another view of the same text (a split, D-106): edits in either
+    /// show in both, with one undo history. Its selection starts at this
+    /// one's.
+    pub fn share(&self) -> Self {
+        Self {
+            doc: self.doc.clone(),
+            sel: self.sel,
+            goal_col: None,
+            dirty: None,
+            break_group: true,
+            seen: self.doc.borrow().seq,
+        }
+    }
+
+    /// Whether `other` views the same text.
+    pub fn shares_text_with(&self, other: &Buffer) -> bool {
+        Rc::ptr_eq(&self.doc, &other.doc)
+    }
+
+    /// Map this view's selection through edits made in other views since
+    /// it last looked, and note where they changed the text (`take_dirty`).
+    /// Views call it before using their selection; edits through this
+    /// view keep it current themselves.
+    pub fn catch_up(&mut self) {
+        let d = self.doc.borrow();
+        if self.seen == d.seq {
+            return;
+        }
+        let first = d.log.front().map_or(d.seq + 1, |(n, ..)| *n);
+        if self.seen + 1 < first {
+            // Too far behind: keep what still fits.
+            let len = d.rope.len_chars();
+            self.sel = Selection {
+                anchor: self.sel.anchor.min(len),
+                head: self.sel.head.min(len),
+            };
+            self.dirty = Some(0..len);
+        } else {
+            for (_, range, n) in d.log.iter().filter(|(n, ..)| *n > self.seen) {
+                let caret = |p: usize| follow(p..p, range.clone(), *n).end;
+                self.sel = Selection {
+                    anchor: caret(self.sel.anchor),
+                    head: caret(self.sel.head),
+                };
+                self.dirty = Some(grow(self.dirty.take(), range.clone(), *n));
+            }
+        }
+        self.seen = d.seq;
+        self.goal_col = None;
+        self.break_group = true;
+    }
+
+    /// Bumped on every text change (in any view).
+    pub fn version(&self) -> u64 {
+        self.doc.borrow().version
+    }
+
+    /// The last change was typing or deleting a character at the caret,
+    /// not an undo, paste or programmatic edit (what completion and
+    /// Parameter Info react to).
+    pub fn typed(&self) -> bool {
+        self.doc.borrow().typed
+    }
+
+    /// Editing does nothing (e.g. library sources opened by navigation).
+    pub fn read_only(&self) -> bool {
+        self.doc.borrow().read_only
+    }
+
+    pub fn set_read_only(&mut self, read_only: bool) {
+        self.doc.borrow_mut().read_only = read_only;
     }
 
     /// Start recording changes for [`Buffer::take_changes`] (e.g. for a
     /// language server's incremental `didChange`).
     pub fn track_changes(&mut self) {
-        self.changes.get_or_insert_with(Vec::new);
+        self.doc.borrow_mut().changes.get_or_insert_with(Vec::new);
     }
 
     /// The changes since the last call, in order. Empty when not tracking.
+    /// Shared by the text's views: drain it from one of them.
     pub fn take_changes(&mut self) -> Vec<TextChange> {
-        self.changes
+        self.doc
+            .borrow_mut()
+            .changes
             .as_mut()
             .map(std::mem::take)
             .unwrap_or_default()
@@ -199,117 +301,108 @@ impl Buffer {
 
     /// (line, UTF-16 column) of char index `at`.
     pub fn utf16_position(&self, at: usize) -> (u32, u32) {
-        let line = self.rope.char_to_line(at);
-        let start = self.rope.line_to_char(line);
-        let col: usize = self
-            .rope
-            .slice(start..at)
-            .chars()
-            .map(char::len_utf16)
-            .sum();
-        (line as u32, col as u32)
+        utf16_position(&self.doc.borrow().rope, at)
     }
 
     /// Char index of (line, UTF-16 column), clamped to the line.
     pub fn char_at_utf16(&self, line: u32, col: u32) -> usize {
-        let line = (line as usize).min(self.rope.len_lines().saturating_sub(1));
-        let start = self.rope.line_to_char(line);
+        let d = self.doc.borrow();
+        let rope = &d.rope;
+        let line = (line as usize).min(rope.len_lines().saturating_sub(1));
+        let start = rope.line_to_char(line);
         let mut units = 0u32;
-        for (i, c) in self.rope.line(line).chars().enumerate() {
+        for (i, c) in rope.line(line).chars().enumerate() {
             if units >= col || c == '\n' || c == '\r' {
                 return start + i;
             }
             units += c.len_utf16() as u32;
         }
-        start + self.rope.line(line).len_chars()
+        start + rope.line(line).len_chars()
     }
 
     /// Replace chars `range` with `text` in the rope, recording the change
     /// if tracking. All text mutation goes through here.
     fn splice(&mut self, range: Range<usize>, text: &str) {
-        // Positions are computed on the text before this change.
-        let point = |at: usize| {
-            let line = self.rope.char_to_line(at);
-            (
-                line,
-                self.rope.char_to_byte(at) - self.rope.line_to_byte(line),
-            )
-        };
-        let change = self.changes.is_some().then(|| TextChange {
-            start: self.utf16_position(range.start),
-            end: self.utf16_position(range.end),
-            text: text.to_string(),
-            start_byte: self.rope.char_to_byte(range.start),
-            old_end_byte: self.rope.char_to_byte(range.end),
-            start_point: point(range.start),
-            old_end_point: point(range.end),
-        });
-        if let (Some(changes), Some(change)) = (&mut self.changes, change) {
-            changes.push(change);
-        }
-        self.rope.remove(range.clone());
-        self.rope.insert(range.start, text);
+        self.catch_up();
         let n = text.chars().count();
-        self.typed = false;
-        // Grow the dirty range, mapping it into the new text.
-        let (s, e) = (range.start, range.end);
-        let map = |p: usize| {
-            if p <= s {
-                p
-            } else if p >= e {
-                p - (e - s) + n
-            } else {
-                s + n
+        {
+            let mut d = self.doc.borrow_mut();
+            let d = &mut *d;
+            if d.changes.is_some() {
+                // Positions are computed on the text before this change.
+                let rope = &d.rope;
+                let point = |at: usize| {
+                    let line = rope.char_to_line(at);
+                    (line, rope.char_to_byte(at) - rope.line_to_byte(line))
+                };
+                let change = TextChange {
+                    start: utf16_position(rope, range.start),
+                    end: utf16_position(rope, range.end),
+                    text: text.to_string(),
+                    start_byte: rope.char_to_byte(range.start),
+                    old_end_byte: rope.char_to_byte(range.end),
+                    start_point: point(range.start),
+                    old_end_point: point(range.end),
+                };
+                if let Some(changes) = &mut d.changes {
+                    changes.push(change);
+                }
             }
-        };
-        self.dirty = Some(match self.dirty.take() {
-            None => s..s + n,
-            Some(d) => map(d.start).min(s)..map(d.end).max(s + n),
-        });
-        for m in self.markers.iter_mut().flatten() {
-            *m = follow(m.clone(), range.clone(), n);
+            d.rope.remove(range.clone());
+            d.rope.insert(range.start, text);
+            d.typed = false;
+            for m in d.markers.iter_mut().flatten() {
+                *m = follow(m.clone(), range.clone(), n);
+            }
+            d.seq += 1;
+            let seq = d.seq;
+            d.log.push_back((seq, range.clone(), n));
+            if d.log.len() > LOG_MAX {
+                d.log.pop_front();
+            }
+            self.seen = seq;
         }
+        self.dirty = Some(grow(self.dirty.take(), range, n));
     }
 
-    /// Track `range` (chars) through later edits. Typing at either end of
-    /// it, or into an empty one, grows it; replacing it all leaves it
-    /// around the replacement.
     /// The chars changed since the last call (in the current text), if
     /// any.
     pub fn take_dirty(&mut self) -> Option<Range<usize>> {
         self.dirty.take()
     }
 
+    /// Track `range` (chars) through later edits. Typing at either end of
+    /// it, or into an empty one, grows it; replacing it all leaves it
+    /// around the replacement. Markers belong to the text: every view
+    /// sees them.
     pub fn add_marker(&mut self, range: Range<usize>) -> usize {
+        let mut d = self.doc.borrow_mut();
         // Reuse a removed one's slot.
-        if let Some(i) = self.markers.iter().position(Option::is_none) {
-            self.markers[i] = Some(range);
+        if let Some(i) = d.markers.iter().position(Option::is_none) {
+            d.markers[i] = Some(range);
             return i;
         }
-        self.markers.push(Some(range));
-        self.markers.len() - 1
+        d.markers.push(Some(range));
+        d.markers.len() - 1
     }
 
     /// Forget marker `id` (its slot may be reused).
     pub fn remove_marker(&mut self, id: usize) {
-        if let Some(m) = self.markers.get_mut(id) {
+        if let Some(m) = self.doc.borrow_mut().markers.get_mut(id) {
             *m = None;
         }
     }
 
     pub fn marker(&self, id: usize) -> Option<Range<usize>> {
-        self.markers.get(id).cloned().flatten()
-    }
-
-    pub fn clear_markers(&mut self) {
-        self.markers.clear();
+        self.doc.borrow().markers.get(id).cloned().flatten()
     }
 
     /// Replace several char ranges at once (positions in the text before
     /// any of them; they must not overlap), as one undo step. The caret
     /// goes to `caret`, given in the text after them.
     pub fn apply_edits(&mut self, mut edits: Vec<(Range<usize>, String)>, caret: usize) {
-        if self.read_only || edits.is_empty() {
+        self.catch_up();
+        if self.read_only() || edits.is_empty() {
             return;
         }
         let before = self.sel;
@@ -317,7 +410,7 @@ impl Buffer {
         edits.sort_by_key(|(r, _)| std::cmp::Reverse(r.start));
         let mut done = Vec::with_capacity(edits.len());
         for (range, text) in edits {
-            let removed = self.rope.slice(range.clone()).to_string();
+            let removed = self.rope().slice(range.clone()).to_string();
             self.splice(range.clone(), &text);
             done.push(Edit {
                 at: range.start,
@@ -327,9 +420,10 @@ impl Buffer {
         }
         self.sel = Selection::caret(caret.min(self.len_chars()));
         self.goal_col = None;
-        self.version += 1;
-        self.redo.clear();
-        self.undo.push(UndoGroup {
+        let mut d = self.doc.borrow_mut();
+        d.version += 1;
+        d.redo.clear();
+        d.undo.push(UndoGroup {
             edits: done,
             before,
             after: self.sel,
@@ -339,25 +433,26 @@ impl Buffer {
         self.break_group = true;
     }
 
-    pub fn rope(&self) -> &Rope {
-        &self.rope
+    /// The text. (Borrowed: don't hold it across an edit.)
+    pub fn rope(&self) -> Ref<'_, Rope> {
+        Ref::map(self.doc.borrow(), |d| &d.rope)
     }
 
     pub fn text(&self) -> String {
-        self.rope.to_string()
+        self.rope().to_string()
     }
 
     pub fn len_chars(&self) -> usize {
-        self.rope.len_chars()
+        self.rope().len_chars()
     }
 
     pub fn line_count(&self) -> usize {
-        self.rope.len_lines()
+        self.rope().len_lines()
     }
 
     /// Line text without its line ending.
     pub fn line(&self, line: usize) -> String {
-        let mut s = self.rope.line(line).to_string();
+        let mut s = self.rope().line(line).to_string();
         while s.ends_with('\n') || s.ends_with('\r') {
             s.pop();
         }
@@ -366,7 +461,8 @@ impl Buffer {
 
     /// Length of a line in chars, excluding the line ending.
     pub fn line_len(&self, line: usize) -> usize {
-        let slice = self.rope.line(line);
+        let rope = self.rope();
+        let slice = rope.line(line);
         let mut n = slice.len_chars();
         while n > 0 && matches!(slice.char(n - 1), '\n' | '\r') {
             n -= 1;
@@ -377,55 +473,65 @@ impl Buffer {
     /// Length in chars of the longest line. O(lines) after an edit, cached
     /// until the next one; only called when horizontal extent matters.
     pub fn longest_line_chars(&self) -> usize {
-        let (version, chars) = self.longest.get();
-        if version == self.version {
+        let version = self.version();
+        let (cached, chars) = self.doc.borrow().longest.get();
+        if cached == version {
             return chars;
         }
         let chars = (0..self.line_count())
             .map(|l| self.line_len(l))
             .max()
             .unwrap_or(0);
-        self.longest.set((self.version, chars));
+        self.doc.borrow().longest.set((version, chars));
         chars
     }
 
     pub fn char_to_line_col(&self, at: usize) -> (usize, usize) {
-        let line = self.rope.char_to_line(at);
-        (line, at - self.rope.line_to_char(line))
+        let rope = self.rope();
+        let line = rope.char_to_line(at);
+        (line, at - rope.line_to_char(line))
     }
 
     pub fn line_col_to_char(&self, line: usize, col: usize) -> usize {
         let line = line.min(self.line_count() - 1);
-        self.rope.line_to_char(line) + col.min(self.line_len(line))
+        let len = self.line_len(line);
+        self.rope().line_to_char(line) + col.min(len)
     }
 
     /// Byte offset of char column `col` within `line`'s text.
     pub fn line_col_to_byte(&self, line: usize, col: usize) -> usize {
-        let slice = self.rope.line(line);
+        let rope = self.rope();
+        let slice = rope.line(line);
         slice.char_to_byte(col.min(slice.len_chars()))
     }
 
     /// Char column of byte offset `byte` within `line`'s text.
     pub fn line_byte_to_col(&self, line: usize, byte: usize) -> usize {
-        let slice = self.rope.line(line);
+        let rope = self.rope();
+        let slice = rope.line(line);
         slice.byte_to_char(byte.min(slice.len_bytes()))
     }
 
     pub fn caret(&self) -> usize {
-        self.sel.head
+        self.sel.head.min(self.len_chars())
     }
 
     pub fn selected_text(&self) -> String {
-        self.rope.slice(self.sel.range()).to_string()
+        let len = self.len_chars();
+        let r = self.sel.range();
+        self.rope()
+            .slice(r.start.min(len)..r.end.min(len))
+            .to_string()
     }
 
     pub fn can_undo(&self) -> bool {
-        !self.undo.is_empty()
+        !self.doc.borrow().undo.is_empty()
     }
 
     // ── Selection ───────────────────────────────────────────────────────
 
     pub fn set_caret(&mut self, at: usize, extend: bool) {
+        self.catch_up();
         let at = at.min(self.len_chars());
         self.sel = if extend {
             Selection {
@@ -440,6 +546,7 @@ impl Buffer {
     }
 
     pub fn select_all(&mut self) {
+        self.catch_up();
         self.sel = Selection {
             anchor: 0,
             head: self.len_chars(),
@@ -449,6 +556,7 @@ impl Buffer {
 
     /// Select the word (or run of punctuation/space) around `at`.
     pub fn select_word(&mut self, at: usize) {
+        self.catch_up();
         let (start, end) = self.word_bounds(at);
         self.sel = Selection {
             anchor: start,
@@ -458,9 +566,10 @@ impl Buffer {
     }
 
     pub fn select_line(&mut self, line: usize) {
-        let start = self.rope.line_to_char(line);
+        self.catch_up();
+        let start = self.rope().line_to_char(line);
         let end = if line + 1 < self.line_count() {
-            self.rope.line_to_char(line + 1)
+            self.rope().line_to_char(line + 1)
         } else {
             self.len_chars()
         };
@@ -487,11 +596,12 @@ impl Buffer {
         while e < chars.len() && class(chars[e]) == c {
             e += 1;
         }
-        let base = self.rope.line_to_char(line);
+        let base = self.rope().line_to_char(line);
         (base + s, base + e)
     }
 
     pub fn move_caret(&mut self, motion: Motion, extend: bool) {
+        self.catch_up();
         // Without shift, Left/Right collapse a selection to its edge.
         if !extend && !self.sel.is_empty() && matches!(motion, Motion::Left | Motion::Right) {
             let r = self.sel.range();
@@ -528,38 +638,37 @@ impl Buffer {
                 let text = self.line(line);
                 let indent = text.chars().take_while(|c| *c == ' ' || *c == '\t').count();
                 let target = if col == indent { 0 } else { indent };
-                self.rope.line_to_char(line) + target
+                self.rope().line_to_char(line) + target
             }
-            Motion::LineEnd => self.rope.line_to_char(line) + self.line_len(line),
+            Motion::LineEnd => self.rope().line_to_char(line) + self.line_len(line),
             Motion::DocStart => 0,
             Motion::DocEnd => self.len_chars(),
             Motion::WordLeft => {
+                let rope = self.rope();
                 let mut at = head;
                 // Skip spaces, then one run of the same class.
-                while at > 0 && class(self.rope.char(at - 1)) == CharClass::Space {
+                while at > 0 && class(rope.char(at - 1)) == CharClass::Space {
                     at -= 1;
                 }
                 if at > 0 {
-                    let c = class(self.rope.char(at - 1));
-                    while at > 0 && class(self.rope.char(at - 1)) == c {
+                    let c = class(rope.char(at - 1));
+                    while at > 0 && class(rope.char(at - 1)) == c {
                         at -= 1;
                     }
                 }
                 at
             }
             Motion::WordRight => {
-                let n = self.len_chars();
+                let rope = self.rope();
+                let n = rope.len_chars();
                 let mut at = head;
                 if at < n {
-                    let c = class(self.rope.char(at));
-                    while at < n && class(self.rope.char(at)) == c {
+                    let c = class(rope.char(at));
+                    while at < n && class(rope.char(at)) == c {
                         at += 1;
                     }
                 }
-                while at < n
-                    && class(self.rope.char(at)) == CharClass::Space
-                    && self.rope.char(at) != '\n'
-                {
+                while at < n && class(rope.char(at)) == CharClass::Space && rope.char(at) != '\n' {
                     at += 1;
                 }
                 at
@@ -582,33 +691,34 @@ impl Buffer {
     /// the inserted text.
     fn replace(&mut self, range: Range<usize>, text: &str, kind: EditKind) {
         let before = self.sel;
-        let removed = self.rope.slice(range.clone()).to_string();
+        let removed = self.rope().slice(range.clone()).to_string();
         self.splice(range.clone(), text);
         let after = Selection::caret(range.start + text.chars().count());
         self.sel = after;
         self.goal_col = None;
-        self.version += 1;
-        self.redo.clear();
-
+        let break_group = self.break_group;
+        let mut d = self.doc.borrow_mut();
+        d.version += 1;
+        d.redo.clear();
         let edit = Edit {
             at: range.start,
             removed,
             inserted: text.to_string(),
         };
         let now = Instant::now();
-        let merge = !self.break_group
+        let merge = !break_group
             && kind != EditKind::Other
             && !text.contains('\n')
-            && self.undo.last().is_some_and(|g| {
+            && d.undo.last().is_some_and(|g| {
                 g.kind == kind && now.duration_since(g.last) < MERGE_WINDOW && g.after == before
             });
         if merge {
-            let g = self.undo.last_mut().unwrap();
+            let g = d.undo.last_mut().unwrap();
             g.edits.push(edit);
             g.after = after;
             g.last = now;
         } else {
-            self.undo.push(UndoGroup {
+            d.undo.push(UndoGroup {
                 edits: vec![edit],
                 before,
                 after,
@@ -616,13 +726,14 @@ impl Buffer {
                 last: now,
             });
         }
+        d.typed = kind == EditKind::Delete;
         self.break_group = text.contains('\n');
-        self.typed = kind == EditKind::Delete;
     }
 
     /// Type `text` over the selection.
     pub fn insert(&mut self, text: &str) {
-        if self.read_only {
+        self.catch_up();
+        if self.read_only() {
             return;
         }
         let kind = if self.sel.is_empty() {
@@ -631,12 +742,13 @@ impl Buffer {
             EditKind::Other
         };
         self.replace(self.sel.range(), text, kind);
-        self.typed = true;
+        self.doc.borrow_mut().typed = true;
     }
 
     /// Paste: like insert, but always its own undo step.
     pub fn paste(&mut self, text: &str) {
-        if self.read_only {
+        self.catch_up();
+        if self.read_only() {
             return;
         }
         self.replace(self.sel.range(), text, EditKind::Other);
@@ -646,7 +758,8 @@ impl Buffer {
     /// Enter: newline plus the current line's indent, one level deeper
     /// after an opening brace.
     pub fn newline(&mut self) {
-        if self.read_only {
+        self.catch_up();
+        if self.read_only() {
             return;
         }
         let (line, col) = self.char_to_line_col(self.sel.range().start);
@@ -667,7 +780,8 @@ impl Buffer {
 
     /// Tab: indent to the next tab stop.
     pub fn tab(&mut self) {
-        if self.read_only {
+        self.catch_up();
+        if self.read_only() {
             return;
         }
         let (_, col) = self.char_to_line_col(self.sel.range().start);
@@ -676,7 +790,8 @@ impl Buffer {
     }
 
     pub fn backspace(&mut self) {
-        if self.read_only {
+        self.catch_up();
+        if self.read_only() {
             return;
         }
         if !self.sel.is_empty() {
@@ -699,7 +814,8 @@ impl Buffer {
     }
 
     pub fn delete_forward(&mut self) {
-        if self.read_only {
+        self.catch_up();
+        if self.read_only() {
             return;
         }
         if !self.sel.is_empty() {
@@ -711,7 +827,8 @@ impl Buffer {
 
     /// Delete from the caret back to the previous word boundary.
     pub fn delete_word_left(&mut self) {
-        if self.read_only {
+        self.catch_up();
+        if self.read_only() {
             return;
         }
         if self.sel.is_empty() {
@@ -724,15 +841,18 @@ impl Buffer {
 
     /// Delete the lines the selection touches (JetBrains: Cmd+Backspace).
     pub fn delete_lines(&mut self) {
-        if self.read_only {
+        self.catch_up();
+        if self.read_only() {
             return;
         }
         let r = self.sel.range();
-        let first = self.rope.char_to_line(r.start);
-        let last = self.rope.char_to_line(r.end);
-        let start = self.rope.line_to_char(first);
+        let (first, last) = (
+            self.rope().char_to_line(r.start),
+            self.rope().char_to_line(r.end),
+        );
+        let start = self.rope().line_to_char(first);
         let end = if last + 1 < self.line_count() {
-            self.rope.line_to_char(last + 1)
+            self.rope().line_to_char(last + 1)
         } else {
             self.len_chars()
         };
@@ -743,19 +863,22 @@ impl Buffer {
             start
         };
         self.replace(start..end, "", EditKind::Other);
-        let line = self.rope.char_to_line(self.sel.head.min(self.len_chars()));
+        let line = self
+            .rope()
+            .char_to_line(self.sel.head.min(self.len_chars()));
         self.set_caret(self.line_col_to_char(line, 0), false);
     }
 
     /// Duplicate the selection, or the caret's line (JetBrains: Cmd+D).
     pub fn duplicate(&mut self) {
-        if self.read_only {
+        self.catch_up();
+        if self.read_only() {
             return;
         }
         if self.sel.is_empty() {
             let (line, col) = self.char_to_line_col(self.sel.head);
             let text = self.line(line);
-            let end = self.rope.line_to_char(line) + self.line_len(line);
+            let end = self.rope().line_to_char(line) + self.line_len(line);
             self.replace(end..end, &format!("\n{text}"), EditKind::Other);
             let target = self.line_col_to_char(line + 1, col);
             self.set_caret(target, false);
@@ -771,10 +894,11 @@ impl Buffer {
     }
 
     pub fn undo(&mut self) -> bool {
-        if self.read_only {
+        self.catch_up();
+        if self.read_only() {
             return false;
         }
-        let Some(group) = self.undo.pop() else {
+        let Some(group) = self.doc.borrow_mut().undo.pop() else {
             return false;
         };
         for e in group.edits.iter().rev() {
@@ -783,17 +907,19 @@ impl Buffer {
             self.splice(e.at..end, &removed);
         }
         self.sel = group.before;
-        self.redo.push(group);
-        self.version += 1;
+        let mut d = self.doc.borrow_mut();
+        d.redo.push(group);
+        d.version += 1;
         self.break_group = true;
         true
     }
 
     pub fn redo(&mut self) -> bool {
-        if self.read_only {
+        self.catch_up();
+        if self.read_only() {
             return false;
         }
-        let Some(group) = self.redo.pop() else {
+        let Some(group) = self.doc.borrow_mut().redo.pop() else {
             return false;
         };
         for e in &group.edits {
@@ -802,10 +928,38 @@ impl Buffer {
             self.splice(e.at..end, &inserted);
         }
         self.sel = group.after;
-        self.undo.push(group);
-        self.version += 1;
+        let mut d = self.doc.borrow_mut();
+        d.undo.push(group);
+        d.version += 1;
         self.break_group = true;
         true
+    }
+}
+
+/// (line, UTF-16 column) of char index `at` in `rope`.
+fn utf16_position(rope: &Rope, at: usize) -> (u32, u32) {
+    let line = rope.char_to_line(at);
+    let start = rope.line_to_char(line);
+    let col: usize = rope.slice(start..at).chars().map(char::len_utf16).sum();
+    (line as u32, col as u32)
+}
+
+/// `dirty` grown by an edit replacing `range` with `n` chars, mapped into
+/// the text after it.
+fn grow(dirty: Option<Range<usize>>, range: Range<usize>, n: usize) -> Range<usize> {
+    let (s, e) = (range.start, range.end);
+    let map = |p: usize| {
+        if p <= s {
+            p
+        } else if p >= e {
+            p - (e - s) + n
+        } else {
+            s + n
+        }
+    };
+    match dirty {
+        None => s..s + n,
+        Some(d) => map(d.start).min(s)..map(d.end).max(s + n),
     }
 }
 
@@ -854,8 +1008,8 @@ mod tests {
         let mut b = super::Buffer::new("fn main() {}\n");
         b.set_caret(3, false);
         b.insert("x");
-        b.read_only = true;
-        let (text, version) = (b.text(), b.version);
+        b.set_read_only(true);
+        let (text, version) = (b.text(), b.version());
         b.insert("y");
         b.paste("z");
         b.newline();
@@ -866,7 +1020,7 @@ mod tests {
         b.delete_lines();
         b.duplicate();
         assert!(!b.undo() && !b.redo());
-        assert_eq!((b.text(), b.version), (text, version));
+        assert_eq!((b.text(), b.version()), (text, version));
     }
 
     /// Apply LSP-style changes to a plain string, as a server would.
@@ -1065,15 +1219,51 @@ mod tests {
         let mut b = Buffer::new("ab");
         b.set_caret(2, false);
         b.insert("c");
-        assert!(b.typed);
+        assert!(b.typed());
         b.backspace();
-        assert!(b.typed, "backspace refilters completion");
+        assert!(b.typed(), "backspace refilters completion");
         b.undo();
-        assert!(!b.typed);
+        assert!(!b.typed());
         b.paste("xyz");
-        assert!(!b.typed);
+        assert!(!b.typed());
         b.apply_edits(vec![(0..0, "use a;\n".into())], 0);
-        assert!(!b.typed);
+        assert!(!b.typed());
+    }
+
+    #[test]
+    fn two_views_share_text_and_undo_each_keeping_its_caret() {
+        let mut a = Buffer::new("one\ntwo\nthree\n");
+        a.track_changes();
+        let mut b = a.share();
+        assert!(a.shares_text_with(&b));
+        // b's caret on "three"; a types on line 1.
+        b.set_caret(b.line_col_to_char(2, 2), false);
+        a.set_caret(0, false);
+        a.insert("// ");
+        assert_eq!(b.text(), "// one\ntwo\nthree\n");
+        assert_eq!(b.version(), a.version());
+        // b's caret follows the text it was in; its dirty range covers
+        // the change made through a.
+        b.catch_up();
+        assert_eq!(b.char_to_line_col(b.caret()), (2, 2));
+        assert_eq!(b.take_dirty(), Some(0..3));
+        // b types; a's caret (after "// ") stays put, being before it.
+        b.insert("X");
+        a.catch_up();
+        assert_eq!(a.caret(), 3);
+        assert_eq!(a.text(), "// one\ntwo\nthXree\n");
+        // One undo history: undo in a takes back b's typing first.
+        a.undo();
+        assert_eq!(b.text(), "// one\ntwo\nthree\n");
+        a.undo();
+        assert_eq!(b.text(), "one\ntwo\nthree\n");
+        // One change log, drained once, for both views' edits.
+        assert_eq!(b.take_changes().len(), 4);
+        assert!(a.take_changes().is_empty());
+        // Read-only is the text's.
+        a.set_read_only(true);
+        b.insert("no");
+        assert_eq!(a.text(), "one\ntwo\nthree\n");
     }
 
     #[test]

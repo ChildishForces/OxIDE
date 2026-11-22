@@ -639,13 +639,16 @@ impl Workbench {
                     && let Some(d) = self.editors.active()
                     && let Some(e) = tree.get_mut_quiet::<EditorView>(d.editor)
                 {
-                    let b = &e.buffer;
-                    let mut c = b.char_at_utf16(at.line, at.character);
-                    let rope = b.rope();
-                    while c < rope.len_chars() && rope.char(c).is_whitespace() {
-                        c += 1;
-                    }
-                    let (line, col) = b.utf16_position(c);
+                    let (line, col) = {
+                        let b = &e.buffer;
+                        let mut c = b.char_at_utf16(at.line, at.character);
+                        let rope = b.rope();
+                        while c < rope.len_chars() && rope.char(c).is_whitespace() {
+                            c += 1;
+                        }
+                        drop(rope);
+                        b.utf16_position(c)
+                    };
                     e.go_to(line, col);
                     let f = tree.frame(d.editor);
                     tree.invalidate(f);
@@ -954,7 +957,9 @@ impl Workbench {
             let editor = self.editors.docs[i].editor;
             let outside = !t.path.starts_with(&self.root_dir);
             if let Some(e) = tree.get_mut_quiet::<EditorView>(editor) {
-                e.buffer.read_only |= outside;
+                if outside {
+                    e.buffer.set_read_only(true);
+                }
                 let at = e.buffer.char_at_utf16(t.caret.0, t.caret.1);
                 e.buffer.set_caret(at, false);
                 e.scroll_y = t.scroll_y;
@@ -1007,7 +1012,9 @@ impl Workbench {
                 let editor = self.editors.docs[i].editor;
                 let outside = !path.starts_with(&self.root_dir);
                 if let Some(e) = tree.get_mut_quiet::<EditorView>(editor) {
-                    e.buffer.read_only |= outside;
+                    if outside {
+                        e.buffer.set_read_only(true);
+                    }
                     if let Some((line, col)) = at {
                         e.go_to(line, col);
                     }
@@ -1212,7 +1219,7 @@ impl Workbench {
                 match editor {
                     Some(e) => {
                         let (l, c) = e.buffer.char_to_line_col(e.buffer.caret());
-                        let ro = if e.buffer.read_only {
+                        let ro = if e.buffer.read_only() {
                             "  ·  read-only"
                         } else {
                             ""

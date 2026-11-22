@@ -132,7 +132,7 @@ impl Completion {
             self.open = None; // closed itself (Escape, accept, outside click)
         }
         let editor = tree.get_mut_quiet::<EditorView>(editor_id)?;
-        let state = (editor_id, editor.buffer.version, editor.buffer.caret());
+        let state = (editor_id, editor.buffer.version(), editor.buffer.caret());
         let last = self.last.replace(state);
         let (last_editor, last_version, last_caret) = last?;
         if last_editor != editor_id {
@@ -143,7 +143,7 @@ impl Completion {
             return None;
         }
         // Typed, not undone, pasted or edited for the user.
-        let typed = state.1 != last_version && editor.buffer.typed;
+        let typed = state.1 != last_version && editor.buffer.typed();
         if !typed || self.just_accepted.replace(false) {
             self.close(tree);
             return Some(false);
@@ -155,7 +155,7 @@ impl Completion {
     /// completion): don't take it as typing.
     pub fn edited_for_user(&mut self, tree: &mut WidgetTree, editor_id: WidgetId) {
         if let Some(e) = tree.get_mut_quiet::<EditorView>(editor_id) {
-            self.last = Some((editor_id, e.buffer.version, e.buffer.caret()));
+            self.last = Some((editor_id, e.buffer.version(), e.buffer.caret()));
         }
     }
 
@@ -237,7 +237,7 @@ impl Completion {
                         let range = c.range.start..caret.max(c.range.end);
                         let start = range.start;
                         let rects = e.apply_completion(range, &c.text, c.snippet, c.others);
-                        let version = e.buffer.version;
+                        let version = e.buffer.version();
                         for r in rects {
                             cx.invalidate(r);
                         }

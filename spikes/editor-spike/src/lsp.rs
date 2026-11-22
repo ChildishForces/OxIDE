@@ -100,7 +100,7 @@ impl LspMode {
             Ok(client) => {
                 editor.buffer.track_changes();
                 client.did_open(&self.uri, "rust", 0, &editor.buffer.text());
-                self.sent_version = editor.buffer.version;
+                self.sent_version = editor.buffer.version();
                 self.started = Instant::now();
                 self.client = Some(client);
             }
@@ -118,9 +118,9 @@ impl LspMode {
     ) {
         let Some(client) = &self.client else { return };
         let editor = tree.get_mut_quiet::<EditorView>(editor_id).unwrap();
-        if editor.buffer.version != self.sent_version {
+        if editor.buffer.version() != self.sent_version {
             let changes = editor.buffer.take_changes();
-            self.sent_version = editor.buffer.version;
+            self.sent_version = editor.buffer.version();
             self.doc_version += 1;
             client.did_change(&self.uri, self.doc_version, &changes);
             self.pull_diagnostics();
@@ -153,7 +153,7 @@ impl LspMode {
         };
         let at = editor.buffer.utf16_position(caret);
         let id = client.completion(&self.uri, at, trigger);
-        self.completion = Some((id, start, caret, editor.buffer.version));
+        self.completion = Some((id, start, caret, editor.buffer.version()));
     }
 
     fn pull_diagnostics(&mut self) {
@@ -281,7 +281,7 @@ impl LspMode {
                     self.completion = None;
                     self.completion_ms = Some(ms);
                     let editor = tree.get_mut_quiet::<EditorView>(editor_id).unwrap();
-                    if editor.buffer.version != version || editor.buffer.caret() != caret {
+                    if editor.buffer.version() != version || editor.buffer.caret() != caret {
                         continue; // the user moved on; a newer request follows
                     }
                     let prefix: String = editor.buffer.rope().slice(start..caret).to_string();

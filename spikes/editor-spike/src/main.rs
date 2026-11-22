@@ -251,7 +251,7 @@ impl Completion {
             self.open = None; // closed itself (Escape, accept, outside click)
         }
         let editor = tree.get_mut_quiet::<EditorView>(editor_id).unwrap();
-        let state = (editor.buffer.version, editor.buffer.caret());
+        let state = (editor.buffer.version(), editor.buffer.caret());
         if state == self.last {
             return None;
         }
@@ -379,7 +379,7 @@ impl Demo {
 
     fn send_if_changed(&mut self, tree: &mut WidgetTree) {
         let editor = self.editor(tree);
-        let v = editor.buffer.version;
+        let v = editor.buffer.version();
         if v != self.sent_version {
             let text = editor.buffer.text();
             self.sent_version = v;
@@ -424,7 +424,7 @@ impl Demo {
     fn update_status(&mut self, tree: &mut WidgetTree, cx: &Cx) {
         let editor = self.editor(tree);
         let (line, col) = editor.buffer.char_to_line_col(editor.buffer.caret());
-        let version = editor.buffer.version;
+        let version = editor.buffer.version();
         let problems = editor.diagnostics().len();
         let dirty = editor.is_dirty();
         let status = editor.status.clone();
@@ -935,7 +935,7 @@ mod verify {
     fn reparse(t: &mut WidgetTree, editor: WidgetId, doc: &Rc<RefCell<SyntaxDoc>>) -> usize {
         let e = t.get_mut_quiet::<EditorView>(editor).unwrap();
         let changes = e.buffer.take_changes();
-        let rows = doc.borrow_mut().edit(&changes, e.buffer.rope());
+        let rows = doc.borrow_mut().edit(&changes, &e.buffer.rope());
         let n = rows.len();
         let r = e.rows_rect(rows.clone());
         if std::env::var_os("VERIFY_SYNTAX_DEBUG").is_some() {
@@ -1334,7 +1334,7 @@ mod verify {
                     let doc = Rc::new(RefCell::new(SyntaxDoc::new(
                         rust,
                         &languages,
-                        e.buffer.rope(),
+                        &e.buffer.rope(),
                     )));
                     e.set_line_styles(Rc::new(Colors(doc.clone())));
                     *syntax.borrow_mut() = Some(doc);

@@ -189,11 +189,12 @@ impl Syntax {
                 let mut syntax = DocSyntax::new(grammar.clone(), self.languages.clone());
                 let rope = editor.buffer.rope().clone();
                 if rope.len_lines() <= PARSE_NOW_LINES
-                    && let Some((tree, injections)) = syntax.parse_now(&rope, editor.buffer.version)
+                    && let Some((tree, injections)) =
+                        syntax.parse_now(&rope, editor.buffer.version())
                 {
                     service.adopt(doc_id, grammar, tree, injections);
                 } else {
-                    service.open(doc_id, grammar, rope, editor.buffer.version);
+                    service.open(doc_id, grammar, rope, editor.buffer.version());
                 }
                 (doc_id, Rc::new(RefCell::new(syntax)))
             });
@@ -218,10 +219,10 @@ impl Syntax {
             let Some(editor) = tree.get_mut_quiet::<EditorView>(*id) else {
                 continue;
             };
-            syntax.borrow_mut().edited(editor.buffer.version, c);
+            syntax.borrow_mut().edited(editor.buffer.version(), c);
             service.edit(
                 *doc_id,
-                editor.buffer.version,
+                editor.buffer.version(),
                 c.clone(),
                 editor.buffer.rope().clone(),
             );

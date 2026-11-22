@@ -41,7 +41,7 @@ struct Seen {
 impl Seen {
     fn of(e: &EditorView) -> Self {
         Self {
-            version: e.buffer.version,
+            version: e.buffer.version(),
             caret: e.buffer.caret(),
             scroll: (e.scroll_x, e.scroll_y),
         }
@@ -218,12 +218,14 @@ impl Hover {
         {
             // Right after a word (having just typed it) counts as on it.
             let caret = e.buffer.caret();
-            let rope = e.buffer.rope();
-            let is_word = |c: char| c.is_alphanumeric() || c == '_';
-            let at = if caret < rope.len_chars() && is_word(rope.char(caret)) {
-                caret
-            } else {
-                caret.saturating_sub(1)
+            let at = {
+                let rope = e.buffer.rope();
+                let is_word = |c: char| c.is_alphanumeric() || c == '_';
+                if caret < rope.len_chars() && is_word(rope.char(caret)) {
+                    caret
+                } else {
+                    caret.saturating_sub(1)
+                }
             };
             if !analysis.hover(tree, editor, at) {
                 return Some("No language server for this file".into());

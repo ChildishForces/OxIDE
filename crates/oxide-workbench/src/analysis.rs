@@ -390,7 +390,7 @@ impl Analysis {
             let mut doc = Doc {
                 server,
                 uri,
-                sent_version: editor.buffer.version,
+                sent_version: editor.buffer.version(),
                 doc_version: 0,
                 pull: None,
                 tokens: None,
@@ -408,13 +408,13 @@ impl Analysis {
             };
             // A document opened this frame was sent its current text, so
             // this frame's changes are already in it.
-            if editor.buffer.version == doc.sent_version {
+            if editor.buffer.version() == doc.sent_version {
                 continue;
             }
             let Some(changes) = changes.get(id) else {
                 continue;
             };
-            doc.sent_version = editor.buffer.version;
+            doc.sent_version = editor.buffer.version();
             doc.doc_version += 1;
             if let Some(c) = &self.servers[doc.server].client {
                 c.did_change(&doc.uri, doc.doc_version, changes);
@@ -480,7 +480,14 @@ impl Analysis {
             }
         };
         let id = client.completion(&doc.uri, editor.buffer.utf16_position(caret), trigger);
-        self.pending = Some((doc.server, id, active, start, caret, editor.buffer.version));
+        self.pending = Some((
+            doc.server,
+            id,
+            active,
+            start,
+            caret,
+            editor.buffer.version(),
+        ));
     }
 
     /// Drain every server's events (on wake and each frame).
@@ -541,7 +548,7 @@ impl Analysis {
         }
         let caret = e.buffer.caret();
         let id = c.goto(kind, &doc.uri, e.buffer.utf16_position(caret));
-        self.goto_pending = Some((doc.server, id, editor, e.buffer.version, caret));
+        self.goto_pending = Some((doc.server, id, editor, e.buffer.version(), caret));
         self.goto_kind = kind;
         true
     }
@@ -572,7 +579,7 @@ impl Analysis {
         }
         let caret = e.buffer.caret();
         let id = c.signature_help(&doc.uri, e.buffer.utf16_position(caret), trigger, retrigger);
-        self.signature_pending = Some((doc.server, id, editor, e.buffer.version, caret));
+        self.signature_pending = Some((doc.server, id, editor, e.buffer.version(), caret));
         true
     }
 
@@ -608,7 +615,7 @@ impl Analysis {
             .collect();
         let id = c.code_actions(&doc.uri, (start, end), &near);
         let caret = e.buffer.caret();
-        self.actions_pending = Some((doc.server, id, editor, e.buffer.version, caret));
+        self.actions_pending = Some((doc.server, id, editor, e.buffer.version(), caret));
         true
     }
 
@@ -626,7 +633,7 @@ impl Analysis {
         };
         let caret = e.buffer.caret();
         let id = c.prepare_rename(&doc.uri, e.buffer.utf16_position(caret));
-        self.rename_pending = Some((doc.server, id, editor, e.buffer.version, caret));
+        self.rename_pending = Some((doc.server, id, editor, e.buffer.version(), caret));
         true
     }
 
@@ -643,7 +650,7 @@ impl Analysis {
             return;
         };
         let id = c.rename(&doc.uri, at, name);
-        self.renaming = Some((doc.server, id, editor, e.buffer.version));
+        self.renaming = Some((doc.server, id, editor, e.buffer.version()));
     }
 
     /// Fill in a chosen action's edit; the answer lands in
@@ -664,7 +671,7 @@ impl Analysis {
             return;
         };
         let id = c.resolve_code_action(&action.raw);
-        self.action_resolving = Some((doc.server, id, editor, e.buffer.version));
+        self.action_resolving = Some((doc.server, id, editor, e.buffer.version()));
     }
 
     /// The open editor showing `uri`, and whether its text is still what
@@ -679,7 +686,7 @@ impl Analysis {
         let (&editor, doc) = self.docs.iter().find(|(_, d)| d.uri == uri)?;
         let e = tree.get_mut_quiet::<EditorView>(editor)?;
         let current =
-            version.is_none_or(|v| v == doc.doc_version) && e.buffer.version == doc.sent_version;
+            version.is_none_or(|v| v == doc.doc_version) && e.buffer.version() == doc.sent_version;
         Some((editor, current))
     }
 
@@ -725,7 +732,7 @@ impl Analysis {
             old.cancel(id);
         }
         let id = c.hover(&doc.uri, e.buffer.utf16_position(at));
-        self.hover_pending = Some((doc.server, id, editor, e.buffer.version, at));
+        self.hover_pending = Some((doc.server, id, editor, e.buffer.version(), at));
         true
     }
 
@@ -747,7 +754,7 @@ impl Analysis {
             old.cancel(id);
         }
         let id = c.goto(Goto::Definition, &doc.uri, e.buffer.utf16_position(at));
-        self.probe_pending = Some((doc.server, id, editor, e.buffer.version, at));
+        self.probe_pending = Some((doc.server, id, editor, e.buffer.version(), at));
     }
 
     pub fn cancel_symbols(&mut self) {
@@ -791,7 +798,7 @@ impl Analysis {
         let fresh = doc.hints_for.is_some_and(|(v, (a, b))| {
             v == doc.doc_version && a as usize <= visible.start && visible.end <= b as usize
         });
-        if fresh || e.buffer.version != doc.sent_version {
+        if fresh || e.buffer.version() != doc.sent_version {
             return;
         }
         let lines = e.buffer.line_count();
@@ -876,7 +883,7 @@ impl Analysis {
                     return;
                 };
                 // Only for the text on screen (else ask again next frame).
-                if version != doc.doc_version || e.buffer.version != doc.sent_version {
+                if version != doc.doc_version || e.buffer.version() != doc.sent_version {
                     return;
                 }
                 doc.hints_for = Some((version, lines));
@@ -917,7 +924,7 @@ impl Analysis {
                 let Some(editor) = tree.get_mut_quiet::<EditorView>(id) else {
                     return;
                 };
-                if editor.buffer.version != doc.sent_version {
+                if editor.buffer.version() != doc.sent_version {
                     return; // edited since; those edits ask again
                 }
                 let server = &mut self.servers[s];
@@ -927,7 +934,7 @@ impl Analysis {
                 let map = spec.semantic_capture;
                 let captures = &mut server.captures;
                 let rows =
-                    crate::semantic::token_rows(editor.buffer.rope(), &tokens, |ty, mods| {
+                    crate::semantic::token_rows(&editor.buffer.rope(), &tokens, |ty, mods| {
                         *captures.entry((ty, mods)).or_insert_with(|| {
                             let ty = legend.types.get(ty as usize).map_or("", String::as_str);
                             let mods: Vec<&str> = legend
@@ -1010,7 +1017,7 @@ impl Analysis {
                 let Some(editor) = tree.get_mut_quiet::<EditorView>(editor_id) else {
                     return;
                 };
-                if editor.buffer.version != version || editor.buffer.caret() != caret {
+                if editor.buffer.version() != version || editor.buffer.caret() != caret {
                     return; // the user moved on; a newer request follows
                 }
                 let prefix: String = editor.buffer.rope().slice(start..caret).to_string();
@@ -1044,7 +1051,7 @@ impl Analysis {
                     .collect();
                 // Positions are for the text right after accepting: fine if
                 // nothing changed since, or if they're all above it.
-                if b.version == version || edits.iter().all(|(r, _)| r.end <= start) {
+                if b.version() == version || edits.iter().all(|(r, _)| r.end <= start) {
                     for r in e.apply_edits_keeping_caret(edits) {
                         tree.invalidate(r);
                     }
@@ -1061,7 +1068,7 @@ impl Analysis {
                 self.signature_pending = None;
                 if tree
                     .get_mut_quiet::<EditorView>(editor)
-                    .is_some_and(|e| e.buffer.version == version && e.buffer.caret() == caret)
+                    .is_some_and(|e| e.buffer.version() == version && e.buffer.caret() == caret)
                 {
                     self.signature_result = Some((editor, signatures));
                 }
@@ -1079,7 +1086,7 @@ impl Analysis {
                 }
                 self.hover_pending = None;
                 if let Some(e) = tree.get_mut_quiet::<EditorView>(editor)
-                    && e.buffer.version == version
+                    && e.buffer.version() == version
                 {
                     let b = &e.buffer;
                     let range = range.map(|r| {
@@ -1112,7 +1119,7 @@ impl Analysis {
                 if !locations.is_empty()
                     && tree
                         .get_mut_quiet::<EditorView>(editor)
-                        .is_some_and(|e| e.buffer.version == version)
+                        .is_some_and(|e| e.buffer.version() == version)
                 {
                     self.probe_result = Some((editor, at));
                 }
@@ -1127,7 +1134,7 @@ impl Analysis {
                 self.goto_pending = None;
                 // Only if the user is still where they asked.
                 if let Some(e) = tree.get_mut_quiet::<EditorView>(editor)
-                    && e.buffer.version == version
+                    && e.buffer.version() == version
                     && e.buffer.caret() == caret
                 {
                     self.goto_result = Some((editor, self.goto_kind, locations));
@@ -1142,7 +1149,7 @@ impl Analysis {
                 }
                 self.actions_pending = None;
                 if let Some(e) = tree.get_mut_quiet::<EditorView>(editor)
-                    && e.buffer.version == version
+                    && e.buffer.version() == version
                     && e.buffer.caret() == caret
                 {
                     self.actions_result = Some((editor, actions));
@@ -1158,7 +1165,7 @@ impl Analysis {
                 self.action_resolving = None;
                 if tree
                     .get_mut_quiet::<EditorView>(editor)
-                    .is_some_and(|e| e.buffer.version == version)
+                    .is_some_and(|e| e.buffer.version() == version)
                 {
                     self.action_resolved = action;
                 }
@@ -1178,7 +1185,7 @@ impl Analysis {
                 let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
                     return;
                 };
-                if e.buffer.version != version || e.buffer.caret() != caret {
+                if e.buffer.version() != version || e.buffer.caret() != caret {
                     return; // moved on
                 }
                 let Some(r) = range else {
@@ -1206,7 +1213,7 @@ impl Analysis {
                 self.renaming = None;
                 if tree
                     .get_mut_quiet::<EditorView>(editor)
-                    .is_none_or(|e| e.buffer.version != version)
+                    .is_none_or(|e| e.buffer.version() != version)
                 {
                     self.rename_error = Some("The file changed; rename again".into());
                     return;

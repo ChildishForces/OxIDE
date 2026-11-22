@@ -78,12 +78,12 @@ fn incremental_edits_highlight_like_a_fresh_parse() {
         oxide_text::Buffer::new("fn main() {\n    let x = 1;\n}\n\nfn other() -> u32 { 2 }\n");
     b.track_changes();
     let g = rust();
-    let mut doc = SyntaxDoc::new(g.clone(), &Languages::none(), b.rope());
+    let mut doc = SyntaxDoc::new(g.clone(), &Languages::none(), &b.rope());
     // Open a block comment that swallows everything after it, then more
     // edits, including undo.
     b.set_caret(b.line_col_to_char(1, 4), false);
     b.insert("/* ");
-    let rows = doc.edit(&b.take_changes(), b.rope());
+    let rows = doc.edit(&b.take_changes(), &b.rope());
     assert!(
         rows.end >= 5,
         "a block comment changes the rows below too: {rows:?}"
@@ -92,12 +92,12 @@ fn incremental_edits_highlight_like_a_fresh_parse() {
     b.newline();
     b.backspace();
     assert!(b.undo());
-    doc.edit(&b.take_changes(), b.rope());
-    let fresh = SyntaxDoc::new(g, &Languages::none(), b.rope());
+    doc.edit(&b.take_changes(), &b.rope());
+    let fresh = SyntaxDoc::new(g, &Languages::none(), &b.rope());
     let all = 0..b.rope().len_lines();
     assert_eq!(
-        doc.highlight_lines(b.rope(), all.clone()),
-        fresh.highlight_lines(b.rope(), all)
+        doc.highlight_lines(&b.rope(), all.clone()),
+        fresh.highlight_lines(&b.rope(), all)
     );
 }
 
@@ -114,7 +114,7 @@ fn measure_parse_edit_and_viewport_highlight() {
         let mut b = oxide_text::Buffer::new(&text);
         b.track_changes();
         let t = Instant::now();
-        let mut doc = SyntaxDoc::new(rust(), &Languages::none(), b.rope());
+        let mut doc = SyntaxDoc::new(rust(), &Languages::none(), &b.rope());
         let parse_ms = t.elapsed().as_secs_f64() * 1e3;
         // Type one character in the middle, five times.
         let mid = b.line_count() / 2;
@@ -123,11 +123,11 @@ fn measure_parse_edit_and_viewport_highlight() {
         for _ in 0..5 {
             b.insert("x");
             let t = Instant::now();
-            doc.edit(&b.take_changes(), b.rope());
+            doc.edit(&b.take_changes(), &b.rope());
             edit_ms.push(t.elapsed().as_secs_f64() * 1e3);
         }
         let t = Instant::now();
-        let spans = doc.highlight_lines(b.rope(), mid..mid + 60);
+        let spans = doc.highlight_lines(&b.rope(), mid..mid + 60);
         let view_ms = t.elapsed().as_secs_f64() * 1e3;
         let max_edit = edit_ms.iter().cloned().fold(0.0, f64::max);
         eprintln!(
@@ -154,7 +154,7 @@ fn the_service_parses_off_thread_and_local_edits_stay_aligned() {
     let mut b = oxide_text::Buffer::new("fn main() {\n    let s = \"a\";\n}\n");
     b.track_changes();
     let mut doc = DocSyntax::new(g.clone(), Languages::none());
-    service.open(1, g.clone(), b.rope().clone(), b.version);
+    service.open(1, g.clone(), b.rope().clone(), b.version());
     woke.recv_timeout(Duration::from_secs(5)).unwrap();
     for p in service.results() {
         assert!(doc.parsed(p.version, p.tree, p.injections));
@@ -165,14 +165,14 @@ fn the_service_parses_off_thread_and_local_edits_stay_aligned() {
     b.set_caret(b.line_col_to_char(1, 4), false);
     b.insert("// ");
     let c = b.take_changes();
-    doc.edited(b.version, &c);
-    service.edit(1, b.version, c, b.rope().clone());
-    let mid_version = b.version;
+    doc.edited(b.version(), &c);
+    service.edit(1, b.version(), c, b.rope().clone());
+    let mid_version = b.version();
     // A second edit while the first parse is in flight.
     b.insert("x");
     let c2 = b.take_changes();
-    doc.edited(b.version, &c2);
-    let fresh = SyntaxDoc::new(g.clone(), &Languages::none(), b.rope());
+    doc.edited(b.version(), &c2);
+    let fresh = SyntaxDoc::new(g.clone(), &Languages::none(), &b.rope());
     let all = 0..b.rope().len_lines();
     // Before any new parse: edited old tree; then the first parse arrives
     // (older than the text) and the pending edit is re-applied.
@@ -181,14 +181,14 @@ fn the_service_parses_off_thread_and_local_edits_stay_aligned() {
         assert_eq!(p.version, mid_version);
         doc.parsed(p.version, p.tree, p.injections);
     }
-    service.edit(1, b.version, c2, b.rope().clone());
+    service.edit(1, b.version(), c2, b.rope().clone());
     woke.recv_timeout(Duration::from_secs(5)).unwrap();
     for p in service.results() {
         doc.parsed(p.version, p.tree, p.injections);
     }
     assert_eq!(
-        doc.highlight_lines(b.rope(), all.clone()),
-        fresh.highlight_lines(b.rope(), all)
+        doc.highlight_lines(&b.rope(), all.clone()),
+        fresh.highlight_lines(&b.rope(), all)
     );
     // An out-of-date parse is refused.
     let stale = SyntaxDoc::new(g, &Languages::none(), &Rope::from_str("fn x() {}"))
@@ -327,7 +327,7 @@ fn edits_keep_injections_like_a_fresh_parse() {
         "/// Plain text.\n/// More.\nfn x() {\n    vec![a(1)];\n}\n\n/// Far away.\nfn z() {}\n",
     );
     b.track_changes();
-    let mut doc = SyntaxDoc::new(rust.clone(), &langs, b.rope());
+    let mut doc = SyntaxDoc::new(rust.clone(), &langs, &b.rope());
     let far = |doc: &SyntaxDoc| {
         doc.injections()
             .iter()
@@ -344,19 +344,19 @@ fn edits_keep_injections_like_a_fresh_parse() {
     ] {
         b.set_caret(b.line_col_to_char(row, col), false);
         b.insert(text);
-        doc.edit(&b.take_changes(), b.rope());
+        doc.edit(&b.take_changes(), &b.rope());
     }
-    let fresh = SyntaxDoc::new(rust, &langs, b.rope());
+    let fresh = SyntaxDoc::new(rust, &langs, &b.rope());
     for row in 0..b.line_count() {
         assert_eq!(
-            injected(&doc, b.rope(), row),
-            injected(&fresh, b.rope(), row),
+            injected(&doc, &b.rope(), row),
+            injected(&fresh, &b.rope(), row),
             "row {row}: {:?}",
             b.rope().line(row).to_string()
         );
     }
     assert!(
-        injected(&doc, b.rope(), 0)
+        injected(&doc, &b.rope(), 0)
             .iter()
             .any(|(_, _, c)| c == "text.strong")
     );
@@ -366,28 +366,28 @@ fn edits_keep_injections_like_a_fresh_parse() {
     // far block: its pending move is applied first.
     b.set_caret(0, false);
     b.insert("\n\n");
-    doc.edit(&b.take_changes(), b.rope());
+    doc.edit(&b.take_changes(), &b.rope());
     let row = (0..b.line_count())
         .find(|&r| b.rope().line(r).to_string().contains("Far away"))
         .unwrap();
     b.set_caret(b.line_col_to_char(row, 4), false);
     b.insert("*very* ");
-    doc.edit(&b.take_changes(), b.rope());
-    let fresh = SyntaxDoc::new(doc.grammar.clone(), &langs, b.rope());
+    doc.edit(&b.take_changes(), &b.rope());
+    let fresh = SyntaxDoc::new(doc.grammar.clone(), &langs, &b.rope());
     for row in 0..b.line_count() {
         assert_eq!(
-            injected(&doc, b.rope(), row),
-            injected(&fresh, b.rope(), row),
+            injected(&doc, &b.rope(), row),
+            injected(&fresh, &b.rope(), row),
             "after moves, row {row}: {:?}",
             b.rope().line(row).to_string()
         );
     }
     assert!(
-        injected(&doc, b.rope(), row)
+        injected(&doc, &b.rope(), row)
             .iter()
             .any(|(t, _, c)| t.contains("very") && c == "text.emphasis"),
         "{:?}",
-        injected(&doc, b.rope(), row)
+        injected(&doc, &b.rope(), row)
     );
 }
 
@@ -403,11 +403,11 @@ fn measure_injections() {
         let mut b = oxide_text::Buffer::new(&text);
         b.track_changes();
         let t = Instant::now();
-        let plain = SyntaxDoc::new(rust.clone(), &Languages::none(), b.rope());
+        let plain = SyntaxDoc::new(rust.clone(), &Languages::none(), &b.rope());
         let plain_ms = t.elapsed().as_secs_f64() * 1e3;
         drop(plain);
         let t = Instant::now();
-        let mut doc = SyntaxDoc::new(rust.clone(), &langs, b.rope());
+        let mut doc = SyntaxDoc::new(rust.clone(), &langs, &b.rope());
         let parse_ms = t.elapsed().as_secs_f64() * 1e3;
         let count = doc.injections().len();
         // Type into a doc comment in the middle, five times.
@@ -420,7 +420,7 @@ fn measure_injections() {
         for _ in 0..5 {
             b.insert("x");
             let t = Instant::now();
-            doc.edit(&b.take_changes(), b.rope());
+            doc.edit(&b.take_changes(), &b.rope());
             edit_ms.push(t.elapsed().as_secs_f64() * 1e3);
         }
         // The UI side shifts every layer after a local edit near the top.
@@ -443,7 +443,7 @@ fn measure_injections() {
             layers_copy.len()
         );
         let t = Instant::now();
-        let layers = doc.highlight_layers(b.rope(), mid..mid + 60);
+        let layers = doc.highlight_layers(&b.rope(), mid..mid + 60);
         let view_ms = t.elapsed().as_secs_f64() * 1e3;
         let max_edit = edit_ms.iter().cloned().fold(0.0, f64::max);
         eprintln!(
@@ -496,7 +496,7 @@ fn the_ui_side_keeps_injections_aligned_while_parses_are_in_flight() {
     );
     b.track_changes();
     let mut doc = DocSyntax::new(rust.clone(), langs.clone());
-    let (tree, injections) = doc.parse_now(b.rope(), b.version).unwrap();
+    let (tree, injections) = doc.parse_now(&b.rope(), b.version()).unwrap();
     service.adopt(1, rust.clone(), tree, injections);
     woke.recv_timeout(Duration::from_secs(5)).unwrap(); // the adopt
     assert!(service.results().is_empty());
@@ -506,12 +506,12 @@ fn the_ui_side_keeps_injections_aligned_while_parses_are_in_flight() {
         b.set_caret(b.line_col_to_char(row, col), false);
         b.insert(text);
         let c = b.take_changes();
-        doc.edited(b.version, &c);
-        versions.push((b.version, c, b.rope().clone()));
+        doc.edited(b.version(), &c);
+        versions.push((b.version(), c, b.rope().clone()));
     }
     let all = 0..b.line_count();
-    let fresh = SyntaxDoc::new(rust, &langs, b.rope());
-    let want = all_injected(fresh.highlight_layers(b.rope(), all.clone()), b.rope(), 0);
+    let fresh = SyntaxDoc::new(rust, &langs, &b.rope());
+    let want = all_injected(fresh.highlight_layers(&b.rope(), all.clone()), &b.rope(), 0);
     // Before any parse returns, moved layers already match a fresh parse.
     // (The row typed into shows the edited old tree until its re-parse.)
     let moved = |v: Vec<(String, usize, String, String)>| -> Vec<_> {
@@ -519,8 +519,8 @@ fn the_ui_side_keeps_injections_aligned_while_parses_are_in_flight() {
     };
     assert_eq!(
         moved(all_injected(
-            doc.highlight_layers(b.rope(), all.clone()),
-            b.rope(),
+            doc.highlight_layers(&b.rope(), all.clone()),
+            &b.rope(),
             0
         )),
         moved(want.clone())
@@ -541,8 +541,8 @@ fn the_ui_side_keeps_injections_aligned_while_parses_are_in_flight() {
             };
             assert_eq!(
                 rows(all_injected(
-                    doc.highlight_layers(b.rope(), all.clone()),
-                    b.rope(),
+                    doc.highlight_layers(&b.rope(), all.clone()),
+                    &b.rope(),
                     0
                 )),
                 rows(want.clone()),
@@ -551,7 +551,7 @@ fn the_ui_side_keeps_injections_aligned_while_parses_are_in_flight() {
         }
     }
     assert_eq!(
-        all_injected(doc.highlight_layers(b.rope(), all.clone()), b.rope(), 0),
+        all_injected(doc.highlight_layers(&b.rope(), all.clone()), &b.rope(), 0),
         want
     );
     assert!(

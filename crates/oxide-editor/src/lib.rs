@@ -189,7 +189,7 @@ impl EditorView {
             return Vec::new();
         };
         let rows = self.visible_lines();
-        let fresh = styles.line_styles(self.buffer.rope(), rows.clone());
+        let fresh = styles.line_styles(&self.buffer.rope(), rows.clone());
         let mut rects = Vec::new();
         for (row, spans) in rows.zip(fresh) {
             if self.line_spans.get(&row) != Some(&spans) {
@@ -281,6 +281,37 @@ impl EditorView {
         let word: String = chars[start..].iter().collect();
         let first = word.chars().next()?;
         (!first.is_ascii_digit()).then(|| (caret - (chars.len() - start), word))
+    }
+
+    /// Another view of the same text (a split, D-106): the same document,
+    /// its own caret, scroll and hints. The workbench syncs it with
+    /// `sync_shared`.
+    /// `highlight` colours it until styles are set (as for `new`).
+    pub fn share(&mut self, highlight: Highlighter) -> Self {
+        let mut view = Self::new("", self.path.clone(), highlight);
+        view.buffer = self.buffer.share();
+        view.saved_version = self.saved_version;
+        view.styles = self.styles.clone();
+        view.diagnostics = self.diagnostics.clone();
+        view
+    }
+
+    /// Catch up with edits made through another view of the same text
+    /// (or saved there). Returns what to repaint: everything if anything
+    /// changed (rows may have moved).
+    pub fn sync_shared(&mut self) -> Vec<Rect> {
+        self.buffer.catch_up();
+        if self.buffer.take_dirty().is_some() {
+            self.line_spans.clear();
+            vec![self.bounds]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Another view saved the text: this one's clean too.
+    pub fn mark_saved(&mut self) {
+        self.saved_version = self.buffer.version();
     }
 
     /// Replace the inlay hints. Returns the rows to repaint (those whose
@@ -392,7 +423,7 @@ impl EditorView {
     }
 
     pub fn is_dirty(&self) -> bool {
-        self.buffer.version != self.saved_version
+        self.buffer.version() != self.saved_version
     }
 
     pub fn diagnostics(&self) -> &[EditorDiagnostic] {
@@ -522,7 +553,7 @@ impl EditorView {
         let line = |c| self.buffer.char_to_line_col(c).0;
         let sel = self.buffer.sel.range();
         ViewState {
-            version: self.buffer.version,
+            version: self.buffer.version(),
             line_count: self.buffer.line_count(),
             caret_line: line(self.buffer.caret()),
             sel_lines: (!sel.is_empty()).then(|| (line(sel.start), line(sel.end))),
@@ -990,7 +1021,7 @@ impl EditorView {
         };
         match std::fs::write(path, self.buffer.text()) {
             Ok(()) => {
-                self.saved_version = self.buffer.version;
+                self.saved_version = self.buffer.version();
                 self.status = Some(format!("Saved {}", path.display()));
             }
             Err(e) => self.status = Some(format!("Save failed: {e}")),
@@ -1207,6 +1238,9 @@ impl Widget for EditorView {
     }
 
     fn draw(&mut self, cx: &mut DrawCx) {
+        // Edits through another view of the text (the workbench also
+        // repaints us for them).
+        self.buffer.catch_up();
         let bounds = cx.bounds();
         self.bounds = bounds;
         self.measure_cell(cx.text, cx.scale);
@@ -1244,7 +1278,7 @@ impl Widget for EditorView {
         let last = last.min(self.buffer.line_count());
         // Pull styles for exactly the rows being drawn.
         if let Some(styles) = self.styles.clone() {
-            let rows = styles.line_styles(self.buffer.rope(), first..last);
+            let rows = styles.line_styles(&self.buffer.rope(), first..last);
             for (i, spans) in rows.into_iter().enumerate() {
                 self.line_spans.insert(first + i, spans);
             }
@@ -1648,7 +1682,7 @@ impl Widget for EditorView {
         };
         self.check_snippet();
         self.invalidate_changes(cx, &before, edited_line);
-        if self.buffer.version != before.version {
+        if self.buffer.version() != before.version {
             cx.accessibility_changed();
         }
         handled
@@ -1667,7 +1701,7 @@ impl Widget for EditorView {
         self.check_snippet();
         if handled {
             self.invalidate_changes(cx, &before, edited_line);
-            if self.buffer.version != before.version {
+            if self.buffer.version() != before.version {
                 cx.accessibility_changed();
             }
         }
@@ -1791,6 +1825,23 @@ mod tests {
         e.bounds = Rect::new(0.0, 0.0, 800.0, 600.0);
         e.char_w = 8.0;
         e
+    }
+
+    #[test]
+    fn a_shared_view_follows_edits_and_repaints() {
+        let mut a = editor("fn main() {}\nlet x = 1;\n");
+        let mut b = a.share(Box::new(|_| Vec::new()));
+        b.buffer.set_caret(b.buffer.line_col_to_char(1, 4), false);
+        assert!(b.sync_shared().is_empty(), "nothing changed yet");
+        a.buffer.set_caret(0, false);
+        a.buffer.insert("// ");
+        assert_eq!(b.sync_shared().len(), 1, "repaints after an edit elsewhere");
+        assert_eq!(b.buffer.line(0), "// fn main() {}");
+        assert_eq!(b.buffer.char_to_line_col(b.buffer.caret()), (1, 4));
+        assert!(b.is_dirty());
+        a.mark_saved();
+        b.mark_saved();
+        assert!(!b.is_dirty());
     }
 
     #[test]

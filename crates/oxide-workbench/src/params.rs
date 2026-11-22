@@ -73,7 +73,7 @@ impl ParamInfo {
     /// look for `(` or `,` in it.
     pub fn edited_for_user(&mut self, tree: &mut WidgetTree, editor: WidgetId) {
         if let Some(e) = tree.get_mut_quiet::<EditorView>(editor) {
-            self.last = Some((editor, e.buffer.version, e.buffer.caret()));
+            self.last = Some((editor, e.buffer.version(), e.buffer.caret()));
         }
     }
 
@@ -109,16 +109,16 @@ impl ParamInfo {
             && let Some(editor) = active
             && let Some(e) = tree.get_mut_quiet::<EditorView>(editor)
         {
-            let state = (editor, e.buffer.version, e.buffer.caret());
+            let state = (editor, e.buffer.version(), e.buffer.caret());
             let last = self.last.replace(state);
             let changed = last.is_some_and(|l| l != state);
             // Typed `(` or `,` since the last look: anywhere in what was
             // typed, since a fast typist's `(0` arrives in one frame.
             let trigger = last
                 .filter(|&(le, lv, lc)| {
-                    le == editor && lv != state.1 && lc < state.2 && e.buffer.typed
+                    le == editor && lv != state.1 && lc < state.2 && e.buffer.typed()
                 })
-                .and_then(|(.., from)| typed_trigger(e.buffer.rope(), from, state.2));
+                .and_then(|(.., from)| typed_trigger(&e.buffer.rope(), from, state.2));
             if explicit == Some(editor)
                 || completed == Some(editor)
                 || (changed && self.open.is_some())

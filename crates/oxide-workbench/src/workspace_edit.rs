@@ -136,7 +136,7 @@ pub fn apply(
                     Some(editor) => {
                         let read_only = tree
                             .get_mut_quiet::<EditorView>(editor)
-                            .is_none_or(|e| e.buffer.read_only);
+                            .is_none_or(|e| e.buffer.read_only());
                         if read_only {
                             return Err(format!("{} is read-only", name(&path)));
                         }

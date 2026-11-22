@@ -1626,6 +1626,20 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Snapshots** neither load nor save unless `OXIDE_STATE_DIR` gives them their own folder (CLAUDE.md), so test runs can't change Chris's state.
 - **Verified:** unit tests (round trip, another folder's state rejected, junk ignored, recent list order without repeats); a two-run headless test (run 1 moves the caret to line 21 and opens Problems; run 2, given only the folder, reopens `main.rs` at 21:1 with Problems and Project open). **Not verified live.**
 
+### D-106 · Shared documents: one text, many views
+- **Chris chose** shared documents before splits, so a split shows the same file live in both halves as in IntelliJ, rather than "Split and Move" with one view per file.
+- **What (`oxide-text`):** `Buffer` is now a view onto shared text. A `Text` behind `Rc<RefCell<…>>` holds:
+  - the rope, the one undo/redo history and the version;
+  - the change log for language servers and parsers, drained once per document;
+  - markers, the read-only flag;
+  - a log of splices.
+
+  Each `Buffer` keeps its own selection, goal column, undo-grouping state and dirty range, plus the last splice it has seen. `Buffer::share` makes another view. `catch_up` maps a view's selection through splices made in other views (with the same `follow` rule markers use) and grows its dirty range. Every editing and caret operation catches up first; the log keeps 4,096 splices, and a view further behind clamps. The flags became methods (`version()`, `typed()`, `read_only()` / `set_read_only`), and `rope()` returns a borrow guard.
+- **Editor:** `EditorView::share(highlighter)` makes a second view (same styles and diagnostics, its own caret, scroll and hints). `sync_shared` catches up and asks for a repaint after another view's edit; `mark_saved` follows a save made elsewhere; `draw` catches up too.
+- **Why Rc<RefCell> rather than splitting the API into document and view types:** it keeps all 313 call sites on one `Buffer` type. A held `rope()` guard can't overlap an edit through the *same* view, since the borrow checker forbids it. Through *another* view it would panic at runtime; the workbench never holds one across frames. **Revisit** if a document is ever needed across threads (it's on the UI thread, D-029).
+- **Migration:** mechanical. Scripts applied the compiler's own E0615 and E0308 fixes, then two borrow scopes and two read-only assignments by hand.
+- **Verified:** all existing `oxide-text` tests unchanged and passing; a new test of two views (shared text and undo, each caret following the other's edits, one change log, read-only shared); an editor test of a second view's sync and repaint; the full suite and verifiers; a headless app session through completion, ⌥Enter and undo with no borrow panic. **Next (step B):** the workbench serves several views per file (analysis, syntax, autosave), then splits (step C).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
