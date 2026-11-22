@@ -427,11 +427,15 @@ pub enum LspEvent {
         quiescent: bool,
         message: Option<String>,
     },
-    /// Pushed diagnostics for a document.
+    /// Diagnostics for a document: pulled (the answer to
+    /// [`LspClient::pull_diagnostics`]) or pushed (`publishDiagnostics`;
+    /// rust-analyzer pushes its `cargo check`/`clippy` results this way
+    /// when the client pulls the rest).
     Diagnostics {
         uri: String,
         version: Option<i64>,
         items: Vec<Diagnostic>,
+        pulled: bool,
     },
     /// The server asked us to pull diagnostics again
     /// (`workspace/diagnostic/refresh`, e.g. after indexing).
@@ -1302,6 +1306,7 @@ fn handle(
                     items: p["diagnostics"]
                         .as_array()
                         .map_or_else(Vec::new, |d| d.iter().map(diagnostic).collect()),
+                    pulled: false,
                 }),
                 "experimental/serverStatus" => Some(LspEvent::Status {
                     quiescent: p["quiescent"].as_bool().unwrap_or(false),
@@ -1385,6 +1390,7 @@ fn handle(
                         uri,
                         version: Some(version),
                         items: items.iter().map(diagnostic).collect(),
+                        pulled: true,
                     })
                 }
                 Pending::SemanticTokens { uri_index, version } => {

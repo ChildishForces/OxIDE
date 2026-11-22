@@ -160,8 +160,17 @@ struct Doc {
     pull: Option<RequestId>,
     /// The semantic tokens request in flight, and when it was sent.
     tokens: Option<(RequestId, Instant)>,
-    /// The server's problems for `doc_version` (context for code actions).
+    /// Every problem shown, in current positions (context for code
+    /// actions, the Problems view): `pulled` plus `checked`.
     diagnostics: Vec<oxide_lsp::Diagnostic>,
+    /// The server's own problems, pulled for `doc_version`.
+    pulled: Vec<oxide_lsp::Diagnostic>,
+    /// Pushed after a save (rust-analyzer's `cargo clippy`, D-125), each
+    /// held by a buffer marker so it follows edits made since.
+    checked: Vec<(usize, oxide_lsp::Diagnostic)>,
+    /// The hash of the text last saved (or loaded) that we told the
+    /// server about.
+    saved: Option<u64>,
     /// An inlay hints request in flight (D-101).
     hints: Option<RequestId>,
     /// The hints shown: for which document version and lines.
@@ -181,6 +190,20 @@ impl Doc {
             Instant::now(),
         ));
     }
+}
+
+/// The char at an LSP position (line, UTF-16 column) in `text`, clamped.
+fn char_at_utf16(text: &ropey::Rope, at: oxide_lsp::Position) -> usize {
+    let line = (at.line as usize).min(text.len_lines().saturating_sub(1));
+    let start = text.line_to_char(line);
+    let mut units = 0;
+    for (i, c) in text.line(line).chars().enumerate() {
+        if units >= at.character as usize || c == '\n' {
+            return start + i;
+        }
+        units += c.len_utf16();
+    }
+    start + text.line(line).len_chars()
 }
 
 /// How a language server is doing, for the Language Services popup
@@ -409,6 +432,12 @@ impl Analysis {
             if let Some(c) = &self.servers[doc.server].client {
                 c.did_close(&doc.uri);
             }
+            // Other views may keep the text (and its markers) alive.
+            if let Some(e) = tree.get_mut_quiet::<EditorView>(id) {
+                for (m, _) in doc.checked {
+                    e.buffer.remove_marker(m);
+                }
+            }
         }
         // New documents.
         for (id, path) in open_docs {
@@ -434,6 +463,9 @@ impl Analysis {
                 pull: None,
                 tokens: None,
                 diagnostics: Vec::new(),
+                pulled: Vec::new(),
+                checked: Vec::new(),
+                saved: editor.buffer.saved_hash(),
                 hints: None,
                 hints_for: None,
             };
@@ -465,6 +497,7 @@ impl Analysis {
             doc.request_tokens(&self.servers[doc.server]);
         }
         self.request_hints(tree, active);
+        self.send_saves(tree);
         // Accepted items whose imports come with resolve.
         let queued: Vec<_> = self.completion.to_resolve.borrow_mut().drain(..).collect();
         for (editor, item, version, start) in queued {
@@ -538,6 +571,109 @@ impl Analysis {
             };
             for event in events {
                 self.handle(tree, s, event);
+            }
+        }
+    }
+
+    /// Tell servers about documents saved since the last look
+    /// (`didSave`; rust-analyzer then runs `cargo clippy`, D-125), and
+    /// keep the saved text for mapping what it finds. Called each frame
+    /// and right after saving on switching apps.
+    pub fn send_saves(&mut self, tree: &mut WidgetTree) {
+        for (id, doc) in &mut self.docs {
+            let Some(e) = tree.get_mut_quiet::<EditorView>(*id) else {
+                continue;
+            };
+            let Some(hash) = e.buffer.saved_hash() else {
+                continue;
+            };
+            if doc.saved == Some(hash) {
+                continue;
+            }
+            doc.saved = Some(hash);
+            if let Some(c) = &self.servers[doc.server].client {
+                c.did_save(&doc.uri);
+            }
+        }
+    }
+
+    /// Show a document's problems (pulled and checked, without
+    /// duplicates) in its editor and the other views of it.
+    fn show_diagnostics(&mut self, tree: &mut WidgetTree, id: WidgetId) {
+        let Some(doc) = self.docs.get_mut(&id) else {
+            return;
+        };
+        let Some(editor) = tree.get_mut_quiet::<EditorView>(id) else {
+            return;
+        };
+        let mut all = doc.pulled.clone();
+        for (m, d) in &doc.checked {
+            let Some(r) = editor.buffer.marker(*m) else {
+                continue;
+            };
+            let (a, b) = (
+                editor.buffer.utf16_position(r.start),
+                editor.buffer.utf16_position(r.end),
+            );
+            let mut d = d.clone();
+            d.range.start = oxide_lsp::Position {
+                line: a.0,
+                character: a.1,
+            };
+            d.range.end = oxide_lsp::Position {
+                line: b.0,
+                character: b.1,
+            };
+            if !all
+                .iter()
+                .any(|p| p.range == d.range && p.message == d.message)
+            {
+                all.push(d);
+            }
+        }
+        doc.diagnostics = all.clone();
+        self.diagnostics_generation += 1;
+        let converted = all
+            .iter()
+            .filter(|d| matches!(d.severity, Severity::Error | Severity::Warning))
+            .map(|d| {
+                let b = &editor.buffer;
+                let start = b.char_at_utf16(d.range.start.line, d.range.start.character);
+                let (line, col) = b.char_to_line_col(start);
+                // To the end of the range, or of its first line; at
+                // least one character.
+                let end = if d.range.end.line == d.range.start.line {
+                    b.char_at_utf16(d.range.end.line, d.range.end.character)
+                } else {
+                    b.line_col_to_char(line, b.line_len(line))
+                };
+                let end_col = b
+                    .char_to_line_col(end)
+                    .1
+                    .max(col + 1)
+                    .min(b.line_len(line).max(col + 1));
+                EditorDiagnostic {
+                    line,
+                    start: b.line_col_to_byte(line, col),
+                    end: b.line_col_to_byte(line, end_col),
+                    message: d.message.clone(),
+                }
+            })
+            .collect::<Vec<_>>();
+        for r in editor.set_diagnostics(converted.clone()) {
+            tree.invalidate(r);
+        }
+        let others: Vec<WidgetId> = self
+            .aliases
+            .iter()
+            .filter(|(_, p)| **p == id)
+            .map(|(v, _)| *v)
+            .collect();
+        for v in others {
+            if let Some(e) = tree.get_mut_quiet::<EditorView>(v) {
+                for r in e.set_diagnostics(converted.clone()) {
+                    tree.invalidate(r);
+                }
             }
         }
     }
@@ -1060,6 +1196,7 @@ impl Analysis {
                 uri,
                 version,
                 items,
+                pulled,
             } => {
                 let Some((&id, doc)) = self
                     .docs
@@ -1068,58 +1205,37 @@ impl Analysis {
                 else {
                     return;
                 };
-                if version.is_some_and(|v| v != doc.doc_version) {
-                    return; // for older text
-                }
-                doc.pull = None;
-                doc.diagnostics = items.clone();
-                self.diagnostics_generation += 1;
-                let Some(editor) = tree.get_mut_quiet::<EditorView>(id) else {
-                    return;
-                };
-                let converted = items
-                    .iter()
-                    .filter(|d| matches!(d.severity, Severity::Error | Severity::Warning))
-                    .map(|d| {
-                        let b = &editor.buffer;
-                        let start = b.char_at_utf16(d.range.start.line, d.range.start.character);
-                        let (line, col) = b.char_to_line_col(start);
-                        // To the end of the range, or of its first line; at
-                        // least one character.
-                        let end = if d.range.end.line == d.range.start.line {
-                            b.char_at_utf16(d.range.end.line, d.range.end.character)
-                        } else {
-                            b.line_col_to_char(line, b.line_len(line))
+                if pulled {
+                    if version.is_some_and(|v| v != doc.doc_version) {
+                        return; // for older text
+                    }
+                    doc.pull = None;
+                    doc.pulled = items;
+                } else {
+                    // Results of a check, for the text as last saved: placed
+                    // in that text, then mapped through the edits since.
+                    let Some(e) = tree.get_mut_quiet::<EditorView>(id) else {
+                        return;
+                    };
+                    for (m, _) in doc.checked.drain(..) {
+                        e.buffer.remove_marker(m);
+                    }
+                    let Some((text, seq)) = e.buffer.saved_text() else {
+                        return;
+                    };
+                    for d in items {
+                        let a = char_at_utf16(&text, d.range.start);
+                        let b = char_at_utf16(&text, d.range.end);
+                        let (Some(a), Some(b)) =
+                            (e.buffer.map_from(seq, a), e.buffer.map_from(seq, b))
+                        else {
+                            continue;
                         };
-                        let end_col = b
-                            .char_to_line_col(end)
-                            .1
-                            .max(col + 1)
-                            .min(b.line_len(line).max(col + 1));
-                        EditorDiagnostic {
-                            line,
-                            start: b.line_col_to_byte(line, col),
-                            end: b.line_col_to_byte(line, end_col),
-                            message: d.message.clone(),
-                        }
-                    })
-                    .collect::<Vec<_>>();
-                for r in editor.set_diagnostics(converted.clone()) {
-                    tree.invalidate(r);
-                }
-                let others: Vec<WidgetId> = self
-                    .aliases
-                    .iter()
-                    .filter(|(_, p)| **p == id)
-                    .map(|(v, _)| *v)
-                    .collect();
-                for v in others {
-                    if let Some(e) = tree.get_mut_quiet::<EditorView>(v) {
-                        for r in e.set_diagnostics(converted.clone()) {
-                            tree.invalidate(r);
-                        }
+                        let m = e.buffer.add_marker(a..b.max(a));
+                        doc.checked.push((m, d));
                     }
                 }
+                self.show_diagnostics(tree, id);
             }
             LspEvent::Completion { id, items, ms } => {
                 let Some((server, want, editor_id, start, caret, version)) = self.pending else {
@@ -1597,6 +1713,17 @@ mod tests {
             preselect,
             resolve: None,
         }
+    }
+
+    #[test]
+    fn lsp_positions_in_a_saved_text() {
+        let text = ropey::Rope::from_str("ab\né😀x\n");
+        let at = |line, character| char_at_utf16(&text, oxide_lsp::Position { line, character });
+        assert_eq!(at(0, 1), 1);
+        // `😀` is two UTF-16 units: `x` is at column 3, char 5.
+        assert_eq!(at(1, 3), 5);
+        assert_eq!(at(1, 99), 6, "clamped to the line's end");
+        assert_eq!(at(9, 0), 7, "past the last line: its start");
     }
 
     #[test]

@@ -1827,6 +1827,18 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Applying:** results apply only to the version they were asked for ("The file changed; reformat again" otherwise), as one undo step, with the caret held by a marker.
 - **Verified:** a headless snapshot of the temporary fixture copy with `main.rs` unformatted (`mod error;    mod   models;`, `let   state=AppState::new( ) ;`). After ⌥⌘L the editor showed rustfmt's output, with `mod`s sorted and the `let` fixed. All tests, clippy and the three verifiers. No unit test: the path needs a server.
 
+### D-125 · Clippy on save
+- **What (Chris's choices):** `cargo clippy` after every save, autosaves included, through rust-analyzer's check (`checkOnSave: true`, `check.command: "clippy"` in the Rust profile). Lints show as squiggles and in the Problems view, merged with rust-analyzer's own diagnostics.
+- **We never sent `didSave`,** though we advertised it, so check-on-save couldn't have worked before. Saves are now detected by the shared text's saved hash changing (D-117), each frame and straight after the app-switch autosave.
+- **Positions:** check results are for the file as saved, but the text may have changed by the time they arrive (Clippy takes seconds). `Buffer::mark_saved` keeps the saved text (a rope clone, cheap) and the splice number. Results are placed in that text, mapped through the splice log to now (`Buffer::map_from`; dropped if the log no longer reaches back), and held as buffer markers. The first try snapshotted the text when sending `didSave`, which is after any edits made in the same frame: a line typed right after saving left the squiggle a line too high. Snapshotting in `mark_saved` fixed it.
+- **Merging:** pulled (native) and pushed (check) results are kept apart (`LspEvent::Diagnostics::pulled`) and shown together; a check result identical to a native one (range and message) shows once.
+- **Not yet:** results for files that aren't open (a project-wide Problems view); RustRover's choice of check per profile; cancelling a check from the tasks popup.
+- **Verified:**
+  - unit tests: `map_from` across edits; LSP positions in the saved text with multi-byte characters;
+  - LSP traces on a fresh fixture copy with a `v.len() == 0`: `didSave` sent, Clippy's `len_zero` pushed back;
+  - headless snapshots: the squiggle on `v.len() == 0`; with a line inserted right after saving, the squiggle on the moved line (25, not 24);
+  - all tests, clippy and the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

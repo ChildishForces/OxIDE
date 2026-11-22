@@ -213,6 +213,7 @@ impl LspMode {
                     uri,
                     version,
                     items,
+                    ..
                 } if uri == self.uri => {
                     if version.is_some_and(|v| v != self.doc_version) {
                         continue; // for older text

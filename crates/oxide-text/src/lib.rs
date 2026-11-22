@@ -120,6 +120,10 @@ struct Text {
     /// [`hash_text`] of the text as last saved (see `Buffer::mark_saved`):
     /// tells a file watcher's event for our own write from another app's.
     saved_hash: Option<u64>,
+    /// The text as last saved and the splice number then (a rope clone
+    /// shares its nodes, so this is cheap): what a check run on the saved
+    /// file saw, for mapping its results to the text now.
+    saved_text: Option<(Rope, u64)>,
     /// Char ranges that follow edits, like IntelliJ's range markers.
     markers: Vec<Option<Range<usize>>>,
     /// Every splice: (sequence number, range replaced, chars inserted).
@@ -212,6 +216,7 @@ impl Buffer {
                 read_only: false,
                 saved: 0,
                 saved_hash: None,
+                saved_text: None,
                 markers: Vec::new(),
                 log: std::collections::VecDeque::new(),
                 seq: 0,
@@ -276,6 +281,28 @@ impl Buffer {
         self.break_group = true;
     }
 
+    /// The number of the last splice (any view): with [`Buffer::map_from`],
+    /// positions taken now can be mapped through later edits.
+    pub fn splice_seq(&self) -> u64 {
+        self.doc.borrow().seq
+    }
+
+    /// Where char `pos`, as of splice `since`, is now (moved by the edits
+    /// since, as a caret would be). `None` if the log no longer reaches
+    /// back that far.
+    pub fn map_from(&self, since: u64, pos: usize) -> Option<usize> {
+        let d = self.doc.borrow();
+        let first = d.log.front().map_or(d.seq + 1, |(n, ..)| *n);
+        if since < d.seq && since + 1 < first {
+            return None;
+        }
+        let mut p = pos;
+        for (_, range, n) in d.log.iter().filter(|(n, ..)| *n > since) {
+            p = follow(p..p, range.clone(), *n).end;
+        }
+        Some(p.min(d.rope.len_chars()))
+    }
+
     /// Bumped on every text change (in any view).
     pub fn version(&self) -> u64 {
         self.doc.borrow().version
@@ -313,6 +340,13 @@ impl Buffer {
             std::hash::Hasher::write(&mut h, chunk.as_bytes());
         }
         d.saved_hash = Some(std::hash::Hasher::finish(&h));
+        d.saved_text = Some((d.rope.clone(), d.seq));
+    }
+
+    /// The text when `mark_saved` was last called, and the splice number
+    /// then (for [`Buffer::map_from`]).
+    pub fn saved_text(&self) -> Option<(Rope, u64)> {
+        self.doc.borrow().saved_text.clone()
     }
 
     /// [`hash_text`] of the text when `mark_saved` was last called.
@@ -1010,6 +1044,23 @@ fn grow(dirty: Option<Range<usize>>, range: Range<usize>, n: usize) -> Range<usi
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn positions_map_from_an_earlier_splice() {
+        use super::Buffer;
+        let mut b = Buffer::new("hello world\n");
+        let then = b.splice_seq();
+        b.apply_edits(vec![(0..0, ">> ".into())], 0); // before both
+        b.apply_edits(vec![(9..14, "W".into())], 0); // "world" → "W"
+        assert_eq!(b.text(), ">> hello W\n");
+        assert_eq!(b.map_from(then, 0), Some(3), "hello moved right");
+        assert_eq!(
+            b.map_from(then, 11),
+            Some(10),
+            "the newline after the replacement"
+        );
+        assert_eq!(b.map_from(b.splice_seq(), 4), Some(4), "nothing since");
+    }
+
     #[test]
     fn saved_hash_matches_the_text_saved_whatever_the_rope_chunks() {
         use super::{Buffer, hash_text};

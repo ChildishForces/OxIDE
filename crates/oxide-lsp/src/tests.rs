@@ -448,7 +448,7 @@ fn rust_analyzer_diagnostics_and_completion() {
     client.did_change(&uri, 1, &b.take_changes());
     client.pull_diagnostics(&uri, 1);
     let found = wait(
-        &mut |e| matches!(e, LspEvent::Diagnostics { uri: u, version: Some(1), items } if *u == uri && items.iter().any(|d| d.severity == Severity::Error)),
+        &mut |e| matches!(e, LspEvent::Diagnostics { uri: u, version: Some(1), items, pulled: true } if *u == uri && items.iter().any(|d| d.severity == Severity::Error)),
     );
     let Some(LspEvent::Diagnostics { items, .. }) = found else {
         panic!("type error diagnosed");

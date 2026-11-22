@@ -102,7 +102,10 @@ impl LanguageProfile for RustProfile {
                 command: "rust-analyzer".into(),
                 settings: json!({
                     "cachePriming": { "enable": true },
-                    "checkOnSave": false,
+                    // Clippy after every save, autosaves included (D-125,
+                    // Chris's choice); results are pushed per file.
+                    "checkOnSave": true,
+                    "check": { "command": "clippy" },
                     "diagnostics": { "experimental": { "enable": false } },
                     // Search Everywhere's Symbols tab wants functions too,
                     // not only types (D-081).

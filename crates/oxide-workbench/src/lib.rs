@@ -2061,6 +2061,8 @@ impl WindowDelegate for Workbench {
     fn window_focus_changed(&mut self, tree: &mut WidgetTree, focused: bool) {
         if !focused {
             self.save_all(tree);
+            // Tell the servers now (the next frame may be a while).
+            self.analysis.send_saves(tree);
             self.save_state(tree);
         }
     }
