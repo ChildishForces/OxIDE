@@ -83,6 +83,52 @@ struct ShapedGlyph {
     embolden: bool,
 }
 
+/// Whether swash's emboldening would move this outline's edges inward:
+/// its one-sum winding (all points chained) disagrees with the glyph's
+/// real orientation (each closed contour's signed area, summed, as
+/// FreeType's `FT_Outline_Get_Orientation`).
+fn swash_thinks_reversed(points: &[swash::zeno::Point], verbs: &[swash::zeno::Verb]) -> bool {
+    use swash::zeno::Verb;
+    if points.is_empty() {
+        return false;
+    }
+    // swash's sum (`compute_winding`): positive means winding 1.
+    let mut naive = 0.0f32;
+    let mut prev = points[points.len() - 1];
+    for &p in points {
+        naive += (p.y - prev.y) * (p.x + prev.x);
+        prev = p;
+    }
+    // The same sum, contour by contour, each closed on itself.
+    let mut real = 0.0f32;
+    let (mut start, mut pos) = (0usize, 0usize);
+    let close = |from: usize, to: usize, real: &mut f32| {
+        if to > from + 1 {
+            let pts = &points[from..to];
+            let mut prev = pts[pts.len() - 1];
+            for &p in pts {
+                *real += (p.y - prev.y) * (p.x + prev.x);
+                prev = p;
+            }
+        }
+    };
+    for v in verbs {
+        match v {
+            Verb::MoveTo => {
+                close(start, pos, &mut real);
+                start = pos;
+                pos += 1;
+            }
+            Verb::LineTo => pos += 1,
+            Verb::QuadTo => pos += 2,
+            Verb::CurveTo => pos += 3,
+            Verb::Close => {}
+        }
+    }
+    close(start, pos.min(points.len()), &mut real);
+    (naive > 0.0) != (real > 0.0)
+}
+
 /// Move a single line's clusters onto whole device pixels: each cluster
 /// keeps its advance rounded (a monospace cell, 15.6 → 16 px at 2×; a
 /// double-width character two of them). Glyphs and decorations move with
@@ -572,33 +618,7 @@ impl TextSystem {
     /// Rasterize `key` and place it in the right atlas. Caches the result,
     /// except when the atlas is full (so the glyph is retried after reset).
     fn rasterize(&mut self, key: GlyphKey, size_px: f32) -> Option<GlyphEntry> {
-        let font = self.fonts.get(&key.font)?;
-        let font_ref = FontRef::from_index(font.data.data(), key.font_index as usize)?;
-        let hint = self.rendering.hint;
-        // Synthetic bold: about 1/24 of the size, as browsers do.
-        let embolden = key.dilate as f32 / 256.0 + if key.embolden { size_px / 24.0 } else { 0.0 };
-        let mut scaler = self
-            .scale_cx
-            .builder(font_ref)
-            .size(size_px)
-            .hint(hint)
-            .build();
-        let offset = key.subpixel as f32 / SUBPIXEL_BINS as f32;
-        let image = Render::new(&[
-            Source::ColorOutline(0),
-            Source::ColorBitmap(StrikeWith::BestFit),
-            Source::Outline,
-        ])
-        .format(Format::Alpha)
-        .offset(Vector::new(offset, 0.0))
-        .transform((key.skew != 0).then(|| {
-            Transform::skew(
-                Angle::from_degrees(key.skew as f32),
-                Angle::from_degrees(0.0),
-            )
-        }))
-        .embolden(embolden)
-        .render(&mut scaler, key.glyph as u16)?;
+        let image = self.render_glyph(key, size_px)?;
         let p = image.placement;
         if p.width == 0 || p.height == 0 {
             self.glyphs.insert(key, None);
@@ -634,6 +654,50 @@ impl TextSystem {
         Some(entry)
     }
 
+    /// The glyph's image from swash: offset to its subpixel bin, skewed,
+    /// dilated (growing, whatever swash makes of its winding, D-103).
+    fn render_glyph(&mut self, key: GlyphKey, size_px: f32) -> Option<swash::scale::image::Image> {
+        let font = self.fonts.get(&key.font)?;
+        let font_ref = FontRef::from_index(font.data.data(), key.font_index as usize)?;
+        let hint = self.rendering.hint;
+        // Synthetic bold: about 1/24 of the size, as browsers do.
+        let mut embolden =
+            key.dilate as f32 / 256.0 + if key.embolden { size_px / 24.0 } else { 0.0 };
+        let mut scaler = self
+            .scale_cx
+            .builder(font_ref)
+            .size(size_px)
+            .hint(hint)
+            .build();
+        // swash decides which way is "outward" from one winding sum over
+        // all points, contours chained together; for a glyph in pieces (an
+        // `i`'s dot and stem) that can come out backwards and thin the
+        // glyph instead (D-103). Where it disagrees with the real
+        // orientation, flip the strength so it grows.
+        if embolden != 0.0
+            && let Some(outline) = scaler.scale_outline(key.glyph as u16)
+            && swash_thinks_reversed(outline.points(), outline.verbs())
+        {
+            embolden = -embolden;
+        }
+        let offset = key.subpixel as f32 / SUBPIXEL_BINS as f32;
+        Render::new(&[
+            Source::ColorOutline(0),
+            Source::ColorBitmap(StrikeWith::BestFit),
+            Source::Outline,
+        ])
+        .format(Format::Alpha)
+        .offset(Vector::new(offset, 0.0))
+        .transform((key.skew != 0).then(|| {
+            Transform::skew(
+                Angle::from_degrees(key.skew as f32),
+                Angle::from_degrees(0.0),
+            )
+        }))
+        .embolden(embolden)
+        .render(&mut scaler, key.glyph as u16)
+    }
+
     /// Number of cached glyph rasterizations (including empty glyphs).
     pub fn atlas_glyphs(&self) -> usize {
         self.glyphs.len()
@@ -662,6 +726,45 @@ mod tests {
             line_height: 1.5,
             cell_grid: false,
         }
+    }
+
+    /// Dilation (D-069) grows every glyph: the `i` once shrank, because
+    /// swash judged its orientation from its dot and stem chained (D-103).
+    #[test]
+    fn dilation_grows_every_glyph() {
+        let mut text = TextSystem::new();
+        let ascii: String = (33u8..127).map(char::from).collect();
+        let style = TextStyle {
+            family: "JetBrains Mono, Menlo, monospace".into(),
+            size: 13.0,
+            line_height: 1.5,
+            cell_grid: true,
+        };
+        let line = text.shape_line(&ascii, &[], Color::hex(0xffffff), &style, 2.0);
+        let ink = |text: &mut TextSystem, dilate: u16, g: &ShapedGlyph| -> u64 {
+            let key = GlyphKey {
+                font: g.font,
+                font_index: g.font_index,
+                glyph: g.id,
+                size_bits: g.size_px.to_bits(),
+                subpixel: 0,
+                dilate,
+                skew: 0,
+                embolden: false,
+            };
+            text.render_glyph(key, g.size_px)
+                .map_or(0, |i| i.data.iter().map(|&a| a as u64).sum())
+        };
+        let mut checked = 0;
+        for (g, ch) in line.glyphs.clone().iter().zip(ascii.chars()) {
+            let (plain, dilated) = (ink(&mut text, 0, g), ink(&mut text, 64, g));
+            if plain == 0 {
+                continue;
+            }
+            assert!(dilated > plain, "{ch:?}: {plain} → {dilated}");
+            checked += 1;
+        }
+        assert!(checked > 90, "{checked}");
     }
 
     #[test]

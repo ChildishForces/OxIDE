@@ -1596,6 +1596,17 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Not changed:** rasterization and weight (D-069's dilation and unhinted outlines), so `text-sample` against Core Text is unaffected. It uses proportional `cell_grid: false`. Each `i` itself still has a stem spread over about 1.3 px; that's the font's design at this size, not position-dependent any more.
 - **Verified:** a unit test (whole-pixel cells, every glyph at the same fraction, within ½ px per character of the font's advances); verifiers pixel-exact (editor 100, ui 8, kit 36); a snapshot showing the rename field still exactly over the name, past an inlay hint.
 
+### D-103 · swash's emboldening thinned the `i`; dilate in the right direction
+- **Asked by Chris:** the `i` still looked a different colour after D-102, "almost a different weight". It was. At 16× our `i` had a 1.5 px stem and thin serifs where Core Text's has about 2.5 px. Measured against Core Text on `text-sample`, every other letter had 0.93–0.98× its ink, and the `i` had **0.60×**.
+- **Cause:** not antialiasing (we rasterize greyscale masks; LCD AA is still open, D-016) and not position. With dilation off, the `i` matched the others. D-069's 0.125 px dilation goes through swash's `Outline::embolden`, which picks the direction to push edges from `compute_winding`: one shoelace sum over *all* points, contours chained together. For a glyph in two pieces the chaining adds a spurious area. For JetBrains Mono's `i` (dot above stem) the sign comes out backwards, so "embolden" shrank it by the same amount it grows other letters.
+- **Fix:** before rendering, scale the outline and compare swash's sum with the real orientation (each contour's signed area, closed on itself, summed, as FreeType's `FT_Outline_Get_Orientation`). Where they disagree, pass a negative strength, which swash's backwards sign turns into growth. Only on atlas misses; rasterization is otherwise unchanged. **Revisit:** report it upstream to swash.
+- **Verified:**
+  - the `i` is now 1.01× Core Text;
+  - a test that dilation grows every printable ASCII glyph of JetBrains Mono (it fails without the fix, on `'i': 18876 → 14326`);
+  - whole-sample ink against Core Text is 0.887–1.050× across 11–20 pt at 1× and 2×, against D-069's 0.88–1.04×;
+  - verifiers pixel-exact;
+  - a 16× snapshot of `info` with the `i` the weight of `n` and `f`.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
