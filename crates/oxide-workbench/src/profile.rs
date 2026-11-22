@@ -90,6 +90,7 @@ pub struct Contributions {
 }
 
 /// An icon for files with these exact names or extensions.
+#[derive(Clone)]
 pub struct FileIcon {
     pub names: Vec<&'static str>,
     pub extensions: Vec<&'static str>,

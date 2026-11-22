@@ -3022,6 +3022,7 @@ dependencies = [
  "accesskit",
  "alacritty_terminal",
  "arboard",
+ "libc",
  "oxide-render",
  "oxide-ui",
  "winit",

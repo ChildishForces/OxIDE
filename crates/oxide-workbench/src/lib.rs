@@ -898,6 +898,15 @@ impl Workbench {
         self.tasks.extend(tasks.into_iter().map(|t| (t, None)));
     }
 
+    /// Profiles' file icons (D-112), for editor tabs too (D-131).
+    pub fn set_file_icons(&mut self, icons: Vec<profile::FileIcon>) {
+        let icons = Rc::new(icons);
+        self.editors.icons = icons.clone();
+        for g in &mut self.other_groups {
+            g.icons = icons.clone();
+        }
+    }
+
     /// Folder names left out of search (and, in the app, the project
     /// view): generic ones plus profiles' (D-081).
     pub fn set_excluded(&mut self, dirs: Vec<String>) {
@@ -1217,6 +1226,7 @@ impl Workbench {
             return false;
         };
         let mut group = EditorArea::new(tree);
+        group.icons = self.editors.icons.clone();
         let at = tree
             .children(self.groups_box)
             .iter()
@@ -2200,6 +2210,21 @@ impl WindowDelegate for Workbench {
         for g in &mut self.other_groups {
             g.sync_modified(tree);
         }
+        // The selected tab is blue in the group with the focus (D-131).
+        let focus = tree.focused();
+        let bars: Vec<(WidgetId, WidgetId)> = std::iter::once(&self.editors)
+            .chain(&self.other_groups)
+            .map(|g| (g.container, g.tab_bar))
+            .collect();
+        for (container, bar) in bars {
+            let f = focus.is_some_and(|f| tree.is_descendant_or_self(f, container));
+            if let Some(b) = tree.get_mut_quiet::<oxide_ui::kit::widgets::TabBar>(bar) {
+                for r in b.set_focused(f) {
+                    tree.invalidate(r);
+                }
+            }
+        }
+        self.terminal.sync_focus(tree);
         self.sync_problems(tree);
         self.update_status(tree);
     }

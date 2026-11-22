@@ -36,6 +36,8 @@ pub struct EditorArea {
     pub docs: Vec<Document>,
     pub selected: Option<usize>,
     pub requests: Rc<RefCell<Vec<TabRequest>>>,
+    /// Profiles' file icons, for the tabs (before the generic ones).
+    pub icons: Rc<Vec<crate::profile::FileIcon>>,
 }
 
 fn fill_column() -> Style {
@@ -104,6 +106,7 @@ impl EditorArea {
             docs: Vec::new(),
             selected: None,
             requests,
+            icons: Rc::default(),
         }
     }
 
@@ -246,7 +249,19 @@ impl EditorArea {
                 let modified = tree
                     .get_mut_quiet::<EditorView>(d.editor)
                     .is_some_and(|e| e.is_dirty());
-                TabItem { title, modified }
+                let name = d
+                    .path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let icon = crate::profile::file_icon(&self.icons, &name)
+                    .unwrap_or_else(|| oxide_ui::icons::for_file(&name).clone());
+                TabItem {
+                    title,
+                    modified,
+                    icon: Some(icon),
+                    working: false,
+                }
             })
             .collect()
     }

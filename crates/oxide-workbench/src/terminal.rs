@@ -103,6 +103,8 @@ pub struct Terminal {
     plus: Rc<Cell<bool>>,
     /// Each tab: its view and its number (for "Local (n)").
     sessions: Vec<(WidgetId, usize)>,
+    /// Which tabs show a spinner (a command running in them, D-131).
+    shown_busy: Vec<bool>,
     selected: Option<usize>,
     /// The tool window was shown last time (to start a session on showing).
     was_shown: bool,
@@ -183,6 +185,21 @@ impl Terminal {
             .is_some_and(|(_, deck)| tree.is_descendant_or_self(id, deck))
     }
 
+    /// The selected tab is blue while a session has the focus (D-131).
+    pub fn sync_focus(&self, tree: &mut WidgetTree) {
+        let Some((bar, deck)) = self.ids.get() else {
+            return;
+        };
+        let f = tree
+            .focused()
+            .is_some_and(|f| tree.is_descendant_or_self(f, deck));
+        if let Some(b) = tree.get_mut_quiet::<TabBar>(bar) {
+            for r in b.set_focused(f) {
+                tree.invalidate(r);
+            }
+        }
+    }
+
     /// ⌘T: a new session on the next `sync`.
     pub fn request_new(&mut self) {
         self.new_requested = true;
@@ -251,6 +268,11 @@ impl Terminal {
                 }
             }
         }
+        // A command started or finished: spinners on or off. Checked when
+        // anything happens (output, input), never polled.
+        if self.busy(tree) != self.shown_busy {
+            self.refresh(tree, bar);
+        }
         closing.sort_unstable();
         closing.dedup();
         for i in closing.into_iter().rev() {
@@ -292,19 +314,34 @@ impl Terminal {
         tree.set_focus(Some(self.sessions[i].0));
     }
 
+    /// Which sessions run a command (their tabs' spinners).
+    fn busy(&self, tree: &mut WidgetTree) -> Vec<bool> {
+        self.sessions
+            .iter()
+            .map(|(v, _)| {
+                tree.get_mut_quiet::<TerminalView>(*v)
+                    .is_some_and(|t| t.session.busy())
+            })
+            .collect()
+    }
+
     fn refresh(&mut self, tree: &mut WidgetTree, bar: WidgetId) {
+        let busy = self.busy(tree);
         let items: Vec<TabItem> = self
             .sessions
             .iter()
-            .map(|(_, n)| TabItem {
+            .zip(&busy)
+            .map(|((_, n), working)| TabItem {
                 title: if *n == 1 {
                     "Local".into()
                 } else {
                     format!("Local ({n})")
                 },
-                modified: false,
+                working: *working,
+                ..Default::default()
             })
             .collect();
+        self.shown_busy = busy;
         // Through `get_mut`: it's re-measured (as wide as its tabs).
         if let Some(b) = tree.get_mut::<TabBar>(bar) {
             b.set_tabs(items, self.selected);

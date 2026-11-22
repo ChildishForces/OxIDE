@@ -15,3 +15,7 @@ winit.workspace = true
 # (D-129; Apache-2.0, pure Rust).
 alacritty_terminal = "0.26"
 arboard.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+# tcgetpgrp: is a command running in the foreground (a tab's spinner)?
+libc = "0.2"

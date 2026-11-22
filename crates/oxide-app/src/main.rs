@@ -85,7 +85,7 @@ fn main() {
     let mut tool_windows = vec![project_tool_window(
         root.clone(),
         excluded.clone(),
-        file_icons,
+        file_icons.clone(),
     )];
     tool_windows.extend(contributions.tool_windows);
     let highlighters = contributions.highlighters;
@@ -99,6 +99,7 @@ fn main() {
     wb.add_profile_work(contributions.actions, contributions.tasks);
     wb.set_language_servers(contributions.language_servers);
     wb.set_excluded(excluded);
+    wb.set_file_icons(file_icons);
     wb.set_grammars(contributions.grammars);
     wb.profiles = active;
     // Headless snapshots leave the remembered state alone, unless pointed

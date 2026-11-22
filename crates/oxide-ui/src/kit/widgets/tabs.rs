@@ -1,7 +1,9 @@
-//! A tab bar (editor tabs): titles with a modified dot, a close button on
-//! hover or selection, tabs as rounded pills floating free of the bar's
-//! edges (the selected one filled), a plain border below the bar, and
-//! horizontal scrolling when tabs overflow.
+//! A tab bar (editor and tool window tabs), in IntelliJ's New UI design
+//! (D-131): each tab an icon and a title, then a spinner while it's
+//! working, then a close button (on the selected and hovered tab) or a
+//! modified dot. The selected tab is an outlined pill: grey, or blue while
+//! the bar's group has the keyboard focus. A plain border runs below the
+//! bar; tabs scroll horizontally when they overflow.
 //!
 //! The bar only shows tabs and reports clicks (`on_select`, `on_close`);
 //! the owner (e.g. the workbench's editor area) changes the model through
@@ -17,23 +19,37 @@ use crate::kit::widgets::basic::ui_style;
 use crate::kit::{AccessCx, DrawCx, Event, EventCx, MeasureCx, Widget};
 use crate::theme;
 
-pub const TAB_BAR_HEIGHT: f32 = 34.0;
-const PAD: f32 = 12.0;
+pub const TAB_BAR_HEIGHT: f32 = 38.0;
+/// Inside a pill: padding left and right, the icon and gaps.
+const PAD: f32 = 8.0;
+const PAD_RIGHT: f32 = 6.0;
+const ICON: f32 = 16.0;
 const CLOSE: f32 = 16.0;
 const GAP: f32 = 6.0;
-/// Tabs float free of the bar's edges as rounded pills (D-109): inset this
-/// much top and bottom, this far apart, and from the bar's left.
-const INSET: f32 = 5.0;
+const SPINNER: f32 = 12.0;
+/// Pills are this tall (IntelliJ's 28), this far apart, from the bar's left.
+const PILL: f32 = 28.0;
 const SPACING: f32 = 4.0;
 const LEFT: f32 = 6.0;
 const RADIUS: f32 = 6.0;
-const SELECTED: Color = Color::hex(0x43474a);
-const HOVER: Color = Color::hex(0x36393b);
+/// The selected tab (sampled from IntelliJ's New UI dark), and with focus.
+const SELECTED: Color = Color::hex(0x26282c);
+const SELECTED_BORDER: Color = Color::hex(0x40434a);
+const FOCUSED: Color = Color::hex(0x233558);
+const FOCUSED_BORDER: Color = Color::hex(0x2e4d89);
+const HOVER: Color = Color::hex(0x222327);
+/// The spinner: dots, and how long each step shows.
+const DOTS: usize = 8;
+const STEP: std::time::Duration = std::time::Duration::from_millis(100);
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct TabItem {
     pub title: String,
     pub modified: bool,
+    /// Shown before the title (a file type's icon).
+    pub icon: Option<oxide_render::Icon>,
+    /// Something is running for it: a spinner before the close button.
+    pub working: bool,
 }
 
 /// Called with the tab index.
@@ -56,6 +72,10 @@ pub struct TabBar {
     /// In a row with other things (a tool window's title, D-130): as tall
     /// as its parent, sharing its width, no background or border.
     inline: bool,
+    /// The bar's group has the keyboard focus: the selected tab is blue.
+    focused: bool,
+    /// When spinners started (their phase).
+    epoch: std::time::Instant,
 }
 
 impl Default for TabBar {
@@ -78,7 +98,22 @@ impl TabBar {
             on_select: None,
             on_close: None,
             inline: false,
+            focused: false,
+            epoch: std::time::Instant::now(),
         }
+    }
+
+    /// Whether the bar's group (its editor, its terminal) has the keyboard
+    /// focus; returns what to repaint (the selected tab).
+    pub fn set_focused(&mut self, focused: bool) -> Vec<Rect> {
+        if focused == self.focused {
+            return Vec::new();
+        }
+        self.focused = focused;
+        self.selected
+            .map(|i| self.tab_rect(i))
+            .into_iter()
+            .collect()
     }
 
     /// For a row shared with other things, e.g. a tool window's title
@@ -123,7 +158,11 @@ impl TabBar {
         if self.tabs.get(i) == Some(&item) {
             return Rect::default();
         }
-        let width_changes = self.tabs.get(i).is_none_or(|t| t.title != item.title);
+        let width_changes = self.tabs.get(i).is_none_or(|t| {
+            t.title != item.title
+                || t.working != item.working
+                || t.icon.is_some() != item.icon.is_some()
+        });
         if let Some(t) = self.tabs.get_mut(i) {
             *t = item;
         }
@@ -176,10 +215,21 @@ impl TabBar {
     /// The tab's pill: its rect inset from the bar's edges.
     fn pill_rect(&self, i: usize) -> Rect {
         let r = self.tab_rect(i);
-        if self.inline {
-            return Rect::new(r.x, r.y + 3.0, r.w, r.h - 6.0);
-        }
-        Rect::new(r.x, r.y + INSET, r.w, r.h - 2.0 * INSET - 1.0)
+        // Centred; a bar's bottom border isn't part of its height.
+        let room = if self.inline { r.h } else { r.h - 1.0 };
+        let h = PILL.min(room - 4.0);
+        Rect::new(r.x, r.y + ((room - h) / 2.0).round(), r.w, h)
+    }
+
+    /// Where a working tab's spinner goes: before the close button.
+    fn spinner_rect(&self, i: usize) -> Rect {
+        let c = self.close_rect(i);
+        Rect::new(
+            c.x - 4.0 - SPINNER,
+            c.y + (c.h - SPINNER) / 2.0,
+            SPINNER,
+            SPINNER,
+        )
     }
 
     /// The tab's rect in window coordinates (as last drawn): its slot, the
@@ -199,7 +249,7 @@ impl TabBar {
     fn close_rect(&self, i: usize) -> Rect {
         let t = self.pill_rect(i);
         Rect::new(
-            t.x + t.w - PAD - CLOSE + 4.0,
+            t.x + t.w - PAD_RIGHT - CLOSE,
             t.y + (t.h - CLOSE) / 2.0,
             CLOSE,
             CLOSE,
@@ -243,16 +293,43 @@ impl TabBar {
             let line = match &self.shaped[i] {
                 Some((s, l)) if *s == scale => l.clone(),
                 _ => {
-                    let l = text.shape_line(&tab.title, &[], theme::TEXT, &style, scale);
+                    let l = text.shape_line(&tab.title, &[], theme::UI_TEXT, &style, scale);
                     self.shaped[i] = Some((scale, l.clone()));
                     l
                 }
             };
-            let w = PAD + line.width / scale + GAP + CLOSE + PAD;
+            let icon = if tab.icon.is_some() { ICON + GAP } else { 0.0 };
+            let spinner = if tab.working { SPINNER + 4.0 } else { 0.0 };
+            let w = PAD + icon + line.width / scale + GAP + spinner + CLOSE + PAD_RIGHT;
             self.layout.push((x, w.round()));
             x += w.round() + SPACING;
         }
     }
+}
+
+/// IntelliJ's spinner: dots in a ring, the brightest one stepping round,
+/// redrawing only its own rect each step while shown.
+fn draw_spinner(cx: &mut DrawCx, r: Rect, epoch: std::time::Instant) {
+    let elapsed = epoch.elapsed();
+    let phase = (elapsed.as_millis() / STEP.as_millis()) as usize % DOTS;
+    let (cx0, cy0) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+    let (ring, dot) = (r.w / 2.0 - 1.6, 1.6);
+    for k in 0..DOTS {
+        let a = k as f32 / DOTS as f32 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+        // The newest dot brightest, trailing off behind it.
+        let age = (phase + DOTS - k) % DOTS;
+        let alpha = 1.0 - age as f32 / DOTS as f32 * 0.8;
+        let c = Rect::new(
+            cx0 + ring * a.cos() - dot,
+            cy0 + ring * a.sin() - dot,
+            2.0 * dot,
+            2.0 * dot,
+        );
+        cx.scene
+            .quad(Quad::fill(c, theme::UI_TEXT_SECONDARY.with_alpha(alpha)).rounded(dot));
+    }
+    let next = epoch + STEP * (elapsed.as_millis() / STEP.as_millis() + 1) as u32;
+    cx.set_needs_display_in_at(r, next);
 }
 
 impl Widget for TabBar {
@@ -290,7 +367,7 @@ impl Widget for TabBar {
         }
         self.ensure_layout(cx.text, cx.scale);
         let w = self.layout.last().map_or(0.0, |(x, w)| x + w + LEFT);
-        (w, 26.0)
+        (w, PILL)
     }
 
     fn draw(&mut self, cx: &mut DrawCx) {
@@ -314,15 +391,32 @@ impl Widget for TabBar {
             let selected = self.selected == Some(i);
             let pill = self.pill_rect(i);
             if selected {
-                cx.scene.quad(Quad::fill(pill, SELECTED).rounded(RADIUS));
+                let (fill, border) = if self.focused {
+                    (FOCUSED, FOCUSED_BORDER)
+                } else {
+                    (SELECTED, SELECTED_BORDER)
+                };
+                cx.scene
+                    .quad(Quad::fill(pill, fill).rounded(RADIUS).border(1.0, border));
             } else if self.hover == Some(i) {
                 cx.scene.quad(Quad::fill(pill, HOVER).rounded(RADIUS));
+            }
+            let mut x = r.x + PAD;
+            if let Some(icon) = &self.tabs[i].icon {
+                let y = pill.y + (pill.h - ICON) / 2.0;
+                let at = ((x * scale).round() / scale, (y * scale).round() / scale);
+                cx.text.paint_icon(cx.scene, icon, at, ICON, 1.0);
+                x += ICON + GAP;
             }
             if let Some((_, line)) = &self.shaped[i] {
                 let line = line.clone();
                 let y = pill.y + (pill.h - line.height / scale) / 2.0;
-                let x = (r.x + PAD) * scale;
-                cx.text.paint_line(cx.scene, &line, (x.round() / scale, y));
+                cx.text
+                    .paint_line(cx.scene, &line, ((x * scale).round() / scale, y));
+            }
+            if self.tabs[i].working {
+                let sr = self.spinner_rect(i);
+                draw_spinner(cx, sr, self.epoch);
             }
             // Close button (hover/selected) or modified dot.
             let c = self.close_rect(i);
@@ -332,7 +426,7 @@ impl Widget for TabBar {
                         .quad(Quad::fill(c, Color::hex(0x5a5e60)).rounded(3.0));
                 }
                 let (cxm, cym) = (c.x + c.w / 2.0, c.y + c.h / 2.0);
-                let col = theme::TEXT_MUTED;
+                let col = theme::UI_TEXT_SECONDARY;
                 // An × from two thin bars isn't possible without rotation;
                 // use the glyph, as the checkbox does.
                 let line = cx.text.shape_line("×", &[], col, &ui_style(14.0), scale);
@@ -460,7 +554,7 @@ mod tests {
             .iter()
             .map(|t| TabItem {
                 title: t.to_string(),
-                modified: false,
+                ..Default::default()
             })
             .collect();
         tree.get_mut::<TabBar>(id).unwrap().set_tabs(tabs, Some(0));
@@ -500,6 +594,31 @@ mod tests {
                 .set_selected(Some(1))
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn working_tabs_widen_for_a_spinner_and_focus_repaints_the_selected_tab() {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let (mut tree, id, mut text) = bar(log);
+        let before = tree.get_mut_quiet::<TabBar>(id).unwrap().tab_rect(1).w;
+        let item = TabItem {
+            title: "lib.rs".into(),
+            working: true,
+            ..Default::default()
+        };
+        let r = tree.get_mut::<TabBar>(id).unwrap().set_tab(1, item);
+        assert!(r.w > 0.0, "repaints");
+        let mut scene = oxide_render::Scene::new(1.0);
+        tree.paint(&mut scene, &mut text);
+        let b = tree.get_mut_quiet::<TabBar>(id).unwrap();
+        assert_eq!(b.tab_rect(1).w, before + SPINNER + 4.0);
+        let s = b.spinner_rect(1);
+        let c = b.close_rect(1);
+        assert!(s.x + s.w <= c.x, "the spinner sits before the close button");
+        // Focus changes repaint only the selected tab.
+        let sel = b.tab_rect(0);
+        assert_eq!(b.set_focused(true), vec![sel]);
+        assert!(b.set_focused(true).is_empty());
     }
 
     #[test]

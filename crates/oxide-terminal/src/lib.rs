@@ -86,6 +86,10 @@ pub struct Session {
     cell: (u16, u16),
     pub title: String,
     pub exited: bool,
+    /// The pty (a duplicate of its descriptor) and the shell's process id,
+    /// to tell whether a command runs in the foreground.
+    #[cfg(unix)]
+    foreground: Option<(std::fs::File, i32)>,
 }
 
 impl Session {
@@ -111,6 +115,12 @@ impl Session {
         let size = Size { cols: 80, rows: 24 };
         let cell = (8, 16);
         let pty = tty::new(&options, window_size(size, cell), 0)?;
+        #[cfg(unix)]
+        let foreground = pty
+            .file()
+            .try_clone()
+            .ok()
+            .map(|f| (f, pty.child().id() as i32));
         let (tx, events) = channel();
         let listener = Listener { tx, wake };
         let config = Config {
@@ -132,7 +142,24 @@ impl Session {
             cell,
             title,
             exited: false,
+            #[cfg(unix)]
+            foreground,
         })
+    }
+
+    /// A command is running (the pty's foreground process group isn't the
+    /// shell's): what a tab's spinner shows (D-131). Always false where
+    /// this can't be told.
+    pub fn busy(&self) -> bool {
+        #[cfg(unix)]
+        if let Some((file, shell)) = &self.foreground {
+            use std::os::fd::AsRawFd;
+            // SAFETY: tcgetpgrp only reads the terminal's state through a
+            // descriptor we own for as long as the session lives.
+            let group = unsafe { libc::tcgetpgrp(file.as_raw_fd()) };
+            return !self.exited && group > 0 && group != *shell;
+        }
+        false
     }
 
     /// Send bytes to the shell.
@@ -920,6 +947,29 @@ mod tests {
         assert_eq!(indexed(16), Color::hex(0x000000));
         assert_eq!(indexed(231), Color::hex(0xffffff));
         assert_eq!(indexed(232), Color::hex(0x080808));
+    }
+
+    /// A command in the foreground makes the session busy; done, it isn't.
+    #[cfg(unix)]
+    #[test]
+    fn busy_while_a_command_runs() {
+        let mut s = Session::spawn(&std::env::temp_dir(), Arc::new(|| {})).expect("spawn");
+        let wait_for = |s: &mut Session, want: bool| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while std::time::Instant::now() < deadline {
+                s.drain();
+                if s.busy() == want {
+                    return true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            false
+        };
+        // Let the login shell settle at its prompt first.
+        assert!(wait_for(&mut s, false));
+        s.write(b"sleep 1\r".to_vec());
+        assert!(wait_for(&mut s, true), "busy while sleep runs");
+        assert!(wait_for(&mut s, false), "idle again after");
     }
 
     /// A real shell: what it prints reaches the grid.

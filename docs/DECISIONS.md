@@ -1880,6 +1880,17 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **`TabBar::inline()`** for shared rows: as tall as the row, as wide as its tabs (so + follows the last tab, as in IntelliJ), shrinking and scrolling when the row is short, no background or bottom border. It's measured from its tabs, so owners update it through `get_mut` to have it re-measured.
 - **Verified:** a workbench test (an accessory is in the header, on the title's row, after the title, not in the body); a headless snapshot (Terminal · Local · Local (2) ×, then + on the title row, the session below); all tests, clippy and the three verifiers.
 
+### D-131 · IntelliJ New UI tabs, with a working spinner (user)
+- **What (Chris, from screenshots of RustRover):** every tab bar (editor groups, the Terminal) now looks like IntelliJ's New UI. Each tab is a file icon, its title, then a close button. The selected tab is an outlined 28 px pill: grey when its group doesn't have the focus, blue when it does. Inactive tabs have no pill (a faint fill on hover). Colours were sampled from the screenshots: selected #26282c, border #40434a; focused #233558, border #2e4d89. The bar is 38 px (was 34).
+- **`TabItem::working`** (Chris) shows IntelliJ's spinner before the close button: 8 dots, the brightest stepping round every 100 ms. Only while shown does it redraw, and only its own rect (timed redraws, so idle stays at 0%).
+- **Icons:** editor tabs use the same icons as the Project tree (profiles' first, `Workbench::set_file_icons`, then the generic ones). Terminal tabs have none, as in IntelliJ.
+- **Focus:** each frame, every group's bar learns whether the focus is inside its group (`TabBar::set_focused`), repainting only the selected tab when that changes.
+- **First user of `working`:** a Terminal tab spins while a command runs in it. On Unix the session keeps a duplicate of the pty's descriptor and compares `tcgetpgrp` with the shell's process id (`Session::busy`; `libc` on Unix only, false elsewhere). It's checked whenever there's output or input, never polled. A command that finishes silently is noticed when the shell's next prompt arrives.
+- **Verified:**
+  - unit tests: a working tab widens by the spinner, which sits before the close button; focus repaints only the selected tab; a real shell is busy during `sleep 1` and idle after;
+  - headless snapshots: editor tabs with Rust/Markdown/TOML icons and the focused blue tab; a split with the unfocused group's tab grey; the Terminal's tab spinning during `sleep 30` and plain after `sleep 1` ended; no `sleep` left running after quitting;
+  - all tests, clippy and the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
