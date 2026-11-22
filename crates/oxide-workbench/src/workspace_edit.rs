@@ -176,14 +176,27 @@ pub fn apply(
                 files += 1;
             }
             Step::Disk(path, edits) => {
-                let text = std::fs::read_to_string(&path).unwrap_or_default();
-                std::fs::write(&path, apply_to_text(&text, &edits))
-                    .map_err(|e| format!("{}: {e}", name(&path)))?;
+                edit_on_disk(&path, &edits).map_err(|e| format!("{}: {e}", name(&path)))?;
                 files += 1;
             }
         }
     }
     Ok((files, editors))
+}
+
+/// Apply `edits` to a file that isn't open, in its own line separator and
+/// encoding (D-150). A file that exists but isn't text is left alone (it
+/// used to be overwritten with the edits alone); a missing one is created.
+fn edit_on_disk(path: &Path, edits: &[(oxide_lsp::Range, String)]) -> Result<(), String> {
+    let (text, format) = match oxide_text::read_text(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            (String::new(), oxide_text::FileFormat::default())
+        }
+        Err(e) => return Err(e.to_string()),
+    };
+    let bytes = oxide_text::encode(&apply_to_text(&text, edits), &format);
+    std::fs::write(path, bytes).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -196,6 +209,34 @@ mod tests {
             line: l,
             character: c,
         }
+    }
+
+    /// A closed file keeps its CRLF line ends; one that isn't text is
+    /// left alone.
+    #[test]
+    fn edits_on_disk_keep_the_files_format() {
+        let dir = std::env::temp_dir().join(format!("oxide-wsedit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("a.rs");
+        std::fs::write(&f, "let a = 1;\r\nlet b = 2;\r\n").unwrap();
+        let rename = vec![(
+            Range {
+                start: at(1, 4),
+                end: at(1, 5),
+            },
+            "c".to_string(),
+        )];
+        edit_on_disk(&f, &rename).unwrap();
+        assert_eq!(std::fs::read(&f).unwrap(), b"let a = 1;\r\nlet c = 2;\r\n");
+        let bin = dir.join("b.bin");
+        std::fs::write(&bin, [0xc3, 0x28, 0x00]).unwrap();
+        assert!(edit_on_disk(&bin, &rename).is_err());
+        assert_eq!(
+            std::fs::read(&bin).unwrap(),
+            [0xc3, 0x28, 0x00],
+            "untouched"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -1786,6 +1786,42 @@ mod verify {
             }),
         ));
 
+        // Tab characters (D-150): drawn to tab stops; the caret steps over
+        // one a stop at a time.
+        let sx = syntax.clone();
+        steps.push((
+            "type a tab character",
+            Box::new(move |t: &mut WidgetTree| {
+                t.perform_action(&oxide_ui::kit::actions::MOVE_TO_BEGINNING_OF_LINE);
+                t.key_event(&Event::Ime(Ime::Commit("\t".into())));
+                let doc = sx.borrow().clone().unwrap();
+                reparse(t, editor, &doc);
+            }),
+        ));
+        for name in ["caret left across the tab", "caret right across it"] {
+            let left = name.contains("left");
+            steps.push((
+                name,
+                Box::new(move |t: &mut WidgetTree| {
+                    let action = if left {
+                        oxide_ui::kit::actions::MOVE_LEFT
+                    } else {
+                        oxide_ui::kit::actions::MOVE_RIGHT
+                    };
+                    t.perform_action(&action);
+                }),
+            ));
+        }
+        let sx = syntax.clone();
+        steps.push((
+            "type after the tab",
+            Box::new(move |t: &mut WidgetTree| {
+                t.key_event(&Event::Ime(Ime::Commit("y".into())));
+                let doc = sx.borrow().clone().unwrap();
+                reparse(t, editor, &doc);
+            }),
+        ));
+
         let mut ok = true;
         println!("== editor-spike partial-redraw verification ==");
         for (step_no, (name, step)) in steps.into_iter().enumerate() {

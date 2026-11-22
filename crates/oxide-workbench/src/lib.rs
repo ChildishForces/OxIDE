@@ -210,7 +210,7 @@ pub struct Workbench {
     status_clicks: Rc<RefCell<Vec<status::Button>>>,
     /// The status bar's popups (D-146).
     line_endings: status::Choices<oxide_text::LineEnding>,
-    encodings: status::Choices<bool>,
+    encodings: status::Choices<oxide_text::Encoding>,
     indents: status::Choices<oxide_text::Indent>,
     goto_line: status::GoToLine,
     /// Set by a stripe button just before it sends its toggle action: a
@@ -1664,7 +1664,7 @@ impl Workbench {
             };
             let mine = e.buffer.format();
             if e.buffer.saved_hash() == Some(oxide_text::hash_text(&disk))
-                && (mine.line_ending, mine.bom) == (format.line_ending, format.bom)
+                && (mine.line_ending, mine.encoding) == (format.line_ending, format.encoding)
             {
                 continue;
             }
@@ -1693,9 +1693,9 @@ impl Workbench {
         };
         let (range, text) = watch::splice(&e.buffer.text(), disk);
         let rects = e.apply_edits_keeping_caret(vec![(range, text)]);
-        // The file's separator and BOM; the indent stays as it was.
+        // The file's separator and encoding; the indent stays as it was.
         let mut f = e.buffer.format();
-        (f.line_ending, f.bom) = (format.line_ending, format.bom);
+        (f.line_ending, f.encoding) = (format.line_ending, format.encoding);
         e.buffer.set_format(f);
         e.buffer.mark_saved();
         for r in rects {
@@ -2297,12 +2297,12 @@ impl Workbench {
                     self.line_endings.show(tree, anchor, rows, at);
                 }
                 Button::Encoding => {
-                    let rows = vec![
-                        ("UTF-8".to_string(), false),
-                        ("UTF-8 with BOM".to_string(), true),
-                    ];
-                    self.encodings
-                        .show(tree, anchor, rows, Some(usize::from(f.bom)));
+                    let rows: Vec<(String, oxide_text::Encoding)> = oxide_text::Encoding::ALL
+                        .into_iter()
+                        .map(|e| (e.label().to_string(), e))
+                        .collect();
+                    let at = rows.iter().position(|(_, e)| *e == f.encoding);
+                    self.encodings.show(tree, anchor, rows, at);
                 }
                 Button::Indent => {
                     let mut rows: Vec<(String, Indent)> = [2, 4, 8]
@@ -2310,11 +2310,13 @@ impl Workbench {
                         .into_iter()
                         .map(|i| (i.label(), i))
                         .collect();
-                    // Tabs don't render yet (they draw as missing glyphs):
-                    // offered only to a file already indented with them.
-                    if f.indent.tabs {
-                        rows.push(("Tab".into(), f.indent));
-                    }
+                    rows.push((
+                        "Tab".into(),
+                        Indent {
+                            tabs: true,
+                            width: f.indent.width,
+                        },
+                    ));
                     let at = rows.iter().position(|(_, i)| *i == f.indent);
                     self.indents.show(tree, anchor, rows, at);
                 }
@@ -2335,8 +2337,8 @@ impl Workbench {
         if let Some(e) = self.line_endings.chosen(tree) {
             change(tree, self, &|f| f.line_ending = e);
         }
-        if let Some(bom) = self.encodings.chosen(tree) {
-            change(tree, self, &|f| f.bom = bom);
+        if let Some(e) = self.encodings.chosen(tree) {
+            change(tree, self, &|f| f.encoding = e);
         }
         if let Some(i) = self.indents.chosen(tree) {
             change(tree, self, &|f| f.indent = i);
@@ -3298,6 +3300,35 @@ mod tests {
         assert!(e.is_dirty(), "a new separator is a change to save");
         wb.editors.save_all(&mut tree);
         assert_eq!(std::fs::read(&f).unwrap(), b"one\n  two\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A UTF-16 file (D-150) opens, shows its encoding, and saves back
+    /// byte for byte.
+    #[test]
+    fn utf16_files_open_and_save_as_they_were() {
+        let (mut tree, mut wb, dir) = bench();
+        let f = dir.join("wide.txt");
+        let bytes: Vec<u8> = [0xff, 0xfe]
+            .into_iter()
+            .chain("hé\r\n".encode_utf16().flat_map(u16::to_le_bytes))
+            .collect();
+        std::fs::write(&f, &bytes).unwrap();
+        wb.open(&mut tree, &f).unwrap();
+        wb.update_status(&mut tree);
+        let texts: Vec<String> = tree
+            .get_mut_quiet::<status::Segments>(wb.status_right)
+            .unwrap()
+            .segments()
+            .iter()
+            .map(|s| s.text.clone())
+            .collect();
+        assert!(texts.contains(&"UTF-16LE".to_string()), "{texts:?}");
+        let editor = wb.editors.docs[0].editor;
+        let e = tree.get_mut::<EditorView>(editor).unwrap();
+        assert_eq!(e.buffer.text(), "hé\n");
+        e.save();
+        assert_eq!(std::fs::read(&f).unwrap(), bytes);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

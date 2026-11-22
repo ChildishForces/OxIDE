@@ -67,6 +67,35 @@ impl Display {
         Self { text, inserts }
     }
 
+    /// `line` with `inserts`, and each tab drawn as spaces to the next
+    /// stop of `width` columns (D-150): the tab itself becomes a space (one
+    /// byte either way, so positions don't move) and the rest of its width
+    /// is an unlabelled insert before it. The caret at a tab is drawn at
+    /// its start, after it at the stop.
+    pub fn with_tabs(line: &str, mut inserts: Vec<Insert>, width: usize) -> Self {
+        let width = width.max(1);
+        let mut col = 0;
+        for (b, c) in line.char_indices() {
+            if c == '\t' {
+                let n = width - col % width;
+                inserts.push(Insert {
+                    byte: b,
+                    text: " ".repeat(n - 1),
+                    label: 0..0,
+                    before_next: false,
+                });
+                col += n;
+            } else {
+                col += 1;
+            }
+        }
+        let mut d = Self::new(line, inserts);
+        if line.contains('\t') {
+            d.text = d.text.replace('\t', " ");
+        }
+        d
+    }
+
     pub fn is_empty(&self) -> bool {
         self.inserts.is_empty()
     }
@@ -153,6 +182,7 @@ impl Display {
                 shift += i.text.len();
                 (at + i.label.start..at + i.label.end, i)
             })
+            .filter(|(r, _)| !r.is_empty())
             .collect()
     }
 }
@@ -172,6 +202,21 @@ pub fn insert(byte: usize, inlay: &Inlay) -> Insert {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Tabs (D-150): drawn as spaces to the next stop; positions in the
+    /// buffer line map across them.
+    #[test]
+    fn tabs_expand_to_stops() {
+        let d = Display::with_tabs("\tab\tc", Vec::new(), 4);
+        assert_eq!(d.text, "    ab  c");
+        assert_eq!(d.caret_pos(0), 0, "before the first tab: its start");
+        assert_eq!(d.caret_pos(1), 4, "after it: the stop");
+        assert_eq!(d.caret_pos(3), 6);
+        assert_eq!(d.caret_pos(4), 8, "c, after the second tab");
+        assert_eq!(d.buffer_pos(2), 0, "inside a tab: at it");
+        assert!(d.label_ranges().is_empty(), "no hint backgrounds");
+        assert_eq!(Display::with_tabs("ab\t", Vec::new(), 2).text, "ab  ");
+    }
 
     fn hint(label: &str, before_next: bool) -> Inlay {
         Inlay {

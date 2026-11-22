@@ -17,7 +17,9 @@ use std::rc::Rc;
 use ropey::Rope;
 
 mod format;
-pub use format::{FileFormat, Indent, LineEnding, decode, detect_indent, encode, read_text};
+pub use format::{
+    DecodeError, Encoding, FileFormat, Indent, LineEnding, decode, detect_indent, encode, read_text,
+};
 
 /// The default indent width (spaces), when a file doesn't show its own.
 pub const INDENT: usize = 4;
@@ -339,7 +341,7 @@ impl Buffer {
         let d = self.doc.borrow();
         d.version != d.saved
             || d.format.line_ending != d.saved_format.line_ending
-            || d.format.bom != d.saved_format.bom
+            || d.format.encoding != d.saved_format.encoding
     }
 
     /// The file's line separator, encoding and indent (D-146).

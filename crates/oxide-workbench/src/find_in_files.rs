@@ -227,8 +227,9 @@ impl FindInFiles {
                             if std::fs::metadata(&path).map_or(true, |m| m.len() > MAX_FILE) {
                                 continue;
                             }
-                            match std::fs::read_to_string(&path) {
-                                Ok(t) => t,
+                            // UTF-8 or UTF-16 (D-150).
+                            match oxide_text::read_text(&path) {
+                                Ok((t, _)) => t,
                                 Err(_) => continue, // binary
                             }
                         }

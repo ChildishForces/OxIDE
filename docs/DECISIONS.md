@@ -2049,6 +2049,13 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 ### D-149 · Status bar 27 px; a hairline left of the minimap (user)
 - **What (Chris):** a pixel more above and below the status bar (25 → 27 px), and a hairline on the minimap's left edge, in `theme::SHELL` (the line between the editor and its tabs). The minimap stays on by default, and the breadcrumbs stay on the left (Chris: "perfect where it is"). Scrollbar dragging confirmed with a real mouse.
 
+### D-150 · Tab characters drawn to tab stops; UTF-16 files (user)
+- **What (Chris):** fix the gaps from D-146. Chris chose UTF-16 only (detected by its BOM), not legacy encodings.
+- **Tabs:** drawn as spaces to the next stop of the file's indent width, through the inlay-hint display line (`inlay::Display::with_tabs`): the tab becomes a space (one byte either way, so no position moves) after an unlabelled insert of the rest of its width. Hit-testing, carets, selections, search matches and underlines all go through that mapping already. The indent popup offers Tab again. **Not yet:** a line being composed with an input method on the caret line shows its tabs as before (that path draws the raw line); the longest-line width for horizontal scrolling counts a tab as one column.
+- **UTF-16LE/BE** (`oxide_text::Encoding`): decoded from the BOM, saved with it; the encoding popup converts between UTF-8, UTF-8 BOM and UTF-16. Find in Files and code previews read UTF-16 too.
+- **A real bug found:** applying a workspace edit (rename, a fix) to a file not open in an editor read it with `read_to_string(..).unwrap_or_default()`, so a file that wasn't UTF-8 would have been overwritten with the edits alone. Such files are now left alone with an error, and edited files keep their line separator and encoding.
+- **Verified:** unit tests (tab stops and positions; UTF-16 round trips both ways with CRLF, a surrogate pair and errors; disk edits keeping CRLF and refusing binary; a UTF-16 file opening, showing UTF-16LE and saving byte for byte); editor-spike: 4 new tab steps (typing one, the caret across it both ways, typing after it), 0 differing pixels; a snapshot of a tab-indented file.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

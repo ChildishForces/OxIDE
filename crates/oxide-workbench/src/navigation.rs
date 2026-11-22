@@ -105,9 +105,9 @@ impl Navigation {
         let items = targets
             .iter()
             .map(|p| {
-                let code = std::fs::read_to_string(&p.path)
+                let code = oxide_text::read_text(&p.path)
                     .ok()
-                    .and_then(|t| t.lines().nth(p.line as usize).map(|l| l.trim().to_string()))
+                    .and_then(|(t, _)| t.lines().nth(p.line as usize).map(|l| l.trim().to_string()))
                     .unwrap_or_default();
                 let rel = p.path.strip_prefix(root).unwrap_or(&p.path);
                 PopupItem {

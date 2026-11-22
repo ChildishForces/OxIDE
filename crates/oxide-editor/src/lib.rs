@@ -586,7 +586,9 @@ impl EditorView {
 
     /// `line` as drawn: with its hints spliced in.
     fn display(&self, line: usize) -> inlay::Display {
-        if self.inlays.is_empty() {
+        let text = self.buffer.line(line);
+        let tabs = text.contains('\t');
+        if self.inlays.is_empty() && !tabs {
             return inlay::Display::default();
         }
         let len = self.buffer.len_chars();
@@ -600,10 +602,15 @@ impl EditorView {
                 (l == line).then(|| inlay::insert(self.buffer.line_col_to_byte(l, col), i))
             })
             .collect();
+        if tabs {
+            // Tabs to the file's tab stops (D-150).
+            let width = self.buffer.format().indent.width;
+            return inlay::Display::with_tabs(&text, inserts, width);
+        }
         if inserts.is_empty() {
             return inlay::Display::default();
         }
-        inlay::Display::new(&self.buffer.line(line), inserts)
+        inlay::Display::new(&text, inserts)
     }
 
     /// The column the caret at `line`, `col` is drawn in: past the inlay
