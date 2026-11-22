@@ -1536,6 +1536,17 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
     - ⇧F6 on `use` shows the server's reason.
 - **Not verified live** with real keystrokes yet.
 
+### D-098 · Show Usages, and ⌘B on a declaration
+- **What:** `Goto::References` (`textDocument/references`, `includeDeclaration: false`, as IntelliJ lists usages). Show Usages (⌥⌘F7, Edit menu) and ⌘B on a declaration use the navigation chooser: one usage jumps, several are listed with their code and `file:line`. **When ⌘B means usages:** the definition comes back as a single location containing the caret, which is IntelliJ's "Declaration or Usages".
+- **Order:** this file's usages first, then by path and line. rust-analyzer's order varied between runs.
+- **Kit fix:** a popup row's label (and its label detail) is clipped 12 px short of the right-aligned detail. Long lines of code ran into `file:line`.
+- **Next:** Find Usages (⌥F7) puts the same results in a tool window grouped by file. That needs a grouped-list widget.
+- **Verified:** headless snapshots:
+  - ⌘B on `fn fetch` jumps to its only use, `get(fetch)`;
+  - ⌥⌘F7 on `AppState` lists 10 usages across `todos.rs`, `mod.rs` and `state.rs`, clipped cleanly.
+
+  Verifiers pixel-exact. **Not verified live.**
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

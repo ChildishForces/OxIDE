@@ -204,8 +204,10 @@ pub struct Analysis {
     /// A go-to request in flight: server, id, editor, and the buffer
     /// version and caret it was asked for.
     goto_pending: Option<(usize, RequestId, WidgetId, u64, usize)>,
+    /// What it looks for.
+    goto_kind: Goto,
     /// Its answer, if still for the text and caret on screen.
-    pub goto_result: Option<(WidgetId, Vec<Location>)>,
+    pub goto_result: Option<(WidgetId, Goto, Vec<Location>)>,
     /// A ⌘-hover link check in flight: server, id, editor, version, char.
     probe_pending: Option<(usize, RequestId, WidgetId, u64, usize)>,
     /// Its answer: (editor, char) resolves.
@@ -272,6 +274,7 @@ impl Analysis {
             symbol_requests: Vec::new(),
             symbol_results: Vec::new(),
             goto_pending: None,
+            goto_kind: Goto::Definition,
             goto_result: None,
             probe_pending: None,
             probe_result: None,
@@ -529,6 +532,7 @@ impl Analysis {
         let caret = e.buffer.caret();
         let id = c.goto(kind, &doc.uri, e.buffer.utf16_position(caret));
         self.goto_pending = Some((doc.server, id, editor, e.buffer.version, caret));
+        self.goto_kind = kind;
         true
     }
 
@@ -1030,7 +1034,7 @@ impl Analysis {
                     && e.buffer.version == version
                     && e.buffer.caret() == caret
                 {
-                    self.goto_result = Some((editor, locations));
+                    self.goto_result = Some((editor, self.goto_kind, locations));
                 }
             }
             LspEvent::CodeActions { id, actions } => {

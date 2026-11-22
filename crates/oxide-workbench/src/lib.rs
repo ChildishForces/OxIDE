@@ -708,7 +708,17 @@ impl Workbench {
         {
             tree.invalidate(r);
         }
-        if let Some((editor, locations)) = self.analysis.goto_result.take() {
+        if let Some((editor, kind, locations)) = self.analysis.goto_result.take() {
+            // ⌘B on a declaration: its only definition is itself, so show
+            // its usages instead (IntelliJ's "Declaration or Usages").
+            if kind == oxide_lsp::Goto::Definition
+                && let [l] = locations.as_slice()
+                && self.is_at(tree, editor, l)
+            {
+                self.analysis
+                    .goto(tree, oxide_lsp::Goto::References, editor);
+                return;
+            }
             let mut places: Vec<navigation::Place> = locations
                 .iter()
                 .filter_map(navigation::Place::from_location)
@@ -716,7 +726,27 @@ impl Workbench {
             // One per line (two derives on one line are two impls).
             let mut seen = std::collections::HashSet::new();
             places.retain(|p| seen.insert((p.path.clone(), p.line)));
+            // Usages: this file's first, then by path and line (the
+            // server's order varies).
+            if kind == oxide_lsp::Goto::References {
+                let here = self
+                    .editors
+                    .docs
+                    .iter()
+                    .find(|d| d.editor == editor)
+                    .map(|d| d.path.clone());
+                places.sort_by(|a, b| {
+                    (Some(&a.path) != here.as_ref(), &a.path, a.line).cmp(&(
+                        Some(&b.path) != here.as_ref(),
+                        &b.path,
+                        b.line,
+                    ))
+                });
+            }
             match places.len() {
+                0 if kind == oxide_lsp::Goto::References => {
+                    self.notice = Some("No usages found".into());
+                }
                 0 => self.notice = Some("Cannot find declaration to go to".into()),
                 1 => {
                     let p = places.remove(0);
@@ -735,6 +765,25 @@ impl Workbench {
         if let Some(p) = self.nav.chosen(tree) {
             self.jump(tree, &p.path, Some((p.line, p.column)));
         }
+    }
+
+    /// Whether `editor`'s caret is inside location `l` (in its file).
+    fn is_at(&self, tree: &mut WidgetTree, editor: WidgetId, l: &oxide_lsp::Location) -> bool {
+        let Some(d) = self.editors.docs.iter().find(|d| d.editor == editor) else {
+            return false;
+        };
+        if oxide_lsp::uri_to_path(&l.uri).as_deref() != Some(d.path.as_path()) {
+            return false;
+        }
+        let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+            return false;
+        };
+        let at = e.buffer.utf16_position(e.buffer.caret());
+        let (start, end) = (
+            (l.range.start.line, l.range.start.character),
+            (l.range.end.line, l.range.end.character),
+        );
+        start <= at && at <= end
     }
 
     /// Open `path` in a tab, focus it, and put the caret at an LSP position.
@@ -1186,6 +1235,8 @@ fn goto_kind(action: &Action) -> Option<oxide_lsp::Goto> {
         Goto::Implementation
     } else if *action == actions::GOTO_TYPE_DECLARATION {
         Goto::TypeDefinition
+    } else if *action == actions::SHOW_USAGES {
+        Goto::References
     } else {
         return None;
     })

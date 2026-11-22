@@ -352,6 +352,8 @@ pub enum Goto {
     Definition,
     Implementation,
     TypeDefinition,
+    /// Usages, without the declaration (IntelliJ's Find Usages).
+    References,
 }
 
 /// A `workspace/symbol` result (LSP `SymbolInformation` or
@@ -1074,12 +1076,14 @@ impl LspClient {
             Goto::Definition => "textDocument/definition",
             Goto::Implementation => "textDocument/implementation",
             Goto::TypeDefinition => "textDocument/typeDefinition",
+            Goto::References => "textDocument/references",
         };
         let id = self.next_id(Pending::Locations(Instant::now()));
-        self.send(json!({
-            "jsonrpc": "2.0", "id": id, "method": method,
-            "params": { "textDocument": { "uri": uri }, "position": position_json(at) },
-        }));
+        let mut params = json!({ "textDocument": { "uri": uri }, "position": position_json(at) });
+        if kind == Goto::References {
+            params["context"] = json!({ "includeDeclaration": false });
+        }
+        self.send(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
         id
     }
 

@@ -122,6 +122,8 @@ impl MenuBar {
                         Sep,
                         A(DUPLICATE_LINE),
                         A(DELETE_LINE),
+                        Sep,
+                        A(SHOW_USAGES),
                     ],
                 ),
                 Menu::new(

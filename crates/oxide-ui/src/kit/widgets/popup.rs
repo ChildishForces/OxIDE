@@ -285,16 +285,21 @@ impl Widget for PopupList {
             } else if self.items.iter().any(|i| i.badge.is_some()) {
                 x += 22.0;
             }
-            cx.text.paint_line(cx.scene, label, (x, y));
             let dx = r.x + r.w - 8.0 - detail.width / s;
+            // The label and its detail stop short of the right-aligned
+            // detail (a long line of code, a long import path).
+            let room = if detail.width > 0.0 {
+                dx - 12.0
+            } else {
+                r.x + r.w - 8.0
+            };
+            cx.scene
+                .push_clip(Rect::new(x, r.y, (room - x).max(0.0), r.h));
+            cx.text.paint_line(cx.scene, label, (x, y));
             if let Some(ld) = label_detail {
-                // Cut off short of the detail (a long import path).
-                let lx = x + label.width / s;
-                cx.scene
-                    .push_clip(Rect::new(lx, r.y, (dx - 12.0 - lx).max(0.0), r.h));
-                cx.text.paint_line(cx.scene, ld, (lx, y));
-                cx.scene.pop_clip();
+                cx.text.paint_line(cx.scene, ld, (x + label.width / s, y));
             }
+            cx.scene.pop_clip();
             cx.text.paint_line(cx.scene, detail, (dx, y));
         }
     }
