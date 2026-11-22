@@ -1821,6 +1821,12 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - no rust-analyzer processes left over from the runs;
   - all tests, clippy and the three verifiers.
 
+### D-124 · Reformat Code (⌥⌘L)
+- **What:** IntelliJ's `ReformatCode`: ⌥⌘L and Code ▸ Reformat Code, through LSP `textDocument/formatting` (rustfmt via rust-analyzer). Not on save: Chris chose ⌥⌘L only.
+- **Selection:** range formatting first. If that fails (rust-analyzer only supports it with nightly rustfmt), the whole file, as IntelliJ falls back to. The server's capabilities aren't stored yet, so the fallback works through the failed request.
+- **Applying:** results apply only to the version they were asked for ("The file changed; reformat again" otherwise), as one undo step, with the caret held by a marker.
+- **Verified:** a headless snapshot of the temporary fixture copy with `main.rs` unformatted (`mod error;    mod   models;`, `let   state=AppState::new( ) ;`). After ⌥⌘L the editor showed rustfmt's output, with `mod`s sorted and the `let` fixed. All tests, clippy and the three verifiers. No unit test: the path needs a server.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

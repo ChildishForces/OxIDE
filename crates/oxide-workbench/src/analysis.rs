@@ -274,6 +274,13 @@ pub struct Analysis {
     pub rename_edit: Option<oxide_lsp::WorkspaceEdit>,
     /// Why a rename couldn't start or finish (the server's words).
     pub rename_error: Option<String>,
+    /// A reformat in flight (D-124): server, id, editor, version, and
+    /// whether it asked for a range only.
+    formatting: Option<(usize, RequestId, WidgetId, u64, bool)>,
+    /// Its edits, if the text hasn't changed: (editor, edits).
+    pub format_result: Option<(WidgetId, Vec<(oxide_lsp::Range, String)>)>,
+    /// Why it couldn't reformat (the server's words).
+    pub format_error: Option<String>,
     /// Bumped whenever diagnostics arrive (the Problems view follows it).
     pub diagnostics_generation: u64,
     /// Other views of a document (splits, D-107) → the view it's
@@ -327,6 +334,9 @@ impl Analysis {
             renaming: None,
             rename_edit: None,
             rename_error: None,
+            formatting: None,
+            format_result: None,
+            format_error: None,
             diagnostics_generation: 0,
             aliases: HashMap::new(),
         }
@@ -680,6 +690,30 @@ impl Analysis {
         };
         let id = c.rename(&doc.uri, at, name);
         self.renaming = Some((doc.server, id, editor, e.buffer.version()));
+    }
+
+    /// Reformat Code (D-124): the selection if there is one, else the
+    /// whole document. False if no server has it.
+    pub fn format(&mut self, tree: &mut WidgetTree, editor: WidgetId) -> bool {
+        let Some(doc) = self.docs.get(&self.primary(editor)) else {
+            return false;
+        };
+        let Some(c) = &self.servers[doc.server].client else {
+            return false;
+        };
+        let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+            return false;
+        };
+        let sel = e.buffer.selected_range();
+        let range = (!sel.is_empty()).then(|| {
+            (
+                e.buffer.utf16_position(sel.start),
+                e.buffer.utf16_position(sel.end),
+            )
+        });
+        let id = c.formatting(&doc.uri, range);
+        self.formatting = Some((doc.server, id, editor, e.buffer.version(), range.is_some()));
+        true
     }
 
     /// Fill in a chosen action's edit; the answer lands in
@@ -1285,6 +1319,23 @@ impl Analysis {
                     name,
                 });
             }
+            LspEvent::Formatted { id, edits } => {
+                let Some((server, want, editor, version, _)) = self.formatting else {
+                    return;
+                };
+                if server != s || id != want {
+                    return;
+                }
+                self.formatting = None;
+                if tree
+                    .get_mut_quiet::<EditorView>(editor)
+                    .is_none_or(|e| e.buffer.version() != version)
+                {
+                    self.format_error = Some("The file changed; reformat again".into());
+                    return;
+                }
+                self.format_result = Some((editor, edits));
+            }
             LspEvent::Renamed { id, edit } => {
                 let Some((server, want, editor, version)) = self.renaming else {
                     return;
@@ -1322,6 +1373,23 @@ impl Analysis {
                 if ours(self.rename_pending.map(|p| (p.0, p.1))) {
                     self.rename_pending = None;
                     self.rename_error = Some(format!("Can't rename this: {message}"));
+                }
+                if let Some((srv, r, editor, version, range)) = self.formatting
+                    && srv == s
+                    && r == id
+                {
+                    self.formatting = None;
+                    // A server that can't format a selection (rust-analyzer
+                    // without nightly rustfmt's range support): the whole
+                    // file, as IntelliJ falls back to.
+                    let doc = self.docs.get(&self.primary(editor));
+                    match (range, doc, &self.servers[s].client) {
+                        (true, Some(doc), Some(c)) => {
+                            let id = c.formatting(&doc.uri, None);
+                            self.formatting = Some((s, id, editor, version, false));
+                        }
+                        _ => self.format_error = Some(format!("Can't reformat: {message}")),
+                    }
                 }
                 if ours(self.renaming.map(|p| (p.0, p.1))) {
                     self.renaming = None;
@@ -1487,6 +1555,9 @@ impl Analysis {
         }
         if self.renaming.is_some_and(|(s, ..)| s == i) {
             self.renaming = None;
+        }
+        if self.formatting.is_some_and(|(s, ..)| s == i) {
+            self.formatting = None;
         }
         self.symbol_requests.retain(|(s, _)| *s != i);
         self.lookups_pending.retain(|(s, ..)| *s != i);

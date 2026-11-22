@@ -168,7 +168,13 @@ impl MenuBar {
                 ),
                 Menu::new(
                     "Code",
-                    vec![A(SHOW_INTENTION_ACTIONS), Sep, A(CODE_COMPLETION)],
+                    vec![
+                        A(SHOW_INTENTION_ACTIONS),
+                        Sep,
+                        A(CODE_COMPLETION),
+                        Sep,
+                        A(REFORMAT_CODE),
+                    ],
                 ),
                 Menu::new("Refactor", vec![A(RENAME)]),
                 Menu::new(

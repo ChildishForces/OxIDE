@@ -519,6 +519,12 @@ pub enum LspEvent {
         id: RequestId,
         edit: Option<WorkspaceEdit>,
     },
+    /// The result of [`LspClient::formatting`]: edits to the document
+    /// (none if it's formatted already).
+    Formatted {
+        id: RequestId,
+        edits: Vec<(Range, String)>,
+    },
     /// A request failed (including cancellation).
     RequestFailed { id: RequestId, message: String },
     /// The server's stdout closed.
@@ -550,6 +556,7 @@ enum Pending {
     ResolveCodeAction,
     PrepareRename,
     Rename,
+    Formatting,
     /// Inlay hints for `uri` at `version`, lines `lines`.
     InlayHints {
         uri_index: usize,
@@ -893,6 +900,8 @@ impl LspClient {
                             "resolveSupport": { "properties": ["edit"] },
                         },
                         "rename": { "prepareSupport": true },
+                        "formatting": { "dynamicRegistration": false },
+                        "rangeFormatting": { "dynamicRegistration": false },
                         "inlayHint": { "dynamicRegistration": false },
                         "implementation": { "linkSupport": true },
                         "typeDefinition": { "linkSupport": true },
@@ -1119,6 +1128,29 @@ impl LspClient {
                 "newName": new_name,
             },
         }));
+        id
+    }
+
+    /// Reformat the document, or just `range` (lines and UTF-16 columns)
+    /// if given. Answered as [`LspEvent::Formatted`].
+    pub fn formatting(&self, uri: &str, range: Option<((u32, u32), (u32, u32))>) -> RequestId {
+        let id = self.next_id(Pending::Formatting);
+        let options = json!({ "tabSize": 4, "insertSpaces": true });
+        let (method, params) = match range {
+            Some((a, b)) => (
+                "textDocument/rangeFormatting",
+                json!({
+                    "textDocument": { "uri": uri },
+                    "range": { "start": position_json(a), "end": position_json(b) },
+                    "options": options,
+                }),
+            ),
+            None => (
+                "textDocument/formatting",
+                json!({ "textDocument": { "uri": uri }, "options": options }),
+            ),
+        };
+        self.send(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
         id
     }
 
@@ -1417,6 +1449,19 @@ fn handle(
                         result.get("range").map(range)
                     },
                     placeholder: result["placeholder"].as_str().map(str::to_string),
+                }),
+                Pending::Formatting => Some(LspEvent::Formatted {
+                    id,
+                    edits: result.as_array().map_or_else(Vec::new, |a| {
+                        a.iter()
+                            .map(|e| {
+                                (
+                                    range(&e["range"]),
+                                    e["newText"].as_str().unwrap_or("").to_string(),
+                                )
+                            })
+                            .collect()
+                    }),
                 }),
                 Pending::Rename => Some(LspEvent::Renamed {
                     id,

@@ -232,6 +232,8 @@ pub struct Workbench {
     rename: rename::Rename,
     /// ⇧F6 in this editor, asked after the frame's edits are sent.
     pending_rename: Option<WidgetId>,
+    /// ⌥⌘L, asked after this frame's edits reach the server (D-124).
+    pending_format: Option<WidgetId>,
     /// Find Usages' tool window (D-099).
     usages: usages::Usages,
     /// ⌥F7 asked for usages of this name: they go to the tool window.
@@ -563,6 +565,7 @@ impl Workbench {
             pending_actions: None,
             rename: rename::Rename::default(),
             pending_rename: None,
+            pending_format: None,
             usages,
             usages_for: None,
             problems,
@@ -633,6 +636,11 @@ impl Workbench {
             && !self.analysis.prepare_rename(tree, editor)
         {
             self.notice = Some("No language server for this file".into());
+        }
+        if let Some(editor) = self.pending_format.take()
+            && !self.analysis.format(tree, editor)
+        {
+            self.notice = Some("No formatter for this file".into());
         }
         // ⌘-hover: ask whether the word under the mouse resolves.
         if let Some(d) = self.editors.active() {
@@ -748,6 +756,25 @@ impl Workbench {
             self.apply_edit(tree, &edit);
         }
         if let Some(msg) = self.analysis.rename_error.take() {
+            self.notice = Some(msg);
+        }
+        // Reformat Code: one undo step, the caret kept by a marker.
+        if let Some((editor, edits)) = self.analysis.format_result.take() {
+            if edits.is_empty() {
+                self.notice = Some("Already formatted".into());
+            }
+            let rects = match tree.get_mut_quiet::<EditorView>(editor) {
+                Some(e) if !edits.is_empty() => {
+                    let edits = workspace_edit::char_edits(&e.buffer, &edits);
+                    e.apply_edits_keeping_caret(edits)
+                }
+                _ => Vec::new(),
+            };
+            for r in rects {
+                tree.invalidate(r);
+            }
+        }
+        if let Some(msg) = self.analysis.format_error.take() {
             self.notice = Some(msg);
         }
         if let Some(action) = self.analysis.action_resolved.take() {
@@ -1818,6 +1845,18 @@ impl Workbench {
             };
             // Asked after this frame's edits reach the server.
             self.pending_rename = Some(d.editor);
+        } else if *action == actions::REFORMAT_CODE {
+            let Some(d) = self.editors.active() else {
+                return false;
+            };
+            if tree
+                .get_mut_quiet::<EditorView>(d.editor)
+                .is_some_and(|e| e.buffer.read_only())
+            {
+                self.notice = Some("The file is read-only".into());
+                return true;
+            }
+            self.pending_format = Some(d.editor);
         } else if *action == actions::SHOW_INTENTION_ACTIONS {
             let Some(d) = self.editors.active() else {
                 return false;
@@ -1896,6 +1935,7 @@ impl WindowDelegate for Workbench {
                 || *action == actions::PARAMETER_INFO
                 || *action == actions::SHOW_INTENTION_ACTIONS
                 || *action == actions::RENAME
+                || *action == actions::REFORMAT_CODE
                 || *action == actions::FIND_USAGES)
                 && self.editors.active().is_some())
             || (*action == actions::NAVIGATE_BACK && self.nav.can_go_back())

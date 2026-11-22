@@ -23,7 +23,7 @@ use oxide_ui::kit::{WidgetId, WidgetTree};
 use crate::analysis::Analysis;
 
 /// LSP edits (UTF-16 positions) as char ranges in `buffer`.
-fn char_edits(
+pub(crate) fn char_edits(
     buffer: &Buffer,
     edits: &[(oxide_lsp::Range, String)],
 ) -> Vec<(std::ops::Range<usize>, String)> {

@@ -125,6 +125,8 @@ pub mod actions {
     /// Window ▸ Background Tasks: the running tasks' popup (IntelliJ's
     /// `ShowProcessWindow`, D-118).
     pub const SHOW_BACKGROUND_TASKS: Action = Action::new("ide.showBackgroundTasks");
+    /// ⌥⌘L: Reformat Code (IntelliJ's `ReformatCode`, D-124).
+    pub const REFORMAT_CODE: Action = Action::new("editor.reformatCode");
     /// Window ▸ Language Services: the language servers' popup, and
     /// restarting them all (D-123).
     pub const SHOW_LANGUAGE_SERVICES: Action = Action::new("ide.showLanguageServices");
@@ -418,6 +420,7 @@ impl Keymap {
             ("cmd+shift+g", FIND_PREVIOUS), // FindPrevious
             ("shift+f3", FIND_PREVIOUS),
             ("cmd+shift+f", FIND_IN_FILES), // FindInPath
+            ("cmd+alt+l", REFORMAT_CODE),   // ReformatCode
             ("alt+cmd+f7", SHOW_USAGES),    // ShowUsages
             ("alt+f7", FIND_USAGES),        // FindUsages
             ("cmd+1", PROJECT_TOOL_WINDOW), // ActivateProjectToolWindow
@@ -532,6 +535,7 @@ impl ActionRegistry {
             (FIND_NEXT, "Find Next Occurrence"),
             (FIND_PREVIOUS, "Find Previous Occurrence"),
             (FIND_IN_FILES, "Find in Files…"),
+            (REFORMAT_CODE, "Reformat Code"),
             (SHOW_BACKGROUND_TASKS, "Show Background Tasks"),
             (SHOW_LANGUAGE_SERVICES, "Show Language Services"),
             (RESTART_LANGUAGE_SERVERS, "Restart Language Servers"),

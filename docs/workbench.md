@@ -61,6 +61,7 @@ The IDE frame, built on `kit` (D-074). It never names a language: tool windows, 
 | `editor.findUsages` (Edit menu) | ⌥F7 |
 | `editor.find` / `editor.replace` (Edit menu) | ⌘F / ⌘R |
 | `ide.findInPath` (Find in Files, Edit menu) | ⇧⌘F |
+| `editor.reformatCode` (Reformat Code, Code menu) | ⌥⌘L |
 | `editor.findNext` / `editor.findPrevious` | ⌘G, F3 / ⇧⌘G, ⇧F3 |
 | `toolwindow.find` (Find tool window) | ⌘3 |
 
@@ -154,6 +155,10 @@ The active editor shows the server's inlay hints (`textDocument/inlayHint`): typ
 ## Find in Files (D-116)
 
 ⇧⌘F opens a popup at the top of the window (`find_in_files.rs`), seeded with a one-line selection, with the same options as the find bar (`Cc`, `W`, `.*`; `find::Query`). Typing searches the project on a background thread, cancelling the previous search: every file Search Everywhere indexed (so excluded folders stay out), open editors' unsaved text in place of the file on disk, skipping files over 2 MB and anything not UTF-8, line by line, at most 5,000 matches. Results stream back in batches and the status shows "13 matches in 4 files" (or "Indexing…" until the file list is ready). They show as they arrive in the Find tool window, grouped by file as for Find Usages (`Usages::show_titled`, "Find in Files: 'AppState'"); Enter closes the popup and focuses the list, Escape closes it and keeps the results.
+
+## Reformat Code (D-124)
+
+⌥⌘L asks the document's language server to format it, after that frame's edits reach the server. With a selection it asks for the selection only (`textDocument/rangeFormatting`). If the server refuses (rust-analyzer does without nightly rustfmt's range support), it formats the whole file, as IntelliJ does. The edits apply as one undo step, with the caret held by a marker, and only if the text hasn't changed since the request. "Already formatted" when there's nothing to change. Saving never reformats (Chris's choice). The Rust profile's server formats with rustfmt.
 
 ## Background tasks (D-118)
 

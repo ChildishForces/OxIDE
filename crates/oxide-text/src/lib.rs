@@ -554,6 +554,13 @@ impl Buffer {
         self.sel.head.min(self.len_chars())
     }
 
+    /// The selected chars (empty at the caret), clamped to the text.
+    pub fn selected_range(&self) -> std::ops::Range<usize> {
+        let len = self.len_chars();
+        let r = self.sel.range();
+        r.start.min(len)..r.end.min(len)
+    }
+
     pub fn selected_text(&self) -> String {
         let len = self.len_chars();
         let r = self.sel.range();
