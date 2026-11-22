@@ -29,6 +29,10 @@ const GAP: f32 = 6.0;
 const SPINNER: f32 = 12.0;
 /// Pills are this tall (IntelliJ's 28), this far apart, from the bar's left.
 const PILL: f32 = 28.0;
+/// The small variant's (tool window titles, D-137): less vertical padding,
+/// a little more before the title; the same font.
+const PILL_SMALL: f32 = 22.0;
+const PAD_SMALL: f32 = 10.0;
 const SPACING: f32 = 4.0;
 const LEFT: f32 = 6.0;
 const RADIUS: f32 = 6.0;
@@ -74,6 +78,8 @@ pub struct TabBar {
     inline: bool,
     /// The bar's group has the keyboard focus: the selected tab is blue.
     focused: bool,
+    /// Smaller pills (tool window titles), as IntelliJ's small tabs.
+    small: bool,
     /// When spinners started (their phase).
     epoch: std::time::Instant,
 }
@@ -99,6 +105,7 @@ impl TabBar {
             on_close: None,
             inline: false,
             focused: false,
+            small: false,
             epoch: std::time::Instant::now(),
         }
     }
@@ -122,6 +129,21 @@ impl TabBar {
     pub fn inline(mut self) -> Self {
         self.inline = true;
         self
+    }
+
+    /// IntelliJ's small tabs (a tool window's title row): 22 px pills
+    /// instead of 28, the same font (D-137).
+    pub fn small(mut self) -> Self {
+        self.small = true;
+        self
+    }
+
+    fn pill_height(&self) -> f32 {
+        if self.small { PILL_SMALL } else { PILL }
+    }
+
+    fn pad(&self) -> f32 {
+        if self.small { PAD_SMALL } else { PAD }
     }
 
     pub fn on_select(mut self, f: impl FnMut(&mut EventCx, usize) + 'static) -> Self {
@@ -217,7 +239,7 @@ impl TabBar {
         let r = self.tab_rect(i);
         // Centred; a bar's bottom border isn't part of its height.
         let room = if self.inline { r.h } else { r.h - 1.0 };
-        let h = PILL.min(room - 4.0);
+        let h = self.pill_height().min(room - 4.0);
         Rect::new(r.x, r.y + ((room - h) / 2.0).round(), r.w, h)
     }
 
@@ -287,6 +309,7 @@ impl TabBar {
             return;
         }
         let style = ui_style(theme::UI_FONT_SIZE);
+        let pad = self.pad();
         let mut x = LEFT;
         self.layout.clear();
         for (i, tab) in self.tabs.iter().enumerate() {
@@ -300,7 +323,7 @@ impl TabBar {
             };
             let icon = if tab.icon.is_some() { ICON + GAP } else { 0.0 };
             let spinner = if tab.working { SPINNER + 4.0 } else { 0.0 };
-            let w = PAD + icon + line.width / scale + GAP + spinner + CLOSE + PAD_RIGHT;
+            let w = pad + icon + line.width / scale + GAP + spinner + CLOSE + PAD_RIGHT;
             self.layout.push((x, w.round()));
             x += w.round() + SPACING;
         }
@@ -367,7 +390,7 @@ impl Widget for TabBar {
         }
         self.ensure_layout(cx.text, cx.scale);
         let w = self.layout.last().map_or(0.0, |(x, w)| x + w + LEFT);
-        (w, PILL)
+        (w, self.pill_height())
     }
 
     fn draw(&mut self, cx: &mut DrawCx) {
@@ -401,7 +424,7 @@ impl Widget for TabBar {
             } else if self.hover == Some(i) {
                 cx.scene.quad(Quad::fill(pill, HOVER).rounded(RADIUS));
             }
-            let mut x = r.x + PAD;
+            let mut x = r.x + self.pad();
             if let Some(icon) = &self.tabs[i].icon {
                 let y = pill.y + (pill.h - ICON) / 2.0;
                 let at = ((x * scale).round() / scale, (y * scale).round() / scale);

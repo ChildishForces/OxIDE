@@ -152,6 +152,7 @@ impl Terminal {
                     row,
                     TabBar::new()
                         .inline()
+                        .small()
                         .on_select(move |_, i| sel.borrow_mut().push(TabRequest::Select(i)))
                         .on_close(move |_, i| close.borrow_mut().push(TabRequest::Close(i))),
                 );

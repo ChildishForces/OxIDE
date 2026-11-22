@@ -1930,6 +1930,10 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Revisit when:** we want weights other than 400/500/700 (IntelliJ uses SemiBold in places), a smaller download, optical sizing (Inter's `opsz` axis), or variable fonts from users or themes (e.g. a variable JetBrains Mono). It needs: passing parley's per-run normalized coordinates to swash's `ScaleContext::builder(...).normalized_coords(..)`; adding them to the glyph cache key (`GlyphKey`), since the same glyph id rasterizes differently per instance; and re-measuring weight against Core Text (`text-sample` vs `tools/coretext-sample.js`, D-069).
 - **(user)** Chris asked for this to be on record for revisiting.
 
+### D-137 · Small tabs for tool window titles (user)
+- **What (Chris, with a screenshot of IntelliJ's Terminal title):** tabs have a small variant, used for the Terminal's session tabs. Measured from the screenshot: the pill is 22 px tall (28 normally), with 10 px before the title, and the same font size; only the padding differs. `TabBar::small()`; the Terminal's title accessory is `.inline().small()`.
+- **Verified:** a headless snapshot (a 22 px pill with a spinner on the Terminal's title row); all tests, clippy and the verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
