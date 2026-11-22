@@ -107,7 +107,10 @@ pub struct ToolWindow {
     pub id: String,
     pub title: String,
     pub anchor: Anchor,
-    /// Short label on the stripe button (until icons arrive).
+    /// The stripe button's icon (IntelliJ's are 20×20; smaller ones are
+    /// centred), else its short label.
+    pub icon: Option<oxide_render::Icon>,
+    /// Short label on the stripe button when there's no icon.
     pub stripe_label: String,
     /// Keys for the toggle action, e.g. `"cmd+1"`.
     pub keys: Option<String>,
@@ -462,7 +465,8 @@ impl Workbench {
             } else {
                 left_stripe
             };
-            let button = StripeButton::new(&tw.stripe_label, &tw.title, action.clone());
+            let button = StripeButton::new(&tw.stripe_label, &tw.title, action.clone())
+                .icon(tw.icon.clone());
             let button = if tw.anchor == Anchor::Bottom {
                 let b = tree.add(button);
                 bottom_buttons.push(b);
@@ -2050,6 +2054,7 @@ mod tests {
             id: id.into(),
             title: id.into(),
             anchor,
+            icon: None,
             stripe_label: id[..1].into(),
             keys: None,
             open,

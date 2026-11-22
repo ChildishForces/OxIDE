@@ -1779,6 +1779,13 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Revisit** with theme import (`.theme.json`, PLAN §2.7); the values are one-line changes in `oxide_ui::theme`.
 - **Verified:** headless snapshots (the editor, the Project and Cargo tool windows, and Search Everywhere over the editor); all tests, clippy and the three verifiers.
 
+### D-120 · Icons on the tool window stripes (user)
+- **What:** Chris asked for icons on every rail button. `ToolWindow::icon` (an `Option<Icon>`; the text label stays as the fallback), drawn by `StripeButton` at the icon's own size, centred and snapped to device pixels.
+- **Icons:**
+  - IntelliJ CE's New UI `toolwindows/project`, `problems` and `find`, the 20×20 dark variants (Apache-2.0, in `oxide-ui/icons` with the existing NOTICE);
+  - the Cargo tool window: intellij-rust's `icons/expui/toolWindow` (MIT), the icon its `plugin.xml` gave the Cargo tool window. It's only 16×16, so it's drawn at 16, centred (I haven't checked whether IntelliJ scales such icons up to 20).
+- **Verified:** a headless snapshot (all four buttons, with Cargo selected); all tests, clippy and the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

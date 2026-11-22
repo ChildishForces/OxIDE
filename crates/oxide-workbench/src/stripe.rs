@@ -1,8 +1,8 @@
-//! A tool-window stripe button: a short label in a rounded square,
+//! A tool-window stripe button: an icon (or a short label) in a rounded square,
 //! highlighted while its tool window is shown. Clicking sends the tool
 //! window's toggle action along the responder chain.
 
-use oxide_render::{Color, Quad};
+use oxide_render::{Color, Icon, Quad};
 use oxide_ui::kit::taffy::{Dimension, Style};
 use oxide_ui::kit::widgets::ui_style;
 use oxide_ui::kit::{AccessCx, Action, DrawCx, Event, EventCx, Widget};
@@ -12,6 +12,7 @@ const SIZE: f32 = 28.0;
 
 pub struct StripeButton {
     label: String,
+    icon: Option<Icon>,
     title: String,
     action: Action,
     pub selected: bool,
@@ -21,10 +22,16 @@ impl StripeButton {
     pub fn new(label: &str, title: &str, action: Action) -> Self {
         Self {
             label: label.to_string(),
+            icon: None,
             title: title.to_string(),
             action,
             selected: false,
         }
+    }
+
+    pub fn icon(mut self, icon: Option<Icon>) -> Self {
+        self.icon = icon;
+        self
     }
 }
 
@@ -52,12 +59,21 @@ impl Widget for StripeButton {
         if let Some(bg) = bg {
             cx.scene.quad(Quad::fill(b, bg).rounded(6.0));
         }
+        let s = cx.scale;
+        if let Some(icon) = &self.icon {
+            // At its own size (20 for IntelliJ's stripe icons), centred on
+            // device pixels.
+            let size = icon.size().0.min(b.w);
+            let x = ((b.x + (b.w - size) / 2.0) * s).round() / s;
+            let y = ((b.y + (b.h - size) / 2.0) * s).round() / s;
+            cx.text.paint_icon(cx.scene, icon, (x, y), size, 1.0);
+            return;
+        }
         let color = if self.selected {
             theme::TEXT
         } else {
             theme::TEXT_MUTED
         };
-        let s = cx.scale;
         let line = cx
             .text
             .shape_line(&self.label, &[], color, &ui_style(11.0), s);

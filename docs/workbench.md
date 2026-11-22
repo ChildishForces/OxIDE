@@ -21,7 +21,7 @@ The IDE frame, built on `kit` (D-074). It never names a language: tool windows, 
   - center is `editor / bottom`.
 
   Each area's pane is the split's sized, collapsible side, so showing or hiding an area slides it (180 ms). The splits are assembled inside-out with `WidgetTree::detach`.
-- **Tool windows.** A `ToolWindow` has an id, title, `Anchor` (left, bottom or right), stripe label, optional keys, `open` at start, and a `content` builder.
+- **Tool windows.** A `ToolWindow` has an id, title, `Anchor` (left, bottom or right), a stripe icon (with a short label as the fallback), optional keys, `open` at start, and a `content` builder.
   - Its content is wrapped in a header (title) and put in its area's deck.
   - An area shows one tool window at a time; the others are `set_hidden`.
   - Its toggle action is `toolwindow.<id>`. Keys are bound, it's listed in View › Tool Windows, and Find Action finds it.
@@ -29,7 +29,7 @@ The IDE frame, built on `kit` (D-074). It never names a language: tool windows, 
   - if the tool window isn't shown, or is shown but not focused, the action shows it and focuses its first focusable widget;
   - if it's shown and focused, it hides the area and focuses the editor;
   - ⌘⇧F12 hides all.
-- **Stripes.** A button per tool window: left and right tool windows on their side's stripe, bottom ones at the foot of the left stripe (IntelliJ's new UI). An empty stripe is hidden. Buttons dispatch the toggle action.
+- **Stripes.** A button per tool window: left and right tool windows on their side's stripe, bottom ones at the foot of the left stripe (IntelliJ's new UI). An empty stripe is hidden. Buttons dispatch the toggle action. Each shows its tool window's icon at its own size, centred (IntelliJ's New UI stripe icons are 20×20: Project, Problems, Find from `oxide_ui::icons`; the Rust profile's Cargo icon is intellij-rust's 16×16 one, D-120).
 - **Editor area** (`EditorArea`):
   - a `TabBar` over one `EditorView` per document, with only the selected one shown, so each keeps its caret, scroll and undo;
   - opening a file that's already open selects its tab;

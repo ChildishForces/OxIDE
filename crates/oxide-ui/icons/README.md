@@ -4,8 +4,9 @@ The SVGs here are IntelliJ IDEA Community's New UI ("expui") icons, dark
 variants, from
 [`platform/icons/src/expui`](https://github.com/JetBrains/intellij-community/tree/master/platform/icons/src/expui)
 (`nodes/folder`, `nodes/module`, `general/chevronRight`, `general/chevronDown`,
-`fileTypes/*`). Licensed under the Apache License 2.0 (`LICENSE.txt`), with
+`fileTypes/*`, and the 20×20 `toolwindows/project`, `problems` and `find` as
+`toolWindow*.svg`). Licensed under the Apache License 2.0 (`LICENSE.txt`), with
 IntelliJ's `NOTICE.txt`.
 
-**Modified:** renamed (the `_dark` suffix dropped; each file is the dark
-variant). Contents are unchanged.
+**Modified:** renamed (the `_dark` and `@20x20` suffixes dropped; each file
+is the dark variant). Contents are unchanged.

@@ -65,6 +65,7 @@ impl Usages {
             id: ID.into(),
             title: "Find".into(),
             anchor: Anchor::Bottom,
+            icon: Some(oxide_ui::icons::tool_window_find().clone()),
             stripe_label: "F".into(),
             keys: Some("cmd+3".into()),
             open: false,

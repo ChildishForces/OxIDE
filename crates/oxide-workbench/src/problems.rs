@@ -50,6 +50,7 @@ impl Problems {
             id: "problems".into(),
             title: "Problems".into(),
             anchor: Anchor::Bottom,
+            icon: Some(oxide_ui::icons::tool_window_problems().clone()),
             stripe_label: "!".into(),
             keys: Some("cmd+6".into()),
             open: false,

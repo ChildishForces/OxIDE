@@ -119,6 +119,7 @@ impl LanguageProfile for RustProfile {
                 id: "cargo".into(),
                 title: "Cargo".into(),
                 anchor: Anchor::Right,
+                icon: Some(icon(include_bytes!("../icons/cargoToolWindow.svg"))),
                 stripe_label: "Ca".into(),
                 keys: None,
                 open: false,

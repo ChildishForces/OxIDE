@@ -49,6 +49,7 @@ fn project_tool_window(
         id: "project".into(),
         title: "Project".into(),
         anchor: Anchor::Left,
+        icon: Some(oxide_ui::icons::tool_window_project().clone()),
         stripe_label: "Pr".into(),
         keys: Some("cmd+1".into()),
         open: true,
