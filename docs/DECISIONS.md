@@ -1740,6 +1740,12 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Not yet like IntelliJ:** option toggles are checkboxes, not icon buttons in the field; no red field for no results; the current match is shown by the selection only; no search history; no "in selection" scope. Find in Files (⌘⇧F) is next.
 - **Verified:** unit tests (plain, case, whole word, regex, `$1` replacement, a bad pattern; typing selects the first match, next and previous wrap, Escape closes and clears; Replace then Replace All, the latter one undo step); a headless snapshot (6 matches of `state`, "3/6" after two Find Next); all tests and verifiers.
 
+### D-116 · Find in Files
+- **What:** ⇧⌘F (IntelliJ's `FindInPath`), in the Edit menu (`docs/workbench.md`). A popup with the find bar's options; results go to the Find tool window, grouped by file, reusing Find Usages' list.
+- **Searching:** a plain scan on a background thread over Search Everywhere's file list (so the same excluded folders), with open editors' text in place of what's on disk; line-by-line `regex` (`find::Query`), at most 5,000 matches, files over 2 MB and non-UTF-8 files skipped. Each new query cancels the last (an `AtomicBool`); results arrive in batches of 200 through a channel and a wake. No full-text index: on the fixture a search takes a few ms. **Revisit** with an index (`tantivy` or a trigram index, PLAN §2.5) when a large project makes a scan slow.
+- **Not yet like IntelliJ:** no preview pane in the popup (results are in the tool window instead); no file mask, directory or scope filters; no Replace in Files; regex matches don't span lines.
+- **Verified:** a unit test (files and unsaved open text searched in the background; cancellation isn't tested); a headless snapshot on the fixture: "AppState" shows "13 matches in 4 files" in the popup, Enter closes it and focuses the Find tool window, which lists the matches with the term highlighted; the keymap test now expects ⇧⌘F; all tests, clippy and the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

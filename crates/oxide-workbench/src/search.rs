@@ -214,6 +214,15 @@ impl Search {
         }
     }
 
+    /// The project's files (absolute), once the index is ready: what
+    /// Find in Files searches.
+    pub fn files(&self) -> Option<Vec<PathBuf>> {
+        let index = self.index.read().ok()?;
+        index
+            .ready
+            .then(|| index.paths.iter().map(|p| self.root.join(p)).collect())
+    }
+
     pub fn set_excluded(&mut self, excluded: Vec<String>) {
         self.excluded = excluded;
     }

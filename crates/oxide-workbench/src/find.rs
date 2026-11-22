@@ -34,6 +34,14 @@ pub struct Query {
 }
 
 impl Query {
+    /// The compiled pattern, or a short reason it's invalid.
+    pub fn regex(&self) -> Result<regex::Regex, String> {
+        self.pattern().map_err(|e| match e {
+            regex::Error::Syntax(_) => "Bad pattern".to_string(),
+            _ => e.to_string(),
+        })
+    }
+
     fn pattern(&self) -> Result<regex::Regex, regex::Error> {
         let mut p = if self.regex {
             self.text.clone()

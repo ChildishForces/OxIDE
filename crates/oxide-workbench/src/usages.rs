@@ -31,6 +31,8 @@ pub struct Usage {
 #[derive(Clone, Debug)]
 enum Row {
     Title {
+        /// "Usages of ", "Find in Files: "…
+        head: String,
         name: String,
         count: usize,
     },
@@ -92,7 +94,22 @@ impl Usages {
         root: &Path,
         text_of: &dyn Fn(&Path) -> Option<String>,
     ) {
+        self.show_titled(tree, "Usages of ", name, usages, root, text_of);
+    }
+
+    /// [`show`](Self::show) under another title (`head` then `name`): Find
+    /// in Files' results (D-116).
+    pub fn show_titled(
+        &self,
+        tree: &mut WidgetTree,
+        head: &str,
+        name: &str,
+        usages: Vec<Usage>,
+        root: &Path,
+        text_of: &dyn Fn(&Path) -> Option<String>,
+    ) {
         let mut rows = vec![Row::Title {
+            head: head.to_string(),
             name: name.to_string(),
             count: usages.len(),
         }];
@@ -166,8 +183,8 @@ fn style(row: Option<&Row>) -> StyledRow {
     };
     match row {
         None => StyledRow::default(),
-        Some(Row::Title { name, count }) => {
-            let head = "Usages of ";
+        Some(Row::Title { head, name, count }) => {
+            let head = head.as_str();
             let tail = format!(
                 "  {count} {}",
                 if *count == 1 { "result" } else { "results" }

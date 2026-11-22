@@ -120,6 +120,8 @@ pub mod actions {
     pub const REPLACE: Action = Action::new("editor.replace");
     pub const FIND_NEXT: Action = Action::new("editor.findNext");
     pub const FIND_PREVIOUS: Action = Action::new("editor.findPrevious");
+    /// ⌘⇧F: Find in Files (IntelliJ's Find in Path, D-116).
+    pub const FIND_IN_FILES: Action = Action::new("ide.findInPath");
     /// Editor splits (D-107): the current file again beside or below.
     pub const SPLIT_RIGHT: Action = Action::new("editor.splitRight");
     pub const SPLIT_DOWN: Action = Action::new("editor.splitDown");
@@ -408,6 +410,7 @@ impl Keymap {
             ("f3", FIND_NEXT),
             ("cmd+shift+g", FIND_PREVIOUS), // FindPrevious
             ("shift+f3", FIND_PREVIOUS),
+            ("cmd+shift+f", FIND_IN_FILES), // FindInPath
             ("alt+cmd+f7", SHOW_USAGES),    // ShowUsages
             ("alt+f7", FIND_USAGES),        // FindUsages
             ("cmd+1", PROJECT_TOOL_WINDOW), // ActivateProjectToolWindow
@@ -521,6 +524,7 @@ impl ActionRegistry {
             (REPLACE, "Replace…"),
             (FIND_NEXT, "Find Next Occurrence"),
             (FIND_PREVIOUS, "Find Previous Occurrence"),
+            (FIND_IN_FILES, "Find in Files…"),
             (SPLIT_RIGHT, "Split Right"),
             (SPLIT_DOWN, "Split Down"),
             (UNSPLIT, "Unsplit"),
@@ -626,7 +630,7 @@ mod tests {
             get("a").is_empty(),
             "printable characters are never commands"
         );
-        assert!(get("cmd+shift+f").is_empty(), "left free for Find in Path");
+        assert_eq!(get("cmd+shift+f"), vec![actions::FIND_IN_FILES]);
         assert_eq!(
             m.keystrokes_for(&actions::MOVE_TO_BEGINNING_OF_LINE)
                 .iter()

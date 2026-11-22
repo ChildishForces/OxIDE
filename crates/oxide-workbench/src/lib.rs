@@ -21,6 +21,7 @@ mod analysis;
 mod completion;
 mod editors;
 mod find;
+mod find_in_files;
 mod hover;
 mod intentions;
 mod navigation;
@@ -222,6 +223,8 @@ pub struct Workbench {
     problems: problems::Problems,
     /// The find bar (D-115).
     find: find::Find,
+    /// Find in Files (D-116).
+    find_in_files: find_in_files::FindInFiles,
     /// Remember open tabs and the tool-window layout (D-105). Off for
     /// headless snapshots unless `OXIDE_STATE_DIR` points elsewhere.
     pub persist: bool,
@@ -537,6 +540,7 @@ impl Workbench {
             usages_for: None,
             problems,
             find: find::Find::default(),
+            find_in_files: find_in_files::FindInFiles::default(),
             persist: true,
             last_probe: None,
             hover: hover::Hover::default(),
@@ -621,6 +625,47 @@ impl Workbench {
         self.run_navigation(tree);
         self.run_intentions(tree);
         self.run_hover(tree, true);
+    }
+
+    /// Find in Files: search as the query changes, and show the results
+    /// in the Find tool window.
+    fn run_find_in_files(&mut self, tree: &mut WidgetTree) {
+        if !self.find_in_files.busy() {
+            return;
+        }
+        let Some(waker) = self.waker.clone() else {
+            return;
+        };
+        let wake: std::sync::Arc<dyn Fn() + Send + Sync> =
+            std::sync::Arc::new(move || waker.wake());
+        let docs = self.all_docs();
+        let texts: std::collections::HashMap<PathBuf, String> = docs
+            .iter()
+            .filter_map(|(e, p)| {
+                tree.get_mut_quiet::<EditorView>(*e)
+                    .map(|v| (p.clone(), v.buffer.text()))
+            })
+            .collect();
+        let files = self.search.files();
+        let outcome = self
+            .find_in_files
+            .sync(tree, files, &|| texts.clone(), wake);
+        let (name, results, focus) = match outcome {
+            find_in_files::Outcome::None => return,
+            find_in_files::Outcome::Show(n, r) => (n, r, false),
+            find_in_files::Outcome::ShowAndFocus(n, r) => (n, r, true),
+        };
+        let text_of = |p: &Path| match texts.get(p) {
+            Some(t) => Some(t.clone()),
+            None => std::fs::read_to_string(p).ok(),
+        };
+        let root = self.root_dir.clone();
+        self.usages
+            .show_titled(tree, "Find in Files: ", &name, results, &root, &text_of);
+        self.show_tool_window(tree, &usages::Usages::action(), focus);
+        if focus && let Some(list) = self.usages.list() {
+            tree.set_focus(Some(list));
+        }
     }
 
     /// Keep the Problems view on the active file's diagnostics.
@@ -1559,6 +1604,15 @@ impl Workbench {
                 .open(tree, group, seed, *action == actions::REPLACE);
             return true;
         }
+        if *action == actions::FIND_IN_FILES {
+            let seed = self.editors.active().and_then(|d| {
+                tree.get_mut_quiet::<EditorView>(d.editor)
+                    .map(|e| e.buffer.selected_text())
+            });
+            let w = tree.root().map_or(1000.0, |r| tree.frame(r).w);
+            self.find_in_files.open(tree, w, seed);
+            return true;
+        }
         if *action == actions::FIND_NEXT || *action == actions::FIND_PREVIOUS {
             if !self.find.is_open() {
                 return false;
@@ -1676,6 +1730,7 @@ impl WindowDelegate for Workbench {
                 actions::GOTO_FILE,
                 actions::GOTO_CLASS,
                 actions::GOTO_SYMBOL,
+                actions::FIND_IN_FILES,
             ]
             .contains(action)
             || ((goto_kind(action).is_some()
@@ -1760,6 +1815,7 @@ impl WindowDelegate for Workbench {
         }
         self.run_analysis(tree);
         self.run_search(tree);
+        self.run_find_in_files(tree);
         // The find bar searches the shown editor of the group it's in.
         if self.find.is_open() {
             let editor = self.editors.active().map(|d| d.editor);

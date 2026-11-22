@@ -60,6 +60,7 @@ The IDE frame, built on `kit` (D-074). It never names a language: tool windows, 
 | `editor.showUsages` (Edit menu) | ⌥⌘F7 |
 | `editor.findUsages` (Edit menu) | ⌥F7 |
 | `editor.find` / `editor.replace` (Edit menu) | ⌘F / ⌘R |
+| `ide.findInPath` (Find in Files, Edit menu) | ⇧⌘F |
 | `editor.findNext` / `editor.findPrevious` | ⌘G, F3 / ⇧⌘G, ⇧F3 |
 | `toolwindow.find` (Find tool window) | ⌘3 |
 
@@ -149,6 +150,10 @@ The active editor shows the server's inlay hints (`textDocument/inlayHint`): typ
 ## Find and replace in the file (D-115)
 
 ⌘F opens the find bar (`find.rs`) in the current editor group, under its tab bar, seeded with a one-line selection. Typing searches the whole file as you go, highlights every match (`EditorView::set_search`), and selects the first from the selection's start. The count shows "3/12". Enter / ⌘G go to the next match, ⇧Enter / ⇧⌘G to the previous, both wrapping; Escape or × closes and clears the highlights. Options: match case (`Cc`), whole words (`W`), regex (`.*`); case-insensitive by default, as IntelliJ. ⌘R adds a replace row: **Replace** replaces the current match and moves on; **Replace All** is one undo step. In regex mode `$1` expands. Matching uses the `regex` crate (plain text escaped, whole words as `\b…\b`), at most 10,000 matches. The bar searches again whenever the text changes.
+
+## Find in Files (D-116)
+
+⇧⌘F opens a popup at the top of the window (`find_in_files.rs`), seeded with a one-line selection, with the same options as the find bar (`Cc`, `W`, `.*`; `find::Query`). Typing searches the project on a background thread, cancelling the previous search: every file Search Everywhere indexed (so excluded folders stay out), open editors' unsaved text in place of the file on disk, skipping files over 2 MB and anything not UTF-8, line by line, at most 5,000 matches. Results stream back in batches and the status shows "13 matches in 4 files" (or "Indexing…" until the file list is ready). They show as they arrive in the Find tool window, grouped by file as for Find Usages (`Usages::show_titled`, "Find in Files: 'AppState'"); Enter closes the popup and focuses the list, Escape closes it and keeps the results.
 
 ## Parameter Info (D-090)
 
