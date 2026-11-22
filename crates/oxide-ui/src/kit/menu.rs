@@ -183,6 +183,8 @@ impl MenuBar {
                         A(NEXT_SPLITTER),
                         Sep,
                         A(SHOW_BACKGROUND_TASKS),
+                        A(SHOW_LANGUAGE_SERVICES),
+                        A(RESTART_LANGUAGE_SERVERS),
                         Sep,
                         Sys(SystemItem::BringAllToFront),
                     ],

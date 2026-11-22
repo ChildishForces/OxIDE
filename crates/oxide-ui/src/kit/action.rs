@@ -125,6 +125,10 @@ pub mod actions {
     /// Window ▸ Background Tasks: the running tasks' popup (IntelliJ's
     /// `ShowProcessWindow`, D-118).
     pub const SHOW_BACKGROUND_TASKS: Action = Action::new("ide.showBackgroundTasks");
+    /// Window ▸ Language Services: the language servers' popup, and
+    /// restarting them all (D-123).
+    pub const SHOW_LANGUAGE_SERVICES: Action = Action::new("ide.showLanguageServices");
+    pub const RESTART_LANGUAGE_SERVERS: Action = Action::new("ide.restartLanguageServers");
     /// Editor splits (D-107): the current file again beside or below.
     pub const SPLIT_RIGHT: Action = Action::new("editor.splitRight");
     pub const SPLIT_DOWN: Action = Action::new("editor.splitDown");
@@ -529,6 +533,8 @@ impl ActionRegistry {
             (FIND_PREVIOUS, "Find Previous Occurrence"),
             (FIND_IN_FILES, "Find in Files…"),
             (SHOW_BACKGROUND_TASKS, "Show Background Tasks"),
+            (SHOW_LANGUAGE_SERVICES, "Show Language Services"),
+            (RESTART_LANGUAGE_SERVERS, "Restart Language Servers"),
             (SPLIT_RIGHT, "Split Right"),
             (SPLIT_DOWN, "Split Down"),
             (UNSPLIT, "Unsplit"),

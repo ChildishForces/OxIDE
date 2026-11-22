@@ -164,8 +164,14 @@ As in RustRover, long-running work shows at the right of the status bar (`backgr
   - each language server while it starts, then each of its work-done progress tokens (`LspEvent::Progress` carries the token, since several run at once), titled with the server's command, e.g. "rust-analyzer: Indexing";
   - profiles' `BackgroundTask::progress` (the Rust profile: "Syncing Cargo project").
 
-  The server's status-bar segment stays empty while the indicator covers its work.
+  The language servers' own state is in the Language Services popup beside it (D-123).
 - **Drawing:** nothing repaints while the tasks don't change. A task that gives no percentage gets an indeterminate bar, a sliding segment that redraws only the bar's rect at about 30 fps, only while it's shown. The indicator stays 500 ms after the last task ends, so a server moving from one phase to the next doesn't make it flicker.
+
+## Language Services (D-123)
+
+Beside the background tasks indicator, a `{}` button (`services.rs`) with a dot for the language servers' worst state: green when ready, amber while starting or working, red when one wasn't found or exited. Clicking it, or Window ▸ Show Language Services (`ide.showLanguageServices`), opens a popup listing each server: the name and version it reports, its state (e.g. "Ready (loaded in 2.7 s)", "Indexing 4/90 (core)") and its project folder, with a **Restart** button. Window ▸ Restart Language Servers (`ide.restartLanguageServers`) restarts them all.
+
+**Restarting** (`Analysis::restart`): the old client is dropped on a thread, since its `Drop` sends `shutdown`/`exit` and waits up to 500 ms for the process. A new one is spawned for the same command and root, and the server's state is reset (starting, no progress, no token legend). Requests in flight to the old server are forgotten, and so are its documents, so the next `sync` opens them on the new one with their current text. Diagnostics, tokens and hints come again once it's ready.
 
 ## Changes on disk (D-117)
 

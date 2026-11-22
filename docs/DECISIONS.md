@@ -1804,6 +1804,23 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - headless snapshots with Cargo open: the end of a line with a `TcpListener` hint scrolls into view; moving right along a hint-free line stays in view;
   - all tests, clippy and the three verifiers.
 
+### D-123 · Language Services popup with Restart (user)
+- **What:** Chris asked for a status-bar button, next to the background tasks one, whose popup can restart a language server when something goes wrong. A `{}` button with a state dot, a popup per server (name and version, state, project, **Restart**), and Window ▸ Show Language Services / Restart Language Servers (`docs/workbench.md`).
+- **The status bar's server text is gone** ("rust-analyzer 1.98.0 (…) ready in 2.8 s"): the dot and the popup carry it, and the background tasks indicator shows progress. This follows IntelliJ's compact status-bar widgets.
+- **Restart:**
+  - the UI thread never waits: the old `LspClient` is dropped on a thread, because its `Drop` waits up to 500 ms for the process to exit;
+  - the new client replaces it in the same server slot, so documents keep their server index; their `Doc` entries are dropped, so the next `sync` re-opens them with current text;
+  - requests in flight to the old server are dropped (the new client numbers requests from 1 again, so an old id could match a new answer).
+  
+  Diagnostics, tokens and hints already shown stay until the new server answers.
+- **Not yet:** no stop without restart; no server log viewer; restart doesn't pick up a changed profile or settings (it reuses the spec).
+- **Verified:**
+  - unit test: the dot shows the worst state; the popup toggles; a Restart is reported once;
+  - headless snapshots: the popup with "Ready (loaded in 2.7 s)"; 1 s after a restart, the amber "Fetching cargo metadata" state and the tasks indicator beside the button; ready again 6 s later;
+  - an LSP trace: old server `shutdown`/`exit`, new `initialize`, `didOpen` of the open file, diagnostics pulled;
+  - no rust-analyzer processes left over from the runs;
+  - all tests, clippy and the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

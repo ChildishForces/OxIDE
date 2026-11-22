@@ -32,6 +32,7 @@ pub mod profile;
 mod rename;
 mod search;
 mod semantic;
+mod services;
 pub mod state;
 mod stripe;
 mod syntax;
@@ -187,6 +188,8 @@ pub struct Workbench {
     stripe_clicked: Rc<std::cell::Cell<bool>>,
     /// The background tasks indicator and its popup (D-118).
     background: background::Background,
+    /// The language servers' button and popup, beside it (D-123).
+    services: services::Services,
     /// Extra right-hand status text (e.g. a language server's state).
     pub status_segments: Vec<String>,
     handle: WorkbenchHandle,
@@ -441,6 +444,7 @@ impl Workbench {
                 }),
         );
         let background = background::Background::new(tree, status);
+        let services = services::Services::new(tree, status);
         let status_right =
             tree.add_child(status, Label::new("").color(theme::TEXT_MUTED).size(12.0));
 
@@ -538,6 +542,7 @@ impl Workbench {
             status_left,
             status_right,
             background,
+            services,
             status_segments: Vec::new(),
             handle,
             stripe_clicked,
@@ -1678,7 +1683,6 @@ impl Workbench {
                 segments.push(format!("{n} problem{}", if n == 1 { "" } else { "s" }));
             }
         }
-        segments.extend(self.analysis.status());
         segments.extend(self.tasks.iter().filter_map(|(_, s)| s.clone()));
         segments.extend(self.status_segments.iter().cloned());
         if !self.profiles.is_empty() {
@@ -1698,6 +1702,11 @@ impl Workbench {
         running.extend(self.analysis.tasks());
         running.extend(self.tasks.iter().filter_map(|(t, _)| t.progress()));
         self.background.sync(tree, running);
+        if let Some(i) = self.services.sync(tree, self.analysis.servers())
+            && let Some(w) = &self.waker
+        {
+            self.analysis.restart(i, w);
+        }
     }
 }
 
@@ -1734,6 +1743,18 @@ impl Workbench {
             let group = self.editors.container;
             self.find
                 .open(tree, group, seed, *action == actions::REPLACE);
+            return true;
+        }
+        if *action == actions::SHOW_LANGUAGE_SERVICES {
+            self.services.toggle();
+            return true;
+        }
+        if *action == actions::RESTART_LANGUAGE_SERVERS {
+            if let Some(w) = &self.waker {
+                for i in 0..self.analysis.servers().len() {
+                    self.analysis.restart(i, w);
+                }
+            }
             return true;
         }
         if *action == actions::SHOW_BACKGROUND_TASKS {
@@ -1884,6 +1905,9 @@ impl WindowDelegate for Workbench {
             || ((*action == actions::SPLIT_RIGHT || *action == actions::SPLIT_DOWN)
                 && self.editors.active().is_some())
             || (*action == actions::SHOW_BACKGROUND_TASKS && self.background.has_tasks())
+            || ((*action == actions::SHOW_LANGUAGE_SERVICES
+                || *action == actions::RESTART_LANGUAGE_SERVERS)
+                && self.services.has_servers())
             || ((*action == actions::UNSPLIT || *action == actions::NEXT_SPLITTER)
                 && !self.other_groups.is_empty())
             || ((*action == actions::FIND || *action == actions::REPLACE)

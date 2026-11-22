@@ -183,6 +183,27 @@ impl Doc {
     }
 }
 
+/// How a language server is doing, for the Language Services popup
+/// (D-123).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServerState {
+    Starting,
+    Working,
+    Ready,
+    /// Not found, or exited.
+    Failed,
+}
+
+/// A language server as the Language Services popup shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ServerInfo {
+    /// What it calls itself (with its version, once initialized).
+    pub name: String,
+    pub root: PathBuf,
+    pub state: ServerState,
+    pub detail: String,
+}
+
 /// A pending completion: server, request, editor, prefix start, caret and
 /// buffer version it was asked for.
 type PendingCompletion = (usize, RequestId, WidgetId, usize, usize, u64);
@@ -1365,26 +1386,110 @@ impl Analysis {
         out
     }
 
-    /// Status-bar text, one segment per server; none while it reports
-    /// work (the background tasks indicator shows that).
-    pub fn status(&self) -> Vec<String> {
+    /// Every server and how it's doing (D-123).
+    pub fn servers(&self) -> Vec<ServerInfo> {
         self.servers
             .iter()
-            .filter(|s| {
-                s.work.is_empty()
-                    && !(s.client.is_some() && s.progress.as_deref() == Some("starting"))
-            })
-            .map(|s| match &s.progress {
-                Some(p) => format!("{}: {p}", s.name),
-                None if s.quiescent => format!(
-                    "{} ready{}",
-                    s.name,
-                    s.ready_after
-                        .map_or(String::new(), |t| format!(" in {t:.1} s"))
-                ),
-                None => format!("{}: working…", s.name),
+            .map(|s| {
+                let (state, detail) = match (&s.client, s.progress.as_deref()) {
+                    (None, p) => (ServerState::Failed, p.unwrap_or("Not running").to_string()),
+                    (_, Some("exited")) => (ServerState::Failed, "Exited".into()),
+                    (_, Some("starting")) => (ServerState::Starting, "Starting…".into()),
+                    _ if !s.work.is_empty() => {
+                        let t = &s.work[0].1;
+                        // Its title without the server's name before it.
+                        let title = t
+                            .title
+                            .split_once(": ")
+                            .map_or(t.title.as_str(), |(_, r)| r);
+                        let detail = match &t.detail {
+                            Some(d) => format!("{title} {d}"),
+                            None => title.to_string(),
+                        };
+                        (ServerState::Working, detail)
+                    }
+                    _ if s.quiescent => (
+                        ServerState::Ready,
+                        match s.ready_after {
+                            Some(t) => format!("Ready (loaded in {t:.1} s)"),
+                            None => "Ready".into(),
+                        },
+                    ),
+                    _ => (ServerState::Working, "Working…".into()),
+                };
+                ServerInfo {
+                    name: s.name.clone(),
+                    root: s.root.clone(),
+                    state,
+                    detail,
+                }
             })
             .collect()
+    }
+
+    /// Stop server `i` and start it again (D-123): its documents are
+    /// opened on the new one by the next `sync`, and requests to the old
+    /// one are forgotten. The old process is shut down on a thread (that
+    /// waits for it to exit), never on the UI thread.
+    pub fn restart(&mut self, i: usize, waker: &Waker) {
+        let Some(server) = self.servers.get_mut(i) else {
+            return;
+        };
+        if let Some(old) = server.client.take() {
+            let _ = std::thread::Builder::new()
+                .name("lsp-shutdown".into())
+                .spawn(move || drop(old));
+        }
+        let spec = &self.specs[server.spec];
+        let w = waker.clone();
+        server.client = LspClient::spawn(
+            &spec.command,
+            &server.root,
+            spec.settings.clone(),
+            move || w.wake(),
+        )
+        .ok();
+        server.name = spec.command.clone();
+        server.progress = Some(if server.client.is_some() {
+            "starting".into()
+        } else {
+            format!("{} not found", spec.command)
+        });
+        server.work.clear();
+        server.quiescent = false;
+        server.started = Instant::now();
+        server.ready_after = None;
+        server.legend = None;
+        server.captures.clear();
+        self.docs.retain(|_, d| d.server != i);
+        let mine =
+            |p: &Option<(usize, RequestId, WidgetId, u64, usize)>| p.is_some_and(|(s, ..)| s == i);
+        if self.pending.is_some_and(|(s, ..)| s == i) {
+            self.pending = None;
+        }
+        if mine(&self.resolving) {
+            self.resolving = None;
+        }
+        for p in [
+            &mut self.goto_pending,
+            &mut self.probe_pending,
+            &mut self.signature_pending,
+            &mut self.hover_pending,
+            &mut self.actions_pending,
+            &mut self.rename_pending,
+        ] {
+            if p.is_some_and(|(s, ..)| s == i) {
+                *p = None;
+            }
+        }
+        if self.action_resolving.is_some_and(|(s, ..)| s == i) {
+            self.action_resolving = None;
+        }
+        if self.renaming.is_some_and(|(s, ..)| s == i) {
+            self.renaming = None;
+        }
+        self.symbol_requests.retain(|(s, _)| *s != i);
+        self.lookups_pending.retain(|(s, ..)| *s != i);
     }
 
     /// The language server's diagnostics for the editor's document.
