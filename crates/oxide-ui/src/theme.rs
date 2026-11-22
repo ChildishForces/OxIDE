@@ -9,7 +9,8 @@ pub const SHELL: Color = Color::hex(0x1b1c1e);
 /// Islands: rounded panels on the shell, this far apart (logical px).
 pub const ISLAND_RADIUS: f32 = 8.0;
 pub const ISLAND_GAP: f32 = 6.0;
-pub const PANEL: Color = Color::hex(0x3c3f41);
+/// Tool windows, lists and popups (IntelliJ New UI dark, D-113).
+pub const PANEL: Color = Color::hex(0x2b2d30);
 pub const GUTTER: Color = Color::hex(0x313335);
 pub const CURRENT_LINE: Color = Color::hex(0x323232);
 pub const BORDER: Color = Color::hex(0x515658);

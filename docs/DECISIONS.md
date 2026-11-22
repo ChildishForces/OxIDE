@@ -1712,6 +1712,10 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Not yet:** excluded folders shown in IntelliJ's orange (we leave them out of the scan), VCS colours on names, scroll-from-source, the panel colours of the Islands theme.
 - **Verified:** unit tests (rasterizing un-premultiplied, one raster per device size; every icon parses; extensions map); headless snapshots of the Project view; all tests and verifiers (ui-spike drives the tree) pixel-exact.
 
+### D-113 · Darker panels
+- **Asked by Chris.** `theme::PANEL` goes from Darcula's #3C3F41 to IntelliJ New UI dark's #2B2D30. That covers the tool-window islands, trees and lists, popups (completion, Search Everywhere, Find Action) and the editor's diagnostic tooltip, all from the one constant. The shell (#1B1C1E) stays darker than the panels. The editor (#2B2B2B) and its syntax colours are unchanged.
+- **Verified:** a headless snapshot (Project and Problems islands); all tests and verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
