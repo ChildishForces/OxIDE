@@ -2033,6 +2033,13 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Snapshots:** `OXIDE_SNAPSHOT_INPUT` takes `move:x,y` (hover).
 - **Verified:** unit tests (format detection and round trips for LF, CRLF, CR and a BOM; indent detection; editing with 2 spaces and tabs; the scrollbar dragging, clamping and track presses; a CRLF file showing CRLF, converting to LF from the popup and saving LF; Go to Line); all tests, clippy and the three verifiers; snapshots of the segments, the indent popup and Go to Line.
 
+### D-147 · Editor minimap (user)
+- **What (Chris):** "an optional minimap of the code in the right hand side of the editor window." VS Code's design (IntelliJ has none built in): blocks, not characters (1×2 px per character), in the syntax colours, with a slider over the view; `docs/workbench.md` has the details.
+- **Optional:** View ▸ Minimap toggles it for every editor, remembered in the project's state. **On by default** because Chris asked for it; flip `Workbench::minimap`'s default if it should start hidden.
+- **Cost, measured headlessly** (`oxide-editor` `minimap_cost`, ignored test; the screen was locked, so no windowed run): scrolling a 100k-line file a row per frame at 2×, 0.14 ms CPU per frame without it, 0.26 ms with it.
+- **Verifier:** 11 new editor-spike steps (on; scrolls of 1 px, a row, 500 px and 3 px back; typing; a new line; dragging the slider 1 px and 40 px; a press; off), 0 differing pixels. The first run showed differences on the edit steps because they didn't re-parse (the spike's other edit steps do, as the workbench applies edits to the tree), not from the minimap.
+- **Not yet:** the caret line, selections, find results or problems marked in the minimap; rendering characters rather than blocks; a setting for its width or scale.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

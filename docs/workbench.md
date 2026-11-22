@@ -191,6 +191,13 @@ The right of the status bar is a row of segments (`status.rs`), IntelliJ's widge
 - **Encoding:** UTF-8, with or without a byte-order mark (kept on saving; choosing adds or removes it). Other encodings still don't open.
 - **Indent:** detected when the file opens (tabs if most indented lines start with one, else the most common step: 2, 4 or 8 spaces; 4 if it can't tell), and used by Tab, Enter after `{` and Backspace in leading spaces. The popup changes it for the file (not a change to save). Tab is offered only to files already indented with tabs: the editor doesn't render tab characters yet.
 
+## Minimap (D-147)
+
+Editors show a minimap between the text and the scrollbar (`EditorView::set_minimap`; View ▸ Minimap toggles it for every editor, remembered per project). Each line is drawn as blocks, 1 px per character and 2 px per line, in its syntax colours (runs of non-blank characters of one colour, at 65%), up to 98 columns. For a file taller than the editor the minimap scrolls with it, proportionally, so its last line arrives with the editor's last scroll position. A lighter slider covers the lines in view (brighter on hover and while dragged); dragging it scrolls, keeping it under the mouse, and a press elsewhere centres it there.
+
+- **Colours** are cached per line text (a line's colours follow its text) and pulled in batches of the lines not seen yet; a parse or semantic tokens landing clears the cache (`EditorView::styles_changed`).
+- **Damage:** the minimap is its own column (beside the track), repainted on scrolling and on edits; it never rides a blit.
+
 ## Mouse cursor in the editor
 
 Dragging the scrollbar's thumb scrolls (it follows the mouse from where it was grabbed); a press elsewhere in the track centres the thumb there (D-146).

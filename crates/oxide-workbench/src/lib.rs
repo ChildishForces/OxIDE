@@ -84,6 +84,8 @@ pub mod workbench_actions {
     pub const PREVIOUS_TAB: Action = Action::new("editor.previousTab");
     /// IntelliJ `HideAllWindows` (⌘⇧F12).
     pub const HIDE_ALL_TOOL_WINDOWS: Action = Action::new("toolwindow.hideAll");
+    /// View ▸ Minimap: show or hide the editors' minimap (D-147).
+    pub const TOGGLE_MINIMAP: Action = Action::new("editor.toggleMinimap");
     /// IntelliJ `GotoLine`, Navigate ▸ Line/Column… (⌘L).
     pub const GOTO_LINE: Action = Action::new("editor.gotoLine");
 }
@@ -286,6 +288,8 @@ pub struct Workbench {
     /// Remember open tabs and the tool-window layout (D-105). Off for
     /// headless snapshots unless `OXIDE_STATE_DIR` points elsewhere.
     pub persist: bool,
+    /// Editors show a minimap (D-147).
+    minimap: bool,
     /// A message for the status bar (e.g. nothing to go to), until the
     /// next action.
     notice: Option<String>,
@@ -672,6 +676,7 @@ impl Workbench {
             find: find::Find::default(),
             find_in_files: find_in_files::FindInFiles::default(),
             persist: true,
+            minimap: true,
             last_probe: None,
             hover: hover::Hover::default(),
             params: params::ParamInfo::default(),
@@ -1488,6 +1493,7 @@ impl Workbench {
                 .map(str::to_string);
             ws.sizes[a] = oxide_ui::kit::widgets::pane_size(tree, area.split);
         }
+        ws.minimap = Some(self.minimap);
         ws
     }
 
@@ -1502,6 +1508,9 @@ impl Workbench {
         let Some(ws) = state::Workspace::load(&self.root_dir) else {
             return;
         };
+        if let Some(m) = ws.minimap {
+            self.minimap = m;
+        }
         for t in &ws.tabs {
             if !t.path.is_file() {
                 continue;
@@ -1852,6 +1861,9 @@ impl Workbench {
                 registry.register_owned(action, title.to_string());
             }
         }
+        if registry.title(&TOGGLE_MINIMAP).is_none() {
+            registry.register_owned(TOGGLE_MINIMAP, "Minimap".to_string());
+        }
         for (action, title, keys) in self.registered.iter().chain(&self.profile_actions) {
             if let Some(k) = keys
                 && keymap
@@ -1884,6 +1896,24 @@ impl Workbench {
                         ],
                     ),
                 );
+            }
+            // View › Minimap, after Tool Windows.
+            for m in &mut bar.menus {
+                if m.title == "View"
+                    && !m
+                        .items
+                        .iter()
+                        .any(|i| matches!(i, MenuItem::Action(a) if *a == TOGGLE_MINIMAP))
+                {
+                    let at = m
+                        .items
+                        .iter()
+                        .position(
+                            |i| matches!(i, MenuItem::Submenu(s) if s.title == "Tool Windows"),
+                        )
+                        .map_or(m.items.len(), |i| i + 1);
+                    m.items.insert(at, MenuItem::Action(TOGGLE_MINIMAP));
+                }
             }
             // Navigate › Line/Column…, after the Go to items.
             for m in &mut bar.menus {
@@ -2314,6 +2344,19 @@ impl Workbench {
         }
     }
 
+    /// Every editor shows the minimap, or none (D-147).
+    fn sync_minimap(&mut self, tree: &mut WidgetTree) {
+        for (editor, _) in self.all_docs() {
+            if tree
+                .get_mut_quiet::<EditorView>(editor)
+                .is_some_and(|e| e.minimap() != self.minimap)
+                && let Some(e) = tree.get_mut::<EditorView>(editor)
+            {
+                e.set_minimap(self.minimap);
+            }
+        }
+    }
+
     /// Go to Line:Column (⌘L) over the top of the active editor.
     fn show_goto_line(&mut self, tree: &mut WidgetTree) {
         let Some(d) = self.editors.active() else {
@@ -2535,6 +2578,9 @@ impl Workbench {
                 Some(c) => self.run.start(c),
                 None => self.notice = Some("Nothing to run here".into()),
             }
+        } else if *action == TOGGLE_MINIMAP {
+            self.minimap = !self.minimap;
+            self.sync_minimap(tree);
         } else if *action == GOTO_LINE {
             self.show_goto_line(tree);
         } else if *action == run::RUN_CONTEXT {
@@ -2655,6 +2701,7 @@ impl WindowDelegate for Workbench {
         *action == terminal::NEW_SESSION
             || [run::RUN, run::RUN_CONTEXT].contains(action)
             || (*action == GOTO_LINE && self.editors.active().is_some())
+            || *action == TOGGLE_MINIMAP
             || (*action == run::STOP && self.run.running())
             || self.find_tool_window(action).is_some()
             || self.profile_actions.iter().any(|(a, _, _)| a == action)
@@ -2768,6 +2815,7 @@ impl WindowDelegate for Workbench {
         self.run_runs(tree);
         self.run_crumbs(tree);
         self.run_status(tree);
+        self.sync_minimap(tree);
         // The find bar searches the shown editor of the group it's in.
         if self.find.is_open() {
             let editor = self.editors.active().map(|d| d.editor);

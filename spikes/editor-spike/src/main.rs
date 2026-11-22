@@ -1714,6 +1714,78 @@ mod verify {
             }));
         }
 
+        // The minimap (D-147): shown, then the smallest scrolls, typing,
+        // a new line, a slider drag and a press in it; then hidden.
+        steps.push((
+            "minimap on",
+            Box::new(move |t: &mut WidgetTree| {
+                t.get_mut::<EditorView>(editor).unwrap().set_minimap(true);
+            }),
+        ));
+        for (name, dy) in [
+            ("minimap: scroll 1 px", 1.0),
+            ("minimap: scroll a row", 20.0),
+            ("minimap: scroll 500 px", 500.0),
+            ("minimap: scroll 3 px back", -3.0),
+        ] {
+            steps.push((
+                name,
+                Box::new(move |t: &mut WidgetTree| {
+                    t.scroll((ef.x + 200.0, ef.y + 200.0), 0.0, dy, true);
+                }),
+            ));
+        }
+        // Edits re-parse, as the workbench applies them to the tree.
+        let sx = syntax.clone();
+        steps.push((
+            "minimap: type a character",
+            Box::new(move |t: &mut WidgetTree| {
+                t.key_event(&Event::Ime(Ime::Commit("x".into())));
+                let doc = sx.borrow().clone().unwrap();
+                reparse(t, editor, &doc);
+            }),
+        ));
+        let sx = syntax.clone();
+        steps.push((
+            "minimap: a new line",
+            Box::new(move |t: &mut WidgetTree| {
+                t.perform_action(&oxide_ui::kit::actions::INSERT_NEWLINE);
+                let doc = sx.borrow().clone().unwrap();
+                reparse(t, editor, &doc);
+            }),
+        ));
+        steps.push((
+            "minimap: drag the slider 1 px",
+            Box::new(move |t: &mut WidgetTree| {
+                // The track is the right 12 px; the minimap left of it.
+                let x = ef.x + ef.w - 12.0 - 50.0;
+                t.mouse_down((x, ef.y + 10.0), MouseButton::Left, 1);
+                t.mouse_moved((x, ef.y + 11.0));
+            }),
+        ));
+        steps.push((
+            "minimap: drag it 40 px",
+            Box::new(move |t: &mut WidgetTree| {
+                let x = ef.x + ef.w - 12.0 - 50.0;
+                t.mouse_moved((x, ef.y + 51.0));
+                t.mouse_up((x, ef.y + 51.0), MouseButton::Left);
+            }),
+        ));
+        steps.push((
+            "minimap: press near the bottom",
+            Box::new(move |t: &mut WidgetTree| {
+                let x = ef.x + ef.w - 12.0 - 50.0;
+                t.mouse_down((x, ef.y + ef.h - 20.0), MouseButton::Left, 1);
+                t.mouse_up((x, ef.y + ef.h - 20.0), MouseButton::Left);
+            }),
+        ));
+        steps.push((
+            "minimap off",
+            Box::new(move |t: &mut WidgetTree| {
+                t.get_mut::<EditorView>(editor).unwrap().set_minimap(false);
+            }),
+        ));
+
         let mut ok = true;
         println!("== editor-spike partial-redraw verification ==");
         for (step_no, (name, step)) in steps.into_iter().enumerate() {

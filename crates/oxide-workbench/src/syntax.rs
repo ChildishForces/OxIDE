@@ -309,7 +309,10 @@ impl Syntax {
                 // Repaint the visible rows whose styles changed (the
                 // parse's own changed rows can miss some).
                 if let Some(e) = tree.get_mut_quiet::<EditorView>(editor_id) {
-                    for r in e.restyle() {
+                    let mut rects = e.restyle();
+                    // The minimap's colours too, beyond the view (D-147).
+                    rects.extend(e.styles_changed());
+                    for r in rects {
                         tree.invalidate(r);
                     }
                 }
@@ -345,6 +348,8 @@ impl Syntax {
             }
             rects.push(e.rows_rect(start..i));
         }
+        // The minimap's colours (D-147).
+        rects.extend(e.styles_changed());
         for r in rects {
             tree.invalidate(r);
         }

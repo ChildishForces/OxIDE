@@ -93,6 +93,8 @@ pub struct Workspace {
     pub shown: [Option<String>; 3],
     /// Per area: the pane's size when open (logical px).
     pub sizes: [Option<f32>; 3],
+    /// The editors' minimap is shown (D-147); `None` before it was saved.
+    pub minimap: Option<bool>,
 }
 
 impl Workspace {
@@ -111,6 +113,7 @@ impl Workspace {
                 "shown": self.shown,
                 "sizes": self.sizes,
             },
+            "editor": { "minimap": self.minimap },
         })
     }
 
@@ -141,6 +144,7 @@ impl Workspace {
             active: v["active"].as_u64().map(|a| a as usize),
             shown: three("shown").map(|s| s.as_str().map(str::to_string)),
             sizes: three("sizes").map(|s| s.as_f64().map(|f| f as f32)),
+            minimap: v["editor"]["minimap"].as_bool(),
         })
     }
 
@@ -209,6 +213,7 @@ mod tests {
             active: Some(1),
             shown: [Some("project".into()), None, Some("problems".into())],
             sizes: [Some(300.0), None, Some(240.0)],
+            minimap: Some(false),
         };
         let v = ws.to_json(root);
         assert_eq!(Workspace::from_json(&v, root), Some(ws));

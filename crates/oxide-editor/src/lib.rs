@@ -48,6 +48,17 @@ const SCROLLBAR_PAD: f32 = 2.0;
 const BLINK: Duration = Duration::from_millis(500);
 /// Width of the scrollbar / error-stripe track on the right.
 const TRACK: f32 = 12.0;
+/// The minimap (D-147): its width, each line's height and each
+/// character's width (logical px), and the inset of its text.
+const MINIMAP_W: f32 = 110.0;
+const MINI_LINE: f32 = 2.0;
+const MINI_CHAR: f32 = 1.0;
+const MINI_INSET: f32 = 6.0;
+const MINI_SLIDER: Color = Color::rgba(1.0, 1.0, 1.0, 0.06);
+const MINI_SLIDER_HOVER: Color = Color::rgba(1.0, 1.0, 1.0, 0.1);
+
+/// A line's blocks in the minimap: (first column, columns, colour).
+type MiniRuns = std::rc::Rc<Vec<(u16, u16, Color)>>;
 
 /// A problem to underline. Positions are byte offsets within the line.
 #[derive(Clone, Debug, PartialEq)]
@@ -120,6 +131,14 @@ pub struct EditorView {
     /// overriding `highlight`.
     line_spans: HashMap<usize, Vec<(Range<usize>, SpanStyle)>>,
     styles: Option<std::rc::Rc<dyn LineStyles>>,
+    /// Show the minimap (D-147).
+    minimap: bool,
+    /// Its blocks per line text (hashed with nothing else: a line's
+    /// colours follow its text, until the styles change).
+    mini_runs: HashMap<u64, MiniRuns>,
+    /// Dragging the minimap's slider: where in it it was grabbed.
+    mini_grab: Option<f32>,
+    mini_hover: bool,
     /// Blocks for sticky headers (D-141), and the headers last drawn:
     /// (line, top relative to the view).
     scopes: Option<std::rc::Rc<dyn Scopes>>,
@@ -391,6 +410,10 @@ impl EditorView {
             highlight,
             line_spans: HashMap::new(),
             styles: None,
+            minimap: false,
+            mini_runs: HashMap::new(),
+            mini_grab: None,
+            mini_hover: false,
             scopes: None,
             markers: Vec::new(),
             marker_clicks: Vec::new(),
@@ -680,7 +703,7 @@ impl EditorView {
 
     /// Width available to text, logical px (excludes gutter and scrollbar).
     fn text_viewport_width(&self) -> f32 {
-        (self.bounds.w - self.gutter_width() - 8.0 - 16.0).max(0.0)
+        (self.bounds.w - self.gutter_width() - 8.0 - 4.0 - self.right_w()).max(0.0)
     }
 
     /// Horizontal scrolling only exists when the longest line overflows the
@@ -703,13 +726,13 @@ impl EditorView {
     fn row_rect(&self, line: usize) -> Rect {
         let b = self.bounds;
         let y = b.y + line as f32 * LINE_HEIGHT - self.scroll_y;
-        Rect::new(b.x, y, b.w - TRACK, LINE_HEIGHT).intersect(&b)
+        Rect::new(b.x, y, b.w - self.right_w(), LINE_HEIGHT).intersect(&b)
     }
 
     /// Gutter + text, excluding the scrollbar track.
     fn content_rect(&self) -> Rect {
         let b = self.bounds;
-        Rect::new(b.x, b.y, (b.w - TRACK).max(0.0), b.h)
+        Rect::new(b.x, b.y, (b.w - self.right_w()).max(0.0), b.h)
     }
 
     /// Text area only: excludes the gutter (line numbers don't scroll
@@ -717,7 +740,7 @@ impl EditorView {
     fn text_rect(&self) -> Rect {
         let b = self.bounds;
         let g = self.gutter_width();
-        Rect::new(b.x + g, b.y, (b.w - g - TRACK).max(0.0), b.h)
+        Rect::new(b.x + g, b.y, (b.w - g - self.right_w()).max(0.0), b.h)
     }
 
     /// Snap a scroll offset to whole device pixels, so moved pixels (blits)
@@ -734,7 +757,7 @@ impl EditorView {
     fn rows_from(&self, line: usize) -> Rect {
         let b = self.bounds;
         let y = (b.y + line as f32 * LINE_HEIGHT - self.scroll_y).max(b.y);
-        Rect::new(b.x, y, b.w - TRACK, (b.y + b.h - y).max(0.0))
+        Rect::new(b.x, y, b.w - self.right_w(), (b.y + b.h - y).max(0.0))
     }
 
     /// The error-stripe mark for `line` (with a pixel of slack).
@@ -783,6 +806,181 @@ impl EditorView {
         };
         self.momentum.velocity = 0.0;
         self.scroll_y = self.snap(at * self.max_scroll_y());
+    }
+
+    /// The columns on the right that don't scroll with the text: the
+    /// track, and the minimap if shown.
+    fn right_w(&self) -> f32 {
+        TRACK + if self.minimap { MINIMAP_W } else { 0.0 }
+    }
+
+    /// Show or hide the minimap (D-147); repaint the editor after.
+    pub fn set_minimap(&mut self, on: bool) {
+        self.minimap = on;
+    }
+
+    pub fn minimap(&self) -> bool {
+        self.minimap
+    }
+
+    /// The styles changed (a parse or semantic tokens landed): the
+    /// minimap's colours are pulled again. Returns its rect to repaint.
+    pub fn styles_changed(&mut self) -> Option<Rect> {
+        self.mini_runs.clear();
+        self.minimap.then(|| self.minimap_rect())
+    }
+
+    /// The minimap column, left of the track.
+    fn minimap_rect(&self) -> Rect {
+        let b = self.bounds;
+        if !self.minimap {
+            return Rect::new(b.x + b.w - TRACK, b.y, 0.0, b.h);
+        }
+        Rect::new(b.x + b.w - TRACK - MINIMAP_W, b.y, MINIMAP_W, b.h)
+    }
+
+    /// How far the minimap itself is scrolled (px): proportionally to the
+    /// editor, when the file is taller than it.
+    fn mini_scroll(&self) -> f32 {
+        let extra = (self.buffer.line_count() as f32 * MINI_LINE - self.bounds.h).max(0.0);
+        let max = self.max_scroll_y();
+        if max > 0.0 {
+            self.scroll_y.clamp(0.0, max) / max * extra
+        } else {
+            0.0
+        }
+    }
+
+    /// The slider (the view's lines in the minimap): top and height.
+    fn mini_slider(&self) -> (f32, f32) {
+        let m = self.minimap_rect();
+        let top = m.y + self.scroll_y / LINE_HEIGHT * MINI_LINE - self.mini_scroll();
+        (top, self.bounds.h / LINE_HEIGHT * MINI_LINE)
+    }
+
+    /// Scroll so the slider, grabbed `mini_grab` below its top, sits under
+    /// the mouse at `y`. The slider moves `k` px per px of scroll (both
+    /// its place and the minimap's scroll are linear in it).
+    fn drag_mini(&mut self, y: f32) {
+        let Some(grab) = self.mini_grab else {
+            return;
+        };
+        let max = self.max_scroll_y();
+        if max <= 0.0 {
+            return;
+        }
+        let extra = (self.buffer.line_count() as f32 * MINI_LINE - self.bounds.h).max(0.0);
+        let k = MINI_LINE / LINE_HEIGHT - extra / max;
+        if k <= 0.0 {
+            return;
+        }
+        let top = y - grab - self.minimap_rect().y;
+        self.momentum.velocity = 0.0;
+        self.scroll_y = self.snap((top / k).clamp(0.0, max));
+    }
+
+    /// A line's minimap blocks from its text and styles: runs of
+    /// non-blank characters of one colour.
+    fn mini_runs_of(text: &str, spans: &[(Range<usize>, SpanStyle)]) -> MiniRuns {
+        let mut runs: Vec<(u16, u16, Color)> = Vec::new();
+        let mut col = 0u16;
+        for (byte, c) in text.char_indices() {
+            if c == '\n' {
+                break;
+            }
+            let width = if c == '\t' { 4 } else { 1 };
+            if !c.is_whitespace() {
+                let color = spans
+                    .iter()
+                    .rev()
+                    .find(|(r, _)| r.contains(&byte))
+                    .map_or(theme::TEXT, |(_, st)| st.color);
+                match runs.last_mut() {
+                    Some((start, n, last)) if *last == color && *start + *n == col => *n += 1,
+                    _ => runs.push((col, 1, color)),
+                }
+            }
+            col = col.saturating_add(width);
+        }
+        std::rc::Rc::new(runs)
+    }
+
+    /// Paint the minimap: each line's blocks, then the slider.
+    fn draw_minimap(&mut self, cx: &mut DrawCx) {
+        let m = self.minimap_rect();
+        cx.scene.quad(Quad::fill(m, theme::BG));
+        let scroll = self.mini_scroll();
+        let first = (scroll / MINI_LINE) as usize;
+        let last = (((scroll + m.h) / MINI_LINE).ceil() as usize).min(self.buffer.line_count());
+        let max_cols = ((m.w - 2.0 * MINI_INSET) / MINI_CHAR) as u16;
+        // Lines whose text hasn't been seen with these styles: pull their
+        // styles in contiguous batches.
+        let texts: Vec<(usize, String, u64)> = (first..last)
+            .map(|l| {
+                let t = self.buffer.line(l);
+                let h = hash(&t);
+                (l, t, h)
+            })
+            .collect();
+        let mut i = 0;
+        while i < texts.len() {
+            if self.mini_runs.contains_key(&texts[i].2) {
+                i += 1;
+                continue;
+            }
+            let mut j = i;
+            while j < texts.len() && !self.mini_runs.contains_key(&texts[j].2) {
+                j += 1;
+            }
+            let (a, b) = (texts[i].0, texts[j - 1].0 + 1);
+            let styles = match &self.styles {
+                Some(st) => st.line_styles(&self.buffer.rope(), a..b),
+                None => (a..b)
+                    .map(|l| {
+                        (self.highlight)(&texts[l - first].1)
+                            .into_iter()
+                            .map(|(r, c)| (r, SpanStyle::from(c)))
+                            .collect()
+                    })
+                    .collect(),
+            };
+            for (k, spans) in styles.into_iter().enumerate() {
+                let (_, t, h) = &texts[i + k];
+                self.mini_runs.insert(*h, Self::mini_runs_of(t, &spans));
+            }
+            i = j;
+        }
+        if self.mini_runs.len() > 8192 {
+            let keep: std::collections::HashSet<u64> = texts.iter().map(|t| t.2).collect();
+            self.mini_runs.retain(|h, _| keep.contains(h));
+        }
+        let s = cx.scale;
+        let block_h = (MINI_LINE * s - 1.0).max(1.0) / s;
+        for (l, _, h) in &texts {
+            let y = m.y + *l as f32 * MINI_LINE - scroll;
+            let Some(runs) = self.mini_runs.get(h) else {
+                continue;
+            };
+            for &(col, n, color) in runs.iter() {
+                if col >= max_cols {
+                    break;
+                }
+                let n = n.min(max_cols - col);
+                let x = m.x + MINI_INSET + col as f32 * MINI_CHAR;
+                cx.scene.quad(Quad::fill(
+                    Rect::new(x, y, n as f32 * MINI_CHAR, block_h),
+                    color.with_alpha(0.65),
+                ));
+            }
+        }
+        let (top, h) = self.mini_slider();
+        let color = if self.mini_hover || self.mini_grab.is_some() {
+            MINI_SLIDER_HOVER
+        } else {
+            MINI_SLIDER
+        };
+        cx.scene
+            .quad(Quad::fill(Rect::new(m.x, top, m.w, h).intersect(&m), color));
     }
 
     fn track_rect(&self) -> Rect {
@@ -1061,6 +1259,9 @@ impl EditorView {
         if dsx != 0.0 || dsy != 0.0 {
             cx.set_needs_display_in(self.track_rect());
         }
+        if dsy != 0.0 && self.minimap {
+            cx.set_needs_display_in(self.minimap_rect());
+        }
     }
 
     /// Invalidate exactly what changed between `before` and now.
@@ -1143,6 +1344,9 @@ impl EditorView {
         }
         if after.scroll != before.scroll {
             self.scroll_damage(cx, before.scroll);
+        }
+        if after.version != before.version && self.minimap {
+            cx.set_needs_display_in(self.minimap_rect());
         }
         let mut rows: Vec<usize> = vec![before.caret_line, after.caret_line];
         if after.version != before.version {
@@ -1668,7 +1872,12 @@ impl Widget for EditorView {
             let y = bounds.y + line as f32 * LINE_HEIGHT - self.scroll_y;
             if line == caret_line && self.buffer.sel.is_empty() {
                 cx.scene.quad(Quad::fill(
-                    Rect::new(bounds.x + gutter, y, bounds.w - gutter - TRACK, LINE_HEIGHT),
+                    Rect::new(
+                        bounds.x + gutter,
+                        y,
+                        bounds.w - gutter - self.right_w(),
+                        LINE_HEIGHT,
+                    ),
                     theme::CURRENT_LINE,
                 ));
             }
@@ -1877,6 +2086,9 @@ impl Widget for EditorView {
 
         // Right edge: its own column with error stripe + scrollbar.
         let track = self.track_rect();
+        if self.minimap {
+            self.draw_minimap(cx);
+        }
         cx.scene.quad(Quad::fill(track, theme::BG));
         for d in &self.diagnostics {
             let m = self.stripe_mark(d.line);
@@ -1995,6 +2207,26 @@ impl Widget for EditorView {
                 }
                 true
             }
+            // The minimap: grab the slider where pressed, or centre it on
+            // the press, then follow the mouse (D-147).
+            Event::MouseDown { pos, .. }
+                if self.minimap && contains(&self.minimap_rect(), *pos) =>
+            {
+                let (top, h) = self.mini_slider();
+                let grab = if pos.1 >= top && pos.1 < top + h {
+                    pos.1 - top
+                } else {
+                    h / 2.0
+                };
+                self.mini_grab = Some(grab);
+                self.drag_mini(pos.1);
+                cx.set_needs_display_in(self.minimap_rect());
+                true
+            }
+            Event::MouseDragged { pos } if self.mini_grab.is_some() => {
+                self.drag_mini(pos.1);
+                true
+            }
             // The scrollbar: grab the thumb where pressed, or centre it on
             // the press elsewhere in the track, then follow the mouse.
             Event::MouseDown { pos, .. } if contains(&self.track_rect(), *pos) => {
@@ -2092,12 +2324,24 @@ impl Widget for EditorView {
             Event::MouseUp { .. } => {
                 self.dragging = false;
                 self.thumb_grab = None;
+                if self.mini_grab.take().is_some() {
+                    cx.set_needs_display_in(self.minimap_rect());
+                }
                 true
             }
             Event::MouseMoved { pos } => {
                 self.mouse = Some(*pos);
+                if self.minimap {
+                    let (top, h) = self.mini_slider();
+                    let over =
+                        contains(&self.minimap_rect(), *pos) && pos.1 >= top && pos.1 < top + h;
+                    if over != self.mini_hover {
+                        self.mini_hover = over;
+                        cx.set_needs_display_in(self.minimap_rect());
+                    }
+                }
                 // Hover docs: a new word starts the rest timer.
-                let word = (pos.0 >= self.text_x())
+                let word = (pos.0 >= self.text_x() && contains(&self.text_rect(), *pos))
                     .then(|| self.hit(pos.0, pos.1, cx.scale()))
                     .and_then(|at| self.word_at(at));
                 if word.as_ref() != self.hover_word.as_ref().map(|(w, _)| w) {
@@ -2439,6 +2683,79 @@ mod tests {
         let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
         let (top, h) = e.thumb(track);
         assert!((top + h / 2.0 - mid).abs() <= 1.0);
+    }
+
+    #[test]
+    #[ignore]
+    fn minimap_cost() {
+        let text: String = (0..100_000)
+            .map(|i| {
+                format!("    let value_{i} = compute(input, {i}) + other_thing(limit); // note\n")
+            })
+            .collect();
+        for on in [false, true] {
+            let mut tree = oxide_ui::kit::WidgetTree::new();
+            let id = tree.add(EditorView::new(
+                &text,
+                None,
+                Box::new(|line: &str| vec![(4..7.min(line.len()), Color::hex(0xcc7832))]),
+            ));
+            tree.set_root(id);
+            let mut ts = oxide_render::TextSystem::new();
+            let mut scene = oxide_render::Scene::new(2.0);
+            tree.layout((1400.0, 900.0), 2.0, &mut ts);
+            tree.get_mut::<EditorView>(id).unwrap().set_minimap(on);
+            scene.clear(2.0);
+            tree.paint(&mut scene, &mut ts);
+            let t = std::time::Instant::now();
+            for _ in 0..300 {
+                tree.scroll((400.0, 400.0), 0.0, 20.0, true);
+                tree.layout((1400.0, 900.0), 2.0, &mut ts);
+                scene.clear(2.0);
+                tree.paint(&mut scene, &mut ts);
+            }
+            eprintln!(
+                "minimap {on}: {:.3} ms per scroll frame",
+                t.elapsed().as_secs_f64() * 1000.0 / 300.0
+            );
+        }
+    }
+
+    /// The minimap (D-147): blocks are runs of non-blank characters of
+    /// one colour; it takes a column from the text; its slider drags.
+    #[test]
+    fn the_minimap() {
+        use winit::event::MouseButton;
+        let red = Color::hex(0xff0000);
+        let runs = EditorView::mini_runs_of("  let x = 1;", &[(2..5, SpanStyle::from(red))]);
+        assert_eq!(
+            runs.iter().map(|r| (r.0, r.1)).collect::<Vec<_>>(),
+            [(2, 3), (6, 1), (8, 1), (10, 2)]
+        );
+        assert_eq!(runs[0].2, red);
+        let text: String = (0..2000).map(|i| format!("line {i}\n")).collect();
+        let (mut tree, id) = in_tree(&text);
+        let e = tree.get_mut::<EditorView>(id).unwrap();
+        let wide = e.text_rect().w;
+        e.set_minimap(true);
+        assert_eq!(e.text_rect().w, wide - MINIMAP_W);
+        let m = e.minimap_rect();
+        let (top, _) = e.mini_slider();
+        assert_eq!(top, m.y, "at the top");
+        // Drag the slider 100 px: the view follows; it stays under the mouse.
+        let x = m.x + m.w / 2.0;
+        tree.mouse_down((x, top + 4.0), MouseButton::Left, 1);
+        tree.mouse_moved((x, top + 104.0));
+        tree.mouse_up((x, top + 104.0), MouseButton::Left);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert!(e.scroll_y > 0.0);
+        let (moved, _) = e.mini_slider();
+        assert!((moved - (top + 100.0)).abs() <= 1.0, "{moved}");
+        assert_eq!(e.buffer.caret(), 0, "the caret stays");
+        // The minimap scrolls too, so the last line shows at the end.
+        e.scroll_by(0.0, 1e9);
+        let last = m.y + e.buffer.line_count() as f32 * MINI_LINE - e.mini_scroll();
+        assert!((last - (m.y + m.h)).abs() < 0.5, "{last}");
     }
 
     #[test]
