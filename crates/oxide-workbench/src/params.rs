@@ -9,6 +9,7 @@
 
 use oxide_editor::EditorView;
 use oxide_lsp::Signature;
+use oxide_render::Rect;
 use oxide_ui::kit::widgets::{CodeStyler, DocPopup, doc_popup};
 use oxide_ui::kit::{Placement, WidgetId, WidgetTree};
 
@@ -18,6 +19,9 @@ use crate::analysis::Analysis;
 pub struct ParamInfo {
     /// The popup, its editor, and what it shows.
     open: Option<(WidgetId, WidgetId, String)>,
+    /// Where the open popup is anchored: it stays put while the caret
+    /// moves along the same line (typing arguments), as in IntelliJ.
+    anchor: Rect,
     /// ⌘P asked for this editor.
     explicit: Option<WidgetId>,
     /// A completion inserted a call in this editor: ask as if `(` was
@@ -138,7 +142,11 @@ impl ParamInfo {
             return None; // unchanged
         }
         let e = tree.get_mut_quiet::<EditorView>(editor)?;
-        let anchor = e.char_rect(e.buffer.caret());
+        let mut anchor = e.char_rect(e.buffer.caret());
+        if self.open.as_ref().is_some_and(|(_, e, _)| *e == editor) && self.anchor.y == anchor.y {
+            anchor = self.anchor;
+        }
+        self.anchor = anchor;
         self.close(tree);
         let language = analysis.language_of(editor).unwrap_or_default().to_string();
         let popup = doc_popup::show_with(

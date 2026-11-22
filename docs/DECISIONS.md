@@ -1482,6 +1482,14 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Asked by Chris.** Signatures are coloured by the document's grammar through the same `CodeStyler` the documentation popups use, so the popup names no language. The current parameter keeps its colours at full strength and is bold. The rest keeps its colours too, faded 55% toward the popup's background, so the current parameter still stands out. Muting everything to grey (D-093) would have lost the colours.
 - **The label is parsed on its own** (e.g. `fn insert(&mut self, index: usize, element: u8)`, no body). Error recovery still colours keywords, names and types in the snapshot. A language whose grammar does worse on bare signatures would show plain text there.
 - **Verified:** a unit test (spans are split at the parameter's edges, the current one is bold and unfaded, the rest faded, and the spans cover the text without gaps), and a headless snapshot of `names.insert(0, ` with `element: u8` current.
+- **Then tested live** with real keystrokes at typing speed. All work:
+  - typing `names.insert(0`, then `, 5`;
+  - ← back into the first argument;
+  - closing the call with `);` (it closes);
+  - accepting `from_utf8` from completion (it opens on `vec`);
+  - Escape, then ⌘P.
+
+  One fix came out of it: the popup slid right with every argument typed, because it was anchored to the caret. It now keeps its anchor while it stays open on the same line, as IntelliJ's does; a scroll or a new line re-anchors it.
 
 ## Open Phase 0 items
 
