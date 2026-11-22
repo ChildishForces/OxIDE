@@ -198,6 +198,15 @@ Editors show a minimap between the text and the scrollbar, with a hairline on it
 - **Colours** are cached per line text (a line's colours follow its text) and pulled in batches of the lines not seen yet; a parse or semantic tokens landing clears the cache (`EditorView::styles_changed`).
 - **Damage:** the minimap is its own column (beside the track), repainted on scrolling and on edits; it never rides a blit.
 
+## Git (ADR 0007, D-151 to D-153)
+
+`oxide-git` reads the repository with gitoxide and writes through the user's `git`; the workbench's `git.rs` runs reads on a `git-reader` thread and each write on a thread of its own, applying results on the UI thread.
+
+- **Status** refreshes on every file-watcher batch, including changes to Git's own `HEAD`, index and refs (the watcher reports those though it leaves `.git` out otherwise), so commits and branch switches made in the terminal show up. File names take IntelliJ's status colours (Darcula's: modified blue `#6897BB`, added green `#629755`, untracked red `#D1675A`, conflicted `#D5756C`) in the Project tree (`TreeView::set_colors`) and the editor tabs (`TabItem::color`).
+- **Change markers:** each open file is diffed against its text at `HEAD` whenever its text changes (on the reader, from a rope clone; the `HEAD` text is cached until `HEAD` moves), and the hunks become gutter markers (`EditorView::set_change_markers`) for that version of the text only: a 3 px bar at the gutter's right edge, green for added lines, blue for modified, a grey mark between lines for deleted ones. Markers below an edit move with it until the next diff. Clicking one shows IntelliJ's popup: Rollback (the lines go back to `HEAD`'s, as one undo step) and Show Diff, then the lines as they were.
+- **Diff viewer** (Git ▸ Show Diff, or from a change's popup): a tab with `HEAD` on the left (read-only, syntax-coloured for files under 5,000 lines) and a live view of the document on the right (editable; edits are the document's). Changed lines are tinted, the words that changed in modified lines brighter (`oxide_git::word_changes`), and a divider joins each change across the two sides. Scrolling either side scrolls the other through the hunks (`diff::map_line`), so changes stay level; the diff updates as you type.
+- **Git menu:** Show Diff, Fetch, Pull, Push (⌘⇧K). Operations report git's last line (or its error) in the status bar, and status refreshes after each.
+
 ## Mouse cursor in the editor
 
 Dragging the scrollbar's thumb scrolls (it follows the mouse from where it was grabbed); a press elsewhere in the track centres the thumb there (D-146).

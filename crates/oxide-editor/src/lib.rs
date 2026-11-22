@@ -60,6 +60,29 @@ const MINI_SLIDER_HOVER: Color = Color::rgba(1.0, 1.0, 1.0, 0.1);
 /// A line's blocks in the minimap: (first column, columns, colour).
 type MiniRuns = std::rc::Rc<Vec<(u16, u16, Color)>>;
 
+/// A changed range of lines against version control (D-152), marked in the
+/// gutter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChangeMarker {
+    /// The lines now (empty for a deletion: before `lines.start`).
+    pub lines: Range<usize>,
+    pub kind: ChangeKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChangeKind {
+    Added,
+    Modified,
+    Deleted,
+}
+
+/// Change marker colours (IntelliJ's New UI dark gutter).
+const CHANGE_ADDED: Color = Color::hex(0x549159);
+const CHANGE_MODIFIED: Color = Color::hex(0x375fad);
+const CHANGE_DELETED: Color = Color::hex(0x868a91);
+/// The change bar's width, at the gutter's right edge.
+const CHANGE_W: f32 = 3.0;
+
 /// A problem to underline. Positions are byte offsets within the line.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EditorDiagnostic {
@@ -147,6 +170,14 @@ pub struct EditorView {
     /// yet taken by the owner.
     markers: Vec<(usize, oxide_render::Icon)>,
     marker_clicks: Vec<usize>,
+    /// Lines changed against version control (D-152), and the ones
+    /// clicked (by index) for the owner.
+    changes: Vec<ChangeMarker>,
+    change_clicks: Vec<usize>,
+    /// Backgrounds for a diff (D-153): whole lines (an empty range is a
+    /// line between rows), and character ranges within them.
+    line_bgs: Vec<(Range<usize>, Color)>,
+    char_bgs: Vec<(Range<usize>, Color)>,
     style: TextStyle,
     pub scroll_y: f32,
     pub scroll_x: f32,
@@ -332,6 +363,84 @@ impl EditorView {
             .collect()
     }
 
+    /// Lines changed against version control (D-152). Returns what to
+    /// repaint: the change column on the rows either set covers.
+    pub fn set_change_markers(&mut self, changes: Vec<ChangeMarker>) -> Vec<Rect> {
+        if changes == self.changes {
+            return Vec::new();
+        }
+        let rects = self
+            .changes
+            .iter()
+            .chain(&changes)
+            .map(|c| self.change_column(c))
+            .filter(|r| r.h > 0.0)
+            .collect();
+        self.changes = changes;
+        rects
+    }
+
+    /// Scroll to `y` (logical px; clamped, snapped to device pixels), for
+    /// an owner keeping views level (a diff's panes). Repaint the editor
+    /// after.
+    pub fn set_scroll_y(&mut self, y: f32) {
+        self.momentum.velocity = 0.0;
+        self.scroll_y = self.snap(y.clamp(0.0, self.max_scroll_y()));
+    }
+
+    /// A diff's backgrounds (D-153): `lines` (an empty range draws a line
+    /// above its start) and `chars` (char ranges, e.g. the words that
+    /// changed). Repaint the editor after.
+    pub fn set_backgrounds(
+        &mut self,
+        lines: Vec<(Range<usize>, Color)>,
+        chars: Vec<(Range<usize>, Color)>,
+    ) -> bool {
+        if lines == self.line_bgs && chars == self.char_bgs {
+            return false;
+        }
+        self.line_bgs = lines;
+        self.char_bgs = chars;
+        true
+    }
+
+    pub fn change_markers(&self) -> &[ChangeMarker] {
+        &self.changes
+    }
+
+    /// The change markers clicked since the last call (indices).
+    pub fn take_change_clicks(&mut self) -> Vec<usize> {
+        std::mem::take(&mut self.change_clicks)
+    }
+
+    /// A change's mark in the gutter (window px): a bar beside its lines,
+    /// or a small mark between lines for a deletion.
+    pub fn change_rect(&self, c: &ChangeMarker) -> Rect {
+        let x = self.bounds.x + self.gutter_width() - CHANGE_W - 1.0;
+        let y = self.bounds.y + c.lines.start as f32 * LINE_HEIGHT - self.scroll_y;
+        if c.lines.is_empty() {
+            Rect::new(x, y - 3.0, CHANGE_W + 1.0, 6.0)
+        } else {
+            Rect::new(x, y, CHANGE_W, c.lines.len() as f32 * LINE_HEIGHT)
+        }
+    }
+
+    /// The change marker under `pos`, if any (a little wider than its bar,
+    /// to be easy to hit).
+    fn change_at(&self, pos: (f32, f32)) -> Option<usize> {
+        self.changes.iter().position(|c| {
+            let r = self.change_rect(c);
+            contains(&Rect::new(r.x - 3.0, r.y, r.w + 4.0, r.h), pos)
+        })
+    }
+
+    /// The change column where a change's mark is, to repaint (wide
+    /// enough to cover a deletion's mark, kept inside the view).
+    fn change_column(&self, c: &ChangeMarker) -> Rect {
+        let r = self.change_rect(c);
+        Rect::new(r.x - 1.0, r.y - 1.0, r.w + 2.0, r.h + 2.0).intersect(&self.content_rect())
+    }
+
     /// The gutter icons clicked since the last call: their lines.
     pub fn take_marker_clicks(&mut self) -> Vec<usize> {
         std::mem::take(&mut self.marker_clicks)
@@ -356,6 +465,7 @@ impl EditorView {
             .markers
             .iter()
             .any(|(l, _)| contains(&self.marker_rect(*l), pos))
+            || self.change_at(pos).is_some()
         {
             CursorIcon::Pointer
         } else if contains(&self.text_rect(), pos) {
@@ -417,6 +527,10 @@ impl EditorView {
             scopes: None,
             markers: Vec::new(),
             marker_clicks: Vec::new(),
+            changes: Vec::new(),
+            change_clicks: Vec::new(),
+            line_bgs: Vec::new(),
+            char_bgs: Vec::new(),
             sticky_drawn: Vec::new(),
             center_caret: false,
             link: None,
@@ -1319,6 +1433,13 @@ impl EditorView {
                     d.line = (d.line as isize + delta).max(0) as usize;
                 }
             }
+            // So do change markers, until the next diff (D-152).
+            for c in &mut self.changes {
+                if c.lines.start >= first_shift {
+                    let s = (c.lines.start as isize + delta).max(0) as usize;
+                    c.lines = s..s + c.lines.len();
+                }
+            }
             // Syntax spans move with their lines too, so shifted rows keep
             // matching and the blit below stays valid.
             let shifted: HashMap<usize, Vec<(Range<usize>, SpanStyle)>> = self
@@ -1901,6 +2022,22 @@ impl Widget for EditorView {
             });
             let nx = bounds.x + gutter - NUMBER_RIGHT - num.width / s;
             cx.text.paint_line(cx.scene, num, (nx, y));
+            // Its change marker (D-152): a bar in the gutter's last column.
+            for c in self.changes.iter().filter(|c| c.lines.contains(&line)) {
+                let r = self.change_rect(c);
+                let color = match c.kind {
+                    ChangeKind::Added => CHANGE_ADDED,
+                    _ => CHANGE_MODIFIED,
+                };
+                cx.scene
+                    .quad(Quad::fill(Rect::new(r.x, y, r.w, LINE_HEIGHT), color));
+            }
+            for c in self.changes.iter().filter(|c| {
+                c.lines.is_empty() && (c.lines.start == line || c.lines.start == line + 1)
+            }) {
+                let r = self.change_rect(c);
+                cx.scene.quad(Quad::fill(r, CHANGE_DELETED).rounded(1.0));
+            }
             // A gutter icon (a run marker), after the number.
             if let Some((_, icon)) = self.markers.iter().find(|(l, _)| *l == line) {
                 let icon = icon.clone();
@@ -1923,6 +2060,36 @@ impl Widget for EditorView {
             let tp = |b: usize| disp.text_pos(b);
             let ep = |b: usize| disp.end_pos(b);
             let cp = |b: usize| disp.caret_pos(b);
+
+            // A diff's backgrounds (D-153), under everything else.
+            for (r, color) in &self.line_bgs {
+                if r.contains(&line) {
+                    cx.scene.quad(Quad::fill(
+                        Rect::new(text_clip.x, y, text_clip.w, LINE_HEIGHT),
+                        *color,
+                    ));
+                } else if r.is_empty() && (r.start == line || r.start == line + 1) {
+                    let ly = if r.start == line { y } else { y + LINE_HEIGHT } - 1.0;
+                    cx.scene.quad(Quad::fill(
+                        Rect::new(text_clip.x, ly, text_clip.w, 2.0),
+                        *color,
+                    ));
+                }
+            }
+            for (r, color) in &self.char_bgs {
+                let line_end = line_start + line_len;
+                if r.end <= line_start || r.start > line_end {
+                    continue;
+                }
+                let c0 = r.start.saturating_sub(line_start).min(line_len);
+                let c1 = r.end.saturating_sub(line_start).min(line_len);
+                let x0 = shaped_plain.x_for_byte(tp(self.buffer.line_col_to_byte(line, c0))) / s;
+                let x1 = shaped_plain.x_for_byte(ep(self.buffer.line_col_to_byte(line, c1))) / s;
+                cx.scene.quad(Quad::fill(
+                    Rect::new(text_x + x0, y, (x1 - x0).max(1.0), LINE_HEIGHT),
+                    *color,
+                ));
+            }
 
             // Find matches, under the selection and text.
             if !self.search.is_empty() {
@@ -2249,6 +2416,17 @@ impl Widget for EditorView {
                 };
                 self.thumb_grab = Some(grab);
                 self.drag_thumb(pos.1);
+                true
+            }
+            // A change marker: the owner shows the change (D-152).
+            Event::MouseDown { pos, .. }
+                if self.sticky_at(*pos).is_none() && self.change_at(*pos).is_some() =>
+            {
+                if let Some(i) = self.change_at(*pos) {
+                    self.change_clicks.push(i);
+                    let r = self.change_column(&self.changes[i]);
+                    cx.set_needs_display_in(r);
+                }
                 true
             }
             Event::MouseDown { pos, .. }

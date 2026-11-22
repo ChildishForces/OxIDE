@@ -195,6 +195,11 @@ impl Repo {
         oxide_text::decode(&obj.data).ok().map(|(t, _)| t)
     }
 
+    /// `HEAD`'s commit id, if there are commits.
+    pub fn head_id(&self) -> Option<String> {
+        self.local().head_id().ok().map(|id| id.to_string())
+    }
+
     pub fn branches(&self) -> Result<Branches, String> {
         let repo = self.local();
         let current = repo

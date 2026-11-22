@@ -2062,6 +2062,23 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Dependencies:** gix 0.90 without default features (`status`, `blame`, `revision`, `blob-diff`, `dirwalk`, `index`, `excludes`, `attributes`, `sha1`); 165 crates, no `-sys` crates (zlib is `zlib-rs`). imara-diff 0.2. All MIT or Apache-2.0.
 - **Verified:** unit tests against real temporary repositories (status kinds, `HEAD` text with CRLF normalised, log, blame, branches; committing two of three changed files, rollback restoring CRLF content, creating and switching branches).
 
+### D-152 · Git in the editor: change markers, status colours, rollback, fetch/pull/push
+- **What:** the first part of ADR 0007's milestone. `docs/workbench.md` (Git) has the behaviour.
+- **Threading:** one `git-reader` thread for status, `HEAD` texts and diffs. It coalesces what's queued: status once, then only the latest diff per editor. Diffs are sent a rope clone, not a copied string. The `HEAD` text cache clears when `HEAD`'s id changes. Each write (`git` process) runs on a thread of its own. Results apply only to the text version they were computed for.
+- **Noticing outside changes:** the file watcher now makes a batch when `.git/HEAD`, the index or refs change, though `.git` stays excluded otherwise; any batch refreshes status.
+- **Colours:** Darcula's `FileStatus` colours (I couldn't confirm the New UI's exact values, so these are IntelliJ's older ones); change bars green `#549159`, blue `#375FAD`, grey `#868A91` (approximations of the New UI gutter).
+- **gix needed its `parallel` feature** for the repository to be shareable across threads; still pure Rust (171 crates).
+- **Verified:** unit tests (hunks carry the text they replaced; Git state paths; the gix and CLI tests of D-151); editor-spike: 3 new steps (markers appearing, moved by a new line above them, cleared), 0 differing pixels; snapshots of a fixture copy made into a repository with a modified file and an untracked one: blue and green bars and a deletion mark, the untracked file red in the tree, the tab blue.
+- **Not yet:** folders coloured by their contents (IntelliJ doesn't by default either); a progress bar for push and pull (they show in the status bar when done); conflicts' own UI.
+
+### D-153 · Diff viewer, side by side
+- **What:** ADR 0007's diff viewer. The right side is a shared view of the document (`EditorView::share`), so it's editable and stays in step. The left is `HEAD`'s text, read-only, coloured with the syntax layer's code styler (files under 5,000 lines, the size parsed synchronously on opening). New editor API: `set_backgrounds` (line tints, and boundary lines for changes on the other side) and `set_scroll_y`.
+- **Divider:** IntelliJ's curved bands joining each change, drawn as one-pixel columns eased with smoothstep, since quads are the renderer's only shape. It repaints (a 30 px column) when either side scrolls or moves.
+- **Kept level:** scrolling one side sets the other through the hunks; that programmatic scroll repaints the other pane whole rather than blitting it, because there's no event to blit from. Revisit if diffs of long files scroll slowly.
+- **A diff is a tab** whose document path is the file's with the name `Diff: name`. Nothing on disk has that path, so saving, watching and restoring tabs pass over it.
+- **Verified:** unit tests (lines mapped across insertions and deletions both ways; word highlights on a modified line); a snapshot of a diff with a deletion, a modification and an addition, the bands joining them.
+- **Not yet:** diffs between two commits (the Log will need them); next/previous change keys; a unified view.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

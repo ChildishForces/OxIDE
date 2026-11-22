@@ -38,6 +38,9 @@ pub struct EditorArea {
     pub requests: Rc<RefCell<Vec<TabRequest>>>,
     /// Profiles' file icons, for the tabs (before the generic ones).
     pub icons: Rc<Vec<crate::language::FileIcon>>,
+    /// Title colours by file (their Git status, D-152), shared by every
+    /// group.
+    pub colors: Rc<RefCell<std::collections::HashMap<PathBuf, oxide_render::Color>>>,
 }
 
 fn fill_column() -> Style {
@@ -107,6 +110,7 @@ impl EditorArea {
             selected: None,
             requests,
             icons: Rc::default(),
+            colors: Rc::default(),
         }
     }
 
@@ -148,6 +152,21 @@ impl EditorArea {
         self.docs.push(Document {
             path: path.to_path_buf(),
             editor,
+        });
+        let i = self.docs.len() - 1;
+        self.refresh_tabs(tree);
+        self.select(tree, i);
+        i
+    }
+
+    /// Add `widget` (built elsewhere, e.g. a diff) as a tab titled by
+    /// `path`'s file name, and select it. Returns its index.
+    pub fn add_widget(&mut self, tree: &mut WidgetTree, path: &Path, widget: WidgetId) -> usize {
+        let n = tree.children(self.deck).len();
+        tree.insert_at(self.deck, n, widget);
+        self.docs.push(Document {
+            path: path.to_path_buf(),
+            editor: widget,
         });
         let i = self.docs.len() - 1;
         self.refresh_tabs(tree);
@@ -263,6 +282,7 @@ impl EditorArea {
                     modified,
                     icon: Some(icon),
                     working: false,
+                    color: self.colors.borrow().get(&d.path).copied(),
                 }
             })
             .collect()

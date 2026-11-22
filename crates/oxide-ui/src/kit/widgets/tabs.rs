@@ -56,6 +56,8 @@ pub struct TabItem {
     pub icon: Option<oxide_render::Icon>,
     /// Something is running for it: a spinner before the close button.
     pub working: bool,
+    /// The title's colour, if not the default (a file's VCS status).
+    pub color: Option<oxide_render::Color>,
 }
 
 /// Called with the tab index.
@@ -318,7 +320,8 @@ impl TabBar {
             let line = match &self.shaped[i] {
                 Some((s, l)) if *s == scale => l.clone(),
                 _ => {
-                    let l = text.shape_line(&tab.title, &[], theme::UI_TEXT, &style, scale);
+                    let color = tab.color.unwrap_or(theme::UI_TEXT);
+                    let l = text.shape_line(&tab.title, &[], color, &style, scale);
                     self.shaped[i] = Some((scale, l.clone()));
                     l
                 }

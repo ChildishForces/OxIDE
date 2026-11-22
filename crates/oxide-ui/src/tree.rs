@@ -248,6 +248,9 @@ pub struct TreeView {
     icon_for: Option<IconFor>,
     /// The root's path as shown after its name (`~/…`).
     root_path: String,
+    /// Name colours by path relative to the root (`src/main.rs`), e.g. a
+    /// file's VCS status.
+    colors: HashMap<String, oxide_render::Color>,
 }
 
 /// `path` for display: the home folder as `~`.
@@ -304,6 +307,7 @@ impl TreeView {
             pending_open: None,
             icon_for: None,
             root_path: String::new(),
+            colors: HashMap::new(),
         };
         view.root_path = shown_path(&view.tree.root);
         view.rows = view.visible_descendants(0);
@@ -331,6 +335,17 @@ impl TreeView {
         } else {
             crate::icons::for_file(&node.name).clone()
         }
+    }
+
+    /// Colour names by their path relative to the root (`src/main.rs`).
+    /// Returns whether anything changed (repaint the view then).
+    pub fn set_colors(&mut self, colors: HashMap<String, oxide_render::Color>) -> bool {
+        if colors == self.colors {
+            return false;
+        }
+        self.colors = colors;
+        self.labels.clear();
+        true
     }
 
     /// Open files with Enter or a double-click: `f` gets the absolute path.
@@ -861,8 +876,15 @@ impl Widget for TreeView {
                     cx.text
                         .shape_line_styled(&text, &spans, theme::UI_TEXT, style, s)
                 } else {
-                    cx.text
-                        .shape_line(&node.name, &[], theme::UI_TEXT, style, s)
+                    let color = if self.colors.is_empty() {
+                        theme::UI_TEXT
+                    } else {
+                        *self
+                            .colors
+                            .get(&self.tree.path(id))
+                            .unwrap_or(&theme::UI_TEXT)
+                    };
+                    cx.text.shape_line(&node.name, &[], color, style, s)
                 }
             });
             let lx = x + LABEL_X;

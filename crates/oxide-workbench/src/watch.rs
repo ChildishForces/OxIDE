@@ -32,6 +32,22 @@ pub struct Batch {
     pub rescan: Option<(FileTree, Vec<String>)>,
 }
 
+/// Is `path` Git's state for the repository at `root` (its `HEAD`,
+/// index or refs)?
+fn is_git_state(root: &Path, path: &Path) -> bool {
+    let Ok(rel) = path.strip_prefix(root.join(".git")) else {
+        return false;
+    };
+    let first = rel
+        .components()
+        .next()
+        .map(|c| c.as_os_str().to_string_lossy());
+    matches!(
+        first.as_deref(),
+        Some("HEAD" | "index" | "refs" | "packed-refs" | "FETCH_HEAD" | "ORIG_HEAD" | "MERGE_HEAD")
+    )
+}
+
 pub struct Watch {
     /// Dropping it stops watching (and ends the debounce thread).
     _watcher: notify::RecommendedWatcher,
@@ -58,6 +74,7 @@ impl Watch {
                 while let Ok(first) = raw.recv() {
                     let mut paths = Vec::new();
                     let mut structural = false;
+                    let mut vcs = false;
                     let mut take = |e: notify::Result<notify::Event>| {
                         let Ok(e) = e else {
                             // Events were lost (e.g. an overflow): rescan.
@@ -67,6 +84,11 @@ impl Watch {
                         if matches!(e.kind, EventKind::Access(_)) {
                             return;
                         }
+                        // Git's own state (`HEAD`, the index, a ref: a
+                        // commit or a branch switch, perhaps from a
+                        // terminal; D-152) makes a batch, though `.git` is
+                        // otherwise left out.
+                        vcs |= e.paths.iter().any(|p| is_git_state(&root, p));
                         let kept: Vec<PathBuf> = e
                             .paths
                             .into_iter()
@@ -92,7 +114,7 @@ impl Watch {
                             Err(RecvTimeoutError::Disconnected) => return,
                         }
                     }
-                    if paths.is_empty() && !structural {
+                    if paths.is_empty() && !structural && !vcs {
                         continue;
                     }
                     paths.sort();
@@ -205,6 +227,16 @@ mod tests {
         }
         assert_eq!(splice("fn a() {}", "fn ab() {}"), (4..4, "b".into()));
         assert_eq!(splice("same", "same"), (4..4, String::new()));
+    }
+
+    #[test]
+    fn git_state_is_noticed() {
+        let root = Path::new("/p");
+        assert!(is_git_state(root, Path::new("/p/.git/HEAD")));
+        assert!(is_git_state(root, Path::new("/p/.git/refs/heads/main")));
+        assert!(is_git_state(root, Path::new("/p/.git/index")));
+        assert!(!is_git_state(root, Path::new("/p/.git/objects/ab/cd")));
+        assert!(!is_git_state(root, Path::new("/p/src/HEAD")));
     }
 
     #[test]

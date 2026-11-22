@@ -21,9 +21,11 @@ mod analysis;
 mod background;
 mod breadcrumbs;
 mod completion;
+mod diff;
 mod editors;
 mod find;
 mod find_in_files;
+mod git;
 mod hover;
 mod intentions;
 pub mod language;
@@ -88,6 +90,12 @@ pub mod workbench_actions {
     pub const TOGGLE_MINIMAP: Action = Action::new("editor.toggleMinimap");
     /// IntelliJ `GotoLine`, Navigate ▸ Line/Column… (⌘L).
     pub const GOTO_LINE: Action = Action::new("editor.gotoLine");
+    /// Git ▸ Show Diff: the active file against `HEAD` (D-153).
+    pub const GIT_SHOW_DIFF: Action = Action::new("git.showDiff");
+    /// Git ▸ Fetch, Pull, Push… (IntelliJ's ⌘⇧K; D-152).
+    pub const GIT_FETCH: Action = Action::new("git.fetch");
+    pub const GIT_PULL: Action = Action::new("git.pull");
+    pub const GIT_PUSH: Action = Action::new("git.push");
 }
 use workbench_actions::*;
 
@@ -279,6 +287,13 @@ pub struct Workbench {
     /// The Run tool window, and profiles' run markers with each editor's
     /// (for its text version) (D-142).
     run: run::Run,
+    /// The project's Git repository (ADR 0007, D-152).
+    git: git::Git,
+    hunk_popup: git::HunkPopup,
+    /// Open diffs (D-153), and the ones waiting for their old text: (path,
+    /// the revision it's from, the title for the old side).
+    diffs: Vec<diff::DiffTab>,
+    diff_wanted: Vec<(PathBuf, Option<String>, String)>,
     run_markers: Vec<(Vec<&'static str>, profile::RunMarkers)>,
     markers: std::collections::HashMap<WidgetId, (u64, Vec<profile::RunMarker>)>,
     /// The find bar (D-115).
@@ -523,6 +538,7 @@ impl Workbench {
         let terminal = terminal::Terminal::default();
         tool_windows.push(terminal.tool_window());
         let run = run::Run::default();
+        let git = git::Git::new(&root_dir);
         tool_windows.push(run.tool_window());
         let mut registered = Vec::new();
         let stripe_clicked: Rc<std::cell::Cell<bool>> = Rc::default();
@@ -675,6 +691,10 @@ impl Workbench {
             problems,
             terminal,
             run,
+            git,
+            hunk_popup: git::HunkPopup::default(),
+            diffs: Vec::new(),
+            diff_wanted: Vec::new(),
             run_markers: Vec::new(),
             markers: std::collections::HashMap::new(),
             find: find::Find::default(),
@@ -1376,6 +1396,7 @@ impl Workbench {
         };
         let mut group = EditorArea::new(tree);
         group.icons = self.editors.icons.clone();
+        group.colors = self.editors.colors.clone();
         let at = tree
             .children(self.groups_box)
             .iter()
@@ -1618,6 +1639,8 @@ impl Workbench {
         }
         paths.sort();
         paths.dedup();
+        // Files or Git's own state changed: status again (D-152).
+        self.git.refresh();
         if let Some((files_tree, files)) = rescan {
             self.search.set_files(files);
             let mut files_tree = Some(files_tree);
@@ -1850,6 +1873,7 @@ impl Workbench {
             ),
             ("cmd+f2", run::STOP, "Stop"),
             ("cmd+l", GOTO_LINE, "Line/Column…"),
+            ("cmd+shift+k", GIT_PUSH, "Push…"),
             ("ctrl+right", NEXT_TAB, "Select Next Tab"),
             ("cmd+shift+]", NEXT_TAB, "Select Next Tab"),
             ("ctrl+left", PREVIOUS_TAB, "Select Previous Tab"),
@@ -1865,8 +1889,15 @@ impl Workbench {
                 registry.register_owned(action, title.to_string());
             }
         }
-        if registry.title(&TOGGLE_MINIMAP).is_none() {
-            registry.register_owned(TOGGLE_MINIMAP, "Minimap".to_string());
+        for (action, title) in [
+            (TOGGLE_MINIMAP, "Minimap"),
+            (GIT_SHOW_DIFF, "Show Diff"),
+            (GIT_FETCH, "Fetch"),
+            (GIT_PULL, "Pull"),
+        ] {
+            if registry.title(&action).is_none() {
+                registry.register_owned(action, title.to_string());
+            }
         }
         for (action, title, keys) in self.registered.iter().chain(&self.profile_actions) {
             if let Some(k) = keys
@@ -1897,6 +1928,27 @@ impl Workbench {
                             MenuItem::Action(run::RUN_CONTEXT),
                             MenuItem::Separator,
                             MenuItem::Action(run::STOP),
+                        ],
+                    ),
+                );
+            }
+            // A Git menu, after Run (D-152).
+            if !bar.menus.iter().any(|m| m.title == "Git") {
+                let at = bar
+                    .menus
+                    .iter()
+                    .position(|m| m.title == "Run")
+                    .map_or(bar.menus.len(), |i| i + 1);
+                bar.menus.insert(
+                    at,
+                    oxide_ui::kit::Menu::new(
+                        "Git",
+                        vec![
+                            MenuItem::Action(GIT_SHOW_DIFF),
+                            MenuItem::Separator,
+                            MenuItem::Action(GIT_FETCH),
+                            MenuItem::Action(GIT_PULL),
+                            MenuItem::Action(GIT_PUSH),
                         ],
                     ),
                 );
@@ -2358,6 +2410,204 @@ impl Workbench {
         }
     }
 
+    /// Git (D-152): results from the reader, each open file's change
+    /// markers, status colours, clicks on markers and their popups.
+    fn run_git(&mut self, tree: &mut WidgetTree) {
+        for done in self.git.poll(self.waker.as_ref()) {
+            match done {
+                git::Done::Status(Ok(_), _) => self.apply_git_colors(tree),
+                git::Done::Status(Err(e), _) => self.notice = Some(format!("Git: {e}")),
+                git::Done::Diff {
+                    editor,
+                    version,
+                    hunks,
+                } => {
+                    if let Some(e) = tree.get_mut_quiet::<EditorView>(editor)
+                        && e.buffer.version() == version
+                    {
+                        let rects =
+                            e.set_change_markers(hunks.iter().map(|h| h.marker.clone()).collect());
+                        for r in rects {
+                            tree.invalidate(r);
+                        }
+                        self.git.hunks.insert(editor, hunks);
+                    }
+                }
+                git::Done::Text { path, rev, text } => {
+                    if let Some(i) = self
+                        .diff_wanted
+                        .iter()
+                        .position(|(p, r, _)| *p == path && *r == rev)
+                    {
+                        let (_, _, title) = self.diff_wanted.remove(i);
+                        self.open_diff(tree, &path, text.unwrap_or_default(), &title);
+                    }
+                }
+                git::Done::Op(title, result) => {
+                    self.notice = Some(match result {
+                        Ok(out) => {
+                            let last = out.lines().last().unwrap_or("").trim().to_string();
+                            if last.is_empty() {
+                                format!("{title}: done")
+                            } else {
+                                format!("{title}: {last}")
+                            }
+                        }
+                        Err(e) => format!(
+                            "{title} failed: {}",
+                            e.lines()
+                                .find(|l| !l.trim().is_empty())
+                                .unwrap_or("")
+                                .trim()
+                        ),
+                    });
+                }
+            }
+        }
+        // Open diffs: re-diff after edits, keep their sides level; forget
+        // closed ones.
+        let open: Vec<WidgetId> = self.all_docs().into_iter().map(|(e, _)| e).collect();
+        self.diffs.retain(|d| open.contains(&d.container));
+        self.git.retain(&open);
+        for d in &mut self.diffs {
+            d.sync(tree);
+        }
+        if self.git.repo.is_none() {
+            return;
+        }
+        for (editor, path) in self.all_docs() {
+            let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+                continue;
+            };
+            let version = e.buffer.version();
+            let rope = e.buffer.rope().clone();
+            self.git.diff(editor, &path, version, &rope);
+            // A change marker clicked: its popup.
+            let clicks = e.take_change_clicks();
+            if let Some(&i) = clicks.last()
+                && let Some(hunk) = self.git.hunks.get(&editor).and_then(|h| {
+                    h.iter()
+                        .find(|h| Some(&h.marker) == e.change_markers().get(i))
+                        .cloned()
+                })
+            {
+                let r = e.change_rect(&hunk.marker);
+                let anchor = oxide_render::Rect::new(r.x + 8.0, r.y, 0.0, r.h.max(1.0));
+                self.hunk_popup.show(tree, editor, hunk, anchor);
+            }
+        }
+        if let Some((editor, hunk, action)) = self.hunk_popup.take(tree) {
+            match action {
+                git::HunkAction::Rollback => {
+                    if let Some(e) = tree.get_mut_quiet::<EditorView>(editor) {
+                        let rope = e.buffer.rope().clone();
+                        let at = |l: usize| rope.line_to_char(l.min(rope.len_lines()));
+                        let range = at(hunk.marker.lines.start)..at(hunk.marker.lines.end);
+                        let rects = e.apply_edits_keeping_caret(vec![(range, hunk.old_text)]);
+                        for r in rects {
+                            tree.invalidate(r);
+                        }
+                    }
+                }
+                git::HunkAction::ShowDiff => {
+                    if let Some(path) = self.path_of(editor) {
+                        self.show_diff(tree, &path);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Show Diff (D-153): `path` against `HEAD`, in a tab, once its text
+    /// at `HEAD` arrives.
+    pub fn show_diff(&mut self, tree: &mut WidgetTree, path: &Path) {
+        let _ = tree;
+        if self.git.repo.is_none() {
+            self.notice = Some("Not in a Git repository".into());
+            return;
+        }
+        self.diff_wanted
+            .push((path.to_path_buf(), None, "HEAD (Read-only)".into()));
+        self.git.text(path, None);
+    }
+
+    /// A diff tab: `old` (titled `old_title`) against the document at
+    /// `path`, opened if it isn't.
+    fn open_diff(&mut self, tree: &mut WidgetTree, path: &Path, old: String, old_title: &str) {
+        let primary = match self.primaries.get(path).copied() {
+            Some(e) => e,
+            None => {
+                if let Err(e) = self.open(tree, path) {
+                    self.notice = Some(format!("Can't open {}: {e}", path.display()));
+                    return;
+                }
+                match self.primaries.get(path).copied().or_else(|| {
+                    self.all_docs()
+                        .into_iter()
+                        .find(|(_, p)| p == path)
+                        .map(|(e, _)| e)
+                }) {
+                    Some(e) => e,
+                    None => return,
+                }
+            }
+        };
+        let highlight = (self.highlighter_for)(path);
+        let Some(view) = tree
+            .get_mut_quiet::<EditorView>(primary)
+            .map(|e| e.share((self.highlighter_for)(path)))
+        else {
+            return;
+        };
+        let name = path
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let lines = old.lines().count();
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_string();
+        let styles = (lines < 5_000).then(|| (self.syntax.code_styler())(&ext, &old));
+        let tab = diff::DiffTab::new(tree, old, old_title, view, "Your version", highlight);
+        if let Some(rows) = styles
+            && !rows.is_empty()
+            && let Some(l) = tree.get_mut_quiet::<EditorView>(tab.left())
+        {
+            l.set_line_styles(Rc::new(diff::Precomputed(rows)));
+        }
+        let title = path.with_file_name(format!("Diff: {name}"));
+        let container = tab.container;
+        self.editors.add_widget(tree, &title, container);
+        self.diffs.push(tab);
+    }
+
+    /// Status colours on the Project tree's names and the editor tabs.
+    fn apply_git_colors(&mut self, tree: &mut WidgetTree) {
+        *self.editors.colors.borrow_mut() = self
+            .git
+            .status
+            .iter()
+            .map(|(p, k)| (p.clone(), git::status_color(*k)))
+            .collect();
+        let colors = self.git.tree_colors(&self.root_dir);
+        let bodies: Vec<WidgetId> = self
+            .areas
+            .iter()
+            .flat_map(|a| a.windows.iter().map(|w| w.1))
+            .flat_map(|content| tree.children(content).to_vec())
+            .collect();
+        for body in bodies {
+            if let Some(view) = tree.get_mut_quiet::<oxide_ui::tree::TreeView>(body)
+                && view.tree.root == self.root_dir
+                && view.set_colors(colors.clone())
+            {
+                let f = tree.frame(body);
+                tree.invalidate(f);
+            }
+        }
+    }
+
     /// Every editor shows the minimap, or none (D-147).
     fn sync_minimap(&mut self, tree: &mut WidgetTree) {
         for (editor, _) in self.all_docs() {
@@ -2595,6 +2845,17 @@ impl Workbench {
         } else if *action == TOGGLE_MINIMAP {
             self.minimap = !self.minimap;
             self.sync_minimap(tree);
+        } else if *action == GIT_SHOW_DIFF {
+            match self.editors.active().map(|d| d.path.clone()) {
+                Some(p) => self.show_diff(tree, &p),
+                None => self.notice = Some("No file to compare".into()),
+            }
+        } else if *action == GIT_FETCH {
+            self.git.run("Fetch", oxide_git::cli::fetch);
+        } else if *action == GIT_PULL {
+            self.git.run("Pull", oxide_git::cli::pull);
+        } else if *action == GIT_PUSH {
+            self.git.run("Push", oxide_git::cli::push);
         } else if *action == GOTO_LINE {
             self.show_goto_line(tree);
         } else if *action == run::RUN_CONTEXT {
@@ -2716,6 +2977,10 @@ impl WindowDelegate for Workbench {
             || [run::RUN, run::RUN_CONTEXT].contains(action)
             || (*action == GOTO_LINE && self.editors.active().is_some())
             || *action == TOGGLE_MINIMAP
+            || (self.git.repo.is_some() && [GIT_FETCH, GIT_PULL, GIT_PUSH].contains(action))
+            || (*action == GIT_SHOW_DIFF
+                && self.git.repo.is_some()
+                && self.editors.active().is_some())
             || (*action == run::STOP && self.run.running())
             || self.find_tool_window(action).is_some()
             || self.profile_actions.iter().any(|(a, _, _)| a == action)
@@ -2830,6 +3095,7 @@ impl WindowDelegate for Workbench {
         self.run_crumbs(tree);
         self.run_status(tree);
         self.sync_minimap(tree);
+        self.run_git(tree);
         // The find bar searches the shown editor of the group it's in.
         if self.find.is_open() {
             let editor = self.editors.active().map(|d| d.editor);

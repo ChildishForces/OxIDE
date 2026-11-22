@@ -1786,6 +1786,54 @@ mod verify {
             }),
         ));
 
+        // Git change markers (D-152): set on rows in view, moved down a
+        // row by a new line above them, then cleared.
+        steps.push((
+            "change markers appear",
+            Box::new(move |t: &mut WidgetTree| {
+                let e = t.get_mut_quiet::<EditorView>(editor).unwrap();
+                let first = e.visible_lines().start;
+                let rects = e.set_change_markers(vec![
+                    oxide_editor::ChangeMarker {
+                        lines: first + 3..first + 5,
+                        kind: oxide_editor::ChangeKind::Modified,
+                    },
+                    oxide_editor::ChangeMarker {
+                        lines: first + 8..first + 9,
+                        kind: oxide_editor::ChangeKind::Added,
+                    },
+                    oxide_editor::ChangeMarker {
+                        lines: first + 12..first + 12,
+                        kind: oxide_editor::ChangeKind::Deleted,
+                    },
+                ]);
+                for r in rects {
+                    t.invalidate(r);
+                }
+            }),
+        ));
+        let sx = syntax.clone();
+        steps.push((
+            "a new line above the markers",
+            Box::new(move |t: &mut WidgetTree| {
+                let e = t.get_mut_quiet::<EditorView>(editor).unwrap();
+                let first = e.visible_lines().start;
+                let at = e.buffer.line_col_to_char(first + 1, 0);
+                e.buffer.set_caret(at, false);
+                t.perform_action(&oxide_ui::kit::actions::INSERT_NEWLINE);
+                let doc = sx.borrow().clone().unwrap();
+                reparse(t, editor, &doc);
+            }),
+        ));
+        steps.push((
+            "change markers cleared",
+            Box::new(move |t: &mut WidgetTree| {
+                let e = t.get_mut_quiet::<EditorView>(editor).unwrap();
+                for r in e.set_change_markers(Vec::new()) {
+                    t.invalidate(r);
+                }
+            }),
+        ));
         // Tab characters (D-150): drawn to tab stops; the caret steps over
         // one a stop at a time.
         let sx = syntax.clone();

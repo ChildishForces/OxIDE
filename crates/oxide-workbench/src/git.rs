@@ -1,0 +1,491 @@
+//! Git in the workbench (ADR 0007, D-152): the project's repository,
+//! read on a worker thread, results applied on the UI thread.
+//!
+//! - **Status** (changed and untracked files, the branch) after file
+//!   changes and when Git's own state changes (a commit or a branch switch,
+//!   perhaps from the terminal; the watcher notices `.git/HEAD`, the index
+//!   and refs). File names in the Project tree and tabs take their status
+//!   colours.
+//! - **Changes in the editor:** each open file's text is diffed against
+//!   `HEAD` (on the worker, from a rope clone) whenever it changes; the
+//!   hunks become gutter markers, for that version of the text only.
+//! - **Operations** (commit, push, …) run `git` on threads of their own
+//!   and report back; status refreshes after each.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender, channel};
+
+use oxide_editor::{ChangeKind, ChangeMarker};
+use oxide_git::{Branches, FileStatus, LineChangeKind, Repo, StatusKind};
+use oxide_render::Color;
+use oxide_ui::Waker;
+use oxide_ui::kit::WidgetId;
+
+/// A hunk against `HEAD`, with the text it replaced (for showing and
+/// rolling back).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hunk {
+    pub marker: ChangeMarker,
+    /// The lines at `HEAD` (with their `\n`s), empty for an addition.
+    pub old_text: String,
+}
+
+/// Work for the reader thread.
+enum Job {
+    Status,
+    /// A file's text at `HEAD` (or at a commit), for a diff.
+    Text {
+        path: PathBuf,
+        rev: Option<String>,
+    },
+    Diff {
+        editor: WidgetId,
+        version: u64,
+        path: PathBuf,
+        text: ropey::Rope,
+    },
+}
+
+/// What comes back.
+pub enum Done {
+    Status(Result<Vec<FileStatus>, String>, Branches),
+    Diff {
+        editor: WidgetId,
+        version: u64,
+        hunks: Vec<Hunk>,
+    },
+    /// A file's text at `HEAD` (or `rev`), for a diff; `None` if it isn't
+    /// there.
+    Text {
+        path: PathBuf,
+        rev: Option<String>,
+        text: Option<String>,
+    },
+    /// An operation finished: its title and git's answer.
+    Op(String, Result<String, String>),
+}
+
+/// IntelliJ's file status colours (Darcula's `FileStatus` ones).
+pub fn status_color(kind: StatusKind) -> Color {
+    match kind {
+        StatusKind::Modified | StatusKind::Renamed => Color::hex(0x6897bb),
+        StatusKind::Added => Color::hex(0x629755),
+        StatusKind::Deleted => Color::hex(0x6c6c6c),
+        StatusKind::Untracked => Color::hex(0xd1675a),
+        StatusKind::Conflicted => Color::hex(0xd5756c),
+    }
+}
+
+/// The hunks of `text` against `head`.
+fn hunks(head: &str, text: &str) -> Vec<Hunk> {
+    let old_lines: Vec<&str> = head.split_inclusive('\n').collect();
+    oxide_git::line_changes(head, text)
+        .into_iter()
+        .map(|c| Hunk {
+            old_text: old_lines
+                .get(c.old.clone())
+                .map(|l| l.concat())
+                .unwrap_or_default(),
+            marker: ChangeMarker {
+                lines: c.new,
+                kind: match c.kind {
+                    LineChangeKind::Added => ChangeKind::Added,
+                    LineChangeKind::Modified => ChangeKind::Modified,
+                    LineChangeKind::Deleted => ChangeKind::Deleted,
+                },
+            },
+        })
+        .collect()
+}
+
+pub struct Git {
+    pub repo: Option<Repo>,
+    jobs: Option<Sender<Job>>,
+    done_tx: Sender<Done>,
+    done: Receiver<Done>,
+    waker: Option<Waker>,
+    /// Changed files, by absolute path.
+    pub status: HashMap<PathBuf, StatusKind>,
+    pub branches: Branches,
+    /// The text version each editor's markers were asked for.
+    asked: HashMap<WidgetId, u64>,
+    /// Each editor's hunks, as last applied.
+    pub hunks: HashMap<WidgetId, Vec<Hunk>>,
+    /// Operations running: their titles.
+    pub running: Vec<String>,
+}
+
+impl Git {
+    /// The repository `root` is in, if any.
+    pub fn new(root: &Path) -> Self {
+        let (done_tx, done) = channel();
+        Self {
+            repo: Repo::discover(root),
+            jobs: None,
+            done_tx,
+            done,
+            waker: None,
+            status: HashMap::new(),
+            branches: Branches::default(),
+            asked: HashMap::new(),
+            hunks: HashMap::new(),
+            running: Vec::new(),
+        }
+    }
+
+    /// Start the reader thread (on the first frame, with the waker).
+    fn start(&mut self, waker: &Waker) {
+        if self.jobs.is_some() {
+            return;
+        }
+        let Some(repo) = self.repo.clone() else {
+            return;
+        };
+        self.waker = Some(waker.clone());
+        let (tx, rx) = channel::<Job>();
+        let done = self.done_tx.clone();
+        let w = waker.clone();
+        std::thread::Builder::new()
+            .name("git-reader".into())
+            .spawn(move || {
+                let mut heads: HashMap<PathBuf, Option<String>> = HashMap::new();
+                let mut head_id = repo.head_id();
+                while let Ok(first) = rx.recv() {
+                    // Take everything queued: status once, the latest
+                    // diff per editor.
+                    let mut status = false;
+                    let mut diffs: Vec<Job> = Vec::new();
+                    let mut texts: Vec<(PathBuf, Option<String>)> = Vec::new();
+                    for job in std::iter::once(first).chain(rx.try_iter()) {
+                        match job {
+                            Job::Status => status = true,
+                            Job::Text { path, rev } => texts.push((path, rev)),
+                            Job::Diff { editor, .. } => {
+                                diffs.retain(
+                                    |d| !matches!(d, Job::Diff { editor: e, .. } if *e == editor),
+                                );
+                                diffs.push(job);
+                            }
+                        }
+                    }
+                    if status {
+                        let now = repo.head_id();
+                        if now != head_id {
+                            heads.clear();
+                            head_id = now;
+                        }
+                        let st = repo.status();
+                        let br = repo.branches().unwrap_or_default();
+                        if done.send(Done::Status(st, br)).is_err() {
+                            return;
+                        }
+                    }
+                    for (path, rev) in texts {
+                        let text = match &rev {
+                            Some(r) => repo.text_at(r, &path),
+                            None => repo.head_text(&path),
+                        };
+                        if done.send(Done::Text { path, rev, text }).is_err() {
+                            return;
+                        }
+                    }
+                    for job in diffs {
+                        let Job::Diff {
+                            editor,
+                            version,
+                            path,
+                            text,
+                        } = job
+                        else {
+                            continue;
+                        };
+                        let head = heads
+                            .entry(path.clone())
+                            .or_insert_with(|| repo.head_text(&path));
+                        let hunks = match head {
+                            Some(h) => hunks(h, &text.to_string()),
+                            None => Vec::new(),
+                        };
+                        if done
+                            .send(Done::Diff {
+                                editor,
+                                version,
+                                hunks,
+                            })
+                            .is_err()
+                        {
+                            return;
+                        }
+                    }
+                    w.wake();
+                }
+            })
+            .expect("spawn git-reader");
+        self.jobs = Some(tx);
+        self.refresh();
+    }
+
+    /// Ask for status again (and re-diff every editor: `HEAD` may have
+    /// moved).
+    pub fn refresh(&mut self) {
+        if let Some(tx) = &self.jobs {
+            let _ = tx.send(Job::Status);
+            self.asked.clear();
+        }
+    }
+
+    /// Ask for `editor`'s markers if its text changed since last asked.
+    pub fn diff(&mut self, editor: WidgetId, path: &Path, version: u64, text: &ropey::Rope) {
+        let Some(repo) = &self.repo else { return };
+        if !path.starts_with(repo.root()) || self.asked.get(&editor) == Some(&version) {
+            return;
+        }
+        if let Some(tx) = &self.jobs {
+            self.asked.insert(editor, version);
+            let _ = tx.send(Job::Diff {
+                editor,
+                version,
+                path: path.to_path_buf(),
+                text: text.clone(),
+            });
+        }
+    }
+
+    /// Ask for `path`'s text at `HEAD` (or `rev`); it comes back as
+    /// [`Done::Text`].
+    pub fn text(&mut self, path: &Path, rev: Option<String>) {
+        if let Some(tx) = &self.jobs {
+            let _ = tx.send(Job::Text {
+                path: path.to_path_buf(),
+                rev,
+            });
+        }
+    }
+
+    /// Forget editors that closed.
+    pub fn retain(&mut self, open: &[WidgetId]) {
+        self.asked.retain(|e, _| open.contains(e));
+        self.hunks.retain(|e, _| open.contains(e));
+    }
+
+    /// Run `op` (a `git` command) off the UI thread; `title` for the
+    /// background tasks indicator and the status bar.
+    pub fn run(
+        &mut self,
+        title: &str,
+        op: impl FnOnce(&Path) -> Result<String, String> + Send + 'static,
+    ) {
+        let Some(repo) = &self.repo else { return };
+        let root = repo.root().to_path_buf();
+        let done = self.done_tx.clone();
+        let waker = self.waker.clone();
+        let t = title.to_string();
+        self.running.push(t.clone());
+        std::thread::Builder::new()
+            .name("git-op".into())
+            .spawn(move || {
+                let result = op(&root);
+                let _ = done.send(Done::Op(t, result));
+                if let Some(w) = waker {
+                    w.wake();
+                }
+            })
+            .expect("spawn git-op");
+    }
+
+    /// Each frame: start (once there's a waker), and take what's done.
+    pub fn poll(&mut self, waker: Option<&Waker>) -> Vec<Done> {
+        if let Some(w) = waker {
+            self.start(w);
+        }
+        let done: Vec<Done> = self.done.try_iter().collect();
+        for d in &done {
+            match d {
+                Done::Status(Ok(files), branches) => {
+                    self.status = files.iter().map(|f| (f.path.clone(), f.kind)).collect();
+                    self.branches = branches.clone();
+                }
+                Done::Op(title, _) => {
+                    if let Some(i) = self.running.iter().position(|t| t == title) {
+                        self.running.remove(i);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if done.iter().any(|d| matches!(d, Done::Op(..))) {
+            self.refresh();
+        }
+        done
+    }
+
+    /// Name colours for the Project tree: by path relative to `root`.
+    pub fn tree_colors(&self, root: &Path) -> HashMap<String, Color> {
+        self.status
+            .iter()
+            .filter(|(_, k)| **k != StatusKind::Deleted)
+            .filter_map(|(p, k)| {
+                let rel = p.strip_prefix(root).ok()?;
+                let rel = rel
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                Some((rel, status_color(*k)))
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hunks_carry_the_text_they_replaced() {
+        let h = hunks("a\nb\nc\n", "a\nB\nc\nd\n");
+        assert_eq!(h.len(), 2);
+        assert_eq!(h[0].marker.lines, 1..2);
+        assert_eq!(h[0].marker.kind, ChangeKind::Modified);
+        assert_eq!(h[0].old_text, "b\n");
+        assert_eq!(h[1].marker.kind, ChangeKind::Added);
+        assert_eq!(h[1].old_text, "");
+        let gone = hunks("a\nb\n", "a\n");
+        assert_eq!(gone[0].marker.kind, ChangeKind::Deleted);
+        assert_eq!(gone[0].old_text, "b\n");
+    }
+}
+
+/// What a change marker's popup was asked to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HunkAction {
+    Rollback,
+    ShowDiff,
+}
+
+/// A change marker's popup (IntelliJ's): Rollback and Show Diff, then the
+/// lines as they were at `HEAD`.
+#[derive(Default)]
+pub struct HunkPopup {
+    open: Option<OpenHunk>,
+}
+
+type OpenHunk = (
+    WidgetId,
+    WidgetId,
+    Hunk,
+    std::rc::Rc<std::cell::Cell<Option<HunkAction>>>,
+);
+
+/// Lines of `HEAD` text shown at most.
+const SHOWN_LINES: usize = 15;
+
+impl HunkPopup {
+    pub fn show(
+        &mut self,
+        tree: &mut oxide_ui::kit::WidgetTree,
+        editor: WidgetId,
+        hunk: Hunk,
+        anchor: oxide_render::Rect,
+    ) {
+        use oxide_ui::kit::taffy::{FlexDirection, LengthPercentage, Style};
+        use oxide_ui::kit::widgets::{Button, Label, Panel, Popup};
+        use oxide_ui::kit::{OverlayOptions, Placement};
+        self.close(tree);
+        let popup = tree.show_overlay(
+            Popup { padding: 6.0 },
+            anchor,
+            OverlayOptions {
+                placement: Placement::Below,
+                ..Default::default()
+            },
+        );
+        let chosen: std::rc::Rc<std::cell::Cell<Option<HunkAction>>> = Default::default();
+        let gap = LengthPercentage::length(6.0);
+        let row = tree.add_child(
+            popup,
+            Panel::new(Style {
+                flex_direction: FlexDirection::Row,
+                gap: oxide_ui::kit::taffy::Size {
+                    width: gap,
+                    height: gap,
+                },
+                ..Default::default()
+            }),
+        );
+        for (title, action) in [
+            ("Rollback", HunkAction::Rollback),
+            ("Show Diff", HunkAction::ShowDiff),
+        ] {
+            let c = chosen.clone();
+            tree.add_child(
+                row,
+                Button::new(title).on_click(move |_| c.set(Some(action))),
+            );
+        }
+        if !hunk.old_text.is_empty() {
+            let pad = LengthPercentage::length(6.0);
+            let old = tree.add_child(
+                popup,
+                Panel::new(Style {
+                    flex_direction: FlexDirection::Column,
+                    padding: oxide_ui::kit::taffy::Rect {
+                        left: pad,
+                        right: pad,
+                        top: pad,
+                        bottom: pad,
+                    },
+                    margin: oxide_ui::kit::taffy::Rect {
+                        left: oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0),
+                        right: oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0),
+                        top: oxide_ui::kit::taffy::LengthPercentageAuto::length(6.0),
+                        bottom: oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0),
+                    },
+                    ..Default::default()
+                })
+                .background(Color::hex(0x402929)),
+            );
+            let lines: Vec<&str> = hunk.old_text.lines().collect();
+            for l in lines.iter().take(SHOWN_LINES) {
+                let mut label = Label::new(l.replace('\t', "    ")).color(oxide_ui::theme::TEXT);
+                label.text_style.family = oxide_ui::theme::MONO_FONT.into();
+                tree.add_child(old, label);
+            }
+            if lines.len() > SHOWN_LINES {
+                tree.add_child(
+                    old,
+                    Label::new(format!("… {} more lines", lines.len() - SHOWN_LINES))
+                        .color(oxide_ui::theme::TEXT_MUTED),
+                );
+            }
+        }
+        self.open = Some((popup, editor, hunk, chosen));
+    }
+
+    /// The action chosen, once (the popup closes), with its editor and
+    /// hunk.
+    pub fn take(
+        &mut self,
+        tree: &mut oxide_ui::kit::WidgetTree,
+    ) -> Option<(WidgetId, Hunk, HunkAction)> {
+        let (popup, editor, hunk, chosen) = self.open.as_ref()?;
+        if let Some(a) = chosen.get() {
+            let out = (*editor, hunk.clone(), a);
+            let popup = *popup;
+            self.open = None;
+            tree.close_overlay(popup);
+            return Some(out);
+        }
+        if !tree.is_overlay(*popup) {
+            self.open = None;
+        }
+        None
+    }
+
+    pub fn close(&mut self, tree: &mut oxide_ui::kit::WidgetTree) {
+        if let Some((popup, ..)) = self.open.take() {
+            tree.close_overlay(popup);
+        }
+    }
+}
