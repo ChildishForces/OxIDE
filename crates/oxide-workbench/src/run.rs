@@ -31,6 +31,10 @@ pub const RUN: Action = Action::new("run.run");
 pub const RUN_CONTEXT: Action = Action::new("run.runContext");
 /// Run ▸ Stop (⌘F2).
 pub const STOP: Action = Action::new("run.stop");
+/// Run ▸ Run… (⌃⌥R) and Debug… (⌃⌥D): a configuration to run or debug,
+/// from a popup (ADR 0010).
+pub const CHOOSE_RUN: Action = Action::new("run.chooseRun");
+pub const CHOOSE_DEBUG: Action = Action::new("run.chooseDebug");
 
 struct RunTab {
     view: WidgetId,
@@ -178,6 +182,7 @@ impl Run {
                     &config.cwd,
                     &config.program,
                     &config.args,
+                    &config.env,
                     &config.name,
                     Some(&banner),
                     Arc::new(move || w.wake()),

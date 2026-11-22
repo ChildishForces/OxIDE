@@ -18,4 +18,5 @@ as `toolWindowTerminal.svg`). Licensed under the Apache License 2.0 (`LICENSE.tx
 IntelliJ's `NOTICE.txt`.
 
 **Modified:** renamed (the `_dark` and `@20x20` suffixes dropped; each file
-is the dark variant). Contents are unchanged.
+is the dark variant). Contents are unchanged, except `runRun.svg`: `gutter/run`'s
+path moved to the middle of a 16×16 box, for the title bar's Run button.

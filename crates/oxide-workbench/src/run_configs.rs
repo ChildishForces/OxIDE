@@ -1,0 +1,609 @@
+//! Run configurations (ADR 0010, D-170): named, typed and kept, as
+//! IntelliJ's. A configuration is a name, a type and the type's values,
+//! plus environment variables; it's shared (the project's
+//! `.oxide/run.toml`), local (the workspace state) or temporary (made by a
+//! gutter ▶, the five most recent kept, until saved).
+//!
+//! Types come from profiles (Cargo) and the platform ("Program": any
+//! executable). A type turns values into a command (`RunConfig`), maybe a
+//! debug plan, and makes values for a language's runnable, so the ▶, the
+//! title bar's run widget, the Run…/Debug… popups and the Edit
+//! Configurations dialog all go through the same code.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use serde_json::{Value, json};
+
+use crate::language::Runnable;
+use crate::profile::{DebugPlan, RunConfig};
+
+/// A configuration's values, by field key.
+pub type Values = BTreeMap<String, String>;
+
+/// How a field is edited.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FieldKind {
+    Text,
+    /// Values and their names.
+    Choice(Vec<(&'static str, &'static str)>),
+    /// `"true"` or `"false"`.
+    Toggle,
+}
+
+/// A field of a type's form.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ConfigField {
+    pub key: &'static str,
+    pub title: &'static str,
+    pub kind: FieldKind,
+    pub default: &'static str,
+    pub help: &'static str,
+}
+
+/// A configuration's command, from the project root and its values.
+pub type MakeCommand = Box<dyn Fn(&Path, &Values) -> Result<RunConfig, String>>;
+/// How to debug a configuration, from the project root and its values.
+pub type MakeDebug = Box<dyn Fn(&Path, &Values) -> Result<DebugPlan, String>>;
+/// A configuration (its name and values) for a runnable in a file.
+pub type FromRunnable = Box<dyn Fn(&Path, &Runnable) -> Option<(String, Values)>>;
+
+/// A kind of run configuration (Cargo, Program…).
+pub struct ConfigType {
+    /// Stable id, written to files (`"cargo"`).
+    pub id: &'static str,
+    /// Shown in the dialog (`"Cargo"`).
+    pub name: &'static str,
+    pub icon: Option<oxide_render::Icon>,
+    pub fields: Vec<ConfigField>,
+    pub command: MakeCommand,
+    pub debug: Option<MakeDebug>,
+    /// The language whose runnables (the ▶) it runs, and how.
+    pub runnables: Option<(&'static str, FromRunnable)>,
+}
+
+impl ConfigType {
+    /// Values for a new configuration of this type: the defaults.
+    pub fn defaults(&self) -> Values {
+        self.fields
+            .iter()
+            .map(|f| (f.key.to_string(), f.default.to_string()))
+            .collect()
+    }
+}
+
+/// The platform's type: any program, with arguments, in a folder.
+pub fn program_type() -> ConfigType {
+    ConfigType {
+        id: "program",
+        name: "Program",
+        icon: Some(oxide_ui::icons::shell().clone()),
+        fields: vec![
+            ConfigField {
+                key: "program",
+                title: "Program",
+                kind: FieldKind::Text,
+                default: "",
+                help: "An executable: a name on the PATH or a path",
+            },
+            ConfigField {
+                key: "args",
+                title: "Arguments",
+                kind: FieldKind::Text,
+                default: "",
+                help: "Separated by spaces; quote one with spaces in it",
+            },
+            ConfigField {
+                key: "cwd",
+                title: "Working directory",
+                kind: FieldKind::Text,
+                default: "",
+                help: "Empty: the project's folder",
+            },
+        ],
+        command: Box::new(|root, v| {
+            let program = v.get("program").map(|p| p.trim()).unwrap_or("");
+            if program.is_empty() {
+                return Err("No program to run".into());
+            }
+            Ok(RunConfig {
+                name: String::new(),
+                program: program.to_string(),
+                args: split_args(v.get("args").map_or("", |a| a.as_str())),
+                cwd: folder(root, v.get("cwd")),
+                env: Vec::new(),
+            })
+        }),
+        debug: None,
+        runnables: None,
+    }
+}
+
+/// A working directory value: relative to the project, empty for its root.
+pub fn folder(root: &Path, value: Option<&String>) -> PathBuf {
+    match value.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        Some(d) => root.join(d),
+        None => root.to_path_buf(),
+    }
+}
+
+/// A configuration.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunConfiguration {
+    pub name: String,
+    /// Its type's id.
+    pub kind: String,
+    pub values: Values,
+    /// Environment variables, IntelliJ's way: `A=1;B=two`.
+    pub env: String,
+    /// Stored in the project (`.oxide/run.toml`) to share.
+    pub shared: bool,
+    /// Made by a ▶ and not saved yet.
+    pub temporary: bool,
+}
+
+/// How many temporary configurations are kept.
+pub const TEMPORARY_LIMIT: usize = 5;
+
+/// `A=1;B=two` as pairs (blank entries and ones without `=` skipped).
+pub fn parse_env(s: &str) -> Vec<(String, String)> {
+    s.split(';')
+        .filter_map(|e| {
+            let (k, v) = e.split_once('=')?;
+            let k = k.trim();
+            (!k.is_empty()).then(|| (k.to_string(), v.to_string()))
+        })
+        .collect()
+}
+
+/// Split a command line as a shell would: spaces separate, quotes
+/// (single or double) group, a backslash escapes the next character.
+pub fn split_args(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut any = false;
+    let mut quote: Option<char> = None;
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some('"'), '\\') | (None, '\\') => {
+                if let Some(n) = chars.next() {
+                    cur.push(n);
+                }
+                any = true;
+            }
+            (Some(_), c) => cur.push(c),
+            (None, '"' | '\'') => {
+                quote = Some(c);
+                any = true;
+            }
+            (None, c) if c.is_whitespace() => {
+                if any || !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
+                any = false;
+            }
+            (None, c) => cur.push(c),
+        }
+    }
+    if any || !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// The inverse of `split_args`: arguments with spaces or quotes quoted.
+pub fn join_args(args: &[String]) -> String {
+    args.iter()
+        .map(|a| {
+            if a.is_empty() {
+                "''".to_string()
+            } else if a
+                .chars()
+                .any(|c| c.is_whitespace() || "'\"\\$`".contains(c))
+            {
+                format!("'{}'", a.replace('\'', r#"'"'"'"#))
+            } else {
+                a.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The project's configurations and the types they're made of.
+#[derive(Default)]
+pub struct RunConfigs {
+    pub list: Vec<RunConfiguration>,
+    /// The title bar's (by name).
+    pub selected: Option<String>,
+    pub types: Rc<Vec<ConfigType>>,
+}
+
+/// Where shared configurations live, in the project.
+pub fn shared_file(root: &Path) -> PathBuf {
+    root.join(".oxide").join("run.toml")
+}
+
+const PROJECT_DIR: &str = "$PROJECT_DIR$";
+
+impl RunConfigs {
+    pub fn kind(&self, id: &str) -> Option<&ConfigType> {
+        self.types.iter().find(|t| t.id == id)
+    }
+
+    pub fn get(&self, name: &str) -> Option<&RunConfiguration> {
+        self.list.iter().find(|c| c.name == name)
+    }
+
+    pub fn current(&self) -> Option<&RunConfiguration> {
+        self.selected.as_deref().and_then(|n| self.get(n))
+    }
+
+    /// `base`, or `base (2)`… if taken.
+    pub fn unique_name(&self, base: &str) -> String {
+        if self.get(base).is_none() {
+            return base.to_string();
+        }
+        (2..)
+            .map(|i| format!("{base} ({i})"))
+            .find(|n| self.get(n).is_none())
+            .expect("a free name")
+    }
+
+    /// The command for a configuration: its type's, with its name and
+    /// environment.
+    pub fn command(&self, root: &Path, c: &RunConfiguration) -> Result<RunConfig, String> {
+        let t = self
+            .kind(&c.kind)
+            .ok_or_else(|| format!("Unknown configuration type \"{}\"", c.kind))?;
+        let mut cmd = (t.command)(root, &c.values)?;
+        cmd.name = c.name.clone();
+        cmd.env = parse_env(&c.env);
+        Ok(cmd)
+    }
+
+    /// How to debug a configuration, if its type can.
+    pub fn debug_plan(&self, root: &Path, c: &RunConfiguration) -> Result<DebugPlan, String> {
+        let t = self
+            .kind(&c.kind)
+            .ok_or_else(|| format!("Unknown configuration type \"{}\"", c.kind))?;
+        let debug = t
+            .debug
+            .as_ref()
+            .ok_or_else(|| format!("{} configurations can't be debugged yet", t.name))?;
+        let mut plan = debug(root, &c.values)?;
+        plan.name = c.name.clone();
+        let env = parse_env(&c.env);
+        if let Some(b) = &mut plan.build {
+            b.env = env.clone();
+        }
+        if !env.is_empty() {
+            let launch = plan.launch;
+            let vars: Vec<String> = env.iter().map(|(k, v)| format!("{k}={v}")).collect();
+            plan.launch = Box::new(move |out| {
+                let mut v = launch(out)?;
+                v["env"] = json!(vars);
+                Ok(v)
+            });
+        }
+        Ok(plan)
+    }
+
+    /// The configuration for a runnable (a ▶): its type, name and values.
+    pub fn for_runnable(
+        &self,
+        language: &str,
+        file: &Path,
+        run: &Runnable,
+    ) -> Option<(String, String, Values)> {
+        self.types.iter().find_map(|t| {
+            let (lang, make) = t.runnables.as_ref()?;
+            if *lang != language {
+                return None;
+            }
+            let (name, values) = make(file, run)?;
+            Some((t.id.to_string(), name, values))
+        })
+    }
+
+    /// Select the configuration with this type and values, making a
+    /// temporary one if there's none (the oldest temporary ones beyond
+    /// five go). Returns its name.
+    pub fn temporary(&mut self, kind: &str, name: &str, values: Values) -> String {
+        if let Some(c) = self
+            .list
+            .iter()
+            .find(|c| c.kind == kind && c.values == values)
+        {
+            let n = c.name.clone();
+            self.selected = Some(n.clone());
+            return n;
+        }
+        let name = self.unique_name(name);
+        self.list.push(RunConfiguration {
+            name: name.clone(),
+            kind: kind.to_string(),
+            values,
+            env: String::new(),
+            shared: false,
+            temporary: true,
+        });
+        while self.list.iter().filter(|c| c.temporary).count() > TEMPORARY_LIMIT {
+            let oldest = self
+                .list
+                .iter()
+                .position(|c| c.temporary)
+                .expect("a temporary one");
+            self.list.remove(oldest);
+        }
+        self.selected = Some(name.clone());
+        name
+    }
+
+    /// Keep a temporary configuration.
+    pub fn save_temporary(&mut self, name: &str) {
+        if let Some(c) = self.list.iter_mut().find(|c| c.name == name) {
+            c.temporary = false;
+        }
+    }
+
+    // ── Storage ─────────────────────────────────────────────────────────
+
+    /// The shared configurations as `.oxide/run.toml`'s text: a
+    /// `[[configuration]]` table each, paths in the project relative to
+    /// `$PROJECT_DIR$`.
+    pub fn shared_toml(&self, root: &Path) -> String {
+        let root_s = root.to_string_lossy().to_string();
+        let mut tables = Vec::new();
+        for c in self.list.iter().filter(|c| c.shared && !c.temporary) {
+            let mut t = toml::Table::new();
+            t.insert("name".into(), c.name.clone().into());
+            t.insert("type".into(), c.kind.clone().into());
+            for (k, v) in &c.values {
+                if k != "name" && k != "type" && k != "env" {
+                    t.insert(k.clone(), v.replace(&root_s, PROJECT_DIR).into());
+                }
+            }
+            if !c.env.is_empty() {
+                t.insert("env".into(), c.env.clone().into());
+            }
+            tables.push(toml::Value::Table(t));
+        }
+        let mut doc = toml::Table::new();
+        doc.insert("configuration".into(), toml::Value::Array(tables));
+        format!(
+            "# OxIDE run configurations shared with the project (Edit Configurations…).\n{}",
+            toml::to_string_pretty(&doc).unwrap_or_default()
+        )
+    }
+
+    /// Configurations from `.oxide/run.toml`'s text.
+    pub fn parse_shared(text: &str, root: &Path) -> Result<Vec<RunConfiguration>, String> {
+        let doc: toml::Table = text.parse().map_err(|e: toml::de::Error| e.to_string())?;
+        let root_s = root.to_string_lossy().to_string();
+        let mut out = Vec::new();
+        for t in doc
+            .get("configuration")
+            .and_then(|c| c.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_table())
+        {
+            let (Some(name), Some(kind)) = (
+                t.get("name").and_then(|v| v.as_str()),
+                t.get("type").and_then(|v| v.as_str()),
+            ) else {
+                continue;
+            };
+            let values = t
+                .iter()
+                .filter(|(k, _)| !["name", "type", "env"].contains(&k.as_str()))
+                .filter_map(|(k, v)| {
+                    let s = match v {
+                        toml::Value::String(s) => s.clone(),
+                        toml::Value::Boolean(b) => b.to_string(),
+                        toml::Value::Integer(i) => i.to_string(),
+                        _ => return None,
+                    };
+                    Some((k.clone(), s.replace(PROJECT_DIR, &root_s)))
+                })
+                .collect();
+            out.push(RunConfiguration {
+                name: name.to_string(),
+                kind: kind.to_string(),
+                values,
+                env: t
+                    .get("env")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                shared: true,
+                temporary: false,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Write the shared ones (the file goes when there are none).
+    pub fn save_shared(&self, root: &Path) -> std::io::Result<()> {
+        let path = shared_file(root);
+        if !self.list.iter().any(|c| c.shared && !c.temporary) {
+            if path.exists() {
+                std::fs::remove_file(&path)?;
+            }
+            return Ok(());
+        }
+        let text = self.shared_toml(root);
+        if std::fs::read_to_string(&path).ok().as_deref() == Some(text.as_str()) {
+            return Ok(());
+        }
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(path, text)
+    }
+
+    /// The local and temporary ones and the selection, for the workspace
+    /// state.
+    pub fn local_json(&self) -> Value {
+        json!({
+            "configurations": self.list.iter().filter(|c| !c.shared || c.temporary).map(|c| json!({
+                "name": c.name,
+                "type": c.kind,
+                "values": c.values,
+                "env": c.env,
+                "temporary": c.temporary,
+            })).collect::<Vec<_>>(),
+            "selected": self.selected,
+        })
+    }
+
+    /// Load: the shared file's, then the workspace state's (names already
+    /// taken by shared ones skipped).
+    pub fn load(&mut self, shared: Vec<RunConfiguration>, local: &Value) {
+        self.list = shared;
+        for c in local["configurations"].as_array().into_iter().flatten() {
+            let (Some(name), Some(kind)) = (c["name"].as_str(), c["type"].as_str()) else {
+                continue;
+            };
+            if self.get(name).is_some() {
+                continue;
+            }
+            self.list.push(RunConfiguration {
+                name: name.to_string(),
+                kind: kind.to_string(),
+                values: c["values"]
+                    .as_object()
+                    .map(|m| {
+                        m.iter()
+                            .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                env: c["env"].as_str().unwrap_or("").to_string(),
+                shared: false,
+                temporary: c["temporary"].as_bool().unwrap_or(false),
+            });
+        }
+        self.selected = local["selected"]
+            .as_str()
+            .filter(|n| self.get(n).is_some())
+            .map(str::to_string)
+            .or_else(|| self.list.first().map(|c| c.name.clone()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn configs() -> RunConfigs {
+        RunConfigs {
+            types: Rc::new(vec![program_type()]),
+            ..Default::default()
+        }
+    }
+
+    fn values(program: &str) -> Values {
+        [("program".to_string(), program.to_string())].into()
+    }
+
+    #[test]
+    fn arguments_split_and_join_as_a_shell_would() {
+        assert_eq!(
+            split_args(r#"test --package "my app" -- 'a b' c\ d """#),
+            ["test", "--package", "my app", "--", "a b", "c d", ""]
+        );
+        let args: Vec<String> = ["a", "b c", "it's", ""].map(String::from).into();
+        assert_eq!(split_args(&join_args(&args)), args);
+        assert_eq!(
+            join_args(&["run".into(), "--bin".into(), "x".into()]),
+            "run --bin x"
+        );
+        assert_eq!(
+            parse_env("RUST_LOG=debug; A=1=2;;bad"),
+            [
+                ("RUST_LOG".into(), "debug".into()),
+                ("A".into(), "1=2".into())
+            ]
+        );
+    }
+
+    #[test]
+    fn temporary_configurations_are_reused_capped_and_saved() {
+        let mut c = configs();
+        let n = c.temporary("program", "Run a", values("a"));
+        assert_eq!(n, "Run a");
+        assert_eq!(c.selected.as_deref(), Some("Run a"));
+        assert_eq!(
+            c.temporary("program", "Run a", values("a")),
+            "Run a",
+            "the same one"
+        );
+        assert_eq!(
+            c.temporary("program", "Run a", values("b")),
+            "Run a (2)",
+            "a new name"
+        );
+        c.save_temporary("Run a");
+        for i in 0..6 {
+            c.temporary("program", "T", values(&i.to_string()));
+        }
+        assert_eq!(
+            c.list.iter().filter(|c| c.temporary).count(),
+            TEMPORARY_LIMIT
+        );
+        assert!(c.get("Run a").is_some(), "a saved one stays");
+        assert!(c.get("Run a (2)").is_none(), "the oldest temporary went");
+    }
+
+    #[test]
+    fn commands_take_the_name_and_environment() {
+        let mut c = configs();
+        c.temporary("program", "Echo", values("echo"));
+        c.list[0]
+            .values
+            .insert("args".into(), "hi 'two words'".into());
+        c.list[0].env = "A=1".into();
+        let cmd = c.command(Path::new("/p"), &c.list[0]).unwrap();
+        assert_eq!(cmd.name, "Echo");
+        assert_eq!(cmd.args, ["hi", "two words"]);
+        assert_eq!(cmd.cwd, Path::new("/p"));
+        assert_eq!(cmd.env, [("A".to_string(), "1".to_string())]);
+        assert!(
+            c.debug_plan(Path::new("/p"), &c.list[0]).is_err(),
+            "Program can't debug"
+        );
+    }
+
+    #[test]
+    fn shared_ones_go_to_the_project_file_the_rest_to_the_state() {
+        let root = Path::new("/work/app");
+        let mut c = configs();
+        c.temporary("program", "Serve", values("/work/app/target/debug/app"));
+        c.save_temporary("Serve");
+        c.list[0].shared = true;
+        c.list[0].env = "PORT=8080".into();
+        c.temporary("program", "Local", values("ls"));
+        c.save_temporary("Local");
+        c.temporary("program", "Temp", values("pwd"));
+        let text = c.shared_toml(root);
+        assert!(text.contains("$PROJECT_DIR$/target/debug/app"), "{text}");
+        assert!(!text.contains("Local") && !text.contains("Temp"));
+        let shared = RunConfigs::parse_shared(&text, Path::new("/elsewhere/app")).unwrap();
+        assert_eq!(shared.len(), 1);
+        assert_eq!(
+            shared[0].values["program"],
+            "/elsewhere/app/target/debug/app"
+        );
+        assert_eq!(shared[0].env, "PORT=8080");
+        let local = c.local_json();
+        let mut back = configs();
+        back.load(RunConfigs::parse_shared(&text, root).unwrap(), &local);
+        assert_eq!(back.list, c.list);
+        assert_eq!(back.selected.as_deref(), Some("Temp"));
+    }
+}

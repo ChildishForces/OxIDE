@@ -23,9 +23,7 @@ use oxide_ui::kit::{Action, WidgetId, WidgetTree};
 use oxide_ui::theme;
 use oxide_workbench::language::FileIcon;
 use oxide_workbench::language::ServerConfig;
-use oxide_workbench::profile::{
-    BackgroundTask, Contributions, DebugRunner, LanguageProfile, Runner, TaskProgress,
-};
+use oxide_workbench::profile::{BackgroundTask, Contributions, LanguageProfile, TaskProgress};
 use oxide_workbench::settings::{SettingDef, Settings};
 
 /// A bundled icon (our own SVGs: parsing can't fail at run time).
@@ -64,11 +62,11 @@ impl LanguageProfile for RustProfile {
         Contributions {
             // Cargo's build output.
             excluded_dirs: vec!["target"],
-            // ▶ in the gutter on mains and tests (D-142).
-            runners: vec![Runner {
-                language: "rust",
-                run: Box::new(run::run),
-            }],
+            // Cargo run configurations, and the ▶ in the gutter on mains
+            // and tests (D-142, ADR 0010).
+            config_types: vec![run::config_type(Some(icon(include_bytes!(
+                "../icons/cargo.svg"
+            ))))],
             // Clippy after every save, autosaves included (D-125, Chris's
             // choice); results are pushed per file.
             server_settings: Vec::new(),
@@ -96,11 +94,6 @@ impl LanguageProfile for RustProfile {
             server_config: vec![ServerConfig {
                 language: "rust",
                 apply: configure,
-            }],
-            // Debugging builds with Cargo first (ADR 0009).
-            debug_runners: vec![DebugRunner {
-                language: "rust",
-                prepare: Box::new(run::debug),
             }],
             // intellij-rust's New UI icons (MIT; see icons/README.md).
             file_icons: vec![
@@ -370,7 +363,8 @@ mod tests {
         );
         let c = RustProfile.activate(&fixture);
         assert_eq!(c.tool_windows[0].anchor, Anchor::Right);
-        assert_eq!(c.runners[0].language, oxide_lang_rust::Rust.id());
+        let (lang_id, _) = c.config_types[0].runnables.as_ref().unwrap();
+        assert_eq!(*lang_id, oxide_lang_rust::Rust.id());
         // Clippy on save, from the settings' defaults, over the language's
         // settings (D-160).
         let lang = oxide_lang_rust::Rust.contributions();

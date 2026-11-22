@@ -2187,6 +2187,23 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **What (Chris):** with a tooltip showing, hovering another trigger within 0.25 s shows its tooltip immediately. Leaving a shown tooltip's trigger (to anywhere: a gap, or a widget without one) starts a 250 ms grace; a trigger reached in it shows its tooltip without the 600 ms wait, and that one starts a new grace when left, so running along the rail shows each in turn. A click or key ends the grace, as they close the tooltip. It also covers one widget with several answers (the Debug toolbar's buttons).
 - **Verified:** a kit test (two buttons with a gap: across the gap at once; after the grace, the full wait again; none after a click); a snapshot with the Find tooltip up 150 ms after moving to it from Problems' tooltip; all tests, clippy and the three verifiers.
 
+### D-170 · Run configurations (user, ADR 0010)
+- **What (Chris):** ADR 0010, to test the debugger effectively: named, kept configurations. The run widget is in the title bar (IntelliJ's New UI); the first version has temporary configurations from a ▶, the Edit Configurations dialog, configuration types from profiles plus a platform type, and the Run…/Debug… popups; each configuration is stored in the project file or in the workspace state, as IntelliJ's "Store as project file". Built in two stages, each committed.
+
+### D-171 · Run configurations, stage 1: types, storage, the title bar and the popups
+- **What:** ADR 0010 except the dialog; `docs/workbench.md` (Run configurations) has the behaviour.
+- **Configuration types replace D-142's runners and D-167's debug runners.** A ▶ now makes a configuration (type, name, values) through its type, and running or debugging always goes through a configuration, so a ▶, the title bar and the popups share one path. `RunMarker` carries the configuration it makes; `RunConfig` gained `env` (and `Session::spawn_program` an environment).
+- **Choices:**
+  - values are strings by field key, so the project file stays readable and types need no serialisation code;
+  - the Cargo type is one command line (RustRover's), not separate fields for command, package and target: it's what the ▶ produced already, and anything Cargo accepts can be typed;
+  - debugging derives the build from that command line: `run` → `build`, `test` → `test --no-run`, adding `--nocapture` to a test's arguments; other subcommands can't be debugged, and it says so;
+  - a ▶ reuses a configuration with the same type and values rather than making another (IntelliJ does the same);
+  - the run widget is drawn by one widget absolutely positioned at the title bar's right, so the project name stays centred. The title row became `position: relative` for that. **Not yet:** without a transparent title bar (Windows, Linux), the title row has no height and the widget doesn't show. **Revisit** with the Windows port: it needs a toolbar row there.
+- **Verified:**
+  - unit tests (argument splitting and quoting, environment parsing; temporary configurations reused, capped at five, saved; commands carrying the name and environment; shared ones in the project file with `$PROJECT_DIR$`, the rest in the state, and a round trip; the Cargo type's configuration for a test, and its debug plans for `test`, `run -- args` and `fmt`; a ▶ through Run Context Configuration; an environment variable reaching a program);
+  - all tests, clippy and the three verifiers;
+  - headless runs on a fixture copy: the ▶ menu (Run and Debug 'Test todo_keeps_its_tags'); ⌃⇧D making the temporary configuration, the title bar showing it with Cargo's icon and a red Stop, the debugger stopping at the breakpoint; the dropdown with the configuration marked temporary and Save; the configuration and selection back after a restart from the workspace state; the Run… popup.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

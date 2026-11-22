@@ -15,7 +15,8 @@ use std::rc::Rc;
 
 use oxide_editor::Highlighter;
 
-use crate::profile::{RunMarker, RunMarkers, Runner};
+use crate::profile::{RunMarker, RunMarkers};
+use crate::run_configs::ConfigType;
 
 /// A language: knows its files and contributes features for them.
 pub trait Language {
@@ -293,36 +294,41 @@ pub fn merge(base: &mut serde_json::Value, over: &serde_json::Value) {
     }
 }
 
-/// Run markers (D-142): each language's runnables, kept where one of the
-/// profiles' runners for that language makes a command of it. A language
-/// with no runner (no profile for its tooling) shows no ▶.
+/// Run markers (D-142, ADR 0010): each language's runnables, kept where
+/// a profile's configuration type for that language makes a configuration
+/// of it. A language with none (no profile for its tooling) shows no ▶.
 pub fn run_markers(
     runnables: Vec<RunnablesContribution>,
-    runners: Vec<Runner>,
+    types: Rc<Vec<ConfigType>>,
 ) -> Vec<(Vec<&'static str>, RunMarkers)> {
-    let runners: Vec<Rc<Runner>> = runners.into_iter().map(Rc::new).collect();
     runnables
         .into_iter()
         .filter_map(|r| {
-            let mine: Vec<Rc<Runner>> = runners
+            let language = r.language;
+            if !types
                 .iter()
-                .filter(|x| x.language == r.language)
-                .cloned()
-                .collect();
-            if mine.is_empty() {
+                .any(|t| t.runnables.as_ref().is_some_and(|(l, _)| *l == language))
+            {
                 return None;
             }
             let find = r.find;
-            let language = r.language;
+            let types = types.clone();
             let markers: RunMarkers = Box::new(move |file, text| {
                 find(file, text)
                     .into_iter()
                     .filter_map(|run| {
-                        let config = mine.iter().find_map(|x| (x.run)(file, &run))?;
+                        let (kind, (name, values)) = types.iter().find_map(|t| {
+                            let (l, make) = t.runnables.as_ref()?;
+                            (*l == language)
+                                .then(|| make(file, &run))
+                                .flatten()
+                                .map(|m| (t.id, m))
+                        })?;
                         Some(RunMarker {
                             line: run.line,
-                            config,
-                            runnable: Some((language, run)),
+                            kind: kind.to_string(),
+                            name,
+                            values,
                         })
                     })
                     .collect()
@@ -335,7 +341,7 @@ pub fn run_markers(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::profile::RunConfig;
+    use crate::run_configs::{FromRunnable, Values, program_type};
     use serde_json::json;
 
     #[test]
@@ -387,27 +393,29 @@ mod tests {
             }]
         };
         // No profile for the language's tooling: nothing to run.
-        assert!(run_markers(runnables(), Vec::new()).is_empty());
-        // A runner that only runs tests.
-        let runner = Runner {
-            language: "lang",
-            run: Box::new(|_, r| match &r.kind {
-                RunnableKind::Test { path } => Some(RunConfig {
-                    name: format!("Test {}", path.join("::")),
-                    program: "tool".into(),
-                    args: vec!["test".into()],
-                    cwd: PathBuf::new(),
-                }),
-                _ => None,
-            }),
-        };
-        let m = run_markers(runnables(), vec![runner]);
+        assert!(run_markers(runnables(), Rc::new(vec![program_type()])).is_empty());
+        // A type that only runs tests.
+        let tests_only: FromRunnable = Box::new(|_, r| match &r.kind {
+            RunnableKind::Test { path } => Some((
+                format!("Test {}", path.join("::")),
+                Values::from([("args".to_string(), "test".to_string())]),
+            )),
+            _ => None,
+        });
+        let mut t = program_type();
+        t.id = "tool";
+        t.runnables = Some(("lang", tests_only));
+        let m = run_markers(runnables(), Rc::new(vec![t]));
         assert_eq!(m[0].0, ["x"]);
         let found = (m[0].1)(Path::new("a.x"), "");
         assert_eq!(found.len(), 1);
         assert_eq!(
-            (found[0].line, found[0].config.name.as_str()),
-            (3, "Test t")
+            (
+                found[0].line,
+                found[0].kind.as_str(),
+                found[0].name.as_str()
+            ),
+            (3, "tool", "Test t")
         );
     }
 }

@@ -98,6 +98,9 @@ pub struct Workspace {
     pub minimap: Option<bool>,
     /// The project's setting overrides (ADR 0008).
     pub settings: std::collections::BTreeMap<String, Value>,
+    /// Run configurations not shared with the project, the temporary ones
+    /// and the selection (ADR 0010).
+    pub run: Value,
 }
 
 impl Workspace {
@@ -117,6 +120,7 @@ impl Workspace {
                 "sizes": self.sizes,
             },
             "settings": self.settings,
+            "run": self.run,
         })
     }
 
@@ -152,6 +156,7 @@ impl Workspace {
                 .as_object()
                 .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
                 .unwrap_or_default(),
+            run: v["run"].clone(),
         })
     }
 
@@ -222,6 +227,7 @@ mod tests {
             sizes: [Some(300.0), None, Some(240.0)],
             minimap: None,
             settings: [("editor.indent.size".to_string(), Value::from(2))].into(),
+            run: json!({ "selected": "Test adds", "configurations": [] }),
         };
         let v = ws.to_json(root);
         assert_eq!(Workspace::from_json(&v, root), Some(ws));

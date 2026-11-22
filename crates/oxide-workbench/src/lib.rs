@@ -39,6 +39,8 @@ mod problems;
 pub mod profile;
 mod rename;
 mod run;
+pub mod run_configs;
+mod run_widget;
 mod search;
 mod semantic;
 mod services;
@@ -326,12 +328,16 @@ pub struct Workbench {
     diff_wanted: Vec<(PathBuf, Option<String>, String)>,
     run_markers: Vec<(Vec<&'static str>, profile::RunMarkers)>,
     /// The debugger (ADR 0009, D-167): breakpoints, the session, the Debug
-    /// window; languages' adapters and profiles' ways to debug runnables;
-    /// what was debugged last (for Debug, ⌃D).
+    /// window; languages' adapters.
     debug: debug::Debug,
     debug_adapters: Vec<language::DebugAdapter>,
-    debug_runners: Vec<profile::DebugRunner>,
-    debug_last: Option<(PathBuf, &'static str, language::Runnable)>,
+    /// Run configurations (ADR 0010, D-170): the list, the title bar's run
+    /// widget and its clicks, and the popups (its dropdown, a ▶'s menu,
+    /// Run…/Debug…).
+    run_configs: run_configs::RunConfigs,
+    run_widget: WidgetId,
+    run_clicks: Rc<RefCell<Vec<run_widget::Click>>>,
+    run_menu: status::Choices<run_widget::Choice>,
     markers: std::collections::HashMap<WidgetId, (u64, Vec<profile::RunMarker>)>,
     /// The find bar (D-115).
     find: find::Find,
@@ -441,6 +447,8 @@ impl Workbench {
                 align_items: AlignItems::CENTER,
                 justify_content: oxide_ui::kit::taffy::JustifyContent::CENTER,
                 flex_shrink: 0.0,
+                // The run widget's absolute frame is the title bar's.
+                position: oxide_ui::kit::taffy::Position::Relative,
                 size: oxide_ui::kit::taffy::Size {
                     width: Dimension::percent(1.0),
                     height: Dimension::length(0.0),
@@ -458,6 +466,9 @@ impl Workbench {
             title_row,
             Label::new(project_name).color(theme::TEXT).size(13.0),
         );
+        // The run widget, right-aligned in the title bar (ADR 0010).
+        let run_clicks: Rc<RefCell<Vec<run_widget::Click>>> = Rc::default();
+        let run_widget = tree.add_child(title_row, run_widget::RunWidget::new(run_clicks.clone()));
         let main = tree.add_child(
             root,
             Panel::new(Style {
@@ -785,8 +796,10 @@ impl Workbench {
             run_markers: Vec::new(),
             debug,
             debug_adapters: Vec::new(),
-            debug_runners: Vec::new(),
-            debug_last: None,
+            run_configs: run_configs::RunConfigs::default(),
+            run_widget,
+            run_clicks,
+            run_menu: status::Choices::default(),
             markers: std::collections::HashMap::new(),
             find: find::Find::default(),
             find_in_files: find_in_files::FindInFiles::default(),
@@ -1271,40 +1284,63 @@ impl Workbench {
         self.run_markers = markers;
     }
 
-    /// Languages' debug adapters and profiles' ways to debug their
-    /// runnables (D-167).
-    pub fn set_debugging(
-        &mut self,
-        adapters: Vec<language::DebugAdapter>,
-        runners: Vec<profile::DebugRunner>,
-    ) {
+    /// Languages' debug adapters (D-167).
+    pub fn set_debugging(&mut self, adapters: Vec<language::DebugAdapter>) {
         self.debug_adapters = adapters;
-        self.debug_runners = runners;
     }
 
-    /// Debug a runnable: the profile's plan under the language's adapter.
-    fn start_debug(
-        &mut self,
-        tree: &mut WidgetTree,
-        path: PathBuf,
-        language: &'static str,
-        run: language::Runnable,
-    ) {
-        let Some(plan) = self
-            .debug_runners
-            .iter()
-            .filter(|r| r.language == language)
-            .find_map(|r| (r.prepare)(&path, &run))
-        else {
-            self.notice = Some("The project's tools can't debug this".into());
+    /// Run configuration types (ADR 0010): profiles' and the platform's.
+    /// Loads the project's shared configurations.
+    pub fn set_run_config_types(&mut self, types: Rc<Vec<run_configs::ConfigType>>) {
+        self.run_configs.types = types;
+        self.load_run_configs(&serde_json::Value::Null);
+    }
+
+    /// The shared configurations (`.oxide/run.toml`), then `local` (the
+    /// workspace state's).
+    fn load_run_configs(&mut self, local: &serde_json::Value) {
+        let shared = match std::fs::read_to_string(run_configs::shared_file(&self.root_dir)) {
+            Ok(text) => run_configs::RunConfigs::parse_shared(&text, &self.root_dir)
+                .unwrap_or_else(|e| {
+                    self.notice = Some(format!("Can't read .oxide/run.toml: {e}"));
+                    Vec::new()
+                }),
+            Err(_) => Vec::new(),
+        };
+        self.run_configs.load(shared, local);
+    }
+
+    /// Run a configuration (it becomes the selected one).
+    fn run_configuration(&mut self, name: &str) {
+        let Some(c) = self.run_configs.get(name).cloned() else {
             return;
+        };
+        self.run_configs.selected = Some(c.name.clone());
+        match self.run_configs.command(&self.root_dir, &c) {
+            Ok(cmd) => self.run.start(cmd),
+            Err(e) => self.notice = Some(e),
+        }
+    }
+
+    /// Debug a configuration: its type's plan under its language's adapter.
+    fn debug_configuration(&mut self, tree: &mut WidgetTree, name: &str) {
+        let Some(c) = self.run_configs.get(name).cloned() else {
+            return;
+        };
+        self.run_configs.selected = Some(c.name.clone());
+        let plan = match self.run_configs.debug_plan(&self.root_dir, &c) {
+            Ok(p) => p,
+            Err(e) => {
+                self.notice = Some(e);
+                return;
+            }
         };
         let Some(a) = self
             .debug_adapters
             .iter()
             .find(|a| a.language == plan.language)
         else {
-            self.notice = Some(format!("No debugger for {language}"));
+            self.notice = Some(format!("No debugger for {}", plan.language));
             return;
         };
         let spec = debug::AdapterSpec {
@@ -1315,7 +1351,6 @@ impl Workbench {
         let Some(waker) = self.waker.clone() else {
             return;
         };
-        self.debug_last = Some((path, language, run));
         self.debug.start(plan, spec, &waker);
         let tw = Action::new("toolwindow.debug");
         if let Some((a, w)) = self.find_tool_window(&tw)
@@ -1325,21 +1360,191 @@ impl Workbench {
         }
     }
 
-    /// The runnable at or above the caret, for Debug Context Configuration.
-    fn context_runnable(
-        &self,
+    /// A ▶'s configuration: an existing one with its values, else a new
+    /// temporary one. Selected; returns its name.
+    fn marker_configuration(&mut self, m: &profile::RunMarker) -> String {
+        self.run_configs
+            .temporary(&m.kind, &m.name, m.values.clone())
+    }
+
+    /// Run or debug the selected configuration, else the ▶ at the caret.
+    fn run_or_debug(&mut self, tree: &mut WidgetTree, debug: bool, context: bool) {
+        let name = if context {
+            None
+        } else {
+            self.run_configs.current().map(|c| c.name.clone())
+        };
+        let name = name.or_else(|| {
+            let m = self.context_marker(tree)?;
+            Some(self.marker_configuration(&m))
+        });
+        match name {
+            Some(n) if debug => self.debug_configuration(tree, &n),
+            Some(n) => self.run_configuration(&n),
+            None => {
+                self.notice = Some(
+                    if debug {
+                        "Nothing to debug here"
+                    } else {
+                        "Nothing to run here"
+                    }
+                    .into(),
+                )
+            }
+        }
+    }
+
+    /// Show the run configurations' popup: below `anchor`.
+    fn show_run_menu(
+        &mut self,
         tree: &mut WidgetTree,
-    ) -> Option<(PathBuf, &'static str, language::Runnable)> {
-        let doc = self.editors.active()?;
-        let caret = tree
-            .get_mut_quiet::<EditorView>(doc.editor)
-            .map(|e| e.buffer.char_to_line_col(e.buffer.caret()).0)?;
-        let (_, ms) = self.markers.get(&doc.editor)?;
-        ms.iter()
-            .rev()
-            .filter(|m| m.line <= caret)
-            .find_map(|m| m.runnable.clone())
-            .map(|(l, r)| (doc.path.clone(), l, r))
+        anchor: oxide_render::Rect,
+        rows: Vec<(oxide_ui::kit::widgets::PopupItem, run_widget::Choice)>,
+        selected: Option<usize>,
+    ) {
+        self.run_menu.show_items(
+            tree,
+            anchor,
+            rows,
+            selected,
+            oxide_ui::kit::Placement::Below,
+        );
+    }
+
+    /// A configuration as a popup row.
+    fn config_item(
+        &self,
+        c: &run_configs::RunConfiguration,
+        label: String,
+    ) -> oxide_ui::kit::widgets::PopupItem {
+        oxide_ui::kit::widgets::PopupItem {
+            label,
+            icon: self.run_configs.kind(&c.kind).and_then(|t| t.icon.clone()),
+            detail: if c.temporary {
+                "temporary".into()
+            } else if c.shared {
+                "shared".into()
+            } else {
+                String::new()
+            },
+            ..Default::default()
+        }
+    }
+
+    /// Run… (⌃⌥R) or Debug… (⌃⌥D): every configuration (that can), to
+    /// run or debug, in the middle of the window.
+    fn show_run_popup(&mut self, tree: &mut WidgetTree, debug: bool) {
+        let rows: Vec<_> = self
+            .run_configs
+            .list
+            .iter()
+            .filter(|c| {
+                !debug
+                    || self
+                        .run_configs
+                        .kind(&c.kind)
+                        .is_some_and(|t| t.debug.is_some())
+            })
+            .map(|c| {
+                let choice = if debug {
+                    run_widget::Choice::Debug(c.name.clone())
+                } else {
+                    run_widget::Choice::Run(c.name.clone())
+                };
+                (self.config_item(c, c.name.clone()), choice)
+            })
+            .collect();
+        if rows.is_empty() {
+            self.notice = Some("No run configurations yet: use a ▶ in the gutter".into());
+            return;
+        }
+        let selected = self
+            .run_configs
+            .selected
+            .as_ref()
+            .and_then(|n| rows.iter().position(|(i, _)| &i.label == n));
+        let w = tree.frame(tree.root().expect("a root"));
+        let anchor = oxide_render::Rect::new(w.x + w.w / 2.0 - 160.0, w.y + w.h * 0.22, 1.0, 1.0);
+        self.show_run_menu(tree, anchor, rows, selected);
+    }
+
+    /// The title bar's run widget (ADR 0010): its clicks, the popups'
+    /// choices, and showing the selected configuration.
+    fn run_title_widget(&mut self, tree: &mut WidgetTree) {
+        let clicks: Vec<run_widget::Click> = self.run_clicks.borrow_mut().drain(..).collect();
+        for click in clicks {
+            match click {
+                run_widget::Click::Choose(r) => {
+                    let mut rows: Vec<_> = self
+                        .run_configs
+                        .list
+                        .iter()
+                        .map(|c| {
+                            (
+                                self.config_item(c, c.name.clone()),
+                                run_widget::Choice::Select(c.name.clone()),
+                            )
+                        })
+                        .collect();
+                    if let Some(c) = self.run_configs.current().filter(|c| c.temporary) {
+                        rows.push((
+                            oxide_ui::kit::widgets::PopupItem {
+                                label: format!("Save '{}' Configuration", c.name),
+                                ..Default::default()
+                            },
+                            run_widget::Choice::Save(c.name.clone()),
+                        ));
+                    }
+                    if rows.is_empty() {
+                        self.notice =
+                            Some("No run configurations yet: use a ▶ in the gutter".into());
+                        continue;
+                    }
+                    let selected = self
+                        .run_configs
+                        .selected
+                        .as_ref()
+                        .and_then(|n| self.run_configs.list.iter().position(|c| &c.name == n));
+                    self.show_run_menu(tree, r, rows, selected);
+                }
+                run_widget::Click::Run => self.run_or_debug(tree, false, false),
+                run_widget::Click::Debug => self.run_or_debug(tree, true, false),
+                run_widget::Click::Stop => {
+                    self.perform_action_without_cx(tree, &run::STOP);
+                }
+            }
+        }
+        if let Some(choice) = self.run_menu.chosen(tree) {
+            match choice {
+                run_widget::Choice::Select(n) => self.run_configs.selected = Some(n),
+                run_widget::Choice::Run(n) => self.run_configuration(&n),
+                run_widget::Choice::Debug(n) => self.debug_configuration(tree, &n),
+                run_widget::Choice::RunMarker(m) => {
+                    let n = self.marker_configuration(&m);
+                    self.run_configuration(&n);
+                }
+                run_widget::Choice::DebugMarker(m) => {
+                    let n = self.marker_configuration(&m);
+                    self.debug_configuration(tree, &n);
+                }
+                run_widget::Choice::Save(n) => self.run_configs.save_temporary(&n),
+            }
+        }
+        let current = self.run_configs.current();
+        let kind = current.and_then(|c| self.run_configs.kind(&c.kind));
+        let name = current.map(|c| c.name.clone());
+        let icon = kind.and_then(|t| t.icon.clone());
+        let debuggable = kind.is_some_and(|t| t.debug.is_some());
+        let running = self.run.running() || self.debug.running();
+        let changed = tree
+            .get_mut_quiet::<run_widget::RunWidget>(self.run_widget)
+            .is_some_and(|w| w.set(name, icon, running, debuggable));
+        if changed {
+            let before = tree.frame(self.title_row);
+            tree.get_mut::<run_widget::RunWidget>(self.run_widget);
+            tree.set_needs_layout();
+            tree.invalidate(before);
+        }
     }
 
     /// Whether `path` can have breakpoints (a language's adapter takes it).
@@ -1447,20 +1652,50 @@ impl Workbench {
                     tree.invalidate(r);
                 }
             }
-            // ▶ clicked: run it.
+            // ▶ clicked: Run or Debug it, from a menu below it (IntelliJ's).
             for (editor, _) in &docs {
-                let clicks = tree
-                    .get_mut_quiet::<EditorView>(*editor)
-                    .map(|e| e.take_marker_clicks())
-                    .unwrap_or_default();
-                for line in clicks {
-                    if let Some(m) = self
+                let Some((clicks, rects)) = tree.get_mut_quiet::<EditorView>(*editor).map(|e| {
+                    let c = e.take_marker_clicks();
+                    let r: Vec<_> = c.iter().map(|&l| e.marker_rect(l)).collect();
+                    (c, r)
+                }) else {
+                    continue;
+                };
+                for (line, rect) in clicks.into_iter().zip(rects) {
+                    let Some(m) = self
                         .markers
                         .get(editor)
                         .and_then(|(_, ms)| ms.iter().find(|m| m.line == line))
-                    {
-                        self.run.start(m.config.clone());
+                        .cloned()
+                    else {
+                        continue;
+                    };
+                    let debuggable = self
+                        .run_configs
+                        .kind(&m.kind)
+                        .is_some_and(|t| t.debug.is_some());
+                    let icon = |i: &oxide_render::Icon| Some(i.clone());
+                    let mut rows = vec![(
+                        oxide_ui::kit::widgets::PopupItem {
+                            label: format!("Run '{}'", m.name),
+                            detail: "⌃⇧R".into(),
+                            icon: icon(oxide_ui::icons::run_run()),
+                            ..Default::default()
+                        },
+                        run_widget::Choice::RunMarker(m.clone()),
+                    )];
+                    if debuggable {
+                        rows.push((
+                            oxide_ui::kit::widgets::PopupItem {
+                                label: format!("Debug '{}'", m.name),
+                                detail: "⌃⇧D".into(),
+                                icon: icon(oxide_ui::icons::run_debug()),
+                                ..Default::default()
+                            },
+                            run_widget::Choice::DebugMarker(m),
+                        ));
                     }
+                    self.show_run_menu(tree, rect, rows, Some(0));
                 }
             }
         }
@@ -1480,16 +1715,13 @@ impl Workbench {
 
     /// The run marker at the caret's line or the nearest above it in the
     /// active editor (Run Context Configuration).
-    fn context_marker(&self, tree: &mut WidgetTree) -> Option<profile::RunConfig> {
+    fn context_marker(&self, tree: &mut WidgetTree) -> Option<profile::RunMarker> {
         let editor = self.editors.active()?.editor;
         let caret = tree
             .get_mut_quiet::<EditorView>(editor)
             .map(|e| e.buffer.char_to_line_col(e.buffer.caret()).0)?;
         let (_, ms) = self.markers.get(&editor)?;
-        ms.iter()
-            .rev()
-            .find(|m| m.line <= caret)
-            .map(|m| m.config.clone())
+        ms.iter().rev().find(|m| m.line <= caret).cloned()
     }
 
     /// Profiles' file icons (D-112), for editor tabs too (D-131).
@@ -1950,6 +2182,7 @@ impl Workbench {
             ws.sizes[a] = oxide_ui::kit::widgets::pane_size(tree, area.split);
         }
         ws.settings = self.settings.project_values();
+        ws.run = self.run_configs.local_json();
         ws
     }
 
@@ -1972,6 +2205,7 @@ impl Workbench {
             return;
         };
         self.settings.set_project_values(ws.settings.clone());
+        self.load_run_configs(&ws.run);
         // The minimap used to be remembered per project (D-147): a hidden
         // one carries over as the global setting, once.
         if ws.minimap == Some(false)
@@ -2323,6 +2557,8 @@ impl Workbench {
                 "Run Context Configuration",
             ),
             ("cmd+f2", run::STOP, "Stop"),
+            ("ctrl+alt+r", run::CHOOSE_RUN, "Run…"),
+            ("ctrl+alt+d", run::CHOOSE_DEBUG, "Debug…"),
             ("ctrl+d", debug::DEBUG, "Debug"),
             (
                 "ctrl+shift+d",
@@ -2396,6 +2632,8 @@ impl Workbench {
                             MenuItem::Action(run::RUN_CONTEXT),
                             MenuItem::Action(debug::DEBUG),
                             MenuItem::Action(debug::DEBUG_CONTEXT),
+                            MenuItem::Action(run::CHOOSE_RUN),
+                            MenuItem::Action(run::CHOOSE_DEBUG),
                             MenuItem::Separator,
                             MenuItem::Action(run::STOP),
                             MenuItem::Separator,
@@ -3727,11 +3965,10 @@ impl Workbench {
         {
             // ⌘R in the Run window: run it again (IntelliJ's Rerun).
             self.run.rerun_current();
-        } else if *action == run::RUN {
-            match self.run.last.clone().or_else(|| self.context_marker(tree)) {
-                Some(c) => self.run.start(c),
-                None => self.notice = Some("Nothing to run here".into()),
-            }
+        } else if *action == run::RUN || *action == run::RUN_CONTEXT {
+            self.run_or_debug(tree, false, *action == run::RUN_CONTEXT);
+        } else if *action == run::CHOOSE_RUN || *action == run::CHOOSE_DEBUG {
+            self.show_run_popup(tree, *action == run::CHOOSE_DEBUG);
         } else if *action == TOGGLE_MINIMAP {
             // A setting now (D-160): the dialog and the file show it too.
             self.settings.set(
@@ -3773,23 +4010,8 @@ impl Workbench {
             self.git.run("Push", oxide_git::cli::push);
         } else if *action == GOTO_LINE {
             self.show_goto_line(tree);
-        } else if *action == run::RUN_CONTEXT {
-            match self.context_marker(tree) {
-                Some(c) => self.run.start(c),
-                None => self.notice = Some("Nothing to run at the caret".into()),
-            }
         } else if *action == debug::DEBUG || *action == debug::DEBUG_CONTEXT {
-            let target = if *action == debug::DEBUG {
-                self.debug_last
-                    .clone()
-                    .or_else(|| self.context_runnable(tree))
-            } else {
-                self.context_runnable(tree)
-            };
-            match target {
-                Some((p, l, r)) => self.start_debug(tree, p, l, r),
-                None => self.notice = Some("Nothing to debug here".into()),
-            }
+            self.run_or_debug(tree, true, *action == debug::DEBUG_CONTEXT);
         } else if let Some(r) = [
             (debug::RESUME, debug::Request::Resume),
             (debug::PAUSE, debug::Request::Pause),
@@ -3962,7 +4184,13 @@ impl WindowDelegate for Workbench {
 
     fn validate_action(&self, action: &Action) -> bool {
         *action == terminal::NEW_SESSION
-            || [run::RUN, run::RUN_CONTEXT].contains(action)
+            || [
+                run::RUN,
+                run::RUN_CONTEXT,
+                run::CHOOSE_RUN,
+                run::CHOOSE_DEBUG,
+            ]
+            .contains(action)
             || (*action == GOTO_LINE && self.editors.active().is_some())
             || *action == TOGGLE_MINIMAP
             || *action == SETTINGS
@@ -4109,6 +4337,7 @@ impl WindowDelegate for Workbench {
         self.run_terminal(tree);
         self.run_runs(tree);
         self.run_debug(tree);
+        self.run_title_widget(tree);
         self.run_crumbs(tree);
         self.run_status(tree);
         self.sync_minimap(tree);
@@ -4471,30 +4700,37 @@ mod tests {
     #[test]
     fn run_markers_and_the_context_configuration() {
         let (mut tree, mut wb, dir) = bench();
-        let config = profile::RunConfig {
+        wb.set_run_config_types(Rc::new(vec![run_configs::program_type()]));
+        let marker = profile::RunMarker {
+            line: 0,
+            kind: "program".into(),
             name: "Run alpha".into(),
-            program: "/bin/echo".into(),
-            args: vec!["hi".into()],
-            cwd: dir.clone(),
+            values: [
+                ("program".to_string(), "/bin/echo".to_string()),
+                ("args".to_string(), "hi".to_string()),
+            ]
+            .into(),
         };
-        let c = config.clone();
-        wb.set_run_markers(vec![(
-            vec!["txt"],
-            Box::new(move |_, _| {
-                vec![profile::RunMarker {
-                    line: 0,
-                    config: c.clone(),
-                    runnable: None,
-                }]
-            }),
-        )]);
+        let m = marker.clone();
+        wb.set_run_markers(vec![(vec!["txt"], Box::new(move |_, _| vec![m.clone()]))]);
         wb.open(&mut tree, &dir.join("a.txt")).unwrap();
         wb.run_runs(&mut tree);
         let editor = wb.editors.docs[0].editor;
         assert_eq!(wb.markers[&editor].1.len(), 1);
-        assert_eq!(wb.context_marker(&mut tree), Some(config.clone()));
+        assert_eq!(wb.context_marker(&mut tree), Some(marker));
+        // Run Context Configuration makes a temporary configuration,
+        // selects it and runs it.
         perform(&mut wb, &mut tree, &run::RUN_CONTEXT);
-        assert_eq!(wb.run.last, Some(config));
+        let c = wb.run_configs.current().expect("selected").clone();
+        assert_eq!((c.name.as_str(), c.temporary), ("Run alpha", true));
+        let last = wb.run.last.clone().expect("ran");
+        assert_eq!(
+            (last.name.as_str(), last.args.as_slice()),
+            ("Run alpha", &["hi".to_string()][..])
+        );
+        // Again: the same configuration, not another.
+        perform(&mut wb, &mut tree, &run::RUN_CONTEXT);
+        assert_eq!(wb.run_configs.list.len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

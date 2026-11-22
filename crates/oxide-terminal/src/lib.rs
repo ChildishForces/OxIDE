@@ -110,7 +110,7 @@ impl Session {
         let title = Path::new(&shell)
             .file_name()
             .map_or_else(|| shell.clone(), |n| n.to_string_lossy().into_owned());
-        Self::spawn_program(cwd, &shell, &args, &title, None, wake)
+        Self::spawn_program(cwd, &shell, &args, &[], &title, None, wake)
     }
 
     /// Run `program` with `args` in `cwd` on a pseudo-terminal (a run
@@ -124,6 +124,7 @@ impl Session {
         cwd: &Path,
         program: &str,
         args: &[String],
+        env: &[(String, String)],
         title: &str,
         banner: Option<&str>,
         wake: Arc<dyn Fn() + Send + Sync>,
@@ -136,6 +137,9 @@ impl Session {
         options.env.insert("TERM".into(), "xterm-256color".into());
         options.env.insert("COLORTERM".into(), "truecolor".into());
         options.env.insert("TERM_PROGRAM".into(), "OxIDE".into());
+        for (k, v) in env {
+            options.env.insert(k.clone(), v.clone());
+        }
         let size = Size { cols: 80, rows: 24 };
         let cell = (8, 16);
         let pty = tty::new(&options, window_size(size, cell), 0)?;
@@ -1513,7 +1517,8 @@ mod tests {
         let mut s = Session::spawn_program(
             &std::env::temp_dir(),
             "/bin/sh",
-            &["-c".into(), "echo run-output; exit 3".into()],
+            &["-c".into(), "echo run-$OXIDE_TEST_VAR; exit 3".into()],
+            &[("OXIDE_TEST_VAR".into(), "output".into())],
             "test",
             Some("BANNER-LINE\r\n"),
             Arc::new(|| {}),

@@ -11,7 +11,7 @@ use oxide_ui::Waker;
 use oxide_ui::kit::{Action, WidgetTree};
 
 use crate::ToolWindow;
-use crate::language::{FileIcon, Runnable};
+use crate::language::FileIcon;
 
 /// A profile: detects whether it fits a project and contributes tooling
 /// for it.
@@ -67,9 +67,10 @@ pub struct Contributions {
     pub excluded_dirs: Vec<&'static str>,
     /// Icons for the tool's project files (manifests, lock files; D-112).
     pub file_icons: Vec<FileIcon>,
-    /// Commands for a language's runnables (D-142): the language finds
-    /// them, the profile runs them.
-    pub runners: Vec<Runner>,
+    /// Run configuration types (ADR 0010): how its tool runs and debugs
+    /// things, including a language's runnables (the language finds them,
+    /// the profile runs them).
+    pub config_types: Vec<crate::run_configs::ConfigType>,
     /// Settings merged over a language server's own, by its
     /// `language_id` (e.g. the tool's linter on save).
     pub server_settings: Vec<(&'static str, serde_json::Value)>,
@@ -77,21 +78,7 @@ pub struct Contributions {
     /// (D-160).
     pub settings: Vec<crate::settings::SettingDef>,
     pub server_config: Vec<crate::language::ServerConfig>,
-    /// How it debugs languages' runnables (D-167).
-    pub debug_runners: Vec<DebugRunner>,
 }
-
-/// Turns a language's runnables into commands.
-pub struct Runner {
-    /// The language's id.
-    pub language: &'static str,
-    /// The command for a runnable in `file`, or `None` if this tool can't
-    /// run it (e.g. a `main` outside a binary).
-    pub run: RunCommand,
-}
-
-/// The command for a runnable in a file, if the tool can run it.
-pub type RunCommand = Box<dyn Fn(&Path, &Runnable) -> Option<RunConfig>>;
 
 /// A command to run: a run configuration (D-142).
 #[derive(Clone, Debug, PartialEq)]
@@ -102,16 +89,19 @@ pub struct RunConfig {
     pub args: Vec<String>,
     /// The folder it runs in.
     pub cwd: PathBuf,
+    /// Environment variables set for it.
+    pub env: Vec<(String, String)>,
 }
 
-/// A line that can be run (a ▶ in the gutter) and what runs.
+/// A line that can be run (a ▶ in the gutter) and the configuration it
+/// makes (ADR 0010): its type, name and values.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RunMarker {
     /// 0-based.
     pub line: usize,
-    pub config: RunConfig,
-    /// What it runs, and its language, for debugging it (D-167).
-    pub runnable: Option<(&'static str, Runnable)>,
+    pub kind: String,
+    pub name: String,
+    pub values: crate::run_configs::Values,
 }
 
 /// How to debug something (D-167): what to build first, then how to launch
@@ -132,17 +122,6 @@ pub struct DebugPlan {
 
 /// A debug plan's `launch` arguments from its build's standard output.
 pub type DebugLaunch = Box<dyn FnOnce(&str) -> Result<serde_json::Value, String> + Send>;
-
-/// A profile's way to debug a language's runnables (D-167).
-pub struct DebugRunner {
-    /// The language's id.
-    pub language: &'static str,
-    /// The plan for a runnable in a file, or `None` if it can't debug it.
-    pub prepare: DebugPrepare,
-}
-
-/// The plan for debugging a runnable in a file.
-pub type DebugPrepare = Box<dyn Fn(&Path, &Runnable) -> Option<DebugPlan>>;
 
 /// Finds a file's run markers from its path and text.
 pub type RunMarkers = Box<dyn Fn(&Path, &str) -> Vec<RunMarker>>;
@@ -203,11 +182,10 @@ pub fn activate(
         all.tasks.extend(c.tasks);
         all.excluded_dirs.extend(c.excluded_dirs);
         all.file_icons.extend(c.file_icons);
-        all.runners.extend(c.runners);
+        all.config_types.extend(c.config_types);
         all.server_settings.extend(c.server_settings);
         all.settings.extend(c.settings);
         all.server_config.extend(c.server_config);
-        all.debug_runners.extend(c.debug_runners);
     }
     (ids, all)
 }

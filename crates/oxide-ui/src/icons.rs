@@ -59,6 +59,7 @@ icon!(vcs_update, "vcsUpdate.svg");
 icon!(refresh, "refresh.svg");
 // The debugger (D-167): its tool window and toolbar.
 icon!(tool_window_debug, "toolWindowDebug.svg");
+icon!(run_run, "runRun.svg");
 icon!(run_debug, "runDebug.svg");
 icon!(run_resume, "runResume.svg");
 icon!(run_pause, "runPause.svg");

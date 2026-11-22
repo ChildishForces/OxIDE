@@ -1,0 +1,313 @@
+//! The title bar's run widget (ADR 0010, D-170), IntelliJ's New UI: the
+//! selected run configuration (its type's icon, its name, a chevron) opens
+//! the configurations' dropdown; then Run, Debug, and Stop while something
+//! runs. The workbench handles the clicks (`take_clicks`).
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use oxide_render::{Color, Icon, Quad, Rect, ShapedLine};
+use oxide_ui::kit::taffy::{Dimension, LengthPercentageAuto, Position, Style};
+use oxide_ui::kit::widgets::ui_style;
+use oxide_ui::kit::{AccessCx, DrawCx, Event, EventCx, MeasureCx, Widget};
+use oxide_ui::theme;
+
+/// A click on the widget.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Click {
+    /// The configuration: open the dropdown below this rect.
+    Choose(Rect),
+    Run,
+    Debug,
+    Stop,
+}
+
+/// What a run popup's row does.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Choice {
+    /// Make it the title bar's configuration.
+    Select(String),
+    Run(String),
+    Debug(String),
+    /// A ▶'s: run or debug its configuration (made if new).
+    RunMarker(crate::profile::RunMarker),
+    DebugMarker(crate::profile::RunMarker),
+    /// Keep a temporary configuration.
+    Save(String),
+}
+
+const H: f32 = 26.0;
+const BTN: f32 = 28.0;
+const PAD: f32 = 8.0;
+const ICON: f32 = 16.0;
+const GAP: f32 = 6.0;
+
+/// The parts, left to right.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Part {
+    Choose,
+    Run,
+    Debug,
+    Stop,
+}
+
+pub struct RunWidget {
+    /// The selected configuration's name (`None`: none yet) and icon.
+    name: Option<String>,
+    icon: Option<Icon>,
+    /// Something runs: Stop shows, red.
+    running: bool,
+    /// The selected configuration can be debugged.
+    debuggable: bool,
+    hover: Option<Part>,
+    shaped: Option<(f32, String, ShapedLine)>,
+    /// The chooser's width (measured with the text).
+    choose_w: f32,
+    /// Where it was drawn (window px), for tooltips.
+    bounds: Rect,
+    clicks: Rc<RefCell<Vec<Click>>>,
+}
+
+impl RunWidget {
+    pub fn new(clicks: Rc<RefCell<Vec<Click>>>) -> Self {
+        Self {
+            name: None,
+            icon: None,
+            running: false,
+            debuggable: false,
+            hover: None,
+            shaped: None,
+            choose_w: 0.0,
+            bounds: Rect::default(),
+            clicks,
+        }
+    }
+
+    /// Show this configuration and state; returns whether anything changed
+    /// (re-measure and repaint it then).
+    pub fn set(
+        &mut self,
+        name: Option<String>,
+        icon: Option<Icon>,
+        running: bool,
+        debuggable: bool,
+    ) -> bool {
+        let same_icon = match (&self.icon, &icon) {
+            (Some(a), Some(b)) => std::ptr::eq(a, b) || a == b,
+            (None, None) => true,
+            _ => false,
+        };
+        if self.name == name
+            && same_icon
+            && self.running == running
+            && self.debuggable == debuggable
+        {
+            return false;
+        }
+        self.name = name;
+        self.icon = icon;
+        self.running = running;
+        self.debuggable = debuggable;
+        true
+    }
+
+    fn label(&self) -> String {
+        self.name
+            .clone()
+            .unwrap_or_else(|| "Run Configurations".into())
+    }
+
+    fn parts(&self) -> Vec<Part> {
+        let mut v = vec![Part::Choose, Part::Run, Part::Debug];
+        if self.running {
+            v.push(Part::Stop);
+        }
+        v
+    }
+
+    /// Each part's rect within `b`.
+    fn rects(&self, b: Rect) -> Vec<(Part, Rect)> {
+        let y = b.y + (b.h - H) / 2.0;
+        let mut x = b.x;
+        self.parts()
+            .into_iter()
+            .map(|p| {
+                let w = if p == Part::Choose {
+                    self.choose_w
+                } else {
+                    BTN
+                };
+                let r = Rect::new(x, y, w, H);
+                x += w + 2.0;
+                (p, r)
+            })
+            .collect()
+    }
+
+    fn at(&self, b: Rect, pos: (f32, f32)) -> Option<(Part, Rect)> {
+        self.rects(b)
+            .into_iter()
+            .find(|(_, r)| pos.0 >= r.x && pos.0 < r.x + r.w && pos.1 >= r.y && pos.1 < r.y + r.h)
+    }
+
+    fn width(&self) -> f32 {
+        self.choose_w + (BTN + 2.0) * (self.parts().len() - 1) as f32
+    }
+}
+
+impl Widget for RunWidget {
+    fn style(&self) -> Style {
+        // Right-aligned over the title bar, whatever else is in its row.
+        Style {
+            position: Position::Absolute,
+            inset: oxide_ui::kit::taffy::Rect {
+                left: LengthPercentageAuto::auto(),
+                right: LengthPercentageAuto::length(10.0),
+                top: LengthPercentageAuto::length(0.0),
+                bottom: LengthPercentageAuto::length(0.0),
+            },
+            size: oxide_ui::kit::taffy::Size {
+                width: Dimension::auto(),
+                height: Dimension::auto(),
+            },
+            ..Default::default()
+        }
+    }
+
+    fn measure(&mut self, cx: &mut MeasureCx, _w: Option<f32>) -> (f32, f32) {
+        let label = self.label();
+        let line = cx
+            .text
+            .shape_line(&label, &[], theme::UI_TEXT, &ui_style(13.0), cx.scale);
+        let icon = if self.icon.is_some() { ICON + GAP } else { 0.0 };
+        self.choose_w = (PAD + icon + line.width / cx.scale + GAP + 12.0 + PAD).round();
+        (self.width(), H)
+    }
+
+    fn tooltip(&self, pos: (f32, f32)) -> Option<String> {
+        let name = self.name.as_deref().unwrap_or("");
+        let part = self.at(self.bounds, pos)?.0;
+        Some(match part {
+            Part::Choose => "Run/Debug Configurations".into(),
+            Part::Run if name.is_empty() => "Run  ⌃R".into(),
+            Part::Run => format!("Run '{name}'  ⌃R"),
+            Part::Debug if name.is_empty() => "Debug  ⌃D".into(),
+            Part::Debug => format!("Debug '{name}'  ⌃D"),
+            Part::Stop => "Stop  ⌘F2".into(),
+        })
+    }
+
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        self.bounds = b;
+        let s = cx.scale;
+        let label = self.label();
+        if self
+            .shaped
+            .as_ref()
+            .is_none_or(|(sc, l, _)| *sc != s || *l != label)
+        {
+            let color = if self.name.is_some() {
+                theme::UI_TEXT
+            } else {
+                theme::TEXT_MUTED
+            };
+            let line = cx.text.shape_line(&label, &[], color, &ui_style(13.0), s);
+            self.shaped = Some((s, label, line));
+        }
+        for (part, r) in self.rects(b) {
+            if self.hover == Some(part) {
+                cx.scene
+                    .quad(Quad::fill(r, Color::rgba(1.0, 1.0, 1.0, 0.08)).rounded(5.0));
+            }
+            let icon_at = |r: Rect| (r.x + (r.w - ICON) / 2.0, r.y + (r.h - ICON) / 2.0);
+            match part {
+                Part::Choose => {
+                    let mut x = r.x + PAD;
+                    if let Some(icon) = &self.icon {
+                        cx.text.paint_icon(
+                            cx.scene,
+                            icon,
+                            (x, r.y + (r.h - ICON) / 2.0),
+                            ICON,
+                            1.0,
+                        );
+                        x += ICON + GAP;
+                    }
+                    if let Some((_, _, line)) = &self.shaped {
+                        let y = r.y + ((r.h - line.height / s) / 2.0 * s).round() / s;
+                        cx.text.paint_line(cx.scene, line, (x, y));
+                        x += line.width / s + GAP;
+                    }
+                    cx.text.paint_icon(
+                        cx.scene,
+                        oxide_ui::icons::chevron_down(),
+                        (x - 2.0, r.y + (r.h - ICON) / 2.0),
+                        ICON,
+                        0.8,
+                    );
+                }
+                Part::Run => {
+                    let o = if self.name.is_some() { 1.0 } else { 0.4 };
+                    cx.text
+                        .paint_icon(cx.scene, oxide_ui::icons::run_run(), icon_at(r), ICON, o);
+                }
+                Part::Debug => {
+                    let o = if self.debuggable { 1.0 } else { 0.4 };
+                    cx.text
+                        .paint_icon(cx.scene, oxide_ui::icons::run_debug(), icon_at(r), ICON, o);
+                }
+                Part::Stop => {
+                    cx.text.paint_icon(
+                        cx.scene,
+                        oxide_ui::icons::run_stop(),
+                        icon_at(r),
+                        ICON,
+                        1.0,
+                    );
+                }
+            }
+        }
+    }
+
+    fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
+        let b = cx.bounds();
+        match event {
+            Event::MouseMoved { pos } => {
+                let h = self.at(b, *pos).map(|p| p.0);
+                if h != self.hover {
+                    self.hover = h;
+                    cx.set_needs_display();
+                }
+                true
+            }
+            Event::MouseExited => {
+                if self.hover.take().is_some() {
+                    cx.set_needs_display();
+                }
+                true
+            }
+            Event::MouseDown { pos, .. } => {
+                if let Some((part, r)) = self.at(b, *pos) {
+                    self.clicks.borrow_mut().push(match part {
+                        Part::Choose => Click::Choose(r),
+                        Part::Run => Click::Run,
+                        Part::Debug => Click::Debug,
+                        Part::Stop => Click::Stop,
+                    });
+                }
+                true
+            }
+            Event::MouseUp { .. } | Event::MouseDragged { .. } => true,
+            _ => false,
+        }
+    }
+
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::Toolbar);
+        cx.node
+            .set_label(format!("Run configuration: {}", self.label()));
+    }
+
+    oxide_ui::impl_as_any!();
+}

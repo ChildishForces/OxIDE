@@ -502,7 +502,7 @@ impl EditorView {
 
     /// The gutter icon's rect on a line (window px): the space between the
     /// line number and the text.
-    fn marker_rect(&self, line: usize) -> Rect {
+    pub fn marker_rect(&self, line: usize) -> Rect {
         let y = self.bounds.y + line as f32 * self.line_h - self.scroll_y;
         let x = self.bounds.x + self.gutter_width() - NUMBER_RIGHT + 4.0;
         Rect::new(x, y + (self.line_h - 14.0) / 2.0, 14.0, 14.0)

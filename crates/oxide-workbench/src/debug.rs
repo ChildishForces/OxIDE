@@ -937,6 +937,7 @@ impl Debug {
                         use std::io::BufRead;
                         let child = std::process::Command::new(&b.program)
                             .args(&b.args)
+                            .envs(b.env.iter().cloned())
                             .current_dir(&b.cwd)
                             .stdout(std::process::Stdio::piped())
                             .stderr(std::process::Stdio::piped())

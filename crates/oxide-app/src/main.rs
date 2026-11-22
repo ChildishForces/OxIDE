@@ -96,9 +96,14 @@ fn main() {
         &mut languages.language_servers,
         &contributions.server_settings,
     );
+    // Run configuration types: the profiles', then the platform's
+    // (ADR 0010).
+    let mut config_types = std::mem::take(&mut contributions.config_types);
+    config_types.push(oxide_workbench::run_configs::program_type());
+    let config_types = std::rc::Rc::new(config_types);
     let run_markers = language::run_markers(
         std::mem::take(&mut languages.runnables),
-        std::mem::take(&mut contributions.runners),
+        config_types.clone(),
     );
     let mut file_icons = std::mem::take(&mut contributions.file_icons);
     file_icons.extend(languages.file_icons);
@@ -128,10 +133,8 @@ fn main() {
     wb.set_excluded(excluded);
     wb.set_file_icons(file_icons);
     wb.set_run_markers(run_markers);
-    wb.set_debugging(
-        std::mem::take(&mut languages.debug_adapters),
-        std::mem::take(&mut contributions.debug_runners),
-    );
+    wb.set_debugging(std::mem::take(&mut languages.debug_adapters));
+    wb.set_run_config_types(config_types);
     wb.set_grammars(languages.grammars);
     wb.set_symbol_icons(languages.symbol_icons);
     wb.profiles = active;

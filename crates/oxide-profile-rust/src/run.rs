@@ -13,6 +13,9 @@ use std::path::{Path, PathBuf};
 
 use oxide_workbench::language::{Runnable, RunnableKind};
 use oxide_workbench::profile::{DebugPlan, RunConfig};
+use oxide_workbench::run_configs::{
+    ConfigField, ConfigType, FieldKind, Values, folder, join_args, split_args,
+};
 
 /// What `cargo` calls the target a file belongs to.
 #[derive(Clone, Debug, PartialEq)]
@@ -97,7 +100,7 @@ fn locate(pkg_dir: &Path, pkg: &str, file: &Path) -> Option<(Target, Vec<String>
 }
 
 /// The Cargo command for `runnable` in `file`, if Cargo can run it.
-pub fn run(file: &Path, runnable: &Runnable) -> Option<RunConfig> {
+fn run(file: &Path, runnable: &Runnable) -> Option<RunConfig> {
     let (pkg_dir, pkg) = package(file)?;
     let (target, base) = locate(&pkg_dir, &pkg, file)?;
     let full = |path: &[String]| -> String {
@@ -136,86 +139,117 @@ pub fn run(file: &Path, runnable: &Runnable) -> Option<RunConfig> {
         program: "cargo".into(),
         args,
         cwd: pkg_dir,
+        env: Vec::new(),
     })
 }
 
-/// How to debug a runnable (D-167): build its binary or test executable
-/// (`--message-format=json-render-diagnostics`: JSON on standard output,
-/// cargo's own messages on standard error for the Debug console), then
-/// launch it with the toolchain's Rust pretty-printers loaded.
-pub fn debug(file: &Path, runnable: &Runnable) -> Option<DebugPlan> {
-    let (pkg_dir, pkg) = package(file)?;
-    let (target, base) = locate(&pkg_dir, &pkg, file)?;
-    let full = |path: &[String]| -> String {
-        base.iter()
-            .chain(path)
-            .cloned()
-            .collect::<Vec<_>>()
-            .join("::")
+/// The Cargo configuration type (ADR 0010), RustRover's: a Cargo command
+/// line and a working directory. The ▶ makes one for a runnable; Debug
+/// derives the build and the launch from the same command line.
+pub fn config_type(icon: Option<oxide_render::Icon>) -> ConfigType {
+    ConfigType {
+        id: "cargo",
+        name: "Cargo",
+        icon,
+        fields: vec![
+            ConfigField {
+                key: "command",
+                title: "Command",
+                kind: FieldKind::Text,
+                default: "run",
+                help: "Cargo's arguments, e.g. test --package app --lib -- tests::adds --exact",
+            },
+            ConfigField {
+                key: "cwd",
+                title: "Working directory",
+                kind: FieldKind::Text,
+                default: "",
+                help: "Empty: the project's folder",
+            },
+        ],
+        command: Box::new(|root, v| {
+            let args = split_args(v.get("command").map_or("", |c| c.as_str()));
+            if args.is_empty() {
+                return Err("No Cargo command".into());
+            }
+            Ok(RunConfig {
+                name: String::new(),
+                program: "cargo".into(),
+                args,
+                cwd: folder(root, v.get("cwd")),
+                env: Vec::new(),
+            })
+        }),
+        debug: Some(Box::new(debug)),
+        runnables: Some((
+            "rust",
+            Box::new(|file, r| {
+                let c = run(file, r)?;
+                let values = Values::from([
+                    ("command".to_string(), join_args(&c.args)),
+                    ("cwd".to_string(), c.cwd.to_string_lossy().into_owned()),
+                ]);
+                Some((c.name, values))
+            }),
+        )),
+    }
+}
+
+/// How to debug a Cargo configuration (D-167, ADR 0010): build what its
+/// command runs (`run` → `build`, `test` → `test --no-run`; JSON messages
+/// on standard output, cargo's own on standard error for the Debug
+/// console), then launch the executable with what came after `--` and the
+/// toolchain's Rust pretty-printers loaded.
+pub fn debug(root: &Path, values: &Values) -> Result<DebugPlan, String> {
+    let all = split_args(values.get("command").map_or("", |c| c.as_str()));
+    let (cargo, rest) = match all.iter().position(|a| a == "--") {
+        Some(i) => (&all[..i], all[i + 1..].to_vec()),
+        None => (&all[..], Vec::new()),
     };
-    let (name, mut args, test_args) = match &runnable.kind {
-        RunnableKind::Main => {
-            let which = match &target {
-                Target::Bin(b) => vec!["--bin".to_string(), b.clone()],
-                Target::Example(e) => vec!["--example".to_string(), e.clone()],
-                _ => return None,
-            };
-            let mut a = vec!["build".to_string(), "--package".into(), pkg.clone()];
-            a.extend(which);
-            let label = match &target {
-                Target::Bin(b) | Target::Example(b) => b.clone(),
-                _ => pkg.clone(),
-            };
-            (format!("Debug {label}"), a, Vec::new())
+    let (sub, opts) = cargo.split_first().ok_or("No Cargo command")?;
+    let (mut args, test, program_args) = match sub.as_str() {
+        "run" | "r" => {
+            let mut a = vec!["build".to_string()];
+            a.extend(opts.iter().cloned());
+            (a, false, rest)
         }
-        RunnableKind::Test { path } => {
-            let mut a = vec![
-                "test".to_string(),
-                "--no-run".into(),
-                "--package".into(),
-                pkg.clone(),
-            ];
-            a.extend(target.args());
-            (
-                format!("Debug {}", path.last()?),
-                a,
-                vec![full(path), "--exact".into(), "--nocapture".into()],
-            )
+        "test" | "t" => {
+            let mut a = vec!["test".to_string(), "--no-run".into()];
+            a.extend(opts.iter().cloned());
+            let mut r = rest;
+            if !r.iter().any(|x| x == "--nocapture") {
+                r.push("--nocapture".into());
+            }
+            (a, true, r)
         }
-        RunnableKind::TestGroup { path } => {
-            let mut a = vec![
-                "test".to_string(),
-                "--no-run".into(),
-                "--package".into(),
-                pkg.clone(),
-            ];
-            a.extend(target.args());
-            (
-                format!("Debug tests in {}", full(path)),
-                a,
-                vec![full(path), "--nocapture".into()],
-            )
+        other => {
+            return Err(format!(
+                "Debugging needs a program: `cargo {other}` runs none (use run or test)"
+            ));
         }
     };
-    args.push("--message-format=json-render-diagnostics".into());
-    let test = !test_args.is_empty();
-    let cwd = pkg_dir.clone();
-    Some(DebugPlan {
-        name,
+    if !args.iter().any(|a| a.starts_with("--message-format")) {
+        args.push("--message-format=json-render-diagnostics".into());
+    }
+    let cwd = folder(root, values.get("cwd"));
+    let launch_cwd = cwd.clone();
+    Ok(DebugPlan {
+        name: String::new(),
         language: "rust",
         build: Some(RunConfig {
             name: "Build".into(),
             program: "cargo".into(),
             args,
-            cwd: pkg_dir,
+            cwd,
+            env: Vec::new(),
         }),
         launch: Box::new(move |stdout: &str| {
             let program = executable(stdout, test).ok_or("Cargo built no executable to debug")?;
             Ok(serde_json::json!({
                 "program": program,
-                "args": test_args,
-                "cwd": cwd,
-                "initCommands": pretty_printers(&cwd),
+                "args": program_args,
+                "cwd": launch_cwd,
+                "initCommands": pretty_printers(&launch_cwd),
             }))
         }),
     })
@@ -278,7 +312,20 @@ mod tests {
                 path: path.iter().map(|s| s.to_string()).collect(),
             },
         };
-        let plan = debug(&dir.join("src/routes/mod.rs"), &t(&["tests", "adds"])).unwrap();
+        // The ▶'s configuration, as the Edit Configurations dialog shows it.
+        let cargo = config_type(None);
+        let (make_lang, make) = cargo.runnables.as_ref().unwrap();
+        assert_eq!(*make_lang, "rust");
+        let file = dir.join("src/routes/mod.rs");
+        let (name, values) = make(&file, &t(&["tests", "adds"])).unwrap();
+        assert_eq!(name, "Test adds");
+        assert_eq!(
+            values["command"],
+            "test --package svc --lib -- routes::tests::adds --exact"
+        );
+        let run = (cargo.command)(&dir, &values).unwrap();
+        assert_eq!(run.args[..2], ["test", "--package"]);
+        let plan = debug(&dir, &values).unwrap();
         let b = plan.build.as_ref().unwrap();
         assert_eq!(b.program, "cargo");
         assert_eq!(
@@ -302,8 +349,32 @@ mod tests {
             launch["args"],
             serde_json::json!(["routes::tests::adds", "--exact", "--nocapture"])
         );
-        let none = debug(&dir.join("src/routes/mod.rs"), &t(&["x"])).unwrap();
-        assert!((none.launch)("").is_err(), "nothing built");
+        assert!(
+            (debug(&dir, &values).unwrap().launch)("").is_err(),
+            "nothing built"
+        );
+        // `run` builds; what follows `--` goes to the program.
+        let v = Values::from([(
+            "command".to_string(),
+            "run --bin app -- --port 80".to_string(),
+        )]);
+        let plan = debug(&dir, &v).unwrap();
+        assert_eq!(
+            plan.build.unwrap().args,
+            [
+                "build",
+                "--bin",
+                "app",
+                "--message-format=json-render-diagnostics"
+            ]
+        );
+        let out =
+            r#"{"reason":"compiler-artifact","profile":{"test":false},"executable":"/t/app"}"#;
+        let launch = (plan.launch)(out).unwrap();
+        assert_eq!(launch["program"], "/t/app");
+        assert_eq!(launch["args"], serde_json::json!(["--port", "80"]));
+        let v = Values::from([("command".to_string(), "fmt".to_string())]);
+        assert!(debug(&dir, &v).is_err(), "nothing to launch");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -244,19 +244,37 @@ impl<T: Clone> Choices<T> {
         rows: Vec<(String, T)>,
         selected: Option<usize>,
     ) {
-        self.close(tree);
-        let items = rows
-            .iter()
-            .map(|(label, _)| PopupItem {
-                label: label.clone(),
-                ..Default::default()
+        let rows = rows
+            .into_iter()
+            .map(|(label, t)| {
+                (
+                    PopupItem {
+                        label,
+                        ..Default::default()
+                    },
+                    t,
+                )
             })
             .collect();
+        self.show_items(tree, anchor, rows, selected, Placement::Above);
+    }
+
+    /// The popup with full items (icons, details), placed as asked.
+    pub fn show_items(
+        &mut self,
+        tree: &mut WidgetTree,
+        anchor: Rect,
+        rows: Vec<(PopupItem, T)>,
+        selected: Option<usize>,
+        placement: Placement,
+    ) {
+        self.close(tree);
+        let items = rows.iter().map(|(item, _)| item.clone()).collect();
         let popup = tree.show_overlay(
             Popup::default(),
             anchor,
             OverlayOptions {
-                placement: Placement::Above,
+                placement,
                 takes_keys_first: true,
                 ..Default::default()
             },
