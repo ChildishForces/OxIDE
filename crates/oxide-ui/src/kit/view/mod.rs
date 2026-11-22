@@ -458,6 +458,38 @@ pub fn hosting<C: Component>(tree: &mut WidgetTree, parent: WidgetId, root: C) -
     host
 }
 
+/// A hosted view that can be taken down again (a settings page replaced
+/// by another): its container and root component.
+pub struct Hosted<C: Component> {
+    pub host: WidgetId,
+    root: C,
+    id: ComponentId,
+}
+
+/// [`hosting`], keeping what's needed to remove it properly later.
+pub fn host<C: Component>(tree: &mut WidgetTree, parent: WidgetId, root: C) -> Hosted<C> {
+    let host = tree.add_child(
+        parent,
+        Panel::new(taffy::Style {
+            flex_direction: taffy::FlexDirection::Column,
+            flex_grow: 1.0,
+            ..Default::default()
+        }),
+    );
+    let mut cx = BuildCx::new(tree, host, 0, 0);
+    let id = View::build(&root, &mut cx);
+    Hosted { host, root, id }
+}
+
+impl<C: Component> Hosted<C> {
+    /// Tear the view down (its components' state is dropped) and remove
+    /// its widgets.
+    pub fn remove(mut self, tree: &mut WidgetTree) {
+        View::teardown(&self.root, &mut self.id);
+        tree.remove(self.host);
+    }
+}
+
 /// Re-render every component whose state changed, outermost first.
 /// `KitWindow` calls this after each event; tests call it directly.
 /// Returns how many bodies ran.

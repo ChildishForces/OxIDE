@@ -232,6 +232,8 @@ Editors show a minimap between the text and the scrollbar, with a hairline on it
 | `rust.server.path`, `rust.inlay.*` (Rust language) | rust-analyzer's executable and hint kinds |
 | `cargo.check_on_save`, `cargo.check_command` (per project), `cargo.sync_on_change` (Cargo profile) | Clippy or check on save; syncing on manifest changes |
 
+**The Settings dialog** (⌘,, OxIDE ▸ Settings…; `settings_dialog.rs`, D-161), IntelliJ's: a dimmed window, a search field and the tree of pages on the left (every prefix of every page path, IntelliJ's top groups in its order, Keymap among them), the page on the right, and Edit settings.toml / Cancel / Apply / OK below (Enter is OK, Escape Cancel). A page is generated from the declarations (declarative views, ADR 0003, hosted with `view::host` and taken down with `Hosted::remove` when another page shows, so no row keeps another's state): a checkbox, a number or text field, or a row of buttons for a choice, its help under it, and "For this project only" where a project may override it. A group shows all its pages' settings under headings; a search shows every matching setting, by title, help, key or page. Edits go to a draft copy of the settings; Apply and OK adopt it (`Settings::adopt`), save `settings.toml` and the project's state. Edit settings.toml applies, closes, and opens the file in an editor.
+
 A changed server command or server settings restarts that server (`Analysis::reconfigure`). Profiles' background tasks hear `settings_changed`.
 
 ## Mouse cursor in the editor

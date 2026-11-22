@@ -2133,6 +2133,12 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - editor-spike: 4 new steps (a bigger font and taller lines with a 1 px scroll, and back), 0 differing pixels;
   - all tests, clippy and the three verifiers.
 
+### D-161 · Settings, stage 2: the dialog
+- **What:** ADR 0008's dialog; `docs/workbench.md` (Settings) has the behaviour.
+- **Declarative pages, imperative frame:** the rows are `kit::view` components (as ADR 0003 asks for forms and settings); the tree, the scroll view and the buttons are ordinary widgets. Rows keep their state by position, so a page is built fresh when another is chosen and the old one torn down: new kit API `view::host` → `Hosted::remove`, which drops its components' state (`hosting` never could).
+- **Choices are a row of buttons** with the current one highlighted, not IntelliJ's combo box: the kit has no dropdown yet. It works for the two or three options there are; **revisit** with a pop-up button when a setting has more.
+- **Verified:** a unit test (the page tree's order, indentation and search filtering); headless runs on a fixture copy with its own state folder: the dialog, the Editor group page, unticking the minimap and pressing OK (`settings.toml` written with only `minimap = false`, the minimap gone), and editing `settings.toml` by hand while the app ran (the minimap back, the font 16 px with 24 px lines, through the watcher).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

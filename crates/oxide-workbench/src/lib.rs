@@ -41,6 +41,7 @@ mod search;
 mod semantic;
 mod services;
 pub mod settings;
+mod settings_dialog;
 pub mod state;
 mod status;
 mod stripe;
@@ -93,6 +94,8 @@ pub mod workbench_actions {
     pub const TOGGLE_MINIMAP: Action = Action::new("editor.toggleMinimap");
     /// Git ▸ Annotate with Git Blame: who last changed each line (D-156).
     pub const GIT_ANNOTATE: Action = Action::new("git.annotate");
+    /// OxIDE ▸ Settings… (⌘,; ADR 0008).
+    pub const SETTINGS: Action = Action::new("ide.settings");
     /// Git ▸ Create Git Repository… (D-158).
     pub const GIT_INIT: Action = Action::new("git.init");
     /// Git ▸ Branches…: the branches popup (D-156).
@@ -336,6 +339,7 @@ pub struct Workbench {
     settings_seen: u64,
     settings_watch: Option<notify::RecommendedWatcher>,
     settings_changed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    settings_dialog: settings_dialog::SettingsDialog,
     /// Language servers as contributed, and how settings configure them.
     base_servers: Vec<LanguageServer>,
     server_configs: Vec<language::ServerConfig>,
@@ -770,6 +774,7 @@ impl Workbench {
             settings_seen: 0,
             settings_watch: None,
             settings_changed: Default::default(),
+            settings_dialog: Default::default(),
             base_servers: Vec::new(),
             server_configs: Vec::new(),
             show_crumbs: true,
@@ -856,6 +861,51 @@ impl Workbench {
             self.settings_seen = self.settings.version();
             self.apply_settings(tree);
         }
+    }
+
+    /// The Settings dialog (D-161): Apply and OK adopt its draft (saved),
+    /// Edit settings.toml opens the file.
+    fn run_settings_dialog(&mut self, tree: &mut WidgetTree) {
+        let (outcome, page) = self.settings_dialog.poll(tree);
+        if let Some(settings_dialog::PageEvent::ShowKeymap(parent)) = page {
+            self.build_keymap_page(tree, parent);
+        }
+        let Some(outcome) = outcome else { return };
+        use settings_dialog::Outcome;
+        if outcome != Outcome::Cancel
+            && let Some(draft) = self.settings_dialog.draft()
+        {
+            let draft = draft.borrow().clone();
+            if self.settings.adopt(&draft) {
+                self.save_settings();
+                if self.persist {
+                    self.save_state(tree);
+                }
+            }
+        }
+        if outcome == Outcome::Apply {
+            return;
+        }
+        self.settings_dialog.close(tree);
+        self.focus_editor(tree);
+        if outcome == Outcome::EditFile
+            && let Some(file) = self.settings.file().map(Path::to_path_buf)
+        {
+            if !file.exists() {
+                self.save_settings();
+            }
+            if let Err(e) = self.open(tree, &file) {
+                self.notice = Some(format!("Can't open {}: {e}", file.display()));
+            }
+        }
+    }
+
+    /// The Keymap page (D-162), built into the dialog.
+    fn build_keymap_page(&mut self, tree: &mut WidgetTree, parent: WidgetId) {
+        tree.add_child(
+            parent,
+            Label::new("The keymap page is next.").color(theme::TEXT_MUTED),
+        );
     }
 
     /// Apply the settings in effect to everything that reads them.
@@ -2095,6 +2145,7 @@ impl Workbench {
             ),
             ("cmd+f2", run::STOP, "Stop"),
             ("cmd+l", GOTO_LINE, "Line/Column…"),
+            ("cmd+,", SETTINGS, "Settings…"),
             ("cmd+shift+k", GIT_PUSH, "Push…"),
             ("cmd+k", GIT_COMMIT, "Commit…"),
             ("ctrl+right", NEXT_TAB, "Select Next Tab"),
@@ -2157,6 +2208,17 @@ impl Workbench {
                         ],
                     ),
                 );
+            }
+            // OxIDE ▸ Settings… after About (ADR 0008).
+            if let Some(app) = bar.menus.first_mut()
+                && !app
+                    .items
+                    .iter()
+                    .any(|i| matches!(i, MenuItem::Action(a) if *a == SETTINGS))
+            {
+                let at = app.items.len().min(1);
+                app.items.insert(at, MenuItem::Separator);
+                app.items.insert(at + 1, MenuItem::Action(SETTINGS));
             }
             // A Git menu, after Run (D-152).
             if !bar.menus.iter().any(|m| m.title == "Git") {
@@ -3489,6 +3551,8 @@ impl Workbench {
             if let Some(m) = self.commit.message() {
                 tree.set_focus(Some(m));
             }
+        } else if *action == SETTINGS {
+            self.settings_dialog.show(tree, &self.settings, true);
         } else if *action == GIT_INIT {
             self.git.init();
         } else if *action == GIT_ANNOTATE {
@@ -3627,6 +3691,7 @@ impl WindowDelegate for Workbench {
             || [run::RUN, run::RUN_CONTEXT].contains(action)
             || (*action == GOTO_LINE && self.editors.active().is_some())
             || *action == TOGGLE_MINIMAP
+            || *action == SETTINGS
             || (*action == GIT_INIT && self.git.repo.is_none())
             || (self.git.repo.is_some()
                 && [GIT_FETCH, GIT_PULL, GIT_PUSH, GIT_COMMIT, GIT_BRANCHES].contains(action))
@@ -3701,6 +3766,7 @@ impl WindowDelegate for Workbench {
             tree.set_needs_layout();
             tree.invalidate_all();
         }
+        self.run_settings_dialog(tree);
         self.run_settings(tree);
         self.run_tasks(tree, Some(cx.waker()));
         let gotos: Vec<Goto> = self.handle.goto_queue.borrow_mut().drain(..).collect();

@@ -146,6 +146,7 @@ pub enum Scope {
     Project,
 }
 
+#[derive(Clone)]
 pub struct Settings {
     defs: Vec<SettingDef>,
     global: BTreeMap<String, Value>,
@@ -348,6 +349,18 @@ impl Settings {
             );
         }
         self.version += 1;
+    }
+
+    /// Take `draft`'s values (the Settings dialog's OK or Apply): global
+    /// and project, keymap included. Returns whether anything changed.
+    pub fn adopt(&mut self, draft: &Settings) -> bool {
+        if self.global == draft.global && self.project == draft.project {
+            return false;
+        }
+        self.global = draft.global.clone();
+        self.project = draft.project.clone();
+        self.version += 1;
+        true
     }
 
     // ── The global file ──────────────────────────────────────────────
