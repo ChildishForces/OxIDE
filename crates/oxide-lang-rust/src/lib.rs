@@ -5,7 +5,8 @@
 //! - the `.rs` file icon;
 //! - rust-analyzer as the language server (D-065), rooted at the
 //!   workspace it would load, with rust-analyzer's semantic token types;
-//! - runnables: `fn main`, tests and test modules (D-142).
+//! - runnables: `fn main`, tests and test modules (D-142);
+//! - symbol icons for breadcrumbs (D-145).
 //!
 //! Cargo (sync, the tool window, run commands, Clippy on save) is the
 //! Rust profile's (`oxide-profile-rust`).
@@ -18,7 +19,7 @@ use std::path::{Path, PathBuf};
 use oxide_editor::Highlighter;
 use oxide_workbench::language::{
     FileIcon, GrammarContribution, Language, LanguageContributions, LanguageServer,
-    RunnablesContribution, standard_semantic_capture,
+    RunnablesContribution, SymbolIcons, standard_semantic_capture,
 };
 use serde_json::json;
 
@@ -75,6 +76,10 @@ impl Language for Rust {
                 extensions: vec!["rs"],
                 find: Box::new(runnables::find),
             }],
+            symbol_icons: vec![SymbolIcons {
+                grammar: "Rust",
+                icon: symbol_icon,
+            }],
         }
     }
 }
@@ -128,6 +133,40 @@ fn semantic_capture(ty: &str, modifiers: &[&str]) -> Option<&'static str> {
     })
 }
 
+/// intellij-rust's icon for a symbol (MIT; see icons/README.md): a
+/// function in an `impl` or `trait` is a method.
+fn symbol_icon(kind: &str, parent_kind: Option<&str>) -> Option<oxide_render::Icon> {
+    use std::sync::OnceLock;
+    macro_rules! icon {
+        ($file:literal) => {{
+            static ICON: OnceLock<oxide_render::Icon> = OnceLock::new();
+            ICON.get_or_init(|| {
+                oxide_render::Icon::from_svg(include_bytes!(concat!("../icons/", $file)))
+                    .expect("bundled icon is valid SVG")
+            })
+            .clone()
+        }};
+    }
+    let in_type = matches!(parent_kind, Some("impl_item" | "trait_item"));
+    Some(match kind {
+        "function_item" | "function_signature_item" if in_type => icon!("method.svg"),
+        "function_item" | "function_signature_item" => icon!("function.svg"),
+        "mod_item" => icon!("module.svg"),
+        "impl_item" => icon!("impl.svg"),
+        "trait_item" => icon!("trait.svg"),
+        "struct_item" => icon!("struct.svg"),
+        "enum_item" => icon!("enum.svg"),
+        "enum_variant" => icon!("enumVariant.svg"),
+        "union_item" => icon!("union.svg"),
+        "macro_definition" => icon!("macro.svg"),
+        "type_item" => icon!("typeAlias.svg"),
+        "const_item" => icon!("constant.svg"),
+        "static_item" => icon!("static.svg"),
+        "field_declaration" => icon!("field.svg"),
+        _ => return None,
+    })
+}
+
 /// Blocks that get sticky headers (D-141): items, then control flow and
 /// closures, as RustRover's sticky lines.
 const RUST_SCOPES: &[&str] = &[
@@ -158,6 +197,11 @@ const RUST_SYMBOLS: &[(&str, &str)] = &[
     ("enum_item", ""),
     ("union_item", ""),
     ("macro_definition", "!"),
+    ("type_item", ""),
+    ("const_item", ""),
+    ("static_item", ""),
+    ("enum_variant", ""),
+    ("field_declaration", ""),
 ];
 
 fn rust_grammar() -> Result<oxide_syntax::Grammar, String> {
@@ -229,18 +273,56 @@ mod highlight_tests {
             &rope,
         );
         let at = src.find("x = 1").unwrap();
+        let found: Vec<(String, usize, &str)> = doc
+            .symbols_at(&rope, at)
+            .into_iter()
+            .map(|s| (s.label, s.line, s.kind))
+            .collect();
         assert_eq!(
-            doc.symbols_at(&rope, at),
+            found,
             [
-                ("api".to_string(), 0),
-                ("impl<T> Display for Thing<T>".to_string(), 1),
-                ("fmt()".to_string(), 2)
+                ("api".to_string(), 0, "mod_item"),
+                ("impl<T> Display for Thing<T>".to_string(), 1, "impl_item"),
+                ("fmt()".to_string(), 2, "function_item")
             ]
         );
         assert!(
             doc.symbols_at(&rope, src.len()).is_empty(),
             "outside everything"
         );
+    }
+
+    /// Breadcrumb popups (D-145): a file's top-level symbols, a symbol's
+    /// members (not their members), each with the Rust icon for it.
+    #[test]
+    fn symbols_inside_a_file_and_a_symbol() {
+        let src = "struct Todo {\n    id: u32,\n}\n\nimpl Todo {\n    fn new() -> Self {\n        fn helper() {}\n        todo!()\n    }\n    const MAX: u32 = 3;\n}\n\nfn main() {}\n";
+        let rope = oxide_syntax::Rope::from_str(src);
+        let doc = SyntaxDoc::new(
+            std::sync::Arc::new(rust_grammar().unwrap()),
+            &oxide_syntax::Languages::none(),
+            &rope,
+        );
+        let labels = |syms: Vec<oxide_syntax::Symbol>| -> Vec<String> {
+            syms.into_iter().map(|s| s.label).collect()
+        };
+        let top = doc.symbol_children(&rope, None);
+        assert_eq!(labels(top.clone()), ["Todo", "impl Todo", "main()"]);
+        let members = doc.symbol_children(&rope, Some(top[1].start));
+        assert_eq!(members[0].parent_kind, Some("impl_item"));
+        assert_eq!(labels(members.clone()), ["new()", "MAX"]);
+        assert_eq!(
+            labels(doc.symbol_children(&rope, Some(top[0].start))),
+            ["id"]
+        );
+        // A function in an impl is a method; at the top, a function.
+        let icon = |s: &oxide_syntax::Symbol| symbol_icon(s.kind, s.parent_kind);
+        assert_eq!(
+            icon(&members[0]),
+            symbol_icon("function_item", Some("trait_item"))
+        );
+        assert_ne!(icon(&members[0]), icon(&top[2]));
+        assert!(top.iter().chain(&members).all(|s| icon(s).is_some()));
     }
 
     /// Sticky header scopes (D-141): the blocks around a line, outermost

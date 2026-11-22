@@ -183,52 +183,155 @@ pub(crate) fn scopes_at(
     out
 }
 
-/// The symbols around byte `at` (D-143), outermost first: each a label and
-/// the line it starts on. The label is the node's `name` field plus the
-/// grammar's suffix for its kind, else its first line up to `{` (an
-/// `impl`'s header), whitespace collapsed.
-pub(crate) fn symbols_at(
-    grammar: &Grammar,
-    tree: &Tree,
-    rope: &Rope,
-    at: usize,
-) -> Vec<(String, usize)> {
-    if grammar.symbol_kinds.is_empty() {
-        return Vec::new();
+/// A symbol for breadcrumbs (D-143): a node of one of the grammar's symbol
+/// kinds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Symbol {
+    /// Its name plus the grammar's suffix for its kind (`fmt()`), else its
+    /// header up to `{` (`impl<T> Display for Thing<T>`).
+    pub label: String,
+    /// The tree-sitter node kind, e.g. `function_item`.
+    pub kind: &'static str,
+    /// The kind of the symbol it's inside, if any (a function in an
+    /// `impl` is a method).
+    pub parent_kind: Option<&'static str>,
+    /// Where it starts: its line, and its byte (to ask for its children).
+    pub line: usize,
+    pub start: usize,
+}
+
+/// The grammar's entry for a symbol kind: the kind (as `'static`) and its
+/// label suffix.
+fn symbol_kind(grammar: &Grammar, kind: &str) -> Option<(&'static str, &'static str)> {
+    grammar
+        .symbol_kinds
+        .iter()
+        .find(|(k, _)| *k == kind)
+        .copied()
+}
+
+/// The kind of the nearest symbol enclosing `n`.
+fn parent_symbol_kind(grammar: &Grammar, n: Node) -> Option<&'static str> {
+    let mut p = n.parent();
+    while let Some(x) = p {
+        if let Some((kind, _)) = symbol_kind(grammar, x.kind()) {
+            return Some(kind);
+        }
+        p = x.parent();
     }
-    let at = at.min(rope.len_bytes());
+    None
+}
+
+/// `n` as a symbol, if it's one with a label.
+fn symbol(grammar: &Grammar, n: Node, rope: &Rope) -> Option<Symbol> {
+    let (kind, suffix) = symbol_kind(grammar, n.kind())?;
     let text = |a: usize, b: usize| {
         rope.byte_slice(a.min(rope.len_bytes())..b.min(rope.len_bytes()))
             .to_string()
     };
+    let label = match n.child_by_field_name("name") {
+        Some(name) => format!("{}{suffix}", text(name.start_byte(), name.end_byte())),
+        None => {
+            let head = text(n.start_byte(), (n.start_byte() + 200).min(n.end_byte()));
+            let head = head.split(['{', ';']).next().unwrap_or("");
+            let head = head.split(" where").next().unwrap_or("");
+            head.split_whitespace().collect::<Vec<_>>().join(" ")
+        }
+    };
+    (!label.is_empty()).then(|| Symbol {
+        label,
+        kind,
+        parent_kind: parent_symbol_kind(grammar, n),
+        line: n.start_position().row,
+        start: n.start_byte(),
+    })
+}
+
+/// The symbols around byte `at` (D-143), outermost first. The label is
+/// the node's `name` field plus the grammar's suffix for its kind, else
+/// its first line up to `{` (an `impl`'s header), whitespace collapsed.
+pub(crate) fn symbols_at(grammar: &Grammar, tree: &Tree, rope: &Rope, at: usize) -> Vec<Symbol> {
+    if grammar.symbol_kinds.is_empty() {
+        return Vec::new();
+    }
+    let at = at.min(rope.len_bytes());
     let mut node = tree.root_node().descendant_for_byte_range(at, at);
     let mut out = Vec::new();
     while let Some(n) = node {
-        if let Some((_, suffix)) = grammar.symbol_kinds.iter().find(|(k, _)| *k == n.kind()) {
-            let label = match n.child_by_field_name("name") {
-                Some(name) => format!("{}{suffix}", text(name.start_byte(), name.end_byte())),
-                None => {
-                    let head = text(n.start_byte(), (n.start_byte() + 200).min(n.end_byte()));
-                    let head = head.split(['{', ';']).next().unwrap_or("");
-                    let head = head.split(" where").next().unwrap_or("");
-                    head.split_whitespace().collect::<Vec<_>>().join(" ")
-                }
-            };
-            if !label.is_empty() {
-                out.push((label, n.start_position().row));
-            }
-        }
+        out.extend(symbol(grammar, n, rope));
         node = n.parent();
     }
     out.reverse();
     out
 }
 
+/// The symbols directly inside the symbol starting at byte `parent` (the
+/// file's top-level symbols for `None`), in order: the nearest symbol
+/// nodes below it, not those nested in another symbol. For breadcrumb
+/// popups (IntelliJ's navigation bar lists an item's children).
+pub(crate) fn symbol_children(
+    grammar: &Grammar,
+    tree: &Tree,
+    rope: &Rope,
+    parent: Option<usize>,
+) -> Vec<Symbol> {
+    if grammar.symbol_kinds.is_empty() {
+        return Vec::new();
+    }
+    let root = match parent {
+        None => tree.root_node(),
+        Some(start) => {
+            let mut n = tree.root_node().descendant_for_byte_range(start, start);
+            while let Some(x) = n {
+                if x.start_byte() == start && symbol_kind(grammar, x.kind()).is_some() {
+                    break;
+                }
+                n = x.parent();
+            }
+            match n {
+                Some(n) => n,
+                None => return Vec::new(),
+            }
+        }
+    };
+    let mut out = Vec::new();
+    let mut stack: Vec<Node> = Vec::new();
+    let mut c = root.walk();
+    stack.extend(
+        root.named_children(&mut c)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev(),
+    );
+    while let Some(n) = stack.pop() {
+        if let Some(s) = symbol(grammar, n, rope) {
+            out.push(s);
+            continue;
+        }
+        let mut c = n.walk();
+        stack.extend(
+            n.named_children(&mut c)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev(),
+        );
+    }
+    out
+}
+
 impl SyntaxDoc {
     /// See [`symbols_at`].
-    pub fn symbols_at(&self, rope: &Rope, at: usize) -> Vec<(String, usize)> {
+    pub fn symbols_at(&self, rope: &Rope, at: usize) -> Vec<Symbol> {
         match &self.tree {
             Some(t) => symbols_at(&self.grammar, t, rope, at),
+            None => Vec::new(),
+        }
+    }
+
+    /// See [`symbol_children`].
+    pub fn symbol_children(&self, rope: &Rope, parent: Option<usize>) -> Vec<Symbol> {
+        match &self.tree {
+            Some(t) => symbol_children(&self.grammar, t, rope, parent),
             None => Vec::new(),
         }
     }

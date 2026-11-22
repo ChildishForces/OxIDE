@@ -81,7 +81,11 @@ pub struct PopupItem {
     pub label_detail: String,
     /// A one-letter kind badge and its colour.
     pub badge: Option<(char, Color)>,
+    /// An icon before the label (a file, a symbol), 16 px.
+    pub icon: Option<oxide_render::Icon>,
 }
+
+const ICON: f32 = 16.0;
 
 pub type OnAccept = Box<dyn FnMut(&mut EventCx, usize)>;
 
@@ -109,6 +113,8 @@ pub struct PopupList {
         Option<ShapedLine>,
     )>,
     shaped_scale: f32,
+    /// Labels in the UI font rather than the editor's (navigation popups).
+    ui_font: bool,
 }
 
 impl PopupList {
@@ -124,7 +130,20 @@ impl PopupList {
             overlay: None,
             shaped: Vec::new(),
             shaped_scale: 0.0,
+            ui_font: false,
         }
+    }
+
+    /// Labels in the UI font (files, symbols), not the editor's.
+    pub fn ui_font(mut self) -> Self {
+        self.ui_font = true;
+        self
+    }
+
+    /// Show up to `rows` rows before scrolling (default 10).
+    pub fn max_rows(mut self, rows: usize) -> Self {
+        self.max_rows = rows.max(1);
+        self
     }
 
     pub fn on_accept(mut self, f: impl FnMut(&mut EventCx, usize) + 'static) -> Self {
@@ -209,12 +228,16 @@ impl PopupList {
             return;
         }
         let style = ui_style(theme::UI_FONT_SIZE);
-        let mono = oxide_render::TextStyle {
-            family: theme::MONO_FONT.into(),
-            size: theme::UI_FONT_SIZE,
-            line_height: 1.3,
-            cell_grid: false,
-            weight: 400.0,
+        let mono = if self.ui_font {
+            style.clone()
+        } else {
+            oxide_render::TextStyle {
+                family: theme::MONO_FONT.into(),
+                size: theme::UI_FONT_SIZE,
+                line_height: 1.3,
+                cell_grid: false,
+                weight: 400.0,
+            }
         };
         self.shaped = self
             .items
@@ -245,7 +268,10 @@ impl PopupList {
             })
             .collect();
         self.shaped_scale = scale;
-        let badges = self.items.iter().any(|i| i.badge.is_some());
+        let badges = self
+            .items
+            .iter()
+            .any(|i| i.badge.is_some() || i.icon.is_some());
         self.width = self
             .shaped
             .iter()
@@ -284,7 +310,21 @@ impl Widget for PopupList {
                 let ly = br.y + (14.0 - letter.height / s) / 2.0;
                 cx.text.paint_line(cx.scene, letter, (lx, ly));
                 x += 22.0;
-            } else if self.items.iter().any(|i| i.badge.is_some()) {
+            } else if let Some(icon) = &self.items[row].icon {
+                let iy = r.y + (POPUP_ROW - ICON) / 2.0;
+                cx.text.paint_icon(
+                    cx.scene,
+                    icon,
+                    ((x * s).round() / s, (iy * s).round() / s),
+                    ICON,
+                    1.0,
+                );
+                x += 22.0;
+            } else if self
+                .items
+                .iter()
+                .any(|i| i.badge.is_some() || i.icon.is_some())
+            {
                 x += 22.0;
             }
             let dx = r.x + r.w - 8.0 - detail.width / s;

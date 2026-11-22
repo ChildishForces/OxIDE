@@ -196,6 +196,7 @@ impl Completion {
                 matches: e.matches,
                 label_detail: e.label_detail,
                 detail: e.detail,
+                icon: None,
             })
             .collect();
         let Some(editor) = tree.get_mut_quiet::<EditorView>(editor_id) else {

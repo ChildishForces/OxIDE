@@ -259,11 +259,20 @@ impl DocSyntax {
         }
     }
 
-    /// The symbols around byte `at` for breadcrumbs (D-143): labels and
-    /// their lines, outermost first.
-    pub fn symbols_at(&self, rope: &Rope, at: usize) -> Vec<(String, usize)> {
+    /// The symbols around byte `at` for breadcrumbs (D-143), outermost
+    /// first.
+    pub fn symbols_at(&self, rope: &Rope, at: usize) -> Vec<crate::Symbol> {
         match &self.tree {
             Some(t) => crate::symbols_at(&self.grammar, t, rope, at),
+            None => Vec::new(),
+        }
+    }
+
+    /// The symbols directly inside the one starting at byte `parent` (the
+    /// top level for `None`), for breadcrumb popups.
+    pub fn symbol_children(&self, rope: &Rope, parent: Option<usize>) -> Vec<crate::Symbol> {
+        match &self.tree {
+            Some(t) => crate::symbol_children(&self.grammar, t, rope, parent),
             None => Vec::new(),
         }
     }

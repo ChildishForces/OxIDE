@@ -412,8 +412,9 @@ impl<V: View> Host<V> {
             let start = Instant::now();
             let until = start + std::time::Duration::from_secs_f32(secs);
             // `OXIDE_SNAPSHOT_INPUT="action:ide.gotoClass;text:Todo;wait:500;action:insertNewline"`:
-            // menu actions and typed text, starting halfway through the
-            // wait; `wait:ms` runs the rest that much later.
+            // menu actions, typed text and clicks (`click:x,y`, logical
+            // px), starting halfway through the wait; `wait:ms` runs the
+            // rest that much later.
             let mut script: std::collections::VecDeque<String> =
                 std::env::var("OXIDE_SNAPSHOT_INPUT")
                     .map(|s| s.split(';').map(str::to_string).collect())
@@ -429,6 +430,38 @@ impl<V: View> Host<V> {
                             cx,
                             &WindowEvent::Ime(winit::event::Ime::Commit(t.to_string())),
                         ),
+                        // `click:x,y`: a left click at logical px.
+                        Some(("click", xy)) => {
+                            let mut it = xy.split(',').map(|v| v.trim().parse::<f32>());
+                            if let (Some(Ok(x)), Some(Ok(y))) = (it.next(), it.next()) {
+                                cx.cursor = Some((x, y));
+                                let device_id = winit::event::DeviceId::dummy();
+                                let at = winit::dpi::PhysicalPosition::new(
+                                    (x * cx.scale) as f64,
+                                    (y * cx.scale) as f64,
+                                );
+                                self.view.event(
+                                    cx,
+                                    &WindowEvent::CursorMoved {
+                                        device_id,
+                                        position: at,
+                                    },
+                                );
+                                for state in [
+                                    winit::event::ElementState::Pressed,
+                                    winit::event::ElementState::Released,
+                                ] {
+                                    self.view.event(
+                                        cx,
+                                        &WindowEvent::MouseInput {
+                                            device_id,
+                                            state,
+                                            button: winit::event::MouseButton::Left,
+                                        },
+                                    );
+                                }
+                            }
+                        }
                         Some(("wait", ms)) => {
                             next_at = Instant::now()
                                 + std::time::Duration::from_millis(ms.parse().unwrap_or(0));

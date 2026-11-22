@@ -22,7 +22,7 @@ use std::sync::Arc;
 use oxide_editor::{EditorView, LineStyles, Scopes, SpanStyle};
 use std::sync::OnceLock;
 
-use oxide_syntax::{DocSyntax, Grammar, Languages, Rope, SyntaxService};
+use oxide_syntax::{DocSyntax, Grammar, Languages, Rope, Symbol, SyntaxService};
 use oxide_text::TextChange;
 use oxide_ui::Waker;
 use oxide_ui::kit::{WidgetId, WidgetTree};
@@ -242,10 +242,8 @@ impl Syntax {
         self.poll(tree);
     }
 
-    /// Highlights code blocks in documentation popups with the
-    /// contributed grammars (by language name; `rust`, `markdown`, …).
     /// The symbols around byte `at` in `editor`'s document (D-143).
-    pub fn symbols_at(&self, editor: WidgetId, rope: &Rope, at: usize) -> Vec<(String, usize)> {
+    pub fn symbols_at(&self, editor: WidgetId, rope: &Rope, at: usize) -> Vec<Symbol> {
         self.docs
             .get(&editor)
             .and_then(|d| d.parse.as_ref())
@@ -253,6 +251,32 @@ impl Syntax {
             .unwrap_or_default()
     }
 
+    /// The symbols directly inside the one starting at byte `parent` in
+    /// `editor`'s document (its top level for `None`).
+    pub fn symbol_children(
+        &self,
+        editor: WidgetId,
+        rope: &Rope,
+        parent: Option<usize>,
+    ) -> Vec<Symbol> {
+        self.docs
+            .get(&editor)
+            .and_then(|d| d.parse.as_ref())
+            .map(|(_, s)| s.borrow().symbol_children(rope, parent))
+            .unwrap_or_default()
+    }
+
+    /// The name of `editor`'s grammar (to find its language's symbol
+    /// icons).
+    pub fn grammar_name(&self, editor: WidgetId) -> Option<&'static str> {
+        self.docs
+            .get(&editor)
+            .and_then(|d| d.parse.as_ref())
+            .map(|(_, s)| s.borrow().grammar().name)
+    }
+
+    /// Highlights code blocks in documentation popups with the
+    /// contributed grammars (by language name; `rust`, `markdown`, …).
     pub fn code_styler(&self) -> oxide_ui::kit::widgets::CodeStyler {
         let languages = self.languages.clone();
         Rc::new(move |lang: &str, code: &str| {

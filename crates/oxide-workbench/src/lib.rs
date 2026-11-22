@@ -198,6 +198,9 @@ pub struct Workbench {
     /// The navigation bar in the status bar (D-143), and clicks on it.
     crumbs: WidgetId,
     crumb_clicks: Rc<RefCell<Vec<usize>>>,
+    crumb_popup: breadcrumbs::CrumbPopup,
+    /// Languages' symbol icons, for breadcrumbs (D-145).
+    symbol_icons: Vec<language::SymbolIcons>,
     status_right: WidgetId,
     /// Set by a stripe button just before it sends its toggle action: a
     /// click hides a shown tool window even when it isn't focused.
@@ -617,6 +620,8 @@ impl Workbench {
             status_left,
             crumbs,
             crumb_clicks,
+            crumb_popup: breadcrumbs::CrumbPopup::default(),
+            symbol_icons: Vec::new(),
             status_right,
             background,
             services,
@@ -1025,6 +1030,11 @@ impl Workbench {
 
     /// Folder names left out of search (and, in the app, the project
     /// view): generic ones plus profiles' (D-081).
+    /// Languages' symbol icons (D-145).
+    pub fn set_symbol_icons(&mut self, icons: Vec<language::SymbolIcons>) {
+        self.symbol_icons = icons;
+    }
+
     pub fn set_excluded(&mut self, dirs: Vec<String>) {
         self.excluded = dirs.clone();
         self.search.set_excluded(dirs);
@@ -1981,85 +1991,203 @@ impl Workbench {
     /// The breadcrumbs for the active editor (D-143): the project and the
     /// path to the file (with icons), then the symbols around the caret.
     fn crumbs_now(&self, tree: &mut WidgetTree) -> Vec<breadcrumbs::Crumb> {
-        use breadcrumbs::Crumb;
-        let folder = |text: String| Crumb {
-            text,
-            icon: Some(oxide_ui::icons::folder().clone()),
-            line: None,
+        use breadcrumbs::{Crumb, Target};
+        let name_of = |p: &Path| {
+            p.file_name().map_or_else(
+                || p.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            )
         };
         let Some(d) = self.editors.active() else {
-            let name = self.root_dir.file_name().map_or_else(
-                || self.root_dir.display().to_string(),
-                |n| n.to_string_lossy().into_owned(),
-            );
-            return vec![folder(name)];
+            return vec![self.path_crumb(&self.root_dir, true)];
         };
-        let mut out = Vec::new();
-        let parts: Vec<String> = match d.path.strip_prefix(&self.root_dir) {
-            Ok(rel) => {
-                out.push(folder(
-                    self.root_dir
-                        .file_name()
-                        .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
-                ));
-                rel.components()
-                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
-                    .collect()
-            }
-            // Outside the project: the last few parts are enough.
-            Err(_) => {
-                let all: Vec<String> = d
-                    .path
-                    .components()
-                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
-                    .collect();
-                all[all.len().saturating_sub(3)..].to_vec()
-            }
+        // The project, then each folder down to the file; outside the
+        // project, the last few.
+        let mut dirs: Vec<&Path> = d.path.ancestors().skip(1).collect();
+        dirs.reverse();
+        let mut out: Vec<Crumb> = match dirs.iter().position(|p| *p == self.root_dir) {
+            Some(r) => dirs[r..].iter().map(|p| self.path_crumb(p, true)).collect(),
+            None => dirs[dirs.len().saturating_sub(2)..]
+                .iter()
+                .map(|p| self.path_crumb(p, true))
+                .collect(),
         };
-        let n = parts.len();
-        for (i, p) in parts.into_iter().enumerate() {
-            if i + 1 < n {
-                out.push(folder(p));
-            } else {
-                let icon = language::file_icon(&self.editors.icons, &p)
-                    .unwrap_or_else(|| oxide_ui::icons::for_file(&p).clone());
-                out.push(Crumb {
-                    text: p,
-                    icon: Some(icon),
-                    line: None,
-                });
-            }
+        if out.first().is_some_and(|c| c.text.is_empty()) {
+            out[0].text = name_of(&self.root_dir);
         }
+        out.push(self.path_crumb(&d.path, false));
         // Symbols from the document's syntax (its primary view's).
         let primary = self.primaries.get(&d.path).copied().unwrap_or(d.editor);
         if let Some(e) = tree.get_mut_quiet::<EditorView>(d.editor) {
             let rope = e.buffer.rope().clone();
             let at = rope.char_to_byte(e.buffer.caret().min(rope.len_chars()));
-            for (text, line) in self.syntax.symbols_at(primary, &rope, at) {
+            let grammar = self.syntax.grammar_name(primary).unwrap_or("");
+            for sym in self.syntax.symbols_at(primary, &rope, at) {
                 out.push(Crumb {
-                    text,
-                    icon: None,
-                    line: Some(line),
+                    icon: language::symbol_icon(
+                        &self.symbol_icons,
+                        grammar,
+                        sym.kind,
+                        sym.parent_kind,
+                    ),
+                    text: sym.label,
+                    target: Target::Symbol {
+                        line: sym.line,
+                        start: sym.start,
+                    },
                 });
             }
         }
         out
     }
 
-    /// A breadcrumb clicked: a symbol's goes to its line.
+    /// A crumb for a folder or file, with its icon.
+    fn path_crumb(&self, path: &Path, folder: bool) -> breadcrumbs::Crumb {
+        use breadcrumbs::{Crumb, Target};
+        let text = path
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        if folder {
+            Crumb {
+                text,
+                icon: Some(oxide_ui::icons::folder().clone()),
+                target: Target::Folder(path.to_path_buf()),
+            }
+        } else {
+            let icon = language::file_icon(&self.editors.icons, &text)
+                .unwrap_or_else(|| oxide_ui::icons::for_file(&text).clone());
+            Crumb {
+                text,
+                icon: Some(icon),
+                target: Target::File(path.to_path_buf()),
+            }
+        }
+    }
+
+    /// What's inside a crumb, for its popup: a folder's folders then files
+    /// (excluded folders left out), or a file's or symbol's symbols.
+    fn crumb_children(
+        &self,
+        tree: &mut WidgetTree,
+        target: &breadcrumbs::Target,
+    ) -> Vec<(breadcrumbs::Crumb, breadcrumbs::Target)> {
+        use breadcrumbs::{Crumb, Target};
+        match target {
+            Target::Folder(dir) => {
+                let Ok(entries) = std::fs::read_dir(dir) else {
+                    return Vec::new();
+                };
+                let mut rows: Vec<(bool, String, PathBuf)> = entries
+                    .flatten()
+                    .map(|e| {
+                        let p = e.path();
+                        (!p.is_dir(), e.file_name().to_string_lossy().into_owned(), p)
+                    })
+                    .filter(|(file, name, _)| *file || !self.excluded.contains(name))
+                    .collect();
+                rows.sort_by_key(|(file, name, _)| (*file, name.to_lowercase()));
+                rows.into_iter()
+                    .map(|(file, _, p)| {
+                        let c = self.path_crumb(&p, !file);
+                        let t = c.target.clone();
+                        (c, t)
+                    })
+                    .collect()
+            }
+            Target::File(_) | Target::Symbol { .. } => {
+                let parent = match target {
+                    Target::Symbol { start, .. } => Some(*start),
+                    _ => None,
+                };
+                let Some(d) = self.editors.active() else {
+                    return Vec::new();
+                };
+                let primary = self.primaries.get(&d.path).copied().unwrap_or(d.editor);
+                let Some(rope) = tree
+                    .get_mut_quiet::<EditorView>(d.editor)
+                    .map(|e| e.buffer.rope().clone())
+                else {
+                    return Vec::new();
+                };
+                let grammar = self.syntax.grammar_name(primary).unwrap_or("");
+                self.syntax
+                    .symbol_children(primary, &rope, parent)
+                    .into_iter()
+                    .map(|sym| {
+                        let t = Target::Symbol {
+                            line: sym.line,
+                            start: sym.start,
+                        };
+                        (
+                            Crumb {
+                                icon: language::symbol_icon(
+                                    &self.symbol_icons,
+                                    grammar,
+                                    sym.kind,
+                                    sym.parent_kind,
+                                ),
+                                text: sym.label,
+                                target: t.clone(),
+                            },
+                            t,
+                        )
+                    })
+                    .collect()
+            }
+        }
+    }
+
+    /// Breadcrumbs (D-145): a click lists what's inside the crumb in a
+    /// popup above it, the next crumb along selected (a symbol with
+    /// nothing inside goes to its line). Choosing a folder lists it in
+    /// turn; a file opens; a symbol is gone to.
     fn run_crumbs(&mut self, tree: &mut WidgetTree) {
+        use breadcrumbs::Target;
         let clicks: Vec<usize> = self.crumb_clicks.borrow_mut().drain(..).collect();
         for i in clicks {
-            let line = tree
+            let Some((crumbs, rect)) = tree
                 .get_mut_quiet::<breadcrumbs::Breadcrumbs>(self.crumbs)
-                .and_then(|b| b.crumbs().get(i).and_then(|c| c.line));
-            if let (Some(line), Some(d)) = (line, self.editors.active()) {
-                let editor = d.editor;
-                if let Some(e) = tree.get_mut::<EditorView>(editor) {
-                    e.go_to(line as u32, 0);
+                .and_then(|b| Some((b.crumbs().to_vec(), b.crumb_rect(i)?)))
+            else {
+                continue;
+            };
+            let target = crumbs[i].target.clone();
+            let rows = self.crumb_children(tree, &target);
+            if rows.is_empty() {
+                if let Target::Symbol { line, .. } = target {
+                    self.crumb_popup.close(tree);
+                    self.go_to_line(tree, line);
                 }
-                tree.set_focus(Some(editor));
+                continue;
             }
+            let next = crumbs.get(i + 1).map(|c| &c.target);
+            let selected = next.and_then(|n| rows.iter().position(|(_, t)| t == n));
+            self.crumb_popup.show(tree, rect, rows, selected);
+        }
+        if let Some((target, anchor)) = self.crumb_popup.chosen(tree) {
+            match target {
+                Target::Folder(_) => {
+                    let rows = self.crumb_children(tree, &target);
+                    self.crumb_popup.show(tree, anchor, rows, None);
+                }
+                Target::File(path) => {
+                    if let Err(e) = self.open(tree, &path) {
+                        self.notice = Some(format!("Can't open {}: {e}", path.display()));
+                    }
+                }
+                Target::Symbol { line, .. } => self.go_to_line(tree, line),
+            }
+        }
+    }
+
+    /// Put the active editor's caret at the start of `line`, focused.
+    fn go_to_line(&mut self, tree: &mut WidgetTree, line: usize) {
+        if let Some(d) = self.editors.active() {
+            let editor = d.editor;
+            if let Some(e) = tree.get_mut::<EditorView>(editor) {
+                e.go_to(line as u32, 0);
+            }
+            tree.set_focus(Some(editor));
         }
     }
 
@@ -2850,7 +2978,44 @@ mod tests {
         let texts: Vec<&str> = crumbs.iter().map(|c| c.text.as_str()).collect();
         let root = dir.file_name().unwrap().to_string_lossy().into_owned();
         assert_eq!(texts, [root.as_str(), "a.txt"]);
-        assert!(crumbs.iter().all(|c| c.icon.is_some() && c.line.is_none()));
+        assert!(crumbs.iter().all(|c| c.icon.is_some()));
+        assert_eq!(crumbs[0].target, breadcrumbs::Target::Folder(dir.clone()));
+        assert_eq!(
+            crumbs[1].target,
+            breadcrumbs::Target::File(dir.join("a.txt"))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Breadcrumb popups (D-145): a folder lists its folders then files,
+    /// the next crumb selected; choosing a file opens it, choosing a
+    /// folder lists that one.
+    #[test]
+    fn breadcrumb_popups_list_a_folder_and_open_a_file() {
+        use breadcrumbs::Target;
+        let (mut tree, mut wb, dir) = bench();
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("sub/d.txt"), "delta\n").unwrap();
+        wb.open(&mut tree, &dir.join("a.txt")).unwrap();
+        let rows = wb.crumb_children(&mut tree, &Target::Folder(dir.clone()));
+        let names: Vec<&str> = rows.iter().map(|(c, _)| c.text.as_str()).collect();
+        assert_eq!(names, ["sub", "a.txt", "b.txt", "c.txt"]);
+        let anchor = oxide_render::Rect::new(10.0, 780.0, 40.0, 20.0);
+        wb.crumb_popup.show(&mut tree, anchor, rows, Some(1));
+        tree.perform_action(&oxide_ui::kit::actions::MOVE_DOWN);
+        tree.perform_action(&oxide_ui::kit::actions::INSERT_NEWLINE);
+        wb.run_crumbs(&mut tree);
+        assert!(!wb.crumb_popup.is_open());
+        assert_eq!(wb.editors.active().unwrap().path, dir.join("b.txt"));
+        // A folder: its contents in the same place.
+        let rows = wb.crumb_children(&mut tree, &Target::Folder(dir.clone()));
+        wb.crumb_popup.show(&mut tree, anchor, rows, Some(0));
+        tree.perform_action(&oxide_ui::kit::actions::INSERT_NEWLINE);
+        wb.run_crumbs(&mut tree);
+        assert!(wb.crumb_popup.is_open());
+        tree.perform_action(&oxide_ui::kit::actions::INSERT_NEWLINE);
+        wb.run_crumbs(&mut tree);
+        assert_eq!(wb.editors.active().unwrap().path, dir.join("sub/d.txt"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

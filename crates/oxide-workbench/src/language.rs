@@ -56,6 +56,31 @@ pub struct LanguageContributions {
     pub language_servers: Vec<LanguageServer>,
     /// Where files of these extensions can be run (D-142).
     pub runnables: Vec<RunnablesContribution>,
+    /// Icons for its grammars' symbols, in breadcrumbs and their popups
+    /// (D-145).
+    pub symbol_icons: Vec<SymbolIcons>,
+}
+
+/// Icons for a grammar's symbols.
+pub struct SymbolIcons {
+    /// The grammar's name (`oxide_syntax::Grammar::name`).
+    pub grammar: &'static str,
+    /// The icon for a symbol of node kind `kind` inside a symbol of
+    /// `parent_kind` (a function in an `impl` is a method).
+    pub icon: fn(kind: &str, parent_kind: Option<&str>) -> Option<oxide_render::Icon>,
+}
+
+/// A symbol's icon from the contributions, if its language has one.
+pub fn symbol_icon(
+    icons: &[SymbolIcons],
+    grammar: &str,
+    kind: &str,
+    parent_kind: Option<&str>,
+) -> Option<oxide_render::Icon> {
+    icons
+        .iter()
+        .filter(|i| i.grammar == grammar)
+        .find_map(|i| (i.icon)(kind, parent_kind))
 }
 
 /// Something in a file that can be run: a ▶ in the gutter once a profile's
@@ -173,6 +198,7 @@ pub fn contributions(languages: &[Box<dyn Language>]) -> LanguageContributions {
         all.file_icons.extend(c.file_icons);
         all.language_servers.extend(c.language_servers);
         all.runnables.extend(c.runnables);
+        all.symbol_icons.extend(c.symbol_icons);
     }
     all
 }

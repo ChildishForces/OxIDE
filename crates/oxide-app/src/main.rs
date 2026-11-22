@@ -122,6 +122,7 @@ fn main() {
     wb.set_file_icons(file_icons);
     wb.set_run_markers(run_markers);
     wb.set_grammars(languages.grammars);
+    wb.set_symbol_icons(languages.symbol_icons);
     wb.profiles = active;
     // Headless snapshots leave the remembered state alone, unless pointed
     // at a state folder of their own.
