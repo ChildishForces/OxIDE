@@ -136,6 +136,9 @@ pub struct Backdrop {
     pub clip: Rect,
     pub radius: f32,
     pub tint: Color,
+    /// A plain colour gradient over the blur: this colour at its alpha at
+    /// the top edge, fading linearly to transparent at the bottom.
+    pub overlay: Color,
 }
 
 #[derive(Default)]

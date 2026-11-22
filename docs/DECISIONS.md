@@ -1949,6 +1949,10 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Seen, not fixed:** with `OXIDE_VERIFY_PNG_DIR` set (slower steps), "3 px back up" once showed 96 differing pixels: a text field's caret (logical x 452, y 112–127, outside the blur) blinking between the partial and the full render. A verifier timing artifact, not the blur; three runs without PNGs were clean.
 - **Next (Chris to choose):** where it goes in the product: editor tab bars, tool window titles (content would scroll under them), popups' headers.
 
+### D-139 · A colour gradient over the backdrop blur (user)
+- **What (Chris):** a very slight colour gradient over the blur, from the panel colour × 0.25 to transparent. `Backdrop::overlay` (and `Panel::backdrop_overlay`) is a colour mixed in after the blur and tint, at its alpha at the top edge and fading linearly to nothing at the bottom. kit-spike's header uses `theme::BG` at 0.25. I read "× 0.25" as alpha 0.25; the tint (with its t² curve) stays as it was.
+- **Verified:** a GPU test (flat grey under a red overlay at 0.25: the top row is a quarter of the way to red, halfway down about half that, the bottom row untouched); a headless verifier frame of kit-spike's header; all tests, clippy and the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

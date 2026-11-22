@@ -25,6 +25,7 @@ fn scene(scale: f32) -> Scene {
         clip: Rect::UNCLIPPED,
         radius: 16.0,
         tint: Color::rgba(0.2, 0.2, 0.2, 0.5),
+        overlay: Color::TRANSPARENT,
     });
     s.quad(Quad::fill(
         Rect::new(10.0, 5.0, 20.0, 4.0),
@@ -102,6 +103,40 @@ fn the_strip_blurs_progressively_and_partial_redraws_match() {
     assert_eq!(differing, 0, "partial redraw matches the full frame");
 }
 
+#[test]
+fn the_overlay_is_a_linear_gradient_to_transparent() {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let gpu = pollster::block_on(GpuContext::new(instance, None));
+    let mut text = TextSystem::new();
+    let mut renderer = Renderer::new(&gpu, wgpu::TextureFormat::Rgba8Unorm, &text);
+    let mut s = Scene::new(1.0);
+    let grey = Color::rgba(0.5, 0.5, 0.5, 1.0);
+    s.quad(Quad::fill(Rect::new(0.0, 0.0, W as f32, H as f32), grey));
+    s.backdrop(Backdrop {
+        bounds: Rect::new(0.0, 0.0, W as f32, 40.0),
+        clip: Rect::UNCLIPPED,
+        radius: 16.0,
+        tint: Color::TRANSPARENT,
+        overlay: Color::rgba(1.0, 0.0, 0.0, 0.25),
+    });
+    let img = renderer.snapshot(&gpu, &s, &mut text, (W, H), Color::rgba(0.0, 0.0, 0.0, 1.0));
+    // Top row: a quarter of the way to red (the blur of flat grey is grey).
+    let top = px(&img, 100, 0);
+    assert!(
+        (155..=162).contains(&top[0]) && (92..=99).contains(&top[1]),
+        "{top:?}"
+    );
+    // Halfway down: about half that.
+    let mid = px(&img, 100, 20);
+    assert!((140..=147).contains(&mid[0]), "{mid:?}");
+    // The bottom row: untouched grey.
+    let bottom = px(&img, 100, 39);
+    assert!(
+        bottom[0].abs_diff(128) <= 2 && bottom[1].abs_diff(128) <= 2,
+        "{bottom:?}"
+    );
+}
+
 /// GPU time for a 2400×1520 frame with and without one 2400×88 backdrop
 /// (kit-spike's header at 2×). `cargo test --release -p oxide-render
 /// --test backdrop -- --ignored --nocapture`.
@@ -129,6 +164,7 @@ fn measure_backdrop_cost() {
                 clip: Rect::UNCLIPPED,
                 radius: 16.0,
                 tint: Color::rgba(0.1, 0.1, 0.1, 0.6),
+                overlay: Color::rgba(0.1, 0.1, 0.1, 0.25),
             });
         }
         s

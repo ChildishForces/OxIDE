@@ -78,6 +78,7 @@ struct BackdropInstance {
     clip: Rect,
     tint: Color,
     params: [f32; 4],
+    overlay: Color,
 }
 
 /// A blur pyramid for one backdrop strip: the strip's pixels at level 0,
@@ -353,8 +354,8 @@ impl Renderer {
             bind_group_layouts: &[Some(&globals_layout), Some(&blur_layout)],
             immediate_size: 0,
         });
-        const BACKDROP_ATTRS: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
-            0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4
+        const BACKDROP_ATTRS: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
+            0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4
         ];
         let backdrop_pipeline = create_pipeline(
             device,
@@ -507,6 +508,7 @@ impl Renderer {
                         b.tint.with_alpha(1.0)
                     },
                     params: [lod, 0.0, 0.0, 0.0],
+                    overlay: b.overlay,
                 });
             }
             backdrop_ranges.push(b0..self.backdrop_data.len() as u32);

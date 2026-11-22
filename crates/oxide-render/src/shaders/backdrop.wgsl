@@ -55,6 +55,7 @@ struct BackdropIn {
     @location(1) clip: vec4<f32>,   // logical px
     @location(2) tint: vec4<f32>,   // straight alpha: the tint at the top
     @location(3) params: vec4<f32>, // max_lod, _, _, _
+    @location(4) overlay: vec4<f32>, // straight alpha: the overlay at the top
 };
 
 struct VsOut {
@@ -63,6 +64,7 @@ struct VsOut {
     @location(1) tint: vec4<f32>,
     @location(2) params: vec4<f32>,
     @location(3) clip: vec4<f32>, // physical px x0,y0,x1,y1
+    @location(4) overlay: vec4<f32>,
 };
 
 @vertex
@@ -76,6 +78,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, b: BackdropIn) -> VsOut {
     out.uv = corner;
     out.tint = b.tint;
     out.params = b.params;
+    out.overlay = b.overlay;
     out.clip = vec4<f32>(b.clip.xy * s, (b.clip.xy + b.clip.zw) * s);
     return out;
 }
@@ -104,6 +107,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     c = c / 4.0;
     // At the bottom edge (lod 0) it's the original pixels: no seam.
     let a = in.tint.a * ease;
-    let rgb = mix(c.rgb, in.tint.rgb, a);
+    var rgb = mix(c.rgb, in.tint.rgb, a);
+    // Then a plain gradient: the overlay colour at its alpha at the top,
+    // transparent at the bottom (linear).
+    rgb = mix(rgb, in.overlay.rgb, in.overlay.a * t);
     return vec4<f32>(rgb, 1.0);
 }

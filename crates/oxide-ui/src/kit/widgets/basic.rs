@@ -34,8 +34,9 @@ pub struct Panel {
     /// rounded shape.
     pub island: Option<Color>,
     /// A progressive backdrop blur instead of a background (D-138): the
-    /// radius at the top edge and the tint (its alpha at the top).
-    pub backdrop: Option<(f32, Color)>,
+    /// radius at the top edge, the tint (its alpha at the top), and a
+    /// colour gradient over it (its alpha at the top, linear to none).
+    pub backdrop: Option<(f32, Color, Color)>,
 }
 
 impl Panel {
@@ -67,7 +68,17 @@ impl Panel {
     /// top). Its children draw sharply over the blur. Lay it over content
     /// (e.g. absolutely positioned at the top of a scroll view).
     pub fn backdrop_blur(mut self, radius: f32, tint: Color) -> Self {
-        self.backdrop = Some((radius, tint));
+        self.backdrop = Some((radius, tint, Color::TRANSPARENT));
+        self
+    }
+
+    /// A plain colour gradient over the backdrop blur: `color` at its
+    /// alpha at the top edge, fading linearly to transparent at the bottom
+    /// (e.g. the panel colour at 0.25).
+    pub fn backdrop_overlay(mut self, color: Color) -> Self {
+        if let Some(b) = &mut self.backdrop {
+            b.2 = color;
+        }
         self
     }
 
@@ -106,12 +117,13 @@ impl Widget for Panel {
 
     fn draw(&mut self, cx: &mut DrawCx) {
         let b = cx.bounds();
-        if let Some((radius, tint)) = self.backdrop {
+        if let Some((radius, tint, overlay)) = self.backdrop {
             cx.scene.backdrop(oxide_render::Backdrop {
                 bounds: b,
                 clip: oxide_render::Rect::UNCLIPPED,
                 radius,
                 tint,
+                overlay,
             });
             return;
         }

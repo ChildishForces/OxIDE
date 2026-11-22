@@ -265,6 +265,8 @@ fn build_ui(all: Rc<Vec<String>>) -> (WidgetTree, Ids) {
             ..Default::default()
         })
         .backdrop_blur(16.0, theme::BG.with_alpha(0.6))
+        // A slight gradient over it: the panel colour at 0.25 to nothing.
+        .backdrop_overlay(theme::BG.with_alpha(0.25))
         .labeled("Settings header"),
     );
     tree.add_child(header, Label::new("Settings").size(15.0));
