@@ -1896,6 +1896,11 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Fix:** the shader premultiplies the border and fill colours before mixing them, then applies coverage. Edge pixels now lie between the two colours (#1f2123, #242528, …). Opaque fills draw exactly as before. Every bordered quad with a translucent fill benefits too, e.g. the terminal's hollow cursor.
 - **Verified:** pixel values at the same corner before and after (headless snapshot); all tests, clippy and the three verifiers (partial redraws still match full ones).
 
+### D-133 · Equal window chrome on every side (user)
+- **What (Chris):** the chrome around the islands should be the same thickness all round; the bottom was slimmer. Measured: 40 px left, right and top, 26 px at the bottom (the status bar).
+- **Fix:** one constant, `RAIL` = a stripe button (28) plus its padding (2 × 6) = 40 px. The status bar is now that tall (its contents stay centred), and the band under the transparent title bar is at least that tall, more only if the system's title bar is taller. Measured after: 40 px on all four sides.
+- **Not verified live:** headless snapshots don't have a real title bar. In a window, the top equals the title bar's height if that's over 40 px.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

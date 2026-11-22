@@ -8,7 +8,7 @@ use oxide_ui::kit::widgets::ui_style;
 use oxide_ui::kit::{AccessCx, Action, DrawCx, Event, EventCx, Widget};
 use oxide_ui::theme;
 
-const SIZE: f32 = 28.0;
+pub const SIZE: f32 = 28.0;
 
 pub struct StripeButton {
     label: String,

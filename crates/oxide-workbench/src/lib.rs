@@ -283,8 +283,14 @@ fn column(grow: bool) -> Style {
     }
 }
 
+/// The window chrome around the islands is this thick on every side
+/// (D-133): a stripe (a button and its padding) left and right, the
+/// status bar below, the title bar band above.
+const RAIL: f32 = stripe::SIZE + 2.0 * STRIPE_PAD;
+const STRIPE_PAD: f32 = 6.0;
+
 fn stripe_style() -> Style {
-    let p = LengthPercentage::length(6.0);
+    let p = LengthPercentage::length(STRIPE_PAD);
     Style {
         flex_direction: FlexDirection::Column,
         align_items: AlignItems::CENTER,
@@ -438,7 +444,7 @@ impl Workbench {
                 flex_shrink: 0.0,
                 size: oxide_ui::kit::taffy::Size {
                     width: Dimension::percent(1.0),
-                    height: Dimension::length(26.0),
+                    height: Dimension::length(RAIL),
                 },
                 padding: oxide_ui::kit::taffy::Rect {
                     left: LengthPercentage::length(12.0),
@@ -2139,7 +2145,14 @@ impl WindowDelegate for Workbench {
         if cx.titlebar_height != self.title_height {
             self.title_height = cx.titlebar_height;
             if let Some(p) = tree.get_mut::<Panel>(self.title_row) {
-                p.style.size.height = Dimension::length(self.title_height);
+                // As thick as the other rails, unless the title bar needs
+                // more (D-133).
+                let h = if self.title_height > 0.0 {
+                    self.title_height.max(RAIL)
+                } else {
+                    0.0
+                };
+                p.style.size.height = Dimension::length(h);
             }
             // The islands start just below it, not a gap further down.
             if let Some(p) = tree.get_mut::<Panel>(self.main) {
