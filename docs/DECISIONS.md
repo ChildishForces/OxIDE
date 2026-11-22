@@ -1856,6 +1856,12 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Moved** from the app into `oxide_workbench::profile::project_root`, so it's tested (with a made-up marker-file profile; platform crates can't name Cargo).
 - **Verified:** a unit test (the profile's project, else the `.git` folder, else the file's folder; a folder is itself); a headless snapshot opening `src/routes/mod.rs` of a fixture copy nested in a folder with `.git` showed `axum-service` as the project (before: the outer folder); all tests, clippy.
 
+### D-128 · Medium-weight tree text, a full-width bottom row, hover docs that stay put (user)
+- **Tree text (Chris: "more like RustRover, min 13pt, medium weight"):** `TextStyle` gains `weight` (CSS: 400 regular, 500 medium); the Project tree's labels are 13 px (13 pt on macOS) at 500. Everything else stays 400. Grayscale antialiasing is what we already draw.
+- **Bottom tool windows** are now a row under all three columns, not a pane under the editor: the splits nest as `(left | (editors | right)) / bottom`, between the full-height stripes, as in IntelliJ's new UI. Opening the bottom area pushes the left, editor and right columns up together.
+- **Hover docs switching (Chris):** moving the mouse from a word into its documentation popup crossed other words. The editor kept the last one as "hovered" (on purpose, so the popup knows it's still about it), and after half a second asked for its docs, replacing the popup while the mouse was inside it. `hover_request` now asks nothing once the mouse has left the editor (`MouseExited`, which an overlay over it causes). Back over a word, it asks again.
+- **Verified:** a unit test for the hover rule, which fails without the fix; headless snapshots (zoomed tree text; the Problems row spanning the Project, editor and Cargo columns); all tests, clippy and the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

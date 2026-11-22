@@ -7,9 +7,10 @@ The IDE frame, built on `kit` (D-074). It never names a language: tool windows, 
 │  │           │ tabs                     │           │  │
 │s │  left     │ editor                   │  right    │s │
 │t │  tool     │                          │  tool     │t │
-│r │  windows  ├──────────────────────────┤  windows  │r │
-│i │           │ bottom tool windows      │           │i │
-├──┴───────────┴──────────────────────────┴───────────┴──┤
+│r │  windows  │                          │  windows  │r │
+│i ├───────────┴──────────────────────────┴───────────┤i │
+│p │ bottom tool windows                              │p │
+├──┴──────────────────────────────────────────────────┴──┤
 │ status bar                                              │
 └─────────────────────────────────────────────────────────┘
 ```
@@ -17,8 +18,7 @@ The IDE frame, built on `kit` (D-074). It never names a language: tool windows, 
 ## Layout
 
 - **Docking areas.** Three `kit` splits (`split`, D-073), nested:
-  - `left | (center | right)`;
-  - center is `editor / bottom`.
+  - `(left | (editors | right)) / bottom`, between the stripes: the bottom tool windows span all three columns and push them up (D-128).
 
   Each area's pane is the split's sized, collapsible side, so showing or hiding an area slides it (180 ms). The splits are assembled inside-out with `WidgetTree::detach`.
 - **Tool windows.** A `ToolWindow` has an id, title, `Anchor` (left, bottom or right), a stripe icon (with a short label as the fallback), optional keys, `open` at start, and a `content` builder.

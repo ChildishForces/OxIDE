@@ -214,6 +214,7 @@ impl PopupList {
             size: theme::UI_FONT_SIZE,
             line_height: 1.3,
             cell_grid: false,
+            weight: 400.0,
         };
         self.shaped = self
             .items

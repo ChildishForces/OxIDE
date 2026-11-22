@@ -244,6 +244,7 @@ impl EditorView {
                 size: FONT_SIZE,
                 line_height: LINE_HEIGHT / FONT_SIZE,
                 cell_grid: true,
+                weight: 400.0,
             },
             scroll_y: 0.0,
             scroll_x: 0.0,
@@ -773,11 +774,17 @@ impl EditorView {
     }
 
     /// The mouse has rested on a word for [`HOVER_DELAY`]: a char of it
-    /// to ask for docs, once per rest. Not while a button is held or over
-    /// a problem (it has its own tooltip).
+    /// to ask for docs, once per rest. Not while a button is held, over a
+    /// problem (it has its own tooltip), or once the mouse has left the
+    /// editor: a word crossed on the way into a popup mustn't replace it
+    /// (D-128).
     pub fn hover_request(&mut self, now: Instant) -> Option<usize> {
         let (word, since) = self.hover_word.clone()?;
-        if now.duration_since(since) < HOVER_DELAY || self.dragging || self.hover.is_some() {
+        if now.duration_since(since) < HOVER_DELAY
+            || self.dragging
+            || self.hover.is_some()
+            || self.mouse.is_none()
+        {
             return None;
         }
         if self.hover_asked == Some(word.start) {
@@ -2012,6 +2019,32 @@ mod tests {
             x <= e.text_viewport_width(),
             "the caret, after the hint, is in view"
         );
+    }
+
+    #[test]
+    fn no_hover_request_once_the_mouse_has_left_for_a_popup() {
+        let (mut tree, id) = in_tree("alpha beta gamma\n");
+        let pos = {
+            let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+            let r = e.char_rect(7); // in "beta"
+            (r.x + 2.0, r.y + 4.0)
+        };
+        tree.mouse_moved(pos);
+        let later = Instant::now() + HOVER_DELAY * 2;
+        {
+            let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+            assert_eq!(e.hovered_word(), Some(6..10));
+        }
+        // Onto a popup over the editor: the editor hears MouseExited (as
+        // when the mouse leaves the window).
+        tree.mouse_left_window();
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(e.hover_request(later), None, "not for a word left behind");
+        assert_eq!(e.hovered_word(), Some(6..10), "still known, for the popup");
+        // Back over the word: it may ask.
+        tree.mouse_moved(pos);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(e.hover_request(later), Some(6));
     }
 
     /// An editor as the root of a widget tree, focused, laid out.

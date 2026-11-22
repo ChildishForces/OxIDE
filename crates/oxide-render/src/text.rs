@@ -32,6 +32,8 @@ pub struct TextStyle {
     /// glyph lands at the same subpixel offset and the same letter always
     /// looks the same. Off for proportional UI text.
     pub cell_grid: bool,
+    /// Font weight, CSS-style: 400 regular, 500 medium, 700 bold (D-128).
+    pub weight: f32,
 }
 
 /// How a range of text looks: colour, font style and decorations.
@@ -404,6 +406,9 @@ impl TextSystem {
             style.family.clone(),
         )));
         builder.push_default(StyleProperty::FontSize(style.size));
+        if style.weight != 400.0 {
+            builder.push_default(StyleProperty::FontWeight(FontWeight::new(style.weight)));
+        }
         builder.push_default(StyleProperty::LineHeight(LineHeight::FontSizeRelative(
             style.line_height,
         )));
@@ -731,6 +736,7 @@ mod tests {
             size: 13.0,
             line_height: 1.5,
             cell_grid: false,
+            weight: 400.0,
         }
     }
 
@@ -745,6 +751,7 @@ mod tests {
             size: 13.0,
             line_height: 1.5,
             cell_grid: true,
+            weight: 400.0,
         };
         let line = text.shape_line(&ascii, &[], Color::hex(0xffffff), &style, 2.0);
         let ink = |text: &mut TextSystem, dilate: u16, g: &ShapedGlyph| -> u64 {
@@ -781,6 +788,7 @@ mod tests {
             size: 13.0,
             line_height: 1.5,
             cell_grid: true,
+            weight: 400.0,
         };
         let s = "iiiiiiiiii info";
         let free = text.shape_line(
@@ -789,6 +797,7 @@ mod tests {
             Color::hex(0xffffff),
             &TextStyle {
                 cell_grid: false,
+                weight: 400.0,
                 ..mono.clone()
             },
             2.0,

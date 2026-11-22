@@ -293,6 +293,9 @@ impl TreeView {
                 size: theme::UI_FONT_SIZE,
                 line_height: 1.3,
                 cell_grid: false,
+                // RustRover's project tree reads heavier than our default
+                // UI text: medium (D-128).
+                weight: 500.0,
             },
             label: "Project".into(),
             on_open: None,

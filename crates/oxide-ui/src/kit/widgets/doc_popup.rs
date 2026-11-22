@@ -531,6 +531,7 @@ impl DocPopup {
             size: theme::UI_FONT_SIZE - 0.5,
             line_height: 1.35,
             cell_grid: false,
+            weight: 400.0,
         };
         let inner = self.max_w - 2.0 * PAD;
         let (mut y, mut w) = (0.0f32, 120.0f32);

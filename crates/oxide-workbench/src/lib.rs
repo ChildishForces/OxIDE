@@ -381,30 +381,20 @@ impl Workbench {
             ..column(true)
         }));
         tree.append(groups_box, editors.container);
-        let center = split(
-            tree,
-            main,
-            groups_box,
-            decks[1],
-            SplitOptions {
-                min: 60.0,
-                gap: Some(theme::ISLAND_GAP),
-                ..SplitOptions::new(Axis::Vertical, Side::Trailing, 220.0)
-            },
-        );
-        // `split` attached `center` to `main`; re-parent it into the
-        // horizontal splits instead.
-        tree.detach(center);
+        // (left | editors | right) over bottom, between the stripes: the
+        // bottom tool windows span every column and push them all up, as
+        // in IntelliJ's new UI (D-128).
         let inner = split(
             tree,
             main,
-            center,
+            groups_box,
             decks[2],
             SplitOptions {
                 gap: Some(theme::ISLAND_GAP),
                 ..SplitOptions::new(Axis::Horizontal, Side::Trailing, 300.0)
             },
         );
+        // `split` attached each to `main`; re-parent them as they nest.
         tree.detach(inner);
         let outer = split(
             tree,
@@ -416,10 +406,21 @@ impl Workbench {
                 ..SplitOptions::new(Axis::Horizontal, Side::Leading, 260.0)
             },
         );
+        tree.detach(outer);
+        let bottom = split(
+            tree,
+            main,
+            outer,
+            decks[1],
+            SplitOptions {
+                min: 60.0,
+                gap: Some(theme::ISLAND_GAP),
+                ..SplitOptions::new(Axis::Vertical, Side::Trailing, 220.0)
+            },
+        );
         let right_stripe =
             tree.add_child(main, Panel::new(stripe_style()).background(theme::SHELL));
-        let _ = outer;
-        let splits = [outer, center, inner];
+        let splits = [outer, bottom, inner];
 
         // Status bar.
         let status = tree.add_child(

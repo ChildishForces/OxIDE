@@ -50,6 +50,7 @@ impl InlineEdit {
                 size,
                 line_height: height / size,
                 cell_grid: true,
+                weight: 400.0,
             },
             height,
             min_w: 0.0,
