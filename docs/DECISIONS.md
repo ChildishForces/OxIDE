@@ -1716,6 +1716,22 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Asked by Chris.** `theme::PANEL` goes from Darcula's #3C3F41 to IntelliJ New UI dark's #2B2D30. That covers the tool-window islands, trees and lists, popups (completion, Search Everywhere, Find Action) and the editor's diagnostic tooltip, all from the one constant. The shell (#1B1C1E) stays darker than the panels. The editor (#2B2B2B) and its syntax colours are unchanged.
 - **Verified:** a headless snapshot (Project and Problems islands); all tests and verifiers.
 
+### D-114 · Performance budgets re-measured after milestone 1
+- **Why:** nothing had been measured since the language features, splits, islands and icons landed. All runs on this Mac at 120 Hz, windowed unless noted, with Chris's own OxIDE running in the background.
+- **Slide soak** (`editor-spike --bench-slide 15`: 100k-line scroll every frame, the Project window sliding on the spring every 0.75 s; three runs):
+
+  | Run | Frames | Dropped | Max interval | CPU mean | CPU p99 | CPU max |
+  |---|---|---|---|---|---|---|
+  | 1 | 1797 | 3 | 16.8 ms | 0.30 | 0.44 | 0.50 ms |
+  | 2 | 1796 | 3 | 24.6 ms | 0.30 | 0.45 | 0.52 ms |
+  | 3 | 1793 | 7 | 16.7 ms | 0.31 | 0.45 | 0.72 ms |
+
+  CPU p99 is down from D-060's ~1.5 ms. **Drops are up** (3–7 per 15 s against 1–2 per 30 s). `OXIDE_TRACE_FRAMES` shows the same cause as D-060: each dropped frame's own work takes under 0.5 ms and the whole 16 ms is spent in `present` waiting for a drawable. The background app and the extra windows may add to it. D-060's revisit (`CADisplayLink` pacing, drawable count) still stands.
+- **The real app** (`OXIDE_BENCH_ACTIONS`, 5 s each, on `main.rs`): caret right/left, down/up and shift-right each have frame CPU p99 0.56–0.79 ms, max 1.3 ms. The workbench's per-frame work (`will_draw`: language-server sync, syntax, split sync) averages 0.05 ms, its one 16 ms max being the first frame. 1–4 drops per 5 s, all of the drawable kind.
+- **Idle:** 0.30% CPU over 20 s after rust-analyzer settled (budget ~0.7% with a blinking caret; the window may have been behind another).
+- **Startup:** a headless snapshot (process start through project scan, profiles, opening the file, first parse, layout and first frame, then the PNG) takes 0.23–0.28 s on the fixture and on OxIDE's own repo. A shown window adds macOS's activation (D-060: ~0.25 s). Within the 1 s budget.
+- **Verdict:** CPU budgets hold with a wide margin; the open item is compositor drawable waits, not our work.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
