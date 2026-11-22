@@ -27,6 +27,8 @@ pub enum Button {
     LineEnding,
     Encoding,
     Indent,
+    /// The current Git branch (D-156).
+    Branch,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -360,6 +362,12 @@ impl GoToLine {
     /// Show it under `anchor` (the top of the editor), `hint` the caret's
     /// `line:column`.
     pub fn show(&mut self, tree: &mut WidgetTree, anchor: Rect, hint: &str) {
+        self.show_titled(tree, anchor, "Go to Line:Column", hint);
+    }
+
+    /// The same popup for another question (a new branch's name, D-156):
+    /// `title` above a field with `hint` as its placeholder.
+    pub fn show_titled(&mut self, tree: &mut WidgetTree, anchor: Rect, title: &str, hint: &str) {
         self.close(tree);
         let popup = tree.show_overlay(
             Popup { padding: 0.0 },
@@ -371,12 +379,7 @@ impl GoToLine {
         );
         let done: Rc<Cell<Option<bool>>> = Rc::default();
         let body = tree.add_child(popup, GoToLineBox { done: done.clone() });
-        tree.add_child(
-            body,
-            Label::new("Go to Line:Column")
-                .size(13.0)
-                .color(theme::UI_TEXT),
-        );
+        tree.add_child(body, Label::new(title).size(13.0).color(theme::UI_TEXT));
         let field = tree.add_child(body, TextField::new(hint).width(240.0));
         tree.set_focus(Some(field));
         self.open = Some((popup, field, done));
@@ -391,6 +394,12 @@ impl GoToLine {
     /// parse (the popup closes either way). `None` until then, and if
     /// dismissed.
     pub fn take(&mut self, tree: &mut WidgetTree) -> Option<(usize, usize)> {
+        parse_line_col(&self.take_text(tree)?)
+    }
+
+    /// Once Enter is pressed: the text typed (the popup closes). `None`
+    /// until then, and if dismissed.
+    pub fn take_text(&mut self, tree: &mut WidgetTree) -> Option<String> {
         let (popup, field, done) = self.open.as_ref()?;
         let (popup, field) = (*popup, *field);
         match done.get() {
@@ -401,7 +410,7 @@ impl GoToLine {
                     .unwrap_or_default();
                 self.open = None;
                 tree.close_overlay(popup);
-                go.then(|| parse_line_col(&text)).flatten()
+                go.then_some(text)
             }
             None => {
                 if !tree.is_overlay(popup) {

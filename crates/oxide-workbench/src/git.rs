@@ -22,6 +22,21 @@ use oxide_render::Color;
 use oxide_ui::Waker;
 use oxide_ui::kit::WidgetId;
 
+/// A choice in the branches popup (D-156).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BranchChoice {
+    New,
+    Local(String),
+    Remote(String),
+}
+
+/// A blame label: the commit's date and its author's first name, as
+/// IntelliJ's annotations.
+pub fn blame_label(c: &oxide_git::Commit) -> String {
+    let first = c.author.split_whitespace().next().unwrap_or("");
+    format!("{} {first}", c.date())
+}
+
 /// Commits the log loads.
 const LOG_LIMIT: usize = 2_000;
 
@@ -41,6 +56,8 @@ enum Job {
     Log,
     /// A commit's files.
     CommitFiles(String),
+    /// Who last changed each line of a file at `HEAD`.
+    Blame(PathBuf),
     /// A file at two commits (`None`: not there), for a commit's diff.
     Pair {
         path: PathBuf,
@@ -77,6 +94,12 @@ pub enum Done {
     },
     Log(Result<(Vec<oxide_git::Commit>, Vec<oxide_git::Ref>), String>),
     CommitFiles(String, Vec<(char, PathBuf)>),
+    /// A file's blame at `HEAD`: each `HEAD` line's commit (an index into
+    /// `commits`).
+    Blame {
+        path: PathBuf,
+        result: Result<(Vec<usize>, Vec<oxide_git::Commit>), String>,
+    },
     Pair {
         path: PathBuf,
         new_rev: String,
@@ -181,11 +204,13 @@ impl Git {
                     let mut log = false;
                     let mut files: Option<String> = None;
                     let mut pairs: Vec<(PathBuf, Option<String>, String)> = Vec::new();
+                    let mut blames: Vec<PathBuf> = Vec::new();
                     for job in std::iter::once(first).chain(rx.try_iter()) {
                         match job {
                             Job::Status => status = true,
                             Job::Log => log = true,
                             Job::CommitFiles(id) => files = Some(id),
+                            Job::Blame(p) => blames.push(p),
                             Job::Pair { path, old, new } => pairs.push((path, old, new)),
                             Job::Text { path, rev } => texts.push((path, rev)),
                             Job::Diff { editor, .. } => {
@@ -219,6 +244,42 @@ impl Git {
                     if let Some(id) = files {
                         let f = oxide_git::cli::commit_files(repo.root(), &id).unwrap_or_default();
                         if done.send(Done::CommitFiles(id, f)).is_err() {
+                            return;
+                        }
+                    }
+                    for path in blames {
+                        let result = repo.blame(&path).map(|ranges| {
+                            let mut commits: Vec<oxide_git::Commit> = Vec::new();
+                            let mut lines = Vec::new();
+                            for r in ranges {
+                                let i = match commits.iter().position(|c| c.id == r.commit) {
+                                    Some(i) => i,
+                                    None => {
+                                        let c =
+                                            repo.commit(&r.commit).unwrap_or(oxide_git::Commit {
+                                                id: r.commit.clone(),
+                                                parents: Vec::new(),
+                                                author: String::new(),
+                                                email: String::new(),
+                                                time: 0,
+                                                offset: 0,
+                                                summary: String::new(),
+                                                message: String::new(),
+                                            });
+                                        commits.push(c);
+                                        commits.len() - 1
+                                    }
+                                };
+                                if lines.len() < r.lines.end {
+                                    lines.resize(r.lines.end, 0);
+                                }
+                                for l in r.lines {
+                                    lines[l] = i;
+                                }
+                            }
+                            (lines, commits)
+                        });
+                        if done.send(Done::Blame { path, result }).is_err() {
                             return;
                         }
                     }
@@ -336,6 +397,13 @@ impl Git {
         }
     }
 
+    /// Ask for `path`'s blame at `HEAD`.
+    pub fn blame(&mut self, path: &Path) {
+        if let Some(tx) = &self.jobs {
+            let _ = tx.send(Job::Blame(path.to_path_buf()));
+        }
+    }
+
     /// Ask for `path` at `old` and `new` (commit ids).
     pub fn pair(&mut self, path: &Path, old: Option<String>, new: &str) {
         if let Some(tx) = &self.jobs {
@@ -422,9 +490,52 @@ impl Git {
     }
 }
 
+/// Each current line's `HEAD` line, through the hunks (`None` for lines
+/// added or changed since `HEAD`): for blame on the text as it is now.
+pub fn head_lines(hunks: &[Hunk], line_count: usize) -> Vec<Option<usize>> {
+    let mut out = Vec::with_capacity(line_count);
+    let (mut old, mut new) = (0usize, 0usize);
+    for h in hunks {
+        let n = &h.marker.lines;
+        while new < n.start && new < line_count {
+            out.push(Some(old));
+            old += 1;
+            new += 1;
+        }
+        // The hunk's old lines: as many as it replaced.
+        let replaced = h.old_text.split_inclusive('\n').count();
+        for _ in n.clone() {
+            if new < line_count {
+                out.push(None);
+                new += 1;
+            }
+        }
+        old += replaced;
+    }
+    while new < line_count {
+        out.push(Some(old));
+        old += 1;
+        new += 1;
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn current_lines_map_to_head_lines() {
+        // HEAD a b c d; now a B c x d (b changed, x added).
+        let h = hunks("a\nb\nc\nd\n", "a\nB\nc\nx\nd\n");
+        assert_eq!(
+            head_lines(&h, 6),
+            [Some(0), None, Some(2), None, Some(3), Some(4)]
+        );
+        // A deletion shifts what follows.
+        let h = hunks("a\nb\nc\n", "a\nc\n");
+        assert_eq!(head_lines(&h, 3), [Some(0), Some(2), Some(3)]);
+    }
 
     #[test]
     fn hunks_carry_the_text_they_replaced() {

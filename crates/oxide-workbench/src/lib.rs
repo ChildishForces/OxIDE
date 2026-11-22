@@ -90,6 +90,10 @@ pub mod workbench_actions {
     pub const HIDE_ALL_TOOL_WINDOWS: Action = Action::new("toolwindow.hideAll");
     /// View ▸ Minimap: show or hide the editors' minimap (D-147).
     pub const TOGGLE_MINIMAP: Action = Action::new("editor.toggleMinimap");
+    /// Git ▸ Annotate with Git Blame: who last changed each line (D-156).
+    pub const GIT_ANNOTATE: Action = Action::new("git.annotate");
+    /// Git ▸ Branches…: the branches popup (D-156).
+    pub const GIT_BRANCHES: Action = Action::new("git.branches");
     /// IntelliJ `GotoLine`, Navigate ▸ Line/Column… (⌘L).
     pub const GOTO_LINE: Action = Action::new("editor.gotoLine");
     /// Git ▸ Show Diff: the active file against `HEAD` (D-153).
@@ -301,6 +305,13 @@ pub struct Workbench {
     /// log since it was built.
     git_log: log::Log,
     log_asked: bool,
+    /// Editors showing blame, by the file they show; blame by file (each
+    /// `HEAD` line's commit, the commits) (D-156).
+    annotate: std::collections::HashMap<WidgetId, PathBuf>,
+    blames: std::collections::HashMap<PathBuf, (Vec<usize>, Vec<oxide_git::Commit>)>,
+    /// The branches popup and the new branch prompt (D-156).
+    branch_choices: status::Choices<git::BranchChoice>,
+    branch_prompt: status::GoToLine,
     /// Open diffs (D-153), and the ones waiting for their old text: (path,
     /// the revision it's from, the title for the old side).
     diffs: Vec<diff::DiffTab>,
@@ -723,6 +734,10 @@ impl Workbench {
             file_icons,
             git_log,
             log_asked: false,
+            annotate: std::collections::HashMap::new(),
+            blames: std::collections::HashMap::new(),
+            branch_choices: status::Choices::default(),
+            branch_prompt: status::GoToLine::default(),
             diffs: Vec::new(),
             diff_wanted: Vec::new(),
             run_markers: Vec::new(),
@@ -1926,6 +1941,8 @@ impl Workbench {
             (GIT_SHOW_DIFF, "Show Diff"),
             (GIT_FETCH, "Fetch"),
             (GIT_PULL, "Pull"),
+            (GIT_ANNOTATE, "Annotate with Git Blame"),
+            (GIT_BRANCHES, "Branches…"),
         ] {
             if registry.title(&action).is_none() {
                 registry.register_owned(action, title.to_string());
@@ -1978,6 +1995,8 @@ impl Workbench {
                         vec![
                             MenuItem::Action(GIT_COMMIT),
                             MenuItem::Action(GIT_SHOW_DIFF),
+                            MenuItem::Action(GIT_ANNOTATE),
+                            MenuItem::Action(GIT_BRANCHES),
                             MenuItem::Separator,
                             MenuItem::Action(GIT_FETCH),
                             MenuItem::Action(GIT_PULL),
@@ -2363,6 +2382,15 @@ impl Workbench {
             .and_then(|d| tree.get_mut_quiet::<EditorView>(d.editor))
             .map(|e| e.buffer.format());
         for b in clicks {
+            if b == Button::Branch {
+                if let Some(anchor) = tree
+                    .get_mut_quiet::<status::Segments>(self.status_right)
+                    .and_then(|s| s.button_rect(b))
+                {
+                    self.show_branches(tree, anchor);
+                }
+                continue;
+            }
             let Some(f) = format else { continue };
             let Some(anchor) = tree
                 .get_mut_quiet::<status::Segments>(self.status_right)
@@ -2389,6 +2417,7 @@ impl Workbench {
                     let at = rows.iter().position(|(_, e)| *e == f.encoding);
                     self.encodings.show(tree, anchor, rows, at);
                 }
+                Button::Branch => {}
                 Button::Indent => {
                     let mut rows: Vec<(String, Indent)> = [2, 4, 8]
                         .map(|width| Indent { tabs: false, width })
@@ -2462,6 +2491,24 @@ impl Workbench {
                 }
                 git::Done::Log(Err(e)) => self.notice = Some(format!("Git log: {e}")),
                 git::Done::CommitFiles(id, files) => self.git_log.set_details(tree, &id, files),
+                git::Done::Blame { path, result } => match result {
+                    Ok(b) => {
+                        self.blames.insert(path.clone(), b);
+                        let editors: Vec<WidgetId> = self
+                            .annotate
+                            .iter()
+                            .filter(|(_, p)| **p == path)
+                            .map(|(e, _)| *e)
+                            .collect();
+                        for e in editors {
+                            self.apply_annotations(tree, e);
+                        }
+                    }
+                    Err(e) => {
+                        self.notice = Some(format!("Can't annotate: {e}"));
+                        self.annotate.retain(|_, p| *p != path);
+                    }
+                },
                 git::Done::Pair {
                     path,
                     new_rev,
@@ -2493,6 +2540,9 @@ impl Workbench {
                             tree.invalidate(r);
                         }
                         self.git.hunks.insert(editor, hunks);
+                        if self.annotate.contains_key(&editor) {
+                            self.apply_annotations(tree, editor);
+                        }
                     }
                 }
                 git::Done::Text { path, rev, text } => {
@@ -2555,6 +2605,50 @@ impl Workbench {
         }
         if self.git.repo.is_none() {
             return;
+        }
+        self.annotate.retain(|e, _| open.contains(e));
+        // A click on an annotation: its commit in the Log.
+        for (editor, _) in self.annotate.clone() {
+            let clicks = tree
+                .get_mut_quiet::<EditorView>(editor)
+                .map(|e| e.take_annotation_clicks())
+                .unwrap_or_default();
+            if let Some(&line) = clicks.last()
+                && let Some(id) = self.blame_commit(tree, editor, line)
+            {
+                let tw = Action::new("toolwindow.git");
+                self.show_tool_window(tree, &tw, false);
+                self.git_log.select(tree, &id);
+            }
+        }
+        // The branches popup and new branch prompt.
+        if let Some(choice) = self.branch_choices.chosen(tree) {
+            match choice {
+                git::BranchChoice::New => {
+                    let f = tree.frame(self.status_right);
+                    let anchor = oxide_render::Rect::new(f.x + f.w - 280.0, f.y - 90.0, 0.0, 0.0);
+                    self.branch_prompt
+                        .show_titled(tree, anchor, "New Branch", "Name");
+                }
+                git::BranchChoice::Local(b) => {
+                    self.git.run(&format!("Checkout {b}"), move |root| {
+                        oxide_git::cli::checkout(root, &b, false)
+                    })
+                }
+                git::BranchChoice::Remote(b) => {
+                    self.git.run(&format!("Checkout {b}"), move |root| {
+                        oxide_git::cli::checkout(root, &b, true)
+                    })
+                }
+            }
+        }
+        if let Some(name) = self.branch_prompt.take_text(tree) {
+            let name = name.trim().to_string();
+            if !name.is_empty() {
+                self.git.run(&format!("New branch {name}"), move |root| {
+                    oxide_git::cli::new_branch(root, &name)
+                });
+            }
         }
         for (editor, path) in self.all_docs() {
             let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
@@ -2782,6 +2876,92 @@ impl Workbench {
         self.diffs.push(tab);
     }
 
+    /// Annotate with Git Blame (D-156): toggle the active editor's.
+    fn toggle_annotate(&mut self, tree: &mut WidgetTree) {
+        let Some(d) = self.editors.active() else {
+            return;
+        };
+        let (editor, path) = (d.editor, d.path.clone());
+        if self.annotate.remove(&editor).is_some() {
+            if let Some(e) = tree.get_mut_quiet::<EditorView>(editor)
+                && e.set_annotations(None)
+            {
+                let f = tree.frame(editor);
+                tree.invalidate(f);
+            }
+            return;
+        }
+        self.annotate.insert(editor, path.clone());
+        if self.blames.contains_key(&path) {
+            self.apply_annotations(tree, editor);
+        }
+        // Fresh blame each time: HEAD may have moved.
+        self.git.blame(&path);
+    }
+
+    /// Blame on `editor`'s lines as they are now: through its hunks
+    /// against `HEAD`, so changed lines show none.
+    fn apply_annotations(&mut self, tree: &mut WidgetTree, editor: WidgetId) {
+        let Some(path) = self.annotate.get(&editor) else {
+            return;
+        };
+        let Some((lines, commits)) = self.blames.get(path) else {
+            return;
+        };
+        let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+            return;
+        };
+        let hunks = self.git.hunks.get(&editor).cloned().unwrap_or_default();
+        let labels: Vec<Option<String>> = git::head_lines(&hunks, e.buffer.line_count())
+            .into_iter()
+            .map(|h| {
+                let c = &commits[*lines.get(h?)?];
+                Some(git::blame_label(c))
+            })
+            .collect();
+        if e.set_annotations(Some(labels)) {
+            let f = tree.frame(editor);
+            tree.invalidate(f);
+        }
+    }
+
+    /// The commit blamed for `line` in `editor`, if any.
+    fn blame_commit(&self, tree: &mut WidgetTree, editor: WidgetId, line: usize) -> Option<String> {
+        let path = self.annotate.get(&editor)?;
+        let (lines, commits) = self.blames.get(path)?;
+        let count = tree
+            .get_mut_quiet::<EditorView>(editor)?
+            .buffer
+            .line_count();
+        let hunks = self.git.hunks.get(&editor).cloned().unwrap_or_default();
+        let head = git::head_lines(&hunks, count).get(line).copied()??;
+        Some(commits[*lines.get(head)?].id.clone())
+    }
+
+    /// The branches popup (D-156): New Branch…, then local and remote
+    /// branches; choosing one switches to it.
+    fn show_branches(&mut self, tree: &mut WidgetTree, anchor: oxide_render::Rect) {
+        let b = self.git.branches.clone();
+        let mut rows: Vec<(String, git::BranchChoice)> =
+            vec![("New Branch…".into(), git::BranchChoice::New)];
+        let mut selected = None;
+        for l in &b.local {
+            if b.current.as_deref() == Some(l.as_str()) {
+                selected = Some(rows.len());
+                rows.push((
+                    format!("{l}  (current)"),
+                    git::BranchChoice::Local(l.clone()),
+                ));
+            } else {
+                rows.push((l.clone(), git::BranchChoice::Local(l.clone())));
+            }
+        }
+        for r in &b.remote {
+            rows.push((r.clone(), git::BranchChoice::Remote(r.clone())));
+        }
+        self.branch_choices.show(tree, anchor, rows, selected);
+    }
+
     /// Status colours on the Project tree's names and the editor tabs.
     fn apply_git_colors(&mut self, tree: &mut WidgetTree) {
         *self.editors.colors.borrow_mut() = self
@@ -2916,6 +3096,14 @@ impl Workbench {
                 segments.push(Segment::button(f.indent.label(), Button::Indent));
             }
         }
+        // The Git branch, as IntelliJ's classic status bar widget (D-156).
+        if self.git.repo.is_some() {
+            let label = match &self.git.branches.current {
+                Some(b) => format!("Git: {b}"),
+                None => "Git: detached".to_string(),
+            };
+            segments.push(Segment::button(label, Button::Branch));
+        }
         if !self.profiles.is_empty() {
             segments.push(Segment::text(self.profiles.join(" + ")));
         }
@@ -2937,6 +3125,12 @@ impl Workbench {
             });
         }
         running.extend(self.analysis.tasks());
+        // Git operations (push, pull, commit…) while they run (D-156).
+        running.extend(self.git.running.iter().map(|t| profile::TaskProgress {
+            title: format!("Git: {t}"),
+            detail: None,
+            fraction: None,
+        }));
         running.extend(self.tasks.iter().filter_map(|(t, _)| t.progress()));
         self.background.sync(tree, running);
         if let Some(i) = self.services.sync(tree, self.analysis.servers())
@@ -3056,6 +3250,15 @@ impl Workbench {
             if let Some(m) = self.commit.message() {
                 tree.set_focus(Some(m));
             }
+        } else if *action == GIT_ANNOTATE {
+            self.toggle_annotate(tree);
+        } else if *action == GIT_BRANCHES {
+            let f = tree.frame(self.status_right);
+            let anchor = tree
+                .get_mut_quiet::<status::Segments>(self.status_right)
+                .and_then(|s| s.button_rect(status::Button::Branch))
+                .unwrap_or(oxide_render::Rect::new(f.x + f.w - 200.0, f.y, 100.0, f.h));
+            self.show_branches(tree, anchor);
         } else if *action == GIT_FETCH {
             self.git.run("Fetch", oxide_git::cli::fetch);
         } else if *action == GIT_PULL {
@@ -3184,7 +3387,10 @@ impl WindowDelegate for Workbench {
             || (*action == GOTO_LINE && self.editors.active().is_some())
             || *action == TOGGLE_MINIMAP
             || (self.git.repo.is_some()
-                && [GIT_FETCH, GIT_PULL, GIT_PUSH, GIT_COMMIT].contains(action))
+                && [GIT_FETCH, GIT_PULL, GIT_PUSH, GIT_COMMIT, GIT_BRANCHES].contains(action))
+            || (*action == GIT_ANNOTATE
+                && self.git.repo.is_some()
+                && self.editors.active().is_some())
             || (*action == GIT_SHOW_DIFF
                 && self.git.repo.is_some()
                 && self.editors.active().is_some())

@@ -182,6 +182,12 @@ pub struct EditorView {
     /// commit message; D-154), and the hint shown while it's empty.
     gutter: bool,
     placeholder: Option<String>,
+    /// Blame annotations (D-156): a label per line (`None` for lines not
+    /// committed yet), shown before the line numbers; their column's
+    /// width, and the lines clicked for the owner.
+    annotations: Option<Vec<Option<String>>>,
+    annotation_w: f32,
+    annotation_clicks: Vec<usize>,
     style: TextStyle,
     pub scroll_y: f32,
     pub scroll_x: f32,
@@ -537,6 +543,9 @@ impl EditorView {
             char_bgs: Vec::new(),
             gutter: true,
             placeholder: None,
+            annotations: None,
+            annotation_w: 0.0,
+            annotation_clicks: Vec::new(),
             sticky_drawn: Vec::new(),
             center_caret: false,
             link: None,
@@ -823,12 +832,44 @@ impl EditorView {
         self
     }
 
+    /// Blame annotations (D-156): a label per line, or `None` to hide the
+    /// column. Returns whether anything changed (repaint the editor: the
+    /// gutter's width changes).
+    pub fn set_annotations(&mut self, annotations: Option<Vec<Option<String>>>) -> bool {
+        if annotations == self.annotations {
+            return false;
+        }
+        let widest = annotations
+            .iter()
+            .flatten()
+            .flatten()
+            .map(|a| a.chars().count())
+            .max()
+            .unwrap_or(0);
+        self.annotation_w = if annotations.is_some() {
+            widest as f32 * self.char_w + 16.0
+        } else {
+            0.0
+        };
+        self.annotations = annotations;
+        true
+    }
+
+    pub fn annotations_shown(&self) -> bool {
+        self.annotations.is_some()
+    }
+
+    /// The annotated lines clicked since the last call.
+    pub fn take_annotation_clicks(&mut self) -> Vec<usize> {
+        std::mem::take(&mut self.annotation_clicks)
+    }
+
     fn gutter_width(&self) -> f32 {
         if !self.gutter {
             return 0.0;
         }
         let digits = self.buffer.line_count().to_string().len().max(3) as f32;
-        digits * self.char_w + 14.0 + NUMBER_RIGHT
+        digits * self.char_w + 14.0 + NUMBER_RIGHT + self.annotation_w
     }
 
     fn text_x(&self) -> f32 {
@@ -2032,6 +2073,20 @@ impl Widget for EditorView {
                 ));
             }
 
+            // Its blame annotation (D-156), first in the gutter.
+            if let Some(Some(label)) = self.annotations.as_ref().and_then(|a| a.get(line)) {
+                let a = cx
+                    .text
+                    .shape_line(label, &[], theme::TEXT_MUTED, &self.style, s);
+                cx.scene.push_clip(Rect::new(
+                    bounds.x,
+                    y,
+                    (self.annotation_w - 8.0).max(0.0),
+                    LINE_HEIGHT,
+                ));
+                cx.text.paint_line(cx.scene, &a, (bounds.x + 8.0, y));
+                cx.scene.pop_clip();
+            }
             // Line number, right-aligned in the gutter.
             if self.gutter {
                 let style = &self.style;
@@ -2447,6 +2502,23 @@ impl Widget for EditorView {
                 };
                 self.thumb_grab = Some(grab);
                 self.drag_thumb(pos.1);
+                true
+            }
+            // A blame annotation: the owner shows its commit (D-156).
+            Event::MouseDown { pos, .. }
+                if self.annotations.is_some()
+                    && pos.0 < self.bounds.x + self.annotation_w
+                    && self.sticky_at(*pos).is_none() =>
+            {
+                let line = ((pos.1 - self.bounds.y + self.scroll_y) / LINE_HEIGHT) as usize;
+                if self
+                    .annotations
+                    .as_ref()
+                    .is_some_and(|a| a.get(line).is_some_and(Option::is_some))
+                {
+                    self.annotation_clicks.push(line);
+                    cx.set_needs_display_in(self.row_rect(line));
+                }
                 true
             }
             // A change marker: the owner shows the change (D-152).

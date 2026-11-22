@@ -71,9 +71,15 @@ impl Commit {
         } else if day == today - 1 {
             format!("Yesterday {hm}")
         } else {
-            let (y, m, d) = civil(day);
-            format!("{d:02}/{m:02}/{y}")
+            self.date()
         }
+    }
+
+    /// The day, `22/11/2026`, in the author's time zone.
+    pub fn date(&self) -> String {
+        let local = self.time + self.offset as i64;
+        let (y, m, d) = civil(local.div_euclid(86_400));
+        format!("{d:02}/{m:02}/{y}")
     }
 }
 

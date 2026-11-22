@@ -1834,6 +1834,47 @@ mod verify {
                 }
             }),
         ));
+        // Blame annotations (D-156): shown (the gutter widens), scrolled a
+        // pixel, typed beside, hidden.
+        steps.push((
+            "annotations on",
+            Box::new(move |t: &mut WidgetTree| {
+                let e = t.get_mut_quiet::<EditorView>(editor).unwrap();
+                let n = e.buffer.line_count();
+                let labels = (0..n)
+                    .map(|l| (l % 7 != 3).then(|| format!("2{}/11/2026 Chris", l % 10)))
+                    .collect();
+                if e.set_annotations(Some(labels)) {
+                    let f = t.frame(editor);
+                    t.invalidate(f);
+                }
+            }),
+        ));
+        steps.push((
+            "annotations: scroll 1 px",
+            Box::new(move |t: &mut WidgetTree| {
+                t.scroll((ef.x + 300.0, ef.y + 200.0), 0.0, 1.0, true);
+            }),
+        ));
+        let sx = syntax.clone();
+        steps.push((
+            "annotations: type a character",
+            Box::new(move |t: &mut WidgetTree| {
+                t.key_event(&Event::Ime(Ime::Commit("z".into())));
+                let doc = sx.borrow().clone().unwrap();
+                reparse(t, editor, &doc);
+            }),
+        ));
+        steps.push((
+            "annotations off",
+            Box::new(move |t: &mut WidgetTree| {
+                let e = t.get_mut_quiet::<EditorView>(editor).unwrap();
+                if e.set_annotations(None) {
+                    let f = t.frame(editor);
+                    t.invalidate(f);
+                }
+            }),
+        ));
         // Tab characters (D-150): drawn to tab stops; the caret steps over
         // one a stop at a time.
         let sx = syntax.clone();

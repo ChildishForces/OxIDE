@@ -2097,6 +2097,14 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Verified:** unit tests (one line of history; a branch and merge; dates as shown; refs; merge and first-commit files); headless runs on a fixture copy with a branch, a merge and a tag: the graph, labels, details, and a commit's diff of an added file.
 - **Not yet:** filters (branch, author, path, text), the branches tree on the left of the log, cherry-pick and other actions on commits, IntelliJ's colour per branch (colours here are per lane).
 
+### D-156 · Blame (Annotate), the branches widget, Git operations in the background tasks
+- **What:** the rest of ADR 0007's first milestone. `docs/workbench.md` (Git) has the behaviour.
+- **Annotate** maps `HEAD`'s blame through the file's current hunks (unit-tested), so lines changed since `HEAD` show none, and it updates as you type. New editor API: `set_annotations` (the gutter widens by the longest label) and `take_annotation_clicks`.
+- **The branches widget is in the status bar** (`Git: main`, IntelliJ's classic UI), not the New UI's title bar: our title bar has no widgets yet. **Revisit** when it does; it's a small move. The new branch prompt reuses Go to Line's popup (`show_titled`, `take_text`).
+- **Push, pull and fetch progress:** shown as running in the background tasks indicator (no percentage; git's progress output isn't parsed yet), with git's last line or error in the status bar when done.
+- **Verified:** unit tests (current lines mapped to `HEAD` lines through a change, an addition and a deletion; dates); editor-spike: 4 annotation steps (shown, a 1 px scroll, typing, hidden), 0 differing pixels; all tests, clippy and the three verifiers; headless runs on a fixture copy: annotations on every line, the branches popup, and switching to `feature` from it (the repository switched, and the status bar followed through the watcher).
+- **ADR 0007's first milestone is complete.** Not yet: merge conflict resolution (IntelliJ's three-way merge), stash/shelve, cherry-pick and rebase from the log, partial commits, git's progress percentages, blame's colour scale by age, a commit popup on hovering an annotation.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

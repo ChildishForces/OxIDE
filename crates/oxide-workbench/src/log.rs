@@ -714,6 +714,25 @@ impl Log {
         tree.set_needs_layout();
     }
 
+    /// Select commit `id` (an annotation clicked), if it's loaded.
+    pub fn select(&self, tree: &mut WidgetTree, id: &str) {
+        let Some(ids) = *self.ids.borrow() else {
+            return;
+        };
+        let Some(v) = tree.get_mut::<LogView>(ids.view) else {
+            return;
+        };
+        if let Some(i) = v.commits.iter().position(|c| c.id == id) {
+            v.selected = Some(i);
+            self.requests
+                .borrow_mut()
+                .push(Request::Select(id.to_string()));
+            let f = tree.frame(ids.view);
+            let row = Rect::new(f.x, f.y + i as f32 * ROW, f.w, ROW);
+            tree.reveal_rect(ids.view, row);
+        }
+    }
+
     pub fn take(&self) -> Vec<Request> {
         self.requests.borrow_mut().drain(..).collect()
     }
