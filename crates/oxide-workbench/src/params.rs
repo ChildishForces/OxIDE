@@ -9,7 +9,7 @@
 
 use oxide_editor::EditorView;
 use oxide_lsp::Signature;
-use oxide_ui::kit::widgets::{DocPopup, doc_popup};
+use oxide_ui::kit::widgets::{CodeStyler, DocPopup, doc_popup};
 use oxide_ui::kit::{Placement, WidgetId, WidgetTree};
 
 use crate::analysis::Analysis;
@@ -80,6 +80,7 @@ impl ParamInfo {
         analysis: &mut Analysis,
         active: Option<WidgetId>,
         may_ask: bool,
+        styler: &CodeStyler,
     ) -> Option<String> {
         if let Some((popup, editor, _)) = &self.open
             && (!tree.is_overlay(*popup) || Some(*editor) != active)
@@ -139,9 +140,10 @@ impl ParamInfo {
         let e = tree.get_mut_quiet::<EditorView>(editor)?;
         let anchor = e.char_rect(e.buffer.caret());
         self.close(tree);
+        let language = analysis.language_of(editor).unwrap_or_default().to_string();
         let popup = doc_popup::show_with(
             tree,
-            DocPopup::signatures(&lines),
+            DocPopup::signatures(&lines, Some((styler, &language))),
             None,
             anchor,
             Placement::Above,

@@ -521,6 +521,12 @@ impl Analysis {
         true
     }
 
+    /// The language (LSP language id) of the editor's document.
+    pub fn language_of(&self, editor: WidgetId) -> Option<&str> {
+        let doc = self.docs.get(&editor)?;
+        Some(self.specs[self.servers[doc.server].spec].language_id)
+    }
+
     /// The URI the editor's document has on its server.
     pub fn uri_of(&self, editor: WidgetId) -> Option<String> {
         self.docs.get(&editor).map(|d| d.uri.clone())

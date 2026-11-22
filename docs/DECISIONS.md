@@ -1478,6 +1478,11 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - unit tests for the typed trigger and the completion tiers;
   - verifiers pixel-exact.
 
+### D-094 · Parameter Info is syntax-coloured
+- **Asked by Chris.** Signatures are coloured by the document's grammar through the same `CodeStyler` the documentation popups use, so the popup names no language. The current parameter keeps its colours at full strength and is bold. The rest keeps its colours too, faded 55% toward the popup's background, so the current parameter still stands out. Muting everything to grey (D-093) would have lost the colours.
+- **The label is parsed on its own** (e.g. `fn insert(&mut self, index: usize, element: u8)`, no body). Error recovery still colours keywords, names and types in the snapshot. A language whose grammar does worse on bare signatures would show plain text there.
+- **Verified:** a unit test (spans are split at the parameter's edges, the current one is bold and unfaded, the rest faded, and the spans cover the text without gaps), and a headless snapshot of `names.insert(0, ` with `element: u8` current.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

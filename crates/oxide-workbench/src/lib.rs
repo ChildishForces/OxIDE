@@ -544,7 +544,10 @@ impl Workbench {
         if let Some(editor) = self.analysis.completion.take_accepted_call() {
             self.params.after_completion(editor);
         }
-        if let Some(msg) = self.params.run(tree, &mut self.analysis, active, synced) {
+        if let Some(msg) = self
+            .params
+            .run(tree, &mut self.analysis, active, synced, &styler)
+        {
             self.notice = Some(msg);
         }
         // A file's text: the open editor's if it's open (it may be newer

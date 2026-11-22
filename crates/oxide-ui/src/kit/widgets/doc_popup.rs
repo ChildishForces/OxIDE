@@ -51,6 +51,60 @@ enum Block {
     Rule,
 }
 
+/// A signature's spans: its colours (gaps in default text), split where
+/// the current parameter starts and ends; that bold, the rest faded.
+fn signature_spans(
+    text: &str,
+    colours: &[(Range<usize>, SpanStyle)],
+    active: Option<Range<usize>>,
+) -> Vec<(Range<usize>, SpanStyle)> {
+    let mut cuts = vec![0, text.len()];
+    cuts.extend(colours.iter().flat_map(|(r, _)| [r.start, r.end]));
+    cuts.extend(active.iter().flat_map(|r| [r.start, r.end]));
+    cuts.retain(|&c| c <= text.len() && text.is_char_boundary(c));
+    cuts.sort_unstable();
+    cuts.dedup();
+    cuts.windows(2)
+        .map(|w| {
+            let r = w[0]..w[1];
+            let base = colours
+                .iter()
+                .find(|(c, _)| c.start <= r.start && r.end <= c.end)
+                .map_or(SpanStyle::default(), |(_, s)| *s);
+            let color = if base.color == SpanStyle::default().color {
+                theme::TEXT
+            } else {
+                base.color
+            };
+            let current = active
+                .as_ref()
+                .is_some_and(|a| a.start <= r.start && r.end <= a.end);
+            let style = SpanStyle {
+                color: if current || active.is_none() {
+                    color
+                } else {
+                    fade(color)
+                },
+                bold: current,
+                family: Some(theme::MONO_FONT),
+                ..base
+            };
+            (r, style)
+        })
+        .collect()
+}
+
+/// `c` most of the way toward the popup's background.
+fn fade(c: Color) -> Color {
+    let t = 0.45;
+    Color::rgba(
+        BG.r + (c.r - BG.r) * t,
+        BG.g + (c.g - BG.g) * t,
+        BG.b + (c.b - BG.b) * t,
+        c.a,
+    )
+}
+
 /// Parse Markdown into blocks.
 fn parse(markdown: &str, styler: Option<&CodeStyler>) -> Vec<Block> {
     let mut blocks = Vec::new();
@@ -422,28 +476,23 @@ impl DocPopup {
         }
     }
 
-    /// Signatures for Parameter Info, one per line in code font: each
-    /// one muted except its current parameter (bytes), bright and bold,
-    /// so it stands out by more than weight (IntelliJ's New UI).
-    pub fn signatures(lines: &[(String, Option<Range<usize>>)]) -> Self {
+    /// Signatures for Parameter Info, one per line in code font,
+    /// syntax-coloured by `styler` as `language` (if given). A line's
+    /// current parameter (bytes) is bold and the rest faded toward the
+    /// background, so it stands out by more than weight.
+    pub fn signatures(
+        lines: &[(String, Option<Range<usize>>)],
+        styler: Option<(&CodeStyler, &str)>,
+    ) -> Self {
         let mut p = Self::new("", None);
-        let style = |color, bold| SpanStyle {
-            color,
-            bold,
-            family: Some(theme::MONO_FONT),
-            ..SpanStyle::default()
-        };
         p.blocks = lines
             .iter()
             .map(|(text, active)| {
-                let spans = match active.clone().filter(|r| r.end <= text.len()) {
-                    Some(r) => vec![
-                        (0..r.start, style(theme::TEXT_MUTED, false)),
-                        (r.clone(), style(Color::hex(0xdfe1e5), true)),
-                        (r.end..text.len(), style(theme::TEXT_MUTED, false)),
-                    ],
-                    None => vec![(0..text.len(), style(theme::TEXT, false))],
-                };
+                let colours = styler
+                    .and_then(|(s, lang)| s(lang, text).into_iter().next())
+                    .unwrap_or_default();
+                let active = active.clone().filter(|r| r.end <= text.len());
+                let spans = signature_spans(text, &colours, active);
                 Block::Text {
                     text: text.clone(),
                     spans,
@@ -1188,6 +1237,42 @@ mod tests {
             .word_at((br.x + br.w - 2.0 - CODE_PAD - 14.0, code.1))
             .unwrap();
         assert_eq!(p.word_text(&at).as_deref(), Some("done"));
+    }
+
+    #[test]
+    fn signatures_keep_colours_and_fade_all_but_the_current_parameter() {
+        let text = "fn f(a: u8, b: u8)";
+        let kw = SpanStyle {
+            color: Color::hex(0xcc7832),
+            ..SpanStyle::default()
+        };
+        let ty = SpanStyle {
+            color: Color::hex(0x6897bb),
+            ..SpanStyle::default()
+        };
+        // `fn`, and both `u8`s.
+        let colours = vec![(0..2, kw), (8..10, ty), (15..17, ty)];
+        let spans = signature_spans(text, &colours, Some(12..17));
+        let at = |b: usize| spans.iter().find(|(r, _)| r.contains(&b)).unwrap().1;
+        assert_eq!(at(0).color, fade(kw.color), "keyword faded");
+        assert!(!at(0).bold);
+        assert_eq!(at(8).color, fade(ty.color), "the other parameter faded");
+        assert_eq!(at(12).color, theme::TEXT, "current: default text, bright");
+        assert!(at(12).bold);
+        assert_eq!(at(15).color, ty.color, "current: its type keeps its colour");
+        assert!(at(15).bold);
+        assert!(
+            spans
+                .iter()
+                .all(|(_, s)| s.family == Some(theme::MONO_FONT))
+        );
+        // Spans cover the text without gaps.
+        assert_eq!(spans.first().unwrap().0.start, 0);
+        assert_eq!(spans.last().unwrap().0.end, text.len());
+        assert!(spans.windows(2).all(|w| w[0].0.end == w[1].0.start));
+        // No current parameter: nothing faded.
+        let spans = signature_spans(text, &colours, None);
+        assert_eq!(spans[0].1.color, kw.color);
     }
 
     #[test]
