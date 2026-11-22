@@ -563,6 +563,16 @@ impl WidgetTree {
                     let left = f.x - OVERLAY_INSET;
                     Some((right.max(left) - options.gap).floor())
                 }
+                Placement::Fill => {
+                    if let Ok(mut style) = self.taffy.style(layout).cloned() {
+                        style.size = taffy::Size {
+                            width: taffy::style_helpers::length(ww),
+                            height: taffy::style_helpers::length(wh),
+                        };
+                        let _ = self.taffy.set_style(layout, style);
+                    }
+                    None
+                }
                 _ => None,
             };
             let slots = &mut self.slots;
@@ -632,9 +642,12 @@ impl WidgetTree {
                 }
                 continue;
             }
-            if options.placement == Placement::At {
-                let x = anchor.x.min(ww - w).max(0.0);
-                let y = anchor.y.min(wh - h).max(0.0);
+            if matches!(options.placement, Placement::At | Placement::Fill) {
+                let (x, y) = if options.placement == Placement::Fill {
+                    (0.0, 0.0)
+                } else {
+                    (anchor.x.min(ww - w).max(0.0), anchor.y.min(wh - h).max(0.0))
+                };
                 let old = self.overdraw_rect(id);
                 if self.place_subtree(id, x, y) {
                     let new = self.overdraw_rect(id);
@@ -653,7 +666,7 @@ impl WidgetTree {
                 Placement::Above if fits_above || !fits_below => clamp_y(above),
                 Placement::Below => clamp_y(above),
                 Placement::Above => clamp_y(below),
-                Placement::Beside(_) | Placement::At => unreachable!(),
+                Placement::Beside(_) | Placement::At | Placement::Fill => unreachable!(),
             };
             let x = clamp_x(anchor.x);
             let old = self.overdraw_rect(id);

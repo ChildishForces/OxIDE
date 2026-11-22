@@ -160,6 +160,10 @@ struct Area {
     shown: Option<usize>,
 }
 
+/// The File Cache Conflict dialog showing: the file, the dialog, and the
+/// cell its choice lands in.
+type Conflict = (PathBuf, WidgetId, Rc<std::cell::Cell<Option<usize>>>);
+
 /// Chooses a highlighter for a file (contributed by profiles).
 pub type HighlighterFor = Box<dyn Fn(&Path) -> Highlighter>;
 
@@ -210,6 +214,10 @@ pub struct Workbench {
     syntax: Syntax,
     /// Search Everywhere (D-081).
     search: search::Search,
+    /// Files with unsaved edits that changed on disk, waiting to be asked
+    /// about, and the conflict dialog showing (D-126).
+    conflicts: Vec<PathBuf>,
+    conflict: Option<Conflict>,
     /// Changes on disk from other apps (D-117); started on the first
     /// frame, leaving out `excluded` folders.
     watch: Option<watch::Watch>,
@@ -558,6 +566,8 @@ impl Workbench {
             syntax: Syntax::new(Vec::new()),
             search: search::Search::new(root_dir_for_search),
             watch: None,
+            conflicts: Vec::new(),
+            conflict: None,
             excluded: Vec::new(),
             nav: navigation::Navigation::default(),
             pending_goto: None,
@@ -1440,7 +1450,6 @@ impl Workbench {
     /// and say so. Our own saves match the saved hash and are skipped.
     fn reload_changed(&mut self, tree: &mut WidgetTree, paths: &[PathBuf]) {
         let mut seen = std::collections::HashSet::new();
-        let mut conflicts = Vec::new();
         for (editor, path) in self.all_docs() {
             if !paths.contains(&path) || !seen.insert(path.clone()) {
                 continue;
@@ -1456,23 +1465,113 @@ impl Workbench {
                 continue;
             }
             if e.is_dirty() {
-                conflicts.push(path);
+                // Ask (IntelliJ's File Cache Conflict), one file at a time.
+                if !self.conflicts.contains(&path) {
+                    self.conflicts.push(path);
+                }
                 continue;
             }
-            let (range, text) = watch::splice(&e.buffer.text(), &disk);
-            let rects = e.apply_edits_keeping_caret(vec![(range, text)]);
-            e.buffer.mark_saved();
-            for r in rects {
-                tree.invalidate(r);
+            Self::load_from_disk(tree, editor, &disk);
+        }
+        self.close_deleted(tree, paths);
+    }
+
+    /// Replace an editor's text with `disk` as one undoable edit (carets
+    /// and markers kept around the change), now matching the file.
+    fn load_from_disk(tree: &mut WidgetTree, editor: WidgetId, disk: &str) {
+        let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+            return;
+        };
+        let (range, text) = watch::splice(&e.buffer.text(), disk);
+        let rects = e.apply_edits_keeping_caret(vec![(range, text)]);
+        e.buffer.mark_saved();
+        for r in rects {
+            tree.invalidate(r);
+        }
+    }
+
+    /// Close the tabs of files deleted on disk, unless they have unsaved
+    /// edits (those stay, so nothing is lost; saving recreates the file).
+    fn close_deleted(&mut self, tree: &mut WidgetTree, paths: &[PathBuf]) {
+        let current = self.editors.container;
+        loop {
+            let found = std::iter::once(&self.editors)
+                .chain(&self.other_groups)
+                .enumerate()
+                .find_map(|(g, group)| {
+                    group.docs.iter().enumerate().find_map(|(i, d)| {
+                        let gone = paths.contains(&d.path) && !d.path.exists();
+                        let clean = tree
+                            .get_mut_quiet::<EditorView>(d.editor)
+                            .is_some_and(|e| !e.is_dirty());
+                        (gone && clean).then_some((g, i))
+                    })
+                });
+            let Some((g, i)) = found else { break };
+            if g > 0 {
+                self.switch_group(g - 1);
+            }
+            self.editors.close(tree, i);
+            if self.editors.docs.is_empty() {
+                self.remove_current_group(tree);
             }
         }
-        if let Some(p) = conflicts.first() {
-            let name = p.strip_prefix(&self.root_dir).unwrap_or(p).display();
-            set_label(
+        // Back to the group that was current, if it's still there.
+        if let Some(i) = self
+            .other_groups
+            .iter()
+            .position(|g| g.container == current)
+        {
+            self.switch_group(i);
+        }
+    }
+
+    /// The File Cache Conflict dialog (D-126): a file with unsaved edits
+    /// changed on disk. Load File System Changes replaces the text (one
+    /// undo step); Keep Memory Changes keeps it, to be saved over the
+    /// file. Escape and Enter keep.
+    fn run_conflicts(&mut self, tree: &mut WidgetTree) {
+        if let Some((path, overlay, choice)) = &self.conflict {
+            let Some(c) = choice.take() else { return };
+            let (path, overlay) = (path.clone(), *overlay);
+            tree.close_overlay(overlay);
+            self.conflict = None;
+            if c == 0
+                && let Ok(disk) = std::fs::read_to_string(&path)
+                && let Some((editor, _)) = self.all_docs().into_iter().find(|(_, p)| *p == path)
+            {
+                Self::load_from_disk(tree, editor, &disk);
+            }
+            self.focus_editor(tree);
+        }
+        while let Some(path) = (!self.conflicts.is_empty()).then(|| self.conflicts.remove(0)) {
+            // Still a conflict? (Saved or reloaded since, or closed.)
+            let Some((editor, _)) = self.all_docs().into_iter().find(|(_, p)| *p == path) else {
+                continue;
+            };
+            let Ok(disk) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let still = tree.get_mut_quiet::<EditorView>(editor).is_some_and(|e| {
+                e.is_dirty() && e.buffer.saved_hash() != Some(oxide_text::hash_text(&disk))
+            });
+            if !still {
+                continue;
+            }
+            let name = path
+                .file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            let message = format!("Changes have been made to '{name}' in memory and on disk.");
+            let (overlay, choice) = oxide_ui::kit::widgets::Dialog::show(
                 tree,
-                self.status_left,
-                format!("{name} changed on disk; kept your unsaved changes"),
+                "File Cache Conflict",
+                &[&message],
+                &["Load File System Changes", "Keep Memory Changes"],
+                1,
+                1,
             );
+            self.conflict = Some((path, overlay, choice));
+            break;
         }
     }
 
@@ -2017,6 +2116,7 @@ impl WindowDelegate for Workbench {
         self.run_analysis(tree);
         self.run_search(tree);
         self.run_find_in_files(tree);
+        self.run_conflicts(tree);
         // The find bar searches the shown editor of the group it's in.
         if self.find.is_open() {
             let editor = self.editors.active().map(|d| d.editor);
@@ -2290,14 +2390,31 @@ mod tests {
         wb.reload_changed(&mut tree, std::slice::from_ref(&a));
         assert_eq!(text(&mut tree), "an alpXYha\n");
         assert!(!status(&mut tree, &wb).contains("changed on disk"));
-        // Another app changes it while we have unsaved edits: ours stay.
+        // Another app changes it while we have unsaved edits: ours stay,
+        // and the File Cache Conflict dialog asks (D-126).
         std::fs::write(&a, "other\n").unwrap();
         wb.reload_changed(&mut tree, std::slice::from_ref(&a));
         assert_eq!(text(&mut tree), "an alpXYha\n");
-        assert_eq!(
-            status(&mut tree, &wb),
-            "a.txt changed on disk; kept your unsaved changes"
-        );
+        wb.run_conflicts(&mut tree);
+        let (_, dialog, _) = wb.conflict.clone().expect("the dialog is up");
+        assert!(tree.is_overlay(dialog));
+        // Keep Memory Changes (Escape): nothing changes.
+        tree.perform_action(&actions::CANCEL);
+        wb.run_conflicts(&mut tree);
+        assert!(!tree.is_overlay(dialog) && wb.conflict.is_none());
+        assert_eq!(text(&mut tree), "an alpXYha\n");
+        // Asked again, Load File System Changes: the file's text, saved.
+        wb.reload_changed(&mut tree, std::slice::from_ref(&a));
+        wb.run_conflicts(&mut tree);
+        wb.conflict.as_ref().unwrap().2.set(Some(0));
+        wb.run_conflicts(&mut tree);
+        assert_eq!(text(&mut tree), "other\n");
+        assert!(!tree.get_mut::<EditorView>(editor).unwrap().is_dirty());
+        // Deleted on disk: a clean tab closes.
+        std::fs::remove_file(&a).unwrap();
+        wb.reload_changed(&mut tree, std::slice::from_ref(&a));
+        assert!(wb.editors.docs.is_empty());
+        let _ = status(&mut tree, &wb);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

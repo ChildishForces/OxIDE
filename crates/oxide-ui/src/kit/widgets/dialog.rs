@@ -1,0 +1,218 @@
+//! A modal dialog (D-126): a window-sized overlay (`Placement::Fill`) that
+//! dims everything behind it and centres a box with a title, a message
+//! and a row of buttons. While it's shown nothing else gets input:
+//! clicks outside the box land on the scrim, and every action is
+//! swallowed except the dialog's own (Enter presses the focused button,
+//! Escape picks the cancel button, Tab and ⇧Tab move between buttons).
+//!
+//! The choice lands in a shared cell; the owner closes the dialog with
+//! `WidgetTree::close_overlay`.
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+use oxide_render::{Color, Quad};
+use taffy::{AlignItems, FlexDirection, JustifyContent, LengthPercentage, Style};
+
+use crate::kit::widgets::{Button, Label, Panel, Popup};
+use crate::kit::{
+    AccessCx, Action, DrawCx, Event, EventCx, OverlayOptions, Placement, Widget, WidgetId,
+    WidgetTree, actions,
+};
+use crate::theme;
+
+pub struct Dialog {
+    choice: Rc<Cell<Option<usize>>>,
+    buttons: Vec<WidgetId>,
+    cancel: usize,
+    title: String,
+}
+
+impl Dialog {
+    /// Show a dialog: `title`, the `message` lines, and `buttons` left to
+    /// right. `default` is focused (Enter presses it); Escape picks
+    /// `cancel`. Returns the overlay and the cell the choice lands in.
+    pub fn show(
+        tree: &mut WidgetTree,
+        title: &str,
+        message: &[&str],
+        buttons: &[&str],
+        default: usize,
+        cancel: usize,
+    ) -> (WidgetId, Rc<Cell<Option<usize>>>) {
+        let choice: Rc<Cell<Option<usize>>> = Rc::default();
+        let overlay = tree.show_overlay(
+            Dialog {
+                choice: choice.clone(),
+                buttons: Vec::new(),
+                cancel,
+                title: title.to_string(),
+            },
+            oxide_render::Rect::default(),
+            OverlayOptions {
+                placement: Placement::Fill,
+                gap: 0.0,
+                takes_keys_first: false,
+                dismiss_on_outside_click: false,
+            },
+        );
+        let pad = LengthPercentage::length;
+        let body = tree.add_child(overlay, Popup { padding: 20.0 });
+        tree.add_child(
+            body,
+            Label::new(title)
+                .size(14.0)
+                .color(theme::UI_TEXT)
+                .with_style(Style {
+                    margin: taffy::Rect {
+                        left: taffy::LengthPercentageAuto::length(0.0),
+                        right: taffy::LengthPercentageAuto::length(0.0),
+                        top: taffy::LengthPercentageAuto::length(0.0),
+                        bottom: taffy::LengthPercentageAuto::length(10.0),
+                    },
+                    ..Default::default()
+                }),
+        );
+        for line in message {
+            tree.add_child(body, Label::new(*line).color(theme::UI_TEXT_SECONDARY));
+        }
+        let row = tree.add_child(
+            body,
+            Panel::new(Style {
+                flex_direction: FlexDirection::Row,
+                justify_content: JustifyContent::FLEX_END,
+                gap: taffy::Size {
+                    width: pad(8.0),
+                    height: pad(0.0),
+                },
+                padding: taffy::Rect {
+                    left: pad(0.0),
+                    right: pad(0.0),
+                    top: pad(18.0),
+                    bottom: pad(0.0),
+                },
+                ..Default::default()
+            }),
+        );
+        let mut ids = Vec::new();
+        for (i, title) in buttons.iter().enumerate() {
+            let c = choice.clone();
+            let mut b = Button::new(*title).on_click(move |_| c.set(Some(i)));
+            if i == default {
+                b = b.default_button();
+            }
+            ids.push(tree.add_child(row, b));
+        }
+        if let Some(d) = tree.get_mut_quiet::<Dialog>(overlay) {
+            d.buttons = ids.clone();
+        }
+        tree.set_focus(ids.get(default).copied());
+        (overlay, choice)
+    }
+
+    /// Move the focus to the next (or previous) button, wrapping.
+    fn cycle(&self, cx: &mut EventCx, forward: bool) {
+        let n = self.buttons.len();
+        if n == 0 {
+            return;
+        }
+        let at = cx
+            .focused_widget()
+            .and_then(|f| self.buttons.iter().position(|b| *b == f))
+            .unwrap_or(0);
+        let next = if forward {
+            (at + 1) % n
+        } else {
+            (at + n - 1) % n
+        };
+        cx.focus(self.buttons[next]);
+    }
+}
+
+impl Widget for Dialog {
+    fn style(&self) -> Style {
+        Style {
+            flex_direction: FlexDirection::Column,
+            justify_content: JustifyContent::CENTER,
+            align_items: AlignItems::CENTER,
+            ..Default::default()
+        }
+    }
+
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        cx.scene
+            .quad(Quad::fill(b, Color::rgba(0.0, 0.0, 0.0, 0.35)));
+    }
+
+    /// Clicks and scrolls outside the box stop here.
+    fn event(&mut self, _cx: &mut EventCx, event: &Event) -> bool {
+        !matches!(event, Event::MouseEntered | Event::MouseExited)
+    }
+
+    fn perform(&mut self, cx: &mut EventCx, action: &Action) -> bool {
+        if *action == actions::CANCEL {
+            self.choice.set(Some(self.cancel));
+        } else if *action == actions::INSERT_TAB {
+            self.cycle(cx, true);
+        } else if *action == actions::INSERT_BACKTAB {
+            self.cycle(cx, false);
+        }
+        // Modal: nothing behind it acts while it's up.
+        true
+    }
+
+    fn validate(&self, action: &Action) -> bool {
+        [
+            actions::CANCEL,
+            actions::INSERT_TAB,
+            actions::INSERT_BACKTAB,
+        ]
+        .contains(action)
+    }
+
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::Dialog);
+        cx.node.set_modal();
+        cx.node.set_label(self.title.as_str());
+    }
+
+    crate::impl_as_any!();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn buttons_escape_and_tab_and_nothing_gets_past() {
+        let mut tree = WidgetTree::new();
+        let root = tree.add(crate::kit::widgets::TextField::new("behind"));
+        tree.set_root(root);
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((800.0, 600.0), 1.0, &mut text);
+        let (overlay, choice) = Dialog::show(
+            &mut tree,
+            "Conflict",
+            &["Something changed."],
+            &["Load", "Keep"],
+            1,
+            1,
+        );
+        tree.layout((800.0, 600.0), 1.0, &mut text);
+        assert_eq!(tree.frame(overlay).w, 800.0, "fills the window");
+        // Enter presses the focused (default) button.
+        tree.perform_action(&actions::INSERT_NEWLINE);
+        assert_eq!(choice.take(), Some(1));
+        // Tab moves to the other button; Enter presses it.
+        tree.perform_action(&actions::INSERT_TAB);
+        tree.perform_action(&actions::INSERT_NEWLINE);
+        assert_eq!(choice.take(), Some(0));
+        tree.perform_action(&actions::CANCEL);
+        assert_eq!(choice.take(), Some(1));
+        // Anything else is swallowed: it never reaches what's behind.
+        assert!(tree.perform_action(&actions::SELECT_ALL).is_some());
+        // A click outside the box lands on the scrim.
+        assert_eq!(tree.hit_test((5.0, 5.0)), Some(overlay));
+    }
+}

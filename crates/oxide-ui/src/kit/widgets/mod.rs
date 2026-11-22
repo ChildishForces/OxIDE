@@ -1,6 +1,7 @@
 //! Standard widgets.
 
 mod basic;
+mod dialog;
 pub mod doc_popup;
 pub mod find_action;
 mod inline_edit;
@@ -14,6 +15,7 @@ mod text_field;
 mod toggle;
 
 pub use basic::{Button, Callback, Label, Panel, ui_style};
+pub use dialog::Dialog;
 pub use doc_popup::{CodeStyler, DocPopup};
 pub use find_action::{FindAction, FindActionEntry};
 pub use inline_edit::InlineEdit;

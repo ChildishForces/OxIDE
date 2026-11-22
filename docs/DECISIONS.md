@@ -1839,6 +1839,17 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - headless snapshots: the squiggle on `v.len() == 0`; with a line inserted right after saving, the squiggle on the moved line (25, not 24);
   - all tests, clippy and the three verifiers.
 
+### D-126 · File Cache Conflict dialog; modal dialogs in the kit; deleted files' tabs close
+- **What (Chris's choice: a modal dialog, like IntelliJ):** when a file with unsaved edits changes on disk, "File Cache Conflict: Changes have been made to 'main.rs' in memory and on disk", with **Load File System Changes** / **Keep Memory Changes**. This replaces D-117's status message. Conflicts queue and are asked one at a time, each re-checked first (it may have been saved or reloaded meanwhile).
+- **Default:** Keep Memory Changes is the default (Enter) and the Escape choice, because it never loses typing. I'm not sure which default IntelliJ uses. No Show Diff yet (no diff viewer).
+- **Kit: modal dialogs.** `Dialog` plus `Placement::Fill` (an overlay sized to the window each layout). Being window-sized, it takes every click (the scrim). It swallows every action but its own, so the responder chain never reaches the window's delegate (menu items and shortcuts do nothing behind it). A real `NSAlert`-style sheet can come with native dialogs later; this one is drawn like everything else.
+- **Kit fix:** `Button` ignored its padding. Layout takes a measured size as the outer size, so buttons were exactly as wide as their titles: the find bar's Replace buttons, the Language Services popup, and this dialog. `Button::measure` now adds its side padding.
+- **Deleted files:** a clean tab closes when its file is deleted (IntelliJ does too); one with unsaved edits stays, so nothing is lost.
+- **Verified:**
+  - unit tests: the dialog (fills the window; Enter presses the default; Tab then Enter the other; Escape cancels; other actions swallowed; a click outside hits the scrim); the workbench (an external change with unsaved edits opens the dialog; Escape keeps the edits; Load replaces the text and leaves it clean; a deleted file's tab closes);
+  - headless snapshots on a fresh fixture copy: the dialog over the dimmed window after another process changed `main.rs` while "zz" was typed; Tab and Enter loaded the external text (no "zz", no modified dot); `NOTES.md`'s tab closed when it was deleted (shown open before);
+  - all tests, clippy and the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

@@ -147,7 +147,8 @@ Every widget becomes an AccessKit node, with bounds and children filled in autom
 |---|---|
 | `Panel` | Container with background, border, radius and optional accessibility label `.island(radius, outside)` makes it an island (D-108): rounded, its children clipped to that shape by corners drawn over them (`draw_over`) in the outside colour; `scroll_rect` repaints any island corner a blit touches (`Widget::island_radius`) |
 | `Label` | Text with cached shaping and intrinsic size |
-| `Button` | Hover, pressed and focus ring; Space/Enter; `on_click` |
+| `Button` | Hover, pressed and focus ring; Space/Enter; `on_click`. Its measured width includes its 14 px side padding (the layout takes a measured size as the outer size) |
+| `Dialog` | A modal dialog (D-126): `Dialog::show(tree, title, message_lines, buttons, default, cancel)` returns the overlay and a cell for the choice. It's a `Placement::Fill` overlay (the whole window, resized with it) that dims everything and centres a `Popup` with the title, message and buttons. The default button is focused (Enter presses it), Escape picks the cancel button, Tab/⇧Tab cycle the buttons; every other action is swallowed and clicks outside land on the scrim, so nothing behind it acts. The owner closes it |
 | `TextField` | `TextInput` with IME preedit; the caret blink repaints only the field |
 | `ListView` | Virtualized; selection, hover and keyboard navigation repaint single rows |
 | `split` / `split_view` | Horizontal or vertical (`Axis`); one side (`Side::Leading`/`Trailing`) has a size and collapses: `set_pane_visible(tree, split, visible, animated)` slides it in or out on a critically damped spring (about 0.3 s, retargetable mid-way; D-108), in whole device px. Draggable 1 px divider with a 6 px grab strip, or `SplitOptions::gap` for an empty gap between islands |

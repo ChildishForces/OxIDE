@@ -60,6 +60,9 @@ pub enum Placement {
     /// Exactly at the anchor's top left, over what's there (an in-place
     /// editor), kept inside the window.
     At,
+    /// The whole window, whatever its size (a modal dialog and its scrim);
+    /// the anchor is ignored.
+    Fill,
 }
 
 /// Options for [`WidgetTree::show_overlay`] (an `NSPanel`/`NSPopover`).
@@ -241,6 +244,11 @@ impl EventCx<'_> {
     /// what the user picked).
     pub fn dispatch_action(&mut self, action: Action) {
         self.tree.pending_actions.push(action);
+    }
+
+    /// The first responder (it may be this widget or a descendant).
+    pub fn focused_widget(&self) -> Option<WidgetId> {
+        self.tree.focused()
     }
 
     /// Make another widget first responder (e.g. restore focus when a popup

@@ -336,7 +336,8 @@ impl Widget for Button {
             &ui_style(theme::UI_FONT_SIZE),
             cx.scale,
         );
-        (line.width / cx.scale, 28.0)
+        // The measured size is the outer size: include the side padding.
+        (line.width / cx.scale + 2.0 * 14.0, 28.0)
     }
 
     fn draw(&mut self, cx: &mut DrawCx) {
