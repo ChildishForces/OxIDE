@@ -422,6 +422,40 @@ impl DocPopup {
         }
     }
 
+    /// Signatures for Parameter Info, one per line in code font: each
+    /// one muted except its current parameter (bytes), bright and bold,
+    /// so it stands out by more than weight (IntelliJ's New UI).
+    pub fn signatures(lines: &[(String, Option<Range<usize>>)]) -> Self {
+        let mut p = Self::new("", None);
+        let style = |color, bold| SpanStyle {
+            color,
+            bold,
+            family: Some(theme::MONO_FONT),
+            ..SpanStyle::default()
+        };
+        p.blocks = lines
+            .iter()
+            .map(|(text, active)| {
+                let spans = match active.clone().filter(|r| r.end <= text.len()) {
+                    Some(r) => vec![
+                        (0..r.start, style(theme::TEXT_MUTED, false)),
+                        (r.clone(), style(Color::hex(0xdfe1e5), true)),
+                        (r.end..text.len(), style(theme::TEXT_MUTED, false)),
+                    ],
+                    None => vec![(0..text.len(), style(theme::TEXT, false))],
+                };
+                Block::Text {
+                    text: text.clone(),
+                    spans,
+                    indent: 0.0,
+                    heading: false,
+                    links: Vec::new(),
+                }
+            })
+            .collect();
+        p
+    }
+
     /// The text, without markup (tests, accessibility).
     pub fn plain_text(&self) -> String {
         let mut out = Vec::new();

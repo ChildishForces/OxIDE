@@ -9,7 +9,7 @@
 
 use oxide_editor::EditorView;
 use oxide_lsp::Signature;
-use oxide_ui::kit::widgets::doc_popup;
+use oxide_ui::kit::widgets::{DocPopup, doc_popup};
 use oxide_ui::kit::{Placement, WidgetId, WidgetTree};
 
 use crate::analysis::Analysis;
@@ -28,7 +28,7 @@ pub struct ParamInfo {
 }
 
 /// The signatures as Markdown: each one in code, the current parameter
-/// bold.
+/// bold. Compared to tell whether what's shown changed.
 pub fn markdown(signatures: &[Signature]) -> String {
     let code = |s: &str| {
         if s.is_empty() {
@@ -97,19 +97,13 @@ impl ParamInfo {
             && let Some(e) = tree.get_mut_quiet::<EditorView>(editor)
         {
             let state = (editor, e.buffer.version, e.buffer.caret());
-            let changed = self.last.replace(state).is_some_and(|l| l != state);
-            // Just typed `(` or `,` (perhaps with spaces after it).
-            let trigger = changed
-                .then(|| {
-                    let rope = e.buffer.rope();
-                    let mut at = e.buffer.caret();
-                    while at > 0 && rope.char(at - 1) == ' ' {
-                        at -= 1;
-                    }
-                    (at > 0).then(|| rope.char(at - 1))
-                })
-                .flatten()
-                .filter(|c| matches!(c, '(' | ','));
+            let last = self.last.replace(state);
+            let changed = last.is_some_and(|l| l != state);
+            // Typed `(` or `,` since the last look: anywhere in what was
+            // typed, since a fast typist's `(0` arrives in one frame.
+            let trigger = last
+                .filter(|&(le, lv, lc)| le == editor && lv != state.1 && lc < state.2)
+                .and_then(|(.., from)| typed_trigger(e.buffer.rope(), from, state.2));
             if explicit == Some(editor)
                 || completed == Some(editor)
                 || (changed && self.open.is_some())
@@ -128,6 +122,13 @@ impl ParamInfo {
             return explicit.map(|_| "No parameters to show".to_string());
         }
         let md = markdown(&signatures);
+        let lines: Vec<_> = signatures
+            .iter()
+            .map(|sig| {
+                let active = sig.active.and_then(|a| sig.params.get(a)).cloned();
+                (sig.label.clone(), active)
+            })
+            .collect();
         if self
             .open
             .as_ref()
@@ -138,15 +139,47 @@ impl ParamInfo {
         let e = tree.get_mut_quiet::<EditorView>(editor)?;
         let anchor = e.char_rect(e.buffer.caret());
         self.close(tree);
-        let popup = doc_popup::show(tree, &md, None, None, anchor, Placement::Above);
+        let popup = doc_popup::show_with(
+            tree,
+            DocPopup::signatures(&lines),
+            None,
+            anchor,
+            Placement::Above,
+        );
         self.open = Some((popup, editor, md));
         None
     }
 }
 
+/// The last `(` or `,` in `from..to` (chars), if that's text just typed
+/// (a long stretch is a paste or a jump, not typing).
+fn typed_trigger(rope: &oxide_syntax::Rope, from: usize, to: usize) -> Option<char> {
+    if to - from > 200 || to > rope.len_chars() {
+        return None;
+    }
+    rope.slice(from..to)
+        .chars()
+        .filter(|c| matches!(c, '(' | ','))
+        .last()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_trigger_anywhere_in_what_was_typed_counts() {
+        let rope = oxide_syntax::Rope::from("names.insert(0, 5");
+        let at = |s: &str| rope.to_string().find(s).unwrap();
+        // `(0` typed in one frame.
+        assert_eq!(typed_trigger(&rope, at("("), at(","),), Some('('));
+        assert_eq!(
+            typed_trigger(&rope, at("insert"), rope.len_chars()),
+            Some(',')
+        );
+        assert_eq!(typed_trigger(&rope, at("5"), rope.len_chars()), None);
+        assert_eq!(typed_trigger(&rope, 0, at("(")), None);
+    }
 
     #[test]
     fn the_current_parameter_is_bold() {

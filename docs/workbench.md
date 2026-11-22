@@ -75,7 +75,7 @@ The IDE frame, built on `kit` (D-074). It never names a language: tool windows, 
 
 ## Parameter Info (D-090)
 
-⌘P (View menu), typing `(` or `,` in a call, or accepting a completion that inserts a call (`with_capacity(capacity)`), asks the server for the signature (`textDocument/signatureHelp`) after that frame's `didChange`, and shows it above the caret as a `DocPopup`: each signature as code, the current parameter in bold. While it's open, every edit or caret move asks again (as a retrigger), so the bold follows the caret; an empty answer, Escape, a click elsewhere or switching tabs closes it. ⌘P with nothing to show says "No parameters to show". Answers apply only if the caret and text haven't changed (`params.rs`).
+⌘P (View menu), typing `(` or `,` in a call, or accepting a completion that inserts a call (`with_capacity(capacity)`), asks the server for the signature (`textDocument/signatureHelp`) after that frame's `didChange`, and shows it above the caret as a `DocPopup` (`DocPopup::signatures`): each signature in code font, muted, with the current parameter bright and bold. A `(` or `,` anywhere in what was typed since the last look counts (a fast `(0` arrives in one frame). While it's open, every edit or caret move asks again (as a retrigger), so the bold follows the caret; an empty answer, Escape, a click elsewhere or switching tabs closes it. ⌘P with nothing to show says "No parameters to show". Answers apply only if the caret and text haven't changed (`params.rs`).
 
 ## Search Everywhere (D-081)
 
@@ -128,7 +128,7 @@ The app activates every installed profile whose `detect` matches and merges thei
 - **Reconciled each frame** against the open documents: new ones get `didOpen` (and their buffer starts recording changes), closed ones get `didClose`.
 - **Edits** go out as one incremental `didChange` per frame with a new version, followed by a diagnostics pull. Results apply only to the version they were computed for.
 - **Completion** serves the active editor: requested after identifier characters, `.` or `::`, or on ⌃Space; a new request cancels the previous one; results show only if caret and version still match. The lookup (`Completion`) takes arrows and Enter/Tab first (D-083):
-  - **filtering:** fuzzy and camel-hump (`oxide_ui::fuzzy`), prefix matches first, then the server's `sortText`; the server's preselected item is selected;
+  - **filtering:** fuzzy and camel-hump (`oxide_ui::fuzzy`): an exact match of what was typed first, then prefix matches, then the rest, the server's `sortText` within each; an exact match is selected, else the server's preselected item;
   - **rows:** a kind badge, the label with matches highlighted, `labelDetails.detail` muted after it (`(…)`, `(use std::…)`), and the type on the right;
   - **accepting** makes the server's edits: its `textEdit` range (extended to the caret), its text as an LSP snippet with tab stops, and `additionalTextEdits`, all in one undo step (`EditorView::apply_completion`). Snippets start a session: the stops are outlined, Tab/⇧Tab move between them, Escape or leaving the stop ends it;
   - **auto-imports** come lazily: the item is resolved (`completionItem/resolve`) after accepting and its import applied when it arrives, if the text hasn't changed since or the import is above the completion. That edit isn't taken as typing;

@@ -1468,6 +1468,16 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Verified:** headless snapshots of typing `Vec::with_capacity(` (it opens), ⌘P via the action (it opens), and accepting `with_capacity` from the list (nothing before, `capacity: usize` in bold after).
 - **Not verified:** the ⌘P keystroke in a live window. Chris had his own `oxide` running, and bringing mine to the front brought his instead (same process name, no bundle), so the check aborted before sending any keys. The keymap binds `cmd+p` only to Parameter Info.
 
+### D-093 · Parameter Info, found by driving the live editor
+- **Asked by Chris** ("I still don't see it"). I drove a live window with real keystrokes, and found two bugs and a weak spot:
+- **Fast typing never triggered it.** The trigger looked only at the character before the caret, once per synced frame. Typing `insert(0` puts `(` and `0` in the same frame, so the check saw `0`. Headless input and my earlier tests typed `(` last and passed. Now a `(` or `,` anywhere in the text typed since the last look counts (up to 200 chars; more is a paste or a jump).
+- **The current parameter barely showed.** It was only bold, and JetBrains Mono's bold at 12.5 px hardly differs from regular. Now the rest of the signature is muted (`TEXT_MUTED`) and the current parameter bright (`#dfe1e5`) and bold, as in IntelliJ's New UI (`DocPopup::signatures`).
+- **Completion picked the wrong item.** With `from_utf8` typed, Enter accepted `from_utf8_unchecked`: rust-analyzer's `sortText` ranked it above the exact match. Exactly what was typed now comes first, as in IntelliJ, and is selected over the server's preselected item. The server's order still decides among prefix matches.
+- **Verified:**
+  - live, typed at normal speed: `names.insert(0` shows `index: usize`, then `, 5` moves the highlight to `element: u8`; ⌘P after Escape reopens it; `from_utf8` plus Enter inserts `from_utf8(vec)` and opens Parameter Info;
+  - unit tests for the typed trigger and the completion tiers;
+  - verifiers pixel-exact.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

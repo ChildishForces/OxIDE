@@ -72,23 +72,32 @@ fn completion_entries(
             ..buffer.char_at_utf16(r.end.line, r.end.character)
     };
     let lower = prefix.to_lowercase();
-    let mut found: Vec<(bool, oxide_lsp::CompletionItem)> = items
+    // Tiers, best first (IntelliJ's): exactly what was typed, then
+    // starting with it, then other fuzzy matches; the server's order
+    // within each.
+    let mut found: Vec<((bool, bool), oxide_lsp::CompletionItem)> = items
         .into_iter()
         .filter_map(|i| {
             if prefix.is_empty() {
-                return Some((true, i));
+                return Some(((false, true), i));
             }
             fuzzy_match(&i.filter_text, prefix)?;
-            Some((i.filter_text.to_lowercase().starts_with(&lower), i))
+            let exact = i.filter_text == prefix;
+            Some(((exact, i.filter_text.to_lowercase().starts_with(&lower)), i))
         })
         .collect();
-    found.sort_by(|(pa, a), (pb, b)| {
-        pb.cmp(pa)
+    found.sort_by(|(ta, a), (tb, b)| {
+        tb.cmp(ta)
             .then(a.sort_text.cmp(&b.sort_text))
             .then(a.label.cmp(&b.label))
     });
     found.truncate(200);
-    let selected = found.iter().position(|(_, i)| i.preselect).unwrap_or(0);
+    // An exact match is selected over the server's preselected item.
+    let selected = if found.first().is_some_and(|((exact, _), _)| *exact) {
+        0
+    } else {
+        found.iter().position(|(_, i)| i.preselect).unwrap_or(0)
+    };
     let entries = found
         .into_iter()
         .map(|(_, i)| crate::completion::Entry {
@@ -923,5 +932,59 @@ impl Analysis {
     pub fn problems(tree: &mut WidgetTree, editor: WidgetId) -> usize {
         tree.get_mut_quiet::<EditorView>(editor)
             .map_or(0, |e| e.diagnostics().len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(label: &str, sort: &str, preselect: bool) -> oxide_lsp::CompletionItem {
+        oxide_lsp::CompletionItem {
+            label: label.into(),
+            detail: None,
+            kind: Some(3),
+            sort_text: sort.into(),
+            filter_text: label.into(),
+            insert: label.into(),
+            replace: None,
+            snippet: false,
+            additional: Vec::new(),
+            documentation: None,
+            label_detail: None,
+            preselect,
+            resolve: None,
+        }
+    }
+
+    #[test]
+    fn an_exact_match_comes_first_and_is_selected() {
+        let buffer = oxide_text::Buffer::new("from_utf8");
+        let items = || {
+            vec![
+                item("from_utf8_unchecked", "a", false),
+                item("from_utf16_lossy", "b", true),
+                item("from_utf8", "c", false),
+                item("try_from_utf", "d", false),
+            ]
+        };
+        let labels =
+            |e: &[crate::completion::Entry]| e.iter().map(|e| e.label.clone()).collect::<Vec<_>>();
+        let (e, selected) = completion_entries(&buffer, items(), "from_utf8", 0..9);
+        assert_eq!(labels(&e)[0], "from_utf8");
+        assert_eq!(selected, 0, "the exact match, not the server's pick");
+        // No exact match: prefix matches in the server's order, its pick
+        // selected.
+        let (e, selected) = completion_entries(&buffer, items(), "from_ut", 0..7);
+        assert_eq!(
+            labels(&e),
+            [
+                "from_utf8_unchecked",
+                "from_utf16_lossy",
+                "from_utf8",
+                "try_from_utf"
+            ]
+        );
+        assert_eq!(selected, 1);
     }
 }
