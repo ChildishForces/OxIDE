@@ -2147,6 +2147,10 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Verified:** unit tests (a shortcut moving from another action and applied to a keymap; overrides reaching the window's keymap and going back when removed); a headless run removing Commit…'s shortcut through the page and OK (`[keymap.git] commit = []` written); all tests, clippy and the three verifiers.
 - **Not yet:** IntelliJ's keymap presets and their inheritance, two-keystroke shortcuts, mouse shortcuts, a conflict prompt (the shortcut just moves, and the page says so).
 
+### D-163 · A hairline between the gutter and the code (user)
+- **What (Chris):** a hairline border between the line numbers and the code. It's the gutter's last pixel column, in `theme::SHELL` (the colour of the minimap's hairline and the editor/tabs separator). It sits in the gutter, so it never moves with horizontal scrolling or rides a blit, and sticky header rows draw it too. Plain editors (the commit message) have no gutter and no line.
+- **Verified:** a snapshot's pixels (one column of `#26282B` at the gutter's edge); all tests, clippy and the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

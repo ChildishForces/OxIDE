@@ -1935,6 +1935,12 @@ impl EditorView {
                 Rect::new(c.x, y, gutter, self.line_h),
                 theme::GUTTER,
             ));
+            if self.gutter {
+                cx.scene.quad(Quad::fill(
+                    Rect::new(c.x + gutter - 1.0, y, 1.0, self.line_h),
+                    theme::SHELL,
+                ));
+            }
             if i == last {
                 // The light line that also separates the editor from its
                 // tabs.
@@ -2091,6 +2097,14 @@ impl Widget for EditorView {
             Rect::new(bounds.x, bounds.y, gutter, bounds.h),
             theme::GUTTER,
         ));
+        // A hairline between the gutter and the code (D-163), its last
+        // column: it doesn't move with the text.
+        if self.gutter {
+            cx.scene.quad(Quad::fill(
+                Rect::new(bounds.x + gutter - 1.0, bounds.y, 1.0, bounds.h),
+                theme::SHELL,
+            ));
+        }
 
         let (caret_line, caret_col) = self.buffer.char_to_line_col(self.buffer.caret());
         let sel = self.buffer.sel.range();
