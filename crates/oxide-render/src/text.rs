@@ -282,6 +282,8 @@ pub struct TextSystem {
     fonts: HashMap<u64, FontData>,
     /// Rasterization cache. `None` = glyph has no pixels (e.g. space).
     glyphs: HashMap<GlyphKey, Option<GlyphEntry>>,
+    /// Rasterized icons (D-112) by (icon, device px), in the color atlas.
+    pub(crate) icons: HashMap<(u64, u32), Option<GlyphEntry>>,
     pub(crate) mask_atlas: Atlas,
     pub(crate) color_atlas: Atlas,
 }
@@ -295,6 +297,7 @@ impl TextSystem {
             scale_cx: ScaleContext::new(),
             fonts: HashMap::new(),
             glyphs: HashMap::new(),
+            icons: HashMap::new(),
             mask_atlas: Atlas::new(2048, 1),
             color_atlas: Atlas::new(1024, 4),
         }
@@ -323,6 +326,9 @@ impl TextSystem {
             if atlas.overflowed {
                 atlas.clear();
                 self.glyphs.retain(|_, e| e.is_none_or(|e| e.kind != kind));
+                if kind == AtlasKind::Color {
+                    self.icons.clear();
+                }
                 reset = true;
             }
         }

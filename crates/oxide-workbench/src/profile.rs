@@ -58,6 +58,31 @@ pub struct Contributions {
     /// Folder names to leave out of the project view and search (build
     /// output, e.g. `target`).
     pub excluded_dirs: Vec<&'static str>,
+    /// File icons (D-112): the language's source files and well-known
+    /// project files, ahead of the platform's generic ones.
+    pub file_icons: Vec<FileIcon>,
+}
+
+/// An icon for files with these exact names or extensions.
+pub struct FileIcon {
+    pub names: Vec<&'static str>,
+    pub extensions: Vec<&'static str>,
+    pub icon: oxide_render::Icon,
+}
+
+/// The contributed icon for a file named `name`, if any: exact names
+/// first, then extensions.
+pub fn file_icon(icons: &[FileIcon], name: &str) -> Option<oxide_render::Icon> {
+    let ext = name.rsplit_once('.').map(|(_, e)| e);
+    icons
+        .iter()
+        .find(|i| i.names.contains(&name))
+        .or_else(|| {
+            icons
+                .iter()
+                .find(|i| ext.is_some_and(|e| i.extensions.contains(&e)))
+        })
+        .map(|i| i.icon.clone())
 }
 
 /// A language server a profile provides.
@@ -142,6 +167,7 @@ pub fn activate(
         all.actions.extend(c.actions);
         all.tasks.extend(c.tasks);
         all.excluded_dirs.extend(c.excluded_dirs);
+        all.file_icons.extend(c.file_icons);
     }
     (ids, all)
 }

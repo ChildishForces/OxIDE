@@ -31,8 +31,20 @@ use crate::kit::{AccessCx, Action, DrawCx, Event, EventCx, Widget};
 use crate::text_input::{InputResult, TextInput};
 use crate::theme;
 
-pub const ROW_HEIGHT: f32 = 22.0;
+pub const ROW_HEIGHT: f32 = 24.0;
 pub const INDENT: f32 = 18.0;
+/// Row layout (IntelliJ's New UI, D-112): the chevron at a row's indent,
+/// the icon after it, then the name.
+const LEFT: f32 = 8.0;
+const ICON: f32 = 16.0;
+const ICON_X: f32 = 18.0;
+const LABEL_X: f32 = ICON_X + ICON + 6.0;
+/// The selection: a rounded highlight inset from the edges.
+const SELECTION_FOCUSED: oxide_render::Color = oxide_render::Color::hex(0x2e436e);
+const SELECTION_UNFOCUSED: oxide_render::Color = oxide_render::Color::hex(0x43454a);
+
+/// A row's icon: given its name and whether it's a folder.
+pub type IconFor = Box<dyn Fn(&str, bool) -> Option<oxide_render::Icon>>;
 const SEARCH_HEIGHT: f32 = 26.0;
 
 pub struct Node {
@@ -229,6 +241,20 @@ pub struct TreeView {
     on_open: Option<OpenCallback>,
     /// A file to open, set by `command` (which has no `EventCx`).
     pending_open: Option<u32>,
+    /// Icons by name (Language Profiles add theirs); folders and generic
+    /// file types when it gives none.
+    icon_for: Option<IconFor>,
+    /// The root's path as shown after its name (`~/…`).
+    root_path: String,
+}
+
+/// `path` for display: the home folder as `~`.
+fn shown_path(path: &Path) -> String {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    match home.as_deref().and_then(|h| path.strip_prefix(h).ok()) {
+        Some(rel) => format!("~/{}", rel.display()),
+        None => path.display().to_string(),
+    }
 }
 
 /// Called with a file's absolute path when the user opens it.
@@ -271,10 +297,35 @@ impl TreeView {
             label: "Project".into(),
             on_open: None,
             pending_open: None,
+            icon_for: None,
+            root_path: String::new(),
         };
+        view.root_path = shown_path(&view.tree.root);
         view.rows = view.visible_descendants(0);
         view.rows.insert(0, 0);
         view
+    }
+
+    /// Icons for rows: `f` gets a name and whether it's a folder; `None`
+    /// falls back to the generic icons.
+    pub fn icons(mut self, f: impl Fn(&str, bool) -> Option<oxide_render::Icon> + 'static) -> Self {
+        self.icon_for = Some(Box::new(f));
+        self
+    }
+
+    fn icon(&self, node: &Node) -> oxide_render::Icon {
+        if let Some(i) = self
+            .icon_for
+            .as_ref()
+            .and_then(|f| f(&node.name, node.is_dir))
+        {
+            return i;
+        }
+        if node.is_dir {
+            crate::icons::folder().clone()
+        } else {
+            crate::icons::for_file(&node.name).clone()
+        }
     }
 
     /// Open files with Enter or a double-click: `f` gets the absolute path.
@@ -724,32 +775,63 @@ impl Widget for TreeView {
             let y = top + row as f32 * ROW_HEIGHT - self.scroll;
             if row == self.selected {
                 let color = if focused {
-                    theme::SELECTION
+                    SELECTION_FOCUSED
                 } else {
-                    theme::SELECTION_INACTIVE
+                    SELECTION_UNFOCUSED
                 };
-                cx.scene.quad(Quad::fill(
-                    Rect::new(bounds.x, y, bounds.w, ROW_HEIGHT),
-                    color,
-                ));
+                cx.scene.quad(
+                    Quad::fill(
+                        Rect::new(bounds.x + 4.0, y + 1.0, bounds.w - 8.0, ROW_HEIGHT - 2.0),
+                        color,
+                    )
+                    .rounded(4.0),
+                );
             }
-            let x = bounds.x + 8.0 + node.depth as f32 * INDENT;
+            let x = bounds.x + LEFT + node.depth as f32 * INDENT;
+            let iy = y + (ROW_HEIGHT - ICON) / 2.0;
+            if node.is_dir && !node.children.is_empty() {
+                let chevron = if self.expanded[id as usize] {
+                    crate::icons::chevron_down()
+                } else {
+                    crate::icons::chevron_right()
+                };
+                cx.text.paint_icon(cx.scene, chevron, (x, iy), ICON, 1.0);
+            }
+            let icon = self.icon(node);
+            cx.text
+                .paint_icon(cx.scene, &icon, (x + ICON_X, iy), ICON, 1.0);
             let style = &self.style;
-            if node.is_dir {
-                let expanded = self.expanded[id as usize];
-                let arrow = if expanded { "▾" } else { "▸" };
-                let line = self
-                    .labels
-                    .entry(u32::MAX - u32::from(expanded))
-                    .or_insert_with(|| cx.text.shape_line(arrow, &[], theme::DIRECTORY, style, s));
-                let ay = y + (ROW_HEIGHT - line.height / s) / 2.0;
-                cx.text.paint_line(cx.scene, line, (x, ay));
-            }
-            let line = self
-                .labels
-                .entry(id)
-                .or_insert_with(|| cx.text.shape_line(&node.name, &[], theme::TEXT, style, s));
-            let lx = x + 16.0;
+            let root_path = &self.root_path;
+            let line = self.labels.entry(id).or_insert_with(|| {
+                if id == 0 {
+                    // The project: its name in bold, then where it is.
+                    let text = format!("{}  {root_path}", node.name);
+                    let n = node.name.len();
+                    let spans = [
+                        (
+                            0..n,
+                            oxide_render::SpanStyle {
+                                color: theme::UI_TEXT,
+                                bold: true,
+                                ..Default::default()
+                            },
+                        ),
+                        (
+                            n..text.len(),
+                            oxide_render::SpanStyle {
+                                color: theme::UI_TEXT_SECONDARY,
+                                ..Default::default()
+                            },
+                        ),
+                    ];
+                    cx.text
+                        .shape_line_styled(&text, &spans, theme::UI_TEXT, style, s)
+                } else {
+                    cx.text
+                        .shape_line(&node.name, &[], theme::UI_TEXT, style, s)
+                }
+            });
+            let lx = x + LABEL_X;
             let ly = y + (ROW_HEIGHT - line.height / s) / 2.0;
             if let Some(ranges) = query.as_deref().and_then(|q| match_ranges(&node.name, q)) {
                 for r in ranges {
@@ -775,8 +857,7 @@ impl Widget for TreeView {
                 .iter()
                 .copied()
                 .collect();
-            self.labels
-                .retain(|k, _| keep.contains(k) || *k >= u32::MAX - 1);
+            self.labels.retain(|k, _| keep.contains(k));
         }
     }
 
@@ -801,11 +882,12 @@ impl Widget for TreeView {
                     return false;
                 };
                 let depth = self.tree.nodes[self.rows[row] as usize].depth as f32;
-                let arrow_x = self.bounds.x + 8.0 + depth * INDENT;
+                let arrow_x = self.bounds.x + LEFT + depth * INDENT;
                 let node = self.rows[row];
                 let is_dir = self.tree.nodes[node as usize].is_dir;
                 if is_dir
-                    && (*click_count == 2 || (pos.0 >= arrow_x - 4.0 && pos.0 < arrow_x + 14.0))
+                    && (*click_count == 2
+                        || (pos.0 >= arrow_x - 4.0 && pos.0 < arrow_x + ICON + 2.0))
                 {
                     let expanded = self.is_expanded(row);
                     self.set_expanded(row, !expanded);
@@ -1114,8 +1196,8 @@ mod tests {
         assert_eq!(a.1.level(), Some(2));
         assert_eq!(a.1.is_expanded(), Some(true));
         assert!(a.1.supports_action(AkAction::Collapse));
-        // Bounds are physical px: row 1 at y = 22 logical = 44 physical.
-        assert_eq!(a.1.bounds().unwrap().y0, 44.0);
+        // Bounds are physical px: row 1 at one row height, doubled.
+        assert_eq!(a.1.bounds().unwrap().y0, (ROW_HEIGHT * 2.0) as f64);
         // Focus is the selected row (x.rs).
         let focused = update
             .nodes

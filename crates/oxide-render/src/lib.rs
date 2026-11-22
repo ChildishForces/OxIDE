@@ -9,11 +9,13 @@
 
 mod atlas;
 mod gpu;
+mod icon;
 mod renderer;
 mod scene;
 mod text;
 
 pub use gpu::GpuContext;
+pub use icon::Icon;
 pub use renderer::{FrameStats, Renderer};
 pub use scene::{Color, Quad, Rect, Scene, Sprite};
 pub use text::{GlyphRendering, ShapedLine, SpanStyle, TextStyle, TextSystem};

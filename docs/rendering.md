@@ -192,6 +192,10 @@ That is why sprites are in physical px while quads stay logical: quads have anal
 
 ---
 
+### 4.1 Icons (D-112)
+
+`Icon::from_svg` parses an SVG once (resvg's usvg). `TextSystem::paint_icon(scene, icon, origin, size, opacity)` rasterizes it with tiny-skia at the exact device size it's drawn at (`size × scale`, rounded). The raster is un-premultiplied, since the color atlas is straight alpha, and cached in the **color atlas** by (icon, device px). It's drawn as a color sprite at a device-pixel-snapped origin: the glyph pipeline, no new primitive. An atlas reset clears the icon cache with the color glyphs.
+
 ## 5. GPU side
 
 ### 5.1 `quad.wgsl`: signed-distance-field rectangles
@@ -291,7 +295,6 @@ about_to_wait ──► still animating? request_redraw() : sleep (ControlFlow::
 |---|---|---|
 | Atlas full | Reset after the frame; one frame has missing glyphs (D-019) | Atlas pages if real workloads overflow repeatedly |
 | LCD subpixel AA | Grayscale only | With gamma-correct blending; matters on Windows/low-DPI Linux (D-009, D-016) |
-| Images/icons | None | RGBA atlas shared with color glyphs; SVG via resvg |
 | Shadows | smoothstep approximation | erf-based if designers notice |
 | Layer caching | Whole scene redrawn each frame | Render-to-texture for static layers if profiling demands it |
 | Clip shapes | Axis-aligned rectangles only | Rounded clips if needed for e.g. rounded popups with scrolling content |

@@ -40,7 +40,11 @@ fn project_root(path: &Path) -> PathBuf {
 /// profiles add their own (e.g. build output, D-081).
 const EXCLUDED: &[&str] = &[".git", "node_modules", ".idea"];
 
-fn project_tool_window(root: PathBuf, excluded: Vec<String>) -> ToolWindow {
+fn project_tool_window(
+    root: PathBuf,
+    excluded: Vec<String>,
+    icons: Vec<profile::FileIcon>,
+) -> ToolWindow {
     ToolWindow {
         id: "project".into(),
         title: "Project".into(),
@@ -53,7 +57,16 @@ fn project_tool_window(root: PathBuf, excluded: Vec<String>) -> ToolWindow {
             let files = FileTree::scan_with(&root, &excluded)
                 .unwrap_or_else(|_| FileTree::scan(&root).expect("scan"));
             let handle = wb.clone();
-            tree.add(TreeView::new(files).on_open(move |_, path| handle.open(path)))
+            // Profiles' file icons first (D-112), then the generic ones.
+            tree.add(
+                TreeView::new(files)
+                    .icons(move |name, is_dir| {
+                        (!is_dir)
+                            .then(|| profile::file_icon(&icons, name))
+                            .flatten()
+                    })
+                    .on_open(move |_, path| handle.open(path)),
+            )
         }),
     }
 }
@@ -80,7 +93,13 @@ fn main() {
         .chain(&contributions.excluded_dirs)
         .map(|s| s.to_string())
         .collect();
-    let mut tool_windows = vec![project_tool_window(root.clone(), excluded.clone())];
+    let mut contributions = contributions;
+    let file_icons = std::mem::take(&mut contributions.file_icons);
+    let mut tool_windows = vec![project_tool_window(
+        root.clone(),
+        excluded.clone(),
+        file_icons,
+    )];
     tool_windows.extend(contributions.tool_windows);
     let highlighters = contributions.highlighters;
     let mut tree = WidgetTree::new();

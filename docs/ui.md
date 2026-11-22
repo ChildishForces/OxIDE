@@ -141,6 +141,10 @@ The view wraps these under a `Window` root (id 0) and returns a `TreeUpdate`. On
 
 ---
 
+### 3.5 Look (D-112)
+
+IntelliJ's New UI: 24 px rows. Each row has a chevron icon for a folder with children, the item's icon 18 px after the row's indent, and the name 6 px after that. Selection is a rounded highlight inset 4 px (blue focused, grey otherwise). The root shows its name in bold and its path after it in secondary text (`~/…`). Text uses `theme::UI_TEXT`, neutral rather than the editor's colour. Icons come from `TreeView::icons(f)` (name, is folder → icon), falling back to `oxide_ui::icons`: folder, and generic file types by extension.
+
 ## 4. Running the spike
 
 ```sh

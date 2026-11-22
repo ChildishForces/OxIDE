@@ -1694,6 +1694,24 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Dependencies:** `objc2` 0.6 and `objc2-app-kit` 0.3.2 (window, view, toolbar), the versions muda already brings in (platform bindings, allowed by the rules), and `raw-window-handle` 0.6 to reach the `NSView`.
 - **Verified:** a live window captured: the shell runs to the top edge, the lights are inset, the name is centred. All tests and verifiers pass. **Not verified:** dragging by the title bar and double-click to zoom (no mouse tests); a capture after making it opt-in (the screen locked; the code path is unchanged).
 
+### D-112 · Icons, and an IntelliJ-like Project view
+- **Asked by Chris:** icons and nice, very IntelliJ-like formatting in the tree view.
+- **Icons in the renderer:** `oxide_render::Icon` (SVG parsed once) and `TextSystem::paint_icon`. Each icon is rasterized at its exact device size, un-premultiplied into the color atlas, and drawn as a color sprite (no new primitive; `rendering.md` §4.1). **New dependency:** `resvg` 0.50 (Apache-2.0 OR MIT; brings `usvg` and `tiny-skia`, BSD-3), pure Rust, default features off (no fonts or raster images). PLAN §2.7 named resvg for icons.
+- **The icons are IntelliJ's own New UI ("expui") dark icons:**
+  - platform generics from intellij-community (Apache-2.0): folder, chevrons, text, unknown, JSON, Markdown, TOML, YAML, XML, HTML, CSS, script, shell, image, archive, config, EditorConfig;
+  - from the archived intellij-rust plugin (MIT): the Rust file, `Cargo.toml` and `Cargo.lock` icons, contributed by the Rust profile, since platform crates name no language.
+
+  Each set keeps its licence (and IntelliJ's NOTICE) beside it, with a README noting the one modification: files renamed to drop `_dark`.
+- **Profiles contribute file icons** (`Contributions::file_icons`: exact names, then extensions); the platform falls back by extension (`oxide_ui::icons::for_file`).
+- **Tree look (New UI):**
+  - 24 px rows; chevron icons instead of ▸/▾, only for folders with children;
+  - icon, then name;
+  - a rounded selection inset 4 px (#2E436E focused, #43454A unfocused);
+  - the root's name in bold with its path after it (`~/…`) in secondary text;
+  - `theme::UI_TEXT` (#DFE1E5) and `UI_TEXT_SECONDARY`, neutral like IntelliJ's UI text, rather than the editor's blue-grey. They're used by the tree for now.
+- **Not yet:** excluded folders shown in IntelliJ's orange (we leave them out of the scan), VCS colours on names, scroll-from-source, the panel colours of the Islands theme.
+- **Verified:** unit tests (rasterizing un-premultiplied, one raster per device size; every icon parses; extensions map); headless snapshots of the Project view; all tests and verifiers (ui-spike drives the tree) pixel-exact.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

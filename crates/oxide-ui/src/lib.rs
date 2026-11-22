@@ -13,6 +13,7 @@
 pub mod anim;
 pub mod fuzzy;
 pub mod host;
+pub mod icons;
 pub mod kit;
 mod platform;
 pub mod stats;

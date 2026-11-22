@@ -15,6 +15,10 @@ pub const CURRENT_LINE: Color = Color::hex(0x323232);
 pub const BORDER: Color = Color::hex(0x515658);
 pub const TEXT: Color = Color::hex(0xa9b7c6);
 pub const TEXT_MUTED: Color = Color::hex(0x808080);
+/// UI text in trees and lists (IntelliJ's New UI: neutral, not the
+/// editor's blue-grey), and its secondary text (D-112).
+pub const UI_TEXT: Color = Color::hex(0xdfe1e5);
+pub const UI_TEXT_SECONDARY: Color = Color::hex(0x868a91);
 pub const LINE_NUMBER: Color = Color::hex(0x606366);
 pub const KEYWORD: Color = Color::hex(0xcc7832);
 pub const STRING: Color = Color::hex(0x6a8759);

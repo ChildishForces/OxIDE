@@ -106,6 +106,10 @@ IntelliJ's in-place rename (`rename.rs`):
 - **Editing in place:** the name becomes editable where it stands: kit's `InlineEdit`, placed exactly over it (`Placement::At`) in the editor's font, selected so typing replaces it. Escape or a click elsewhere cancels.
 - **Enter** sends `textDocument/rename`. Its edits are applied like a code action's (`workspace_edit`, D-095): open files in their editor (one undo step each), others on disk. The status bar says how many files changed. The buffer isn't touched while you type, so occurrences don't update live (IntelliJ updates those in the same file).
 
+## Project view icons (D-112)
+
+The Project tool window shows IntelliJ's New UI icons. Profiles contribute file icons (`Contributions::file_icons`, by exact name, then extension); the Rust profile's are intellij-rust's Rust file, `Cargo.toml` and `Cargo.lock` icons. Anything else gets the platform's generic icon for its type (`oxide_ui::icons::for_file`).
+
 ## Title bar (D-111)
 
 On macOS the app asks the host for a transparent title bar (`HostOptions::transparent_titlebar`): the content runs under it, the title text is hidden, and an empty toolbar in the compact unified style insets the traffic lights. The workbench keeps a title row as tall as the title bar (`Cx::titlebar_height`) at the top of the shell, with the project's name centred. The system's title bar stays on top, so dragging the window and double-click to zoom are AppKit's own.

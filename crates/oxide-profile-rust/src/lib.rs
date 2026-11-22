@@ -22,9 +22,14 @@ use oxide_ui::kit::widgets::{Label, Panel, scroll_view};
 use oxide_ui::kit::{Action, WidgetId, WidgetTree};
 use oxide_ui::theme;
 use oxide_workbench::profile::{
-    BackgroundTask, Contributions, GrammarContribution, LanguageProfile, LanguageServer,
+    BackgroundTask, Contributions, FileIcon, GrammarContribution, LanguageProfile, LanguageServer,
     standard_semantic_capture,
 };
+
+/// A bundled icon (our own SVGs: parsing can't fail at run time).
+fn icon(svg: &[u8]) -> oxide_render::Icon {
+    oxide_render::Icon::from_svg(svg).expect("bundled icon is valid SVG")
+}
 use oxide_workbench::{Anchor, ToolWindow};
 use serde_json::json;
 
@@ -73,6 +78,24 @@ impl LanguageProfile for RustProfile {
             highlighters: Vec::new(),
             // Cargo's build output.
             excluded_dirs: vec!["target"],
+            // intellij-rust's New UI icons (MIT; see icons/README.md).
+            file_icons: vec![
+                FileIcon {
+                    names: vec!["Cargo.toml"],
+                    extensions: vec![],
+                    icon: icon(include_bytes!("../icons/cargo.svg")),
+                },
+                FileIcon {
+                    names: vec!["Cargo.lock"],
+                    extensions: vec![],
+                    icon: icon(include_bytes!("../icons/cargoLock.svg")),
+                },
+                FileIcon {
+                    names: vec![],
+                    extensions: vec!["rs"],
+                    icon: icon(include_bytes!("../icons/rustFile.svg")),
+                },
+            ],
             language_servers: vec![LanguageServer {
                 language_id: "rust",
                 extensions: vec!["rs"],

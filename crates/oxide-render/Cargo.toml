@@ -12,3 +12,6 @@ parley.workspace = true
 swash.workspace = true
 etagere.workspace = true
 bytemuck.workspace = true
+# SVG icons (D-112): parsed by usvg, rasterized by tiny-skia. Pure Rust;
+# no text or raster-image support (icons need neither).
+resvg = { version = "0.50", default-features = false }

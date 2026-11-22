@@ -1,0 +1,108 @@
+//! The platform's icons (D-112): IntelliJ's New UI set (Apache-2.0, see
+//! `icons/README.md`), parsed once on first use. Language-specific file
+//! icons come from Language Profiles.
+
+use std::sync::OnceLock;
+
+use oxide_render::Icon;
+
+macro_rules! icon {
+    ($name:ident, $file:literal) => {
+        pub fn $name() -> &'static Icon {
+            static ICON: OnceLock<Icon> = OnceLock::new();
+            ICON.get_or_init(|| {
+                Icon::from_svg(include_bytes!(concat!("../icons/", $file)))
+                    .expect(concat!("valid SVG: ", $file))
+            })
+        }
+    };
+}
+
+icon!(folder, "folder.svg");
+icon!(module, "module.svg");
+icon!(chevron_right, "chevronRight.svg");
+icon!(chevron_down, "chevronDown.svg");
+icon!(text, "text.svg");
+icon!(unknown, "unknown.svg");
+icon!(json, "json.svg");
+icon!(markdown, "markdown.svg");
+icon!(toml, "toml.svg");
+icon!(yaml, "yaml.svg");
+icon!(xml, "xml.svg");
+icon!(html, "html.svg");
+icon!(css, "css.svg");
+icon!(script, "javaScript.svg");
+icon!(shell, "shell.svg");
+icon!(image, "image.svg");
+icon!(archive, "archive.svg");
+icon!(config, "config.svg");
+icon!(editor_config, "editorConfig.svg");
+
+/// The generic icon for a file named `name` (by extension, or a few well
+/// known names), as IntelliJ's file types do.
+pub fn for_file(name: &str) -> &'static Icon {
+    let lower = name.to_ascii_lowercase();
+    if lower == ".editorconfig" {
+        return editor_config();
+    }
+    if lower.starts_with(".git")
+        || lower.starts_with(".env")
+        || (lower.starts_with('.') && lower.ends_with("rc"))
+    {
+        return config();
+    }
+    let ext = lower.rsplit_once('.').map_or("", |(_, e)| e);
+    match ext {
+        "txt" | "text" | "log" | "lock" | "" => text(),
+        "json" | "jsonc" | "json5" => json(),
+        "md" | "markdown" => markdown(),
+        "toml" => toml(),
+        "yaml" | "yml" => yaml(),
+        "xml" | "plist" => xml(),
+        "html" | "htm" => html(),
+        "css" | "scss" | "less" => css(),
+        "js" | "mjs" | "cjs" | "ts" | "tsx" | "jsx" => script(),
+        "sh" | "bash" | "zsh" | "fish" => shell(),
+        "png" | "jpg" | "jpeg" | "gif" | "svg" | "ico" | "webp" | "bmp" => image(),
+        "zip" | "tar" | "gz" | "tgz" | "xz" | "bz2" | "7z" | "jar" => archive(),
+        "ini" | "cfg" | "conf" | "properties" | "env" => config(),
+        _ => unknown(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_icon_parses_and_files_map_by_extension() {
+        for i in [
+            folder(),
+            module(),
+            chevron_right(),
+            chevron_down(),
+            text(),
+            unknown(),
+            json(),
+            markdown(),
+            toml(),
+            yaml(),
+            xml(),
+            html(),
+            css(),
+            script(),
+            shell(),
+            image(),
+            archive(),
+            config(),
+            editor_config(),
+        ] {
+            assert_eq!(i.size(), (16.0, 16.0));
+        }
+        assert_eq!(for_file("README.md"), markdown());
+        assert_eq!(for_file("Settings.TOML"), toml());
+        assert_eq!(for_file(".gitignore"), config());
+        assert_eq!(for_file("LICENSE"), text());
+        assert_eq!(for_file("thing.weird"), unknown());
+    }
+}
