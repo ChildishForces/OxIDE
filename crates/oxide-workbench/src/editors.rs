@@ -1,6 +1,8 @@
-//! The editor area: a tab bar over one editor per open document. Only the
+//! An editor group: a tab bar over one editor per open document. Only the
 //! selected editor is shown (`set_hidden`), so switching tabs keeps each
-//! editor's caret, scroll and undo history.
+//! editor's caret, scroll and undo history. Splits (D-107) put several
+//! groups side by side; a file open in two of them is two views of one
+//! document.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -56,7 +58,21 @@ impl EditorArea {
     /// Build the area (not yet attached to a parent).
     pub fn new(tree: &mut WidgetTree) -> Self {
         let requests: Rc<RefCell<Vec<TabRequest>>> = Rc::default();
-        let container = tree.add(Panel::new(fill_column()).background(theme::BG).clipping());
+        // Shares its row or column with the other groups equally.
+        let container = tree.add(
+            Panel::new(Style {
+                flex_direction: FlexDirection::Column,
+                flex_grow: 1.0,
+                flex_basis: Dimension::length(0.0),
+                min_size: oxide_ui::kit::taffy::Size {
+                    width: LengthPercentageAuto::length(0.0),
+                    height: LengthPercentageAuto::length(0.0),
+                },
+                ..Default::default()
+            })
+            .background(theme::BG)
+            .clipping(),
+        );
         let (sel, close) = (requests.clone(), requests.clone());
         let tab_bar = tree.add_child(
             container,
@@ -114,6 +130,12 @@ impl EditorArea {
         let mut view = EditorView::new(&text, Some(path.to_path_buf()), highlighter);
         // Language servers and the syntax layer read its edits (D-076/77).
         view.buffer.track_changes();
+        Ok(self.add_view(tree, path, view))
+    }
+
+    /// Add `view` (e.g. another view of a document open in another group)
+    /// as a tab and select it. Returns its index.
+    pub fn add_view(&mut self, tree: &mut WidgetTree, path: &Path, view: EditorView) -> usize {
         let editor = tree.add_child(self.deck, view);
         self.docs.push(Document {
             path: path.to_path_buf(),
@@ -122,7 +144,11 @@ impl EditorArea {
         let i = self.docs.len() - 1;
         self.refresh_tabs(tree);
         self.select(tree, i);
-        Ok(i)
+        i
+    }
+
+    pub fn contains(&self, editor: WidgetId) -> bool {
+        self.docs.iter().any(|d| d.editor == editor)
     }
 
     /// Show document `i`, hide the others, and focus its editor.

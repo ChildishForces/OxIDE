@@ -114,6 +114,9 @@ struct Text {
     /// `(version, chars)` of the longest line, computed lazily.
     longest: std::cell::Cell<(u64, usize)>,
     read_only: bool,
+    /// The version last saved (or loaded): every view of the text agrees
+    /// whether it's modified.
+    saved: u64,
     /// Char ranges that follow edits, like IntelliJ's range markers.
     markers: Vec<Option<Range<usize>>>,
     /// Every splice: (sequence number, range replaced, chars inserted).
@@ -197,6 +200,7 @@ impl Buffer {
                 typed: false,
                 longest: std::cell::Cell::new((u64::MAX, 0)),
                 read_only: false,
+                saved: 0,
                 markers: Vec::new(),
                 log: std::collections::VecDeque::new(),
                 seq: 0,
@@ -280,6 +284,18 @@ impl Buffer {
 
     pub fn set_read_only(&mut self, read_only: bool) {
         self.doc.borrow_mut().read_only = read_only;
+    }
+
+    /// Changed since it was last saved (or loaded), through any view.
+    pub fn is_modified(&self) -> bool {
+        let d = self.doc.borrow();
+        d.version != d.saved
+    }
+
+    /// The text as it is now has been saved.
+    pub fn mark_saved(&mut self) {
+        let mut d = self.doc.borrow_mut();
+        d.saved = d.version;
     }
 
     /// Start recording changes for [`Buffer::take_changes`] (e.g. for a

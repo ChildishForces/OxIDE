@@ -106,6 +106,13 @@ IntelliJ's in-place rename (`rename.rs`):
 - **Editing in place:** the name becomes editable where it stands: kit's `InlineEdit`, placed exactly over it (`Placement::At`) in the editor's font, selected so typing replaces it. Escape or a click elsewhere cancels.
 - **Enter** sends `textDocument/rename`. Its edits are applied like a code action's (`workspace_edit`, D-095): open files in their editor (one undo step each), others on disk. The status bar says how many files changed. The buffer isn't touched while you type, so occurrences don't update live (IntelliJ updates those in the same file).
 
+## Splits (D-106, D-107)
+
+- **Window → Split Right / Split Down** show the current file again in a new editor group beside or below the current one. Both are views of **one document**: shared text and undo history, each with its own caret, scroll and hints. **Unsplit** closes the current group; **⌥⇥** (Goto Next Splitter) moves between groups.
+- **The current group** (`Workbench::editors`) is where files open and tab actions apply; the others sit in `other_groups`. A click into another group's editor or tab bar makes it current. Closing a group's last tab removes the group. Opening a file that's open in another group adds a view of that document, never a second copy of its text.
+- **Language servers and the syntax layer see one view per file** (its primary, kept while it's open). Other views map to it (`Analysis::aliases`) for requests, and diagnostics and inlay hints reach every view. Each frame, views whose text changed through another view catch up and repaint (`EditorView::sync_shared`), and restyle.
+- **Limits:** splits run one way (the first split's direction; nesting later); the remembered state keeps each group's tabs but not the split itself.
+
 ## Remembered state (D-105)
 
 `state.rs` keeps what OxIDE remembers in the app's data folder, never in the project: macOS `~/Library/Application Support/OxIDE`, Linux `$XDG_DATA_HOME/oxide`, Windows `%APPDATA%\OxIDE`, or `OXIDE_STATE_DIR`.

@@ -115,6 +115,13 @@ pub mod actions {
     pub const FIND_USAGES: Action = Action::new("editor.findUsages");
     /// ⌥⌘F7: the usages of the symbol at the caret, in a popup (D-098).
     pub const SHOW_USAGES: Action = Action::new("editor.showUsages");
+    /// Editor splits (D-107): the current file again beside or below.
+    pub const SPLIT_RIGHT: Action = Action::new("editor.splitRight");
+    pub const SPLIT_DOWN: Action = Action::new("editor.splitDown");
+    /// Close the current group (its tabs stay open in the others).
+    pub const UNSPLIT: Action = Action::new("editor.unsplit");
+    /// ⌥⇥: focus the next group.
+    pub const NEXT_SPLITTER: Action = Action::new("editor.nextSplitter");
     /// ⇧F6: rename the symbol at the caret everywhere, in place (D-097).
     pub const RENAME: Action = Action::new("refactoring.rename");
     /// ⌥Enter: fixes and refactorings at the caret (D-095).
@@ -389,6 +396,7 @@ impl Keymap {
             ("cmd+p", PARAMETER_INFO),              // ParameterInfo
             ("alt+enter", SHOW_INTENTION_ACTIONS),  // ShowIntentionActions
             ("shift+f6", RENAME),                   // RenameElement
+            ("alt+tab", NEXT_SPLITTER),             // NextSplitter
             ("alt+cmd+f7", SHOW_USAGES),            // ShowUsages
             ("alt+f7", FIND_USAGES),                // FindUsages
             ("cmd+1", PROJECT_TOOL_WINDOW),         // ActivateProjectToolWindow
@@ -498,6 +506,10 @@ impl ActionRegistry {
             (SHOW_INTENTION_ACTIONS, "Show Context Actions"),
             (RENAME, "Rename…"),
             (SHOW_USAGES, "Show Usages"),
+            (SPLIT_RIGHT, "Split Right"),
+            (SPLIT_DOWN, "Split Down"),
+            (UNSPLIT, "Unsplit"),
+            (NEXT_SPLITTER, "Goto Next Splitter"),
             (FIND_USAGES, "Find Usages"),
             (PROJECT_TOOL_WINDOW, "Project"),
             (FLASH_REPAINTS, "Flash Repainted Regions (Debug)"),

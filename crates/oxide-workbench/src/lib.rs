@@ -157,7 +157,16 @@ pub type HighlighterFor = Box<dyn Fn(&Path) -> Highlighter>;
 
 pub struct Workbench {
     pub root_dir: PathBuf,
+    /// The current editor group (where files open and tab actions apply).
     pub editors: EditorArea,
+    /// The other groups of a split (D-107), in no particular order (the
+    /// tree has their places).
+    other_groups: Vec<EditorArea>,
+    /// The row or column holding the groups.
+    groups_box: WidgetId,
+    /// The view each file is registered under with the language servers
+    /// and the syntax layer; other views of it are aliases.
+    primaries: std::collections::HashMap<PathBuf, WidgetId>,
     areas: [Area; 3],
     status_left: WidgetId,
     status_right: WidgetId,
@@ -284,10 +293,23 @@ impl Workbench {
             .map(|_| tree.add(Panel::new(column(true)).background(theme::PANEL).clipping()))
             .collect();
         let editors = EditorArea::new(tree);
+        // Groups sit in a row (or column), a 1 px border between them.
+        let groups_box = tree.add(
+            Panel::new(Style {
+                flex_direction: FlexDirection::Row,
+                gap: oxide_ui::kit::taffy::Size {
+                    width: LengthPercentage::length(1.0),
+                    height: LengthPercentage::length(1.0),
+                },
+                ..column(true)
+            })
+            .background(theme::BORDER),
+        );
+        tree.append(groups_box, editors.container);
         let center = split(
             tree,
             main,
-            editors.container,
+            groups_box,
             decks[1],
             SplitOptions {
                 min: 60.0,
@@ -434,6 +456,9 @@ impl Workbench {
         let mut wb = Self {
             root_dir,
             editors,
+            other_groups: Vec::new(),
+            groups_box,
+            primaries: std::collections::HashMap::new(),
             areas,
             status_left,
             status_right,
@@ -489,12 +514,11 @@ impl Workbench {
         let Some(waker) = self.waker.clone() else {
             return;
         };
-        let docs: Vec<(WidgetId, PathBuf)> = self
-            .editors
-            .docs
-            .iter()
-            .map(|d| (d.editor, d.path.clone()))
-            .collect();
+        self.follow_focus(tree);
+        // One registered view per file; other views (splits) are aliases.
+        let (docs, aliases) = self.primaries();
+        self.sync_views(tree, &aliases);
+        self.analysis.aliases = aliases;
         let active = self.editors.active().map(|d| d.editor);
         // Each document's change log is drained once per frame and shared
         // by the language server and the syntax layer.
@@ -616,12 +640,8 @@ impl Workbench {
         if let Some((path, _)) = &go_to {
             self.jump(tree, path, None);
         }
-        let open: Vec<(PathBuf, WidgetId)> = self
-            .editors
-            .docs
-            .iter()
-            .map(|d| (d.path.clone(), d.editor))
-            .collect();
+        let open: Vec<(PathBuf, WidgetId)> =
+            self.all_docs().into_iter().map(|(e, p)| (p, e)).collect();
         let open_editor = |p: &Path| open.iter().find(|(q, _)| q == p).map(|(_, e)| *e);
         match workspace_edit::apply(tree, &self.analysis, &self.root_dir, &open_editor, edit) {
             Ok((files, editors)) => {
@@ -726,12 +746,11 @@ impl Workbench {
         // A file's text: the open editor's if it's open (it may be newer
         // than the disk), else the disk's. Ropes clone in O(1).
         let open: Vec<(PathBuf, oxide_syntax::Rope)> = self
-            .editors
-            .docs
-            .iter()
-            .filter_map(|d| {
-                let e = tree.get_mut_quiet::<EditorView>(d.editor)?;
-                Some((d.path.clone(), e.buffer.rope().clone()))
+            .all_docs()
+            .into_iter()
+            .filter_map(|(editor, path)| {
+                let e = tree.get_mut_quiet::<EditorView>(editor)?;
+                Some((path, e.buffer.rope().clone()))
             })
             .collect();
         let text_of = |p: &Path| -> Option<String> {
@@ -784,12 +803,7 @@ impl Workbench {
                     self.show_usages_window(tree, editor, &name, &locations);
                     return;
                 }
-                let here = self
-                    .editors
-                    .docs
-                    .iter()
-                    .find(|d| d.editor == editor)
-                    .map(|d| d.path.clone());
+                let here = self.path_of(editor);
                 places.sort_by(|a, b| {
                     (Some(&a.path) != here.as_ref(), &a.path, a.line).cmp(&(
                         Some(&b.path) != here.as_ref(),
@@ -849,12 +863,7 @@ impl Workbench {
             self.notice = Some("No usages found".into());
             return;
         }
-        let here = self
-            .editors
-            .docs
-            .iter()
-            .find(|d| d.editor == editor)
-            .map(|d| d.path.clone());
+        let here = self.path_of(editor);
         found.sort_by(|a, b| {
             (Some(&a.path) != here.as_ref(), &a.path, a.line, a.start).cmp(&(
                 Some(&b.path) != here.as_ref(),
@@ -866,12 +875,11 @@ impl Workbench {
         found.dedup();
         // Open editors' text (it may be newer than the disk).
         let open: Vec<(PathBuf, String)> = self
-            .editors
-            .docs
-            .iter()
-            .filter_map(|d| {
-                let e = tree.get_mut_quiet::<EditorView>(d.editor)?;
-                Some((d.path.clone(), e.buffer.text()))
+            .all_docs()
+            .into_iter()
+            .filter_map(|(editor, path)| {
+                let e = tree.get_mut_quiet::<EditorView>(editor)?;
+                Some((path, e.buffer.text()))
             })
             .collect();
         let text_of = |p: &Path| match open.iter().find(|(q, _)| q == p) {
@@ -905,24 +913,218 @@ impl Workbench {
         start <= at && at <= end
     }
 
+    /// Save every modified document, in every group.
+    fn save_all(&mut self, tree: &mut WidgetTree) {
+        self.editors.save_all(tree);
+        for g in &mut self.other_groups {
+            g.save_all(tree);
+        }
+    }
+
+    /// Every open view, in every group: (editor, file).
+    pub fn all_docs(&self) -> Vec<(WidgetId, PathBuf)> {
+        std::iter::once(&self.editors)
+            .chain(&self.other_groups)
+            .flat_map(|g| g.docs.iter().map(|d| (d.editor, d.path.clone())))
+            .collect()
+    }
+
+    /// The file a view shows, in any group.
+    fn path_of(&self, editor: WidgetId) -> Option<PathBuf> {
+        std::iter::once(&self.editors)
+            .chain(&self.other_groups)
+            .flat_map(|g| &g.docs)
+            .find(|d| d.editor == editor)
+            .map(|d| d.path.clone())
+    }
+
+    /// Make other group `i` the current one.
+    fn switch_group(&mut self, i: usize) {
+        if i < self.other_groups.len() {
+            std::mem::swap(&mut self.editors, &mut self.other_groups[i]);
+        }
+    }
+
+    /// Follow the focus into another group (a click in its editor or tab
+    /// bar).
+    fn follow_focus(&mut self, tree: &mut WidgetTree) {
+        let Some(f) = tree.focused() else { return };
+        if tree.is_descendant_or_self(f, self.editors.container) {
+            return;
+        }
+        if let Some(i) = self
+            .other_groups
+            .iter()
+            .position(|g| tree.is_descendant_or_self(f, g.container))
+        {
+            self.switch_group(i);
+        }
+    }
+
+    /// The view each file is registered under (kept while it's open, so
+    /// servers aren't told it closed and reopened), and the other views'
+    /// aliases.
+    fn primaries(
+        &mut self,
+    ) -> (
+        Vec<(WidgetId, PathBuf)>,
+        std::collections::HashMap<WidgetId, WidgetId>,
+    ) {
+        let all = self.all_docs();
+        self.primaries
+            .retain(|path, e| all.iter().any(|(v, p)| v == e && p == path));
+        for (v, p) in &all {
+            self.primaries.entry(p.clone()).or_insert(*v);
+        }
+        let primaries = self
+            .primaries
+            .iter()
+            .map(|(p, e)| (*e, p.clone()))
+            .collect();
+        let aliases = all
+            .iter()
+            .filter_map(|(v, p)| {
+                let primary = self.primaries[p];
+                (primary != *v).then_some((*v, primary))
+            })
+            .collect();
+        (primaries, aliases)
+    }
+
+    /// Split: the current file again in a new group beside (`Row`) or
+    /// below (`Column`) the current one, as another view of the same
+    /// document. Splits run one way; a second direction is ignored for
+    /// now.
+    fn split_editor(&mut self, tree: &mut WidgetTree, direction: FlexDirection) -> bool {
+        let Some(d) = self.editors.active() else {
+            return false;
+        };
+        let (path, editor) = (d.path.clone(), d.editor);
+        if self.other_groups.is_empty()
+            && let Some(b) = tree.get_mut_quiet::<Panel>(self.groups_box)
+        {
+            b.style.flex_direction = direction;
+        }
+        let h = (self.highlighter_for)(&path);
+        let Some(view) = tree.get_mut_quiet::<EditorView>(editor).map(|e| {
+            let mut v = e.share(h);
+            v.scroll_y = e.scroll_y;
+            v
+        }) else {
+            return false;
+        };
+        let mut group = EditorArea::new(tree);
+        let at = tree
+            .children(self.groups_box)
+            .iter()
+            .position(|c| *c == self.editors.container)
+            .map_or(0, |i| i + 1);
+        tree.insert_at(self.groups_box, at, group.container);
+        group.add_view(tree, &path, view);
+        // The new group is current; the old one joins the others.
+        std::mem::swap(&mut self.editors, &mut group);
+        self.other_groups.push(group);
+        tree.set_needs_layout();
+        let f = tree.frame(self.groups_box);
+        tree.invalidate(f);
+        true
+    }
+
+    /// Close the current group (unsplit): its views close (saving first),
+    /// and the next group becomes current. A file still open elsewhere
+    /// stays open there.
+    fn unsplit(&mut self, tree: &mut WidgetTree) -> bool {
+        if self.other_groups.is_empty() {
+            return false;
+        }
+        while !self.editors.docs.is_empty() {
+            self.editors.close(tree, self.editors.docs.len() - 1);
+        }
+        self.remove_current_group(tree);
+        true
+    }
+
+    /// The current group is empty and others exist: remove it.
+    fn remove_current_group(&mut self, tree: &mut WidgetTree) {
+        let Some(next) = self.other_groups.pop() else {
+            return;
+        };
+        let old = std::mem::replace(&mut self.editors, next);
+        tree.remove(old.container);
+        tree.set_needs_layout();
+        let f = tree.frame(self.groups_box);
+        tree.invalidate(f);
+        if let Some(d) = self.editors.active() {
+            tree.set_focus(Some(d.editor));
+        }
+    }
+
+    /// Focus the next group (⌥⇥).
+    fn next_splitter(&mut self, tree: &mut WidgetTree) -> bool {
+        if self.other_groups.is_empty() {
+            return false;
+        }
+        // In the tree's order, after the current one.
+        let order: Vec<WidgetId> = tree.children(self.groups_box).to_vec();
+        let here = order.iter().position(|c| *c == self.editors.container);
+        let next = here.map_or(0, |i| (i + 1) % order.len());
+        if let Some(i) = self
+            .other_groups
+            .iter()
+            .position(|g| g.container == order[next])
+        {
+            self.switch_group(i);
+            if let Some(d) = self.editors.active() {
+                tree.set_focus(Some(d.editor));
+            }
+        }
+        true
+    }
+
+    /// Keep other views of each file in step with edits made in one
+    /// (a full repaint of a view whose text changed elsewhere), and their
+    /// colours with the syntax layer's.
+    fn sync_views(
+        &mut self,
+        tree: &mut WidgetTree,
+        aliases: &std::collections::HashMap<WidgetId, WidgetId>,
+    ) {
+        for v in aliases.keys().chain(aliases.values()) {
+            if let Some(e) = tree.get_mut_quiet::<EditorView>(*v) {
+                let mut rects = e.sync_shared();
+                rects.extend(e.restyle());
+                for r in rects {
+                    tree.invalidate(r);
+                }
+            }
+        }
+    }
+
     /// The project's state to remember (D-105).
     pub fn capture_state(&self, tree: &mut WidgetTree) -> state::Workspace {
-        let tabs = self
-            .editors
-            .docs
-            .iter()
-            .filter_map(|d| {
-                let e = tree.get_mut_quiet::<EditorView>(d.editor)?;
+        // Every group's tabs, each file once (splits themselves aren't
+        // remembered yet).
+        let mut seen = std::collections::HashSet::new();
+        let tabs: Vec<state::Tab> = self
+            .all_docs()
+            .into_iter()
+            .filter(|(_, path)| seen.insert(path.clone()))
+            .filter_map(|(editor, path)| {
+                let e = tree.get_mut_quiet::<EditorView>(editor)?;
                 Some(state::Tab {
-                    path: d.path.clone(),
+                    path,
                     caret: e.buffer.utf16_position(e.buffer.caret()),
                     scroll_y: e.scroll_y,
                 })
             })
             .collect();
+        let active = self
+            .editors
+            .active()
+            .and_then(|d| tabs.iter().position(|t| t.path == d.path));
         let mut ws = state::Workspace {
             tabs,
-            active: self.editors.selected,
+            active,
             ..Default::default()
         };
         for (a, area) in self.areas.iter().enumerate() {
@@ -1198,6 +1400,20 @@ impl Workbench {
     /// Open a file in a tab (or select its tab).
     pub fn open(&mut self, tree: &mut WidgetTree, path: &Path) -> std::io::Result<usize> {
         let h = (self.highlighter_for)(path);
+        // Open in another group but not this one: another view of the
+        // same document (never a second copy of the text).
+        if self.editors.position(path).is_none()
+            && let Some(other) = self
+                .other_groups
+                .iter()
+                .flat_map(|g| &g.docs)
+                .find(|d| d.path == path)
+                .map(|d| d.editor)
+            && let Some(view) = tree.get_mut_quiet::<EditorView>(other).map(|e| e.share(h))
+        {
+            return Ok(self.editors.add_view(tree, path, view));
+        }
+        let h = (self.highlighter_for)(path);
         self.editors.open(tree, path, h)
     }
 
@@ -1276,9 +1492,23 @@ impl Workbench {
             self.toggle_tool_window(tree, action);
             return true;
         }
-        if *action == CLOSE_TAB {
+        if *action == actions::SPLIT_RIGHT || *action == actions::SPLIT_DOWN {
+            let dir = if *action == actions::SPLIT_RIGHT {
+                FlexDirection::Row
+            } else {
+                FlexDirection::Column
+            };
+            return self.split_editor(tree, dir);
+        } else if *action == actions::UNSPLIT {
+            return self.unsplit(tree);
+        } else if *action == actions::NEXT_SPLITTER {
+            return self.next_splitter(tree);
+        } else if *action == CLOSE_TAB {
             if let Some(i) = self.editors.selected {
                 self.editors.close(tree, i);
+                if self.editors.docs.is_empty() {
+                    self.remove_current_group(tree);
+                }
             }
         } else if *action == NEXT_TAB {
             self.editors.cycle(tree, true);
@@ -1291,7 +1521,7 @@ impl Workbench {
                 }
             }
         } else if *action == actions::SAVE_ALL {
-            self.editors.save_all(tree);
+            self.save_all(tree);
         } else if *action == actions::PARAMETER_INFO {
             let Some(d) = self.editors.active() else {
                 return false;
@@ -1386,6 +1616,10 @@ impl WindowDelegate for Workbench {
             || (*action == actions::NAVIGATE_FORWARD && self.nav.can_go_forward())
             || ([CLOSE_TAB, NEXT_TAB, PREVIOUS_TAB].contains(action)
                 && !self.editors.docs.is_empty())
+            || ((*action == actions::SPLIT_RIGHT || *action == actions::SPLIT_DOWN)
+                && self.editors.active().is_some())
+            || ((*action == actions::UNSPLIT || *action == actions::NEXT_SPLITTER)
+                && !self.other_groups.is_empty())
     }
 
     fn will_draw(&mut self, tree: &mut WidgetTree, cx: &Cx) {
@@ -1404,16 +1638,37 @@ impl WindowDelegate for Workbench {
                 );
             }
         }
-        let requests: Vec<TabRequest> = self.editors.requests.borrow_mut().drain(..).collect();
-        for r in requests {
-            match r {
-                TabRequest::Select(i) => self.editors.select(tree, i),
-                TabRequest::Close(i) => self.editors.close(tree, i),
+        // Tab clicks, in any group: that group becomes current.
+        for g in 0..=self.other_groups.len() {
+            let group = if g == 0 {
+                &self.editors
+            } else {
+                &self.other_groups[g - 1]
+            };
+            let requests: Vec<TabRequest> = group.requests.borrow_mut().drain(..).collect();
+            if requests.is_empty() {
+                continue;
             }
+            if g > 0 {
+                self.switch_group(g - 1);
+            }
+            for r in requests {
+                match r {
+                    TabRequest::Select(i) => self.editors.select(tree, i),
+                    TabRequest::Close(i) => self.editors.close(tree, i),
+                }
+            }
+            if self.editors.docs.is_empty() {
+                self.remove_current_group(tree);
+            }
+            break;
         }
         self.run_analysis(tree);
         self.run_search(tree);
         self.editors.sync_modified(tree);
+        for g in &mut self.other_groups {
+            g.sync_modified(tree);
+        }
         self.sync_problems(tree);
         self.update_status(tree);
     }
@@ -1444,14 +1699,14 @@ impl WindowDelegate for Workbench {
     /// switching to a different application", on by default).
     fn window_focus_changed(&mut self, tree: &mut WidgetTree, focused: bool) {
         if !focused {
-            self.editors.save_all(tree);
+            self.save_all(tree);
             self.save_state(tree);
         }
     }
 
     /// ...and never loses edits on quit.
     fn will_exit(&mut self, tree: &mut WidgetTree) {
-        self.editors.save_all(tree);
+        self.save_all(tree);
         self.save_state(tree);
     }
 
@@ -1585,6 +1840,55 @@ mod tests {
         );
         assert_eq!(wb.editors.docs.len(), 2);
         assert_eq!(shown(&tree, &wb), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn splits_show_one_document_in_two_groups() {
+        let (mut tree, mut wb, dir) = bench();
+        wb.open(&mut tree, &dir.join("a.txt")).unwrap();
+        let left = wb.editors.docs[0].editor;
+        perform(&mut wb, &mut tree, &actions::SPLIT_RIGHT);
+        let right = wb.editors.docs[0].editor;
+        assert_ne!(left, right, "a new view, current");
+        assert_eq!(wb.other_groups.len(), 1);
+        assert_eq!(tree.children(wb.groups_box).len(), 2);
+        // One document: typing in one view shows in the other, and the
+        // language servers see one registered view plus an alias.
+        tree.get_mut::<EditorView>(right)
+            .unwrap()
+            .buffer
+            .insert("new ");
+        assert_eq!(
+            tree.get_mut::<EditorView>(left).unwrap().buffer.line(0),
+            "new alpha"
+        );
+        let (primaries, aliases) = wb.primaries();
+        assert_eq!(primaries.len(), 1);
+        assert_eq!(aliases.len(), 1);
+        // Opening the same file in the other group shows it there again,
+        // not a second copy.
+        perform(&mut wb, &mut tree, &actions::NEXT_SPLITTER);
+        assert!(wb.editors.contains(left));
+        // Opening another file there, then a third view of a.txt there
+        // re-selects the existing tab.
+        wb.open(&mut tree, &dir.join("b.txt")).unwrap();
+        wb.open(&mut tree, &dir.join("a.txt")).unwrap();
+        assert_eq!(wb.editors.docs.len(), 2);
+        // Closing the right group's only tab removes the group; the left
+        // view (and its edit) stays, saved once.
+        perform(&mut wb, &mut tree, &actions::NEXT_SPLITTER);
+        assert!(wb.editors.contains(right));
+        perform(&mut wb, &mut tree, &CLOSE_TAB);
+        assert!(wb.other_groups.is_empty());
+        assert!(wb.editors.contains(left));
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+            "new alpha\n"
+        );
+        assert!(!tree.get_mut::<EditorView>(left).unwrap().is_dirty());
+        // Unsplit needs a split.
+        assert!(!wb.validate_action(&actions::UNSPLIT));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

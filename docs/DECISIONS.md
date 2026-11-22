@@ -1640,6 +1640,25 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Migration:** mechanical. Scripts applied the compiler's own E0615 and E0308 fixes, then two borrow scopes and two read-only assignments by hand.
 - **Verified:** all existing `oxide-text` tests unchanged and passing; a new test of two views (shared text and undo, each caret following the other's edits, one change log, read-only shared); an editor test of a second view's sync and repaint; the full suite and verifiers; a headless app session through completion, ⌥Enter and undo with no borrow panic. **Next (step B):** the workbench serves several views per file (analysis, syntax, autosave), then splits (step C).
 
+### D-107 · Editor splits
+- **What:** Split Right / Split Down (Window menu, no default keys as in IntelliJ on macOS), Unsplit, Goto Next Splitter (⌥⇥). Groups sit in one row or column with 1 px borders and share it equally; a new group opens with another view of the current file (D-106), at the same scroll.
+- **How the rest of the IDE copes with several views of a file:**
+  - the workbench keeps a primary view per file for the language servers and the syntax layer, kept stable while it's open so a server isn't told the file closed and reopened;
+  - `Analysis::aliases` maps other views to it for requests, which still use the asking view's caret;
+  - diagnostics and inlay hints reach all views; `EditorView::share` copies the current ones;
+  - "saved" moved into the shared text, so every view and tab agrees on modified;
+  - each frame, views whose text changed elsewhere catch up and repaint, and restyle;
+  - an editor catching up at the start of an event repaints rather than dropping the change;
+  - "every open document" sites (text for Find Usages and hover links, workspace edits, Problems, state, save-all) cover every group.
+- **Why the current group stays `self.editors`:** about 60 call sites keep working unchanged; switching group swaps it in. Tab clicks in any group make that group current.
+- **Limits (revisit):** one direction of splitting; drag-resizing groups; moving tabs between groups; the split layout isn't remembered (D-105 keeps the tabs).
+- **Verified:**
+  - a workbench test: Split Right makes a second view; typing in it shows in the first; one primary plus one alias; opening the file in the other group re-selects its view; closing the right group's only tab removes the group; the edit is saved once and both views read clean;
+  - an editor test: a view made later gets the current hints;
+  - headless snapshots: Split Right with text typed in the right view showing in both, saved once; Split Down with hints in both; Next Splitter then Close Tab leaves one group;
+  - live with real keys: Split Right from the Window menu, typing in one view shows in both, ⌘Z undoes in both;
+  - clippy, tests, verifiers pixel-exact.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

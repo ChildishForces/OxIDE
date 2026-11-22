@@ -92,8 +92,6 @@ struct ViewState {
 pub struct EditorView {
     pub buffer: Buffer,
     pub path: Option<PathBuf>,
-    /// Buffer version last saved (or loaded).
-    saved_version: u64,
     diagnostics: Vec<EditorDiagnostic>,
     highlight: Highlighter,
     /// Styles for rows, pulled from `styles` when drawing (D-077),
@@ -225,7 +223,6 @@ impl EditorView {
         Self {
             buffer: Buffer::new(text),
             path,
-            saved_version: 0,
             diagnostics: Vec::new(),
             highlight,
             line_spans: HashMap::new(),
@@ -290,9 +287,20 @@ impl EditorView {
     pub fn share(&mut self, highlight: Highlighter) -> Self {
         let mut view = Self::new("", self.path.clone(), highlight);
         view.buffer = self.buffer.share();
-        view.saved_version = self.saved_version;
         view.styles = self.styles.clone();
         view.diagnostics = self.diagnostics.clone();
+        // The hints as they stand (fresh ones reach every view).
+        let len = self.buffer.len_chars();
+        let hints: Vec<Inlay> = self
+            .inlays
+            .iter()
+            .filter_map(|(id, i)| {
+                let m = self.buffer.marker(*id)?;
+                let at = if i.before_next { m.start } else { m.end }.min(len);
+                Some(Inlay { at, ..i.clone() })
+            })
+            .collect();
+        view.set_inlays(hints);
         view
     }
 
@@ -307,11 +315,6 @@ impl EditorView {
         } else {
             Vec::new()
         }
-    }
-
-    /// Another view saved the text: this one's clean too.
-    pub fn mark_saved(&mut self) {
-        self.saved_version = self.buffer.version();
     }
 
     /// Replace the inlay hints. Returns the rows to repaint (those whose
@@ -423,7 +426,7 @@ impl EditorView {
     }
 
     pub fn is_dirty(&self) -> bool {
-        self.buffer.version() != self.saved_version
+        self.buffer.is_modified()
     }
 
     pub fn diagnostics(&self) -> &[EditorDiagnostic] {
@@ -1021,7 +1024,7 @@ impl EditorView {
         };
         match std::fs::write(path, self.buffer.text()) {
             Ok(()) => {
-                self.saved_version = self.buffer.version();
+                self.buffer.mark_saved();
                 self.status = Some(format!("Saved {}", path.display()));
             }
             Err(e) => self.status = Some(format!("Save failed: {e}")),
@@ -1539,7 +1542,14 @@ impl Widget for EditorView {
 
     fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
         self.bounds = cx.bounds();
-        self.buffer.take_dirty();
+        // Text changed through another view since our last frame (or by
+        // an edit made for us): repaint it all before this event's own
+        // damage is worked out.
+        self.buffer.catch_up();
+        if self.buffer.take_dirty().is_some() {
+            self.line_spans.clear();
+            cx.set_needs_display();
+        }
         let before = self.state();
         let edited_line = before.caret_line;
         let handled = match event {
@@ -1693,7 +1703,14 @@ impl Widget for EditorView {
             return false; // the input method owns the keyboard
         }
         self.bounds = cx.bounds();
-        self.buffer.take_dirty();
+        // Text changed through another view since our last frame (or by
+        // an edit made for us): repaint it all before this event's own
+        // damage is worked out.
+        self.buffer.catch_up();
+        if self.buffer.take_dirty().is_some() {
+            self.line_spans.clear();
+            cx.set_needs_display();
+        }
         let before = self.state();
         let edited_line = before.caret_line;
         self.blink_epoch = Instant::now();
@@ -1839,9 +1856,18 @@ mod tests {
         assert_eq!(b.buffer.line(0), "// fn main() {}");
         assert_eq!(b.buffer.char_to_line_col(b.buffer.caret()), (1, 4));
         assert!(b.is_dirty());
-        a.mark_saved();
-        b.mark_saved();
-        assert!(!b.is_dirty());
+        // Hints present when the view was made come with it.
+        a.set_inlays(vec![Inlay {
+            at: 3,
+            label: ": u8".into(),
+            before_next: false,
+            pad_left: false,
+            pad_right: false,
+        }]);
+        let c = a.share(Box::new(|_| Vec::new()));
+        assert_eq!(c.inlays.len(), 1);
+        a.buffer.mark_saved();
+        assert!(!b.is_dirty(), "saved through the other view");
     }
 
     #[test]

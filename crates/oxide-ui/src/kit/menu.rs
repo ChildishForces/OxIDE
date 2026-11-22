@@ -171,6 +171,11 @@ impl MenuBar {
                         Sys(SystemItem::Minimize),
                         Sys(SystemItem::Zoom),
                         Sep,
+                        A(SPLIT_RIGHT),
+                        A(SPLIT_DOWN),
+                        A(UNSPLIT),
+                        A(NEXT_SPLITTER),
+                        Sep,
                         Sys(SystemItem::BringAllToFront),
                     ],
                 )

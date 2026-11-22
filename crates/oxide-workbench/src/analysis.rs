@@ -252,6 +252,9 @@ pub struct Analysis {
     pub rename_error: Option<String>,
     /// Bumped whenever diagnostics arrive (the Problems view follows it).
     pub diagnostics_generation: u64,
+    /// Other views of a document (splits, D-107) → the view it's
+    /// registered under. Set by the workbench each frame.
+    pub aliases: HashMap<WidgetId, WidgetId>,
 }
 
 /// Something to rename: editor, its chars, where it is (LSP), and the
@@ -301,6 +304,7 @@ impl Analysis {
             rename_edit: None,
             rename_error: None,
             diagnostics_generation: 0,
+            aliases: HashMap::new(),
         }
     }
 
@@ -429,7 +433,7 @@ impl Analysis {
         // Accepted items whose imports come with resolve.
         let queued: Vec<_> = self.completion.to_resolve.borrow_mut().drain(..).collect();
         for (editor, item, version, start) in queued {
-            if let Some(doc) = self.docs.get(&editor)
+            if let Some(doc) = self.docs.get(&self.primary(editor))
                 && let Some(c) = &self.servers[doc.server].client
             {
                 let id = c.resolve_completion(&item);
@@ -452,7 +456,7 @@ impl Analysis {
         if !typed {
             return;
         }
-        let Some(doc) = self.docs.get(&active) else {
+        let Some(doc) = self.docs.get(&self.primary(active)) else {
             return;
         };
         let Some(client) = &self.servers[doc.server].client else {
@@ -532,7 +536,7 @@ impl Analysis {
     /// (or implemented, or its type). Call after `sync`, so the server
     /// has the text on screen. False if no server serves the editor.
     pub fn goto(&mut self, tree: &mut WidgetTree, kind: Goto, editor: WidgetId) -> bool {
-        let Some(doc) = self.docs.get(&editor) else {
+        let Some(doc) = self.docs.get(&self.primary(editor)) else {
             return false;
         };
         let Some(c) = &self.servers[doc.server].client else {
@@ -563,7 +567,7 @@ impl Analysis {
         trigger: Option<char>,
         retrigger: bool,
     ) -> bool {
-        let Some(doc) = self.docs.get(&editor) else {
+        let Some(doc) = self.docs.get(&self.primary(editor)) else {
             return false;
         };
         let Some(c) = &self.servers[doc.server].client else {
@@ -587,7 +591,7 @@ impl Analysis {
     /// problems there as context. Call after the frame's sync. False if no
     /// server serves the editor.
     pub fn code_actions(&mut self, tree: &mut WidgetTree, editor: WidgetId) -> bool {
-        let Some(doc) = self.docs.get(&editor) else {
+        let Some(doc) = self.docs.get(&self.primary(editor)) else {
             return false;
         };
         let Some(c) = &self.servers[doc.server].client else {
@@ -622,7 +626,7 @@ impl Analysis {
     /// Ask what can be renamed at the caret (⇧F6). Call after the
     /// frame's sync. False if no server serves the editor.
     pub fn prepare_rename(&mut self, tree: &mut WidgetTree, editor: WidgetId) -> bool {
-        let Some(doc) = self.docs.get(&editor) else {
+        let Some(doc) = self.docs.get(&self.primary(editor)) else {
             return false;
         };
         let Some(c) = &self.servers[doc.server].client else {
@@ -640,7 +644,7 @@ impl Analysis {
     /// Rename what's at `at` (LSP) to `name`; the edits land in
     /// `rename_edit`, or the reason in `rename_error`.
     pub fn rename(&mut self, tree: &mut WidgetTree, editor: WidgetId, at: (u32, u32), name: &str) {
-        let Some(doc) = self.docs.get(&editor) else {
+        let Some(doc) = self.docs.get(&self.primary(editor)) else {
             return;
         };
         let Some(c) = &self.servers[doc.server].client else {
@@ -661,7 +665,7 @@ impl Analysis {
         editor: WidgetId,
         action: &CodeAction,
     ) {
-        let Some(doc) = self.docs.get(&editor) else {
+        let Some(doc) = self.docs.get(&self.primary(editor)) else {
             return;
         };
         let Some(c) = &self.servers[doc.server].client else {
@@ -690,22 +694,27 @@ impl Analysis {
         Some((editor, current))
     }
 
+    /// The view a document is registered under, for any view of it.
+    fn primary(&self, editor: WidgetId) -> WidgetId {
+        self.aliases.get(&editor).copied().unwrap_or(editor)
+    }
+
     /// The language (LSP language id) of the editor's document.
     pub fn language_of(&self, editor: WidgetId) -> Option<&str> {
-        let doc = self.docs.get(&editor)?;
+        let doc = self.docs.get(&self.primary(editor))?;
         Some(self.specs[self.servers[doc.server].spec].language_id)
     }
 
     /// The URI the editor's document has on its server.
     pub fn uri_of(&self, editor: WidgetId) -> Option<String> {
-        self.docs.get(&editor).map(|d| d.uri.clone())
+        self.docs.get(&self.primary(editor)).map(|d| d.uri.clone())
     }
 
     /// Where the symbol at `at` (line, UTF-16 column) of `uri` is defined,
     /// asking the server that serves `via` (any file it knows: a library
     /// source too). Returns a tag; the answer lands in `lookup_results`.
     pub fn lookup(&mut self, via: WidgetId, uri: &str, at: (u32, u32)) -> Option<u64> {
-        let server = self.docs.get(&via)?.server;
+        let server = self.docs.get(&self.primary(via))?.server;
         let c = self.servers[server].client.as_ref()?;
         let id = c.goto(Goto::Definition, uri, at);
         let tag = self.next_tag;
@@ -717,7 +726,7 @@ impl Analysis {
     /// Docs for char `at` in `editor` (hover, Quick Documentation); the
     /// answer lands in `hover_result`. False if no server serves it.
     pub fn hover(&mut self, tree: &mut WidgetTree, editor: WidgetId, at: usize) -> bool {
-        let Some(doc) = self.docs.get(&editor) else {
+        let Some(doc) = self.docs.get(&self.primary(editor)) else {
             return false;
         };
         let Some(c) = &self.servers[doc.server].client else {
@@ -739,7 +748,7 @@ impl Analysis {
     /// Does the word at char `at` in `editor` resolve (⌘-hover)? Asks
     /// for its definition; a hit lands in `probe_result`.
     pub fn probe(&mut self, tree: &mut WidgetTree, editor: WidgetId, at: usize) {
-        let Some(doc) = self.docs.get(&editor) else {
+        let Some(doc) = self.docs.get(&self.primary(editor)) else {
             return;
         };
         let Some(c) = &self.servers[doc.server].client else {
@@ -776,7 +785,8 @@ impl Analysis {
     /// request at a time per document.
     fn request_hints(&mut self, tree: &mut WidgetTree, active: Option<WidgetId>) {
         let Some(editor) = active else { return };
-        let Some(doc) = self.docs.get_mut(&editor) else {
+        let key = self.primary(editor);
+        let Some(doc) = self.docs.get_mut(&key) else {
             return;
         };
         let server = &self.servers[doc.server];
@@ -898,9 +908,23 @@ impl Analysis {
                         pad_left: h.padding_left,
                         pad_right: h.padding_right,
                     })
-                    .collect();
-                for r in e.set_inlays(inlays) {
+                    .collect::<Vec<_>>();
+                for r in e.set_inlays(inlays.clone()) {
                     tree.invalidate(r);
+                }
+                // Other views of the document (splits) show them too.
+                let others: Vec<WidgetId> = self
+                    .aliases
+                    .iter()
+                    .filter(|(_, p)| **p == id)
+                    .map(|(v, _)| *v)
+                    .collect();
+                for v in others {
+                    if let Some(e) = tree.get_mut_quiet::<EditorView>(v) {
+                        for r in e.set_inlays(inlays.clone()) {
+                            tree.invalidate(r);
+                        }
+                    }
                 }
             }
             LspEvent::SemanticTokens {
@@ -1000,9 +1024,22 @@ impl Analysis {
                             message: d.message.clone(),
                         }
                     })
-                    .collect();
-                for r in editor.set_diagnostics(converted) {
+                    .collect::<Vec<_>>();
+                for r in editor.set_diagnostics(converted.clone()) {
                     tree.invalidate(r);
+                }
+                let others: Vec<WidgetId> = self
+                    .aliases
+                    .iter()
+                    .filter(|(_, p)| **p == id)
+                    .map(|(v, _)| *v)
+                    .collect();
+                for v in others {
+                    if let Some(e) = tree.get_mut_quiet::<EditorView>(v) {
+                        for r in e.set_diagnostics(converted.clone()) {
+                            tree.invalidate(r);
+                        }
+                    }
                 }
             }
             LspEvent::Completion { id, items, ms } => {
@@ -1303,7 +1340,9 @@ impl Analysis {
 
     /// The language server's diagnostics for the editor's document.
     pub fn diagnostics_of(&self, editor: WidgetId) -> &[oxide_lsp::Diagnostic] {
-        self.docs.get(&editor).map_or(&[], |d| &d.diagnostics)
+        self.docs
+            .get(&self.primary(editor))
+            .map_or(&[], |d| &d.diagnostics)
     }
 
     /// How many problems a document shows (its squiggles).
