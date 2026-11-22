@@ -42,6 +42,8 @@ pub const FONT_SIZE: f32 = 13.0;
 const ERROR: Color = Color::hex(0xbc3f3c);
 const ERROR_STRIPE: Color = Color::hex(0x9e2927);
 const SCROLLBAR: Color = Color::rgba(1.0, 1.0, 1.0, 0.12);
+/// The scrollbar thumb stays this far from the track's top and bottom.
+const SCROLLBAR_PAD: f32 = 2.0;
 /// IntelliJ's default caret blink period.
 const BLINK: Duration = Duration::from_millis(500);
 /// Width of the scrollbar / error-stripe track on the right.
@@ -743,6 +745,14 @@ impl EditorView {
     /// everything it can show (the text plus the overscroll past its end),
     /// reaching the track's end at the last scroll position (D-135).
     fn thumb(&self, track: Rect) -> (f32, f32) {
+        // Clear of the track's ends by `SCROLLBAR_PAD`, as the kit's
+        // scroll views.
+        let track = Rect::new(
+            track.x,
+            track.y + SCROLLBAR_PAD,
+            track.w,
+            (track.h - 2.0 * SCROLLBAR_PAD).max(0.0),
+        );
         let max = self.max_scroll_y();
         let total = max + self.bounds.h;
         let h = (self.bounds.h / total * track.h).clamp(24.0_f32.min(track.h), track.h);
@@ -2339,14 +2349,14 @@ mod tests {
         let mut e = editor(&text);
         let track = e.track_rect();
         let (y, h) = e.thumb(track);
-        assert_eq!(y, track.y, "at the top");
+        assert_eq!(y, track.y + SCROLLBAR_PAD, "at the top, padded");
         assert!(h >= 24.0 && h < track.h);
         e.scroll_by(0.0, 1e9);
         assert_eq!(e.scroll_y, e.max_scroll_y(), "scrolled as far as it goes");
         let (y, h) = e.thumb(track);
         assert!(
-            (y + h - (track.y + track.h)).abs() < 0.01,
-            "ends with the track"
+            (y + h - (track.y + track.h - SCROLLBAR_PAD)).abs() < 0.01,
+            "ends with the track, padded"
         );
     }
 
