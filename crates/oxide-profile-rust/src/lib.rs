@@ -76,7 +76,7 @@ impl LanguageProfile for RustProfile {
             // rust-analyzer; syncing configures the sync task.
             settings: vec![
                 SettingDef::bool("cargo.check_on_save", "Check on save", PAGE, true)
-                    .help("Runs the check command after every save, autosaves included (D-125).")
+                    .help("Runs the check command after every save, autosaves included.")
                     .per_project(),
                 SettingDef::choice(
                     "cargo.check_command",
