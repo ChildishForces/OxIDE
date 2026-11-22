@@ -9,8 +9,6 @@
 
 use std::path::{Path, PathBuf};
 
-use oxide_ui::kit::taffy::{Dimension, LengthPercentageAuto, Style};
-use oxide_ui::kit::widgets::{Label, Panel};
 use oxide_ui::kit::{KitWindow, WidgetTree};
 use oxide_ui::tree::{FileTree, TreeView};
 use oxide_ui::{HostOptions, theme};
@@ -60,44 +58,6 @@ fn project_tool_window(root: PathBuf, excluded: Vec<String>) -> ToolWindow {
     }
 }
 
-fn problems_tool_window() -> ToolWindow {
-    ToolWindow {
-        id: "problems".into(),
-        title: "Problems".into(),
-        anchor: Anchor::Bottom,
-        stripe_label: "!".into(),
-        keys: Some("cmd+6".into()),
-        open: false,
-        content: Box::new(|tree: &mut WidgetTree, _| {
-            let panel = tree.add(Panel::new(Style {
-                flex_direction: oxide_ui::kit::taffy::FlexDirection::Column,
-                flex_grow: 1.0,
-                padding: oxide_ui::kit::taffy::Rect {
-                    left: oxide_ui::kit::taffy::LengthPercentage::length(12.0),
-                    right: oxide_ui::kit::taffy::LengthPercentage::length(12.0),
-                    top: oxide_ui::kit::taffy::LengthPercentage::length(8.0),
-                    bottom: oxide_ui::kit::taffy::LengthPercentage::length(8.0),
-                },
-                min_size: oxide_ui::kit::taffy::Size {
-                    width: LengthPercentageAuto::length(0.0),
-                    height: LengthPercentageAuto::length(0.0),
-                },
-                size: oxide_ui::kit::taffy::Size {
-                    width: Dimension::percent(1.0),
-                    height: Dimension::auto(),
-                },
-                ..Default::default()
-            }));
-            tree.add_child(
-                panel,
-                Label::new("No problems (diagnostics arrive with language profiles)")
-                    .color(theme::TEXT_MUTED),
-            );
-            panel
-        }),
-    }
-}
-
 fn main() {
     let mut args = std::env::args().skip(1);
     let mut paths = Vec::new();
@@ -120,10 +80,7 @@ fn main() {
         .chain(&contributions.excluded_dirs)
         .map(|s| s.to_string())
         .collect();
-    let mut tool_windows = vec![
-        project_tool_window(root.clone(), excluded.clone()),
-        problems_tool_window(),
-    ];
+    let mut tool_windows = vec![project_tool_window(root.clone(), excluded.clone())];
     tool_windows.extend(contributions.tool_windows);
     let highlighters = contributions.highlighters;
     let mut tree = WidgetTree::new();

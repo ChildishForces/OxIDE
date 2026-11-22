@@ -106,6 +106,10 @@ IntelliJ's in-place rename (`rename.rs`):
 - **Editing in place:** the name becomes editable where it stands: kit's `InlineEdit`, placed exactly over it (`Placement::At`) in the editor's font, selected so typing replaces it. Escape or a click elsewhere cancels.
 - **Enter** sends `textDocument/rename`. Its edits are applied like a code action's (`workspace_edit`, D-095): open files in their editor (one undo step each), others on disk. The status bar says how many files changed. The buffer isn't touched while you type, so occurrences don't update live (IntelliJ updates those in the same file).
 
+## Problems (D-104)
+
+The workbench's own **Problems** tool window (bottom, ⌘6; `problems.rs`) shows IntelliJ's "File" view. It lists the active file's errors and warnings from its language server: errors first, then by line, each with a severity mark, the message's first line and `:line:col`. Enter or a double-click goes there. It follows the active tab and every diagnostics update (`Analysis::diagnostics_generation`).
+
 ## Inlay hints (D-101)
 
 The active editor shows the server's inlay hints (`textDocument/inlayHint`): types after bindings and chains, parameter names before arguments. They're grey on a darker rounded background, as in IntelliJ.

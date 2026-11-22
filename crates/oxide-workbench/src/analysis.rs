@@ -250,6 +250,8 @@ pub struct Analysis {
     pub rename_edit: Option<oxide_lsp::WorkspaceEdit>,
     /// Why a rename couldn't start or finish (the server's words).
     pub rename_error: Option<String>,
+    /// Bumped whenever diagnostics arrive (the Problems view follows it).
+    pub diagnostics_generation: u64,
 }
 
 /// Something to rename: editor, its chars, where it is (LSP), and the
@@ -298,6 +300,7 @@ impl Analysis {
             renaming: None,
             rename_edit: None,
             rename_error: None,
+            diagnostics_generation: 0,
         }
     }
 
@@ -960,6 +963,7 @@ impl Analysis {
                 }
                 doc.pull = None;
                 doc.diagnostics = items.clone();
+                self.diagnostics_generation += 1;
                 let Some(editor) = tree.get_mut_quiet::<EditorView>(id) else {
                     return;
                 };
@@ -1288,6 +1292,11 @@ impl Analysis {
                 None => format!("{}: working…", s.name),
             })
             .collect()
+    }
+
+    /// The language server's diagnostics for the editor's document.
+    pub fn diagnostics_of(&self, editor: WidgetId) -> &[oxide_lsp::Diagnostic] {
+        self.docs.get(&editor).map_or(&[], |d| &d.diagnostics)
     }
 
     /// How many problems a document shows (its squiggles).

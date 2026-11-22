@@ -24,6 +24,7 @@ mod hover;
 mod intentions;
 mod navigation;
 mod params;
+mod problems;
 pub mod profile;
 mod rename;
 mod search;
@@ -201,6 +202,8 @@ pub struct Workbench {
     usages: usages::Usages,
     /// ⌥F7 asked for usages of this name: they go to the tool window.
     usages_for: Option<String>,
+    /// The Problems tool window (D-104).
+    problems: problems::Problems,
     /// A message for the status bar (e.g. nothing to go to), until the
     /// next action.
     notice: Option<String>,
@@ -355,7 +358,9 @@ impl Workbench {
         let handle = WorkbenchHandle::default();
         // The workbench's own tool windows, after the contributed ones.
         let usages = usages::Usages::default();
+        let problems = problems::Problems::default();
         let mut tool_windows = tool_windows;
+        tool_windows.push(problems.tool_window());
         tool_windows.push(usages.tool_window());
         let mut registered = Vec::new();
         let mut bottom_buttons = Vec::new();
@@ -447,6 +452,7 @@ impl Workbench {
             pending_rename: None,
             usages,
             usages_for: None,
+            problems,
             last_probe: None,
             hover: hover::Hover::default(),
             params: params::ParamInfo::default(),
@@ -531,6 +537,21 @@ impl Workbench {
         self.run_navigation(tree);
         self.run_intentions(tree);
         self.run_hover(tree, true);
+    }
+
+    /// Keep the Problems view on the active file's diagnostics.
+    fn sync_problems(&mut self, tree: &mut WidgetTree) {
+        let active = self.editors.active().map(|d| (d.editor, d.path.clone()));
+        let diags = active
+            .as_ref()
+            .map_or(&[][..], |(e, _)| self.analysis.diagnostics_of(*e));
+        self.problems.sync(
+            tree,
+            active.as_ref().map(|(_, p)| p.as_path()),
+            diags,
+            self.analysis.diagnostics_generation,
+            &self.root_dir,
+        );
     }
 
     /// ⌥Enter: list the actions that came back, and apply the chosen one
@@ -1284,6 +1305,7 @@ impl WindowDelegate for Workbench {
         self.run_analysis(tree);
         self.run_search(tree);
         self.editors.sync_modified(tree);
+        self.sync_problems(tree);
         self.update_status(tree);
     }
 

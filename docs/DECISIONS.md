@@ -1607,6 +1607,14 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - verifiers pixel-exact;
   - a 16× snapshot of `info` with the `i` the weight of `n` and `f`.
 
+### D-104 · The Problems tool window shows the active file's problems
+- **What:** the app's placeholder Problems panel is replaced by the workbench's own tool window. Like Find (D-099) it needs analysis data, which the app doesn't have. It shows IntelliJ's "File" tab:
+  - the active file's errors and warnings, errors first, then by line;
+  - each with the message's first line (rust-analyzer adds notes below it) and its position;
+  - Enter or a double-click to go there.
+- **Not yet:** IntelliJ's "Project Errors" tab. rust-analyzer only reports diagnostics for open files unless asked for the whole workspace, and `cargo check` output isn't parsed yet (milestone 3).
+- **Verified:** a unit test (order, hints left out, the empty state) and a headless snapshot (two syntax errors listed, matching the status bar's count).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
