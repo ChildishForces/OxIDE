@@ -43,6 +43,9 @@ icon!(tool_window_problems, "toolWindowProblems.svg");
 icon!(tool_window_find, "toolWindowFind.svg");
 icon!(tool_window_terminal, "toolWindowTerminal.svg");
 icon!(tool_window_run, "toolWindowRun.svg");
+// Tabs' close button, and as hovered (a 13 % circle behind it).
+icon!(close_small, "closeSmall.svg");
+icon!(close_small_hovered, "closeSmallHovered.svg");
 // The gutter's run marker (14×14, D-142).
 icon!(gutter_run, "gutterRun.svg");
 

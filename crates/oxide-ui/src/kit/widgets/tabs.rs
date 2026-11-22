@@ -444,23 +444,15 @@ impl Widget for TabBar {
             // Close button (hover/selected) or modified dot.
             let c = self.close_rect(i);
             if self.shows_close(i) {
-                if self.hover_close == Some(i) {
-                    cx.scene
-                        .quad(Quad::fill(c, Color::hex(0x5a5e60)).rounded(3.0));
-                }
-                let (cxm, cym) = (c.x + c.w / 2.0, c.y + c.h / 2.0);
-                let col = theme::UI_TEXT_SECONDARY;
-                // An × from two thin bars isn't possible without rotation;
-                // use the glyph, as the checkbox does.
-                let line = cx.text.shape_line("×", &[], col, &ui_style(14.0), scale);
-                cx.text.paint_line(
-                    cx.scene,
-                    &line,
-                    (
-                        cxm - line.width / scale / 2.0,
-                        cym - line.height / scale / 2.0,
-                    ),
-                );
+                // IntelliJ's `closeSmall` icon; hovered, its circled
+                // variant.
+                let icon = if self.hover_close == Some(i) {
+                    crate::icons::close_small_hovered()
+                } else {
+                    crate::icons::close_small()
+                };
+                let at = ((c.x * scale).round() / scale, (c.y * scale).round() / scale);
+                cx.text.paint_icon(cx.scene, icon, at, CLOSE, 1.0);
             } else if self.tabs[i].modified {
                 let d = 6.0;
                 cx.scene.quad(
