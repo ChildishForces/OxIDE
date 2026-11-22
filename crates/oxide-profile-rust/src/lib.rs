@@ -242,11 +242,25 @@ const RUST_SCOPES: &[&str] = &[
     "closure_expression",
 ];
 
+/// Symbols in breadcrumbs (D-143), with a suffix for each label.
+const RUST_SYMBOLS: &[(&str, &str)] = &[
+    ("mod_item", ""),
+    ("impl_item", ""),
+    ("trait_item", ""),
+    ("function_item", "()"),
+    ("function_signature_item", "()"),
+    ("struct_item", ""),
+    ("enum_item", ""),
+    ("union_item", ""),
+    ("macro_definition", "!"),
+];
+
 fn rust_grammar() -> Result<oxide_syntax::Grammar, String> {
     Ok(
         oxide_syntax::Grammar::new("Rust", tree_sitter_rust::LANGUAGE.into(), RUST_HIGHLIGHTS)?
             .with_injections(RUST_INJECTIONS)?
-            .with_scopes(RUST_SCOPES),
+            .with_scopes(RUST_SCOPES)
+            .with_symbols(RUST_SYMBOLS),
     )
 }
 
@@ -492,6 +506,32 @@ mod tests {
 mod highlight_tests {
     use super::*;
     use oxide_syntax::SyntaxDoc;
+
+    /// Breadcrumb symbols (D-143): named items by name (functions with
+    /// `()`), an `impl` by its header.
+    #[test]
+    fn symbols_around_a_position_for_breadcrumbs() {
+        let src = "mod api {\n    impl<T> Display for Thing<T> where T: Clone {\n        fn fmt(&self) {\n            let x = 1;\n        }\n    }\n}\n";
+        let rope = oxide_syntax::Rope::from_str(src);
+        let doc = SyntaxDoc::new(
+            std::sync::Arc::new(rust_grammar().unwrap()),
+            &oxide_syntax::Languages::none(),
+            &rope,
+        );
+        let at = src.find("x = 1").unwrap();
+        assert_eq!(
+            doc.symbols_at(&rope, at),
+            [
+                ("api".to_string(), 0),
+                ("impl<T> Display for Thing<T>".to_string(), 1),
+                ("fmt()".to_string(), 2)
+            ]
+        );
+        assert!(
+            doc.symbols_at(&rope, src.len()).is_empty(),
+            "outside everything"
+        );
+    }
 
     /// Sticky header scopes (D-141): the blocks around a line, outermost
     /// first, by their first and last lines; one-line blocks left out.

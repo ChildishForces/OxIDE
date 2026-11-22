@@ -259,6 +259,15 @@ impl DocSyntax {
         }
     }
 
+    /// The symbols around byte `at` for breadcrumbs (D-143): labels and
+    /// their lines, outermost first.
+    pub fn symbols_at(&self, rope: &Rope, at: usize) -> Vec<(String, usize)> {
+        match &self.tree {
+            Some(t) => crate::symbols_at(&self.grammar, t, rope, at),
+            None => Vec::new(),
+        }
+    }
+
     /// Whether a tree has arrived yet.
     pub fn ready(&self) -> bool {
         self.tree.is_some()

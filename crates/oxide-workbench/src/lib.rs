@@ -19,6 +19,7 @@
 
 mod analysis;
 mod background;
+mod breadcrumbs;
 mod completion;
 mod editors;
 mod find;
@@ -192,6 +193,9 @@ pub struct Workbench {
     primaries: std::collections::HashMap<PathBuf, WidgetId>,
     areas: [Area; 3],
     status_left: WidgetId,
+    /// The navigation bar in the status bar (D-143), and clicks on it.
+    crumbs: WidgetId,
+    crumb_clicks: Rc<RefCell<Vec<usize>>>,
     status_right: WidgetId,
     /// Set by a stripe button just before it sends its toggle action: a
     /// click hides a shown tool window even when it isn't focused.
@@ -463,6 +467,9 @@ impl Workbench {
             .background(theme::SHELL)
             .labeled("Status bar"),
         );
+        // Breadcrumbs (D-143); messages replace them while they show.
+        let crumb_clicks: Rc<RefCell<Vec<usize>>> = Rc::default();
+        let crumbs = tree.add_child(status, breadcrumbs::Breadcrumbs::new(crumb_clicks.clone()));
         let status_left = tree.add_child(
             status,
             Label::new("")
@@ -606,6 +613,8 @@ impl Workbench {
             primaries: std::collections::HashMap::new(),
             areas,
             status_left,
+            crumbs,
+            crumb_clicks,
             status_right,
             background,
             services,
@@ -1965,41 +1974,128 @@ impl Workbench {
         self.editors.open(tree, path, h)
     }
 
-    fn update_status(&mut self, tree: &mut WidgetTree) {
-        let left = match self.editors.active() {
-            Some(d) => {
-                let path = match d.path.strip_prefix(&self.root_dir) {
-                    Ok(rel) => rel.display().to_string(),
-                    // Outside the project: its last few parts are enough
-                    // (e.g. `axum-0.8.9/src/json.rs`).
-                    Err(_) => {
-                        let parts: Vec<_> = d.path.components().collect();
-                        let tail = &parts[parts.len().saturating_sub(3)..];
-                        let tail: PathBuf = tail.iter().collect();
-                        format!("…/{}", tail.display())
-                    }
-                };
-                let editor = tree.get_mut_quiet::<EditorView>(d.editor);
-                match editor {
-                    Some(e) => {
-                        let (l, c) = e.buffer.char_to_line_col(e.buffer.caret());
-                        let ro = if e.buffer.read_only() {
-                            "  ·  read-only"
-                        } else {
-                            ""
-                        };
-                        e.status
-                            .clone()
-                            .or_else(|| self.notice.clone())
-                            .unwrap_or_else(|| format!("{path}  ·  {}:{}{ro}", l + 1, c + 1))
-                    }
-                    None => path,
-                }
-            }
-            None => self.root_dir.display().to_string(),
+    /// The breadcrumbs for the active editor (D-143): the project and the
+    /// path to the file (with icons), then the symbols around the caret.
+    fn crumbs_now(&self, tree: &mut WidgetTree) -> Vec<breadcrumbs::Crumb> {
+        use breadcrumbs::Crumb;
+        let folder = |text: String| Crumb {
+            text,
+            icon: Some(oxide_ui::icons::folder().clone()),
+            line: None,
         };
-        set_label(tree, self.status_left, left);
+        let Some(d) = self.editors.active() else {
+            let name = self.root_dir.file_name().map_or_else(
+                || self.root_dir.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            );
+            return vec![folder(name)];
+        };
+        let mut out = Vec::new();
+        let parts: Vec<String> = match d.path.strip_prefix(&self.root_dir) {
+            Ok(rel) => {
+                out.push(folder(
+                    self.root_dir
+                        .file_name()
+                        .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
+                ));
+                rel.components()
+                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                    .collect()
+            }
+            // Outside the project: the last few parts are enough.
+            Err(_) => {
+                let all: Vec<String> = d
+                    .path
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                    .collect();
+                all[all.len().saturating_sub(3)..].to_vec()
+            }
+        };
+        let n = parts.len();
+        for (i, p) in parts.into_iter().enumerate() {
+            if i + 1 < n {
+                out.push(folder(p));
+            } else {
+                let icon = profile::file_icon(&self.editors.icons, &p)
+                    .unwrap_or_else(|| oxide_ui::icons::for_file(&p).clone());
+                out.push(Crumb {
+                    text: p,
+                    icon: Some(icon),
+                    line: None,
+                });
+            }
+        }
+        // Symbols from the document's syntax (its primary view's).
+        let primary = self.primaries.get(&d.path).copied().unwrap_or(d.editor);
+        if let Some(e) = tree.get_mut_quiet::<EditorView>(d.editor) {
+            let rope = e.buffer.rope().clone();
+            let at = rope.char_to_byte(e.buffer.caret().min(rope.len_chars()));
+            for (text, line) in self.syntax.symbols_at(primary, &rope, at) {
+                out.push(Crumb {
+                    text,
+                    icon: None,
+                    line: Some(line),
+                });
+            }
+        }
+        out
+    }
+
+    /// A breadcrumb clicked: a symbol's goes to its line.
+    fn run_crumbs(&mut self, tree: &mut WidgetTree) {
+        let clicks: Vec<usize> = self.crumb_clicks.borrow_mut().drain(..).collect();
+        for i in clicks {
+            let line = tree
+                .get_mut_quiet::<breadcrumbs::Breadcrumbs>(self.crumbs)
+                .and_then(|b| b.crumbs().get(i).and_then(|c| c.line));
+            if let (Some(line), Some(d)) = (line, self.editors.active()) {
+                let editor = d.editor;
+                if let Some(e) = tree.get_mut::<EditorView>(editor) {
+                    e.go_to(line as u32, 0);
+                }
+                tree.set_focus(Some(editor));
+            }
+        }
+    }
+
+    fn update_status(&mut self, tree: &mut WidgetTree) {
+        // Left: a message if there is one, else the breadcrumbs (D-143).
+        let mut position = None;
+        let message = match self.editors.active() {
+            Some(d) => match tree.get_mut_quiet::<EditorView>(d.editor) {
+                Some(e) => {
+                    let (l, c) = e.buffer.char_to_line_col(e.buffer.caret());
+                    let ro = if e.buffer.read_only() {
+                        "  ·  read-only"
+                    } else {
+                        ""
+                    };
+                    position = Some(format!("{}:{}{ro}", l + 1, c + 1));
+                    e.status.clone().or_else(|| self.notice.clone())
+                }
+                None => None,
+            },
+            None => self.notice.clone(),
+        };
+        let crumbs = self.crumbs_now(tree);
+        if let Some(b) = tree.get_mut_quiet::<breadcrumbs::Breadcrumbs>(self.crumbs)
+            && b.crumbs() != crumbs.as_slice()
+            && let Some(b) = tree.get_mut::<breadcrumbs::Breadcrumbs>(self.crumbs)
+        {
+            b.set_crumbs(crumbs);
+        }
+        let show_message = message.is_some();
+        if tree.is_hidden(self.crumbs) != show_message {
+            tree.set_hidden(self.crumbs, show_message);
+        }
+        if tree.is_hidden(self.status_left) == show_message {
+            tree.set_hidden(self.status_left, !show_message);
+        }
+        set_label(tree, self.status_left, message.unwrap_or_default());
         let mut segments: Vec<String> = Vec::new();
+        // The caret's line and column, at the right, as IntelliJ.
+        segments.extend(position);
         if let Some(d) = self.editors.active() {
             let n = Analysis::problems(tree, d.editor);
             if n > 0 {
@@ -2356,6 +2452,7 @@ impl WindowDelegate for Workbench {
         self.run_conflicts(tree);
         self.run_terminal(tree);
         self.run_runs(tree);
+        self.run_crumbs(tree);
         // The find bar searches the shown editor of the group it's in.
         if self.find.is_open() {
             let editor = self.editors.active().map(|d| d.editor);
@@ -2737,6 +2834,19 @@ mod tests {
         assert_eq!(wb.context_marker(&mut tree), Some(config.clone()));
         perform(&mut wb, &mut tree, &run::RUN_CONTEXT);
         assert_eq!(wb.run.last, Some(config));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Breadcrumbs (D-143): the project, folders and file, with icons.
+    #[test]
+    fn breadcrumbs_show_the_path_to_the_file() {
+        let (mut tree, mut wb, dir) = bench();
+        wb.open(&mut tree, &dir.join("a.txt")).unwrap();
+        let crumbs = wb.crumbs_now(&mut tree);
+        let texts: Vec<&str> = crumbs.iter().map(|c| c.text.as_str()).collect();
+        let root = dir.file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(texts, [root.as_str(), "a.txt"]);
+        assert!(crumbs.iter().all(|c| c.icon.is_some() && c.line.is_none()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

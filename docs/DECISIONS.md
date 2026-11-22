@@ -1990,6 +1990,13 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - all tests, clippy and the three verifiers.
 - **Not yet:** a run configurations editor (arguments, environment), Debug, a test tree with results (IntelliJ's test runner UI), pinned tabs, markers for files without a profile.
 
+### D-143 · Breadcrumbs in the status bar (user)
+- **What (Chris):** proper breadcrumbs, like IntelliJ's: not just the file but the symbol. The project, folders and file with icons, then the symbols around the caret (`router()`, `impl<T> Display for Thing<T>`, `fmt()`), with chevrons; clicking a symbol goes to it.
+- **Placement:** Chris said "bottom right". I followed IntelliJ's New UI, where the navigation bar is on the **left** of the status bar and the caret position on the right: `line:column` moved to the right segments. Easy to swap if Chris meant the right.
+- **Language-free:** symbol kinds and label suffixes come from the profile (`Grammar::with_symbols`); labels are the node's `name` field, else its header up to `{` (and before `where`), whitespace collapsed.
+- **Not yet like IntelliJ:** clicking a folder or file crumb does nothing (IntelliJ opens a popup of siblings); no symbol icons; long paths clip on the right rather than collapsing from the left.
+- **Verified:** a profile test (`api` › `impl<T> Display for Thing<T>` › `fmt()` for a position inside, nothing outside any item); a workbench test (path crumbs with icons); a headless snapshot (`axum-service › src › routes › todos.rs › router()`, `13:1` on the right); all tests, clippy and the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

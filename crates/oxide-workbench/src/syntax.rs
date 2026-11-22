@@ -244,6 +244,15 @@ impl Syntax {
 
     /// Highlights code blocks in documentation popups with the
     /// contributed grammars (by language name; `rust`, `markdown`, …).
+    /// The symbols around byte `at` in `editor`'s document (D-143).
+    pub fn symbols_at(&self, editor: WidgetId, rope: &Rope, at: usize) -> Vec<(String, usize)> {
+        self.docs
+            .get(&editor)
+            .and_then(|d| d.parse.as_ref())
+            .map(|(_, s)| s.borrow().symbols_at(rope, at))
+            .unwrap_or_default()
+    }
+
     pub fn code_styler(&self) -> oxide_ui::kit::widgets::CodeStyler {
         let languages = self.languages.clone();
         Rc::new(move |lang: &str, code: &str| {

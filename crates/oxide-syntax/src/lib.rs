@@ -33,6 +33,9 @@ pub struct Grammar {
     /// Node kinds that open a block worth a sticky header (D-141): a
     /// function, an impl, an `if`… Contributed by the profile.
     scope_kinds: Vec<&'static str>,
+    /// Node kinds that are symbols for breadcrumbs (D-143), each with a
+    /// suffix for its label (e.g. `()` after a function's name).
+    symbol_kinds: Vec<(&'static str, &'static str)>,
 }
 
 impl Grammar {
@@ -46,7 +49,15 @@ impl Grammar {
             highlights,
             injections: None,
             scope_kinds: Vec::new(),
+            symbol_kinds: Vec::new(),
         })
+    }
+
+    /// The node kinds that are symbols in breadcrumbs (D-143), with a
+    /// suffix for each label.
+    pub fn with_symbols(mut self, kinds: &[(&'static str, &'static str)]) -> Self {
+        self.symbol_kinds = kinds.to_vec();
+        self
     }
 
     /// The node kinds that open blocks for sticky headers (D-141).
@@ -172,7 +183,56 @@ pub(crate) fn scopes_at(
     out
 }
 
+/// The symbols around byte `at` (D-143), outermost first: each a label and
+/// the line it starts on. The label is the node's `name` field plus the
+/// grammar's suffix for its kind, else its first line up to `{` (an
+/// `impl`'s header), whitespace collapsed.
+pub(crate) fn symbols_at(
+    grammar: &Grammar,
+    tree: &Tree,
+    rope: &Rope,
+    at: usize,
+) -> Vec<(String, usize)> {
+    if grammar.symbol_kinds.is_empty() {
+        return Vec::new();
+    }
+    let at = at.min(rope.len_bytes());
+    let text = |a: usize, b: usize| {
+        rope.byte_slice(a.min(rope.len_bytes())..b.min(rope.len_bytes()))
+            .to_string()
+    };
+    let mut node = tree.root_node().descendant_for_byte_range(at, at);
+    let mut out = Vec::new();
+    while let Some(n) = node {
+        if let Some((_, suffix)) = grammar.symbol_kinds.iter().find(|(k, _)| *k == n.kind()) {
+            let label = match n.child_by_field_name("name") {
+                Some(name) => format!("{}{suffix}", text(name.start_byte(), name.end_byte())),
+                None => {
+                    let head = text(n.start_byte(), (n.start_byte() + 200).min(n.end_byte()));
+                    let head = head.split(['{', ';']).next().unwrap_or("");
+                    let head = head.split(" where").next().unwrap_or("");
+                    head.split_whitespace().collect::<Vec<_>>().join(" ")
+                }
+            };
+            if !label.is_empty() {
+                out.push((label, n.start_position().row));
+            }
+        }
+        node = n.parent();
+    }
+    out.reverse();
+    out
+}
+
 impl SyntaxDoc {
+    /// See [`symbols_at`].
+    pub fn symbols_at(&self, rope: &Rope, at: usize) -> Vec<(String, usize)> {
+        match &self.tree {
+            Some(t) => symbols_at(&self.grammar, t, rope, at),
+            None => Vec::new(),
+        }
+    }
+
     /// See [`scopes_at`].
     pub fn scopes_at(&self, rope: &Rope, line: usize) -> Vec<(usize, usize)> {
         match &self.tree {
