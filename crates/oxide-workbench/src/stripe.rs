@@ -16,6 +16,8 @@ pub struct StripeButton {
     title: String,
     action: Action,
     pub selected: bool,
+    /// Set before the action goes out, so the toggle knows it was a click.
+    clicked: Option<std::rc::Rc<std::cell::Cell<bool>>>,
 }
 
 impl StripeButton {
@@ -26,7 +28,13 @@ impl StripeButton {
             title: title.to_string(),
             action,
             selected: false,
+            clicked: None,
         }
+    }
+
+    pub fn on_click(mut self, flag: std::rc::Rc<std::cell::Cell<bool>>) -> Self {
+        self.clicked = Some(flag);
+        self
     }
 
     pub fn icon(mut self, icon: Option<Icon>) -> Self {
@@ -90,6 +98,9 @@ impl Widget for StripeButton {
                 true
             }
             Event::MouseDown { .. } => {
+                if let Some(c) = &self.clicked {
+                    c.set(true);
+                }
                 cx.dispatch_action(self.action.clone());
                 true
             }

@@ -182,6 +182,9 @@ pub struct Workbench {
     areas: [Area; 3],
     status_left: WidgetId,
     status_right: WidgetId,
+    /// Set by a stripe button just before it sends its toggle action: a
+    /// click hides a shown tool window even when it isn't focused.
+    stripe_clicked: Rc<std::cell::Cell<bool>>,
     /// The background tasks indicator and its popup (D-118).
     background: background::Background,
     /// Extra right-hand status text (e.g. a language server's state).
@@ -455,6 +458,7 @@ impl Workbench {
         tool_windows.push(problems.tool_window());
         tool_windows.push(usages.tool_window());
         let mut registered = Vec::new();
+        let stripe_clicked: Rc<std::cell::Cell<bool>> = Rc::default();
         let mut bottom_buttons = Vec::new();
         let mut to_open = Vec::new();
         for tw in tool_windows {
@@ -466,7 +470,8 @@ impl Workbench {
                 left_stripe
             };
             let button = StripeButton::new(&tw.stripe_label, &tw.title, action.clone())
-                .icon(tw.icon.clone());
+                .icon(tw.icon.clone())
+                .on_click(stripe_clicked.clone());
             let button = if tw.anchor == Anchor::Bottom {
                 let b = tree.add(button);
                 bottom_buttons.push(b);
@@ -535,6 +540,7 @@ impl Workbench {
             background,
             status_segments: Vec::new(),
             handle,
+            stripe_clicked,
             highlighter_for,
             registered,
             profile_actions: Vec::new(),
@@ -1589,8 +1595,11 @@ impl Workbench {
     }
 
     /// IntelliJ's tool-window toggle: show and focus it; if it's already
-    /// focused, hide it and go back to the editor.
+    /// focused, hide it and go back to the editor. A shown tool window
+    /// also hides when its stripe button is clicked, or when nothing in
+    /// it can take focus (e.g. Cargo's list), else it could never close.
     pub fn toggle_tool_window(&mut self, tree: &mut WidgetTree, action: &Action) {
+        let clicked = self.stripe_clicked.take();
         let Some((a, w)) = self.find_tool_window(action) else {
             return;
         };
@@ -1600,7 +1609,8 @@ impl Workbench {
         let focused_inside = tree
             .focused()
             .is_some_and(|f| tree.is_descendant_or_self(f, content));
-        if showing && focused_inside {
+        if showing && (focused_inside || clicked || Self::first_focusable(tree, content).is_none())
+        {
             self.hide_area(tree, a);
         } else {
             self.show_tool_window(tree, action, true);
@@ -2253,6 +2263,13 @@ mod tests {
         assert!(is_pane_visible(&mut tree, wb.areas[1].split));
         perform(&mut wb, &mut tree, &HIDE_ALL_TOOL_WINDOWS);
         assert!(!is_pane_visible(&mut tree, wb.areas[1].split));
+        // Shown but not focused: its stripe button hides it (the keys
+        // would focus it).
+        perform(&mut wb, &mut tree, &project);
+        tree.set_focus(Some(editor));
+        wb.stripe_clicked.set(true);
+        perform(&mut wb, &mut tree, &project);
+        assert!(!is_pane_visible(&mut tree, wb.areas[0].split));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

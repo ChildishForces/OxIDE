@@ -29,7 +29,7 @@ The IDE frame, built on `kit` (D-074). It never names a language: tool windows, 
   - if the tool window isn't shown, or is shown but not focused, the action shows it and focuses its first focusable widget;
   - if it's shown and focused, it hides the area and focuses the editor;
   - ⌘⇧F12 hides all.
-- **Stripes.** A button per tool window: left and right tool windows on their side's stripe, bottom ones at the foot of the left stripe (IntelliJ's new UI). An empty stripe is hidden. Buttons dispatch the toggle action. Each shows its tool window's icon at its own size, centred (IntelliJ's New UI stripe icons are 20×20: Project, Problems, Find from `oxide_ui::icons`; the Rust profile's Cargo icon is intellij-rust's 16×16 one, D-120).
+- **Stripes.** A button per tool window: left and right tool windows on their side's stripe, bottom ones at the foot of the left stripe (IntelliJ's new UI). An empty stripe is hidden. Buttons dispatch the toggle action; a click hides a shown tool window even when it isn't focused (keys focus it first), and a tool window with nothing focusable hides on any toggle (D-121). Each shows its tool window's icon at its own size, centred (IntelliJ's New UI stripe icons are 20×20: Project, Problems, Find from `oxide_ui::icons`; the Rust profile's Cargo icon is intellij-rust's 16×16 one, D-120).
 - **Editor area** (`EditorArea`):
   - a `TabBar` over one `EditorView` per document, with only the selected one shown, so each keeps its caret, scroll and undo;
   - opening a file that's already open selects its tab;

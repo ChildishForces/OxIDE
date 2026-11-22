@@ -1786,6 +1786,13 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - the Cargo tool window: intellij-rust's `icons/expui/toolWindow` (MIT), the icon its `plugin.xml` gave the Cargo tool window. It's only 16×16, so it's drawn at 16, centred (I haven't checked whether IntelliJ scales such icons up to 20).
 - **Verified:** a headless snapshot (all four buttons, with Cargo selected); all tests, clippy and the three verifiers.
 
+### D-121 · Tool windows that can't take focus close again; stripe clicks hide
+- **Bug (Chris):** the Cargo tool window couldn't be dismissed. The toggle followed IntelliJ's keyboard rule: a shown tool window that isn't focused gets focused, and only a focused one hides. Cargo's content (labels) has nothing focusable, so every toggle showed it again.
+- **Fix:**
+  - a shown tool window with nothing focusable hides on toggle;
+  - a click on a stripe button hides a shown tool window whether or not it's focused, as in IntelliJ (the button sets a flag the toggle reads). Keys and the menu keep the focus-first rule.
+- **Verified:** the toggle test now also covers a stripe click on an unfocused, shown tool window; a headless snapshot toggling Cargo twice leaves it closed; all tests, clippy and the three verifiers. There's no unit test for a tool window with nothing focusable (the test bench's tool windows hold text fields).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
