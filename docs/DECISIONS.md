@@ -1850,6 +1850,12 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - headless snapshots on a fresh fixture copy: the dialog over the dimmed window after another process changed `main.rs` while "zz" was typed; Tab and Enter loaded the external text (no "zz", no modified dot); `NOTES.md`'s tab closed when it was deleted (shown open before);
   - all tests, clippy and the three verifiers.
 
+### D-127 · Project-root detection through profiles
+- **What:** milestone 2's last item. Opening a file asks the profiles first (`LanguageProfile::project_root`, default none). The Rust profile answers with the file's Cargo workspace (`cargo_root`: the nearest manifest, or the one with `[workspace]` above it). Without an answer it falls back to the nearest `.git` folder, then the file's folder. A folder still opens as itself, as IntelliJ does.
+- **Why:** a Cargo project inside a bigger repository (OxIDE's fixtures, monorepos) used to open as the whole repository, so its tool windows and search covered everything around it. RustRover opens the Cargo project.
+- **Moved** from the app into `oxide_workbench::profile::project_root`, so it's tested (with a made-up marker-file profile; platform crates can't name Cargo).
+- **Verified:** a unit test (the profile's project, else the `.git` folder, else the file's folder; a folder is itself); a headless snapshot opening `src/routes/mod.rs` of a fixture copy nested in a folder with `.git` showed `axum-service` as the project (before: the outer folder); all tests, clippy.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

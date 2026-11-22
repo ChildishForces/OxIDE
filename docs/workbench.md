@@ -283,4 +283,4 @@ As in IntelliJ, nothing asks to be saved and nothing is lost. The workbench save
 cargo run --release -p oxide-app -- [DIR | FILE] [FILE…] [--snapshot out.png]
 ```
 
-The project root is the folder, or the nearest folder above the file with `.git`. Further files open in tabs. The Project view excludes `.git`, `target`, `node_modules` and `.idea`.
+The project root is the folder given; for a file, the project a profile says it belongs to (`LanguageProfile::project_root`; the Rust profile answers with its Cargo workspace), else the nearest folder above it with `.git`, else its folder (`profile::project_root`, D-127). Further files open in tabs. The Project view excludes `.git`, `target`, `node_modules` and `.idea`.

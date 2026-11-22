@@ -51,6 +51,11 @@ impl LanguageProfile for RustProfile {
         root.join("Cargo.toml").is_file()
     }
 
+    /// A file opens its Cargo workspace (RustRover does the same).
+    fn project_root(&self, file: &Path) -> Option<PathBuf> {
+        cargo_root(file)
+    }
+
     fn activate(&self, root: &Path) -> Contributions {
         let list: Rc<Cell<Option<WidgetId>>> = Rc::default();
         let slot = list.clone();

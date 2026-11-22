@@ -21,6 +21,32 @@ pub trait LanguageProfile {
     fn detect(&self, root: &Path) -> bool;
     /// Contributions for that project, made when the profile is activated.
     fn activate(&self, root: &Path) -> Contributions;
+    /// The project a file belongs to, if this profile can tell (e.g. its
+    /// build tool's workspace), for opening a single file (D-127).
+    fn project_root(&self, file: &Path) -> Option<PathBuf> {
+        let _ = file;
+        None
+    }
+}
+
+/// The project to open for `path`: a folder is itself; for a file, the
+/// first profile that knows its project, else the nearest folder above it
+/// with `.git`, else its folder (D-127).
+pub fn project_root(profiles: &[Box<dyn LanguageProfile>], path: &Path) -> PathBuf {
+    if path.is_dir() {
+        return path.to_path_buf();
+    }
+    if let Some(root) = profiles.iter().find_map(|p| p.project_root(path)) {
+        return root;
+    }
+    let mut dir = path.parent();
+    while let Some(d) = dir {
+        if d.join(".git").exists() {
+            return d.to_path_buf();
+        }
+        dir = d.parent();
+    }
+    path.parent().unwrap_or(Path::new(".")).to_path_buf()
 }
 
 /// File extensions (without the dot) and the highlighter for them.
@@ -203,4 +229,56 @@ pub fn highlighter_for(highlighters: &[HighlighterContribution], path: &Path) ->
             || Box::new(|_: &str| Vec::new()) as Highlighter,
             |(_, make)| make(),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A profile whose projects are folders holding `project.marker`.
+    struct Marker;
+    impl LanguageProfile for Marker {
+        fn id(&self) -> &'static str {
+            "marker"
+        }
+        fn name(&self) -> &'static str {
+            "Marker"
+        }
+        fn detect(&self, root: &Path) -> bool {
+            root.join("project.marker").is_file()
+        }
+        fn activate(&self, _: &Path) -> Contributions {
+            Contributions::default()
+        }
+        fn project_root(&self, file: &Path) -> Option<PathBuf> {
+            file.ancestors()
+                .skip(1)
+                .find(|d| d.join("project.marker").is_file())
+                .map(Path::to_path_buf)
+        }
+    }
+
+    #[test]
+    fn a_file_opens_its_profiles_project_else_the_git_folder() {
+        let tmp = std::env::temp_dir().join(format!("oxide-root-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let repo = tmp.join("repo");
+        let project = repo.join("tools/project");
+        std::fs::create_dir_all(project.join("src")).unwrap();
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(repo.join("docs")).unwrap();
+        std::fs::write(project.join("project.marker"), "").unwrap();
+        std::fs::write(project.join("src/a.txt"), "").unwrap();
+        std::fs::write(repo.join("docs/b.txt"), "").unwrap();
+        std::fs::write(tmp.join("loose.txt"), "").unwrap();
+        let profiles: Vec<Box<dyn LanguageProfile>> = vec![Box::new(Marker)];
+        assert_eq!(project_root(&profiles, &project.join("src/a.txt")), project);
+        assert_eq!(project_root(&profiles, &repo.join("docs/b.txt")), repo);
+        assert_eq!(project_root(&profiles, &tmp.join("loose.txt")), tmp);
+        assert_eq!(
+            project_root(&profiles, &project.join("src")),
+            project.join("src")
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

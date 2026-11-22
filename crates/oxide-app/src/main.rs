@@ -3,11 +3,12 @@
 //! ```text
 //! oxide [DIR | FILE] [FILE…] [--snapshot out.png]
 //! ```
-//! Opens a folder as the project, or a file inside its project (the
-//! nearest folder above it with `.git`, else its folder). Further files
-//! open in tabs.
+//! Opens a folder as the project, or a file inside its project (as a
+//! profile sees it, e.g. its Cargo workspace; else the nearest folder
+//! above it with `.git`, else its folder; D-127). Further files open in
+//! tabs.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use oxide_ui::kit::{KitWindow, WidgetTree};
 use oxide_ui::tree::{FileTree, TreeView};
@@ -18,22 +19,6 @@ use oxide_workbench::{Anchor, ToolWindow, Workbench};
 /// Installed Language Profiles (D-070). TypeScript is next.
 fn profiles() -> Vec<Box<dyn LanguageProfile>> {
     vec![Box::new(oxide_profile_rust::RustProfile)]
-}
-
-/// The project root for `path`: itself if a folder, else the nearest
-/// ancestor with `.git`, else the file's folder.
-fn project_root(path: &Path) -> PathBuf {
-    if path.is_dir() {
-        return path.to_path_buf();
-    }
-    let mut dir = path.parent();
-    while let Some(d) = dir {
-        if d.join(".git").exists() {
-            return d.to_path_buf();
-        }
-        dir = d.parent();
-    }
-    path.parent().unwrap_or(Path::new(".")).to_path_buf()
 }
 
 /// Folders left out of the project view and search whatever the profile;
@@ -86,7 +71,7 @@ fn main() {
         .first()
         .cloned()
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
-    let root = project_root(&start);
+    let root = profile::project_root(&profiles(), &start);
     // Profiles that fit this project contribute their features.
     let (active, contributions) = profile::activate(&profiles(), &root);
     let excluded: Vec<String> = EXCLUDED
