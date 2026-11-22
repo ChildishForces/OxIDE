@@ -95,6 +95,10 @@ fn main() {
     wb.set_excluded(excluded);
     wb.set_grammars(contributions.grammars);
     wb.profiles = active;
+    // Headless snapshots leave the remembered state alone, unless pointed
+    // at a state folder of their own.
+    wb.persist = snapshot.is_none() || std::env::var_os("OXIDE_STATE_DIR").is_some();
+    wb.restore_state(&mut tree);
     for file in paths.iter().filter(|p| p.is_file()) {
         if let Err(e) = wb.open(&mut tree, file) {
             eprintln!("can't open {}: {e}", file.display());

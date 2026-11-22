@@ -1615,6 +1615,17 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Not yet:** IntelliJ's "Project Errors" tab. rust-analyzer only reports diagnostics for open files unless asked for the whole workspace, and `cargo check` output isn't parsed yet (milestone 3).
 - **Verified:** a unit test (order, hints left out, the empty state) and a headless snapshot (two syntax errors listed, matching the status bar's count).
 
+### D-105 · Workspace state and recent projects saved to disk
+- **Chris chose** the app's data folder over an `.oxide/` folder in the project (nothing written into repos; the state doesn't follow a moved folder). He also chose what to remember: open tabs with carets, tool-window layout, recent projects. Window size and position were left out for now.
+- **What:**
+  - `workspace.json` per project, under a stable FNV-1a hash of its root, with the root stored inside to reject collisions: tabs (path, caret as line and UTF-16 column, scroll), the active tab, and per area the shown tool window's id and the pane's open size;
+  - `recent.json`, newest first, at most 20.
+
+  Both are JSON through `serde_json::Value`, so no new dependency. Written atomically, on quit and on switching apps, the same moments as autosave (D-076). Restored before command-line files open. Kit gains `pane_size` / `set_pane_size` for splits.
+- **Why JSON and not TOML:** these are machine-written state, not hand-edited settings, and `serde_json` was already in the workbench. User-facing settings (once there's a settings dialog) may want TOML; **revisit then.**
+- **Snapshots** neither load nor save unless `OXIDE_STATE_DIR` gives them their own folder (CLAUDE.md), so test runs can't change Chris's state.
+- **Verified:** unit tests (round trip, another folder's state rejected, junk ignored, recent list order without repeats); a two-run headless test (run 1 moves the caret to line 21 and opens Problems; run 2, given only the folder, reopens `main.rs` at 21:1 with Problems and Project open). **Not verified live.**
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

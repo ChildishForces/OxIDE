@@ -1,0 +1,243 @@
+//! What OxIDE remembers between launches (D-105), in the app's data
+//! folder, never in the project:
+//! - `projects/<hash>/workspace.json`: a project's open tabs (with each
+//!   caret and scroll position), the active tab, and the tool-window
+//!   layout (which is open in each area, and the areas' sizes);
+//! - `recent.json`: recently opened projects, newest first.
+//!
+//! Files are written whole to a temporary name and renamed into place, so
+//! a crash mid-write never leaves half a file. Anything unreadable is
+//! ignored (the IDE opens as if fresh).
+
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+
+/// How many recent projects to keep.
+const RECENT_MAX: usize = 20;
+
+/// The app's data folder: macOS `~/Library/Application Support/OxIDE`,
+/// Linux `$XDG_DATA_HOME/oxide` (or `~/.local/share/oxide`), Windows
+/// `%APPDATA%\OxIDE`. `OXIDE_STATE_DIR` overrides it (tests, snapshots).
+pub fn data_dir() -> Option<PathBuf> {
+    if let Some(d) = std::env::var_os("OXIDE_STATE_DIR") {
+        return Some(PathBuf::from(d));
+    }
+    platform_dir()
+}
+
+#[cfg(target_os = "macos")]
+fn platform_dir() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME")?;
+    Some(PathBuf::from(home).join("Library/Application Support/OxIDE"))
+}
+
+#[cfg(target_os = "windows")]
+fn platform_dir() -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("APPDATA")?).join("OxIDE"))
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn platform_dir() -> Option<PathBuf> {
+    match std::env::var_os("XDG_DATA_HOME") {
+        Some(d) if !d.is_empty() => Some(PathBuf::from(d).join("oxide")),
+        _ => Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/share/oxide")),
+    }
+}
+
+/// FNV-1a: a stable name for a project's folder (std's hasher may change
+/// between Rust releases).
+fn fnv(s: &str) -> u64 {
+    s.bytes().fold(0xcbf29ce484222325, |h, b| {
+        (h ^ b as u64).wrapping_mul(0x100000001b3)
+    })
+}
+
+fn workspace_file(dir: &Path, root: &Path) -> PathBuf {
+    dir.join("projects")
+        .join(format!("{:016x}", fnv(&root.to_string_lossy())))
+        .join("workspace.json")
+}
+
+/// Write `value` to `path` atomically.
+fn write(path: &Path, value: &Value) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_vec_pretty(value)?)?;
+    std::fs::rename(tmp, path)
+}
+
+fn read(path: &Path) -> Option<Value> {
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+}
+
+/// One open tab: its file and where you were in it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tab {
+    pub path: PathBuf,
+    /// The caret: line, UTF-16 column (an LSP position: survives
+    /// re-encoding and matches `go_to`).
+    pub caret: (u32, u32),
+    /// Vertical scroll, logical px.
+    pub scroll_y: f32,
+}
+
+/// A project's remembered state.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Workspace {
+    pub tabs: Vec<Tab>,
+    pub active: Option<usize>,
+    /// Per area (left, right, bottom): the tool window shown, if any.
+    pub shown: [Option<String>; 3],
+    /// Per area: the pane's size when open (logical px).
+    pub sizes: [Option<f32>; 3],
+}
+
+impl Workspace {
+    pub fn to_json(&self, root: &Path) -> Value {
+        json!({
+            "version": 1,
+            "root": root.to_string_lossy(),
+            "tabs": self.tabs.iter().map(|t| json!({
+                "path": t.path.to_string_lossy(),
+                "line": t.caret.0,
+                "column": t.caret.1,
+                "scroll_y": t.scroll_y,
+            })).collect::<Vec<_>>(),
+            "active": self.active,
+            "tool_windows": {
+                "shown": self.shown,
+                "sizes": self.sizes,
+            },
+        })
+    }
+
+    /// From saved JSON; `None` if it's for another folder (a hash
+    /// collision) or not ours.
+    pub fn from_json(v: &Value, root: &Path) -> Option<Self> {
+        if v["root"].as_str()? != root.to_string_lossy() {
+            return None;
+        }
+        let tabs = v["tabs"]
+            .as_array()?
+            .iter()
+            .filter_map(|t| {
+                Some(Tab {
+                    path: PathBuf::from(t["path"].as_str()?),
+                    caret: (t["line"].as_u64()? as u32, t["column"].as_u64()? as u32),
+                    scroll_y: t["scroll_y"].as_f64().unwrap_or(0.0) as f32,
+                })
+            })
+            .collect();
+        let tw = &v["tool_windows"];
+        let three = |key: &str| -> [Value; 3] {
+            let a = tw[key].as_array();
+            [0, 1, 2].map(|i| a.and_then(|a| a.get(i)).cloned().unwrap_or(Value::Null))
+        };
+        Some(Self {
+            tabs,
+            active: v["active"].as_u64().map(|a| a as usize),
+            shown: three("shown").map(|s| s.as_str().map(str::to_string)),
+            sizes: three("sizes").map(|s| s.as_f64().map(|f| f as f32)),
+        })
+    }
+
+    pub fn load(root: &Path) -> Option<Self> {
+        Self::from_json(&read(&workspace_file(&data_dir()?, root))?, root)
+    }
+
+    pub fn save(&self, root: &Path) -> std::io::Result<()> {
+        let Some(dir) = data_dir() else {
+            return Ok(());
+        };
+        write(&workspace_file(&dir, root), &self.to_json(root))
+    }
+}
+
+/// Recent projects, newest first.
+pub fn recent() -> Vec<PathBuf> {
+    data_dir()
+        .and_then(|d| read(&d.join("recent.json")))
+        .and_then(|v| {
+            v["projects"].as_array().map(|a| {
+                a.iter()
+                    .filter_map(|p| p.as_str().map(PathBuf::from))
+                    .collect()
+            })
+        })
+        .unwrap_or_default()
+}
+
+/// Put `root` first in the recent projects.
+pub fn opened(root: &Path) -> std::io::Result<()> {
+    let Some(dir) = data_dir() else {
+        return Ok(());
+    };
+    let mut list = recent();
+    list.retain(|p| p != root);
+    list.insert(0, root.to_path_buf());
+    list.truncate(RECENT_MAX);
+    let projects: Vec<String> = list.iter().map(|p| p.to_string_lossy().into()).collect();
+    write(
+        &dir.join("recent.json"),
+        &json!({ "version": 1, "projects": projects }),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workspace_round_trips_and_ignores_other_folders() {
+        let root = Path::new("/p/app");
+        let ws = Workspace {
+            tabs: vec![
+                Tab {
+                    path: PathBuf::from("/p/app/src/main.rs"),
+                    caret: (12, 4),
+                    scroll_y: 180.0,
+                },
+                Tab {
+                    path: PathBuf::from("/p/app/src/lib.rs"),
+                    caret: (0, 0),
+                    scroll_y: 0.0,
+                },
+            ],
+            active: Some(1),
+            shown: [Some("project".into()), None, Some("problems".into())],
+            sizes: [Some(300.0), None, Some(240.0)],
+        };
+        let v = ws.to_json(root);
+        assert_eq!(Workspace::from_json(&v, root), Some(ws));
+        assert_eq!(Workspace::from_json(&v, Path::new("/p/other")), None);
+        assert_eq!(Workspace::from_json(&json!({"junk": 1}), root), None);
+        assert_ne!(
+            workspace_file(Path::new("/d"), root),
+            workspace_file(Path::new("/d"), Path::new("/p/other"))
+        );
+    }
+
+    #[test]
+    fn recent_projects_newest_first_without_repeats() {
+        let dir = std::env::temp_dir().join(format!("oxide-state-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // SAFETY: tests in this module run on one thread at a time here;
+        // no other test reads OXIDE_STATE_DIR.
+        unsafe { std::env::set_var("OXIDE_STATE_DIR", &dir) };
+        opened(Path::new("/a")).unwrap();
+        opened(Path::new("/b")).unwrap();
+        opened(Path::new("/a")).unwrap();
+        assert_eq!(recent(), [PathBuf::from("/a"), PathBuf::from("/b")]);
+        let ws = Workspace {
+            active: Some(0),
+            ..Default::default()
+        };
+        ws.save(Path::new("/a")).unwrap();
+        assert_eq!(Workspace::load(Path::new("/a")), Some(ws));
+        unsafe { std::env::remove_var("OXIDE_STATE_DIR") };
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

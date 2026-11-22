@@ -383,6 +383,31 @@ pub fn set_pane_visible(tree: &mut WidgetTree, split: WidgetId, visible: bool, a
     }
 }
 
+/// The sized pane's size when open (logical px), shown or not: what to
+/// save and restore.
+pub fn pane_size(tree: &mut WidgetTree, split: WidgetId) -> Option<f32> {
+    let c = tree.get_mut_quiet::<SplitContainer>(split)?;
+    let now = c.size.get();
+    Some(if now > 0.0 && c.slide.is_none() {
+        now
+    } else {
+        c.open_size
+    })
+}
+
+/// Set the sized pane's size when open (a restored layout). A shown pane
+/// takes it at once.
+pub fn set_pane_size(tree: &mut WidgetTree, split: WidgetId, size: f32) {
+    let Some(c) = tree.get_mut_quiet::<SplitContainer>(split) else {
+        return;
+    };
+    c.open_size = size;
+    if c.size.get() > 0.0 && c.slide.is_none() {
+        c.size.set(size);
+    }
+    tree.set_needs_layout();
+}
+
 /// Whether the sized pane is shown (or sliding in).
 pub fn is_pane_visible(tree: &mut WidgetTree, split: WidgetId) -> bool {
     tree.get_mut_quiet::<SplitContainer>(split)

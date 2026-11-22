@@ -106,6 +106,13 @@ IntelliJ's in-place rename (`rename.rs`):
 - **Editing in place:** the name becomes editable where it stands: kit's `InlineEdit`, placed exactly over it (`Placement::At`) in the editor's font, selected so typing replaces it. Escape or a click elsewhere cancels.
 - **Enter** sends `textDocument/rename`. Its edits are applied like a code action's (`workspace_edit`, D-095): open files in their editor (one undo step each), others on disk. The status bar says how many files changed. The buffer isn't touched while you type, so occurrences don't update live (IntelliJ updates those in the same file).
 
+## Remembered state (D-105)
+
+`state.rs` keeps what OxIDE remembers in the app's data folder, never in the project: macOS `~/Library/Application Support/OxIDE`, Linux `$XDG_DATA_HOME/oxide`, Windows `%APPDATA%\OxIDE`, or `OXIDE_STATE_DIR`.
+- **`projects/<FNV hash of the root>/workspace.json`:** the open tabs with each caret (line, UTF-16 column) and scroll, the active tab, and per docking area the tool window shown and the pane's size. Saved on quit and when switching to another app (with autosave); restored at startup before files named on the command line open (they come on top). Files that no longer exist are skipped.
+- **`recent.json`:** projects opened, newest first, at most 20 (for a future Welcome screen / Open Recent).
+- Written atomically (temporary file, then rename); unreadable files are ignored.
+
 ## Problems (D-104)
 
 The workbench's own **Problems** tool window (bottom, ⌘6; `problems.rs`) shows IntelliJ's "File" view. It lists the active file's errors and warnings from its language server: errors first, then by line, each with a severity mark, the message's first line and `:line:col`. Enter or a double-click goes there. It follows the active tab and every diagnostics update (`Analysis::diagnostics_generation`).

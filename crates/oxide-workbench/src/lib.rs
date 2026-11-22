@@ -29,6 +29,7 @@ pub mod profile;
 mod rename;
 mod search;
 mod semantic;
+pub mod state;
 mod stripe;
 mod syntax;
 pub mod syntax_theme;
@@ -204,6 +205,9 @@ pub struct Workbench {
     usages_for: Option<String>,
     /// The Problems tool window (D-104).
     problems: problems::Problems,
+    /// Remember open tabs and the tool-window layout (D-105). Off for
+    /// headless snapshots unless `OXIDE_STATE_DIR` points elsewhere.
+    pub persist: bool,
     /// A message for the status bar (e.g. nothing to go to), until the
     /// next action.
     notice: Option<String>,
@@ -453,6 +457,7 @@ impl Workbench {
             usages,
             usages_for: None,
             problems,
+            persist: true,
             last_probe: None,
             hover: hover::Hover::default(),
             params: params::ParamInfo::default(),
@@ -897,6 +902,103 @@ impl Workbench {
         start <= at && at <= end
     }
 
+    /// The project's state to remember (D-105).
+    pub fn capture_state(&self, tree: &mut WidgetTree) -> state::Workspace {
+        let tabs = self
+            .editors
+            .docs
+            .iter()
+            .filter_map(|d| {
+                let e = tree.get_mut_quiet::<EditorView>(d.editor)?;
+                Some(state::Tab {
+                    path: d.path.clone(),
+                    caret: e.buffer.utf16_position(e.buffer.caret()),
+                    scroll_y: e.scroll_y,
+                })
+            })
+            .collect();
+        let mut ws = state::Workspace {
+            tabs,
+            active: self.editors.selected,
+            ..Default::default()
+        };
+        for (a, area) in self.areas.iter().enumerate() {
+            ws.shown[a] = area
+                .shown
+                .filter(|_| is_pane_visible(tree, area.split))
+                .and_then(|w| area.windows[w].0.as_str().strip_prefix("toolwindow."))
+                .map(str::to_string);
+            ws.sizes[a] = oxide_ui::kit::widgets::pane_size(tree, area.split);
+        }
+        ws
+    }
+
+    /// Reopen remembered tabs (where they still exist) and the tool-window
+    /// layout. Call before opening files asked for on the command line,
+    /// which then come on top.
+    pub fn restore_state(&mut self, tree: &mut WidgetTree) {
+        if !self.persist {
+            return;
+        }
+        let _ = state::opened(&self.root_dir);
+        let Some(ws) = state::Workspace::load(&self.root_dir) else {
+            return;
+        };
+        for t in &ws.tabs {
+            if !t.path.is_file() {
+                continue;
+            }
+            let Ok(i) = self.open(tree, &t.path) else {
+                continue;
+            };
+            let editor = self.editors.docs[i].editor;
+            let outside = !t.path.starts_with(&self.root_dir);
+            if let Some(e) = tree.get_mut_quiet::<EditorView>(editor) {
+                e.buffer.read_only |= outside;
+                let at = e.buffer.char_at_utf16(t.caret.0, t.caret.1);
+                e.buffer.set_caret(at, false);
+                e.scroll_y = t.scroll_y;
+            }
+        }
+        if let Some(i) = ws.active.and_then(|a| {
+            let path = &ws.tabs.get(a)?.path;
+            self.editors.position(path)
+        }) {
+            self.editors.select(tree, i);
+        }
+        for a in 0..3 {
+            if let Some(size) = ws.sizes[a] {
+                oxide_ui::kit::widgets::set_pane_size(tree, self.areas[a].split, size);
+            }
+            match &ws.shown[a] {
+                Some(id) => {
+                    let action = Action(format!("toolwindow.{id}").into());
+                    if self.find_tool_window(&action).is_some() {
+                        self.show_tool_window(tree, &action, false);
+                    }
+                }
+                None => {
+                    if self.areas[a].shown.is_some() {
+                        let area = &mut self.areas[a];
+                        if let Some(w) = area.shown.take() {
+                            Self::set_button_selected(tree, area.windows[w].2, false);
+                        }
+                        set_pane_visible(tree, area.split, false, false);
+                    }
+                }
+            }
+        }
+        self.focus_editor(tree);
+    }
+
+    fn save_state(&mut self, tree: &mut WidgetTree) {
+        if self.persist
+            && let Err(e) = self.capture_state(tree).save(&self.root_dir)
+        {
+            eprintln!("can't save the workspace state: {e}");
+        }
+    }
+
     /// Open `path` in a tab, focus it, and put the caret at an LSP position.
     /// Files outside the project (library sources) open read-only.
     fn open_and_focus(&mut self, tree: &mut WidgetTree, path: &Path, at: Option<(u32, u32)>) {
@@ -1336,12 +1438,14 @@ impl WindowDelegate for Workbench {
     fn window_focus_changed(&mut self, tree: &mut WidgetTree, focused: bool) {
         if !focused {
             self.editors.save_all(tree);
+            self.save_state(tree);
         }
     }
 
     /// ...and never loses edits on quit.
     fn will_exit(&mut self, tree: &mut WidgetTree) {
         self.editors.save_all(tree);
+        self.save_state(tree);
     }
 
     fn wake(&mut self, tree: &mut WidgetTree, _cx: &mut Cx) {
