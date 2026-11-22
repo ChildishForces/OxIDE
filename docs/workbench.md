@@ -122,7 +122,7 @@ On macOS the app asks the host for a transparent title bar (`HostOptions::transp
 
 ## Shell and islands (D-108)
 
-The window is a shell (`theme::SHELL`, #26282b) with the editor groups and the three tool-window areas on it as **islands**, all one darker colour (`theme::BG` = `PANEL` = `GUTTER`, #1b1c1e; popups are lighter, `theme::POPUP` #2b2d30, D-119): rounded panels (`ISLAND_RADIUS` 10, IntelliJ's `Island.arc` 20; D-134) with `ISLAND_GAP` (6 px) of shell between them and above. The tool-window stripes and the status bar sit on the shell, without borders. The stripes and the band under the title bar are equally thick (`RAIL`, 40 px: a stripe button and its padding; the band at least that, more only if the title bar needs it; D-133); the status bar is thinner, RustRover's 25 px (`STATUS_BAR`, D-148). Splits between islands are gaps, not lines; tool-window areas collapse and open on a spring.
+The window is a shell (`theme::SHELL`, #26282b) with the editor groups and the three tool-window areas on it as **islands**, all one darker colour (`theme::BG` = `PANEL` = `GUTTER`, #1b1c1e; popups are lighter, `theme::POPUP` #2b2d30, D-119): rounded panels (`ISLAND_RADIUS` 10, IntelliJ's `Island.arc` 20; D-134) with `ISLAND_GAP` (6 px) of shell between them and above. The tool-window stripes and the status bar sit on the shell, without borders. The stripes and the band under the title bar are equally thick (`RAIL`, 40 px: a stripe button and its padding; the band at least that, more only if the title bar needs it; D-133); the status bar is thinner, 27 px (RustRover's 25 plus a pixel above and below; `STATUS_BAR`, D-148, D-149). Splits between islands are gaps, not lines; tool-window areas collapse and open on a spring.
 
 ## Splits (D-106, D-107)
 
@@ -193,7 +193,7 @@ The right of the status bar is a row of segments (`status.rs`), IntelliJ's widge
 
 ## Minimap (D-147)
 
-Editors show a minimap between the text and the scrollbar (`EditorView::set_minimap`; View ▸ Minimap toggles it for every editor, remembered per project). Each line is drawn as blocks, 1 px per character and 2 px per line, in its syntax colours (runs of non-blank characters of one colour, at 65%), up to 98 columns. For a file taller than the editor the minimap scrolls with it, proportionally, so its last line arrives with the editor's last scroll position. A lighter slider covers the lines in view (brighter on hover and while dragged); dragging it scrolls, keeping it under the mouse, and a press elsewhere centres it there.
+Editors show a minimap between the text and the scrollbar, with a hairline on its left in the editor/tabs separator colour (D-149) (`EditorView::set_minimap`; View ▸ Minimap toggles it for every editor, remembered per project). Each line is drawn as blocks, 1 px per character and 2 px per line, in its syntax colours (runs of non-blank characters of one colour, at 65%), up to 98 columns. For a file taller than the editor the minimap scrolls with it, proportionally, so its last line arrives with the editor's last scroll position. A lighter slider covers the lines in view (brighter on hover and while dragged); dragging it scrolls, keeping it under the mouse, and a press elsewhere centres it there.
 
 - **Colours** are cached per line text (a line's colours follow its text) and pulled in batches of the lines not seen yet; a parse or semantic tokens landing clears the cache (`EditorView::styles_changed`).
 - **Damage:** the minimap is its own column (beside the track), repainted on scrolling and on edits; it never rides a blit.

@@ -909,6 +909,10 @@ impl EditorView {
     fn draw_minimap(&mut self, cx: &mut DrawCx) {
         let m = self.minimap_rect();
         cx.scene.quad(Quad::fill(m, theme::BG));
+        // A hairline on its left, the colour that separates the editor
+        // from its tabs (D-149).
+        cx.scene
+            .quad(Quad::fill(Rect::new(m.x, m.y, 1.0, m.h), theme::SHELL));
         let scroll = self.mini_scroll();
         let first = (scroll / MINI_LINE) as usize;
         let last = (((scroll + m.h) / MINI_LINE).ceil() as usize).min(self.buffer.line_count());

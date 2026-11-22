@@ -315,10 +315,10 @@ fn column(grow: bool) -> Style {
 /// (D-133): a stripe (a button and its padding) left and right, the
 /// status bar below, the title bar band above.
 const RAIL: f32 = stripe::SIZE + 2.0 * STRIPE_PAD;
-/// The status bar's height, under the islands: RustRover's 25 px, thinner
+/// The status bar's height, under the islands: RustRover's 25 px plus a pixel above and below (D-149), thinner
 /// than the side rails (D-148, Chris's choice; supersedes D-133 for the
 /// bottom edge).
-const STATUS_BAR: f32 = 25.0;
+const STATUS_BAR: f32 = 27.0;
 const STRIPE_PAD: f32 = 6.0;
 
 fn stripe_style() -> Style {

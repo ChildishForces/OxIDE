@@ -2046,6 +2046,9 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Also as RustRover:** middle folders have no icon; the project crumb has the module icon. Popups still show folder icons.
 - **Verified:** a snapshot's pixels (island to window edge 25 px; the pill 20 px); all tests, clippy and the three verifiers.
 
+### D-149 · Status bar 27 px; a hairline left of the minimap (user)
+- **What (Chris):** a pixel more above and below the status bar (25 → 27 px), and a hairline on the minimap's left edge, in `theme::SHELL` (the line between the editor and its tabs). The minimap stays on by default, and the breadcrumbs stay on the left (Chris: "perfect where it is"). Scrollbar dragging confirmed with a real mouse.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
