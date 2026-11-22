@@ -12,7 +12,7 @@ use crate::{FileStatus, StatusKind};
 /// Run `git args…` in `root`. `Ok` with its output (stdout then stderr)
 /// if it succeeded, else `Err` with its error output.
 pub fn git(root: &Path, args: &[&str]) -> Result<String, String> {
-    let out = Command::new("git")
+    let out = Command::new(git_path())
         // No colour codes or pager in what we show.
         .args(["-c", "color.ui=false", "--no-pager"])
         .args(args)
@@ -39,14 +39,34 @@ fn rel(root: &Path, p: &Path) -> String {
         .into_owned()
 }
 
+/// The `git` to run (the settings' Path to Git executable, D-160).
+static GIT: std::sync::RwLock<String> = std::sync::RwLock::new(String::new());
+
+/// Use `path` as `git` from now on (empty: `git` on the `PATH`).
+pub fn set_git_path(path: &str) {
+    if let Ok(mut g) = GIT.write() {
+        *g = path.to_string();
+    }
+}
+
+fn git_path() -> String {
+    GIT.read()
+        .ok()
+        .map(|g| g.clone())
+        .filter(|g| !g.trim().is_empty())
+        .unwrap_or_else(|| "git".into())
+}
+
 /// Commit `paths` (changes, additions and deletions) with `message`,
 /// whatever else is staged, as IntelliJ commits the files ticked. With
-/// `amend`, amend the last commit instead. Returns git's summary.
+/// `amend`, amend the last commit instead; with `signoff`, add a
+/// Signed-off-by line. Returns git's summary.
 pub fn commit(
     root: &Path,
     paths: &[PathBuf],
     message: &str,
     amend: bool,
+    signoff: bool,
 ) -> Result<String, String> {
     if paths.is_empty() && !amend {
         return Err("No files selected to commit".into());
@@ -76,6 +96,9 @@ pub fn commit(
     let mut args = vec!["commit", "-m", message];
     if amend {
         args.push("--amend");
+    }
+    if signoff {
+        args.push("--signoff");
     }
     if !rels.is_empty() {
         args.push("--");

@@ -22,9 +22,11 @@ use oxide_ui::kit::widgets::{Label, Panel, scroll_view};
 use oxide_ui::kit::{Action, WidgetId, WidgetTree};
 use oxide_ui::theme;
 use oxide_workbench::language::FileIcon;
+use oxide_workbench::language::ServerConfig;
 use oxide_workbench::profile::{
     BackgroundTask, Contributions, LanguageProfile, Runner, TaskProgress,
 };
+use oxide_workbench::settings::{SettingDef, Settings};
 
 /// A bundled icon (our own SVGs: parsing can't fail at run time).
 fn icon(svg: &[u8]) -> oxide_render::Icon {
@@ -69,10 +71,32 @@ impl LanguageProfile for RustProfile {
             }],
             // Clippy after every save, autosaves included (D-125, Chris's
             // choice); results are pushed per file.
-            server_settings: vec![(
-                "rust",
-                json!({ "checkOnSave": true, "check": { "command": "clippy" } }),
-            )],
+            server_settings: Vec::new(),
+            // The Cargo page in Settings (D-160): on-save checks configure
+            // rust-analyzer; syncing configures the sync task.
+            settings: vec![
+                SettingDef::bool("cargo.check_on_save", "Check on save", PAGE, true)
+                    .help("Runs the check command after every save, autosaves included (D-125).")
+                    .per_project(),
+                SettingDef::choice(
+                    "cargo.check_command",
+                    "Check command",
+                    PAGE,
+                    &[("clippy", "cargo clippy"), ("check", "cargo check")],
+                    "clippy",
+                )
+                .per_project(),
+                SettingDef::bool(
+                    "cargo.sync_on_change",
+                    "Sync when Cargo.toml changes",
+                    PAGE,
+                    true,
+                ),
+            ],
+            server_config: vec![ServerConfig {
+                language: "rust",
+                apply: configure,
+            }],
             // intellij-rust's New UI icons (MIT; see icons/README.md).
             file_icons: vec![
                 FileIcon {
@@ -186,7 +210,24 @@ pub fn parse_metadata(json: &str) -> Result<Vec<Package>, String> {
 type SyncResult = (Result<Vec<Package>, String>, f32);
 
 /// Runs `cargo metadata` off the UI thread and fills the Cargo tool window.
+/// The Cargo page in Settings (Languages & Frameworks).
+const PAGE: &str = "Languages & Frameworks/Rust/Cargo";
+
+/// The Cargo page's settings on rust-analyzer: checking on save (D-125,
+/// D-160).
+fn configure(s: &Settings, server: &mut oxide_workbench::language::LanguageServer) {
+    oxide_workbench::language::merge(
+        &mut server.settings,
+        &json!({
+            "checkOnSave": s.bool("cargo.check_on_save"),
+            "check": { "command": s.text("cargo.check_command") },
+        }),
+    );
+}
+
 struct CargoSync {
+    /// Sync again when a manifest changes (settings).
+    sync_on_change: bool,
     root: PathBuf,
     list: Rc<Cell<Option<WidgetId>>>,
     rx: Option<Receiver<SyncResult>>,
@@ -195,6 +236,7 @@ struct CargoSync {
 impl CargoSync {
     fn new(root: PathBuf, list: Rc<Cell<Option<WidgetId>>>) -> Self {
         Self {
+            sync_on_change: true,
             root,
             list,
             rx: None,
@@ -282,10 +324,15 @@ impl BackgroundTask for CargoSync {
 
     /// A manifest changed: sync again, as RustRover does by default for
     /// external changes. Not on `Cargo.lock`: `cargo metadata` writes it.
+    fn settings_changed(&mut self, settings: &Settings) {
+        self.sync_on_change = settings.bool("cargo.sync_on_change");
+    }
+
     fn files_changed(&mut self, paths: &[PathBuf], waker: &Waker) {
-        if paths
-            .iter()
-            .any(|p| p.file_name().is_some_and(|n| n == "Cargo.toml"))
+        if self.sync_on_change
+            && paths
+                .iter()
+                .any(|p| p.file_name().is_some_and(|n| n == "Cargo.toml"))
         {
             self.spawn(waker.clone());
         }
@@ -319,9 +366,16 @@ mod tests {
         let c = RustProfile.activate(&fixture);
         assert_eq!(c.tool_windows[0].anchor, Anchor::Right);
         assert_eq!(c.runners[0].language, oxide_lang_rust::Rust.id());
-        // Clippy on save, over the language's settings.
-        let mut servers = oxide_lang_rust::Rust.contributions().language_servers;
-        oxide_workbench::language::tune_servers(&mut servers, &c.server_settings);
+        // Clippy on save, from the settings' defaults, over the language's
+        // settings (D-160).
+        let lang = oxide_lang_rust::Rust.contributions();
+        let mut settings = oxide_workbench::settings::Settings::default();
+        settings.declare(c.settings.clone());
+        settings.declare(lang.settings);
+        let mut configs = c.server_config;
+        configs.extend(lang.server_config);
+        let servers =
+            oxide_workbench::language::configured(&lang.language_servers, &configs, &settings);
         assert_eq!(servers[0].settings["checkOnSave"], true);
         assert_eq!(servers[0].settings["check"]["command"], "clippy");
         assert_eq!(servers[0].settings["cachePriming"]["enable"], true);

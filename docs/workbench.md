@@ -213,6 +213,27 @@ Editors show a minimap between the text and the scrollbar, with a hairline on it
 - **Git operations** show in the background tasks indicator while they run, and their outcome in the status bar.
 - **Git menu:** Commit… (⌘K), Show Diff, Annotate with Git Blame, Branches…, Fetch, Pull, Push (⌘⇧K). Operations report git's last line (or its error) in the status bar, and status refreshes after each.
 
+## Settings (ADR 0008, D-159 to D-162)
+
+`settings.rs` holds them. A setting is declared once (`SettingDef`: dotted key, title, help, page, kind, default, whether a project may override it): the platform's in `settings::platform()`, languages' and profiles' through their contributions (`settings`, plus `server_config`: how settings configure a language server, applied over it in order by `language::configured`). Values come from the project's overrides (kept in its remembered state), else `settings.toml` in OxIDE's data folder, else the default. The file holds only what differs from the defaults, as nested tables, and keeps keys nothing declares; a watcher on it reloads it when edited by hand (a bad file keeps the values and says why in the status bar). Every change bumps a version; each frame, if it moved, `apply_settings` pushes the values out:
+
+| Key | What it does |
+|---|---|
+| `appearance.breadcrumbs` | breadcrumbs in the status bar |
+| `editor.font.size`, `editor.font.line_height` | the editor font and line height (every editor, diffs too; `EditorView::set_font`) |
+| `editor.minimap` | the minimap (View ▸ Minimap sets it) |
+| `editor.sticky_lines`, `editor.sticky_lines_max` | sticky lines, and how many |
+| `editor.caret_blink` | caret blinking |
+| `editor.inlay_hints` | asking for inlay hints at all |
+| `editor.indent.kind`, `.size`, `.detect` (per project) | a new file's indent, unless detection is on and the file shows its own |
+| `git.path` | the `git` run for writes |
+| `git.fetch_on_start`, `git.signoff` (per project) | fetch when the project opens; `--signoff` on commits |
+| `git.status_colors`, `git.change_markers` | file name colours; gutter change markers |
+| `rust.server.path`, `rust.inlay.*` (Rust language) | rust-analyzer's executable and hint kinds |
+| `cargo.check_on_save`, `cargo.check_command` (per project), `cargo.sync_on_change` (Cargo profile) | Clippy or check on save; syncing on manifest changes |
+
+A changed server command or server settings restarts that server (`Analysis::reconfigure`). Profiles' background tasks hear `settings_changed`.
+
 ## Mouse cursor in the editor
 
 Dragging the scrollbar's thumb scrolls (it follows the mouse from where it was grabbed); a press elsewhere in the track centres the thumb there (D-146).

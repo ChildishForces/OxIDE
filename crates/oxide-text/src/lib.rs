@@ -18,7 +18,8 @@ use ropey::Rope;
 
 mod format;
 pub use format::{
-    DecodeError, Encoding, FileFormat, Indent, LineEnding, decode, detect_indent, encode, read_text,
+    DecodeError, Encoding, FileFormat, Indent, LineEnding, decode, detect_indent, detected_indent,
+    encode, read_text,
 };
 
 /// The default indent width (spaces), when a file doesn't show its own.

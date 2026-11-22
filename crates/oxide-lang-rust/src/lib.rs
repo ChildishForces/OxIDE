@@ -19,8 +19,9 @@ use std::path::{Path, PathBuf};
 use oxide_editor::Highlighter;
 use oxide_workbench::language::{
     FileIcon, GrammarContribution, Language, LanguageContributions, LanguageServer,
-    RunnablesContribution, SymbolIcons, standard_semantic_capture,
+    RunnablesContribution, ServerConfig, SymbolIcons, standard_semantic_capture,
 };
+use oxide_workbench::settings::{SettingDef, Settings};
 use serde_json::json;
 
 pub struct Rust;
@@ -80,8 +81,44 @@ impl Language for Rust {
                 grammar: "Rust",
                 icon: symbol_icon,
             }],
+            // Its settings page (D-160).
+            settings: vec![
+                SettingDef::text(
+                    "rust.server.path",
+                    "rust-analyzer executable",
+                    PAGE,
+                    "rust-analyzer",
+                )
+                .help("A name on the PATH or a full path; the server restarts when it changes."),
+                SettingDef::bool("rust.inlay.types", "Type hints", PAGE, true),
+                SettingDef::bool("rust.inlay.parameters", "Parameter name hints", PAGE, true),
+                SettingDef::bool("rust.inlay.chaining", "Method chain hints", PAGE, true),
+            ],
+            server_config: vec![ServerConfig {
+                language: "rust",
+                apply: configure,
+            }],
         }
     }
+}
+
+/// The Rust page in Settings (Languages & Frameworks).
+const PAGE: &str = "Languages & Frameworks/Rust";
+
+/// The Rust page's settings on rust-analyzer (D-160).
+fn configure(s: &Settings, server: &mut LanguageServer) {
+    let path = s.text("rust.server.path");
+    if !path.trim().is_empty() {
+        server.command = path;
+    }
+    oxide_workbench::language::merge(
+        &mut server.settings,
+        &json!({ "inlayHints": {
+            "typeHints": { "enable": s.bool("rust.inlay.types") },
+            "parameterHints": { "enable": s.bool("rust.inlay.parameters") },
+            "chainingHints": { "enable": s.bool("rust.inlay.chaining") },
+        } }),
+    );
 }
 
 /// The workspace rust-analyzer loads for `file`: the outermost directory

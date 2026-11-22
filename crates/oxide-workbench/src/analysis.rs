@@ -234,6 +234,8 @@ type PendingCompletion = (usize, RequestId, WidgetId, usize, usize, u64);
 
 pub struct Analysis {
     specs: Vec<LanguageServer>,
+    /// Ask for inlay hints (the editor's setting, D-160).
+    pub inlay_hints: bool,
     /// Files outside it are served by an existing server (D-082).
     pub project_root: Option<PathBuf>,
     servers: Vec<Server>,
@@ -326,6 +328,7 @@ impl Analysis {
     pub fn new(specs: Vec<LanguageServer>) -> Self {
         Self {
             specs,
+            inlay_hints: true,
             project_root: None,
             servers: Vec::new(),
             docs: HashMap::new(),
@@ -980,6 +983,9 @@ impl Analysis {
     /// side), when what's shown is for older text or other lines. One
     /// request at a time per document.
     fn request_hints(&mut self, tree: &mut WidgetTree, active: Option<WidgetId>) {
+        if !self.inlay_hints {
+            return;
+        }
         let Some(editor) = active else { return };
         let key = self.primary(editor);
         let Some(doc) = self.docs.get_mut(&key) else {
@@ -1610,6 +1616,29 @@ impl Analysis {
                 }
             })
             .collect()
+    }
+
+    /// New server specs (settings changed them, D-160): servers whose
+    /// command or settings changed restart with the new ones.
+    pub fn reconfigure(&mut self, specs: Vec<LanguageServer>, waker: Option<&Waker>) {
+        let changed: Vec<usize> = (0..self.specs.len().min(specs.len()))
+            .filter(|&i| {
+                self.specs[i].command != specs[i].command
+                    || self.specs[i].settings != specs[i].settings
+            })
+            .collect();
+        self.specs = specs;
+        let Some(w) = waker else { return };
+        let restart: Vec<usize> = self
+            .servers
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| changed.contains(&s.spec))
+            .map(|(i, _)| i)
+            .collect();
+        for i in restart {
+            self.restart(i, w);
+        }
     }
 
     /// Stop server `i` and start it again (D-123): its documents are

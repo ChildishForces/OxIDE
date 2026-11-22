@@ -1,0 +1,693 @@
+//! Settings (ADR 0008, D-159/D-160): declared once, stored in a readable
+//! `settings.toml` (global) and the project's remembered state (project
+//! overrides), read typed, and applied when they change.
+//!
+//! - **Declared:** a [`SettingDef`] per setting: its key (`editor.minimap`,
+//!   the file's dotted path), title, help, page in the Settings dialog,
+//!   kind and default, and whether a project may override it. The
+//!   platform declares its own ([`platform`]); languages and profiles add
+//!   theirs through their contributions.
+//! - **Stored:** only values that differ from the default, as nested TOML
+//!   tables (`[editor]` `minimap = false`). The file may be edited by hand:
+//!   it's reloaded when it changes on disk ([`Settings::reload_if_changed`]).
+//! - **Read:** a project value wins over the global one, which wins over
+//!   the default. [`Settings::version`] changes with every change, so
+//!   consumers apply settings when it moves.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use serde_json::Value;
+
+/// What kind of value a setting holds (and how the dialog edits it).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Kind {
+    Bool,
+    Int {
+        min: i64,
+        max: i64,
+    },
+    Text,
+    /// One of these (value, label).
+    Choice(Vec<(&'static str, &'static str)>),
+}
+
+/// A setting, as declared by the platform, a language or a profile.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SettingDef {
+    /// The file's dotted path, e.g. `editor.minimap`.
+    pub key: &'static str,
+    pub title: &'static str,
+    /// A sentence under it in the dialog (may be empty).
+    pub help: &'static str,
+    /// Its page: a path in the dialog's tree, e.g. `Editor/General`.
+    pub page: &'static str,
+    pub kind: Kind,
+    pub default: Value,
+    /// A project may override it (indent, checks…).
+    pub project: bool,
+}
+
+impl SettingDef {
+    pub fn bool(key: &'static str, title: &'static str, page: &'static str, default: bool) -> Self {
+        Self {
+            key,
+            title,
+            help: "",
+            page,
+            kind: Kind::Bool,
+            default: Value::Bool(default),
+            project: false,
+        }
+    }
+
+    pub fn int(
+        key: &'static str,
+        title: &'static str,
+        page: &'static str,
+        default: i64,
+        min: i64,
+        max: i64,
+    ) -> Self {
+        Self {
+            key,
+            title,
+            help: "",
+            page,
+            kind: Kind::Int { min, max },
+            default: Value::from(default),
+            project: false,
+        }
+    }
+
+    pub fn text(key: &'static str, title: &'static str, page: &'static str, default: &str) -> Self {
+        Self {
+            key,
+            title,
+            help: "",
+            page,
+            kind: Kind::Text,
+            default: Value::from(default),
+            project: false,
+        }
+    }
+
+    pub fn choice(
+        key: &'static str,
+        title: &'static str,
+        page: &'static str,
+        options: &[(&'static str, &'static str)],
+        default: &'static str,
+    ) -> Self {
+        Self {
+            key,
+            title,
+            help: "",
+            page,
+            kind: Kind::Choice(options.to_vec()),
+            default: Value::from(default),
+            project: false,
+        }
+    }
+
+    pub fn help(mut self, help: &'static str) -> Self {
+        self.help = help;
+        self
+    }
+
+    /// A project may override it.
+    pub fn per_project(mut self) -> Self {
+        self.project = true;
+        self
+    }
+
+    /// `v` made valid for this setting: the right type, clamped, one of
+    /// the choices; else `None`.
+    pub fn check(&self, v: &Value) -> Option<Value> {
+        match (&self.kind, v) {
+            (Kind::Bool, Value::Bool(_)) => Some(v.clone()),
+            (Kind::Int { min, max }, Value::Number(n)) => {
+                Some(Value::from(n.as_i64()?.clamp(*min, *max)))
+            }
+            (Kind::Text, Value::String(_)) => Some(v.clone()),
+            (Kind::Choice(opts), Value::String(s)) => {
+                opts.iter().any(|(o, _)| o == s).then(|| v.clone())
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Where a value comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    Global,
+    Project,
+}
+
+pub struct Settings {
+    defs: Vec<SettingDef>,
+    global: BTreeMap<String, Value>,
+    project: BTreeMap<String, Value>,
+    /// The global file, and its modification time when last read or
+    /// written.
+    file: Option<PathBuf>,
+    stamp: Option<SystemTime>,
+    version: u64,
+    /// Keys in the file that nothing declares (kept, so a newer setting
+    /// survives an older OxIDE writing the file).
+    unknown: BTreeMap<String, Value>,
+    /// The last error reading the file, to show once.
+    pub error: Option<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self::new(platform())
+    }
+}
+
+/// `table` flattened to dotted keys (`[editor] minimap` → `editor.minimap`).
+fn flatten(prefix: &str, v: &Value, out: &mut BTreeMap<String, Value>) {
+    match v {
+        Value::Object(map) => {
+            for (k, v) in map {
+                let key = if prefix.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{prefix}.{k}")
+                };
+                flatten(&key, v, out);
+            }
+        }
+        _ => {
+            out.insert(prefix.to_string(), v.clone());
+        }
+    }
+}
+
+/// Dotted keys back to nested tables.
+fn nest(values: &BTreeMap<String, Value>) -> Value {
+    let mut root = serde_json::Map::new();
+    for (k, v) in values {
+        let mut parts: Vec<&str> = k.split('.').collect();
+        let last = parts.pop().unwrap_or("");
+        let mut table = &mut root;
+        for p in parts {
+            let entry = table
+                .entry(p.to_string())
+                .or_insert_with(|| Value::Object(Default::default()));
+            if !entry.is_object() {
+                *entry = Value::Object(Default::default());
+            }
+            table = entry.as_object_mut().unwrap();
+        }
+        table.insert(last.to_string(), v.clone());
+    }
+    Value::Object(root)
+}
+
+/// The keymap's overrides live under `keymap` (an action id → its
+/// keystrokes), not as declared settings (D-162).
+const KEYMAP: &str = "keymap.";
+
+impl Settings {
+    pub fn new(defs: Vec<SettingDef>) -> Self {
+        Self {
+            defs,
+            global: BTreeMap::new(),
+            project: BTreeMap::new(),
+            file: None,
+            stamp: None,
+            version: 1,
+            unknown: BTreeMap::new(),
+            error: None,
+        }
+    }
+
+    /// Add declarations (languages' and profiles'); values already read
+    /// for them become theirs.
+    pub fn declare(&mut self, defs: Vec<SettingDef>) {
+        for d in defs {
+            if self.defs.iter().any(|x| x.key == d.key) {
+                continue;
+            }
+            if let Some(v) = self.unknown.remove(d.key)
+                && let Some(v) = d.check(&v)
+            {
+                self.global.insert(d.key.to_string(), v);
+            }
+            self.defs.push(d);
+        }
+        self.version += 1;
+    }
+
+    pub fn defs(&self) -> &[SettingDef] {
+        &self.defs
+    }
+
+    pub fn def(&self, key: &str) -> Option<&SettingDef> {
+        self.defs.iter().find(|d| d.key == key)
+    }
+
+    /// Changes with every change: apply settings when it moves.
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// The value in effect: the project's, else the global one, else the
+    /// default (`Null` for an undeclared key).
+    pub fn get(&self, key: &str) -> Value {
+        if let Some(v) = self.project.get(key) {
+            return v.clone();
+        }
+        if let Some(v) = self.global.get(key) {
+            return v.clone();
+        }
+        self.def(key).map_or(Value::Null, |d| d.default.clone())
+    }
+
+    pub fn bool(&self, key: &str) -> bool {
+        self.get(key).as_bool().unwrap_or(false)
+    }
+
+    pub fn int(&self, key: &str) -> i64 {
+        self.get(key).as_i64().unwrap_or(0)
+    }
+
+    pub fn text(&self, key: &str) -> String {
+        self.get(key).as_str().unwrap_or("").to_string()
+    }
+
+    /// The value set in `scope`, if any (not inherited).
+    pub fn get_in(&self, key: &str, scope: Scope) -> Option<Value> {
+        match scope {
+            Scope::Global => self.global.get(key).cloned(),
+            Scope::Project => self.project.get(key).cloned(),
+        }
+    }
+
+    /// Set (or, with `None`, clear) `key` in `scope`. A global value equal
+    /// to the default is cleared; an invalid one is ignored. Returns
+    /// whether anything changed.
+    pub fn set(&mut self, key: &str, value: Option<Value>, scope: Scope) -> bool {
+        let Some(def) = self.def(key) else {
+            return false;
+        };
+        if scope == Scope::Project && !def.project {
+            return false;
+        }
+        let value = match value {
+            Some(v) => match def.check(&v) {
+                Some(v) => Some(v),
+                None => return false,
+            },
+            None => None,
+        };
+        let value = value.filter(|v| scope == Scope::Project || *v != def.default);
+        let map = match scope {
+            Scope::Global => &mut self.global,
+            Scope::Project => &mut self.project,
+        };
+        let changed = match value {
+            Some(v) => map.insert(key.to_string(), v.clone()) != Some(v),
+            None => map.remove(key).is_some(),
+        };
+        if changed {
+            self.version += 1;
+        }
+        changed
+    }
+
+    /// The keymap's overrides: action id → keystrokes (empty: unbound).
+    pub fn keymap(&self) -> BTreeMap<String, Vec<String>> {
+        self.global
+            .iter()
+            .chain(&self.unknown)
+            .filter_map(|(k, v)| {
+                let action = k.strip_prefix(KEYMAP)?;
+                let keys = v
+                    .as_array()?
+                    .iter()
+                    .filter_map(|s| s.as_str().map(str::to_string))
+                    .collect();
+                Some((action.to_string(), keys))
+            })
+            .collect()
+    }
+
+    /// Replace the keymap's overrides.
+    pub fn set_keymap(&mut self, overrides: BTreeMap<String, Vec<String>>) {
+        self.global.retain(|k, _| !k.starts_with(KEYMAP));
+        self.unknown.retain(|k, _| !k.starts_with(KEYMAP));
+        for (action, keys) in overrides {
+            self.global.insert(
+                format!("{KEYMAP}{action}"),
+                Value::Array(keys.into_iter().map(Value::from).collect()),
+            );
+        }
+        self.version += 1;
+    }
+
+    // ── The global file ──────────────────────────────────────────────
+
+    /// Read the global settings from `path` (a missing file is no
+    /// settings), and remember it for saving and reloading.
+    pub fn load(&mut self, path: &Path) {
+        self.file = Some(path.to_path_buf());
+        self.read();
+    }
+
+    fn read(&mut self) {
+        let Some(path) = self.file.clone() else {
+            return;
+        };
+        self.stamp = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        let text = match std::fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => {
+                self.error = Some(format!("Can't read {}: {e}", path.display()));
+                return;
+            }
+        };
+        let table: toml::Table = match toml::from_str(&text) {
+            Ok(t) => t,
+            Err(e) => {
+                self.error = Some(format!(
+                    "{} isn't valid TOML: {}",
+                    path.display(),
+                    e.message()
+                ));
+                return;
+            }
+        };
+        let json = serde_json::to_value(table).unwrap_or(Value::Null);
+        let mut flat = BTreeMap::new();
+        flatten("", &json, &mut flat);
+        self.global.clear();
+        self.unknown.clear();
+        for (k, v) in flat {
+            match self.def(&k) {
+                Some(d) => {
+                    if let Some(v) = d.check(&v) {
+                        self.global.insert(k, v);
+                    }
+                }
+                None => {
+                    self.unknown.insert(k, v);
+                }
+            }
+        }
+        self.error = None;
+        self.version += 1;
+    }
+
+    /// Write the global settings (only what differs from the defaults,
+    /// plus keys nothing declares).
+    pub fn save(&mut self) -> std::io::Result<()> {
+        let Some(path) = self.file.clone() else {
+            return Ok(());
+        };
+        let mut all = self.unknown.clone();
+        all.extend(self.global.clone());
+        let table: toml::Table = serde_json::from_value(nest(&all)).unwrap_or_default();
+        let text = toml::to_string_pretty(&table).map_err(std::io::Error::other)?;
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let tmp = path.with_extension("toml.tmp");
+        std::fs::write(
+            &tmp,
+            format!("# OxIDE settings (ADR 0008). Edit here or in Settings (⌘,).\n{text}"),
+        )?;
+        std::fs::rename(&tmp, &path)?;
+        self.stamp = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        Ok(())
+    }
+
+    /// The file changed on disk (edited by hand): read it again. Returns
+    /// whether it did.
+    pub fn reload_if_changed(&mut self) -> bool {
+        let Some(path) = &self.file else { return false };
+        let now = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+        if now == self.stamp {
+            return false;
+        }
+        self.read();
+        true
+    }
+
+    pub fn file(&self) -> Option<&Path> {
+        self.file.as_deref()
+    }
+
+    // ── Project overrides ────────────────────────────────────────────
+
+    /// The project's overrides, for its remembered state.
+    pub fn project_values(&self) -> BTreeMap<String, Value> {
+        self.project.clone()
+    }
+
+    /// Adopt a project's remembered overrides.
+    pub fn set_project_values(&mut self, values: BTreeMap<String, Value>) {
+        self.project = values
+            .into_iter()
+            .filter(|(k, v)| {
+                self.def(k)
+                    .is_some_and(|d| d.project && d.check(v).is_some())
+            })
+            .collect();
+        self.version += 1;
+    }
+}
+
+/// The platform's own settings (D-160).
+pub fn platform() -> Vec<SettingDef> {
+    vec![
+        // Appearance & Behavior.
+        SettingDef::bool(
+            "appearance.breadcrumbs",
+            "Show breadcrumbs in the status bar",
+            "Appearance & Behavior/Appearance",
+            true,
+        ),
+        // Editor.
+        SettingDef::int("editor.font.size", "Font size", "Editor/Font", 13, 8, 32),
+        SettingDef::int(
+            "editor.font.line_height",
+            "Line height (px)",
+            "Editor/Font",
+            20,
+            12,
+            48,
+        )
+        .help("The height of each line, at least the font size plus a little."),
+        SettingDef::bool("editor.minimap", "Show the minimap", "Editor/General", true),
+        SettingDef::bool(
+            "editor.sticky_lines",
+            "Show sticky lines",
+            "Editor/General",
+            true,
+        )
+        .help("The headers of the blocks you're inside stay at the top as you scroll."),
+        SettingDef::int(
+            "editor.sticky_lines_max",
+            "Sticky lines at most",
+            "Editor/General",
+            5,
+            1,
+            10,
+        ),
+        SettingDef::bool("editor.caret_blink", "Caret blinks", "Editor/General", true),
+        SettingDef::bool(
+            "editor.inlay_hints",
+            "Show inlay hints",
+            "Editor/Inlay Hints",
+            true,
+        )
+        .help("Types and parameter names from the language server, shown in the code."),
+        SettingDef::choice(
+            "editor.indent.kind",
+            "Indent with",
+            "Editor/Code Style",
+            &[("spaces", "Spaces"), ("tabs", "Tabs")],
+            "spaces",
+        )
+        .per_project(),
+        SettingDef::int(
+            "editor.indent.size",
+            "Indent size",
+            "Editor/Code Style",
+            4,
+            1,
+            16,
+        )
+        .per_project(),
+        SettingDef::bool(
+            "editor.indent.detect",
+            "Detect and use existing file indents",
+            "Editor/Code Style",
+            true,
+        )
+        .per_project(),
+        // Version Control.
+        SettingDef::text(
+            "git.path",
+            "Path to Git executable",
+            "Version Control/Git",
+            "git",
+        )
+        .help("Used for commits, pushes and the like; reads don't need it."),
+        SettingDef::bool(
+            "git.fetch_on_start",
+            "Fetch when the project opens",
+            "Version Control/Git",
+            false,
+        )
+        .per_project(),
+        SettingDef::bool(
+            "git.status_colors",
+            "Colour file names by their status",
+            "Version Control/Git",
+            true,
+        ),
+        SettingDef::bool(
+            "git.signoff",
+            "Sign off commits",
+            "Version Control/Commit",
+            false,
+        )
+        .help("Adds a Signed-off-by line (git commit --signoff).")
+        .per_project(),
+        SettingDef::bool(
+            "git.change_markers",
+            "Mark changed lines in the gutter",
+            "Version Control/Git",
+            true,
+        ),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dir() -> PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "oxide-settings-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn defaults_global_and_project_values() {
+        let mut s = Settings::default();
+        assert!(s.bool("editor.minimap"), "the default");
+        assert!(s.set("editor.minimap", Some(Value::Bool(false)), Scope::Global));
+        assert!(!s.bool("editor.minimap"));
+        // Not overridable per project: refused.
+        assert!(!s.set("editor.minimap", Some(Value::Bool(true)), Scope::Project));
+        // A project override wins.
+        s.set("editor.indent.size", Some(Value::from(8)), Scope::Global);
+        s.set("editor.indent.size", Some(Value::from(2)), Scope::Project);
+        assert_eq!(s.int("editor.indent.size"), 2);
+        s.set("editor.indent.size", None, Scope::Project);
+        assert_eq!(s.int("editor.indent.size"), 8);
+        // Clamped, and checked.
+        s.set("editor.indent.size", Some(Value::from(99)), Scope::Global);
+        assert_eq!(s.int("editor.indent.size"), 16);
+        assert!(!s.set(
+            "editor.indent.kind",
+            Some(Value::from("wobbly")),
+            Scope::Global
+        ));
+        // Back to the default: not stored.
+        s.set("editor.minimap", Some(Value::Bool(true)), Scope::Global);
+        assert_eq!(s.get_in("editor.minimap", Scope::Global), None);
+    }
+
+    #[test]
+    fn the_file_is_nested_tables_and_reloads_when_edited() {
+        let d = dir();
+        let f = d.join("settings.toml");
+        let mut s = Settings::default();
+        s.load(&f);
+        s.set("editor.minimap", Some(Value::Bool(false)), Scope::Global);
+        s.set("editor.font.size", Some(Value::from(15)), Scope::Global);
+        s.save().unwrap();
+        let text = std::fs::read_to_string(&f).unwrap();
+        assert!(text.contains("[editor]"), "{text}");
+        assert!(text.contains("minimap = false"), "{text}");
+        assert!(
+            !text.contains("caret_blink"),
+            "defaults aren't written: {text}"
+        );
+        // Edited by hand: picked up.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(
+            &f,
+            "[editor]\nminimap = true\nfuture_thing = 3\n[editor.font]\nsize = 17\n",
+        )
+        .unwrap();
+        let v = s.version();
+        assert!(s.reload_if_changed());
+        assert!(s.version() > v);
+        assert!(s.bool("editor.minimap"));
+        assert_eq!(s.int("editor.font.size"), 17);
+        // An unknown key survives a save.
+        s.save().unwrap();
+        assert!(
+            std::fs::read_to_string(&f)
+                .unwrap()
+                .contains("future_thing = 3")
+        );
+        // Bad TOML: an error, the values kept.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(&f, "[editor\n").unwrap();
+        s.reload_if_changed();
+        assert!(s.error.is_some());
+        assert_eq!(s.int("editor.font.size"), 17);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn declared_later_adopts_what_the_file_had() {
+        let d = dir();
+        let f = d.join("settings.toml");
+        std::fs::write(&f, "[lang]\nthing = true\n").unwrap();
+        let mut s = Settings::default();
+        s.load(&f);
+        assert!(!s.bool("lang.thing"), "undeclared");
+        s.declare(vec![SettingDef::bool(
+            "lang.thing",
+            "Thing",
+            "Languages/X",
+            false,
+        )]);
+        assert!(s.bool("lang.thing"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn keymap_overrides_round_trip() {
+        let d = dir();
+        let f = d.join("settings.toml");
+        let mut s = Settings::default();
+        s.load(&f);
+        let mut k = BTreeMap::new();
+        k.insert("editor.gotoLine".to_string(), vec!["cmd+g".to_string()]);
+        k.insert("git.push".to_string(), vec![]);
+        s.set_keymap(k.clone());
+        s.save().unwrap();
+        let mut t = Settings::default();
+        t.load(&f);
+        assert_eq!(t.keymap(), k);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}

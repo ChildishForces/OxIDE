@@ -2114,6 +2114,25 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Now, as IntelliJ:** the windows and the Git menu are always there. Without a repository the windows show "This project isn't in a Git repository" and Create Git Repository… (also Git ▸ Create Git Repository…). Every status refresh, which runs after each watcher batch, looks again. So `git init` from the button or a terminal switches everything on with no restart.
 - **Verified:** headless runs on a fresh folder: the Commit window's placeholder; clicking Create Git Repository… made `.git` and switched the window to its changes (the file unversioned, `Git: main` in the status bar); and with the app running, `git init` from a shell did the same through the watcher.
 
+### D-159 · Settings: a dialog over `settings.toml`, global with project overrides (user, ADR 0008)
+- **What (Chris):** ADR 0008. Settings are declared (`SettingDef`), stored in a readable TOML file that applies live when edited by hand, and may be overridden per project. The window is IntelliJ's dialog. The first pages cover appearance and editor, the keymap, version control, and pages from languages and profiles.
+- **Built in stages, each committed:** the model and file with the settings applied; the dialog; the Keymap page; font settings. Later entries record each stage.
+
+### D-160 · Settings, stage 1: the model, the file, and applying them
+- **What:** ADR 0008's model (`settings.rs`) and every setting the first pages will show, applied live. `docs/workbench.md` (Settings) lists the keys.
+- **Choices:**
+  - only values that differ from the defaults are written;
+  - keys nothing declares are kept, so a newer OxIDE's settings survive an older one saving;
+  - an invalid value is clamped (numbers) or ignored;
+  - a project override exists only where it makes sense (indent, check on save, sign-off, fetch on start).
+- **The minimap's remembered state** (D-147, per project) is now the global setting `editor.minimap`. A project that had it hidden carries that over once.
+- **The editor's line height stopped being a constant** (`EditorView::set_font`; `LINE_HEIGHT` is just the default). The rename field and the diff divider read the editor's own font and line height.
+- **Language and profile settings:** `ServerConfig` lets a language or profile shape its server from settings. Clippy on save moved from a fixed profile setting to the Cargo profile's `cargo.check_on_save` / `cargo.check_command` (per project). Profiles' tasks get `settings_changed` (Cargo's sync on manifest changes). Indent detection now reports when it can't tell (`oxide_text::detected_indent`), so the configured indent applies then.
+- **Verified:**
+  - unit tests: defaults, global and project values, clamping and checks; the file's nested tables, live reload after a hand edit, unknown keys kept, bad TOML reported; settings declared after loading adopting the file's values; keymap overrides round-tripping; settings reaching an editor (minimap, font, the project's indent); sign-off;
+  - editor-spike: 4 new steps (a bigger font and taller lines with a 1 px scroll, and back), 0 differing pixels;
+  - all tests, clippy and the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

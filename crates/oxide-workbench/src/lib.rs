@@ -40,6 +40,7 @@ mod run;
 mod search;
 mod semantic;
 mod services;
+pub mod settings;
 pub mod state;
 mod status;
 mod stripe;
@@ -329,6 +330,21 @@ pub struct Workbench {
     pub persist: bool,
     /// Editors show a minimap (D-147).
     minimap: bool,
+    /// Settings (ADR 0008, D-160), the version last applied, the global
+    /// file's watcher and whether it fired.
+    pub settings: settings::Settings,
+    settings_seen: u64,
+    settings_watch: Option<notify::RecommendedWatcher>,
+    settings_changed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Language servers as contributed, and how settings configure them.
+    base_servers: Vec<LanguageServer>,
+    server_configs: Vec<language::ServerConfig>,
+    /// Settings applied: breadcrumbs shown, Git status colours and change
+    /// markers, and whether the fetch on opening ran.
+    show_crumbs: bool,
+    git_colors: bool,
+    git_markers: bool,
+    fetched_on_start: bool,
     /// A message for the status bar (e.g. nothing to go to), until the
     /// next action.
     notice: Option<String>,
@@ -750,6 +766,16 @@ impl Workbench {
             find_in_files: find_in_files::FindInFiles::default(),
             persist: true,
             minimap: true,
+            settings: settings::Settings::default(),
+            settings_seen: 0,
+            settings_watch: None,
+            settings_changed: Default::default(),
+            base_servers: Vec::new(),
+            server_configs: Vec::new(),
+            show_crumbs: true,
+            git_colors: true,
+            git_markers: true,
+            fetched_on_start: false,
             last_probe: None,
             hover: hover::Hover::default(),
             params: params::ParamInfo::default(),
@@ -773,8 +799,134 @@ impl Workbench {
     /// Language servers contributed by languages and tuned by profiles
     /// (D-076, ADR 0006).
     pub fn set_language_servers(&mut self, specs: Vec<LanguageServer>) {
+        self.base_servers = specs.clone();
+        let specs = language::configured(&specs, &self.server_configs, &self.settings);
         self.analysis = Analysis::new(specs);
         self.analysis.project_root = Some(self.root_dir.clone());
+    }
+
+    /// Settings languages and profiles declare, and how they configure
+    /// language servers (D-160). Call before `set_language_servers`.
+    pub fn add_settings(
+        &mut self,
+        defs: Vec<settings::SettingDef>,
+        configs: Vec<language::ServerConfig>,
+    ) {
+        self.settings.declare(defs);
+        self.server_configs.extend(configs);
+    }
+
+    /// Each frame: the settings file edited by hand is read again, and
+    /// changed settings are applied (D-160).
+    fn run_settings(&mut self, tree: &mut WidgetTree) {
+        if self.settings_watch.is_none()
+            && let (Some(w), Some(file)) = (&self.waker, self.settings.file())
+            && let Some(dir) = file.parent()
+        {
+            use notify::Watcher;
+            let _ = std::fs::create_dir_all(dir);
+            let (flag, w) = (self.settings_changed.clone(), w.clone());
+            let name = file.file_name().map(|n| n.to_os_string());
+            if let Ok(mut watcher) =
+                notify::recommended_watcher(move |e: notify::Result<notify::Event>| {
+                    if let Ok(e) = e
+                        && e.paths.iter().any(|p| p.file_name() == name.as_deref())
+                    {
+                        flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                        w.wake();
+                    }
+                })
+                && watcher
+                    .watch(dir, notify::RecursiveMode::NonRecursive)
+                    .is_ok()
+            {
+                self.settings_watch = Some(watcher);
+            }
+        }
+        if self
+            .settings_changed
+            .swap(false, std::sync::atomic::Ordering::Relaxed)
+        {
+            self.settings.reload_if_changed();
+            if let Some(e) = self.settings.error.take() {
+                self.notice = Some(e);
+            }
+        }
+        if self.settings.version() != self.settings_seen {
+            self.settings_seen = self.settings.version();
+            self.apply_settings(tree);
+        }
+    }
+
+    /// Apply the settings in effect to everything that reads them.
+    fn apply_settings(&mut self, tree: &mut WidgetTree) {
+        let s = &self.settings;
+        self.minimap = s.bool("editor.minimap");
+        self.show_crumbs = s.bool("appearance.breadcrumbs");
+        let hints = s.bool("editor.inlay_hints");
+        if self.analysis.inlay_hints && !hints {
+            for (editor, _) in self.all_docs() {
+                if let Some(e) = tree.get_mut_quiet::<EditorView>(editor) {
+                    for r in e.set_inlays(Vec::new()) {
+                        tree.invalidate(r);
+                    }
+                }
+            }
+        }
+        self.analysis.inlay_hints = hints;
+        oxide_git::cli::set_git_path(&s.text("git.path"));
+        let colors = s.bool("git.status_colors");
+        let markers = s.bool("git.change_markers");
+        let colors_changed = colors != self.git_colors;
+        self.git_colors = colors;
+        if markers != self.git_markers {
+            self.git_markers = markers;
+            for (editor, _) in self.all_docs() {
+                if let Some(e) = tree.get_mut_quiet::<EditorView>(editor) {
+                    for r in e.set_change_markers(Vec::new()) {
+                        tree.invalidate(r);
+                    }
+                }
+            }
+            // Ask again (or not) for every editor.
+            self.git.refresh();
+        }
+        if colors_changed {
+            self.apply_git_colors(tree);
+        }
+        let specs = language::configured(&self.base_servers, &self.server_configs, &self.settings);
+        self.analysis.reconfigure(specs, self.waker.as_ref());
+        for (t, _) in &mut self.tasks {
+            t.settings_changed(&self.settings);
+        }
+        self.sync_minimap(tree);
+    }
+
+    /// Save the global settings (the dialog applied, a toggle), reporting
+    /// a failure.
+    pub fn save_settings(&mut self) {
+        if let Err(e) = self.settings.save() {
+            self.notice = Some(format!("Can't save settings: {e}"));
+        }
+    }
+
+    /// A file just opened: its indent from settings, unless the file shows
+    /// its own and detection is on (D-160).
+    fn indent_from_settings(&self, tree: &mut WidgetTree, editor: WidgetId) {
+        let s = &self.settings;
+        let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+            return;
+        };
+        let detected = s
+            .bool("editor.indent.detect")
+            .then(|| oxide_text::detected_indent(&e.buffer.text()))
+            .flatten();
+        let mut f = e.buffer.format();
+        f.indent = detected.unwrap_or(oxide_text::Indent {
+            tabs: s.text("editor.indent.kind") == "tabs",
+            width: s.int("editor.indent.size").max(1) as usize,
+        });
+        e.buffer.set_format(f);
     }
 
     /// Match documents to language servers, send edits, apply results.
@@ -1568,7 +1720,7 @@ impl Workbench {
                 .map(str::to_string);
             ws.sizes[a] = oxide_ui::kit::widgets::pane_size(tree, area.split);
         }
-        ws.minimap = Some(self.minimap);
+        ws.settings = self.settings.project_values();
         ws
     }
 
@@ -1580,11 +1732,31 @@ impl Workbench {
             return;
         }
         let _ = state::opened(&self.root_dir);
+        // Global settings, and the project's overrides (ADR 0008).
+        if let Some(dir) = state::data_dir() {
+            self.settings.load(&dir.join("settings.toml"));
+            if let Some(e) = self.settings.error.take() {
+                self.notice = Some(e);
+            }
+        }
         let Some(ws) = state::Workspace::load(&self.root_dir) else {
             return;
         };
-        if let Some(m) = ws.minimap {
-            self.minimap = m;
+        self.settings.set_project_values(ws.settings.clone());
+        // The minimap used to be remembered per project (D-147): a hidden
+        // one carries over as the global setting, once.
+        if ws.minimap == Some(false)
+            && self
+                .settings
+                .get_in("editor.minimap", settings::Scope::Global)
+                .is_none()
+        {
+            self.settings.set(
+                "editor.minimap",
+                Some(serde_json::Value::Bool(false)),
+                settings::Scope::Global,
+            );
+            self.save_settings();
         }
         for t in &ws.tabs {
             if !t.path.is_file() {
@@ -2175,7 +2347,13 @@ impl Workbench {
             return Ok(self.editors.add_view(tree, path, view));
         }
         let h = (self.highlighter_for)(path);
-        self.editors.open(tree, path, h)
+        let known = self.editors.position(path).is_some();
+        let i = self.editors.open(tree, path, h)?;
+        if !known {
+            let editor = self.editors.docs[i].editor;
+            self.indent_from_settings(tree, editor);
+        }
+        Ok(i)
     }
 
     /// The breadcrumbs for the active editor (D-143): the project and the
@@ -2485,6 +2663,13 @@ impl Workbench {
         for done in self.git.poll(self.waker.as_ref()) {
             match done {
                 git::Done::Status(Ok(files), _) => {
+                    // Fetch when the project opens, if asked (D-160).
+                    if !self.fetched_on_start {
+                        self.fetched_on_start = true;
+                        if self.settings.bool("git.fetch_on_start") {
+                            self.git.run("Fetch", oxide_git::cli::fetch);
+                        }
+                    }
                     self.apply_git_colors(tree);
                     self.commit.set_status(tree, &files);
                     // Commits and branch switches change the log too.
@@ -2667,9 +2852,11 @@ impl Workbench {
             let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
                 continue;
             };
-            let version = e.buffer.version();
-            let rope = e.buffer.rope().clone();
-            self.git.diff(editor, &path, version, &rope);
+            if self.git_markers {
+                let version = e.buffer.version();
+                let rope = e.buffer.rope().clone();
+                self.git.diff(editor, &path, version, &rope);
+            }
             // A change marker clicked: its popup.
             let clicks = e.take_change_clicks();
             if let Some(&i) = clicks.last()
@@ -2822,8 +3009,9 @@ impl Workbench {
                     // What's committed is what's on disk: save first.
                     self.save_everything(tree);
                     let title = if push { "Commit and Push" } else { "Commit" };
+                    let signoff = self.settings.bool("git.signoff");
                     self.git.run(title, move |root| {
-                        let out = oxide_git::cli::commit(root, &files, &message, amend)?;
+                        let out = oxide_git::cli::commit(root, &files, &message, amend, signoff)?;
                         if push {
                             oxide_git::cli::push(root)
                         } else {
@@ -2978,13 +3166,19 @@ impl Workbench {
 
     /// Status colours on the Project tree's names and the editor tabs.
     fn apply_git_colors(&mut self, tree: &mut WidgetTree) {
+        let on = self.git_colors;
         *self.editors.colors.borrow_mut() = self
             .git
             .status
             .iter()
+            .filter(|_| on)
             .map(|(p, k)| (p.clone(), git::status_color(*k)))
             .collect();
-        let colors = self.git.tree_colors(&self.root_dir);
+        let colors = if on {
+            self.git.tree_colors(&self.root_dir)
+        } else {
+            Default::default()
+        };
         let bodies: Vec<WidgetId> = self
             .areas
             .iter()
@@ -3004,6 +3198,24 @@ impl Workbench {
 
     /// Every editor shows the minimap, or none (D-147).
     fn sync_minimap(&mut self, tree: &mut WidgetTree) {
+        // And the editor's other settings (D-160).
+        let sticky = if self.settings.bool("editor.sticky_lines") {
+            self.settings.int("editor.sticky_lines_max").max(0) as usize
+        } else {
+            0
+        };
+        let blink = self.settings.bool("editor.caret_blink");
+        let font = self.settings.int("editor.font.size") as f32;
+        let line = self.settings.int("editor.font.line_height") as f32;
+        let panes: Vec<WidgetId> = self.diffs.iter().flat_map(|d| d.panes()).collect();
+        for editor in panes {
+            if let Some(e) = tree.get_mut_quiet::<EditorView>(editor)
+                && (e.set_behaviour(0, blink) | e.set_font(font, line))
+            {
+                let f = tree.frame(editor);
+                tree.invalidate(f);
+            }
+        }
         for (editor, _) in self.all_docs() {
             if tree
                 .get_mut_quiet::<EditorView>(editor)
@@ -3011,6 +3223,12 @@ impl Workbench {
                 && let Some(e) = tree.get_mut::<EditorView>(editor)
             {
                 e.set_minimap(self.minimap);
+            }
+            if let Some(e) = tree.get_mut_quiet::<EditorView>(editor)
+                && (e.set_behaviour(sticky, blink) | e.set_font(font, line))
+            {
+                let f = tree.frame(editor);
+                tree.invalidate(f);
             }
         }
     }
@@ -3072,8 +3290,9 @@ impl Workbench {
             b.set_crumbs(crumbs);
         }
         let show_message = message.is_some();
-        if tree.is_hidden(self.crumbs) != show_message {
-            tree.set_hidden(self.crumbs, show_message);
+        let hide_crumbs = show_message || !self.show_crumbs;
+        if tree.is_hidden(self.crumbs) != hide_crumbs {
+            tree.set_hidden(self.crumbs, hide_crumbs);
         }
         if tree.is_hidden(self.status_left) == show_message {
             tree.set_hidden(self.status_left, !show_message);
@@ -3251,8 +3470,14 @@ impl Workbench {
                 None => self.notice = Some("Nothing to run here".into()),
             }
         } else if *action == TOGGLE_MINIMAP {
-            self.minimap = !self.minimap;
-            self.sync_minimap(tree);
+            // A setting now (D-160): the dialog and the file show it too.
+            self.settings.set(
+                "editor.minimap",
+                Some(serde_json::Value::Bool(!self.minimap)),
+                settings::Scope::Global,
+            );
+            self.save_settings();
+            self.run_settings(tree);
         } else if *action == GIT_SHOW_DIFF {
             match self.editors.active().map(|d| d.path.clone()) {
                 Some(p) => self.show_diff(tree, &p),
@@ -3476,6 +3701,7 @@ impl WindowDelegate for Workbench {
             tree.set_needs_layout();
             tree.invalidate_all();
         }
+        self.run_settings(tree);
         self.run_tasks(tree, Some(cx.waker()));
         let gotos: Vec<Goto> = self.handle.goto_queue.borrow_mut().drain(..).collect();
         for (path, at) in gotos {
@@ -4025,6 +4251,44 @@ mod tests {
         assert_eq!(e.buffer.text(), "hé\n");
         e.save();
         assert_eq!(std::fs::read(&f).unwrap(), bytes);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Settings (D-160) reach the editors: the minimap, the font, and the
+    /// indent of a file that shows none of its own; a project value wins.
+    #[test]
+    fn settings_apply_to_editors() {
+        use serde_json::Value;
+        use settings::Scope;
+        let (mut tree, mut wb, dir) = bench();
+        wb.settings.load(&dir.join("settings.toml"));
+        wb.settings
+            .set("editor.minimap", Some(Value::Bool(false)), Scope::Global);
+        wb.settings
+            .set("editor.font.size", Some(Value::from(16)), Scope::Global);
+        wb.settings.set(
+            "editor.font.line_height",
+            Some(Value::from(24)),
+            Scope::Global,
+        );
+        wb.settings
+            .set("editor.indent.size", Some(Value::from(2)), Scope::Global);
+        wb.settings
+            .set("editor.indent.size", Some(Value::from(3)), Scope::Project);
+        wb.open(&mut tree, &dir.join("a.txt")).unwrap();
+        wb.run_settings(&mut tree);
+        let editor = wb.editors.docs[0].editor;
+        let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
+        assert!(!e.minimap());
+        assert_eq!((e.font_size(), e.line_height()), (16.0, 24.0));
+        assert_eq!(e.buffer.format().indent.width, 3, "the project's");
+        // Saved: only what differs from the defaults, nested.
+        wb.save_settings();
+        let text = std::fs::read_to_string(dir.join("settings.toml")).unwrap();
+        assert!(
+            text.contains("minimap = false") && text.contains("[editor.font]"),
+            "{text}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

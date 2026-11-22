@@ -515,6 +515,7 @@ mod tests {
             &[dir.join("a.txt"), dir.join("new.txt")],
             "Second",
             false,
+            false,
         )
         .unwrap();
         let st = repo.status().unwrap();
@@ -529,20 +530,33 @@ mod tests {
         // A merge's: what it brought in against its first parent.
         cli::new_branch(&dir, "side").unwrap();
         std::fs::write(dir.join("side.txt"), "s\n").unwrap();
-        cli::commit(&dir, &[dir.join("side.txt")], "Side", false).unwrap();
+        cli::commit(&dir, &[dir.join("side.txt")], "Side", false, true).unwrap();
         cli::checkout(&dir, "main", false).unwrap();
         cli::git(
             &dir,
             &["merge", "-q", "--no-ff", "side", "-m", "Merge side"],
         )
         .unwrap();
+        // Signed off.
+        let side = repo.log(5, true).unwrap();
+        assert!(
+            side.iter()
+                .any(|c| c.message.contains("Signed-off-by: Tester"))
+        );
         let merge = repo.log(1, false).unwrap()[0].id.clone();
         let files = cli::commit_files(&dir, &merge).unwrap();
         assert_eq!(files, [('A', dir.join("side.txt"))]);
         // A tracked file under a folder that's ignored now commits too
         // (`git add` refuses those by name).
         std::fs::write(dir.join(".gitignore"), "src/\n").unwrap();
-        cli::commit(&dir, &[dir.join("src/b.txt")], "Ignored folder", false).unwrap();
+        cli::commit(
+            &dir,
+            &[dir.join("src/b.txt")],
+            "Ignored folder",
+            false,
+            false,
+        )
+        .unwrap();
         cli::git(&dir, &["reset", "-q", "--soft", "HEAD~1"]).unwrap();
         cli::git(&dir, &["reset", "-q"]).unwrap();
         std::fs::remove_file(dir.join(".gitignore")).unwrap();

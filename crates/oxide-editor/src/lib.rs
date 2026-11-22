@@ -186,6 +186,12 @@ pub struct EditorView {
     /// committed yet), shown before the line numbers; their column's
     /// width, and the lines clicked for the owner.
     annotations: Option<Vec<Option<String>>>,
+    /// Sticky lines at most (0: none) and whether the caret blinks
+    /// (settings, D-160).
+    sticky_max: usize,
+    caret_blink: bool,
+    /// Each line's height (logical px; settings, D-160).
+    line_h: f32,
     annotation_w: f32,
     annotation_clicks: Vec<usize>,
     style: TextStyle,
@@ -270,8 +276,8 @@ fn hash_with_spans(s: &str, spans: &[(Range<usize>, SpanStyle)]) -> u64 {
 impl EditorView {
     /// Rows currently on screen (from the last layout or event).
     pub fn visible_lines(&self) -> Range<usize> {
-        let first = (self.scroll_y / LINE_HEIGHT) as usize;
-        let last = ((self.scroll_y + self.bounds.h) / LINE_HEIGHT) as usize + 1;
+        let first = (self.scroll_y / self.line_h) as usize;
+        let last = ((self.scroll_y + self.bounds.h) / self.line_h) as usize + 1;
         first.min(self.buffer.line_count())..last.min(self.buffer.line_count())
     }
 
@@ -321,11 +327,11 @@ impl EditorView {
         let rope = self.buffer.rope();
         let n = self.buffer.line_count();
         let mut stack: Vec<(usize, usize)> = Vec::new();
-        while stack.len() < MAX_STICKY {
+        while stack.len() < self.sticky_max {
             let d = stack.len();
-            let slot = self.scroll_y + d as f32 * LINE_HEIGHT;
+            let slot = self.scroll_y + d as f32 * self.line_h;
             // The line under the headers so far.
-            let probe = (slot / LINE_HEIGHT) as usize;
+            let probe = (slot / self.line_h) as usize;
             if probe >= n {
                 break;
             }
@@ -335,7 +341,7 @@ impl EditorView {
             }
             let (start, end) = chain[d];
             // Its first line must be above the slot (else it's in view).
-            if start as f32 * LINE_HEIGHT >= slot {
+            if start as f32 * self.line_h >= slot {
                 break;
             }
             stack.push((start, end));
@@ -344,10 +350,10 @@ impl EditorView {
             .iter()
             .enumerate()
             .map(|(i, &(start, end))| {
-                let pushed = end as f32 * LINE_HEIGHT - self.scroll_y - LINE_HEIGHT;
-                (start, (i as f32 * LINE_HEIGHT).min(pushed))
+                let pushed = end as f32 * self.line_h - self.scroll_y - self.line_h;
+                (start, (i as f32 * self.line_h).min(pushed))
             })
-            .filter(|&(_, y)| y > -LINE_HEIGHT)
+            .filter(|&(_, y)| y > -self.line_h)
             .collect()
     }
 
@@ -427,11 +433,11 @@ impl EditorView {
     /// or a small mark between lines for a deletion.
     pub fn change_rect(&self, c: &ChangeMarker) -> Rect {
         let x = self.bounds.x + self.gutter_width() - CHANGE_W - 1.0;
-        let y = self.bounds.y + c.lines.start as f32 * LINE_HEIGHT - self.scroll_y;
+        let y = self.bounds.y + c.lines.start as f32 * self.line_h - self.scroll_y;
         if c.lines.is_empty() {
             Rect::new(x, y - 3.0, CHANGE_W + 1.0, 6.0)
         } else {
-            Rect::new(x, y, CHANGE_W, c.lines.len() as f32 * LINE_HEIGHT)
+            Rect::new(x, y, CHANGE_W, c.lines.len() as f32 * self.line_h)
         }
     }
 
@@ -459,9 +465,9 @@ impl EditorView {
     /// The gutter icon's rect on a line (window px): the space between the
     /// line number and the text.
     fn marker_rect(&self, line: usize) -> Rect {
-        let y = self.bounds.y + line as f32 * LINE_HEIGHT - self.scroll_y;
+        let y = self.bounds.y + line as f32 * self.line_h - self.scroll_y;
         let x = self.bounds.x + self.gutter_width() - NUMBER_RIGHT + 4.0;
-        Rect::new(x, y + (LINE_HEIGHT - 14.0) / 2.0, 14.0, 14.0)
+        Rect::new(x, y + (self.line_h - 14.0) / 2.0, 14.0, 14.0)
     }
 
     /// The mouse cursor for what's under `pos`, as IntelliJ's: an I-beam
@@ -501,7 +507,7 @@ impl EditorView {
     fn sticky_area(&self, headers: &[(usize, f32)]) -> Option<Rect> {
         let bottom = headers
             .iter()
-            .map(|&(_, y)| y + LINE_HEIGHT)
+            .map(|&(_, y)| y + self.line_h)
             .fold(0.0f32, f32::max);
         (bottom > 0.0).then(|| {
             let c = self.content_rect();
@@ -544,6 +550,9 @@ impl EditorView {
             gutter: true,
             placeholder: None,
             annotations: None,
+            sticky_max: MAX_STICKY,
+            caret_blink: true,
+            line_h: LINE_HEIGHT,
             annotation_w: 0.0,
             annotation_clicks: Vec::new(),
             sticky_drawn: Vec::new(),
@@ -761,8 +770,8 @@ impl EditorView {
         let (line, col) = self.buffer.char_to_line_col(at);
         let col = self.display_col(line, col);
         let x = self.text_x() + col as f32 * self.char_w;
-        let y = self.bounds.y + line as f32 * LINE_HEIGHT - self.scroll_y;
-        Rect::new(x, y, self.char_w, LINE_HEIGHT)
+        let y = self.bounds.y + line as f32 * self.line_h - self.scroll_y;
+        Rect::new(x, y, self.char_w, self.line_h)
     }
 
     /// Replace chars `range` with `text` (e.g. accept a completion), as one
@@ -878,7 +887,7 @@ impl EditorView {
 
     fn max_scroll_y(&self) -> f32 {
         // Allow scrolling the last line up to the middle of the view.
-        (self.buffer.line_count() as f32 * LINE_HEIGHT - self.bounds.h / 2.0).max(0.0)
+        (self.buffer.line_count() as f32 * self.line_h - self.bounds.h / 2.0).max(0.0)
     }
 
     /// Width available to text, logical px (excludes gutter and scrollbar).
@@ -905,8 +914,8 @@ impl EditorView {
     /// with row repaints.
     fn row_rect(&self, line: usize) -> Rect {
         let b = self.bounds;
-        let y = b.y + line as f32 * LINE_HEIGHT - self.scroll_y;
-        Rect::new(b.x, y, b.w - self.right_w(), LINE_HEIGHT).intersect(&b)
+        let y = b.y + line as f32 * self.line_h - self.scroll_y;
+        Rect::new(b.x, y, b.w - self.right_w(), self.line_h).intersect(&b)
     }
 
     /// Gutter + text, excluding the scrollbar track.
@@ -936,7 +945,7 @@ impl EditorView {
     /// From `line`'s row to the bottom of the view (excluding the track).
     fn rows_from(&self, line: usize) -> Rect {
         let b = self.bounds;
-        let y = (b.y + line as f32 * LINE_HEIGHT - self.scroll_y).max(b.y);
+        let y = (b.y + line as f32 * self.line_h - self.scroll_y).max(b.y);
         Rect::new(b.x, y, b.w - self.right_w(), (b.y + b.h - y).max(0.0))
     }
 
@@ -994,6 +1003,48 @@ impl EditorView {
         TRACK + if self.minimap { MINIMAP_W } else { 0.0 }
     }
 
+    /// Sticky lines at most (0 turns them off) and caret blinking, from
+    /// settings (D-160). Returns whether anything changed (repaint the
+    /// editor then).
+    pub fn set_behaviour(&mut self, sticky_max: usize, caret_blink: bool) -> bool {
+        if (self.sticky_max, self.caret_blink) == (sticky_max, caret_blink) {
+            return false;
+        }
+        self.sticky_max = sticky_max;
+        self.caret_blink = caret_blink;
+        self.blink_epoch = Instant::now();
+        true
+    }
+
+    /// The editor font's size and each line's height (settings, D-160).
+    /// Returns whether anything changed (relayout and repaint the editor
+    /// then).
+    pub fn set_font(&mut self, size: f32, line_height: f32) -> bool {
+        let line_height = line_height.max(size + 2.0).round();
+        if self.style.size == size && self.line_h == line_height {
+            return false;
+        }
+        self.style.size = size;
+        self.style.line_height = line_height / size;
+        self.line_h = line_height;
+        // Shaped lines and the cell width are for the old font.
+        self.cache_scale = 0.0;
+        self.lines.clear();
+        self.numbers.clear();
+        self.line_spans.clear();
+        true
+    }
+
+    /// Each line's height (logical px).
+    pub fn line_height(&self) -> f32 {
+        self.line_h
+    }
+
+    /// The editor font's size (logical px).
+    pub fn font_size(&self) -> f32 {
+        self.style.size
+    }
+
     /// Show or hide the minimap (D-147); repaint the editor after.
     pub fn set_minimap(&mut self, on: bool) {
         self.minimap = on;
@@ -1034,8 +1085,8 @@ impl EditorView {
     /// The slider (the view's lines in the minimap): top and height.
     fn mini_slider(&self) -> (f32, f32) {
         let m = self.minimap_rect();
-        let top = m.y + self.scroll_y / LINE_HEIGHT * MINI_LINE - self.mini_scroll();
-        (top, self.bounds.h / LINE_HEIGHT * MINI_LINE)
+        let top = m.y + self.scroll_y / self.line_h * MINI_LINE - self.mini_scroll();
+        (top, self.bounds.h / self.line_h * MINI_LINE)
     }
 
     /// Scroll so the slider, grabbed `mini_grab` below its top, sits under
@@ -1050,7 +1101,7 @@ impl EditorView {
             return;
         }
         let extra = (self.buffer.line_count() as f32 * MINI_LINE - self.bounds.h).max(0.0);
-        let k = MINI_LINE / LINE_HEIGHT - extra / max;
+        let k = MINI_LINE / self.line_h - extra / max;
         if k <= 0.0 {
             return;
         }
@@ -1521,7 +1572,7 @@ impl EditorView {
                 // One line inserted or removed: move the text below it
                 // (not the gutter: line numbers stay put).
                 let below = self.rows_from(first_shift).intersect(&self.text_rect());
-                cx.scroll_rect(below, 0.0, delta as f32 * LINE_HEIGHT);
+                cx.scroll_rect(below, 0.0, delta as f32 * self.line_h);
                 // Numbers appear or disappear at the end of the file.
                 let last = before.line_count.min(after.line_count).saturating_sub(1);
                 let g = self.gutter_width();
@@ -1599,8 +1650,8 @@ impl EditorView {
         let msg = &self.diagnostics[i].message;
         let w = msg.chars().count() as f32 * self.char_w * 1.1 + 40.0;
         // Same placement as `draw`: below the underline, plus the shadow.
-        let y = r.y + LINE_HEIGHT + 4.0;
-        Rect::new(r.x - 12.0, y - 12.0, w + 24.0, LINE_HEIGHT + 12.0 + 24.0).intersect(&self.bounds)
+        let y = r.y + self.line_h + 4.0;
+        Rect::new(r.x - 12.0, y - 12.0, w + 24.0, self.line_h + 12.0 + 24.0).intersect(&self.bounds)
     }
 
     /// Put the caret at `line`, UTF-16 `column` (an LSP position) and
@@ -1615,12 +1666,12 @@ impl EditorView {
     /// Ensure the caret is inside the viewport.
     fn reveal_caret(&mut self) {
         let (line, col) = self.buffer.char_to_line_col(self.buffer.caret());
-        let top = line as f32 * LINE_HEIGHT;
-        let margin = LINE_HEIGHT * 2.0;
+        let top = line as f32 * self.line_h;
+        let margin = self.line_h * 2.0;
         if top < self.scroll_y + margin {
             self.scroll_y = (top - margin).max(0.0);
-        } else if top + LINE_HEIGHT > self.scroll_y + self.bounds.h - margin {
-            self.scroll_y = top + LINE_HEIGHT - self.bounds.h + margin;
+        } else if top + self.line_h > self.scroll_y + self.bounds.h - margin {
+            self.scroll_y = top + self.line_h - self.bounds.h + margin;
         }
         // Monospace approximation is fine for horizontal reveal; inlay
         // hints before the caret push it right.
@@ -1636,14 +1687,14 @@ impl EditorView {
     }
 
     fn page_lines(&self) -> usize {
-        ((self.bounds.h / LINE_HEIGHT) as usize)
+        ((self.bounds.h / self.line_h) as usize)
             .saturating_sub(2)
             .max(1)
     }
 
     /// Char index under a point (logical px), using cached shaping.
     fn hit(&self, x: f32, y: f32, scale: f32) -> usize {
-        let line = ((y - self.bounds.y + self.scroll_y) / LINE_HEIGHT).max(0.0) as usize;
+        let line = ((y - self.bounds.y + self.scroll_y) / self.line_h).max(0.0) as usize;
         let line = line.min(self.buffer.line_count() - 1);
         let text = self.buffer.line(line);
         let d = self.display(line);
@@ -1868,12 +1919,12 @@ impl EditorView {
         for (i, &(line, top)) in headers.iter().enumerate().rev() {
             cx.scene.push_layer();
             let y = ((b.y + top) * s).round() / s;
-            let row = Rect::new(c.x, y, c.w, LINE_HEIGHT);
+            let row = Rect::new(c.x, y, c.w, self.line_h);
             if i == last {
                 // A very slight shadow, only under the last header.
                 cx.scene.quad(
                     Quad::fill(
-                        Rect::new(c.x, y + LINE_HEIGHT - 4.0, c.w, 6.0),
+                        Rect::new(c.x, y + self.line_h - 4.0, c.w, 6.0),
                         Color::rgba(0.0, 0.0, 0.0, 0.35),
                     )
                     .blur(4.0),
@@ -1881,14 +1932,14 @@ impl EditorView {
             }
             cx.scene.quad(Quad::fill(row, theme::BG));
             cx.scene.quad(Quad::fill(
-                Rect::new(c.x, y, gutter, LINE_HEIGHT),
+                Rect::new(c.x, y, gutter, self.line_h),
                 theme::GUTTER,
             ));
             if i == last {
                 // The light line that also separates the editor from its
                 // tabs.
                 cx.scene.quad(Quad::fill(
-                    Rect::new(c.x, y + LINE_HEIGHT - 1.0, c.w, 1.0),
+                    Rect::new(c.x, y + self.line_h - 1.0, c.w, 1.0),
                     theme::SHELL,
                 ));
             }
@@ -1919,7 +1970,7 @@ impl EditorView {
             .iter()
             .find(|&&(_, top)| {
                 let y = self.bounds.y + top;
-                pos.1 >= y && pos.1 < y + LINE_HEIGHT
+                pos.1 >= y && pos.1 < y + self.line_h
             })
             .map(|&(line, _)| line)
     }
@@ -2017,10 +2068,10 @@ impl Widget for EditorView {
         if self.center_caret && bounds.h > 0.0 {
             self.center_caret = false;
             let (line, _) = self.buffer.char_to_line_col(self.buffer.caret());
-            let top = line as f32 * LINE_HEIGHT;
+            let top = line as f32 * self.line_h;
             // Already comfortably visible: don't move.
-            if top < self.scroll_y + LINE_HEIGHT
-                || top > self.scroll_y + bounds.h - 2.0 * LINE_HEIGHT
+            if top < self.scroll_y + self.line_h
+                || top > self.scroll_y + bounds.h - 2.0 * self.line_h
             {
                 self.scroll_y = top - bounds.h / 3.0;
             }
@@ -2043,8 +2094,8 @@ impl Widget for EditorView {
 
         let (caret_line, caret_col) = self.buffer.char_to_line_col(self.buffer.caret());
         let sel = self.buffer.sel.range();
-        let first = (self.scroll_y / LINE_HEIGHT) as usize;
-        let last = ((self.scroll_y + bounds.h) / LINE_HEIGHT) as usize + 1;
+        let first = (self.scroll_y / self.line_h) as usize;
+        let last = ((self.scroll_y + bounds.h) / self.line_h) as usize + 1;
         let last = last.min(self.buffer.line_count());
         // Pull styles for exactly the rows being drawn.
         if let Some(styles) = self.styles.clone() {
@@ -2060,14 +2111,14 @@ impl Widget for EditorView {
         self.diag_hitboxes.clear();
 
         for line in first..last {
-            let y = bounds.y + line as f32 * LINE_HEIGHT - self.scroll_y;
+            let y = bounds.y + line as f32 * self.line_h - self.scroll_y;
             if line == caret_line && self.buffer.sel.is_empty() {
                 cx.scene.quad(Quad::fill(
                     Rect::new(
                         bounds.x + gutter,
                         y,
                         bounds.w - gutter - self.right_w(),
-                        LINE_HEIGHT,
+                        self.line_h,
                     ),
                     theme::CURRENT_LINE,
                 ));
@@ -2082,7 +2133,7 @@ impl Widget for EditorView {
                     bounds.x,
                     y,
                     (self.annotation_w - 8.0).max(0.0),
-                    LINE_HEIGHT,
+                    self.line_h,
                 ));
                 cx.text.paint_line(cx.scene, &a, (bounds.x + 8.0, y));
                 cx.scene.pop_clip();
@@ -2105,7 +2156,7 @@ impl Widget for EditorView {
                     _ => CHANGE_MODIFIED,
                 };
                 cx.scene
-                    .quad(Quad::fill(Rect::new(r.x, y, r.w, LINE_HEIGHT), color));
+                    .quad(Quad::fill(Rect::new(r.x, y, r.w, self.line_h), color));
             }
             for c in self.changes.iter().filter(|c| {
                 c.lines.is_empty() && (c.lines.start == line || c.lines.start == line + 1)
@@ -2140,11 +2191,11 @@ impl Widget for EditorView {
             for (r, color) in &self.line_bgs {
                 if r.contains(&line) {
                     cx.scene.quad(Quad::fill(
-                        Rect::new(text_clip.x, y, text_clip.w, LINE_HEIGHT),
+                        Rect::new(text_clip.x, y, text_clip.w, self.line_h),
                         *color,
                     ));
                 } else if r.is_empty() && (r.start == line || r.start == line + 1) {
-                    let ly = if r.start == line { y } else { y + LINE_HEIGHT } - 1.0;
+                    let ly = if r.start == line { y } else { y + self.line_h } - 1.0;
                     cx.scene.quad(Quad::fill(
                         Rect::new(text_clip.x, ly, text_clip.w, 2.0),
                         *color,
@@ -2161,7 +2212,7 @@ impl Widget for EditorView {
                 let x0 = shaped_plain.x_for_byte(tp(self.buffer.line_col_to_byte(line, c0))) / s;
                 let x1 = shaped_plain.x_for_byte(ep(self.buffer.line_col_to_byte(line, c1))) / s;
                 cx.scene.quad(Quad::fill(
-                    Rect::new(text_x + x0, y, (x1 - x0).max(1.0), LINE_HEIGHT),
+                    Rect::new(text_x + x0, y, (x1 - x0).max(1.0), self.line_h),
                     *color,
                 ));
             }
@@ -2182,7 +2233,7 @@ impl Widget for EditorView {
                         shaped_plain.x_for_byte(ep(self.buffer.line_col_to_byte(line, c1))) / s;
                     cx.scene.quad(
                         Quad::fill(
-                            Rect::new(text_x + x0, y + 1.0, (x1 - x0).max(2.0), LINE_HEIGHT - 2.0),
+                            Rect::new(text_x + x0, y + 1.0, (x1 - x0).max(2.0), self.line_h - 2.0),
                             theme::SEARCH_MATCH,
                         )
                         .rounded(2.0),
@@ -2201,7 +2252,7 @@ impl Widget for EditorView {
                     x1 += self.char_w; // show the selected newline
                 }
                 cx.scene.quad(Quad::fill(
-                    Rect::new(text_x + x0, y, x1 - x0, LINE_HEIGHT),
+                    Rect::new(text_x + x0, y, x1 - x0, self.line_h),
                     if focused {
                         theme::SELECTION
                     } else {
@@ -2229,7 +2280,7 @@ impl Widget for EditorView {
                 let x1 = text_x + shaped.x_for_byte(r.end) / s;
                 cx.scene.quad(
                     Quad::fill(
-                        Rect::new(x0 - 2.0, y + 2.0, x1 - x0 + 4.0, LINE_HEIGHT - 4.0),
+                        Rect::new(x0 - 2.0, y + 2.0, x1 - x0 + 4.0, self.line_h - 4.0),
                         inlay::HINT_BG,
                     )
                     .rounded(3.0),
@@ -2271,7 +2322,7 @@ impl Widget for EditorView {
                                 x0 - 1.0,
                                 y + 1.0,
                                 (x1 - x0).max(2.0) + 2.0,
-                                LINE_HEIGHT - 2.0,
+                                self.line_h - 2.0,
                             ),
                             Color::rgba(0.0, 0.0, 0.0, 0.0),
                         )
@@ -2306,9 +2357,9 @@ impl Widget for EditorView {
                 let b1 = d.end.min(text_len).max(b0);
                 let x0 = text_x + shaped.x_for_byte(tp(b0)) / s;
                 let x1 = (text_x + shaped.x_for_byte(ep(b1)) / s).max(x0 + self.char_w);
-                wavy(cx, x0, x1, y + LINE_HEIGHT - 3.0);
+                wavy(cx, x0, x1, y + self.line_h - 3.0);
                 self.diag_hitboxes
-                    .push((Rect::new(x0, y, x1 - x0, LINE_HEIGHT), i));
+                    .push((Rect::new(x0, y, x1 - x0, self.line_h), i));
             }
 
             // Caret and preedit underline.
@@ -2320,7 +2371,7 @@ impl Widget for EditorView {
                         let x0 = text_x + shaped.x_for_byte(byte) / s;
                         let x1 = text_x + shaped.x_for_byte(byte + len) / s;
                         cx.scene.quad(Quad::fill(
-                            Rect::new(x0, y + LINE_HEIGHT - 3.0, x1 - x0, 1.0),
+                            Rect::new(x0, y + self.line_h - 3.0, x1 - x0, 1.0),
                             theme::TEXT,
                         ));
                         byte + p.cursor.map_or(len, |(_, e)| e)
@@ -2328,10 +2379,12 @@ impl Widget for EditorView {
                     None => cp(byte),
                 };
                 let cxp = text_x + shaped.x_for_byte(caret_byte) / s;
-                self.caret_rect = Rect::new(cxp, y + 2.0, 2.0, LINE_HEIGHT - 4.0);
+                self.caret_rect = Rect::new(cxp, y + 2.0, 2.0, self.line_h - 4.0);
                 // Blink while focused: each phase change repaints only the
                 // caret rectangle.
-                if focused {
+                if focused && !self.caret_blink {
+                    cx.scene.quad(Quad::fill(self.caret_rect, theme::CARET));
+                } else if focused {
                     let phase = self.blink_epoch.elapsed().as_millis() / BLINK.as_millis();
                     if phase.is_multiple_of(2) {
                         cx.scene.quad(Quad::fill(self.caret_rect, theme::CARET));
@@ -2383,9 +2436,9 @@ impl Widget for EditorView {
                 .shape_line(message, &[], theme::TEXT, &self.style, s);
             let rect = Rect::new(
                 r.x,
-                r.y + LINE_HEIGHT + 4.0,
+                r.y + self.line_h + 4.0,
                 line.width / s + 20.0,
-                LINE_HEIGHT + 12.0,
+                self.line_h + 12.0,
             );
             cx.scene.quad(
                 Quad::fill(rect, Color::rgba(0.0, 0.0, 0.0, 0.4))
@@ -2510,7 +2563,7 @@ impl Widget for EditorView {
                     && pos.0 < self.bounds.x + self.annotation_w
                     && self.sticky_at(*pos).is_none() =>
             {
-                let line = ((pos.1 - self.bounds.y + self.scroll_y) / LINE_HEIGHT) as usize;
+                let line = ((pos.1 - self.bounds.y + self.scroll_y) / self.line_h) as usize;
                 if self
                     .annotations
                     .as_ref()
@@ -2572,7 +2625,7 @@ impl Widget for EditorView {
                     .count();
                 self.buffer
                     .set_caret(self.buffer.line_col_to_char(line, indent), false);
-                let to = (line.saturating_sub(slot)) as f32 * LINE_HEIGHT;
+                let to = (line.saturating_sub(slot)) as f32 * self.line_h;
                 self.scroll_y = self.snap(to.clamp(0.0, self.max_scroll_y()));
                 true
             }

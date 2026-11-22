@@ -1875,6 +1875,29 @@ mod verify {
                 }
             }),
         ));
+        // Font settings (D-160): a bigger font and taller lines, a 1 px
+        // scroll in them, then back.
+        for (name, size, line) in [
+            ("font 16 px, lines 24 px", 16.0, 24.0),
+            ("font back to 13 / 20", 13.0, 20.0),
+        ] {
+            steps.push((
+                name,
+                Box::new(move |t: &mut WidgetTree| {
+                    let e = t.get_mut_quiet::<EditorView>(editor).unwrap();
+                    if e.set_font(size, line) {
+                        let f = t.frame(editor);
+                        t.invalidate(f);
+                    }
+                }),
+            ));
+            steps.push((
+                "  then scroll 1 px",
+                Box::new(move |t: &mut WidgetTree| {
+                    t.scroll((ef.x + 300.0, ef.y + 200.0), 0.0, 1.0, true);
+                }),
+            ));
+        }
         // Tab characters (D-150): drawn to tab stops; the caret steps over
         // one a stop at a time.
         let sx = syntax.clone();

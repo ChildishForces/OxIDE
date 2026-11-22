@@ -93,8 +93,11 @@ pub struct Workspace {
     pub shown: [Option<String>; 3],
     /// Per area: the pane's size when open (logical px).
     pub sizes: [Option<f32>; 3],
-    /// The editors' minimap is shown (D-147); `None` before it was saved.
+    /// The editors' minimap was hidden (D-147), from before it became a
+    /// setting (D-160): read once to carry it over, no longer written.
     pub minimap: Option<bool>,
+    /// The project's setting overrides (ADR 0008).
+    pub settings: std::collections::BTreeMap<String, Value>,
 }
 
 impl Workspace {
@@ -113,7 +116,7 @@ impl Workspace {
                 "shown": self.shown,
                 "sizes": self.sizes,
             },
-            "editor": { "minimap": self.minimap },
+            "settings": self.settings,
         })
     }
 
@@ -145,6 +148,10 @@ impl Workspace {
             shown: three("shown").map(|s| s.as_str().map(str::to_string)),
             sizes: three("sizes").map(|s| s.as_f64().map(|f| f as f32)),
             minimap: v["editor"]["minimap"].as_bool(),
+            settings: v["settings"]
+                .as_object()
+                .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+                .unwrap_or_default(),
         })
     }
 
@@ -213,7 +220,8 @@ mod tests {
             active: Some(1),
             shown: [Some("project".into()), None, Some("problems".into())],
             sizes: [Some(300.0), None, Some(240.0)],
-            minimap: Some(false),
+            minimap: None,
+            settings: [("editor.indent.size".to_string(), Value::from(2))].into(),
         };
         let v = ws.to_json(root);
         assert_eq!(Workspace::from_json(&v, root), Some(ws));

@@ -21,8 +21,6 @@ const MODIFIED: Color = Color::hex(0x2b3a50);
 const DELETED: Color = Color::hex(0x4b3434);
 /// The words that changed within a modified line, brighter.
 const MODIFIED_WORD: Color = Color::hex(0x3a5378);
-/// The editors' line height (logical px).
-const LINE: f32 = 20.0;
 const DIVIDER: f32 = 30.0;
 
 fn tint(kind: LineChangeKind) -> Color {
@@ -40,6 +38,8 @@ struct Divider {
     /// Each pane's scroll and the y of its first line (window px).
     left: (f32, f32),
     right: (f32, f32),
+    /// The panes' line height.
+    line: f32,
 }
 
 impl Widget for Divider {
@@ -61,7 +61,8 @@ impl Widget for Divider {
     fn draw(&mut self, cx: &mut DrawCx) {
         let b = cx.bounds();
         cx.scene.quad(Quad::fill(b, theme::BG));
-        let y = |(scroll, top): (f32, f32), line: usize| top + line as f32 * LINE - scroll;
+        let line_h = self.line;
+        let y = |(scroll, top): (f32, f32), line: usize| top + line as f32 * line_h - scroll;
         for c in &self.changes {
             let (l0, l1) = (y(self.left, c.old.start), y(self.left, c.old.end));
             let (r0, r1) = (y(self.right, c.new.start), y(self.right, c.new.end));
@@ -204,6 +205,7 @@ impl DiffTab {
                 changes: Vec::new(),
                 left: (0.0, 0.0),
                 right: (0.0, 0.0),
+                line: oxide_editor::LINE_HEIGHT,
             },
         );
         let right = tree.add_child(body, new);
@@ -222,6 +224,11 @@ impl DiffTab {
 
     pub fn left(&self) -> WidgetId {
         self.left
+    }
+
+    /// Both panes (for the editor settings, D-160).
+    pub fn panes(&self) -> [WidgetId; 2] {
+        [self.left, self.right]
     }
 
     /// Each frame: re-diff after the right side changes, keep the sides
@@ -251,6 +258,9 @@ impl DiffTab {
         for rect in rects {
             tree.invalidate(rect);
         }
+        let line = tree
+            .get_mut_quiet::<EditorView>(self.right)
+            .map_or(oxide_editor::LINE_HEIGHT, |e| e.line_height());
         // Scrolling: whichever side moved leads.
         let ls = tree
             .get_mut_quiet::<EditorView>(self.left)
@@ -261,10 +271,10 @@ impl DiffTab {
         let (pl, pr) = self.scrolls;
         let mut moved = changed || pl.is_nan();
         if rs != pr || pl.is_nan() {
-            let to = map_line(&self.changes, rs / LINE, false) * LINE;
+            let to = map_line(&self.changes, rs / line, false) * line;
             moved |= self.scroll(tree, self.left, to);
         } else if ls != pl {
-            let to = map_line(&self.changes, ls / LINE, true) * LINE;
+            let to = map_line(&self.changes, ls / line, true) * line;
             moved |= self.scroll(tree, self.right, to);
         }
         let ls = tree
@@ -285,6 +295,7 @@ impl DiffTab {
                 d.changes = changes;
                 d.left = (ls, lt);
                 d.right = (rs, rt);
+                d.line = line;
             }
         }
     }

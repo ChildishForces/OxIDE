@@ -56,9 +56,40 @@ pub struct LanguageContributions {
     pub language_servers: Vec<LanguageServer>,
     /// Where files of these extensions can be run (D-142).
     pub runnables: Vec<RunnablesContribution>,
+    /// Settings it declares, and how they configure its server (D-160).
+    pub settings: Vec<crate::settings::SettingDef>,
+    pub server_config: Vec<ServerConfig>,
     /// Icons for its grammars' symbols, in breadcrumbs and their popups
     /// (D-145).
     pub symbol_icons: Vec<SymbolIcons>,
+}
+
+/// How settings configure a language server (its command, its settings):
+/// applied, in order, over the server as contributed (D-160). Languages
+/// and profiles both contribute these.
+pub struct ServerConfig {
+    /// The server's `language_id`.
+    pub language: &'static str,
+    pub apply: fn(&crate::settings::Settings, &mut LanguageServer),
+}
+
+/// The servers as `settings` configure them.
+pub fn configured(
+    servers: &[LanguageServer],
+    configs: &[ServerConfig],
+    settings: &crate::settings::Settings,
+) -> Vec<LanguageServer> {
+    servers
+        .iter()
+        .map(|s| {
+            let mut s = s.clone();
+            let id = s.language_id;
+            for c in configs.iter().filter(|c| c.language == id) {
+                (c.apply)(settings, &mut s);
+            }
+            s
+        })
+        .collect()
 }
 
 /// Icons for a grammar's symbols.
@@ -137,6 +168,7 @@ pub fn file_icon(icons: &[FileIcon], name: &str) -> Option<oxide_render::Icon> {
 }
 
 /// A language server a language provides.
+#[derive(Clone)]
 pub struct LanguageServer {
     /// LSP `languageId`, e.g. `"rust"`; profiles tune it by this.
     pub language_id: &'static str,
@@ -199,6 +231,8 @@ pub fn contributions(languages: &[Box<dyn Language>]) -> LanguageContributions {
         all.language_servers.extend(c.language_servers);
         all.runnables.extend(c.runnables);
         all.symbol_icons.extend(c.symbol_icons);
+        all.settings.extend(c.settings);
+        all.server_config.extend(c.server_config);
     }
     all
 }

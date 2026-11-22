@@ -222,6 +222,12 @@ pub fn read_text(path: &Path) -> std::io::Result<(String, FileFormat)> {
 /// else the most common step between successive indented lines' widths (2,
 /// 4 or 8). The default (4 spaces) when there's too little to tell.
 pub fn detect_indent(text: &str) -> Indent {
+    detected_indent(text).unwrap_or_default()
+}
+
+/// [`detect_indent`], or `None` when there's too little to tell (so a
+/// configured default can apply; D-160).
+pub fn detected_indent(text: &str) -> Option<Indent> {
     let (mut tab_lines, mut space_lines) = (0usize, 0usize);
     let mut steps = [0usize; 9];
     let mut prev = 0usize;
@@ -244,22 +250,22 @@ pub fn detect_indent(text: &str) -> Indent {
         prev = n;
     }
     if tab_lines > space_lines {
-        return Indent {
+        return Some(Indent {
             tabs: true,
             width: crate::INDENT,
-        };
+        });
     }
     let best = [2, 4, 8]
         .into_iter()
         .max_by_key(|&w| (steps[w], w == crate::INDENT))
         .unwrap_or(crate::INDENT);
     if steps[best] < 2 {
-        return Indent::default();
+        return None;
     }
-    Indent {
+    Some(Indent {
         tabs: false,
         width: best,
-    }
+    })
 }
 
 #[cfg(test)]

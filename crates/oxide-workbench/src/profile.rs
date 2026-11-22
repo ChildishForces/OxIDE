@@ -73,6 +73,10 @@ pub struct Contributions {
     /// Settings merged over a language server's own, by its
     /// `language_id` (e.g. the tool's linter on save).
     pub server_settings: Vec<(&'static str, serde_json::Value)>,
+    /// Settings it declares, and how they configure language servers
+    /// (D-160).
+    pub settings: Vec<crate::settings::SettingDef>,
+    pub server_config: Vec<crate::language::ServerConfig>,
 }
 
 /// Turns a language's runnables into commands.
@@ -138,6 +142,11 @@ pub trait BackgroundTask {
     fn progress(&self) -> Option<TaskProgress> {
         None
     }
+    /// Settings changed (and once at start, D-160).
+    fn settings_changed(&mut self, settings: &crate::settings::Settings) {
+        let _ = settings;
+    }
+
     /// Files in the project changed on disk (created, changed or removed;
     /// D-117), e.g. a manifest to re-sync from.
     fn files_changed(&mut self, paths: &[PathBuf], waker: &Waker) {
@@ -162,6 +171,8 @@ pub fn activate(
         all.file_icons.extend(c.file_icons);
         all.runners.extend(c.runners);
         all.server_settings.extend(c.server_settings);
+        all.settings.extend(c.settings);
+        all.server_config.extend(c.server_config);
     }
     (ids, all)
 }

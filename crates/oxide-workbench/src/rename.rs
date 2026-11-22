@@ -8,7 +8,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use oxide_editor::{EditorView, FONT_SIZE, LINE_HEIGHT};
+use oxide_editor::EditorView;
 use oxide_render::Rect;
 use oxide_ui::kit::widgets::InlineEdit;
 use oxide_ui::kit::{OverlayOptions, Placement, WidgetId, WidgetTree};
@@ -38,12 +38,13 @@ impl Rename {
         };
         let start = e.char_rect(target.range.start);
         let end = e.char_rect(target.range.end);
-        let anchor = Rect::new(start.x - INSET, start.y, 1.0, LINE_HEIGHT);
+        let (size, line) = (e.font_size(), e.line_height());
+        let anchor = Rect::new(start.x - INSET, start.y, 1.0, line);
         // Cover the old name even if the new one is shorter.
         let min_w = (end.x - start.x) + 2.0 * INSET + 2.0;
         let outcome: Outcome = Rc::default();
         let o = outcome.clone();
-        let edit = InlineEdit::new(&target.name, theme::MONO_FONT, FONT_SIZE, LINE_HEIGHT)
+        let edit = InlineEdit::new(&target.name, theme::MONO_FONT, size, line)
             .min_width(min_w)
             .on_done(move |_, name| *o.borrow_mut() = Some(name.map(str::to_string)));
         let overlay = tree.show_overlay(

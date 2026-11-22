@@ -117,6 +117,13 @@ fn main() {
         Box::new(move |path| language::highlighter_for(&highlighters, path)),
     );
     wb.add_profile_work(contributions.actions, contributions.tasks);
+    // Languages' and profiles' settings, and how they configure servers
+    // (ADR 0008).
+    let mut defs = std::mem::take(&mut languages.settings);
+    defs.extend(std::mem::take(&mut contributions.settings));
+    let mut configs = std::mem::take(&mut languages.server_config);
+    configs.extend(std::mem::take(&mut contributions.server_config));
+    wb.add_settings(defs, configs);
     wb.set_language_servers(languages.language_servers);
     wb.set_excluded(excluded);
     wb.set_file_icons(file_icons);
