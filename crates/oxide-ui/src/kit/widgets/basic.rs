@@ -33,6 +33,9 @@ pub struct Panel {
     /// colour (what's around the island), so content is clipped to the
     /// rounded shape.
     pub island: Option<Color>,
+    /// A progressive backdrop blur instead of a background (D-138): the
+    /// radius at the top edge and the tint (its alpha at the top).
+    pub backdrop: Option<(f32, Color)>,
 }
 
 impl Panel {
@@ -45,6 +48,7 @@ impl Panel {
             label: None,
             clips: false,
             island: None,
+            backdrop: None,
         }
     }
 
@@ -54,6 +58,16 @@ impl Panel {
         self.radius = radius;
         self.island = Some(outside);
         self.clips = true;
+        self
+    }
+
+    /// Blur what's under it instead of drawing a background (opt-in,
+    /// D-138), as macOS 26's scroll edge effect: `radius` logical px at the
+    /// top edge, none at the bottom, tinted toward `tint` (its alpha at the
+    /// top). Its children draw sharply over the blur. Lay it over content
+    /// (e.g. absolutely positioned at the top of a scroll view).
+    pub fn backdrop_blur(mut self, radius: f32, tint: Color) -> Self {
+        self.backdrop = Some((radius, tint));
         self
     }
 
@@ -92,6 +106,15 @@ impl Widget for Panel {
 
     fn draw(&mut self, cx: &mut DrawCx) {
         let b = cx.bounds();
+        if let Some((radius, tint)) = self.backdrop {
+            cx.scene.backdrop(oxide_render::Backdrop {
+                bounds: b,
+                clip: oxide_render::Rect::UNCLIPPED,
+                radius,
+                tint,
+            });
+            return;
+        }
         if let Some(bg) = self.background {
             let mut q = Quad::fill(b, bg).rounded(self.radius);
             if let Some((w, c)) = self.border {
@@ -109,6 +132,10 @@ impl Widget for Panel {
 
     fn clips_to_bounds(&self) -> bool {
         self.clips
+    }
+
+    fn backdrop(&self) -> bool {
+        self.backdrop.is_some()
     }
 
     fn draw_over(&mut self, cx: &mut DrawCx) {

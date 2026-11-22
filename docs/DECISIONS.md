@@ -1934,6 +1934,21 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **What (Chris, with a screenshot of IntelliJ's Terminal title):** tabs have a small variant, used for the Terminal's session tabs. Measured from the screenshot: the pill is 22 px tall (28 normally), with 10 px before the title, and the same font size; only the padding differs. `TabBar::small()`; the Terminal's title accessory is `.inline().small()`.
 - **Verified:** a headless snapshot (a 22 px pill with a spinner on the Terminal's title row); all tests, clippy and the verifiers.
 
+### D-138 · Progressive backdrop blur, opt-in (spike) (user)
+- **What (Chris):** beyond JetBrains: macOS 26's progressive blur under a panel header (the "scroll edge effect"), opt-in. Chris chose option 2: built properly in the renderer, proven in `kit-spike` first, then brought into the product. Not native: NSVisualEffectView and Liquid Glass blur what's behind the window, not our own drawing.
+- **Renderer:** a third kind of drawing, `Backdrop` on a scene layer (`scene.backdrop(..)`):
+  - the strip is copied out of the target (`render_region` now takes the target's texture as `source`);
+  - a pyramid is built by dual-filter downsampling;
+  - the composite samples it at a level rising toward the top edge, with a tent filter, mixes in the tint, and the layer's own content paints sharply over it.
+
+  The main pass is split only at layers with backdrops, and only strips a scissor touches are blurred. Blur textures are cached by size.
+- **Mask (Chris):** my first ramps reached full strength too quickly (smoothstep, then full over the top half). Chris asked for a quad-out gradient: the mask fades out from the top edge as 1 − easeOutQuad(1 − t) = t², for blur and tint alike. If "quad-out" meant 1 − (1 − t)² (fast from the bottom), that's a one-line change.
+- **Partial redraws stay exact:** a strip's blur depends on everything under it, so the tree widens any damage touching a backdrop to the whole strip, and `scroll_rect` repaints the strip and wherever a blit lays its blurred pixels (like island corners, D-108). A GPU test checks that redrawing only the strip over the previous frame matches a full frame. kit-spike's verifier has new steps scrolling 1, 7 and −3 px under the header; every step matches with 0 differing pixels. A 1 px scroll repaints 4.8 % of the window.
+- **Layout gotcha found on the way:** taffy 0.15 follows CSS, so an absolutely positioned child resolves against the nearest positioned ancestor, and the default is `Position::Static`. kit-spike's header first came out 1190 px wide in an 819 px pane, overlapping the scrollbar column; merged damage then repainted 66 % of the window per 1 px scroll. Fix: `Position::Relative` on the parent; a kit test documents the rule.
+- **Cost:** a 2400×1520 frame with one 2400×88 strip at 2×: 0.39–0.42 ms vs 0.29–0.36 ms without (CPU + GPU, waiting for the GPU each frame).
+- **Seen, not fixed:** with `OXIDE_VERIFY_PNG_DIR` set (slower steps), "3 px back up" once showed 96 differing pixels: a text field's caret (logical x 452, y 112–127, outside the blur) blinking between the partial and the full render. A verifier timing artifact, not the blur; three runs without PNGs were clean.
+- **Next (Chris to choose):** where it goes in the product: editor tab bars, tool window titles (content would scroll under them), popups' headers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

@@ -46,7 +46,7 @@ Scene
  ├─ scale: f32
  ├─ clip_stack: Vec<Rect>        (logical px; the top entry is the current clip)
  └─ layers: Vec<Layer>           (painted back to front)
-      └─ Layer { quads: Vec<Quad>, sprites: Vec<Sprite> }
+      └─ Layer { backdrops: Vec<Backdrop>, quads: Vec<Quad>, sprites: Vec<Sprite> }
 ```
 
 ### 2.1 Primitives
@@ -76,6 +76,8 @@ Builder helpers keep call sites short: `Quad::fill(rect, color).rounded(8.0).bor
 | `color` | Text color; its alpha is multiplied by the glyph's coverage |
 
 UI code never builds sprites directly. `TextSystem::paint_line` creates them.
+
+**`Backdrop`** (D-138) isn't drawn from instances like the other two. It's an effect on what's already drawn: a progressive blur of the pixels under `bounds` (strongest at the top edge, `radius` logical px, none at the bottom; the mask fades out from the top with a quad-out curve, t²), tinted toward `tint` by the same curve, as macOS 26's scroll edge effect. `scene.backdrop(b)` starts a new layer with it, so whatever is drawn next paints sharply over the blur. It needs the target's texture as a source (`render_region`'s `source`); without one it's just its tint.
 
 ### 2.2 Layers: painter's order without a depth buffer
 
@@ -247,6 +249,7 @@ That is why sprites are in physical px while quads stay logical: quads have anal
    - color sprites: `set_pipeline(color_sprite)`, bind the color atlas group, `draw(0..4, color_range)`.
 
    Instance ranges index straight into the shared buffers, so there is no per-layer buffer and no rebinding cost.
+   A layer that starts with backdrops ends the pass first. For each backdrop whose strip a scissor touches, the strip (whole physical pixels) is copied out of the target into a cached blur texture and a pyramid is built: each level a dual-filter downsample of the one above (`backdrop.wgsl`'s `fs_down`). The pass then resumes with `Load`, and the backdrop is composited before that layer's quads: the pyramid sampled at a level rising toward the top (log2 of the radius in device px), with a 4-tap tent at that level's texel size, and the tint mixed in. At the strip's bottom edge it's the original pixels, so there's no seam. Without backdrops the frame is one pass, as before. Cost (2400×1520 frame, one 2400×88 strip, M-series GPU, CPU + GPU waited): about 0.06–0.1 ms more per frame.
 6. **Submit**, then `text.end_frame()` (overflow reset, §4.2). Return `FrameStats`: counts, uploads, `needs_redraw`, and CPU encode time.
 
 ---

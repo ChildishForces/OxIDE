@@ -308,6 +308,7 @@ impl Offscreen {
             &self.scene,
             &mut self.text,
             view,
+            None,
             px,
             damage.is_none().then_some(theme::BG),
             scissors.as_deref(),

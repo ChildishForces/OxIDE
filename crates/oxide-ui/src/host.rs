@@ -587,6 +587,7 @@ impl<V: View> Host<V> {
                     &gfx.scene,
                     &mut gfx.text,
                     back,
+                    gfx.backbuffer.as_ref().map(|(t, _)| t),
                     size,
                     damage.is_none().then_some(self.options.background),
                     scissors.as_deref(),

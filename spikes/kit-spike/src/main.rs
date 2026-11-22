@@ -219,6 +219,9 @@ fn build_ui(all: Rc<Vec<String>>) -> (WidgetTree, Ids) {
         Panel::new(Style {
             flex_grow: 1.0,
             flex_direction: FlexDirection::Column,
+            // Positioned, so the absolutely positioned header's insets
+            // resolve against the pane, not the window (CSS rules).
+            position: oxide_ui::kit::taffy::Position::Relative,
             min_size: oxide_ui::kit::taffy::Size {
                 width: oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0),
                 height: oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0),
@@ -232,11 +235,39 @@ fn build_ui(all: Rc<Vec<String>>) -> (WidgetTree, Ids) {
         &mut tree,
         detail_pane,
         Style {
-            padding: pad(20.0),
+            // Starts below the header, then scrolls under it.
+            padding: oxide_ui::kit::taffy::Rect {
+                top: oxide_ui::kit::taffy::LengthPercentage::length(HEADER + 16.0),
+                ..pad(20.0)
+            },
             gap: gap(12.0),
             ..Default::default()
         },
     );
+    // A header over the top of the scroll view with a progressive backdrop
+    // blur (D-138): the form scrolls under it, blurring toward the top.
+    let header = tree.add_child(
+        detail_pane,
+        Panel::new(Style {
+            position: oxide_ui::kit::taffy::Position::Absolute,
+            inset: oxide_ui::kit::taffy::Rect {
+                left: oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0),
+                right: oxide_ui::kit::taffy::LengthPercentageAuto::length(10.0),
+                top: oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0),
+                bottom: oxide_ui::kit::taffy::LengthPercentageAuto::auto(),
+            },
+            size: oxide_ui::kit::taffy::Size {
+                width: oxide_ui::kit::taffy::Dimension::auto(),
+                height: oxide_ui::kit::taffy::Dimension::length(HEADER),
+            },
+            align_items: AlignItems::CENTER,
+            padding: pad(20.0),
+            ..Default::default()
+        })
+        .backdrop_blur(16.0, theme::BG.with_alpha(0.6))
+        .labeled("Settings header"),
+    );
+    tree.add_child(header, Label::new("Settings").size(15.0));
     let appearance = hosting(&mut tree, detail, Appearance);
     tree.add_child(
         detail,
@@ -412,6 +443,9 @@ fn build_ui(all: Rc<Vec<String>>) -> (WidgetTree, Ids) {
     )
 }
 
+/// The blurred header's height over the detail pane (D-138).
+const HEADER: f32 = 44.0;
+
 fn main() {
     let mut bench = false;
     let mut resize_test = false;
@@ -526,6 +560,7 @@ fn verify_partial(tree: &mut WidgetTree, ids: &Ids) -> bool {
         &scene,
         &mut text,
         &inc_view,
+        Some(&incremental),
         px,
         Some(theme::BG),
         None,
@@ -580,6 +615,26 @@ fn verify_partial(tree: &mut WidgetTree, ids: &Ids) -> bool {
             "scroll view: scroll 230.3 px",
             Box::new(move |t: &mut WidgetTree| {
                 assert!(t.scroll((sf.x + 200.0, sf.y + 200.0), 0.0, 230.3, true));
+            }),
+        ),
+        // Under the blurred header (D-138): the smallest moves too, so a
+        // blit that drags blurred pixels or leaves stale ones shows.
+        (
+            "scroll view: 1 px under the blurred header",
+            Box::new(move |t: &mut WidgetTree| {
+                assert!(t.scroll((sf.x + 200.0, sf.y + 200.0), 0.0, 1.0, true));
+            }),
+        ),
+        (
+            "scroll view: 7 px under the blurred header",
+            Box::new(move |t: &mut WidgetTree| {
+                assert!(t.scroll((sf.x + 200.0, sf.y + 200.0), 0.0, 7.0, true));
+            }),
+        ),
+        (
+            "scroll view: 3 px back up",
+            Box::new(move |t: &mut WidgetTree| {
+                assert!(t.scroll((sf.x + 200.0, sf.y + 200.0), 0.0, -3.0, true));
             }),
         ),
         (
@@ -930,6 +985,7 @@ fn verify_partial(tree: &mut WidgetTree, ids: &Ids) -> bool {
             &scene,
             &mut text,
             &inc_view,
+            Some(&incremental),
             px,
             damage.is_none().then_some(theme::BG),
             scissors.as_deref(),
@@ -942,6 +998,7 @@ fn verify_partial(tree: &mut WidgetTree, ids: &Ids) -> bool {
             &scene,
             &mut text,
             &ref_view,
+            Some(&reference),
             px,
             Some(theme::BG),
             None,

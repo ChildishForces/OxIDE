@@ -80,7 +80,7 @@ These rules apply to anyone (human or agent) working in this repo.
 ### Rendering (`oxide-render`)
 
 - **Coordinate spaces:** UI code works in **logical px**, while glyph sprites and scissors use **physical px**. Snap anything that must be pixel-exact (baselines, scroll offsets) to device pixels.
-- **Two primitives only:** instanced SDF quads and atlas glyph sprites. A new primitive follows the recipe in `rendering.md` §9.
+- **Two primitives only:** instanced SDF quads and atlas glyph sprites, plus the backdrop blur effect (D-138). A new primitive follows the recipe in `rendering.md` §9.
 - **Blend in sRGB space:** the surface format is non-sRGB (D-009).
 - **Text weight is matched to the platform** via `GlyphRendering` (macOS: unhinted, 0.125 logical px dilation, D-069). Re-measure with `text-sample` vs `tools/coretext-sample.js` before changing rasterization.
 

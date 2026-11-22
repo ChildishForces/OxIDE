@@ -124,11 +124,27 @@ pub struct Sprite {
     pub color: Color,
 }
 
+/// A progressive backdrop blur (D-138), as macOS 26's scroll edge effect:
+/// what's already drawn under `bounds` is blurred, most at the top edge
+/// (`radius` logical px) and not at all at the bottom, and tinted toward
+/// `tint` (its alpha at the top, fading to nothing at the bottom). It
+/// starts a new layer, so whatever is drawn after it paints sharply over
+/// it (a header's title).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Backdrop {
+    pub bounds: Rect,
+    pub clip: Rect,
+    pub radius: f32,
+    pub tint: Color,
+}
+
 #[derive(Default)]
 pub(crate) struct Layer {
     pub quads: Vec<Quad>,
     pub sprites: Vec<Sprite>,
     pub color_sprites: Vec<Sprite>,
+    /// Applied before anything in this layer is drawn.
+    pub backdrops: Vec<Backdrop>,
 }
 
 /// One frame's worth of primitives, organised into back-to-front layers.
@@ -153,6 +169,7 @@ impl Scene {
         self.layers[0].quads.clear();
         self.layers[0].sprites.clear();
         self.layers[0].color_sprites.clear();
+        self.layers[0].backdrops.clear();
         self.clip_stack.clear();
         self.scale = scale;
     }
@@ -164,6 +181,18 @@ impl Scene {
 
     /// Clip subsequent primitives to `rect` (logical px), intersected with the
     /// current clip.
+    /// Blur what's been drawn under `b.bounds` (see [`Backdrop`]); what's
+    /// drawn next goes on a new layer above it.
+    pub fn backdrop(&mut self, mut b: Backdrop) {
+        b.clip = self.current_clip();
+        self.push_layer();
+        self.layers.last_mut().unwrap().backdrops.push(b);
+    }
+
+    pub fn backdrop_count(&self) -> usize {
+        self.layers.iter().map(|l| l.backdrops.len()).sum()
+    }
+
     pub fn push_clip(&mut self, rect: Rect) {
         let clip = self.current_clip().intersect(&rect);
         self.clip_stack.push(clip);

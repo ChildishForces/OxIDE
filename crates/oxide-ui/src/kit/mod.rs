@@ -503,6 +503,13 @@ pub trait Widget: Any {
         0.0
     }
 
+    /// It blurs what's under its frame (a backdrop, D-138), so the tree
+    /// repaints the whole frame whenever anything under it changes, and
+    /// keeps scroll blits from carrying its blurred pixels.
+    fn backdrop(&self) -> bool {
+        false
+    }
+
     /// Px this widget draws *outside* its frame (a focus ring, a popup's
     /// shadow): it's clipped and culled to that area, and moving it
     /// repaints that area too.

@@ -6,7 +6,7 @@ use bytemuck::{Pod, Zeroable};
 
 use crate::atlas::Atlas;
 use crate::gpu::GpuContext;
-use crate::scene::{Color, Quad, Scene, Sprite};
+use crate::scene::{Backdrop, Color, Quad, Rect, Scene, Sprite};
 use crate::text::TextSystem;
 
 #[repr(C)]
@@ -69,6 +69,28 @@ impl InstanceBuffer {
     }
 }
 
+/// One backdrop's composite, for `backdrop.wgsl`: bounds and clip (logical
+/// px), the tint, and `[max_lod, 0, 0, 0]`.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct BackdropInstance {
+    bounds: Rect,
+    clip: Rect,
+    tint: Color,
+    params: [f32; 4],
+}
+
+/// A blur pyramid for one backdrop strip: the strip's pixels at level 0,
+/// each level after half the size and blurrier. Kept between frames and
+/// reused while the strip's size stays the same.
+struct BlurTarget {
+    size: (u32, u32),
+    texture: wgpu::Texture,
+    /// One view per level (render targets), and one of all levels.
+    levels: Vec<wgpu::TextureView>,
+    all: wgpu::TextureView,
+}
+
 pub struct Renderer {
     format: wgpu::TextureFormat,
     globals: wgpu::Buffer,
@@ -85,6 +107,14 @@ pub struct Renderer {
     quad_data: Vec<Quad>,
     sprite_data: Vec<Sprite>,
     color_sprite_data: Vec<Sprite>,
+    // Backdrop blur (D-138).
+    blur_layout: wgpu::BindGroupLayout,
+    blur_sampler: wgpu::Sampler,
+    down_pipeline: wgpu::RenderPipeline,
+    backdrop_pipeline: wgpu::RenderPipeline,
+    backdrop_instances: InstanceBuffer,
+    backdrop_data: Vec<BackdropInstance>,
+    blur_targets: Vec<BlurTarget>,
 }
 
 /// A GPU texture mirroring one CPU-side [`Atlas`].
@@ -285,7 +315,93 @@ impl Renderer {
             },
         );
 
+        // Backdrop blur (D-138): a pyramid of the strip, then a composite.
+        let blur_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("blur"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let blur_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("blur"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
+        });
+        let backdrop_shader =
+            device.create_shader_module(wgpu::include_wgsl!("shaders/backdrop.wgsl"));
+        let blur_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("backdrop"),
+            bind_group_layouts: &[Some(&globals_layout), Some(&blur_layout)],
+            immediate_size: 0,
+        });
+        const BACKDROP_ATTRS: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
+            0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4
+        ];
+        let backdrop_pipeline = create_pipeline(
+            device,
+            "backdrop",
+            &blur_pipeline_layout,
+            &backdrop_shader,
+            format,
+            wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<BackdropInstance>() as u64,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &BACKDROP_ATTRS,
+            },
+        );
+        let down_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("blur-down"),
+            layout: Some(&blur_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &backdrop_shader,
+                entry_point: Some("vs_full"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &backdrop_shader,
+                entry_point: Some("fs_down"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+
         Self {
+            blur_layout,
+            blur_sampler,
+            down_pipeline,
+            backdrop_pipeline,
+            backdrop_instances: InstanceBuffer::new(device, "backdrop-instances"),
+            backdrop_data: Vec::new(),
+            blur_targets: Vec::new(),
             format,
             globals,
             globals_bind_group,
@@ -313,13 +429,17 @@ impl Renderer {
         size: (u32, u32),
         clear: Color,
     ) -> FrameStats {
-        self.render_region(gpu, scene, text, target, size, Some(clear), None)
+        self.render_region(gpu, scene, text, target, None, size, Some(clear), None)
     }
 
     /// Like [`render`](Self::render), for partial redraw into a persistent
     /// target: `clear: None` keeps the target's existing pixels, and each
     /// scissor rect (physical px `x, y, w, h`) gets the scene drawn into it,
     /// leaving everything else untouched. See docs/ui-kit.md.
+    ///
+    /// `source` is the texture behind `target` (`COPY_SRC`): backdrop blurs
+    /// (D-138) copy what's already drawn from it. Without it, a backdrop is
+    /// just its tint.
     #[allow(clippy::too_many_arguments)]
     pub fn render_region(
         &mut self,
@@ -327,6 +447,7 @@ impl Renderer {
         scene: &Scene,
         text: &mut TextSystem,
         target: &wgpu::TextureView,
+        source: Option<&wgpu::Texture>,
         size: (u32, u32),
         clear: Option<Color>,
         scissors: Option<&[[u32; 4]]>,
@@ -354,6 +475,44 @@ impl Renderer {
         self.quad_data.clear();
         self.sprite_data.clear();
         self.color_sprite_data.clear();
+        self.backdrop_data.clear();
+        let s = scene.scale;
+        // Each backdrop's strip in physical px (whole pixels, inside the
+        // target): what's copied and blurred, and what's composited.
+        let strip = |b: &Backdrop| {
+            let x0 = (b.bounds.x * s).round().clamp(0.0, size.0 as f32);
+            let y0 = (b.bounds.y * s).round().clamp(0.0, size.1 as f32);
+            let x1 = ((b.bounds.x + b.bounds.w) * s)
+                .round()
+                .clamp(0.0, size.0 as f32);
+            let y1 = ((b.bounds.y + b.bounds.h) * s)
+                .round()
+                .clamp(0.0, size.1 as f32);
+            [x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32]
+        };
+        let mut backdrop_ranges = Vec::with_capacity(scene.layers.len());
+        for layer in &scene.layers {
+            let b0 = self.backdrop_data.len() as u32;
+            for b in &layer.backdrops {
+                let [x, y, w, h] = strip(b);
+                let levels = Self::blur_levels((w, h));
+                let lod = (b.radius * s).max(1.0).log2().min(levels as f32 - 1.0);
+                self.backdrop_data.push(BackdropInstance {
+                    bounds: Rect::new(x as f32 / s, y as f32 / s, w as f32 / s, h as f32 / s),
+                    clip: b.clip,
+                    // Without a source to blur, just the tint (opaque).
+                    tint: if source.is_some() {
+                        b.tint
+                    } else {
+                        b.tint.with_alpha(1.0)
+                    },
+                    params: [lod, 0.0, 0.0, 0.0],
+                });
+            }
+            backdrop_ranges.push(b0..self.backdrop_data.len() as u32);
+        }
+        self.backdrop_instances
+            .write(gpu, bytemuck::cast_slice(&self.backdrop_data));
         let mut ranges = Vec::with_capacity(scene.layers.len());
         for layer in &scene.layers {
             let q0 = self.quad_data.len() as u32;
@@ -383,7 +542,55 @@ impl Renderer {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("frame"),
             });
-        {
+        let full = [[0, 0, size.0, size.1]];
+        let scissors: Vec<[u32; 4]> = scissors
+            .unwrap_or(&full)
+            .iter()
+            .filter_map(|&[x, y, w, h]| {
+                let x = x.min(size.0);
+                let y = y.min(size.1);
+                let (w, h) = (w.min(size.0 - x), h.min(size.1 - y));
+                (w > 0 && h > 0).then_some([x, y, w, h])
+            })
+            .collect();
+        let backdrops: Vec<Vec<Backdrop>> =
+            scene.layers.iter().map(|l| l.backdrops.clone()).collect();
+        let mut load = match clear {
+            Some(c) => wgpu::LoadOp::Clear(wgpu::Color {
+                r: c.r as f64,
+                g: c.g as f64,
+                b: c.b as f64,
+                a: c.a as f64,
+            }),
+            None => wgpu::LoadOp::Load,
+        };
+        let mut li = 0;
+        let mut blur_index = 0;
+        // One render pass, split only where a layer starts with backdrops:
+        // their strips are copied out of the target and blurred between.
+        while li < ranges.len() {
+            if li > 0 && !backdrops[li].is_empty() {
+                if let Some(source) = source {
+                    for b in &backdrops[li] {
+                        let [x, y, w, h] = strip(b);
+                        let touched = scissors.iter().any(|&[sx, sy, sw, sh]| {
+                            x < sx + sw && sx < x + w && y < sy + sh && sy < y + h
+                        });
+                        if w > 0 && h > 0 && touched {
+                            self.blur(gpu, &mut encoder, source, [x, y, w, h], blur_index);
+                        }
+                        blur_index += 1;
+                    }
+                } else {
+                    blur_index += backdrops[li].len();
+                }
+            }
+            // Draw this layer and every following one without backdrops.
+            let first = li;
+            li += 1;
+            while li < ranges.len() && backdrops[li].is_empty() {
+                li += 1;
+            }
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("main"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -391,15 +598,7 @@ impl Renderer {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: match clear {
-                            Some(c) => wgpu::LoadOp::Clear(wgpu::Color {
-                                r: c.r as f64,
-                                g: c.g as f64,
-                                b: c.b as f64,
-                                a: c.a as f64,
-                            }),
-                            None => wgpu::LoadOp::Load,
-                        },
+                        load,
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -408,17 +607,27 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            let full = [[0, 0, size.0, size.1]];
-            for &[x, y, w, h] in scissors.unwrap_or(&full) {
-                let x = x.min(size.0);
-                let y = y.min(size.1);
-                let (w, h) = (w.min(size.0 - x), h.min(size.1 - y));
-                if w == 0 || h == 0 {
-                    continue;
-                }
+            load = wgpu::LoadOp::Load;
+            for &[x, y, w, h] in &scissors {
                 pass.set_scissor_rect(x, y, w, h);
                 pass.set_bind_group(0, &self.globals_bind_group, &[]);
-                for (quads, sprites, color_sprites) in ranges.iter().cloned() {
+                for l in first..li {
+                    let (quads, sprites, color_sprites) = ranges[l].clone();
+                    let composites = backdrop_ranges[l].clone();
+                    if !composites.is_empty() {
+                        pass.set_pipeline(&self.backdrop_pipeline);
+                        pass.set_vertex_buffer(0, self.backdrop_instances.buffer.slice(..));
+                        for i in composites {
+                            let k = i as usize;
+                            let Some(t) = self.blur_targets.get(k) else {
+                                continue;
+                            };
+                            let group = self.blur_group(gpu, &t.all);
+                            pass.set_bind_group(1, &group, &[]);
+                            pass.draw(0..4, i..i + 1);
+                            stats.draw_calls += 1;
+                        }
+                    }
                     if !quads.is_empty() {
                         pass.set_pipeline(&self.quad_pipeline);
                         pass.set_vertex_buffer(0, self.quad_instances.buffer.slice(..));
@@ -450,6 +659,149 @@ impl Renderer {
 }
 
 impl Renderer {
+    /// How many levels a strip's blur pyramid has (down to a few pixels).
+    fn blur_levels(size: (u32, u32)) -> u32 {
+        let small = size.0.min(size.1).max(1);
+        (32 - small.leading_zeros()).clamp(1, 7)
+    }
+
+    /// The composite's bind group for a blur pyramid. Cheap; made only for
+    /// backdrops being drawn.
+    fn blur_group(&self, gpu: &GpuContext, view: &wgpu::TextureView) -> wgpu::BindGroup {
+        gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("blur"),
+            layout: &self.blur_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.blur_sampler),
+                },
+            ],
+        })
+    }
+
+    /// Copy strip `[x, y, w, h]` (physical px) of `source` into blur target
+    /// `index` and build its pyramid.
+    fn blur(
+        &mut self,
+        gpu: &GpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        source: &wgpu::Texture,
+        [x, y, w, h]: [u32; 4],
+        index: usize,
+    ) {
+        let levels = Self::blur_levels((w, h));
+        while self.blur_targets.len() <= index {
+            self.blur_targets
+                .push(Self::create_blur(gpu, self.format, (1, 1), 1));
+        }
+        if self.blur_targets[index].size != (w, h)
+            || self.blur_targets[index].levels.len() as u32 != levels
+        {
+            self.blur_targets[index] = Self::create_blur(gpu, self.format, (w, h), levels);
+        }
+        let t = &self.blur_targets[index];
+        encoder.copy_texture_to_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: source,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x, y, z: 0 },
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyTextureInfo {
+                texture: &t.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+        );
+        for level in 1..t.levels.len() {
+            let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("blur-down"),
+                layout: &self.blur_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&t.levels[level - 1]),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&self.blur_sampler),
+                    },
+                ],
+            });
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("blur-down"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &t.levels[level],
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.down_pipeline);
+            pass.set_bind_group(0, &self.globals_bind_group, &[]);
+            pass.set_bind_group(1, &group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+    }
+
+    fn create_blur(
+        gpu: &GpuContext,
+        format: wgpu::TextureFormat,
+        size: (u32, u32),
+        levels: u32,
+    ) -> BlurTarget {
+        let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("blur"),
+            size: wgpu::Extent3d {
+                width: size.0,
+                height: size.1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: levels,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let levels = (0..levels)
+            .map(|l| {
+                texture.create_view(&wgpu::TextureViewDescriptor {
+                    base_mip_level: l,
+                    mip_level_count: Some(1),
+                    ..Default::default()
+                })
+            })
+            .collect();
+        let all = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        BlurTarget {
+            size,
+            texture,
+            levels,
+            all,
+        }
+    }
+
     /// Render `scene` offscreen and read it back as tightly packed RGBA8.
     /// Used for screenshots and golden-image tests; blocks on the GPU.
     pub fn snapshot(
@@ -476,7 +828,17 @@ impl Renderer {
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        self.render(gpu, scene, text, &view, size, clear);
+        // With its texture as the source, so backdrops blur (D-138).
+        self.render_region(
+            gpu,
+            scene,
+            text,
+            &view,
+            Some(&texture),
+            size,
+            Some(clear),
+            None,
+        );
         self.read_texture(gpu, &texture)
     }
 

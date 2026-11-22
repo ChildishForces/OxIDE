@@ -492,6 +492,44 @@ impl WidgetTree {
         out
     }
 
+    /// The frames of every shown widget that blurs what's under it (D-138).
+    fn backdrop_frames(&self) -> Vec<Rect> {
+        let mut out = Vec::new();
+        for (i, slot) in self.slots.iter().enumerate() {
+            let Some(node) = &slot.node else { continue };
+            if !node.widget.as_ref().is_some_and(|w| w.backdrop()) {
+                continue;
+            }
+            let id = WidgetId {
+                index: i as u32,
+                generation: slot.generation,
+            };
+            if self.is_shown(id) {
+                out.push(node.frame);
+            }
+        }
+        out
+    }
+
+    /// A backdrop blurs everything under it, so damage anywhere under one
+    /// repaints all of it (else the blur would read a mix of fresh and
+    /// already-blurred pixels).
+    fn widen_damage_for_backdrops(&mut self) {
+        let frames = self.backdrop_frames();
+        loop {
+            let hit = frames.iter().find(|f| {
+                let covered = self.damage.iter().any(|d| {
+                    d.x <= f.x && d.y <= f.y && d.x + d.w >= f.x + f.w && d.y + d.h >= f.y + f.h
+                });
+                !covered && self.damage.iter().any(|d| intersects(d, f))
+            });
+            match hit {
+                Some(f) => self.invalidate(*f),
+                None => break,
+            }
+        }
+    }
+
     /// Neither it nor an ancestor is hidden.
     fn is_shown(&self, mut id: WidgetId) -> bool {
         loop {
@@ -747,6 +785,19 @@ impl WidgetTree {
         self.blits.push(Blit { rect, dx, dy });
         for r in moved {
             self.invalidate(r);
+        }
+        // Backdrops (D-138) are fixed and show blurred pixels: repaint the
+        // strip, and wherever the blit lays its pixels.
+        for strip in self.backdrop_frames() {
+            for c in [
+                strip,
+                Rect::new(strip.x + dx, strip.y + dy, strip.w, strip.h),
+            ] {
+                let r = c.intersect(&rect);
+                if r.w > 0.0 && r.h > 0.0 {
+                    self.invalidate(r);
+                }
+            }
         }
         // Islands' rounded corners (D-108) are fixed: where the blit takes
         // one or lays pixels over one, repaint it.
@@ -1367,6 +1418,9 @@ impl WidgetTree {
     /// (logical px; empty = nothing changed, so no frame is needed).
     pub fn paint(&mut self, scene: &mut Scene, text: &mut TextSystem) -> Option<Vec<Rect>> {
         let full = Rect::new(0.0, 0.0, self.size.0, self.size.1);
+        if !self.full_redraw {
+            self.widen_damage_for_backdrops();
+        }
         let regions = if self.full_redraw {
             self.blits.clear();
             None
@@ -2124,5 +2178,68 @@ mod tests {
         t.set_hidden(a, false);
         t.layout((200.0, 200.0), 1.0, &mut text);
         assert_eq!(t.frame(b).y, 50.0, "back in place");
+    }
+}
+
+/// Absolutely positioned children (e.g. a header laid over a scroll view,
+/// D-138) resolve against the nearest *positioned* ancestor, as in CSS
+/// (taffy's default is `Position::Static`): give their parent
+/// `Position::Relative`.
+#[cfg(test)]
+mod absolute_layout {
+    use super::*;
+    use crate::kit::widgets::Panel;
+    use taffy::prelude::*;
+
+    #[test]
+    fn an_absolute_child_resolves_against_a_relative_parent() {
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Panel::new(Style {
+            flex_direction: FlexDirection::Row,
+            size: Size {
+                width: percent(1.0),
+                height: percent(1.0),
+            },
+            ..Default::default()
+        }));
+        tree.set_root(root);
+        tree.add_child(
+            root,
+            Panel::new(Style {
+                size: Size {
+                    width: length(381.0),
+                    height: percent(1.0),
+                },
+                ..Default::default()
+            }),
+        );
+        let pane = tree.add_child(
+            root,
+            Panel::new(Style {
+                flex_grow: 1.0,
+                position: Position::Relative,
+                ..Default::default()
+            }),
+        );
+        let abs = tree.add_child(
+            pane,
+            Panel::new(Style {
+                position: Position::Absolute,
+                inset: taffy::Rect {
+                    left: length(0.0),
+                    right: length(10.0),
+                    top: length(0.0),
+                    bottom: auto(),
+                },
+                size: Size {
+                    width: auto(),
+                    height: length(44.0),
+                },
+                ..Default::default()
+            }),
+        );
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((1200.0, 760.0), 1.0, &mut text);
+        assert_eq!(tree.frame(abs).w, tree.frame(pane).w - 10.0);
     }
 }
