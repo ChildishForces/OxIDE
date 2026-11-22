@@ -1891,6 +1891,11 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - headless snapshots: editor tabs with Rust/Markdown/TOML icons and the focused blue tab; a split with the unfocused group's tab grey; the Terminal's tab spinning during `sleep 30` and plain after `sleep 1` ended; no `sleep` left running after quitting;
   - all tests, clippy and the three verifiers.
 
+### D-132 · Smooth island corners: blend borders premultiplied
+- **Bug (Chris):** island corners had a dark fringe where they curve. An island's corners are a ring drawn over its content: a quad with a transparent fill and a border in the shell's colour (D-108). The quad shader mixed border and fill in straight (unpremultiplied) colour, so at the border's anti-aliased inner edge it blended toward the transparent fill's black. Measured at the editor island's top-left corner: edge pixels of #161719, darker than both the shell (#26282b) and the panel (#1b1c1e).
+- **Fix:** the shader premultiplies the border and fill colours before mixing them, then applies coverage. Edge pixels now lie between the two colours (#1f2123, #242528, …). Opaque fills draw exactly as before. Every bordered quad with a translucent fill benefits too, e.g. the terminal's hollow cursor.
+- **Verified:** pixel values at the same corner before and after (headless snapshot); all tests, clippy and the three verifiers (partial redraws still match full ones).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

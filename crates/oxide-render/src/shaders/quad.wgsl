@@ -72,13 +72,18 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         color = vec4<f32>(in.background.rgb, in.background.a * a);
     } else {
         let coverage = clamp(0.5 - d, 0.0, 1.0);
-        // Inside the border band (d > -border) blend towards the border color.
+        // Inside the border band (d > -border) blend towards the border
+        // color, premultiplied: blending straight colours would pull a
+        // border against a transparent fill (an island's corner ring)
+        // toward black at its anti-aliased inner edge (D-132).
         let inner = clamp(0.5 - (d + border), 0.0, 1.0);
-        var c = in.background;
+        let fill = vec4<f32>(in.background.rgb * in.background.a, in.background.a);
+        var c = fill;
         if (border > 0.0) {
-            c = mix(in.border_color, in.background, inner);
+            let edge = vec4<f32>(in.border_color.rgb * in.border_color.a, in.border_color.a);
+            c = mix(edge, fill, inner);
         }
-        color = vec4<f32>(c.rgb, c.a * coverage);
+        return c * coverage;
     }
     // Premultiplied output.
     return vec4<f32>(color.rgb * color.a, color.a);

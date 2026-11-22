@@ -215,7 +215,7 @@ That is why sprites are in physical px while quads stay logical: quads have anal
 2. **Distance:** `d = sd_rounded_box(local, half_size, radius)` is the signed distance from the rounded-rectangle edge: negative inside, positive outside, in px.
 3. **Fill path** (`blur == 0`):
    - `coverage = clamp(0.5 - d, 0, 1)` gives a 1-pixel-wide anti-aliased edge;
-   - the border is a second distance test, `d + border_width`, and `mix(border_color, background, inner)` blends across the inner edge of the border.
+   - the border is a second distance test, `d + border_width`, and `mix(border_color, background, inner)` blends across the inner edge of the border, on **premultiplied** colours (D-132): blending straight colours would darken a border's inner edge against a transparent fill (e.g. an island's corner ring).
 4. **Shadow path** (`blur > 0`): `alpha = 1 - smoothstep(-blur, blur, d)`. This is a cheap approximation of a Gaussian-blurred rounded rectangle, and visually indistinguishable at UI shadow sizes. An exact erf-based blur is a drop-in replacement if needed.
 5. **Output** is premultiplied: `rgb * a, a`.
 
