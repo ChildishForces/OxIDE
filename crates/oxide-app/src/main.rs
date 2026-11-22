@@ -128,6 +128,10 @@ fn main() {
     wb.set_excluded(excluded);
     wb.set_file_icons(file_icons);
     wb.set_run_markers(run_markers);
+    wb.set_debugging(
+        std::mem::take(&mut languages.debug_adapters),
+        std::mem::take(&mut contributions.debug_runners),
+    );
     wb.set_grammars(languages.grammars);
     wb.set_symbol_icons(languages.symbol_icons);
     wb.profiles = active;

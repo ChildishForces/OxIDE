@@ -2165,6 +2165,20 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Two lessons from the end-to-end test, for the IDE:** breakpoints must use the path the compiler was given (canonical here and in Cargo builds; a `/private/var` vs `/var` difference silently left one unresolved), and `launch`'s reply may come before or after `initialized`.
 - **Verified:** an end-to-end test against Xcode's `lldb-dap` with a Rust program compiled with debug info: a breakpoint stops it, the stack (`add` called from `main`, the right line and file), a local's value (`sum` = 42), evaluating `a + b`, stepping out, running to the exit. It skips, saying so, without an adapter or `rustc`. `oxide-git` and `oxide-dap` joined the platform boundary test.
 
+### D-167 · Debugger, stage 2: breakpoints, sessions and the Debug window
+- **What:** ADR 0009's second stage; `docs/workbench.md` (Debugger) has the behaviour. New contribution types: `language::DebugAdapter` (Rust: `lldb-dap`, setting `rust.debugger.path`) and `profile::DebugRunner` / `DebugPlan` (Cargo: build, then the executable from cargo's JSON messages). `RunMarker` now carries its runnable and language, so a ▶ can be debugged as well as run. The workbench's `debug.rs` holds the breakpoints, the session's state machine over `oxide-dap` and the Debug tool window. New editor API: `set_breakpoints` / `breakpoints` / `take_gutter_clicks`, `set_execution_line`, `set_debug_values` (drawn, wired in stage 3). Each repaints only the rows whose mark, line or value changed.
+- **Choices:**
+  - the build runs on its own thread, not as a Run window session: its standard output is cargo's JSON (needed for the executable), so only standard error is worth showing, in the Debug Console;
+  - the first stack frame **with source** is selected, so a stop inside the standard library shows the caller in the user's code, as IntelliJ does;
+  - breakpoints live in memory for now: **revisit** to remember them in the workspace state (D-105) with stage 4's Breakpoints dialog;
+  - a `TabBar` without `on_close` now has no close buttons (views, not documents: Debugger and Console).
+- **Rust formatters:** newer toolchains no longer ship `lldb_commands`; `lldb_lookup.py` registers the formatters when imported, so the file is sourced only when present. Values read as Rust (`size=2`, `{id:…, title:"Water plants", …}`). lldb still prints that it has no Rust language plugin; the formatters work regardless.
+- **Verified:**
+  - unit tests (breakpoints toggled, followed through edits, sent 1-based, disabled ones not sent, kinds; frame labels);
+  - editor-spike: 9 new steps (a breakpoint, a conditional one, the execution line arriving and stepping one row, values appearing and one changing, resuming, a line typed above the breakpoints moving them, removing them), 0 differing pixels; all tests, clippy and the three verifiers;
+  - headless runs on a fixture copy with a test added: ⌘F8 then ⌃⇧D built it, stopped at the breakpoint (execution line, the frames, `tags`, `todo`, `count` after F8 with Rust values, `todo` expanded to its fields); Resume ran the test to `ok` and exit code 0 in the Console, and the execution line went away. The first run reported "The build failed": the copy didn't compile after earlier typing tests, and the Console showed cargo's errors, as it should.
+- **Not yet:** inline values, Evaluate Expression and watches (stage 3); the breakpoint popup for conditions, hit counts and log messages, the Breakpoints dialog, a ▶ popup offering Debug, Run to Cursor (stage 4); attaching to a process; several threads (the stopped one is used); a divider between Frames and Variables.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

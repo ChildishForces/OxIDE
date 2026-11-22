@@ -22,6 +22,7 @@ mod background;
 mod breadcrumbs;
 mod commit;
 mod completion;
+pub mod debug;
 mod diff;
 mod editors;
 mod find;
@@ -324,6 +325,13 @@ pub struct Workbench {
     diffs: Vec<diff::DiffTab>,
     diff_wanted: Vec<(PathBuf, Option<String>, String)>,
     run_markers: Vec<(Vec<&'static str>, profile::RunMarkers)>,
+    /// The debugger (ADR 0009, D-167): breakpoints, the session, the Debug
+    /// window; languages' adapters and profiles' ways to debug runnables;
+    /// what was debugged last (for Debug, ⌃D).
+    debug: debug::Debug,
+    debug_adapters: Vec<language::DebugAdapter>,
+    debug_runners: Vec<profile::DebugRunner>,
+    debug_last: Option<(PathBuf, &'static str, language::Runnable)>,
     markers: std::collections::HashMap<WidgetId, (u64, Vec<profile::RunMarker>)>,
     /// The find bar (D-115).
     find: find::Find,
@@ -591,6 +599,8 @@ impl Workbench {
         let run = run::Run::default();
         let git = git::Git::new(&root_dir);
         tool_windows.push(run.tool_window());
+        let debug = debug::Debug::default();
+        tool_windows.push(debug.tool_window());
         // Commit, after Project on the left, in a repository (D-154).
         let commit = commit::Commit::new();
         let git_log = log::Log::new();
@@ -773,6 +783,10 @@ impl Workbench {
             diffs: Vec::new(),
             diff_wanted: Vec::new(),
             run_markers: Vec::new(),
+            debug,
+            debug_adapters: Vec::new(),
+            debug_runners: Vec::new(),
+            debug_last: None,
             markers: std::collections::HashMap::new(),
             find: find::Find::default(),
             find_in_files: find_in_files::FindInFiles::default(),
@@ -1255,6 +1269,151 @@ impl Workbench {
     /// (`language::run_markers`).
     pub fn set_run_markers(&mut self, markers: Vec<(Vec<&'static str>, profile::RunMarkers)>) {
         self.run_markers = markers;
+    }
+
+    /// Languages' debug adapters and profiles' ways to debug their
+    /// runnables (D-167).
+    pub fn set_debugging(
+        &mut self,
+        adapters: Vec<language::DebugAdapter>,
+        runners: Vec<profile::DebugRunner>,
+    ) {
+        self.debug_adapters = adapters;
+        self.debug_runners = runners;
+    }
+
+    /// Debug a runnable: the profile's plan under the language's adapter.
+    fn start_debug(
+        &mut self,
+        tree: &mut WidgetTree,
+        path: PathBuf,
+        language: &'static str,
+        run: language::Runnable,
+    ) {
+        let Some(plan) = self
+            .debug_runners
+            .iter()
+            .filter(|r| r.language == language)
+            .find_map(|r| (r.prepare)(&path, &run))
+        else {
+            self.notice = Some("The project's tools can't debug this".into());
+            return;
+        };
+        let Some(a) = self
+            .debug_adapters
+            .iter()
+            .find(|a| a.language == plan.language)
+        else {
+            self.notice = Some(format!("No debugger for {language}"));
+            return;
+        };
+        let spec = debug::AdapterSpec {
+            command: (a.command)(&self.settings),
+            adapter_id: a.adapter_id,
+            launch: (a.launch)(&self.settings),
+        };
+        let Some(waker) = self.waker.clone() else {
+            return;
+        };
+        self.debug_last = Some((path, language, run));
+        self.debug.start(plan, spec, &waker);
+        let tw = Action::new("toolwindow.debug");
+        if let Some((a, w)) = self.find_tool_window(&tw)
+            && !(self.areas[a].shown == Some(w) && is_pane_visible(tree, self.areas[a].split))
+        {
+            self.show_tool_window(tree, &tw, false);
+        }
+    }
+
+    /// The runnable at or above the caret, for Debug Context Configuration.
+    fn context_runnable(
+        &self,
+        tree: &mut WidgetTree,
+    ) -> Option<(PathBuf, &'static str, language::Runnable)> {
+        let doc = self.editors.active()?;
+        let caret = tree
+            .get_mut_quiet::<EditorView>(doc.editor)
+            .map(|e| e.buffer.char_to_line_col(e.buffer.caret()).0)?;
+        let (_, ms) = self.markers.get(&doc.editor)?;
+        ms.iter()
+            .rev()
+            .filter(|m| m.line <= caret)
+            .find_map(|m| m.runnable.clone())
+            .map(|(l, r)| (doc.path.clone(), l, r))
+    }
+
+    /// Whether `path` can have breakpoints (a language's adapter takes it).
+    fn debuggable(&self, path: &Path) -> bool {
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        self.debug_adapters
+            .iter()
+            .any(|a| a.extensions.contains(&ext))
+    }
+
+    /// Toggle a breakpoint on `line` of `path`, and tell the session.
+    fn toggle_breakpoint(&mut self, path: &Path, line: usize) {
+        if !self.debuggable(path) {
+            self.notice = Some("Breakpoints need a debugger for this file".into());
+            return;
+        }
+        self.debug.breakpoints.toggle(path, line);
+        self.debug.breakpoints_changed(path);
+    }
+
+    /// The debugger each frame (D-167): gutter clicks toggle breakpoints,
+    /// edits move them, the session's news shows where it stopped, and the
+    /// Debug window's buttons act.
+    fn run_debug(&mut self, tree: &mut WidgetTree) {
+        let docs = self.all_docs();
+        for (editor, path) in &docs {
+            let Some(e) = tree.get_mut_quiet::<EditorView>(*editor) else {
+                continue;
+            };
+            let clicks = e.take_gutter_clicks();
+            let marks = e.breakpoints().to_vec();
+            if self.debug.breakpoints.follow(path, &marks) {
+                self.debug.breakpoints_changed(path);
+            }
+            for (line, _right) in clicks {
+                self.toggle_breakpoint(path, line);
+            }
+        }
+        let requests = self.debug.take_requests();
+        let mut effects = Vec::new();
+        for r in requests {
+            effects.extend(self.debug.act(r));
+        }
+        effects.extend(self.debug.poll(self.waker.as_ref()));
+        let mut here: Option<(PathBuf, usize)> = self
+            .debug
+            .session
+            .as_ref()
+            .filter(|s| s.phase == debug::Phase::Stopped)
+            .and_then(|s| s.place());
+        for e in effects {
+            match e {
+                debug::Effect::Show(p, l) => {
+                    self.open_and_focus(tree, &p, Some((l as u32, 0)));
+                    here = Some((p, l));
+                }
+                debug::Effect::Resumed => here = None,
+                debug::Effect::Notice(n) => self.notice = Some(n),
+                debug::Effect::Ended => {}
+            }
+        }
+        // Breakpoints and the execution line in every editor showing a file.
+        for (editor, path) in self.all_docs() {
+            let marks = self.debug.breakpoints.marks(&path);
+            let line = here.as_ref().filter(|(p, _)| *p == path).map(|(_, l)| *l);
+            if let Some(e) = tree.get_mut_quiet::<EditorView>(editor) {
+                let mut rects = e.set_breakpoints(marks);
+                rects.extend(e.set_execution_line(line));
+                for r in rects {
+                    tree.invalidate(r);
+                }
+            }
+        }
+        self.debug.sync_ui(tree);
     }
 
     /// Run markers in open editors (recomputed when their text changes),
@@ -2164,6 +2323,17 @@ impl Workbench {
                 "Run Context Configuration",
             ),
             ("cmd+f2", run::STOP, "Stop"),
+            ("ctrl+d", debug::DEBUG, "Debug"),
+            (
+                "ctrl+shift+d",
+                debug::DEBUG_CONTEXT,
+                "Debug Context Configuration",
+            ),
+            ("alt+cmd+r", debug::RESUME, "Resume Program"),
+            ("f8", debug::STEP_OVER, "Step Over"),
+            ("f7", debug::STEP_INTO, "Step Into"),
+            ("shift+f8", debug::STEP_OUT, "Step Out"),
+            ("cmd+f8", debug::TOGGLE_BREAKPOINT, "Toggle Line Breakpoint"),
             ("cmd+l", GOTO_LINE, "Line/Column…"),
             ("cmd+,", SETTINGS, "Settings…"),
             ("cmd+shift+k", GIT_PUSH, "Push…"),
@@ -2185,6 +2355,7 @@ impl Workbench {
         }
         for (action, title) in [
             (TOGGLE_MINIMAP, "Minimap"),
+            (debug::PAUSE, "Pause Program"),
             (GIT_SHOW_DIFF, "Show Diff"),
             (GIT_FETCH, "Fetch"),
             (GIT_PULL, "Pull"),
@@ -2223,8 +2394,18 @@ impl Workbench {
                         vec![
                             MenuItem::Action(run::RUN),
                             MenuItem::Action(run::RUN_CONTEXT),
+                            MenuItem::Action(debug::DEBUG),
+                            MenuItem::Action(debug::DEBUG_CONTEXT),
                             MenuItem::Separator,
                             MenuItem::Action(run::STOP),
+                            MenuItem::Separator,
+                            MenuItem::Action(debug::STEP_OVER),
+                            MenuItem::Action(debug::STEP_INTO),
+                            MenuItem::Action(debug::STEP_OUT),
+                            MenuItem::Action(debug::RESUME),
+                            MenuItem::Action(debug::PAUSE),
+                            MenuItem::Separator,
+                            MenuItem::Action(debug::TOGGLE_BREAKPOINT),
                         ],
                     ),
                 );
@@ -3597,6 +3778,42 @@ impl Workbench {
                 Some(c) => self.run.start(c),
                 None => self.notice = Some("Nothing to run at the caret".into()),
             }
+        } else if *action == debug::DEBUG || *action == debug::DEBUG_CONTEXT {
+            let target = if *action == debug::DEBUG {
+                self.debug_last
+                    .clone()
+                    .or_else(|| self.context_runnable(tree))
+            } else {
+                self.context_runnable(tree)
+            };
+            match target {
+                Some((p, l, r)) => self.start_debug(tree, p, l, r),
+                None => self.notice = Some("Nothing to debug here".into()),
+            }
+        } else if let Some(r) = [
+            (debug::RESUME, debug::Request::Resume),
+            (debug::PAUSE, debug::Request::Pause),
+            (debug::STEP_OVER, debug::Request::StepOver),
+            (debug::STEP_INTO, debug::Request::StepInto),
+            (debug::STEP_OUT, debug::Request::StepOut),
+        ]
+        .iter()
+        .find(|(a, _)| a == action)
+        .map(|(_, r)| *r)
+        {
+            self.debug.push_request(r);
+        } else if *action == debug::TOGGLE_BREAKPOINT {
+            if let Some(doc) = self.editors.active() {
+                let (editor, path) = (doc.editor, doc.path.clone());
+                if let Some(line) = tree
+                    .get_mut_quiet::<EditorView>(editor)
+                    .map(|e| e.buffer.char_to_line_col(e.buffer.caret()).0)
+                {
+                    self.toggle_breakpoint(&path, line);
+                }
+            }
+        } else if *action == run::STOP && self.debug.running() {
+            self.debug.push_request(debug::Request::Stop);
         } else if *action == run::STOP {
             if !self.run.stop(tree) {
                 self.notice = Some("Nothing is running".into());
@@ -3758,7 +3975,27 @@ impl WindowDelegate for Workbench {
             || (*action == GIT_SHOW_DIFF
                 && self.git.repo.is_some()
                 && self.editors.active().is_some())
-            || (*action == run::STOP && self.run.running())
+            || (*action == run::STOP && (self.run.running() || self.debug.running()))
+            || [debug::DEBUG, debug::DEBUG_CONTEXT].contains(action)
+            || (*action == debug::TOGGLE_BREAKPOINT
+                && self
+                    .editors
+                    .active()
+                    .is_some_and(|d| self.debuggable(&d.path)))
+            || ([
+                debug::RESUME,
+                debug::STEP_OVER,
+                debug::STEP_INTO,
+                debug::STEP_OUT,
+            ]
+            .contains(action)
+                && self.debug.stopped())
+            || (*action == debug::PAUSE
+                && self
+                    .debug
+                    .session
+                    .as_ref()
+                    .is_some_and(|s| s.phase == debug::Phase::Running))
             || self.find_tool_window(action).is_some()
             || self.profile_actions.iter().any(|(a, _, _)| a == action)
             || [
@@ -3871,6 +4108,7 @@ impl WindowDelegate for Workbench {
         self.run_conflicts(tree);
         self.run_terminal(tree);
         self.run_runs(tree);
+        self.run_debug(tree);
         self.run_crumbs(tree);
         self.run_status(tree);
         self.sync_minimap(tree);
@@ -3949,6 +4187,7 @@ impl WindowDelegate for Workbench {
         self.run_tasks(tree, None);
         self.run_terminal(tree);
         self.run_runs(tree);
+        self.run_debug(tree);
         self.run_watch(tree);
         self.analysis.poll(tree);
         self.apply_semantic(tree);
@@ -4245,6 +4484,7 @@ mod tests {
                 vec![profile::RunMarker {
                     line: 0,
                     config: c.clone(),
+                    runnable: None,
                 }]
             }),
         )]);

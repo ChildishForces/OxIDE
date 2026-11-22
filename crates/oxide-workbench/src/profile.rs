@@ -77,6 +77,8 @@ pub struct Contributions {
     /// (D-160).
     pub settings: Vec<crate::settings::SettingDef>,
     pub server_config: Vec<crate::language::ServerConfig>,
+    /// How it debugs languages' runnables (D-167).
+    pub debug_runners: Vec<DebugRunner>,
 }
 
 /// Turns a language's runnables into commands.
@@ -108,7 +110,39 @@ pub struct RunMarker {
     /// 0-based.
     pub line: usize,
     pub config: RunConfig,
+    /// What it runs, and its language, for debugging it (D-167).
+    pub runnable: Option<(&'static str, Runnable)>,
 }
+
+/// How to debug something (D-167): what to build first, then how to launch
+/// it under the language's debug adapter.
+pub struct DebugPlan {
+    /// Shown on the Debug window's tab, e.g. "Debug parses_metadata".
+    pub name: String,
+    /// The language whose adapter runs it.
+    pub language: &'static str,
+    /// Built first (its standard error shown in the Debug console, its
+    /// standard output handed to `launch`); `None` to launch straight away.
+    pub build: Option<RunConfig>,
+    /// The adapter's `launch` arguments (`program`, `args`, `cwd`, extras
+    /// such as `initCommands`) from the build's output. Runs on a worker
+    /// thread (it may run tools); an `Err` is shown and nothing launches.
+    pub launch: DebugLaunch,
+}
+
+/// A debug plan's `launch` arguments from its build's standard output.
+pub type DebugLaunch = Box<dyn FnOnce(&str) -> Result<serde_json::Value, String> + Send>;
+
+/// A profile's way to debug a language's runnables (D-167).
+pub struct DebugRunner {
+    /// The language's id.
+    pub language: &'static str,
+    /// The plan for a runnable in a file, or `None` if it can't debug it.
+    pub prepare: DebugPrepare,
+}
+
+/// The plan for debugging a runnable in a file.
+pub type DebugPrepare = Box<dyn Fn(&Path, &Runnable) -> Option<DebugPlan>>;
 
 /// Finds a file's run markers from its path and text.
 pub type RunMarkers = Box<dyn Fn(&Path, &str) -> Vec<RunMarker>>;
@@ -173,6 +207,7 @@ pub fn activate(
         all.server_settings.extend(c.server_settings);
         all.settings.extend(c.settings);
         all.server_config.extend(c.server_config);
+        all.debug_runners.extend(c.debug_runners);
     }
     (ids, all)
 }

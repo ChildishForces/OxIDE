@@ -24,4 +24,5 @@ oxide-terminal.workspace = true
 ropey.workspace = true
 notify = "9.0.0"
 oxide-git.workspace = true
+oxide-dap.workspace = true
 toml = "1"

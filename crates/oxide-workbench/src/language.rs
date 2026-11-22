@@ -62,6 +62,23 @@ pub struct LanguageContributions {
     /// Icons for its grammars' symbols, in breadcrumbs and their popups
     /// (D-145).
     pub symbol_icons: Vec<SymbolIcons>,
+    /// Its debug adapter (ADR 0009).
+    pub debug_adapters: Vec<DebugAdapter>,
+}
+
+/// A language's debug adapter (ADR 0009, D-167): the program that speaks
+/// the Debug Adapter Protocol for it, like its language server.
+pub struct DebugAdapter {
+    /// The language's id (profiles' debug runners name it).
+    pub language: &'static str,
+    /// Files whose breakpoints it takes.
+    pub extensions: Vec<&'static str>,
+    /// `adapterID` in `initialize`.
+    pub adapter_id: &'static str,
+    /// The executable (a name or a path) from settings.
+    pub command: fn(&crate::settings::Settings) -> String,
+    /// The language's part of `launch` (merged under the profile's).
+    pub launch: fn(&crate::settings::Settings) -> serde_json::Value,
 }
 
 /// How settings configure a language server (its command, its settings):
@@ -233,6 +250,7 @@ pub fn contributions(languages: &[Box<dyn Language>]) -> LanguageContributions {
         all.symbol_icons.extend(c.symbol_icons);
         all.settings.extend(c.settings);
         all.server_config.extend(c.server_config);
+        all.debug_adapters.extend(c.debug_adapters);
     }
     all
 }
@@ -295,6 +313,7 @@ pub fn run_markers(
                 return None;
             }
             let find = r.find;
+            let language = r.language;
             let markers: RunMarkers = Box::new(move |file, text| {
                 find(file, text)
                     .into_iter()
@@ -303,6 +322,7 @@ pub fn run_markers(
                         Some(RunMarker {
                             line: run.line,
                             config,
+                            runnable: Some((language, run)),
                         })
                     })
                     .collect()

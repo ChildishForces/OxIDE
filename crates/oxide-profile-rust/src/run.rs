@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 
 use oxide_workbench::language::{Runnable, RunnableKind};
-use oxide_workbench::profile::RunConfig;
+use oxide_workbench::profile::{DebugPlan, RunConfig};
 
 /// What `cargo` calls the target a file belongs to.
 #[derive(Clone, Debug, PartialEq)]
@@ -139,9 +139,173 @@ pub fn run(file: &Path, runnable: &Runnable) -> Option<RunConfig> {
     })
 }
 
+/// How to debug a runnable (D-167): build its binary or test executable
+/// (`--message-format=json-render-diagnostics`: JSON on standard output,
+/// cargo's own messages on standard error for the Debug console), then
+/// launch it with the toolchain's Rust pretty-printers loaded.
+pub fn debug(file: &Path, runnable: &Runnable) -> Option<DebugPlan> {
+    let (pkg_dir, pkg) = package(file)?;
+    let (target, base) = locate(&pkg_dir, &pkg, file)?;
+    let full = |path: &[String]| -> String {
+        base.iter()
+            .chain(path)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("::")
+    };
+    let (name, mut args, test_args) = match &runnable.kind {
+        RunnableKind::Main => {
+            let which = match &target {
+                Target::Bin(b) => vec!["--bin".to_string(), b.clone()],
+                Target::Example(e) => vec!["--example".to_string(), e.clone()],
+                _ => return None,
+            };
+            let mut a = vec!["build".to_string(), "--package".into(), pkg.clone()];
+            a.extend(which);
+            let label = match &target {
+                Target::Bin(b) | Target::Example(b) => b.clone(),
+                _ => pkg.clone(),
+            };
+            (format!("Debug {label}"), a, Vec::new())
+        }
+        RunnableKind::Test { path } => {
+            let mut a = vec![
+                "test".to_string(),
+                "--no-run".into(),
+                "--package".into(),
+                pkg.clone(),
+            ];
+            a.extend(target.args());
+            (
+                format!("Debug {}", path.last()?),
+                a,
+                vec![full(path), "--exact".into(), "--nocapture".into()],
+            )
+        }
+        RunnableKind::TestGroup { path } => {
+            let mut a = vec![
+                "test".to_string(),
+                "--no-run".into(),
+                "--package".into(),
+                pkg.clone(),
+            ];
+            a.extend(target.args());
+            (
+                format!("Debug tests in {}", full(path)),
+                a,
+                vec![full(path), "--nocapture".into()],
+            )
+        }
+    };
+    args.push("--message-format=json-render-diagnostics".into());
+    let test = !test_args.is_empty();
+    let cwd = pkg_dir.clone();
+    Some(DebugPlan {
+        name,
+        language: "rust",
+        build: Some(RunConfig {
+            name: "Build".into(),
+            program: "cargo".into(),
+            args,
+            cwd: pkg_dir,
+        }),
+        launch: Box::new(move |stdout: &str| {
+            let program = executable(stdout, test).ok_or("Cargo built no executable to debug")?;
+            Ok(serde_json::json!({
+                "program": program,
+                "args": test_args,
+                "cwd": cwd,
+                "initCommands": pretty_printers(&cwd),
+            }))
+        }),
+    })
+}
+
+/// The executable cargo built (the last one; a test harness when `test`),
+/// from its JSON messages.
+fn executable(stdout: &str, test: bool) -> Option<String> {
+    stdout
+        .lines()
+        .rev()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|v| v["reason"] == "compiler-artifact")
+        .filter(|v| !test || v["profile"]["test"] == true)
+        .find_map(|v| v["executable"].as_str().map(str::to_string))
+}
+
+/// LLDB commands loading the toolchain's Rust formatters (what
+/// `rust-lldb` does), so values read as Rust (`vec![1, 2]`, not raw
+/// pointers). The toolchain is the one `rustc` resolves to in `dir`
+/// (`rust-toolchain.toml` respected). None if it can't be found.
+fn pretty_printers(dir: &Path) -> Vec<String> {
+    let Ok(out) = std::process::Command::new("rustc")
+        .args(["--print", "sysroot"])
+        .current_dir(dir)
+        .output()
+    else {
+        return Vec::new();
+    };
+    let sysroot = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let etc = PathBuf::from(&sysroot).join("lib/rustlib/etc");
+    if !etc.join("lldb_lookup.py").is_file() {
+        return Vec::new();
+    }
+    let mut v = vec![format!(
+        "command script import \"{}\"",
+        etc.join("lldb_lookup.py").display()
+    )];
+    // Older toolchains register the printers in a separate file; newer
+    // ones' `lldb_lookup.py` does it when imported.
+    if etc.join("lldb_commands").is_file() {
+        v.push(format!(
+            "command source -s 0 \"{}\"",
+            etc.join("lldb_commands").display()
+        ));
+    }
+    v
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn debugging_builds_then_launches_the_executable() {
+        let dir = package_dir(true);
+        let t = |path: &[&str]| Runnable {
+            line: 0,
+            kind: RunnableKind::Test {
+                path: path.iter().map(|s| s.to_string()).collect(),
+            },
+        };
+        let plan = debug(&dir.join("src/routes/mod.rs"), &t(&["tests", "adds"])).unwrap();
+        let b = plan.build.as_ref().unwrap();
+        assert_eq!(b.program, "cargo");
+        assert_eq!(
+            b.args,
+            [
+                "test",
+                "--no-run",
+                "--package",
+                "svc",
+                "--lib",
+                "--message-format=json-render-diagnostics"
+            ]
+        );
+        // The test harness from cargo's messages; its filter as arguments.
+        let out = r#"{"reason":"compiler-artifact","profile":{"test":false},"executable":null}
+{"reason":"compiler-artifact","profile":{"test":true},"executable":"/t/svc-123"}
+{"reason":"build-finished","success":true}"#;
+        let launch = (plan.launch)(out).unwrap();
+        assert_eq!(launch["program"], "/t/svc-123");
+        assert_eq!(
+            launch["args"],
+            serde_json::json!(["routes::tests::adds", "--exact", "--nocapture"])
+        );
+        let none = debug(&dir.join("src/routes/mod.rs"), &t(&["x"])).unwrap();
+        assert!((none.launch)("").is_err(), "nothing built");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// The Rust language's runnables, as Cargo runs them.
     fn markers(file: &Path, text: &str) -> Vec<(usize, RunConfig)> {
@@ -152,8 +316,11 @@ mod tests {
     }
 
     fn package_dir(lib: bool) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("oxide-run-markers-{}-{lib}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "oxide-run-markers-{}-{lib}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("src/routes")).unwrap();
         std::fs::write(

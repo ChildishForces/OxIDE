@@ -76,6 +76,35 @@ pub enum ChangeKind {
     Deleted,
 }
 
+/// A breakpoint in the gutter (D-167): drawn over its line number.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BreakpointMark {
+    /// The owner's id for it (it follows edits, the owner keeps the rest).
+    pub id: u64,
+    /// 0-based.
+    pub line: usize,
+    pub kind: BreakpointKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BreakpointKind {
+    Line,
+    /// With a condition or hit count.
+    Conditional,
+    /// Logs instead of stopping.
+    Log,
+    Disabled,
+    /// Set, but the debugger couldn't place it in code.
+    Unverified,
+}
+
+/// IntelliJ's breakpoint red, log points' orange, the execution line's
+/// blue.
+const BREAKPOINT: Color = Color::hex(0xdb5c5c);
+const LOGPOINT: Color = Color::hex(0xe0a04a);
+const EXECUTION_LINE: Color = Color::hex(0x2d4766);
+const DEBUG_VALUE: Color = Color::hex(0x8c96a5);
+
 /// Change marker colours (IntelliJ's New UI dark gutter).
 const CHANGE_ADDED: Color = Color::hex(0x549159);
 const CHANGE_MODIFIED: Color = Color::hex(0x375fad);
@@ -192,6 +221,13 @@ pub struct EditorView {
     caret_blink: bool,
     /// Each line's height (logical px; settings, D-160).
     line_h: f32,
+    /// Debugging (D-167): breakpoints, clicks on line numbers (line, a
+    /// right click), the line execution stopped on, and values shown at
+    /// the end of lines.
+    breakpoints: Vec<BreakpointMark>,
+    gutter_clicks: Vec<(usize, bool)>,
+    execution_line: Option<usize>,
+    debug_values: Vec<(usize, String)>,
     annotation_w: f32,
     annotation_clicks: Vec<usize>,
     style: TextStyle,
@@ -553,6 +589,10 @@ impl EditorView {
             sticky_max: MAX_STICKY,
             caret_blink: true,
             line_h: LINE_HEIGHT,
+            breakpoints: Vec::new(),
+            gutter_clicks: Vec::new(),
+            execution_line: None,
+            debug_values: Vec::new(),
             annotation_w: 0.0,
             annotation_clicks: Vec::new(),
             sticky_drawn: Vec::new(),
@@ -866,6 +906,89 @@ impl EditorView {
 
     pub fn annotations_shown(&self) -> bool {
         self.annotations.is_some()
+    }
+
+    /// Breakpoints to show (D-167). Returns the rows to repaint.
+    pub fn set_breakpoints(&mut self, marks: Vec<BreakpointMark>) -> Vec<Rect> {
+        if marks == self.breakpoints {
+            return Vec::new();
+        }
+        // Only rows whose mark changed.
+        let at = |v: &[BreakpointMark], l: usize| v.iter().find(|m| m.line == l).map(|m| m.kind);
+        let mut lines: Vec<usize> = self
+            .breakpoints
+            .iter()
+            .chain(&marks)
+            .map(|m| m.line)
+            .filter(|&l| at(&self.breakpoints, l) != at(&marks, l))
+            .collect();
+        lines.sort_unstable();
+        lines.dedup();
+        self.breakpoints = marks;
+        lines.into_iter().map(|l| self.row_rect(l)).collect()
+    }
+
+    /// The breakpoints as they are now (moved by edits).
+    pub fn breakpoints(&self) -> &[BreakpointMark] {
+        &self.breakpoints
+    }
+
+    /// Clicks on line numbers since the last call: (line, right button).
+    pub fn take_gutter_clicks(&mut self) -> Vec<(usize, bool)> {
+        std::mem::take(&mut self.gutter_clicks)
+    }
+
+    /// The line execution stopped on (`None`: not stopped here). Returns
+    /// the rows to repaint.
+    pub fn set_execution_line(&mut self, line: Option<usize>) -> Vec<Rect> {
+        if line == self.execution_line {
+            return Vec::new();
+        }
+        let rects = self
+            .execution_line
+            .iter()
+            .chain(&line)
+            .map(|&l| self.row_rect(l))
+            .collect();
+        self.execution_line = line;
+        rects
+    }
+
+    /// Values at the end of lines while stopped (`x = 42`). Returns the
+    /// rows to repaint.
+    pub fn set_debug_values(&mut self, values: Vec<(usize, String)>) -> Vec<Rect> {
+        if values == self.debug_values {
+            return Vec::new();
+        }
+        // Only rows whose value changed.
+        let at = |v: &[(usize, String)], l: usize| {
+            v.iter()
+                .filter(|x| x.0 == l)
+                .map(|x| x.1.clone())
+                .collect::<Vec<_>>()
+        };
+        let mut lines: Vec<usize> = self
+            .debug_values
+            .iter()
+            .chain(&values)
+            .map(|v| v.0)
+            .filter(|&l| at(&self.debug_values, l) != at(&values, l))
+            .collect();
+        lines.sort_unstable();
+        lines.dedup();
+        self.debug_values = values;
+        lines.into_iter().map(|l| self.row_rect(l)).collect()
+    }
+
+    /// The line-number column (window px) for a click there.
+    fn in_numbers(&self, pos: (f32, f32)) -> bool {
+        let b = self.bounds;
+        let g = self.gutter_width();
+        self.gutter
+            && pos.0 >= b.x + self.annotation_w
+            && pos.0 < b.x + g - NUMBER_RIGHT + 2.0
+            && pos.1 >= b.y
+            && pos.1 < b.y + b.h
     }
 
     /// The annotated lines clicked since the last call.
@@ -1543,6 +1666,12 @@ impl EditorView {
                     d.line = (d.line as isize + delta).max(0) as usize;
                 }
             }
+            // And breakpoints (D-167), for good.
+            for m in &mut self.breakpoints {
+                if m.line >= first_shift {
+                    m.line = (m.line as isize + delta).max(0) as usize;
+                }
+            }
             // So do change markers, until the next diff (D-152).
             for c in &mut self.changes {
                 if c.lines.start >= first_shift {
@@ -2126,7 +2255,18 @@ impl Widget for EditorView {
 
         for line in first..last {
             let y = bounds.y + line as f32 * self.line_h - self.scroll_y;
-            if line == caret_line && self.buffer.sel.is_empty() {
+            // The line execution stopped on (D-167).
+            if self.execution_line == Some(line) {
+                cx.scene.quad(Quad::fill(
+                    Rect::new(
+                        bounds.x + gutter,
+                        y,
+                        bounds.w - gutter - self.right_w(),
+                        self.line_h,
+                    ),
+                    EXECUTION_LINE,
+                ));
+            } else if line == caret_line && self.buffer.sel.is_empty() {
                 cx.scene.quad(Quad::fill(
                     Rect::new(
                         bounds.x + gutter,
@@ -2152,8 +2292,33 @@ impl Widget for EditorView {
                 cx.text.paint_line(cx.scene, &a, (bounds.x + 8.0, y));
                 cx.scene.pop_clip();
             }
+            // A breakpoint covers the number, as IntelliJ's (D-167).
+            let bp = self
+                .breakpoints
+                .iter()
+                .find(|m| m.line == line)
+                .map(|m| m.kind);
+            if let Some(kind) = bp {
+                let d = 12.0;
+                let cxp = bounds.x + gutter - NUMBER_RIGHT - 9.0;
+                let r = Rect::new(cxp - d / 2.0, y + (self.line_h - d) / 2.0, d, d);
+                let q = match kind {
+                    BreakpointKind::Line => Quad::fill(r, BREAKPOINT).rounded(d / 2.0),
+                    BreakpointKind::Conditional => Quad::fill(r, BREAKPOINT)
+                        .rounded(d / 2.0)
+                        .border(2.0, Color::hex(0xf0a0a0)),
+                    BreakpointKind::Log => Quad::fill(r, LOGPOINT).rounded(3.0),
+                    BreakpointKind::Disabled => Quad::fill(r, theme::GUTTER)
+                        .rounded(d / 2.0)
+                        .border(1.5, BREAKPOINT),
+                    BreakpointKind::Unverified => Quad::fill(r, Color::hex(0x6b3b3b))
+                        .rounded(d / 2.0)
+                        .border(1.5, BREAKPOINT),
+                };
+                cx.scene.quad(q);
+            }
             // Line number, right-aligned in the gutter.
-            if self.gutter {
+            if self.gutter && bp.is_none() {
                 let style = &self.style;
                 let num = self.numbers.entry(line).or_insert_with(|| {
                     cx.text
@@ -2301,6 +2466,26 @@ impl Widget for EditorView {
                 );
             }
             cx.text.paint_line(cx.scene, &shaped, (text_x, y));
+            // Debug values at the end of the line (D-167).
+            if let Some((_, v)) = self.debug_values.iter().find(|(l, _)| *l == line) {
+                let style = SpanStyle {
+                    color: DEBUG_VALUE,
+                    italic: true,
+                    ..Default::default()
+                };
+                let shaped_v = cx.text.shape_line_styled(
+                    v,
+                    &[(0..v.len(), style)],
+                    DEBUG_VALUE,
+                    &self.style,
+                    s,
+                );
+                cx.text.paint_line(
+                    cx.scene,
+                    &shaped_v,
+                    (text_x + shaped.width / s + 3.0 * self.char_w, y),
+                );
+            }
             // The placeholder, while there's no text (D-154).
             if line == 0
                 && self.buffer.len_chars() == 0
@@ -2569,6 +2754,18 @@ impl Widget for EditorView {
                 };
                 self.thumb_grab = Some(grab);
                 self.drag_thumb(pos.1);
+                true
+            }
+            // A click on a line number: a breakpoint (D-167).
+            Event::MouseDown { pos, button, .. }
+                if self.in_numbers(*pos) && self.sticky_at(*pos).is_none() =>
+            {
+                let line = ((pos.1 - self.bounds.y + self.scroll_y) / self.line_h) as usize;
+                if line < self.buffer.line_count() {
+                    let right = *button == winit::event::MouseButton::Right;
+                    self.gutter_clicks.push((line, right));
+                    cx.set_needs_display_in(self.row_rect(line));
+                }
                 true
             }
             // A blame annotation: the owner shows its commit (D-156).

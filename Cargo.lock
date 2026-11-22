@@ -4136,6 +4136,7 @@ version = "0.0.0"
 dependencies = [
  "accesskit",
  "notify 9.0.0",
+ "oxide-dap",
  "oxide-editor",
  "oxide-git",
  "oxide-lsp",

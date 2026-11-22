@@ -57,6 +57,18 @@ icon!(vcs_fetch, "vcsFetch.svg");
 icon!(vcs_push, "vcsPush.svg");
 icon!(vcs_update, "vcsUpdate.svg");
 icon!(refresh, "refresh.svg");
+// The debugger (D-167): its tool window and toolbar.
+icon!(tool_window_debug, "toolWindowDebug.svg");
+icon!(run_debug, "runDebug.svg");
+icon!(run_resume, "runResume.svg");
+icon!(run_pause, "runPause.svg");
+icon!(run_stop, "runStop.svg");
+icon!(run_step_over, "runStepOver.svg");
+icon!(run_step_into, "runStepInto.svg");
+icon!(run_step_out, "runStepOut.svg");
+icon!(run_to_cursor, "runRunToCursor.svg");
+icon!(run_evaluate, "runEvaluateExpression.svg");
+icon!(run_view_breakpoints, "runViewBreakpoints.svg");
 
 /// The generic icon for a file named `name` (by extension, or a few well
 /// known names), as IntelliJ's file types do.

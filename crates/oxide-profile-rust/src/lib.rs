@@ -24,7 +24,7 @@ use oxide_ui::theme;
 use oxide_workbench::language::FileIcon;
 use oxide_workbench::language::ServerConfig;
 use oxide_workbench::profile::{
-    BackgroundTask, Contributions, LanguageProfile, Runner, TaskProgress,
+    BackgroundTask, Contributions, DebugRunner, LanguageProfile, Runner, TaskProgress,
 };
 use oxide_workbench::settings::{SettingDef, Settings};
 
@@ -96,6 +96,11 @@ impl LanguageProfile for RustProfile {
             server_config: vec![ServerConfig {
                 language: "rust",
                 apply: configure,
+            }],
+            // Debugging builds with Cargo first (ADR 0009).
+            debug_runners: vec![DebugRunner {
+                language: "rust",
+                prepare: Box::new(run::debug),
             }],
             // intellij-rust's New UI icons (MIT; see icons/README.md).
             file_icons: vec![

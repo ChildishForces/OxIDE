@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 use oxide_editor::Highlighter;
 use oxide_workbench::language::{
-    FileIcon, GrammarContribution, Language, LanguageContributions, LanguageServer,
+    DebugAdapter, FileIcon, GrammarContribution, Language, LanguageContributions, LanguageServer,
     RunnablesContribution, ServerConfig, SymbolIcons, standard_semantic_capture,
 };
 use oxide_workbench::settings::{SettingDef, Settings};
@@ -93,10 +93,25 @@ impl Language for Rust {
                 SettingDef::bool("rust.inlay.types", "Type hints", PAGE, true),
                 SettingDef::bool("rust.inlay.parameters", "Parameter name hints", PAGE, true),
                 SettingDef::bool("rust.inlay.chaining", "Method chain hints", PAGE, true),
+                SettingDef::text(
+                    "rust.debugger.path",
+                    "Debugger (lldb-dap)",
+                    PAGE,
+                    "lldb-dap",
+                )
+                .help("A name or a full path; on macOS, Xcode's is found first."),
             ],
             server_config: vec![ServerConfig {
                 language: "rust",
                 apply: configure,
+            }],
+            // Its debugger (ADR 0009): LLVM's lldb-dap.
+            debug_adapters: vec![DebugAdapter {
+                language: "rust",
+                extensions: vec!["rs"],
+                adapter_id: "lldb-dap",
+                command: |s| s.text("rust.debugger.path"),
+                launch: |_| json!({ "sourceLanguages": ["rust"] }),
             }],
         }
     }

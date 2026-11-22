@@ -294,8 +294,10 @@ impl TabBar {
         pos.0 >= r.x && pos.0 < r.x + r.w && pos.1 >= r.y && pos.1 < r.y + r.h
     }
 
+    /// Tabs that can't close (no `on_close`: views, not documents) have
+    /// no close button and no room for one.
     fn shows_close(&self, i: usize) -> bool {
-        self.selected == Some(i) || self.hover == Some(i)
+        self.on_close.is_some() && (self.selected == Some(i) || self.hover == Some(i))
     }
 
     /// Shape titles and lay tabs out (draw time, when a text system exists).
@@ -328,7 +330,12 @@ impl TabBar {
             };
             let icon = if tab.icon.is_some() { ICON + GAP } else { 0.0 };
             let spinner = if tab.working { SPINNER + 4.0 } else { 0.0 };
-            let w = pad + icon + line.width / scale + GAP + spinner + CLOSE + PAD_RIGHT;
+            let close = if self.on_close.is_some() {
+                GAP + CLOSE + PAD_RIGHT
+            } else {
+                pad
+            };
+            let w = pad + icon + line.width / scale + spinner + close;
             self.layout.push((x, w.round()));
             x += w.round() + SPACING;
         }
@@ -498,7 +505,7 @@ impl Widget for TabBar {
                 let Some(i) = self.tab_at(*pos) else {
                     return true;
                 };
-                let close = *button == MouseButton::Middle
+                let close = (*button == MouseButton::Middle && self.on_close.is_some())
                     || (*button == MouseButton::Left
                         && self.shows_close(i)
                         && self.in_close(i, *pos));

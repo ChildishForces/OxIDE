@@ -9,7 +9,10 @@ variants, from
 `closeSmallHovered` (tabs' close button); the 20×20 `toolwindows/commit`
 and `toolwindows/vcs` as `toolWindowCommit.svg` and `toolWindowVcs.svg`,
 `vcs/revert`, `diff`, `fetch`, `push` and `update` as `vcsRevert.svg` and
-so on, and `general/refresh`; and
+so on, `general/refresh`, the 20×20 `toolwindows/debug` as
+`toolWindowDebug.svg`, and `run/resume`, `pause`, `stop`, `stepOver`,
+`stepInto`, `stepOut`, `runToCursor`, `evaluateExpression`,
+`viewBreakpoints` and `debug` as `runResume.svg` and so on; and
 the Terminal plugin's `plugins/terminal/resources/icons/expui/toolwindow/terminal`
 as `toolWindowTerminal.svg`). Licensed under the Apache License 2.0 (`LICENSE.txt`), with
 IntelliJ's `NOTICE.txt`.

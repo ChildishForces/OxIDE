@@ -1934,6 +1934,93 @@ mod verify {
             }),
         ));
 
+        // The debugger (D-167): a breakpoint, a second (conditional), the
+        // execution line arriving and stepping one row, values at line
+        // ends, a line typed above (breakpoints move with it), then all
+        // gone. Each repaints only its rows.
+        fn caret_line(t: &mut WidgetTree, editor: WidgetId) -> usize {
+            let e = t.get_mut_quiet::<EditorView>(editor).unwrap();
+            e.buffer.char_to_line_col(e.buffer.caret()).0.max(3)
+        }
+        fn bp(
+            id: u64,
+            line: usize,
+            kind: oxide_editor::BreakpointKind,
+        ) -> oxide_editor::BreakpointMark {
+            oxide_editor::BreakpointMark { id, line, kind }
+        }
+        type DebugStep = fn(&mut EditorView, usize) -> Vec<oxide_render::Rect>;
+        let debug_steps: [(&str, DebugStep); 7] = [
+            ("a breakpoint", |e, l| {
+                e.set_breakpoints(vec![bp(1, l - 2, oxide_editor::BreakpointKind::Line)])
+            }),
+            ("a conditional breakpoint", |e, l| {
+                e.set_breakpoints(vec![
+                    bp(1, l - 2, oxide_editor::BreakpointKind::Line),
+                    bp(2, l, oxide_editor::BreakpointKind::Conditional),
+                ])
+            }),
+            ("stopped: the execution line", |e, l| {
+                e.set_execution_line(Some(l - 2))
+            }),
+            ("step over: one row down", |e, l| {
+                e.set_execution_line(Some(l - 1))
+            }),
+            ("values at line ends", |e, l| {
+                e.set_debug_values(vec![(l - 2, "x = 1".into()), (l - 1, "y = \"two\"".into())])
+            }),
+            ("a value changes", |e, l| {
+                e.set_debug_values(vec![
+                    (l - 2, "x = 10".into()),
+                    (l - 1, "y = \"two\"".into()),
+                ])
+            }),
+            ("resumed: the line and values go", |e, _| {
+                let mut r = e.set_execution_line(None);
+                r.extend(e.set_debug_values(Vec::new()));
+                r
+            }),
+        ];
+        for (name, f) in debug_steps {
+            steps.push((
+                name,
+                Box::new(move |t: &mut WidgetTree| {
+                    let l = caret_line(t, editor);
+                    let e = t.get_mut_quiet::<EditorView>(editor).unwrap();
+                    let rects = f(e, l);
+                    assert!(!rects.is_empty() && rects.len() <= 3, "{name}: {rects:?}");
+                    for r in rects {
+                        t.invalidate(r);
+                    }
+                }),
+            ));
+        }
+        let sx = syntax.clone();
+        steps.push((
+            "a line typed above the breakpoints (they move)",
+            Box::new(move |t: &mut WidgetTree| {
+                let l = caret_line(t, editor);
+                let e = t.get_mut_quiet::<EditorView>(editor).unwrap();
+                let at = e.buffer.line_col_to_char(l - 3, 0);
+                e.buffer.set_caret(at, false);
+                t.key_event(&Event::Ime(Ime::Commit("\n".into())));
+                let doc = sx.borrow().clone().unwrap();
+                reparse(t, editor, &doc);
+                let e = t.get_mut_quiet::<EditorView>(editor).unwrap();
+                let lines: Vec<usize> = e.breakpoints().iter().map(|m| m.line).collect();
+                assert_eq!(lines, [l - 1, l + 1], "moved down a line");
+            }),
+        ));
+        steps.push((
+            "breakpoints removed",
+            Box::new(move |t: &mut WidgetTree| {
+                let e = t.get_mut_quiet::<EditorView>(editor).unwrap();
+                for r in e.set_breakpoints(Vec::new()) {
+                    t.invalidate(r);
+                }
+            }),
+        ));
+
         let mut ok = true;
         println!("== editor-spike partial-redraw verification ==");
         for (step_no, (name, step)) in steps.into_iter().enumerate() {
