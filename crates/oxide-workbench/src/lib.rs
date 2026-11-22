@@ -31,6 +31,7 @@ mod semantic;
 mod stripe;
 mod syntax;
 pub mod syntax_theme;
+mod usages;
 mod workspace_edit;
 
 use std::cell::RefCell;
@@ -116,17 +117,28 @@ impl ToolWindow {
     }
 }
 
+/// A file and a position in it (line, UTF-16 column).
+type Goto = (PathBuf, (u32, u32));
+
 /// Shared with tool-window content: lets a widget ask the workbench to
 /// open a file (e.g. the Project view's `on_open`).
 #[derive(Clone, Default)]
 pub struct WorkbenchHandle {
     open_queue: Rc<RefCell<Vec<PathBuf>>>,
+    /// Files to open at a position, navigating.
+    goto_queue: Rc<RefCell<Vec<Goto>>>,
 }
 
 impl WorkbenchHandle {
     /// Open a file in the editor area (on the next frame).
     pub fn open(&self, path: PathBuf) {
         self.open_queue.borrow_mut().push(path);
+    }
+
+    /// Go to a position in a file (on the next frame), remembering where
+    /// we were for Back (e.g. a usage in the Find tool window).
+    pub fn open_at(&self, path: PathBuf, at: (u32, u32)) {
+        self.goto_queue.borrow_mut().push((path, at));
     }
 }
 
@@ -185,6 +197,10 @@ pub struct Workbench {
     rename: rename::Rename,
     /// ⇧F6 in this editor, asked after the frame's edits are sent.
     pending_rename: Option<WidgetId>,
+    /// Find Usages' tool window (D-099).
+    usages: usages::Usages,
+    /// ⌥F7 asked for usages of this name: they go to the tool window.
+    usages_for: Option<String>,
     /// A message for the status bar (e.g. nothing to go to), until the
     /// next action.
     notice: Option<String>,
@@ -337,6 +353,10 @@ impl Workbench {
             shown: None,
         });
         let handle = WorkbenchHandle::default();
+        // The workbench's own tool windows, after the contributed ones.
+        let usages = usages::Usages::default();
+        let mut tool_windows = tool_windows;
+        tool_windows.push(usages.tool_window());
         let mut registered = Vec::new();
         let mut bottom_buttons = Vec::new();
         let mut to_open = Vec::new();
@@ -425,6 +445,8 @@ impl Workbench {
             pending_actions: None,
             rename: rename::Rename::default(),
             pending_rename: None,
+            usages,
+            usages_for: None,
             last_probe: None,
             hover: hover::Hover::default(),
             params: params::ParamInfo::default(),
@@ -729,6 +751,10 @@ impl Workbench {
             // Usages: this file's first, then by path and line (the
             // server's order varies).
             if kind == oxide_lsp::Goto::References {
+                if let Some(name) = self.usages_for.take() {
+                    self.show_usages_window(tree, editor, &name, &locations);
+                    return;
+                }
                 let here = self
                     .editors
                     .docs
@@ -764,6 +790,70 @@ impl Workbench {
         }
         if let Some(p) = self.nav.chosen(tree) {
             self.jump(tree, &p.path, Some((p.line, p.column)));
+        }
+    }
+
+    /// Find Usages' results in the Find tool window, this file's first.
+    fn show_usages_window(
+        &mut self,
+        tree: &mut WidgetTree,
+        editor: WidgetId,
+        name: &str,
+        locations: &[oxide_lsp::Location],
+    ) {
+        let mut found: Vec<usages::Usage> = locations
+            .iter()
+            .filter_map(|l| {
+                Some(usages::Usage {
+                    path: oxide_lsp::uri_to_path(&l.uri)?,
+                    line: l.range.start.line,
+                    start: l.range.start.character,
+                    end: if l.range.end.line == l.range.start.line {
+                        l.range.end.character
+                    } else {
+                        u32::MAX
+                    },
+                })
+            })
+            .collect();
+        if found.is_empty() {
+            self.notice = Some("No usages found".into());
+            return;
+        }
+        let here = self
+            .editors
+            .docs
+            .iter()
+            .find(|d| d.editor == editor)
+            .map(|d| d.path.clone());
+        found.sort_by(|a, b| {
+            (Some(&a.path) != here.as_ref(), &a.path, a.line, a.start).cmp(&(
+                Some(&b.path) != here.as_ref(),
+                &b.path,
+                b.line,
+                b.start,
+            ))
+        });
+        found.dedup();
+        // Open editors' text (it may be newer than the disk).
+        let open: Vec<(PathBuf, String)> = self
+            .editors
+            .docs
+            .iter()
+            .filter_map(|d| {
+                let e = tree.get_mut_quiet::<EditorView>(d.editor)?;
+                Some((d.path.clone(), e.buffer.text()))
+            })
+            .collect();
+        let text_of = |p: &Path| match open.iter().find(|(q, _)| q == p) {
+            Some((_, t)) => Some(t.clone()),
+            None => std::fs::read_to_string(p).ok(),
+        };
+        let root = self.root_dir.clone();
+        self.usages.show(tree, name, found, &root, &text_of);
+        self.show_tool_window(tree, &usages::Usages::action(), true);
+        if let Some(list) = self.usages.list() {
+            tree.set_focus(Some(list));
         }
     }
 
@@ -1099,10 +1189,24 @@ impl Workbench {
                 return false;
             }
             self.analysis.complete_now = true;
+        } else if *action == actions::FIND_USAGES {
+            let Some(d) = self.editors.active() else {
+                return false;
+            };
+            let editor = d.editor;
+            let name = tree.get_mut_quiet::<EditorView>(editor).and_then(|e| {
+                let (line, col) = e.buffer.char_to_line_col(e.buffer.caret());
+                let text = e.buffer.line(line);
+                let byte = text.char_indices().nth(col).map_or(text.len(), |(b, _)| b);
+                usages::word_at(&text, byte)
+            });
+            self.usages_for = Some(name.unwrap_or_else(|| "symbol".into()));
+            self.pending_goto = Some((oxide_lsp::Goto::References, editor));
         } else if let Some(kind) = goto_kind(action) {
             let Some(d) = self.editors.active() else {
                 return false;
             };
+            self.usages_for = None;
             // Sent after this frame's edits reach the server.
             self.pending_goto = Some((kind, d.editor));
         } else if *action == actions::NAVIGATE_BACK || *action == actions::NAVIGATE_FORWARD {
@@ -1145,7 +1249,8 @@ impl WindowDelegate for Workbench {
                 || *action == actions::QUICK_DOCUMENTATION
                 || *action == actions::PARAMETER_INFO
                 || *action == actions::SHOW_INTENTION_ACTIONS
-                || *action == actions::RENAME)
+                || *action == actions::RENAME
+                || *action == actions::FIND_USAGES)
                 && self.editors.active().is_some())
             || (*action == actions::NAVIGATE_BACK && self.nav.can_go_back())
             || (*action == actions::NAVIGATE_FORWARD && self.nav.can_go_forward())
@@ -1155,6 +1260,10 @@ impl WindowDelegate for Workbench {
 
     fn will_draw(&mut self, tree: &mut WidgetTree, cx: &Cx) {
         self.run_tasks(tree, Some(cx.waker()));
+        let gotos: Vec<Goto> = self.handle.goto_queue.borrow_mut().drain(..).collect();
+        for (path, at) in gotos {
+            self.jump(tree, &path, Some(at));
+        }
         let queued: Vec<PathBuf> = self.handle.open_queue.borrow_mut().drain(..).collect();
         for path in queued {
             if let Err(e) = self.open(tree, &path) {

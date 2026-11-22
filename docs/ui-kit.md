@@ -151,6 +151,7 @@ Every widget becomes an AccessKit node, with bounds and children filled in autom
 | `TextField` | `TextInput` with IME preedit; the caret blink repaints only the field |
 | `ListView` | Virtualized; selection, hover and keyboard navigation repaint single rows |
 | `split` / `split_view` | Horizontal or vertical (`Axis`); one side (`Side::Leading`/`Trailing`) has a size and collapses: `set_pane_visible(tree, split, visible, animated)` slides it in or out over 180 ms, ease-out, in whole device px (D-060, D-073). Draggable 1 px divider with a 6 px grab strip |
+| `ListView` styled rows | `ListView::styled(rows, f)`: each row's text with spans (their own font and colour) and an indent; `on_activate` for Enter and double-click. Find Usages' results |
 | `InlineEdit` | A one-line editor laid over text in place (in-place rename): the owner's font and row height, as wide as its text (at least `min_width`, covering what's under it), opening with all its text selected; Enter or Escape reports through `on_done`. Shown with `Placement::At` |
 | `Popup` + `PopupList` | Overlay panel with a shadow (`overdraw`) and a keyboard-driven list; used for code completion. A row's muted label detail is cut off short of its right-aligned detail |
 | `FindAction` | ⇧⌘A popup: fuzzy search over the action registry, shortcuts, greyed unavailable entries (D-055). Used when the window's delegate has no Search Everywhere |

@@ -1547,6 +1547,20 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 
   Verifiers pixel-exact. **Not verified live.**
 
+### D-099 · Find Usages (⌥F7) in a Find tool window
+- **What:** ⌥F7 (Edit menu) asks for references and shows them in the workbench's own **Find** tool window (bottom, ⌘3), grouped by file like IntelliJ's. It has a title with the count, file rows with their counts, and usage rows (line number, the line's code, the usage bold). This file's usages come first and the first is selected; Enter or a double-click navigates, remembered for Back. The code comes from open editors' text, so it may be newer than the disk.
+- **Platform pieces:**
+  - `ListView` gains styled rows (spans with per-span font and colour, an indent) and `on_activate`, rather than a second list widget; selection, scrolling and damage stay as they were;
+  - `WorkbenchHandle::open_at` lets tool-window content navigate;
+  - the workbench now contributes tool windows of its own, after the contributed ones.
+- **Not yet like IntelliJ's:** no tree (files don't collapse), no preview pane, no grouping by kind (read/write, imports), and no re-run or pin. The title's name is the identifier at the caret, not the server's symbol name.
+- **Verified:**
+  - a unit test (rows grouped by file, the usage's bytes in trimmed code, the word at the caret);
+  - headless snapshots: ⌥F7 on `AppState` gives 14 results in 3 files with the usage bold; moving down 8 and pressing Enter opens `main.rs` at the usage;
+  - verifiers pixel-exact.
+
+  **Not verified live.**
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

@@ -1,9 +1,12 @@
 //! Virtualized list (`NSTableView` with one column). Draws only visible
-//! rows; selection and hover changes redraw only the affected rows.
+//! rows; selection and hover changes redraw only the affected rows. Rows
+//! are plain text, or styled (spans with their own font and colour, and
+//! an indent: Find Usages' file headers and code lines).
 
 use std::collections::HashMap;
+use std::ops::Range;
 
-use oxide_render::{Quad, Rect, ShapedLine};
+use oxide_render::{Quad, Rect, ShapedLine, SpanStyle};
 use taffy::{Dimension, Style};
 
 use crate::anim::Momentum;
@@ -16,10 +19,24 @@ pub const ROW_HEIGHT: f32 = 24.0;
 pub type RowText = Box<dyn Fn(usize) -> String>;
 pub type OnSelect = Box<dyn FnMut(&mut EventCx, usize)>;
 
+/// A styled row: its text, styled spans (gaps in default text), and how
+/// far it's indented (logical px).
+#[derive(Clone, Debug, Default)]
+pub struct StyledRow {
+    pub text: String,
+    pub spans: Vec<(Range<usize>, SpanStyle)>,
+    pub indent: f32,
+}
+
+pub type RowStyled = Box<dyn Fn(usize) -> StyledRow>;
+
 pub struct ListView {
     rows: usize,
     row_text: RowText,
+    row_styled: Option<RowStyled>,
     on_select: Option<OnSelect>,
+    /// Enter or a double-click on a row.
+    on_activate: Option<OnSelect>,
     pub selected: Option<usize>,
     hover: Option<usize>,
     pub scroll: f32,
@@ -34,7 +51,9 @@ impl ListView {
         Self {
             rows,
             row_text: Box::new(row_text),
+            row_styled: None,
             on_select: None,
+            on_activate: None,
             selected: None,
             hover: None,
             scroll: 0.0,
@@ -43,6 +62,22 @@ impl ListView {
             label_scale: 0.0,
             label: "List".into(),
         }
+    }
+
+    /// A list of styled rows (`row` gives each one; its text also serves
+    /// accessibility).
+    pub fn styled(rows: usize, row: impl Fn(usize) -> StyledRow + 'static) -> Self {
+        let row = std::rc::Rc::new(row);
+        let text = row.clone();
+        let mut list = Self::new(rows, move |i| text(i).text);
+        list.row_styled = Some(Box::new(move |i| row(i)));
+        list
+    }
+
+    /// Called with the row on Enter or a double-click.
+    pub fn on_activate(mut self, f: impl FnMut(&mut EventCx, usize) + 'static) -> Self {
+        self.on_activate = Some(Box::new(f));
+        self
     }
 
     pub fn labeled(mut self, label: impl Into<String>) -> Self {
@@ -184,13 +219,25 @@ impl Widget for ListView {
                     oxide_render::Color::rgba(1.0, 1.0, 1.0, 0.05),
                 ));
             }
-            let row_text = &self.row_text;
-            let line = self.labels.entry(row).or_insert_with(|| {
-                cx.text
-                    .shape_line(&row_text(row), &[], theme::TEXT, &style, s)
+            let (row_text, row_styled) = (&self.row_text, &self.row_styled);
+            let mut indent = 0.0;
+            if let Some(f) = row_styled {
+                indent = f(row).indent;
+            }
+            let line = self.labels.entry(row).or_insert_with(|| match row_styled {
+                Some(f) => {
+                    let r = f(row);
+                    cx.text
+                        .shape_line_styled(&r.text, &r.spans, theme::TEXT, &style, s)
+                }
+                None => cx
+                    .text
+                    .shape_line(&row_text(row), &[], theme::TEXT, &style, s),
             });
             let y = r.y + (ROW_HEIGHT - line.height / s) / 2.0;
-            cx.text.paint_line(cx.scene, line, (r.x + 12.0, y));
+            cx.scene.push_clip(r);
+            cx.text.paint_line(cx.scene, line, (r.x + 12.0 + indent, y));
+            cx.scene.pop_clip();
         }
         if self.labels.len() > 4 * count + 128 {
             self.labels
@@ -201,9 +248,16 @@ impl Widget for ListView {
     fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
         let b = cx.bounds();
         match event {
-            Event::MouseDown { pos, .. } => {
+            Event::MouseDown {
+                pos, click_count, ..
+            } => {
                 if let Some(row) = self.row_at(b, pos.1) {
                     self.select(cx, row);
+                    if *click_count == 2
+                        && let Some(f) = &mut self.on_activate
+                    {
+                        f(cx, row);
+                    }
                 }
                 true
             }
@@ -249,6 +303,13 @@ impl Widget for ListView {
         let last = self.rows.saturating_sub(1);
         let cur = self.selected.unwrap_or(0);
         let a = action;
+        if *a == INSERT_NEWLINE {
+            if let (Some(row), Some(f)) = (self.selected, &mut self.on_activate) {
+                f(cx, row);
+                return true;
+            }
+            return false;
+        }
         let target = if *a == MOVE_DOWN {
             (cur + 1).min(last)
         } else if *a == MOVE_UP {
@@ -272,6 +333,9 @@ impl Widget for ListView {
 
     fn validate(&self, action: &Action) -> bool {
         use crate::kit::actions::*;
+        if *action == INSERT_NEWLINE {
+            return self.on_activate.is_some() && self.selected.is_some();
+        }
         [
             MOVE_DOWN,
             MOVE_UP,

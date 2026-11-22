@@ -110,6 +110,9 @@ pub mod actions {
     pub const CODE_COMPLETION: Action = Action::new("editor.completeCode");
     /// ⌘P (D-090).
     pub const PARAMETER_INFO: Action = Action::new("editor.parameterInfo");
+    /// ⌥F7: the usages of the symbol at the caret, in the Find tool
+    /// window (D-099).
+    pub const FIND_USAGES: Action = Action::new("editor.findUsages");
     /// ⌥⌘F7: the usages of the symbol at the caret, in a popup (D-098).
     pub const SHOW_USAGES: Action = Action::new("editor.showUsages");
     /// ⇧F6: rename the symbol at the caret everywhere, in place (D-097).
@@ -381,6 +384,7 @@ impl Keymap {
             ("alt+enter", SHOW_INTENTION_ACTIONS),  // ShowIntentionActions
             ("shift+f6", RENAME),                   // RenameElement
             ("alt+cmd+f7", SHOW_USAGES),            // ShowUsages
+            ("alt+f7", FIND_USAGES),                // FindUsages
             ("cmd+1", PROJECT_TOOL_WINDOW),         // ActivateProjectToolWindow
             ("cmd+alt+shift+f", FLASH_REPAINTS),
         ] {
@@ -488,6 +492,7 @@ impl ActionRegistry {
             (SHOW_INTENTION_ACTIONS, "Show Context Actions"),
             (RENAME, "Rename…"),
             (SHOW_USAGES, "Show Usages"),
+            (FIND_USAGES, "Find Usages"),
             (PROJECT_TOOL_WINDOW, "Project"),
             (FLASH_REPAINTS, "Flash Repainted Regions (Debug)"),
         ] {

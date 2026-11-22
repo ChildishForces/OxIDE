@@ -123,6 +123,7 @@ impl MenuBar {
                         A(DUPLICATE_LINE),
                         A(DELETE_LINE),
                         Sep,
+                        A(FIND_USAGES),
                         A(SHOW_USAGES),
                     ],
                 ),

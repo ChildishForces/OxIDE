@@ -58,6 +58,8 @@ The IDE frame, built on `kit` (D-074). It never names a language: tool windows, 
 | `editor.showIntentionActions` (Code menu) | ⌥↩ |
 | `refactoring.rename` (Refactor menu) | ⇧F6 |
 | `editor.showUsages` (Edit menu) | ⌥⌘F7 |
+| `editor.findUsages` (Edit menu) | ⌥F7 |
+| `toolwindow.find` (Find tool window) | ⌘3 |
 
 ## Code navigation (D-082)
 
@@ -65,6 +67,7 @@ The IDE frame, built on `kit` (D-074). It never names a language: tool windows, 
 - **One target:** jump to it. **Several:** a chooser under the caret (one row per line: its code and `file:line`). **None:** "Cannot find declaration to go to" in the status bar until the next action.
 - **⌘-click** goes to the declaration. **⌘ over a word** underlines it as a link once it's known to resolve (D-084): the editor proposes the word (`link_probe`), the workbench asks the server for its definition, and `confirm_link` underlines it if the mouse is still there. Words in comments, strings and prose never get it. The window re-sends hover when modifiers change, so the underline follows ⌘ without a mouse move.
 - **Usages** (D-098): Show Usages (⌥⌘F7) asks `textDocument/references` (without the declaration). One usage jumps there; several open the chooser, this file's first, then by path and line. **⌘B on a declaration** (its only definition is the name under the caret) shows its usages instead, IntelliJ's "Declaration or Usages".
+- **Find Usages** (⌥F7, D-099) puts the same references in the **Find** tool window (`usages.rs`, the workbench's own tool window at the bottom, ⌘3). It has a title row, then each file with its count, then its usages: line number and the line's code, the usage bold. This file's usages come first and the first usage is selected; Enter or a double-click goes there (`WorkbenchHandle::open_at`, remembered for Back). Unlike the popup, it lists every usage, even several on one line.
 - **Back / Forward** (⌘[ / ⌘]): every jump (go-to, Search Everywhere) remembers where it left, up to 100 places; a new jump clears Forward.
 - **Files outside the project** (library sources) open **read-only** (`Buffer::read_only`; the status bar says so, and autosave can't touch them). They're served by the project's running language server rather than starting one of their own.
 
