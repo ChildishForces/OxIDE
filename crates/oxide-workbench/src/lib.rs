@@ -164,6 +164,11 @@ pub struct Workbench {
     other_groups: Vec<EditorArea>,
     /// The row or column holding the groups.
     groups_box: WidgetId,
+    /// The band under the transparent title bar, and its height.
+    title_row: WidgetId,
+    title_height: f32,
+    /// The row under it: stripes and the islands' splits.
+    main: WidgetId,
     /// The view each file is registered under with the language servers
     /// and the syntax layer; other views of it are aliases.
     primaries: std::collections::HashMap<PathBuf, WidgetId>,
@@ -275,6 +280,32 @@ impl Workbench {
         // as rounded islands on it.
         let root = tree.add(Panel::new(column(false)).background(theme::SHELL));
         tree.set_root(root);
+        // Under the transparent title bar (D-111): the project's name,
+        // centred, as tall as the title bar (0 until the window says).
+        let title_row = tree.add_child(
+            root,
+            Panel::new(Style {
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::CENTER,
+                justify_content: oxide_ui::kit::taffy::JustifyContent::CENTER,
+                flex_shrink: 0.0,
+                size: oxide_ui::kit::taffy::Size {
+                    width: Dimension::percent(1.0),
+                    height: Dimension::length(0.0),
+                },
+                ..Default::default()
+            })
+            .clipping()
+            .labeled("Title"),
+        );
+        let project_name = root_dir.file_name().map_or_else(
+            || root_dir.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        tree.add_child(
+            title_row,
+            Label::new(project_name).color(theme::TEXT).size(13.0),
+        );
         let main = tree.add_child(
             root,
             Panel::new(Style {
@@ -475,6 +506,9 @@ impl Workbench {
             editors,
             other_groups: Vec::new(),
             groups_box,
+            title_row,
+            title_height: 0.0,
+            main,
             primaries: std::collections::HashMap::new(),
             areas,
             status_left,
@@ -1640,6 +1674,23 @@ impl WindowDelegate for Workbench {
     }
 
     fn will_draw(&mut self, tree: &mut WidgetTree, cx: &Cx) {
+        // Keep clear of the title bar (its height comes from the window).
+        if cx.titlebar_height != self.title_height {
+            self.title_height = cx.titlebar_height;
+            if let Some(p) = tree.get_mut::<Panel>(self.title_row) {
+                p.style.size.height = Dimension::length(self.title_height);
+            }
+            // The islands start just below it, not a gap further down.
+            if let Some(p) = tree.get_mut::<Panel>(self.main) {
+                p.style.padding.top = LengthPercentage::length(if self.title_height > 0.0 {
+                    0.0
+                } else {
+                    theme::ISLAND_GAP
+                });
+            }
+            tree.set_needs_layout();
+            tree.invalidate_all();
+        }
         self.run_tasks(tree, Some(cx.waker()));
         let gotos: Vec<Goto> = self.handle.goto_queue.borrow_mut().drain(..).collect();
         for (path, at) in gotos {

@@ -122,6 +122,7 @@ fn main() {
             size: (1400.0, 900.0),
             background: theme::BG,
             snapshot,
+            transparent_titlebar: true,
         },
     );
 }

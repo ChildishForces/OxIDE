@@ -877,6 +877,7 @@ fn main() {
             size: (1280.0, 860.0),
             background: theme::BG,
             snapshot,
+            transparent_titlebar: false,
         },
     );
 }

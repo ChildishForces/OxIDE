@@ -1685,6 +1685,15 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Fix:** the spring animates the pane and its divider as one extent. The divider is last to go when closing and first to come when opening (`SplitContainer::set_extent`: divider = min(extent, gap), pane = the rest), so the edge moves continuously. The same holds for the 1 px line of ordinary splits.
 - **Verified:** a test that the moves rise to one peak and then only shrink (one pixel of layout rounding allowed), both ways, for a 6 px gap. With the old behaviour it fails on the measured steps …2, 2, 2, **7**; with the fix it passes. Existing split tests and all verifiers pass. **Not verified live** (Chris's window was running).
 
+### D-111 · Transparent title bar, traffic lights inset
+- **Asked by Chris:** a transparent window title bar, and the traffic-light variant with a little more space.
+- **What:**
+  - winit's macOS attributes for a transparent title bar over a full-size content view, with the title text hidden;
+  - in `platform::configure_window`, an empty `NSToolbar` in `NSWindowToolbarStyle::UnifiedCompact`. That's AppKit's way to inset the traffic lights further (the plain unified style insets them more still, with a taller bar). The function returns the title bar's height (frame minus `contentLayoutRect`, about 40 px here), which the workbench uses for its title row (the project's name, centred, on the shell). The islands start right below it.
+  - It's opt-in per app (`HostOptions::transparent_titlebar`): the OxIDE app sets it, the spikes don't, since their content doesn't keep clear of the traffic lights.
+- **Dependencies:** `objc2` 0.6 and `objc2-app-kit` 0.3.2 (window, view, toolbar), the versions muda already brings in (platform bindings, allowed by the rules), and `raw-window-handle` 0.6 to reach the `NSView`.
+- **Verified:** a live window captured: the shell runs to the top edge, the lights are inset, the name is centred. All tests and verifiers pass. **Not verified:** dragging by the title bar and double-click to zoom (no mouse tests); a capture after making it opt-in (the screen locked; the code path is unchanged).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

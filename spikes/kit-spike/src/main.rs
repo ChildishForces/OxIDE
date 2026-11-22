@@ -453,6 +453,7 @@ fn main() {
             size: (1200.0, 760.0),
             background: theme::BG,
             snapshot,
+            transparent_titlebar: false,
         },
     );
 }

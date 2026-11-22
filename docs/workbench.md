@@ -106,6 +106,10 @@ IntelliJ's in-place rename (`rename.rs`):
 - **Editing in place:** the name becomes editable where it stands: kit's `InlineEdit`, placed exactly over it (`Placement::At`) in the editor's font, selected so typing replaces it. Escape or a click elsewhere cancels.
 - **Enter** sends `textDocument/rename`. Its edits are applied like a code action's (`workspace_edit`, D-095): open files in their editor (one undo step each), others on disk. The status bar says how many files changed. The buffer isn't touched while you type, so occurrences don't update live (IntelliJ updates those in the same file).
 
+## Title bar (D-111)
+
+On macOS the app asks the host for a transparent title bar (`HostOptions::transparent_titlebar`): the content runs under it, the title text is hidden, and an empty toolbar in the compact unified style insets the traffic lights. The workbench keeps a title row as tall as the title bar (`Cx::titlebar_height`) at the top of the shell, with the project's name centred. The system's title bar stays on top, so dragging the window and double-click to zoom are AppKit's own.
+
 ## Shell and islands (D-108)
 
 The window is a dark shell (`theme::SHELL`) with the editor groups and the three tool-window areas on it as **islands**: rounded panels (`ISLAND_RADIUS` 8) with `ISLAND_GAP` (6 px) of shell between them and above. The tool-window stripes and the status bar sit on the shell, without borders. Splits between islands are gaps, not lines; tool-window areas collapse and open on a spring.

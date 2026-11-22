@@ -94,6 +94,9 @@ pub struct HostOptions {
     /// Render one frame offscreen to this PNG and exit, without showing the
     /// window.
     pub snapshot: Option<PathBuf>,
+    /// A transparent title bar over the content, with the traffic lights
+    /// inset (macOS; D-111). The view keeps `Cx::titlebar_height` clear.
+    pub transparent_titlebar: bool,
 }
 
 /// State a view can read and requests it can make while handling events or
@@ -108,6 +111,9 @@ pub struct Cx {
     /// Frame timings (present intervals and CPU time).
     pub timer: FrameTimer,
     pub refresh_ms: f32,
+    /// The window's title bar over the top of the content (logical px;
+    /// 0 when it doesn't overlap, e.g. headless or other platforms).
+    pub titlebar_height: f32,
     proxy: EventLoopProxy<UiEvent>,
     redraw: bool,
     exit: bool,
@@ -299,7 +305,24 @@ impl<V: View> Host<V> {
             .with_title(self.options.title.clone())
             .with_inner_size(LogicalSize::new(self.options.size.0, self.options.size.1))
             .with_visible(false);
+        // A transparent title bar over the content (D-111): the app draws
+        // under it and keeps `titlebar_height` clear for the traffic lights.
+        #[cfg(target_os = "macos")]
+        let attrs = if self.options.transparent_titlebar {
+            use winit::platform::macos::WindowAttributesExtMacOS;
+            attrs
+                .with_titlebar_transparent(true)
+                .with_fullsize_content_view(true)
+                .with_title_hidden(true)
+        } else {
+            attrs
+        };
         let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
+        let titlebar_height = if self.options.transparent_titlebar {
+            crate::platform::configure_window(&window)
+        } else {
+            0.0
+        };
         let adapter = accesskit_winit::Adapter::with_event_loop_proxy(
             event_loop,
             &window,
@@ -343,6 +366,7 @@ impl<V: View> Host<V> {
             cursor: None,
             timer: FrameTimer::new(),
             refresh_ms,
+            titlebar_height,
             proxy: self.proxy.clone(),
             redraw: true,
             exit: false,

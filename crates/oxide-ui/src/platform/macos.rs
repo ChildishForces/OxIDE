@@ -13,6 +13,37 @@
 
 use objc2_quartz_core::kCAGravityTopLeft;
 
+/// The window's title bar (D-111): transparent and over the content (set
+/// through winit), with an empty toolbar in the compact unified style,
+/// which insets the traffic lights further than a plain title bar. Returns
+/// the title bar's height (logical px), for the app to keep clear.
+pub fn configure_window(window: &winit::window::Window) -> f32 {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSToolbar, NSView, NSWindowToolbarStyle};
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let Some(mtm) = MainThreadMarker::new() else {
+        return 0.0;
+    };
+    let Ok(handle) = window.window_handle() else {
+        return 0.0;
+    };
+    let RawWindowHandle::AppKit(h) = handle.as_raw() else {
+        return 0.0;
+    };
+    // SAFETY: winit's NSView for this window, alive while the window is.
+    let view: &NSView = unsafe { h.ns_view.cast().as_ref() };
+    let Some(ns_window) = view.window() else {
+        return 0.0;
+    };
+    let toolbar = NSToolbar::new(mtm);
+    ns_window.setToolbar(Some(&toolbar));
+    ns_window.setToolbarStyle(NSWindowToolbarStyle::UnifiedCompact);
+    // The title bar is what the content's layout rect leaves out at the top.
+    let frame = ns_window.frame();
+    let layout = ns_window.contentLayoutRect();
+    (frame.size.height - layout.size.height).max(0.0) as f32
+}
+
 fn with_layer(surface: &wgpu::Surface<'_>, f: impl FnOnce(&objc2_quartz_core::CAMetalLayer)) {
     // SAFETY: we only touch layer properties, never resources wgpu owns.
     let Some(hal) = (unsafe { surface.as_hal::<wgpu::hal::api::Metal>() }) else {
