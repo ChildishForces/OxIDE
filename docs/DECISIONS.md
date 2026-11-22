@@ -2040,6 +2040,12 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Verifier:** 11 new editor-spike steps (on; scrolls of 1 px, a row, 500 px and 3 px back; typing; a new line; dragging the slider 1 px and 40 px; a press; off), 0 differing pixels. The first run showed differences on the edit steps because they didn't re-parse (the spike's other edit steps do, as the workbench applies edits to the tree), not from the minimap.
 - **Not yet:** the caret line, selections, find results or problems marked in the minimap; rendering characters rather than blocks; a setting for its width or scale.
 
+### D-148 · A thinner status bar, RustRover-sized crumbs and segments (user)
+- **What (Chris):** "make the bottom rail smaller, and make the buttons smaller", with a RustRover screenshot. **Supersedes D-133 for the bottom edge:** the status bar is no longer the side rails' 40 px.
+- **Measured from the screenshot (1×) and matched:** the status bar 25 px under the islands; hover pills 20 px tall, radius 3, one pixel nearer the top than the bottom; crumb icons 12 px, 6 px before the text; 6 px padding left, 5 right; a 14 px slot per chevron; right-side segments 9 px each side (18 px between texts); the pill colour `#393A3E`.
+- **Also as RustRover:** middle folders have no icon; the project crumb has the module icon. Popups still show folder icons.
+- **Verified:** a snapshot's pixels (island to window edge 25 px; the pill 20 px); all tests, clippy and the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

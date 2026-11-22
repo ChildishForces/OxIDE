@@ -52,7 +52,9 @@ impl Segment {
     }
 }
 
-const PAD: f32 = 6.0;
+/// Padding each side of a segment, and its hover pill (as the
+/// breadcrumbs', D-148).
+const PAD: f32 = 9.0;
 
 /// A row of segments, sized to its content; buttons highlight on hover.
 pub struct Segments {
@@ -162,8 +164,16 @@ impl Widget for Segments {
             let w = PAD + line.width / s + PAD;
             if self.hover == Some(i) {
                 cx.scene.quad(
-                    Quad::fill(Rect::new(x, b.y + 4.0, w, b.h - 8.0), Color::hex(0x393b40))
-                        .rounded(4.0),
+                    Quad::fill(
+                        Rect::new(
+                            x,
+                            b.y + ((b.h - crate::breadcrumbs::PILL) / 2.0).floor(),
+                            w,
+                            crate::breadcrumbs::PILL,
+                        ),
+                        Color::hex(0x393a3e),
+                    )
+                    .rounded(3.0),
                 );
             }
             let y = b.y + (b.h - line.height / s) / 2.0;

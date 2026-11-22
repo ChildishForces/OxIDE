@@ -42,9 +42,17 @@ pub struct Crumb {
     pub target: Target,
 }
 
-const ICON: f32 = 14.0;
-const CHEVRON: f32 = 12.0;
-const PAD: f32 = 4.0;
+// Sizes measured from RustRover's status bar at 1× (D-148): 20 px pills
+// (radius 3), 12 px icons 6 px before the text, 6/5 px padding, and a
+// 14 px slot for each chevron between pills.
+const ICON: f32 = 12.0;
+const ICON_GAP: f32 = 6.0;
+const CHEVRON: f32 = 14.0;
+const CHEVRON_ICON: f32 = 12.0;
+const PAD: f32 = 6.0;
+const PAD_RIGHT: f32 = 5.0;
+pub const PILL: f32 = 20.0;
+const PILL_RADIUS: f32 = 3.0;
 /// Rows in a crumb's popup before it scrolls.
 const POPUP_ROWS: usize = 16;
 
@@ -123,11 +131,11 @@ impl Breadcrumbs {
     /// Crumb `i`'s width: padding, icon, text.
     fn width(&self, line: &ShapedLine, i: usize, scale: f32) -> f32 {
         let icon_w = if self.crumbs[i].icon.is_some() {
-            ICON + 4.0
+            ICON + ICON_GAP
         } else {
             0.0
         };
-        PAD + icon_w + line.width / scale + PAD
+        PAD + icon_w + line.width / scale + PAD_RIGHT
     }
 }
 
@@ -185,15 +193,16 @@ impl Widget for Breadcrumbs {
                 l
             }
         };
-        let ellipsis_w = PAD + ellipsis.width / s + PAD;
+        let ellipsis_w = PAD + ellipsis.width / s + PAD_RIGHT;
         let first = first_shown(&widths, b.w, ellipsis_w);
         let chevron = |cx: &mut DrawCx, x: f32| {
-            let y = b.y + (b.h - CHEVRON) / 2.0;
+            let y = b.y + (b.h - CHEVRON_ICON) / 2.0;
+            let x = x + (CHEVRON - CHEVRON_ICON) / 2.0;
             cx.text.paint_icon(
                 cx.scene,
                 oxide_ui::icons::chevron_right(),
                 ((x * s).round() / s, (y * s).round() / s),
-                CHEVRON,
+                CHEVRON_ICON,
                 0.8,
             );
         };
@@ -211,8 +220,11 @@ impl Widget for Breadcrumbs {
             let w = widths[i];
             if self.hover == Some(i) {
                 cx.scene.quad(
-                    Quad::fill(Rect::new(x, b.y + 4.0, w, b.h - 8.0), Color::hex(0x393b40))
-                        .rounded(4.0),
+                    Quad::fill(
+                        Rect::new(x, b.y + ((b.h - PILL) / 2.0).floor(), w, PILL),
+                        Color::hex(0x393a3e),
+                    )
+                    .rounded(PILL_RADIUS),
                 );
             }
             let mut tx = x + PAD;
@@ -225,7 +237,7 @@ impl Widget for Breadcrumbs {
                     ICON,
                     1.0,
                 );
-                tx += ICON + 4.0;
+                tx += ICON + ICON_GAP;
             }
             let line = &lines[i];
             let y = b.y + (b.h - line.height / s) / 2.0;
@@ -368,9 +380,10 @@ mod tests {
     #[test]
     fn long_paths_collapse_from_the_left() {
         let w = [50.0, 40.0, 60.0, 30.0];
-        // 180 + 3 chevrons of 12 = 216.
-        assert_eq!(first_shown(&w, 216.0, 20.0), 0);
-        // Without the first: 20 + 12 + 130 + 24 = 186.
+        // 180 + 3 chevrons of 14 = 222.
+        assert_eq!(first_shown(&w, 222.0, 20.0), 0);
+        assert_eq!(first_shown(&w, 221.0, 20.0), 1);
+        // Without the first: 20 + 14 + 130 + 28 = 192.
         assert_eq!(first_shown(&w, 200.0, 20.0), 1);
         assert_eq!(first_shown(&w, 150.0, 20.0), 2);
         // Never past the last.

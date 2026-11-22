@@ -315,6 +315,10 @@ fn column(grow: bool) -> Style {
 /// (D-133): a stripe (a button and its padding) left and right, the
 /// status bar below, the title bar band above.
 const RAIL: f32 = stripe::SIZE + 2.0 * STRIPE_PAD;
+/// The status bar's height, under the islands: RustRover's 25 px, thinner
+/// than the side rails (D-148, Chris's choice; supersedes D-133 for the
+/// bottom edge).
+const STATUS_BAR: f32 = 25.0;
 const STRIPE_PAD: f32 = 6.0;
 
 fn stripe_style() -> Style {
@@ -472,7 +476,7 @@ impl Workbench {
                 flex_shrink: 0.0,
                 size: oxide_ui::kit::taffy::Size {
                     width: Dimension::percent(1.0),
-                    height: Dimension::length(RAIL),
+                    height: Dimension::length(STATUS_BAR),
                 },
                 padding: oxide_ui::kit::taffy::Rect {
                     left: LengthPercentage::length(12.0),
@@ -2074,7 +2078,9 @@ impl Workbench {
             )
         };
         let Some(d) = self.editors.active() else {
-            return vec![self.path_crumb(&self.root_dir, true)];
+            let mut c = self.path_crumb(&self.root_dir, true);
+            c.icon = Some(oxide_ui::icons::module().clone());
+            return vec![c];
         };
         // The project, then each folder down to the file; outside the
         // project, the last few.
@@ -2089,6 +2095,12 @@ impl Workbench {
         };
         if out.first().is_some_and(|c| c.text.is_empty()) {
             out[0].text = name_of(&self.root_dir);
+        }
+        // As RustRover's: the project with the module icon, folders bare
+        // (their popups keep the folder icons; D-148).
+        for (i, c) in out.iter_mut().enumerate() {
+            c.icon = (i == 0 && matches!(&c.target, Target::Folder(p) if *p == self.root_dir))
+                .then(|| oxide_ui::icons::module().clone());
         }
         out.push(self.path_crumb(&d.path, false));
         // Symbols from the document's syntax (its primary view's).
@@ -3208,7 +3220,8 @@ mod tests {
         let texts: Vec<&str> = crumbs.iter().map(|c| c.text.as_str()).collect();
         let root = dir.file_name().unwrap().to_string_lossy().into_owned();
         assert_eq!(texts, [root.as_str(), "a.txt"]);
-        assert!(crumbs.iter().all(|c| c.icon.is_some()));
+        assert_eq!(crumbs[0].icon.as_ref(), Some(oxide_ui::icons::module()));
+        assert!(crumbs[1].icon.is_some(), "the file's icon");
         assert_eq!(crumbs[0].target, breadcrumbs::Target::Folder(dir.clone()));
         assert_eq!(
             crumbs[1].target,
