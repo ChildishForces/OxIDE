@@ -242,6 +242,7 @@ impl EditorView {
                 family: theme::MONO_FONT.into(),
                 size: FONT_SIZE,
                 line_height: LINE_HEIGHT / FONT_SIZE,
+                cell_grid: true,
             },
             scroll_y: 0.0,
             scroll_x: 0.0,

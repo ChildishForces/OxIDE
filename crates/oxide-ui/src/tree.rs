@@ -266,6 +266,7 @@ impl TreeView {
                 family: theme::UI_FONT.into(),
                 size: theme::UI_FONT_SIZE,
                 line_height: 1.3,
+                cell_grid: false,
             },
             label: "Project".into(),
             on_open: None,

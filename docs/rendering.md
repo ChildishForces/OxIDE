@@ -135,7 +135,7 @@ Painting is where glyphs become sprites. For each glyph:
 
 1. **Position.** `x = origin.x * scale + glyph.x`. The line's y origin is rounded to a whole physical pixel, so baselines are crisp, and each glyph's own y offset is rounded too.
 2. **Horizontal culling.** Glyphs fully outside the current clip are skipped before any atlas lookup. Long lines cost almost nothing when off screen.
-3. **Subpixel bin.** `subpixel = floor(fract(x) * 4)`. The glyph is drawn at `floor(x)` using a rasterization offset by `bin / 4` px. With 4 bins, the error is at most 1/8 px, invisible but enough to keep monospace advances even. Without bins, text "wobbles" as it scrolls horizontally.
+3. **Subpixel bin.** `subpixel = floor(fract(x) * 4)`. (Code text sets `TextStyle::cell_grid` (D-102): each character's advance is rounded to whole device pixels after shaping, so every glyph has the same fraction and the same letter always uses the same bin.) The glyph is drawn at `floor(x)` using a rasterization offset by `bin / 4` px. With 4 bins, the error is at most 1/8 px, invisible but enough to keep monospace advances even. Without bins, text "wobbles" as it scrolls horizontally.
 4. **Atlas lookup.** The cache key is `GlyphKey { font, font_index, glyph, size_bits, subpixel }`. A miss calls `rasterize()` (§3.3).
 5. **Sprite placement.** The glyph's bitmap carries a `left`/`top` bearing from the pen position, so the destination is `(floor(x) + left, baseline_y - top, w, h)`. Destination size equals bitmap size: one texel per pixel, no scaling.
 

@@ -530,6 +530,7 @@ impl DocPopup {
             family: theme::MONO_FONT.into(),
             size: theme::UI_FONT_SIZE - 0.5,
             line_height: 1.35,
+            cell_grid: false,
         };
         let inner = self.max_w - 2.0 * PAD;
         let (mut y, mut w) = (0.0f32, 120.0f32);

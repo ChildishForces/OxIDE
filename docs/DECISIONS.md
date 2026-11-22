@@ -1588,6 +1588,14 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Flaky, unrelated:** in one editor-spike run, "wheel scroll down 7.3 lines" and "click item (accept, close)" showed 113 and 128 differing pixels. They didn't repeat in the next runs, and the second also appears once without these changes (stashed). **Revisit:** find the source.
 - **Not done:** hint tooltips and ⌘-click on hint parts, the toggle (IntelliJ's settings), and hints in non-active editors.
 
+### D-102 · Code text on a whole-pixel grid
+- **Asked by Chris** ("the `i` looks a different colour"). **Cause:** JetBrains Mono at 13 px advances 7.8 logical px, which is 15.6 device px at 2×. Each character therefore started 0.6 px further across a pixel than the last, and the same letter was rasterized at a different subpixel phase depending on its column, cycling every 5 characters. One-stem letters (`i`, `l`, `!`) show the stem's split between two columns as a change of brightness.
+- **Chris chose** option 1 of three. The others were snapping each glyph to whole pixels (uneven spacing) and leaving it.
+- **What:** `TextStyle::cell_grid` rounds each cluster's advance to whole device pixels after shaping (`snap_to_grid`). Glyphs and decorations move with their cluster, and carets, selection and hit testing follow from the same clusters. It's on for the editor and for in-place rename (which must match it), off for UI text. At 2× a cell is 16 px (8.0 logical), so lines are 2.6% wider. Double-width characters round on their own.
+- **Measured** on a run of `i`s, as the share of each glyph's ink in its brightest column. Before, it cycled 0.289–0.297 with the column; after, every one is 0.297, the crispest of the old phases (the last `i` reads lower in both because the caret is beside it).
+- **Not changed:** rasterization and weight (D-069's dilation and unhinted outlines), so `text-sample` against Core Text is unaffected. It uses proportional `cell_grid: false`. Each `i` itself still has a stem spread over about 1.3 px; that's the font's design at this size, not position-dependent any more.
+- **Verified:** a unit test (whole-pixel cells, every glyph at the same fraction, within ½ px per character of the font's advances); verifiers pixel-exact (editor 100, ui 8, kit 36); a snapshot showing the rename field still exactly over the name, past an inlay hint.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

@@ -27,6 +27,11 @@ pub struct TextStyle {
     pub size: f32,
     /// Multiple of font size.
     pub line_height: f32,
+    /// Put every character on a grid of whole device pixels (code in a
+    /// monospace font, D-102): each cluster's advance is rounded, so every
+    /// glyph lands at the same subpixel offset and the same letter always
+    /// looks the same. Off for proportional UI text.
+    pub cell_grid: bool,
 }
 
 /// How a range of text looks: colour, font style and decorations.
@@ -76,6 +81,40 @@ struct ShapedGlyph {
     skew: i8,
     /// Synthetic bold when the family has no bold face.
     embolden: bool,
+}
+
+/// Move a single line's clusters onto whole device pixels: each cluster
+/// keeps its advance rounded (a monospace cell, 15.6 → 16 px at 2×; a
+/// double-width character two of them). Glyphs and decorations move with
+/// the cluster they start in. Assumes left-to-right text, as clusters do.
+fn snap_to_grid(
+    clusters: &mut [(u32, f32)],
+    glyphs: &mut [ShapedGlyph],
+    decorations: &mut [Decoration],
+) {
+    if clusters.len() < 2 {
+        return;
+    }
+    let old: Vec<f32> = clusters.iter().map(|c| c.1).collect();
+    let mut x = 0.0f32;
+    for i in 0..clusters.len() {
+        clusters[i].1 = x;
+        if i + 1 < clusters.len() {
+            x += (old[i + 1] - old[i]).round();
+        }
+    }
+    // An old x → the new one: shifted with the cluster it falls in.
+    let map = |ox: f32| {
+        let i = old.partition_point(|&c| c <= ox + 0.01).saturating_sub(1);
+        ox - old[i] + clusters[i].1
+    };
+    for g in glyphs.iter_mut() {
+        g.x = map(g.x);
+    }
+    for d in decorations.iter_mut() {
+        d.x0 = map(d.x0);
+        d.x1 = map(d.x1);
+    }
 }
 
 /// One line of shaped text, in physical pixels at the scale it was shaped for.
@@ -429,13 +468,17 @@ impl TextSystem {
         }
         clusters.sort_by_key(|&(byte, _)| byte);
         clusters.push((text.len() as u32, layout.width()));
+        if style.cell_grid && max_width.is_none() {
+            snap_to_grid(&mut clusters, &mut glyphs, &mut decorations);
+        }
+        let width = clusters.last().map_or(0.0, |c| c.1);
         ShapedLine {
             glyphs,
             scale,
             clusters,
             rows,
             decorations,
-            width: layout.width(),
+            width,
             baseline,
             height,
         }
@@ -617,7 +660,52 @@ mod tests {
             family: Cow::Borrowed("Menlo, monospace"),
             size: 13.0,
             line_height: 1.5,
+            cell_grid: false,
         }
+    }
+
+    #[test]
+    fn cell_grid_puts_every_character_on_whole_pixels() {
+        let mut text = TextSystem::new();
+        let mono = TextStyle {
+            family: "JetBrains Mono, Menlo, monospace".into(),
+            size: 13.0,
+            line_height: 1.5,
+            cell_grid: true,
+        };
+        let s = "iiiiiiiiii info";
+        let free = text.shape_line(
+            s,
+            &[],
+            Color::hex(0xffffff),
+            &TextStyle {
+                cell_grid: false,
+                ..mono.clone()
+            },
+            2.0,
+        );
+        let grid = text.shape_line(s, &[], Color::hex(0xffffff), &mono, 2.0);
+        let cell = grid.x_for_byte(1);
+        assert_eq!(cell, cell.round(), "a whole number of pixels: {cell}");
+        for i in 0..=s.len() {
+            assert_eq!(grid.x_for_byte(i), i as f32 * cell, "column {i}");
+            // Within half a pixel per character of the font's own advance.
+            assert!((grid.x_for_byte(i) - free.x_for_byte(i)).abs() <= 0.5 * i as f32 + 0.01);
+        }
+        assert_eq!(grid.width, s.len() as f32 * cell);
+        // Every `i` starts at the same subpixel offset: on the grid, the
+        // glyphs' x are whole pixels apart.
+        let xs: Vec<f32> = grid.glyphs.iter().map(|g| g.x).collect();
+        let frac = |x: f32| x - x.floor();
+        assert!(
+            xs.iter().all(|&x| (frac(x) - frac(xs[0])).abs() < 1e-3),
+            "{xs:?}"
+        );
+        assert!(
+            free.glyphs
+                .iter()
+                .any(|g| (frac(g.x) - frac(free.glyphs[0].x)).abs() > 0.1)
+        );
     }
 
     #[test]

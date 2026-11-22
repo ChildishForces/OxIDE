@@ -48,6 +48,7 @@ fn main() {
         family: Cow::Borrowed("JetBrains Mono"),
         size,
         line_height: 1.5,
+        cell_grid: false,
     };
     for (i, l) in LINES.iter().enumerate() {
         let line = text.shape_line(l, &[], fg, &style, scale);

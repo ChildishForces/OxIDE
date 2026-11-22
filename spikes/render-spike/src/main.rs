@@ -120,6 +120,7 @@ impl App {
                 family: Cow::Borrowed("JetBrains Mono, Menlo, monospace"),
                 size: FONT_SIZE,
                 line_height: LINE_HEIGHT,
+                cell_grid: false,
             },
             modifiers: ModifiersState::empty(),
             scroll: 0.0,

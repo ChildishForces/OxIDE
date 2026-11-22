@@ -49,6 +49,7 @@ impl InlineEdit {
                 family: family.into(),
                 size,
                 line_height: height / size,
+                cell_grid: true,
             },
             height,
             min_w: 0.0,
