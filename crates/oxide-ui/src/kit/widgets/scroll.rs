@@ -198,15 +198,28 @@ impl Widget for ScrollView {
         let view = self.content_rect();
         let margin = 8.0;
         let (mut x, mut y) = self.offset;
-        if rect.y < view.y {
-            y -= view.y - rect.y + margin;
-        } else if rect.y + rect.h > view.y + view.h {
-            y += rect.y + rect.h - (view.y + view.h) + margin;
+        // A rect bigger than the view (a long list taking focus) already
+        // showing stays put; one out of sight brings its start in (D-162).
+        // Before, it scrolled to its end.
+        let (vy, vh, ry, rh) = (view.y, view.h, rect.y, rect.h);
+        if rh > vh {
+            if ry + rh <= vy || ry >= vy + vh {
+                y += ry - vy;
+            }
+        } else if ry < vy {
+            y -= vy - ry + margin;
+        } else if ry + rh > vy + vh {
+            y += ry + rh - (vy + vh) + margin;
         }
-        if rect.x < view.x {
-            x -= view.x - rect.x + margin;
-        } else if rect.x + rect.w > view.x + view.w {
-            x += rect.x + rect.w - (view.x + view.w) + margin;
+        let (vx, vw, rx, rw) = (view.x, view.w, rect.x, rect.w);
+        if rw > vw {
+            if rx + rw <= vx || rx >= vx + vw {
+                x += rx - vx;
+            }
+        } else if rx < vx {
+            x -= vx - rx + margin;
+        } else if rx + rw > vx + vw {
+            x += rx + rw - (vx + vw) + margin;
         }
         let before = self.offset;
         self.scroll_to(cx, x, y);

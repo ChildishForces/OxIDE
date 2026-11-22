@@ -29,6 +29,7 @@ mod find_in_files;
 mod git;
 mod hover;
 mod intentions;
+mod keymap_page;
 pub mod language;
 mod log;
 mod navigation;
@@ -340,6 +341,12 @@ pub struct Workbench {
     settings_watch: Option<notify::RecommendedWatcher>,
     settings_changed: std::sync::Arc<std::sync::atomic::AtomicBool>,
     settings_dialog: settings_dialog::SettingsDialog,
+    /// The keymap before overrides, the actions it can show, the overrides
+    /// applied to the window's keymap, and the Keymap page while it shows
+    /// (D-162).
+    keymap_data: Option<keymap_page::KeymapData>,
+    keymap_applied: Option<std::collections::BTreeMap<String, Vec<String>>>,
+    keymap_page: Option<keymap_page::KeymapPage>,
     /// Language servers as contributed, and how settings configure them.
     base_servers: Vec<LanguageServer>,
     server_configs: Vec<language::ServerConfig>,
@@ -775,6 +782,9 @@ impl Workbench {
             settings_watch: None,
             settings_changed: Default::default(),
             settings_dialog: Default::default(),
+            keymap_data: None,
+            keymap_applied: None,
+            keymap_page: None,
             base_servers: Vec::new(),
             server_configs: Vec::new(),
             show_crumbs: true,
@@ -867,8 +877,15 @@ impl Workbench {
     /// Edit settings.toml opens the file.
     fn run_settings_dialog(&mut self, tree: &mut WidgetTree) {
         let (outcome, page) = self.settings_dialog.poll(tree);
-        if let Some(settings_dialog::PageEvent::ShowKeymap(parent)) = page {
-            self.build_keymap_page(tree, parent);
+        match page {
+            Some(settings_dialog::PageEvent::ShowKeymap(parent)) => {
+                self.build_keymap_page(tree, parent);
+            }
+            Some(settings_dialog::PageEvent::HideKeymap) => self.keymap_page = None,
+            None => {}
+        }
+        if let Some(p) = &mut self.keymap_page {
+            p.sync(tree);
         }
         let Some(outcome) = outcome else { return };
         use settings_dialog::Outcome;
@@ -886,6 +903,7 @@ impl Workbench {
         if outcome == Outcome::Apply {
             return;
         }
+        self.keymap_page = None;
         self.settings_dialog.close(tree);
         self.focus_editor(tree);
         if outcome == Outcome::EditFile
@@ -902,10 +920,11 @@ impl Workbench {
 
     /// The Keymap page (D-162), built into the dialog.
     fn build_keymap_page(&mut self, tree: &mut WidgetTree, parent: WidgetId) {
-        tree.add_child(
-            parent,
-            Label::new("The keymap page is next.").color(theme::TEXT_MUTED),
-        );
+        let (Some(data), Some(draft)) = (self.keymap_data.clone(), self.settings_dialog.draft())
+        else {
+            return;
+        };
+        self.keymap_page = Some(keymap_page::KeymapPage::build(tree, parent, data, draft));
     }
 
     /// Apply the settings in effect to everything that reads them.
@@ -3680,6 +3699,43 @@ impl Workbench {
 }
 
 impl WindowDelegate for Workbench {
+    /// Keymap overrides from settings (D-162): the defaults with them
+    /// applied, whenever they change; the actions for the Keymap page.
+    fn keymap(&mut self, keymap: &mut Keymap, registry: &ActionRegistry) -> bool {
+        let defaults = &mut self.keymap_data;
+        if defaults
+            .as_ref()
+            .is_none_or(|d| d.actions.len() != registry.entries.len())
+        {
+            let mut actions: Vec<(Action, String)> = registry
+                .entries
+                .iter()
+                .map(|e| (e.action.clone(), e.title.to_string()))
+                .collect();
+            actions.sort_by_key(|a| a.1.to_lowercase());
+            actions.dedup_by(|a, b| a.0 == b.0);
+            let km = defaults
+                .as_ref()
+                .map_or_else(|| keymap.clone(), |d| d.defaults.clone());
+            *defaults = Some(keymap_page::KeymapData {
+                defaults: km,
+                actions,
+            });
+        }
+        let overrides = self.settings.keymap();
+        if self.keymap_applied.as_ref() == Some(&overrides) {
+            return false;
+        }
+        let Some(d) = &self.keymap_data else {
+            return false;
+        };
+        *keymap = d.defaults.clone();
+        keymap_page::apply(keymap, &overrides);
+        let changed = self.keymap_applied.is_some() || !overrides.is_empty();
+        self.keymap_applied = Some(overrides);
+        changed
+    }
+
     fn perform_action(&mut self, tree: &mut WidgetTree, _cx: &mut Cx, action: &Action) -> bool {
         // A notice lasts until the next action.
         self.notice = None;
@@ -4355,6 +4411,31 @@ mod tests {
             text.contains("minimap = false") && text.contains("[editor.font]"),
             "{text}"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Keymap overrides (D-162) reach the window's keymap: the defaults
+    /// with them applied, the menu told to rebuild; back again when
+    /// they're removed.
+    #[test]
+    fn keymap_overrides_apply_to_the_window() {
+        use oxide_ui::kit::Keystroke;
+        let (_tree, mut wb, dir) = bench();
+        let mut km = Keymap::default();
+        km.bind("cmd+l", GOTO_LINE);
+        let mut reg = ActionRegistry::default();
+        reg.register_owned(GOTO_LINE, "Line/Column…".into());
+        assert!(!wb.keymap(&mut km, &reg), "nothing to change at first");
+        let mut o = std::collections::BTreeMap::new();
+        o.insert(GOTO_LINE.as_str().to_string(), vec!["cmd+g".to_string()]);
+        wb.settings.set_keymap(o);
+        assert!(wb.keymap(&mut km, &reg), "the menu rebuilds");
+        assert_eq!(km.lookup(&Keystroke::parse("cmd+g").unwrap()), [GOTO_LINE]);
+        assert!(km.lookup(&Keystroke::parse("cmd+l").unwrap()).is_empty());
+        assert!(!wb.keymap(&mut km, &reg), "once");
+        wb.settings.set_keymap(Default::default());
+        assert!(wb.keymap(&mut km, &reg));
+        assert_eq!(km.lookup(&Keystroke::parse("cmd+l").unwrap()), [GOTO_LINE]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

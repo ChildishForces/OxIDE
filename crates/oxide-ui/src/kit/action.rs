@@ -324,6 +324,28 @@ impl Keymap {
         self.bindings.get(k).map_or(&[], Vec::as_slice)
     }
 
+    /// Bind a parsed keystroke.
+    pub fn bind_keystroke(&mut self, k: Keystroke, action: Action) {
+        let v = self.bindings.entry(k).or_default();
+        if !v.contains(&action) {
+            v.push(action);
+        }
+    }
+
+    /// Remove every binding of `action` (before rebinding it: a keymap
+    /// override, D-162).
+    pub fn unbind_action(&mut self, action: &Action) {
+        for v in self.bindings.values_mut() {
+            v.retain(|a| a != action);
+        }
+        self.bindings.retain(|_, v| !v.is_empty());
+    }
+
+    /// Actions bound to `k`.
+    pub fn actions_for(&self, k: &Keystroke) -> Vec<Action> {
+        self.bindings.get(k).cloned().unwrap_or_default()
+    }
+
     /// Keystrokes bound to `action` (for menus and Find Action).
     pub fn keystrokes_for(&self, action: &Action) -> Vec<Keystroke> {
         let mut v: Vec<Keystroke> = self

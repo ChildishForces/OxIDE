@@ -63,6 +63,14 @@ pub trait WindowDelegate: 'static {
         let _ = (tree, focused);
     }
 
+    /// Each frame: change `keymap` if the app's keymap settings changed
+    /// (`registry` has every action's title). Return true if it did, so
+    /// the menu's shortcuts are rebuilt (D-162).
+    fn keymap(&mut self, keymap: &mut Keymap, registry: &ActionRegistry) -> bool {
+        let _ = (keymap, registry);
+        false
+    }
+
     /// The app is about to exit: last chance to save.
     fn will_exit(&mut self, tree: &mut WidgetTree) {
         let _ = tree;
@@ -335,6 +343,10 @@ impl<D: WindowDelegate> View for KitWindow<D> {
     fn update(&mut self, cx: &mut Cx, dt: f32) -> bool {
         if self.tree.window.is_none() {
             self.tree.window = Some(cx.window.clone());
+        }
+        // Keymap settings changed: the menu's shortcuts follow (D-162).
+        if self.delegate.keymap(&mut self.keymap, &self.registry) {
+            self.native_menu = None;
         }
         if self.native_menu.is_none()
             && let Some(bar) = &self.menu_bar

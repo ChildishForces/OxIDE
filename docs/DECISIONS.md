@@ -2139,6 +2139,14 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Choices are a row of buttons** with the current one highlighted, not IntelliJ's combo box: the kit has no dropdown yet. It works for the two or three options there are; **revisit** with a pop-up button when a setting has more.
 - **Verified:** a unit test (the page tree's order, indentation and search filtering); headless runs on a fixture copy with its own state folder: the dialog, the Editor group page, unticking the minimap and pressing OK (`settings.toml` written with only `minimap = false`, the minimap gone), and editing `settings.toml` by hand while the app ran (the minimap back, the font 16 px with 24 px lines, through the watcher).
 
+### D-162 · Settings, stage 3: the Keymap page and keymap overrides
+- **What:** ADR 0008's Keymap page; `docs/workbench.md` (Settings) has the behaviour.
+- **Model:** an override is an action's whole list of keystrokes (`[keymap]` in `settings.toml`; an empty list unbinds it). The defaults are the window's keymap as installed, kept by the workbench. New kit API: `WindowDelegate::keymap` (each frame; returning true rebuilds the native menu), and `Keymap::unbind_action` / `bind_keystroke` / `actions_for`.
+- **Recording a shortcut reads a raw key event,** the one exception to ADR 0002's rule (raw keys only for text): it's choosing a command's key, not running one. A shortcut needs ⌘, ⌃ or ⌥, or a function key, so a plain key is never bound (D-057).
+- **A kit fix found by the page:** focusing a widget taller than its scroll view (the long list) scrolled to its end, so the click after landed on the wrong row. A big child that already shows now stays put; one out of sight brings its start in.
+- **Verified:** unit tests (a shortcut moving from another action and applied to a keymap; overrides reaching the window's keymap and going back when removed); a headless run removing Commit…'s shortcut through the page and OK (`[keymap.git] commit = []` written); all tests, clippy and the three verifiers.
+- **Not yet:** IntelliJ's keymap presets and their inheritance, two-keystroke shortcuts, mouse shortcuts, a conflict prompt (the shortcut just moves, and the page says so).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
