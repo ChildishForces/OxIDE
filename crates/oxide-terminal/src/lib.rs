@@ -1039,6 +1039,15 @@ impl Widget for TerminalView {
                     for (row, ..) in [&self.hover_link, &link].into_iter().flatten() {
                         cx.set_needs_display_in(self.row_rect(*row));
                     }
+                    // A pointing hand over a ⌘-hovered link, else the text
+                    // cursor.
+                    if let Some(w) = cx.window() {
+                        w.set_cursor(if link.is_some() {
+                            winit::window::CursorIcon::Pointer
+                        } else {
+                            winit::window::CursorIcon::Text
+                        });
+                    }
                     self.hover_link = link;
                 }
                 if self.reporting.is_none() && self.mode().contains(TermMode::MOUSE_MOTION) {
@@ -1046,9 +1055,18 @@ impl Widget for TerminalView {
                 }
                 true
             }
+            Event::MouseEntered => {
+                if let Some(w) = cx.window() {
+                    w.set_cursor(winit::window::CursorIcon::Text);
+                }
+                true
+            }
             Event::MouseExited => {
                 if let Some((row, ..)) = self.hover_link.take() {
                     cx.set_needs_display_in(self.row_rect(row));
+                }
+                if let Some(w) = cx.window() {
+                    w.set_cursor(winit::window::CursorIcon::Default);
                 }
                 true
             }
@@ -1170,7 +1188,6 @@ impl Widget for TerminalView {
                 cx.set_needs_display();
                 true
             }
-            _ => false,
         }
     }
 
