@@ -320,6 +320,9 @@ struct Secondary {
     backbuffer_valid: bool,
     /// Timed redraw it asked for.
     redraw_at: Option<Instant>,
+    /// The size its system shadow was last worked out for (from its
+    /// pixels' shape).
+    shadow_size: (u32, u32),
 }
 
 struct Gfx {
@@ -1046,15 +1049,17 @@ impl<V: View> Host<V> {
                 spec.frame.y as f64,
             ))
             .with_visible(false);
-        // No system frame, corners or shadow: the view draws them (it
-        // looks as its in-window popups do), on a transparent window. It's
-        // moved by the view's header (`drag_window`) and resized by its
-        // edges (`WindowFrame`).
+        // As IntelliJ's popup windows (D-201): no system frame, the view
+        // draws the popup edge to edge (its corners see-through), and the
+        // system's shadow follows that shape (`invalidate_shadow` after it
+        // draws). The window is just the popup, so snapping and placement
+        // use its real edges. Moved by the view's header (`drag_window`),
+        // resized by its edges (`WindowFrame`).
         let attrs = attrs.with_decorations(false).with_transparent(true);
         #[cfg(target_os = "macos")]
         let attrs = {
             use winit::platform::macos::WindowAttributesExtMacOS;
-            attrs.with_has_shadow(false)
+            attrs.with_has_shadow(true)
         };
         let Ok(window) = event_loop.create_window(attrs) else {
             eprintln!("can't open window {}", spec.title);
@@ -1105,6 +1110,7 @@ impl<V: View> Host<V> {
             backbuffer: None,
             backbuffer_valid: false,
             redraw_at: None,
+            shadow_size: (0, 0),
         });
     }
 
@@ -1185,6 +1191,12 @@ impl<V: View> Host<V> {
         gfx.gpu.queue.submit([encoder.finish()]);
         w.window.pre_present_notify();
         gfx.gpu.queue.present(texture);
+        // Its shape (rounded corners) is in its pixels: the system shadow
+        // follows once told, when the size changes.
+        if w.shadow_size != size {
+            w.shadow_size = size;
+            crate::platform::invalidate_shadow(&w.window);
+        }
         if cx.a11y_dirty
             && let Some(update) = self.view.window_accessibility(w.id)
         {

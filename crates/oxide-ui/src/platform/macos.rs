@@ -173,6 +173,14 @@ pub fn configure_popup(window: &winit::window::Window) {
     }
 }
 
+/// Work a borderless window's shadow out again from its pixels (their
+/// alpha: rounded corners), after it drew at a new size (D-201).
+pub fn invalidate_shadow(window: &winit::window::Window) {
+    if let Some(w) = ns_window(window) {
+        w.invalidateShadow();
+    }
+}
+
 /// Put `window` just above `owner` (an owned window: above the IDE's, as
 /// IntelliJ's popups are, without moving with it; ADR 0013).
 pub fn order_above(window: &winit::window::Window, owner: &winit::window::Window) {

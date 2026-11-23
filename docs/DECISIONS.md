@@ -2558,6 +2558,17 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Now:** blurred quads use Evan Wallace's closed form for a Gaussian-blurred rounded rectangle (as GPUI's): exact along x with `erf`, four samples along y. σ is a third of the blur, so the falloff fits the quad's existing margin and an edge stays at half strength. Every shadow benefits: popups, tooltips, sticky headers.
 - **Verified:** the popup window's image composited over white and enlarged: a smooth corner falloff, lighter than the edges, no doubling. fmt, clippy, all tests and the three verifiers.
 
+### D-201 · Popup windows as IntelliJ's: the window is the popup, the shadow the system's (user)
+- **What (Chris):** the Find window counted its shadow as part of the window, so snapping happened at the shadow's edge. He suggested copying how IntelliJ does it.
+- **IntelliJ's way:** its popup windows on macOS are borderless, see-through windows exactly the popup's size, drawn edge to edge with rounded corners. The system's window shadow stays on, and macOS works it out from the window's pixels (their alpha), so it follows the corners.
+- **Now the same:** popup windows are borderless and transparent with `has_shadow` on, sized to the popup, with no margin. After a frame at a new size the host calls `invalidateShadow` (`platform::invalidate_shadow`), so the shadow follows the drawn shape. `draw_framed_popup` draws only the double edge (D-199); `WindowFrame`'s margin is 0 and its resize band sits just inside the edges. **Supersedes** D-198's drawn shadow and margin (and D-200's smaller drawn shadow for windows; the Gaussian shader stays for the rest).
+- **Verified:** live, the window is 680 × 560, the popup's own size (it was 726 × 606 with the margin). A capture over another app's window shows the rounded corner, the dark edge and the system shadow beneath. fmt, clippy, all tests and the three verifiers.
+- **Not verified:**
+  - Snapping and dragging by hand.
+  - Whether the system shadow traces the 6 px corner exactly: the capture's corner was over a dark window.
+  - Windows and Linux: no system shadow on a borderless window there, so popups have none on those platforms for now.
+- **Remembered frames:** frames saved since D-198 include the old margin, so the popup may open 28 px larger once.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

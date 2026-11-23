@@ -62,7 +62,7 @@ There are only two primitive types. Everything an IDE draws reduces to one of th
 | `background` | Fill color, straight alpha |
 | `border_color`, `border_width` | Inner border; width 0 means no border |
 | `corner_radius` | Clamped to half the smaller side in the shader |
-| `blur` | When > 0, the quad becomes a **soft shadow** whose falloff spans `blur` px either side of the edge |
+| `blur` | When > 0, the quad becomes a **soft shadow**: a Gaussian blur of the rounded box (σ = `blur` / 3, so it fades out `blur` px beyond the edge; Evan Wallace's closed form, corners lighter than edges as a real blur's, D-200) |
 
 Builder helpers keep call sites short: `Quad::fill(rect, color).rounded(8.0).border(1.0, c).blur(14.0)`.
 
