@@ -2660,6 +2660,12 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 
 - **Verified:** `oxide-lang-rust`'s tests (temporary packages in each test, one cache per thread); fmt, clippy, all tests.
 
+### D-208 · Find in Files: the preview parsed off the UI thread, open editors' text handed over as snapshots
+- **Measured** by driving Find in Files in a headless snapshot (`OXIDE_SNAPSHOT_INPUT`, typing `self.t` in the OxIDE repository) with `OXIDE_TRACE_STALLS`:
+  - **The preview** parsed and highlighted its whole file on the UI thread each time the selected match moved to another file: 10.2 ms for `CLAUDE.md` (184 lines of Markdown, slow because each paragraph is an injected inline layer), 2–4 ms for a few hundred lines of Rust. It's now parsed on a worker (`Syntax::parse_elsewhere`). Until the parse lands the preview has the editor's interim colours; then it gets `static_styles`, highlighted a row at a time as it's drawn, and its rows repaint (on the wake, `apply_preview_parse`). The 5,000-line limit for colouring the preview is now 100,000, since parsing no longer blocks. The slowest Find in Files step went from 12.1 ms to under 2 ms.
+  - **Open editors' text** was copied (`Buffer::text`) every frame while the popup was open, just in case a search started; with a 200,000-line file open that's 8 MB a frame. It's now a map of rope snapshots (O(1) to clone); the search's worker and the preview turn them into text when they need it.
+- **Verified:** the snapshot shows the preview coloured after the parse lands; Find in Files' tests; fmt, clippy, all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

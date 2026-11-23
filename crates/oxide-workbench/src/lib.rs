@@ -368,6 +368,8 @@ pub struct Workbench {
     /// each editor with the text version it's for; the scans running.
     runnables: std::collections::HashMap<WidgetId, (u64, Vec<language::Runnable>)>,
     runnable_scans: std::collections::HashSet<WidgetId>,
+    /// Find in Files' preview, being parsed on a worker: its file (D-208).
+    preview_parse: Option<(PathBuf, std::sync::mpsc::Receiver<oxide_syntax::SyntaxDoc>)>,
     runnables_found: (
         std::sync::mpsc::Sender<FoundRunnables>,
         std::sync::mpsc::Receiver<FoundRunnables>,
@@ -859,6 +861,7 @@ impl Workbench {
             markers: std::collections::HashMap::new(),
             runnables: std::collections::HashMap::new(),
             runnable_scans: std::collections::HashSet::new(),
+            preview_parse: None,
             runnables_found: std::sync::mpsc::channel(),
             find: find::Find::default(),
             find_in_files: find_in_files::FindInFiles::default(),
@@ -1236,31 +1239,36 @@ impl Workbench {
         let Some(waker) = self.waker.clone() else {
             return;
         };
-        let wake: std::sync::Arc<dyn Fn() + Send + Sync> =
-            std::sync::Arc::new(move || waker.wake());
+        let wake: std::sync::Arc<dyn Fn() + Send + Sync> = {
+            let waker = waker.clone();
+            std::sync::Arc::new(move || waker.wake())
+        };
         let docs = self.all_docs();
-        let texts: std::collections::HashMap<PathBuf, String> = docs
+        let texts: std::collections::HashMap<PathBuf, ropey::Rope> = docs
             .iter()
             .filter_map(|(e, p)| {
                 tree.get_mut_quiet::<EditorView>(*e)
-                    .map(|v| (p.clone(), v.buffer.text()))
+                    .map(|v| (p.clone(), v.buffer.rope().clone()))
             })
             .collect();
         let search = &self.search;
         let files = || search.files();
-        let styler = self.syntax.code_styler();
+        let syntax = &self.syntax;
         let highlighter_for = &self.highlighter_for;
-        // The preview: a read-only editor, coloured as an open one.
+        // The preview: a read-only editor, coloured as an open one once
+        // it's parsed on a worker (D-208); the interim colours until then.
+        let parsing = std::cell::RefCell::new(None);
         let preview = |path: &Path, text: &str| {
             let mut e =
                 EditorView::new(text, Some(path.to_path_buf()), highlighter_for(path)).read_only();
             e.set_minimap(false);
             let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-            if text.lines().count() < 5_000 {
-                let rows = styler(ext, text);
-                if !rows.is_empty() {
-                    e.set_line_styles(Rc::new(diff::Precomputed(rows)));
-                }
+            let rope = e.buffer.rope().clone();
+            if rope.len_lines() < 100_000 {
+                let waker = waker.clone();
+                *parsing.borrow_mut() = syntax
+                    .parse_elsewhere(ext, rope, move || waker.wake())
+                    .map(|rx| (path.to_path_buf(), rx));
             }
             e
         };
@@ -1274,14 +1282,19 @@ impl Workbench {
             classify: Some(self.syntax.classifier()),
             wake,
         };
-        match self.find_in_files.sync(tree, &ctx) {
+        let outcome = self.find_in_files.sync(tree, &ctx);
+        if let Some(p) = parsing.into_inner() {
+            self.preview_parse = Some(p);
+        }
+        self.apply_preview_parse(tree);
+        match outcome {
             find_in_files::Outcome::None => {}
             find_in_files::Outcome::Navigate(path, line, col) => {
                 self.jump(tree, &path, Some((line, col)));
             }
             find_in_files::Outcome::FindWindow(name, results, new_tab) => {
                 let text_of = |p: &Path| match texts.get(p) {
-                    Some(t) => Some(t.clone()),
+                    Some(t) => Some(t.to_string()),
                     None => oxide_text::read_text(p).ok().map(|(t, _)| t),
                 };
                 let root = self.root_dir.clone();
@@ -1301,6 +1314,27 @@ impl Workbench {
             }
             find_in_files::Outcome::Edit(edit) => self.apply_edit(tree, &edit),
         }
+    }
+
+    /// Find in Files' preview was parsed: its styles, and its rows
+    /// repainted (on a wake, or the next frame).
+    fn apply_preview_parse(&mut self, tree: &mut WidgetTree) {
+        let Some((path, rx)) = &self.preview_parse else {
+            return;
+        };
+        let Ok(doc) = rx.try_recv() else {
+            return;
+        };
+        if let Some((id, p)) = self.find_in_files.preview()
+            && p == path
+            && let Some(e) = tree.get_mut_quiet::<EditorView>(id)
+        {
+            e.set_line_styles(syntax::static_styles(doc));
+            for r in e.restyle() {
+                tree.invalidate(r);
+            }
+        }
+        self.preview_parse = None;
     }
 
     /// Keep the Problems view on the active file's diagnostics.
@@ -5201,6 +5235,7 @@ impl WindowDelegate for Workbench {
         self.run_runs(tree);
         self.run_debug(tree);
         self.run_watch(tree);
+        self.apply_preview_parse(tree);
         step.done("wake: terminal, runs, debug, watch");
         self.analysis.poll(tree);
         step.done("wake: analysis.poll");

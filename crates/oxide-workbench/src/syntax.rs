@@ -74,6 +74,25 @@ impl LineStyles for Styles {
     }
 }
 
+/// Styles for a text that doesn't change, from its parse: highlighted as
+/// the editor draws it.
+pub fn static_styles(doc: oxide_syntax::SyntaxDoc) -> Rc<dyn LineStyles> {
+    Rc::new(StaticStyles(doc))
+}
+
+/// A parse of text that doesn't change, highlighted as it's drawn.
+struct StaticStyles(oxide_syntax::SyntaxDoc);
+
+impl LineStyles for StaticStyles {
+    fn line_styles(&self, rope: &Rope, rows: Range<usize>) -> Vec<Vec<(Range<usize>, SpanStyle)>> {
+        let n = rows.len();
+        crate::syntax_theme::layer_styles(self.0.highlight_layers(rope, rows), n)
+            .into_iter()
+            .map(|line| line.into_iter().map(|(r, h)| (r, h.span_style())).collect())
+            .collect()
+    }
+}
+
 /// Blocks for sticky headers (D-141), from the document's syntax tree.
 struct DocScopes(Rc<RefCell<DocSyntax>>);
 
@@ -345,6 +364,29 @@ impl Syntax {
                 .map(|line| line.into_iter().map(|(r, h)| (r, h.span_style())).collect())
                 .collect()
         })
+    }
+
+    /// Parse a read-only text (Find in Files' preview) on a worker, by
+    /// language name or extension; `wake` when it's done. Its styles
+    /// ([`static_styles`]) are highlighted a row at a time as the editor
+    /// draws them (D-208). `None` without a grammar for it.
+    pub fn parse_elsewhere(
+        &self,
+        lang: &str,
+        rope: Rope,
+        wake: impl Fn() + Send + 'static,
+    ) -> Option<std::sync::mpsc::Receiver<oxide_syntax::SyntaxDoc>> {
+        let grammar = self.languages.get(lang)?;
+        let languages = self.languages.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("preview-parse".into())
+            .spawn(move || {
+                let _ = tx.send(oxide_syntax::SyntaxDoc::new(grammar, &languages, &rope));
+                wake();
+            })
+            .ok()?;
+        Some(rx)
     }
 
     /// Adopt finished parses and repaint the rows they changed.

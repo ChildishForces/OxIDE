@@ -708,7 +708,9 @@ pub struct Ctx<'a> {
     /// The project's files (None while they're being listed).
     pub files: &'a dyn Fn() -> Option<Vec<PathBuf>>,
     /// Open editors' text, by path.
-    pub open: &'a HashMap<PathBuf, String>,
+    /// Open editors' text (it may be newer than the disk): snapshots, so
+    /// handing them over each frame copies nothing (D-208).
+    pub open: &'a HashMap<PathBuf, ropey::Rope>,
     /// The active editor's file.
     pub current: Option<PathBuf>,
     /// A read-only editor showing `text` (`path`'s), coloured.
@@ -762,6 +764,12 @@ impl FindInFiles {
     }
 
     /// The popup is open or a search is running.
+    /// The preview's editor and the file it shows, if one does.
+    pub fn preview(&self) -> Option<(WidgetId, &Path)> {
+        let (e, p) = self.ui.as_ref()?.preview.as_ref()?;
+        Some((*e, p.as_path()))
+    }
+
     pub fn busy(&self) -> bool {
         self.ui.is_some() || self.job.is_some()
     }
@@ -1195,7 +1203,7 @@ impl FindInFiles {
         &mut self,
         query: Query,
         files: Vec<PathBuf>,
-        open: HashMap<PathBuf, String>,
+        open: HashMap<PathBuf, ropey::Rope>,
         index: Option<oxide_index::Handle>,
         wake: Arc<dyn Fn() + Send + Sync>,
     ) {
@@ -1534,7 +1542,7 @@ impl FindInFiles {
                         &replacement,
                         preserve,
                         &|p| match ctx.open.get(p) {
-                            Some(t) => Some(t.clone()),
+                            Some(t) => Some(t.to_string()),
                             None => oxide_text::read_text(p).ok().map(|(t, _)| t),
                         },
                     );
@@ -1667,7 +1675,7 @@ impl FindInFiles {
                 tree.remove(e);
             }
             let text = match ctx.open.get(&hit.path) {
-                Some(t) => t.clone(),
+                Some(t) => t.to_string(),
                 None => oxide_text::read_text(&hit.path)
                     .map(|(t, _)| t)
                     .unwrap_or_default(),
@@ -1819,9 +1827,9 @@ fn hit(path: &Path, n: u32, line: &str, bytes: Range<usize>) -> Hit {
 
 /// A file's text: an open editor's, else the disk's (UTF-8 or UTF-16,
 /// D-150), unless it's too big or binary.
-fn text_of(path: &Path, open: &HashMap<PathBuf, String>) -> Option<String> {
+fn text_of(path: &Path, open: &HashMap<PathBuf, ropey::Rope>) -> Option<String> {
     if let Some(t) = open.get(path) {
-        return Some(t.clone());
+        return Some(t.to_string());
     }
     if std::fs::metadata(path).map_or(true, |m| m.len() > MAX_FILE) {
         return None;
@@ -2050,7 +2058,8 @@ mod tests {
         std::fs::write(dir.join("c.bin"), [0xff, 0xfe, 0x00]).unwrap();
         let files = vec![dir.join("a.txt"), dir.join("b.txt"), dir.join("c.bin")];
         // b.txt is open with unsaved text.
-        let open: HashMap<PathBuf, String> = [(dir.join("b.txt"), "alpha é alpha\n".into())].into();
+        let open: HashMap<PathBuf, ropey::Rope> =
+            [(dir.join("b.txt"), ropey::Rope::from_str("alpha é alpha\n"))].into();
         let mut f = FindInFiles::default();
         f.start(
             Query {
