@@ -37,6 +37,8 @@ pub struct Panel {
     /// radius at the top edge, the tint (its alpha at the top), and a
     /// colour gradient over it (its alpha at the top, linear to none).
     pub backdrop: Option<(f32, Color, Color)>,
+    /// The backdrop is upside down: strongest at the bottom edge (D-223).
+    pub backdrop_from_bottom: bool,
 }
 
 impl Panel {
@@ -50,6 +52,7 @@ impl Panel {
             clips: false,
             island: None,
             backdrop: None,
+            backdrop_from_bottom: false,
         }
     }
 
@@ -69,6 +72,14 @@ impl Panel {
     /// (e.g. absolutely positioned at the top of a scroll view).
     pub fn backdrop_blur(mut self, radius: f32, tint: Color) -> Self {
         self.backdrop = Some((radius, tint, Color::TRANSPARENT));
+        self
+    }
+
+    /// Turn the backdrop blur upside down (D-223): strongest at the bottom
+    /// edge, none at the top, for a panel's foot over content that runs on
+    /// below it (the overlay too).
+    pub fn backdrop_from_bottom(mut self) -> Self {
+        self.backdrop_from_bottom = true;
         self
     }
 
@@ -124,6 +135,7 @@ impl Widget for Panel {
                 radius,
                 tint,
                 overlay,
+                from_bottom: self.backdrop_from_bottom,
             });
             return;
         }

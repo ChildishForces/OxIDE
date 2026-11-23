@@ -54,7 +54,7 @@ struct BackdropIn {
     @location(0) bounds: vec4<f32>, // logical px
     @location(1) clip: vec4<f32>,   // logical px
     @location(2) tint: vec4<f32>,   // straight alpha: the tint at the top
-    @location(3) params: vec4<f32>, // max_lod, _, _, _
+    @location(3) params: vec4<f32>, // max_lod, from_bottom (0 or 1), _, _
     @location(4) overlay: vec4<f32>, // straight alpha: the overlay at the top
 };
 
@@ -93,7 +93,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // with a quad-out curve (Chris, D-138): 1 - easeOutQuad(1 - t) = t²,
     // so the blur builds gently from the bottom edge and is strongest at
     // the top.
-    let t = 1.0 - in.uv.y;
+    // Upside down (D-223): strongest at the bottom edge instead.
+    let t = select(1.0 - in.uv.y, in.uv.y, in.params.y > 0.5);
     let ease = t * t;
     let lod = in.params.x * ease;
     let level = floor(lod);

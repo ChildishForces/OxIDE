@@ -139,6 +139,9 @@ pub struct Backdrop {
     /// A plain colour gradient over the blur: this colour at its alpha at
     /// the top edge, fading linearly to transparent at the bottom.
     pub overlay: Color,
+    /// Upside down (D-223): strongest at the bottom edge, none at the top
+    /// (content running on below a panel's bottom).
+    pub from_bottom: bool,
 }
 
 #[derive(Default)]

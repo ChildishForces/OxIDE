@@ -70,7 +70,7 @@ impl InstanceBuffer {
 }
 
 /// One backdrop's composite, for `backdrop.wgsl`: bounds and clip (logical
-/// px), the tint, and `[max_lod, 0, 0, 0]`.
+/// px), the tint, and `[max_lod, from_bottom, 0, 0]`.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct BackdropInstance {
@@ -507,7 +507,7 @@ impl Renderer {
                     } else {
                         b.tint.with_alpha(1.0)
                     },
-                    params: [lod, 0.0, 0.0, 0.0],
+                    params: [lod, f32::from(u8::from(b.from_bottom)), 0.0, 0.0],
                     overlay: b.overlay,
                 });
             }

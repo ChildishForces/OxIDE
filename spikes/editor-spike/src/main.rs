@@ -698,7 +698,54 @@ fn build_ui(editor: EditorView, project: FileTree) -> Ui {
         t.append(i, child);
         i
     };
-    let project_island = island(&mut tree, project, oxide_ui::theme::PANEL);
+    // The Project tool window as the workbench has it (D-223): its title
+    // over the rows with a progressive blur, and a blur at its foot; the
+    // rows scroll under both.
+    let project_panel = tree.add(Panel::new(Style {
+        flex_grow: 1.0,
+        flex_direction: FlexDirection::Column,
+        position: oxide_ui::kit::taffy::Position::Relative,
+        min_size: oxide_ui::kit::taffy::Size {
+            width: oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0),
+            height: oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0),
+        },
+        ..Default::default()
+    }));
+    tree.append(project_panel, project);
+    if let Some(v) = tree.get_mut_quiet::<TreeView>(project) {
+        v.set_inset_top(30.0);
+        v.set_inset_bottom(28.0);
+    }
+    for top in [true, false] {
+        let zero = oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0);
+        let auto = oxide_ui::kit::taffy::LengthPercentageAuto::auto();
+        let mut panel = Panel::new(Style {
+            position: oxide_ui::kit::taffy::Position::Absolute,
+            inset: oxide_ui::kit::taffy::Rect {
+                left: zero,
+                right: zero,
+                top: if top { zero } else { auto },
+                bottom: if top { auto } else { zero },
+            },
+            size: oxide_ui::kit::taffy::Size {
+                width: Dimension::auto(),
+                height: Dimension::length(if top { 30.0 } else { 28.0 }),
+            },
+            align_items: AlignItems::CENTER,
+            padding: pad(12.0, 0.0),
+            ..Default::default()
+        })
+        .backdrop_blur(16.0, theme::BG.with_alpha(0.6))
+        .backdrop_overlay(theme::BG.with_alpha(0.25));
+        if !top {
+            panel = panel.backdrop_from_bottom();
+        }
+        let p = tree.add_child(project_panel, panel);
+        if top {
+            tree.add_child(p, Label::new("Project").size(13.0).bold());
+        }
+    }
+    let project_island = island(&mut tree, project_panel, oxide_ui::theme::PANEL);
     let editor_island = island(&mut tree, editor, oxide_ui::theme::BG);
     let split = split_view(
         &mut tree,
@@ -819,7 +866,7 @@ fn main() {
         return;
     }
     if verify {
-        let ok = verify::run(ui.tree, ui.editor);
+        let ok = verify::run(ui.tree, ui.editor, ui.project);
         std::process::exit(if ok { 0 } else { 1 });
     }
 
@@ -1021,7 +1068,7 @@ mod verify {
     use oxide_ui::theme;
     use winit::event::{Ime, MouseButton};
 
-    pub fn run(mut tree: WidgetTree, editor: WidgetId) -> bool {
+    pub fn run(mut tree: WidgetTree, editor: WidgetId, project: WidgetId) -> bool {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let gpu = pollster::block_on(GpuContext::new(instance, None));
         let mut text = TextSystem::new();
@@ -2409,6 +2456,61 @@ mod verify {
                 }),
             ));
         }
+
+        // The Project tree under its blurred header and foot (D-223): the
+        // smallest scrolls and a selection moving past the foot.
+        steps.push((
+            "project: expand all",
+            Box::new(move |t: &mut WidgetTree| {
+                t.set_focus(Some(project));
+                t.perform_action(&oxide_ui::kit::actions::EXPAND_ALL);
+            }),
+        ));
+        for (name, dy) in [
+            ("project: 1 px under the header", 1.0),
+            ("project: 7 px under the header", 7.0),
+            ("project: 3 px back up", -3.0),
+            ("project: 5.3 rows", 5.3 * oxide_ui::tree::ROW_HEIGHT),
+        ] {
+            steps.push((
+                name,
+                Box::new(move |t: &mut WidgetTree| {
+                    let pf = t.frame(project);
+                    t.scroll((pf.x + 100.0, pf.y + 200.0), 0.0, dy, true);
+                }),
+            ));
+        }
+        steps.push((
+            "project: click a row near the foot",
+            Box::new(move |t: &mut WidgetTree| {
+                let pf = t.frame(project);
+                let at = (pf.x + 100.0, pf.y + pf.h - 50.0);
+                t.mouse_down(at, MouseButton::Left, 1);
+                t.mouse_up(at, MouseButton::Left);
+            }),
+        ));
+        for name in ["project: Down", "project: Down past the foot"] {
+            steps.push((
+                name,
+                Box::new(move |t: &mut WidgetTree| {
+                    t.perform_action(&oxide_ui::kit::actions::MOVE_DOWN);
+                }),
+            ));
+        }
+        steps.push((
+            "project: Up to the header",
+            Box::new(move |t: &mut WidgetTree| {
+                let v = t
+                    .get_mut_quiet::<oxide_ui::tree::TreeView>(project)
+                    .unwrap();
+                let first = (v.scroll / oxide_ui::tree::ROW_HEIGHT) as usize;
+                v.select(first + 1);
+                let f = t.frame(project);
+                t.invalidate(f);
+                t.perform_action(&oxide_ui::kit::actions::MOVE_UP);
+                t.perform_action(&oxide_ui::kit::actions::MOVE_UP);
+            }),
+        ));
 
         let mut ok = true;
         println!("== editor-spike partial-redraw verification ==");

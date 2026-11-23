@@ -333,6 +333,9 @@ pub struct Workbench {
     /// share: a drag sets a new share, a column resize keeps it.
     left_split_fraction: f32,
     left_split_set: Option<(f32, f32)>,
+    /// Tool windows with a blur at their foot (D-223): the scrolling body
+    /// and the foot, shown while there's more below.
+    panel_feet: Vec<(WidgetId, WidgetId)>,
     /// The Terminal tool window's sessions (D-129).
     terminal: terminal::Terminal,
     /// The Run tool window, and profiles' run markers with each editor's
@@ -452,6 +455,36 @@ fn column(grow: bool) -> Style {
             height: Dimension::percent(1.0),
         },
         ..Default::default()
+    }
+}
+
+/// A tool window's header (its title row).
+const PANEL_HEADER: f32 = 30.0;
+/// The blur at a tool window's foot while there's more below (D-223).
+const PANEL_FOOT: f32 = 28.0;
+
+/// A tool window's blurred header and foot (D-223): kit-spike's header
+/// blur (D-138, D-139) over the islands' colour.
+fn panel_blur() -> (f32, oxide_render::Color, oxide_render::Color) {
+    (16.0, theme::BG.with_alpha(0.6), theme::BG.with_alpha(0.25))
+}
+
+/// An overlay along a tool window's top or bottom edge, full width.
+fn edges_overlay(top: bool) -> oxide_ui::kit::taffy::Rect<LengthPercentageAuto> {
+    let zero = LengthPercentageAuto::length(0.0);
+    oxide_ui::kit::taffy::Rect {
+        left: zero,
+        right: zero,
+        top: if top {
+            zero
+        } else {
+            LengthPercentageAuto::auto()
+        },
+        bottom: if top {
+            LengthPercentageAuto::auto()
+        } else {
+            zero
+        },
     }
 }
 
@@ -724,6 +757,7 @@ impl Workbench {
         let stripe_clicked: Rc<std::cell::Cell<bool>> = Rc::default();
         let mut bottom_buttons = Vec::new();
         let mut split_buttons = Vec::new();
+        let mut panel_feet = Vec::new();
         let mut to_open = Vec::new();
         for tw in tool_windows {
             let action = tw.action();
@@ -762,7 +796,7 @@ impl Workbench {
                     flex_shrink: 0.0,
                     size: oxide_ui::kit::taffy::Size {
                         width: Dimension::percent(1.0),
-                        height: Dimension::length(30.0),
+                        height: Dimension::length(PANEL_HEADER),
                     },
                     padding: oxide_ui::kit::taffy::Rect {
                         left: LengthPercentage::length(12.0),
@@ -810,6 +844,43 @@ impl Workbench {
             }
             let body = (tw.content)(tree, &handle);
             tree.append(content, body);
+            // A tree scrolls under a blurred header, and blurs at its foot
+            // while there's more below (D-223, an experiment).
+            if let Some(view) = tree.get_mut_quiet::<oxide_ui::tree::TreeView>(body) {
+                view.set_inset_top(PANEL_HEADER);
+                view.set_inset_bottom(PANEL_FOOT);
+                if let Some(p) = tree.get_mut_quiet::<Panel>(content) {
+                    p.style.position = oxide_ui::kit::taffy::Position::Relative;
+                }
+                if let Some(p) = tree.get_mut_quiet::<Panel>(header) {
+                    p.style.position = oxide_ui::kit::taffy::Position::Absolute;
+                    p.style.inset = edges_overlay(true);
+                    p.style.size.width = Dimension::auto();
+                    p.backdrop = Some(panel_blur());
+                }
+                // Drawn after the body, over it.
+                tree.detach(header);
+                tree.append(content, header);
+                let foot = tree.add_child(
+                    content,
+                    Panel::new(Style {
+                        position: oxide_ui::kit::taffy::Position::Absolute,
+                        inset: edges_overlay(false),
+                        size: oxide_ui::kit::taffy::Size {
+                            width: Dimension::auto(),
+                            height: Dimension::length(PANEL_FOOT),
+                        },
+                        ..Default::default()
+                    })
+                    .backdrop_from_bottom()
+                    .labeled("More below"),
+                );
+                if let Some(p) = tree.get_mut_quiet::<Panel>(foot) {
+                    p.backdrop = Some(panel_blur());
+                }
+                tree.set_hidden(foot, true);
+                panel_feet.push((body, foot));
+            }
             tree.set_hidden(content, true);
             areas[a].windows.push((action.clone(), content, button));
             registered.push((action.clone(), tw.title.clone(), tw.keys.clone()));
@@ -911,6 +982,7 @@ impl Workbench {
             history_choices: status::Choices::default(),
             left_split_fraction: 0.5,
             left_split_set: None,
+            panel_feet,
             terminal,
             run,
             git,
@@ -3794,6 +3866,28 @@ impl Workbench {
         self.focus_editor(tree);
     }
 
+    /// Show a tool window's foot blur only while its rows run on below it
+    /// (D-223).
+    fn sync_panel_feet(&mut self, tree: &mut WidgetTree) {
+        for &(body, foot) in &self.panel_feet {
+            let Some(view) = tree.get_mut_quiet::<oxide_ui::tree::TreeView>(body) else {
+                continue;
+            };
+            let more = view.more_below();
+            if tree.is_hidden(foot) == more {
+                tree.set_hidden(foot, !more);
+                // Its strip, whether or not it had a frame yet.
+                let b = tree.frame(body);
+                tree.invalidate(oxide_render::Rect::new(
+                    b.x,
+                    b.y + b.h - PANEL_FOOT,
+                    b.w,
+                    PANEL_FOOT,
+                ));
+            }
+        }
+    }
+
     /// Keep the left split at its share of the column (D-221, D-222):
     /// half at first; a drag of its divider sets a new share, and when
     /// the column's height changes both panels keep theirs.
@@ -5572,6 +5666,7 @@ impl WindowDelegate for Workbench {
         self.remember_folds(tree);
         self.run_history(tree);
         self.sync_left_split(tree);
+        self.sync_panel_feet(tree);
         // File structure (D-218): the tool window follows the active file;
         // a symbol chosen in the popup is gone to.
         {

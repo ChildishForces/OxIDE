@@ -268,6 +268,12 @@ pub struct TreeView {
     /// Name colours by path relative to the root (`src/main.rs`), e.g. a
     /// file's VCS status.
     colors: HashMap<String, oxide_render::Color>,
+    /// Space at the top for a header laid over it (D-223): the rows start
+    /// below it and scroll up under it; the search field sits below it.
+    inset_top: f32,
+    /// What a footer over the bottom covers (D-223): rows scrolled into
+    /// view stay above it (the last ones can still reach the bottom).
+    inset_bottom: f32,
 }
 
 /// `path` for display: the home folder as `~`.
@@ -330,6 +336,8 @@ impl TreeView {
             icon_for: None,
             root_path: String::new(),
             colors: HashMap::new(),
+            inset_top: 0.0,
+            inset_bottom: 0.0,
         };
         view.root_path = shown_path(&view.tree.root);
         view.rows = view.visible_descendants(0);
@@ -548,12 +556,46 @@ impl TreeView {
         self.scroll = 0.0;
     }
 
+    /// Leave `px` at the top for a header laid over the view (D-223): the
+    /// rows start below it and scroll up under it.
+    pub fn set_inset_top(&mut self, px: f32) {
+        self.inset_top = px;
+    }
+
+    /// Keep rows scrolled into view `px` above the bottom (a footer over
+    /// it while there's more below, D-223).
+    pub fn set_inset_bottom(&mut self, px: f32) {
+        self.inset_bottom = px;
+    }
+
+    /// Whether rows run on below the view's bottom edge (more to scroll
+    /// to), e.g. for a blur there (D-223).
+    pub fn more_below(&self) -> bool {
+        self.scroll < self.max_scroll() - 0.5
+    }
+
+    /// Above the rows: the search field (under the inset) while it shows.
     fn search_height(&self) -> f32 {
         if self.search.is_some() {
-            SEARCH_HEIGHT
+            self.inset_top + SEARCH_HEIGHT
         } else {
             0.0
         }
+    }
+
+    /// Before the first row in the rows' area: the inset, unless the
+    /// search field already sits below it.
+    fn lead(&self) -> f32 {
+        if self.search.is_some() {
+            0.0
+        } else {
+            self.inset_top
+        }
+    }
+
+    /// The first row drawn.
+    fn first_row(&self) -> usize {
+        ((self.scroll - self.lead()).max(0.0) / row_height()) as usize
     }
 
     fn viewport_height(&self) -> f32 {
@@ -561,7 +603,7 @@ impl TreeView {
     }
 
     fn max_scroll(&self) -> f32 {
-        (self.rows.len() as f32 * row_height() - self.viewport_height()).max(0.0)
+        (self.lead() + self.rows.len() as f32 * row_height() - self.viewport_height()).max(0.0)
     }
 
     /// Scroll position snapped to whole device pixels (so blits match a
@@ -582,12 +624,13 @@ impl TreeView {
     /// Select a row and scroll it into view.
     pub fn select(&mut self, row: usize) {
         self.selected = row.min(self.rows.len().saturating_sub(1));
+        // Clear of the inset at the top (a header over it).
         let top = self.selected as f32 * row_height();
         let vh = self.viewport_height();
         if top < self.scroll {
             self.scroll = top;
-        } else if top + row_height() > self.scroll + vh {
-            self.scroll = top + row_height() - vh;
+        } else if self.lead() + top + row_height() > self.scroll + vh - self.inset_bottom {
+            self.scroll = self.lead() + top + row_height() - vh + self.inset_bottom;
         }
         self.scroll = self.snap(self.scroll.clamp(0.0, self.max_scroll()));
     }
@@ -636,7 +679,11 @@ impl TreeView {
         if x < self.bounds.x || x >= self.bounds.x + self.bounds.w || y < top {
             return None;
         }
-        let row = ((y - top + self.scroll) / row_height()) as usize;
+        let at = y - top + self.scroll - self.lead();
+        if at < 0.0 {
+            return None;
+        }
+        let row = (at / row_height()) as usize;
         (row < self.rows.len()).then_some(row)
     }
 
@@ -648,9 +695,11 @@ impl TreeView {
     }
 
     fn geometry(&self) -> Geometry {
+        // The bar stays below the inset (a header over it).
         let r = self.rows_rect();
+        let lead = self.lead().min(r.h);
         Geometry {
-            view: r,
+            view: Rect::new(r.x, r.y + lead, r.w, r.h - lead),
             content: (r.w, self.rows.len() as f32 * row_height()),
             offset: (0.0, self.scroll),
         }
@@ -677,14 +726,32 @@ impl TreeView {
     fn scroll_rows(&self, cx: &mut EventCx, dy: f32) {
         let r = self.rows_rect();
         cx.scroll_rect(Rect::new(r.x, r.y, (r.w - BAR).max(0.0), r.h), 0.0, dy);
-        cx.set_needs_display_in(self.bar_column());
+        // Between the insets (D-223): a header or footer over them blurs
+        // what's under it, so the blit repaints those strips whole anyway,
+        // with the band it carries their blurred pixels into (`dy` past
+        // them); a column touching them would merge everything into one.
+        let col = self.bar_column();
+        let mut top = self.lead();
+        let mut bottom = self.inset_bottom;
+        if top > 0.0 {
+            top += dy.max(0.0);
+        }
+        if bottom > 0.0 {
+            bottom += (-dy).max(0.0);
+        }
+        cx.set_needs_display_in(Rect::new(
+            col.x,
+            col.y + top,
+            col.w,
+            (col.h - top - bottom).max(0.0),
+        ));
     }
 
     fn row_rect(&self, row: usize) -> Rect {
         let r = self.rows_rect();
         Rect::new(
             r.x,
-            r.y + row as f32 * row_height() - self.scroll,
+            r.y + self.lead() + row as f32 * row_height() - self.scroll,
             r.w,
             row_height(),
         )
@@ -693,7 +760,7 @@ impl TreeView {
 
     fn rows_from(&self, row: usize) -> Rect {
         let r = self.rows_rect();
-        let y = (r.y + row as f32 * row_height() - self.scroll).max(r.y);
+        let y = (r.y + self.lead() + row as f32 * row_height() - self.scroll).max(r.y);
         Rect::new(r.x, y, r.w, (r.y + r.h - y).max(0.0))
     }
 
@@ -896,7 +963,8 @@ impl Widget for TreeView {
         if let Some(search) = &mut self.search {
             // "Search for: <query>", red-tinted when nothing matches.
             let matched = search.text.is_empty() || self.search_matched;
-            let field = Rect::new(bounds.x, bounds.y, bounds.w, SEARCH_HEIGHT);
+            let fy = bounds.y + self.inset_top;
+            let field = Rect::new(bounds.x, fy, bounds.w, SEARCH_HEIGHT);
             cx.scene.quad(Quad::fill(
                 field,
                 if matched {
@@ -906,13 +974,13 @@ impl Widget for TreeView {
                 },
             ));
             cx.scene.quad(Quad::fill(
-                Rect::new(bounds.x, bounds.y + SEARCH_HEIGHT - 1.0, bounds.w, 1.0),
+                Rect::new(bounds.x, fy + SEARCH_HEIGHT - 1.0, bounds.w, 1.0),
                 theme::FOCUS_RING,
             ));
             let label = cx
                 .text
                 .shape_line("Search for:", &[], theme::TEXT_MUTED, &self.style, s);
-            let ty = bounds.y + (SEARCH_HEIGHT - label.height / s) / 2.0;
+            let ty = fy + (SEARCH_HEIGHT - label.height / s) / 2.0;
             cx.text.paint_line(cx.scene, &label, (bounds.x + 8.0, ty));
             search.paint(
                 cx.scene,
@@ -926,8 +994,8 @@ impl Widget for TreeView {
 
         let rows_rect = self.rows_rect();
         cx.scene.push_clip(rows_rect);
-        let top = rows_rect.y;
-        let first = (self.scroll / row_height()) as usize;
+        let top = rows_rect.y + self.lead();
+        let first = self.first_row();
         let count = (rows_rect.h / row_height()) as usize + 2;
         let query = self.search.as_ref().map(|s| s.text.clone());
         for row in first..(first + count).min(self.rows.len()) {
@@ -1183,7 +1251,7 @@ impl Widget for TreeView {
             field.set_value(search.display().0);
             field.set_bounds(cx.rect(Rect::new(
                 self.bounds.x,
-                self.bounds.y,
+                self.bounds.y + self.inset_top,
                 self.bounds.w,
                 SEARCH_HEIGHT,
             )));
@@ -1191,7 +1259,7 @@ impl Widget for TreeView {
         }
         // Rows within a page of the viewport (D-024).
         let page = (self.viewport_height() / row_height()) as usize + 1;
-        let first = (self.scroll / row_height()) as usize;
+        let first = self.first_row();
         for row in first.saturating_sub(page)..(first + 2 * page).min(self.rows.len()) {
             let id = self.rows[row];
             let node = &self.tree.nodes[id as usize];
@@ -1199,7 +1267,7 @@ impl Widget for TreeView {
             item.set_label(&*node.name);
             item.set_level(node.depth as usize + 1);
             item.set_selected(row == self.selected);
-            let top = self.rows_rect().y;
+            let top = self.rows_rect().y + self.lead();
             let y = top + row as f32 * row_height() - self.scroll;
             item.set_bounds(cx.rect(Rect::new(self.bounds.x, y, self.bounds.w, row_height())));
             item.add_action(AkAction::Focus);
@@ -1332,6 +1400,34 @@ mod tests {
             root: PathBuf::from("root"),
             nodes,
         })
+    }
+
+    /// A header and a footer over the view (D-223): rows start below the
+    /// header, scroll under it, and a row scrolled into view clears both;
+    /// the last rows can still reach the bottom.
+    #[test]
+    fn insets_keep_rows_clear_of_a_header_and_footer() {
+        let mut v = sample();
+        v.set_expanded(1, true);
+        v.set_expanded(4, true);
+        let h = row_height();
+        // Seven rows, a viewport of three and a half under a header of one.
+        v.bounds = Rect::new(0.0, 0.0, 200.0, 4.5 * h);
+        v.set_inset_top(h);
+        v.set_inset_bottom(h / 2.0);
+        assert_eq!(v.row_at(10.0, h / 2.0), None, "under the header: none");
+        assert_eq!(v.row_at(10.0, h + 1.0), Some(0), "the first row below it");
+        assert!(v.more_below());
+        v.select(3);
+        // Row 3's bottom (5 rows down, header included) above the footer.
+        assert_eq!(v.scroll, 4.0 * h + h / 2.0 + h - 4.5 * h);
+        v.select(6);
+        assert_eq!(v.scroll, v.max_scroll(), "the end, past the footer");
+        assert_eq!(v.max_scroll(), h + 7.0 * h - 4.5 * h);
+        assert!(!v.more_below());
+        v.select(1);
+        assert_eq!(v.scroll, h, "row 1 just below the header");
+        assert_eq!(v.row_at(10.0, h + 1.0), Some(1));
     }
 
     #[test]
