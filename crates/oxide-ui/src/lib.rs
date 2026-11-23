@@ -23,4 +23,4 @@ pub mod theme;
 pub mod tree;
 
 pub use host::{Cx, HostOptions, PaintCx, View, Waker, run};
-pub use platform::{local_utc_offset, open_url};
+pub use platform::{local_utc_offset, open_url, reveal_in_file_manager};

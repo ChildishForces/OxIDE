@@ -687,7 +687,7 @@ impl Run {
                     }
                     self.refresh(tree, bar);
                 }
-                TabRequest::Close(_) => {}
+                TabRequest::Close(_) | TabRequest::Menu(..) => {}
             }
         }
         // Typing, output, processes that ended, link clicks, test trees.

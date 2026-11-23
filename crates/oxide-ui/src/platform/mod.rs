@@ -22,6 +22,25 @@ pub fn open_url(url: &str) -> bool {
     r.is_ok()
 }
 
+/// Show `path` in the platform's file manager, selected (D-230): Finder
+/// on macOS, Explorer on Windows, the folder holding it elsewhere.
+pub fn reveal_in_file_manager(path: &std::path::Path) -> bool {
+    #[cfg(target_os = "macos")]
+    let r = std::process::Command::new("open")
+        .arg("-R")
+        .arg(path)
+        .spawn();
+    #[cfg(target_os = "windows")]
+    let r = std::process::Command::new("explorer")
+        .arg(format!("/select,{}", path.display()))
+        .spawn();
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let r = std::process::Command::new("xdg-open")
+        .arg(path.parent().unwrap_or(path))
+        .spawn();
+    r.is_ok()
+}
+
 /// The local time zone's offset from UTC now, in seconds (for showing
 /// times, D-219). UTC where the platform isn't asked yet.
 pub fn local_utc_offset() -> i32 {

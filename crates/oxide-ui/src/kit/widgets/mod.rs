@@ -3,6 +3,7 @@
 mod basic;
 mod dialog;
 pub mod doc_popup;
+pub mod expansion;
 pub mod find_action;
 pub mod icon_bar;
 mod inline_edit;
@@ -22,6 +23,7 @@ mod tooltip;
 pub use basic::{Button, Callback, Label, Panel, ui_style};
 pub use dialog::Dialog;
 pub use doc_popup::{CodeStyler, DocPopup, DocRow, DocRowKind, render_rows};
+pub use expansion::{Expansion, ExpansionView};
 pub use find_action::{FindAction, FindActionEntry};
 pub use icon_bar::IconBar;
 pub use inline_edit::InlineEdit;
@@ -39,7 +41,7 @@ pub use split::{
     set_flex_visible, set_leading_visible, set_pane_size, set_pane_visible, set_split_gap, split,
     split_view,
 };
-pub use tabs::{TAB_BAR_HEIGHT, TabBar, TabCallback, TabItem};
+pub use tabs::{TAB_BAR_HEIGHT, TabBar, TabCallback, TabItem, TabMenuCallback};
 pub use text_field::TextField;
 pub use toggle::Toggle;
 pub use tooltip::Tooltip;

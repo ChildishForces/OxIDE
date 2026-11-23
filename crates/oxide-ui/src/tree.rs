@@ -289,6 +289,8 @@ pub struct TreeView {
     hairline: bool,
     /// Vertical lines down each level of the hierarchy (D-229).
     indent_guides: bool,
+    /// Focused when last drawn (the selection's colour, for expansions).
+    drawn_focused: bool,
 }
 
 /// Indent guides (D-229): faint, a little above the panel.
@@ -370,6 +372,7 @@ impl TreeView {
             foot: None,
             hairline: false,
             indent_guides: false,
+            drawn_focused: false,
         };
         view.root_path = shown_path(&view.tree.root);
         view.rows = view.visible_descendants(0);
@@ -1148,6 +1151,7 @@ impl Widget for TreeView {
         self.scroll = self.snap(self.scroll.clamp(0.0, self.max_scroll()));
         let s = cx.scale;
         let focused = cx.is_focused() && cx.is_window_focused();
+        self.drawn_focused = focused;
         cx.scene.quad(Quad::fill(bounds, theme::PANEL));
 
         if let Some(search) = &mut self.search {
@@ -1481,6 +1485,81 @@ impl Widget for TreeView {
         self.momentum.velocity != 0.0
     }
 
+    /// A row whose label runs past the view's right edge, in full
+    /// (D-230): its icon and label over it, past the edge.
+    fn expansion(&self, pos: (f32, f32)) -> Option<crate::kit::widgets::Expansion> {
+        let row = self.row_at(pos.0, pos.1)?;
+        let id = self.rows[row];
+        let node = &self.tree.nodes[id as usize];
+        let line = self.labels.get(&id)?;
+        let s = if self.label_scale > 0.0 {
+            self.label_scale
+        } else {
+            1.0
+        };
+        let b = self.bounds;
+        let indent = LEFT + node.depth as f32 * INDENT;
+        let icon_x = b.x + indent + ICON_X - self.scroll_x;
+        let label_x = b.x + indent + LABEL_X - self.scroll_x;
+        let right = label_x + line.width / s + 8.0;
+        if right <= b.x + b.w {
+            return None;
+        }
+        // From just before the icon (or the view's left edge).
+        let x0 = (icon_x - 4.0).max(b.x);
+        let r = self.rows_rect();
+        let y = r.y + self.lead() + row as f32 * row_height() - self.scroll;
+        let h = row_height();
+        let (text, spans, color) = if id == 0 {
+            let text = format!("{}  {}", node.name, self.root_path);
+            let n = node.name.len();
+            let spans = vec![
+                (
+                    0..n,
+                    oxide_render::SpanStyle {
+                        color: theme::UI_TEXT,
+                        bold: true,
+                        ..Default::default()
+                    },
+                ),
+                (
+                    n..text.len(),
+                    oxide_render::SpanStyle {
+                        color: theme::UI_TEXT_SECONDARY,
+                        ..Default::default()
+                    },
+                ),
+            ];
+            (text, spans, theme::UI_TEXT)
+        } else {
+            let color = *self
+                .colors
+                .get(&self.tree.path(id))
+                .unwrap_or(&theme::UI_TEXT);
+            (node.name.to_string(), Vec::new(), color)
+        };
+        Some(crate::kit::widgets::Expansion {
+            key: id as u64,
+            rect: Rect::new(x0, y, right - x0, h),
+            background: if row == self.selected && self.drawn_focused {
+                SELECTION_FOCUSED
+            } else if row == self.selected {
+                SELECTION_UNFOCUSED
+            } else {
+                theme::PANEL
+            },
+            icon: Some((
+                self.icon(id, node),
+                Rect::new(icon_x - x0, (h - ICON) / 2.0, ICON, ICON),
+            )),
+            text,
+            spans,
+            color,
+            style: self.style.clone(),
+            text_x: label_x - x0,
+        })
+    }
+
     fn backdrop_area(&self, frame: Rect) -> Option<Rect> {
         if self.foot_strength() > 0.0 {
             self.foot_rect(frame)
@@ -1806,6 +1885,55 @@ mod tests {
                 .sum()
         };
         assert_eq!(with - without, depths);
+    }
+
+    /// A row clipped by the view's edge shows in full after the mouse
+    /// rests a second (D-230); the overlay lets the mouse through to the
+    /// row, and a scroll or a row that fits closes it.
+    #[test]
+    fn a_clipped_row_shows_in_full_after_a_rest() {
+        use crate::kit::{Widget, WidgetTree};
+        let mut tree = WidgetTree::new();
+        let id = tree.add(sample());
+        tree.set_root(id);
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((70.0, 200.0), 1.0, &mut text);
+        let mut scene = oxide_render::Scene::new(1.0);
+        tree.paint(&mut scene, &mut text);
+        // Row 0, the root: its name and path are wider than 70 px.
+        let at = (30.0, row_height() / 2.0);
+        let e = tree
+            .get_mut_quiet::<TreeView>(id)
+            .unwrap()
+            .expansion(at)
+            .expect("clipped");
+        assert!(e.rect.x + e.rect.w > 70.0, "past the edge: {:?}", e.rect);
+        assert_eq!(e.rect.h, row_height());
+        tree.mouse_moved(at);
+        tree.update(0.0);
+        assert!(!tree.showing_expansion(), "not before the rest");
+        std::thread::sleep(std::time::Duration::from_millis(1050));
+        tree.update(0.0);
+        assert!(tree.showing_expansion());
+        tree.layout((70.0, 200.0), 1.0, &mut text);
+        assert_eq!(
+            tree.hit_test(at),
+            Some(id),
+            "the mouse goes through to the row"
+        );
+        tree.mouse_moved((32.0, row_height() / 2.0));
+        assert!(tree.showing_expansion(), "moving within the row keeps it");
+        tree.scroll(at, 0.0, 5.0, true);
+        assert!(!tree.showing_expansion(), "a scroll closes it");
+        // Wide enough: nothing to show.
+        tree.layout((600.0, 200.0), 1.0, &mut text);
+        tree.paint(&mut scene, &mut text);
+        assert!(
+            tree.get_mut_quiet::<TreeView>(id)
+                .unwrap()
+                .expansion(at)
+                .is_none()
+        );
     }
 
     #[test]

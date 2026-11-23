@@ -58,10 +58,15 @@ pub struct TabItem {
     pub working: bool,
     /// The title's colour, if not the default (a file's VCS status).
     pub color: Option<oxide_render::Color>,
+    /// Shown when the mouse rests on it (a file's full path, D-230).
+    pub tooltip: Option<String>,
 }
 
 /// Called with the tab index.
 pub type TabCallback = Box<dyn FnMut(&mut EventCx, usize)>;
+
+/// Called with the tab index and where it was right-clicked (window px).
+pub type TabMenuCallback = Box<dyn FnMut(&mut EventCx, usize, (f32, f32))>;
 
 pub struct TabBar {
     tabs: Vec<TabItem>,
@@ -77,6 +82,8 @@ pub struct TabBar {
     bounds: Rect,
     on_select: Option<TabCallback>,
     on_close: Option<TabCallback>,
+    /// A right-click on a tab: its context menu (D-230).
+    on_menu: Option<TabMenuCallback>,
     /// In a row with other things (a tool window's title, D-130): as tall
     /// as its parent, sharing its width, no background or border.
     inline: bool,
@@ -107,6 +114,7 @@ impl TabBar {
             bounds: Rect::default(),
             on_select: None,
             on_close: None,
+            on_menu: None,
             inline: false,
             focused: false,
             small: false,
@@ -125,6 +133,12 @@ impl TabBar {
             .map(|i| self.tab_rect(i))
             .into_iter()
             .collect()
+    }
+
+    /// Called on a right-click on a tab, with where (D-230).
+    pub fn on_menu(mut self, f: impl FnMut(&mut EventCx, usize, (f32, f32)) + 'static) -> Self {
+        self.on_menu = Some(Box::new(f));
+        self
     }
 
     /// For a row shared with other things, e.g. a tool window's title
@@ -505,6 +519,12 @@ impl Widget for TabBar {
                 let Some(i) = self.tab_at(*pos) else {
                     return true;
                 };
+                if *button == MouseButton::Right {
+                    if let Some(f) = &mut self.on_menu {
+                        f(cx, i, *pos);
+                    }
+                    return true;
+                }
                 let close = (*button == MouseButton::Middle && self.on_close.is_some())
                     || (*button == MouseButton::Left
                         && self.shows_close(i)
@@ -533,6 +553,11 @@ impl Widget for TabBar {
             }
             _ => false,
         }
+    }
+
+    /// A tab's tooltip (its file's path, D-230).
+    fn tooltip(&self, pos: (f32, f32)) -> Option<String> {
+        self.tabs.get(self.tab_at(pos)?)?.tooltip.clone()
     }
 
     fn accessibility(&mut self, cx: &mut AccessCx) {
@@ -646,6 +671,29 @@ mod tests {
         let sel = b.tab_rect(0);
         assert_eq!(b.set_focused(true), vec![sel]);
         assert!(b.set_focused(true).is_empty());
+    }
+
+    /// A tab's tooltip is its file's path; a right-click asks for its
+    /// menu, without selecting it (D-230).
+    #[test]
+    fn tabs_show_their_tooltip_and_ask_for_a_menu_on_a_right_click() {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let (mut tree, id, _text) = bar(log.clone());
+        let menu = Rc::new(RefCell::new(Vec::new()));
+        let m = menu.clone();
+        let b = tree.get_mut::<TabBar>(id).unwrap();
+        b.on_menu = Some(Box::new(move |_, i, pos| m.borrow_mut().push((i, pos))));
+        let mut item = b.tabs[1].clone();
+        item.tooltip = Some("~/p/src/lib.rs".into());
+        b.set_tab(1, item);
+        let r = b.tab_rect(1);
+        let at = (r.x + 5.0, r.y + r.h / 2.0);
+        assert_eq!(b.tooltip(at).as_deref(), Some("~/p/src/lib.rs"));
+        let r0 = b.tab_rect(0);
+        assert_eq!(b.tooltip((r0.x + 5.0, r0.y + 5.0)), None, "none set");
+        tree.mouse_down(at, MouseButton::Right, 1);
+        assert_eq!(*menu.borrow(), [(1, at)]);
+        assert!(log.borrow().is_empty(), "not selected or closed");
     }
 
     #[test]

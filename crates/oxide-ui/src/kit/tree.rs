@@ -78,6 +78,10 @@ pub struct WidgetTree {
     /// or shown (its overlay, widget and text; D-164).
     tooltip_due: Option<(WidgetId, String, (f32, f32), Instant)>,
     tooltip_shown: Option<(WidgetId, WidgetId, String)>,
+    /// A clipped item waiting to be shown in full (owner, item, when) and
+    /// the one shown (overlay, owner, key) (D-230).
+    expansion_due: Option<(WidgetId, super::widgets::Expansion, Instant)>,
+    expansion_shown: Option<(WidgetId, WidgetId, u64)>,
     /// Until when the next tooltip shows at once: the mouse just left
     /// one that was showing (D-169).
     tooltip_warm_until: Option<Instant>,
@@ -153,6 +157,8 @@ impl WidgetTree {
             pending_reveal: Vec::new(),
             tooltip_due: None,
             tooltip_shown: None,
+            expansion_due: None,
+            expansion_shown: None,
             tooltip_warm_until: None,
             pending_actions: Vec::new(),
             windows: Vec::new(),
@@ -1072,6 +1078,14 @@ impl WidgetTree {
     /// Deepest widget under `pos`.
     pub fn hit_test(&mut self, pos: (f32, f32)) -> Option<WidgetId> {
         for id in self.overlays().into_iter().rev() {
+            // A picture of what's under it lets the mouse through (D-230).
+            if self
+                .node(id)
+                .and_then(|n| n.widget.as_ref())
+                .is_some_and(|w| !w.hit_testable())
+            {
+                continue;
+            }
             if let Some(hit) = self.hit_node(id, pos) {
                 return Some(hit);
             }
@@ -1180,6 +1194,7 @@ impl WidgetTree {
 
     pub fn mouse_down(&mut self, pos: (f32, f32), button: MouseButton, click_count: u8) -> bool {
         self.hide_tooltip();
+        self.hide_expansion();
         // Clicking outside a dismissable overlay closes it (and the click
         // still goes to whatever is underneath, as in IntelliJ).
         let hit_overlay = self.hit_test(pos).and_then(|h| self.overlay_of(h));
@@ -1250,7 +1265,81 @@ impl WidgetTree {
             handled |= self.bubble(h, &Event::MouseMoved { pos }).is_some();
         }
         self.track_tooltip(hit, pos);
+        self.track_expansion(hit, pos);
         handled
+    }
+
+    /// How long the mouse rests on a clipped item before it shows in full
+    /// (D-230; Chris: a second, as RustRover).
+    const EXPANSION_DELAY: std::time::Duration = std::time::Duration::from_millis(1000);
+
+    /// The mouse moved over `hit`: keep the expansion shown or pending for
+    /// the same item, or wait for a new one.
+    fn track_expansion(&mut self, hit: Option<WidgetId>, pos: (f32, f32)) {
+        let e = hit.and_then(|h| {
+            self.node(h)
+                .and_then(|n| n.widget.as_ref())
+                .and_then(|w| w.expansion(pos))
+        });
+        let same = |owner: WidgetId, key: u64| {
+            hit == Some(owner) && e.as_ref().is_some_and(|e| e.key == key)
+        };
+        if let Some((_, owner, key)) = self.expansion_shown
+            && same(owner, key)
+        {
+            return;
+        }
+        if let Some((owner, pending, _)) = &self.expansion_due
+            && same(*owner, pending.key)
+        {
+            return;
+        }
+        self.hide_expansion();
+        if let (Some(h), Some(e)) = (hit, e) {
+            let due = Instant::now() + Self::EXPANSION_DELAY;
+            self.expansion_due = Some((h, e, due));
+            self.rect_timers
+                .push((due, Rect::new(pos.0, pos.1, 1.0, 1.0)));
+        }
+    }
+
+    /// Whether a clipped item is showing in full (D-230).
+    pub fn showing_expansion(&self) -> bool {
+        self.expansion_shown.is_some()
+    }
+
+    /// Close the expansion (and forget a pending one).
+    pub fn hide_expansion(&mut self) {
+        self.expansion_due = None;
+        if let Some((overlay, ..)) = self.expansion_shown.take() {
+            self.close_overlay(overlay);
+        }
+    }
+
+    /// The pending expansion, once the mouse has rested long enough.
+    fn show_due_expansion(&mut self) {
+        let Some((owner, _, due)) = &self.expansion_due else {
+            return;
+        };
+        if Instant::now() < *due || self.hover != Some(*owner) {
+            return;
+        }
+        let Some((owner, e, _)) = self.expansion_due.take() else {
+            return;
+        };
+        let key = e.key;
+        let anchor = e.rect;
+        let overlay = self.show_overlay(
+            super::widgets::ExpansionView::new(e),
+            anchor,
+            super::OverlayOptions {
+                placement: super::Placement::At,
+                gap: 0.0,
+                takes_keys_first: false,
+                dismiss_on_outside_click: true,
+            },
+        );
+        self.expansion_shown = Some((overlay, owner, key));
     }
 
     /// How long the mouse rests before a tooltip shows.
@@ -1339,12 +1428,15 @@ impl WidgetTree {
 
     pub fn mouse_left_window(&mut self) {
         self.hide_tooltip();
+        self.hide_expansion();
         if let Some(old) = self.hover.take() {
             self.send(old, &Event::MouseExited);
         }
     }
 
     pub fn scroll(&mut self, pos: (f32, f32), dx: f32, dy: f32, precise: bool) -> bool {
+        // The rows move from under it.
+        self.hide_expansion();
         let Some(hit) = self.hit_test(pos) else {
             return false;
         };
@@ -1442,6 +1534,7 @@ impl WidgetTree {
     /// Key and IME events go to the first responder, then up the chain.
     pub fn key_event(&mut self, event: &Event) -> bool {
         self.hide_tooltip();
+        self.hide_expansion();
         // Overlays that take keys first (topmost first), e.g. a completion
         // lookup; an overlay containing the focus already gets it below.
         let firsts: Vec<WidgetId> = self
@@ -1610,6 +1703,7 @@ impl WidgetTree {
             self.invalidate(r);
         }
         self.show_due_tooltip();
+        self.show_due_expansion();
         for id in self.animating.clone() {
             let still = self
                 .call(id, |w, cx| w.update(cx, dt))

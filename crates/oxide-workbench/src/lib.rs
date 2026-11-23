@@ -85,7 +85,7 @@ use language::{GrammarContribution, LanguageServer};
 use profile::BackgroundTask;
 use syntax::Syntax;
 
-pub use editors::{Document, EditorArea, TabRequest};
+pub use editors::{Document, EditorArea, TabMenu, TabRequest};
 use stripe::StripeButton;
 
 /// Workbench actions, with IntelliJ's macOS keys (bound in
@@ -328,6 +328,8 @@ pub struct Workbench {
     history: history::History,
     history_seen: std::collections::HashMap<WidgetId, u64>,
     history_choices: status::Choices<(history::Revision, bool)>,
+    /// An editor tab's context menu (D-230): the choice and its tab's file.
+    tab_menu: status::Choices<(TabMenu, PathBuf)>,
     /// The left split's share of the column (D-222; half at first,
     /// D-221), and the height it last set with the height it had to
     /// share: a drag sets a new share, a column resize keeps it.
@@ -981,6 +983,7 @@ impl Workbench {
             history: history::History::default(),
             history_seen: std::collections::HashMap::new(),
             history_choices: status::Choices::default(),
+            tab_menu: status::Choices::default(),
             left_split_fraction: 0.5,
             left_split_set: None,
             panel_edges,
@@ -1519,6 +1522,81 @@ impl Workbench {
             }
         }
         self.preview_parse = None;
+    }
+
+    /// An editor tab's context menu (D-230), at the right-click.
+    fn show_tab_menu(&mut self, tree: &mut WidgetTree, i: usize, pos: (f32, f32)) {
+        let Some(path) = self.editors.docs.get(i).map(|d| d.path.clone()) else {
+            return;
+        };
+        let n = self.editors.docs.len();
+        let rows = TabMenu::ALL
+            .iter()
+            .filter(|(m, ..)| match m {
+                TabMenu::CloseOthers | TabMenu::CloseAll => n > 1 || *m == TabMenu::CloseAll,
+                TabMenu::CloseLeft => i > 0,
+                TabMenu::CloseRight => i + 1 < n,
+                _ => true,
+            })
+            .map(|&(m, title, keys)| {
+                let item = oxide_ui::kit::widgets::PopupItem {
+                    label: title.into(),
+                    detail: keys.into(),
+                    ..Default::default()
+                };
+                (item, (m, path.clone()))
+            })
+            .collect();
+        let anchor = oxide_render::Rect::new(pos.0, pos.1, 1.0, 1.0);
+        self.tab_menu
+            .show_items(tree, anchor, rows, None, oxide_ui::kit::Placement::Below);
+    }
+
+    /// Do what was chosen in a tab's menu, to that tab's file in the
+    /// current group.
+    fn run_tab_menu(&mut self, tree: &mut WidgetTree, choice: TabMenu, path: &Path) {
+        let Some(i) = self.editors.position(path) else {
+            return;
+        };
+        let n = self.editors.docs.len();
+        // Which tabs to close (from the end, so indices hold).
+        let closing: Vec<usize> = match choice {
+            TabMenu::Close => vec![i],
+            TabMenu::CloseOthers => (0..n).filter(|&j| j != i).collect(),
+            TabMenu::CloseAll => (0..n).collect(),
+            TabMenu::CloseLeft => (0..i).collect(),
+            TabMenu::CloseRight => (i + 1..n).collect(),
+            _ => Vec::new(),
+        };
+        for &j in closing.iter().rev() {
+            self.editors.close(tree, j);
+        }
+        if !closing.is_empty() {
+            if self.editors.docs.is_empty() {
+                self.remove_current_group(tree);
+            }
+            return;
+        }
+        match choice {
+            TabMenu::SplitRight | TabMenu::SplitDown => {
+                self.editors.select(tree, i);
+                let action = if choice == TabMenu::SplitRight {
+                    actions::SPLIT_RIGHT
+                } else {
+                    actions::SPLIT_DOWN
+                };
+                self.perform_action_without_cx(tree, &action);
+            }
+            TabMenu::CopyPath => oxide_ui::clipboard::set(&path.display().to_string()),
+            TabMenu::CopyRelativePath => {
+                let rel = path.strip_prefix(&self.root_dir).unwrap_or(path);
+                oxide_ui::clipboard::set(&rel.display().to_string());
+            }
+            TabMenu::Reveal => {
+                oxide_ui::reveal_in_file_manager(path);
+            }
+            _ => {}
+        }
     }
 
     /// Local History (D-219): keep each file's text when it's first seen
@@ -5620,12 +5698,16 @@ impl WindowDelegate for Workbench {
                 match r {
                     TabRequest::Select(i) => self.editors.select(tree, i),
                     TabRequest::Close(i) => self.editors.close(tree, i),
+                    TabRequest::Menu(i, pos) => self.show_tab_menu(tree, i, pos),
                 }
             }
             if self.editors.docs.is_empty() {
                 self.remove_current_group(tree);
             }
             break;
+        }
+        if let Some((choice, path)) = self.tab_menu.chosen(tree) {
+            self.run_tab_menu(tree, choice, &path);
         }
         // `OXIDE_TRACE_STALLS`: name any step that's slow.
         let mut step = Step::new();
@@ -6535,6 +6617,44 @@ mod tests {
         settle(&mut tree);
         assert!(!wb.area_visible(&mut tree, 0) && !wb.area_visible(&mut tree, 3));
         assert!(wb.areas[0].shown.is_none() && wb.areas[3].shown.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An editor tab's context menu (D-230): its rows fit the tab (no
+    /// Close Tabs to the Left on the first), and its closes act on the
+    /// right tabs.
+    #[test]
+    fn the_tab_menu_closes_the_right_tabs() {
+        let (mut tree, mut wb, dir) = bench();
+        let open = |wb: &mut Workbench, tree: &mut WidgetTree| {
+            for n in ["a.txt", "b.txt", "c.txt"] {
+                wb.open(tree, &dir.join(n)).unwrap();
+            }
+        };
+        let names = |wb: &Workbench| -> Vec<String> {
+            wb.editors
+                .docs
+                .iter()
+                .map(|d| d.path.file_name().unwrap().to_string_lossy().into_owned())
+                .collect()
+        };
+        open(&mut wb, &mut tree);
+        // The tab's tooltip is its path.
+        let items = wb.editors.tab_items(&mut tree);
+        assert_eq!(
+            items[1].tooltip.as_deref(),
+            Some(editors::shown_path(&dir.join("b.txt")).as_str())
+        );
+        let b = dir.join("b.txt");
+        wb.run_tab_menu(&mut tree, TabMenu::CloseLeft, &b);
+        assert_eq!(names(&wb), ["b.txt", "c.txt"]);
+        wb.run_tab_menu(&mut tree, TabMenu::CloseRight, &b);
+        assert_eq!(names(&wb), ["b.txt"]);
+        open(&mut wb, &mut tree);
+        wb.run_tab_menu(&mut tree, TabMenu::CloseOthers, &dir.join("c.txt"));
+        assert_eq!(names(&wb), ["c.txt"]);
+        wb.run_tab_menu(&mut tree, TabMenu::Close, &dir.join("c.txt"));
+        assert!(wb.editors.docs.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

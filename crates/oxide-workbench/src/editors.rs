@@ -21,10 +21,59 @@ pub struct Document {
 }
 
 /// Tab clicks, queued by the tab bar's callbacks for the workbench.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum TabRequest {
     Select(usize),
     Close(usize),
+    /// A right-click: the tab's context menu, there (window px; D-230).
+    Menu(usize, (f32, f32)),
+}
+
+/// What an editor tab's context menu does (D-230), to a tab's file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabMenu {
+    Close,
+    CloseOthers,
+    CloseAll,
+    CloseLeft,
+    CloseRight,
+    SplitRight,
+    SplitDown,
+    CopyPath,
+    CopyRelativePath,
+    Reveal,
+}
+
+impl TabMenu {
+    /// The menu, IntelliJ's tab menu's order: title, keys.
+    pub const ALL: [(TabMenu, &'static str, &'static str); 10] = [
+        (TabMenu::Close, "Close", "⌘W"),
+        (TabMenu::CloseOthers, "Close Other Tabs", ""),
+        (TabMenu::CloseAll, "Close All Tabs", ""),
+        (TabMenu::CloseLeft, "Close Tabs to the Left", ""),
+        (TabMenu::CloseRight, "Close Tabs to the Right", ""),
+        (TabMenu::SplitRight, "Split Right", ""),
+        (TabMenu::SplitDown, "Split Down", ""),
+        (TabMenu::CopyPath, "Copy Absolute Path", ""),
+        (TabMenu::CopyRelativePath, "Copy Path From Project Root", ""),
+        (TabMenu::Reveal, REVEAL, ""),
+    ];
+}
+
+#[cfg(target_os = "macos")]
+const REVEAL: &str = "Reveal in Finder";
+#[cfg(target_os = "windows")]
+const REVEAL: &str = "Show in Explorer";
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+const REVEAL: &str = "Open Containing Folder";
+
+/// A path for showing: the home folder as `~` (a tab's tooltip, D-230).
+pub fn shown_path(path: &Path) -> String {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    match home.as_deref().and_then(|h| path.strip_prefix(h).ok()) {
+        Some(rel) => format!("~/{}", rel.display()),
+        None => path.display().to_string(),
+    }
 }
 
 pub struct EditorArea {
@@ -78,12 +127,13 @@ impl EditorArea {
             .background(theme::BG)
             .island(theme::metrics().island_radius, theme::SHELL),
         );
-        let (sel, close) = (requests.clone(), requests.clone());
+        let (sel, close, menu) = (requests.clone(), requests.clone(), requests.clone());
         let tab_bar = tree.add_child(
             container,
             TabBar::new()
                 .on_select(move |_, i| sel.borrow_mut().push(TabRequest::Select(i)))
-                .on_close(move |_, i| close.borrow_mut().push(TabRequest::Close(i))),
+                .on_close(move |_, i| close.borrow_mut().push(TabRequest::Close(i)))
+                .on_menu(move |_, i, pos| menu.borrow_mut().push(TabRequest::Menu(i, pos))),
         );
         tree.set_hidden(tab_bar, true);
         let deck = tree.add_child(container, Panel::new(fill_column()));
@@ -251,7 +301,7 @@ impl EditorArea {
         }
     }
 
-    fn tab_items(&self, tree: &mut WidgetTree) -> Vec<TabItem> {
+    pub(crate) fn tab_items(&self, tree: &mut WidgetTree) -> Vec<TabItem> {
         // Same-named files get their parent folder appended, like IntelliJ.
         let name = |p: &Path| {
             p.file_name()
@@ -283,6 +333,7 @@ impl EditorArea {
                     icon: Some(icon),
                     working: false,
                     color: self.colors.borrow().get(&d.path).copied(),
+                    tooltip: Some(shown_path(&d.path)),
                 }
             })
             .collect()

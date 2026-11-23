@@ -489,6 +489,20 @@ pub trait Widget: Any {
         None
     }
 
+    /// The item at `pos` (window px) in full, when it's clipped by the
+    /// view's edge (D-230): the tree shows it over the item, past the
+    /// edge, after the mouse rests there a second.
+    fn expansion(&self, pos: (f32, f32)) -> Option<widgets::Expansion> {
+        let _ = pos;
+        None
+    }
+
+    /// Whether the mouse can hit it: an overlay that's only a picture of
+    /// what's under it (an expansion, D-230) lets the mouse through.
+    fn hit_testable(&self) -> bool {
+        true
+    }
+
     /// Can become first responder (keyboard focus, Tab loop).
     fn accepts_focus(&self) -> bool {
         false

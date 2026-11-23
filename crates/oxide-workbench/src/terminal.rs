@@ -286,6 +286,7 @@ impl Terminal {
             match r {
                 TabRequest::Select(i) => self.select(tree, bar, i),
                 TabRequest::Close(i) => closing.push(i),
+                TabRequest::Menu(..) => {}
             }
         }
         // Output, and shells that exited.
