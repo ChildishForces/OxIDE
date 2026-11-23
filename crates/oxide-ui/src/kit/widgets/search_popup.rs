@@ -163,7 +163,8 @@ pub struct SearchPopup {
     rows: Vec<Row>,
     /// Row y offsets within the list (headers are shorter than items).
     tops: Vec<f32>,
-    shaped: Vec<Shaped>,
+    /// Each row's text, shaped when it's first drawn (D-210).
+    shaped: Vec<Option<Shaped>>,
     shaped_scale: f32,
     /// Index into `rows` (always an item when there are any).
     selected: Option<usize>,
@@ -471,21 +472,22 @@ impl SearchPopup {
         true
     }
 
+    /// Shape the rows in view that aren't yet: only those, since a list
+    /// can hold thousands (shaping them all took 8-13 ms a change).
     fn shape_rows(&mut self, cx: &mut DrawCx) {
         let s = cx.scale;
-        if self.shaped_scale != s {
+        if self.shaped_scale != s || self.shaped.len() != self.rows.len() {
             self.shaped.clear();
+            self.shaped.resize_with(self.rows.len(), || None);
             self.shaped_scale = s;
-        }
-        if self.shaped.len() == self.rows.len() {
-            return;
         }
         let style = ui_style(theme::UI_FONT_SIZE);
         let small = ui_style(11.0);
-        self.shaped = self
-            .rows
-            .iter()
-            .map(|r| match *r {
+        for row in self.visible() {
+            if self.shaped[row].is_some() {
+                continue;
+            }
+            let shaped = match self.rows[row] {
                 Row::Header(sec) => Shaped {
                     title: Some(cx.text.shape_line(
                         &self.sections[sec].title,
@@ -524,8 +526,9 @@ impl SearchPopup {
                         }),
                     }
                 }
-            })
-            .collect();
+            };
+            self.shaped[row] = Some(shaped);
+        }
     }
 
     fn row_at(&self, y: f32) -> Option<usize> {
@@ -650,7 +653,9 @@ impl Widget for SearchPopup {
         self.shape_rows(cx);
         for row in self.visible() {
             let r = self.row_rect(row);
-            let sh = &self.shaped[row];
+            let Some(sh) = &self.shaped[row] else {
+                continue;
+            };
             match self.rows[row] {
                 Row::Header(_) => {
                     if let Some(t) = &sh.title {

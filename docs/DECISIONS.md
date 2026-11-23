@@ -2681,6 +2681,12 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Revisit:** a grammar known to be slow could skip the attempt and save those 16 ms.
 - **Verified:** a unit test (2,000 Markdown paragraphs give up within 2 ms and return within 50; a small file parses with its inline layers); fmt, clippy, all tests; the three verifiers.
 
+### D-210 · Search Everywhere shapes only the rows in view
+- **What:** Search Everywhere and Go to File shaped the text of every result row (title, detail, hint, badge) whenever the results changed, though about a dozen show. Driving Go to File in a headless snapshot on the Cargo registry (110,878 files, typing `lib.rs`), `SearchPopup::draw` took 12.8 and 8.0 ms on those frames.
+- **Fix:** rows are shaped when first drawn (`shaped: Vec<Option<Shaped>>`, filled for the visible rows). Same run after: no draw over 4 ms.
+- **Tried and reverted:** marking only changed nodes dirty for layout (every layout now calls `set_style` on every node, which makes taffy recompute everything). Measured over a session of opening and closing Find in Files, Go to File and a tool window, the only layout over 0.3 ms was the first one (5.4–5.7 ms, the same with or without the change), so it bought nothing measurable. The first layout's cost (measuring every label for the first time) is part of the first frame's 33 ms.
+- **Verified:** the snapshot shows the results drawn; fmt, clippy, all tests, kit-spike's verifier.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
