@@ -75,6 +75,13 @@ pub struct ConfigType {
     /// suites), from its folder: names and values. Runs on a worker thread
     /// (it may run the language's tools).
     pub detect: Option<Detect>,
+    /// Test runs (D-185): how to read a configuration's test output (when
+    /// its values run tests), the values running just these tests (Rerun
+    /// Failed, a test from the tree), and a runnable's test name (the
+    /// gutter's results).
+    pub tests: Option<fn(&Values) -> Option<crate::test_runner::TestFormat>>,
+    pub for_tests: Option<fn(&Values, &[String]) -> Values>,
+    pub test_id: Option<fn(&Path, &Runnable) -> Option<String>>,
 }
 
 /// Finds a project's configurations (see `ConfigType::detect`).
@@ -144,6 +151,9 @@ pub fn program_type() -> ConfigType {
         runnables: None,
         upgrade: None,
         detect: None,
+        tests: None,
+        for_tests: None,
+        test_id: None,
     }
 }
 
@@ -306,7 +316,9 @@ impl RunConfigs {
             .ok_or_else(|| format!("Unknown configuration type \"{}\"", c.kind))?;
         let mut cmd = (t.command)(root, &c.values)?;
         cmd.name = c.name.clone();
-        cmd.env = parse_env(&c.env);
+        // The type's own variables (a test format's switch), then the
+        // configuration's.
+        cmd.env.extend(parse_env(&c.env));
         Ok(cmd)
     }
 

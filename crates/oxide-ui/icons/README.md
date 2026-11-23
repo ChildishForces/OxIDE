@@ -15,7 +15,12 @@ so on, `general/refresh`, the 20×20 `toolwindows/debug` as
 `viewBreakpoints` and `debug` as `runResume.svg` and so on, `general/add`, `remove`,
 `copy`, `moveUp` and `moveDown` as `generalAdd.svg` and so on, `run/rerun` as
 `runRerun.svg`, `general/search`, `scrollDown`, `delete` and `settings` as `generalSearch.svg`
-and so on; and
+and so on, `run/testPassed`, `testFailed`, `testError`, `testIgnored`,
+`testNotRunYet` and `testTerminated` as `testPassed.svg` and so on,
+`run/restartFailedTests` as `runRestartFailedTests.svg`, `general/expandAll` and
+`collapseAll` as `generalExpandAll.svg` and `generalCollapseAll.svg`, and
+`gutter/runSuccess` and `runError` as `gutterRunSuccess.svg` and
+`gutterRunError.svg` (the test runner, D-185); and
 the Terminal plugin's `plugins/terminal/resources/icons/expui/toolwindow/terminal`
 as `toolWindowTerminal.svg`). Licensed under the Apache License 2.0 (`LICENSE.txt`), with
 IntelliJ's `NOTICE.txt`.

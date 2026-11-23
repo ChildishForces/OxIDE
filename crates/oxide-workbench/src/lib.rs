@@ -55,6 +55,7 @@ mod stripe;
 mod syntax;
 pub mod syntax_theme;
 mod terminal;
+pub mod test_runner;
 mod usages;
 mod watch;
 mod workspace_edit;
@@ -1344,8 +1345,14 @@ impl Workbench {
             return;
         };
         self.run_configs.selected = Some(c.name.clone());
+        // A test run reads its output into the test tree (D-185).
+        let format = self
+            .run_configs
+            .kind(&c.kind)
+            .and_then(|t| t.tests)
+            .and_then(|f| f(&c.values));
         match self.run_configs.command(&self.root_dir, &c) {
-            Ok(cmd) => self.run.start(cmd),
+            Ok(cmd) => self.run.start(cmd, format),
             Err(e) => self.notice = Some(e),
         }
     }
@@ -1917,6 +1924,7 @@ impl Workbench {
     /// Run markers in open editors (recomputed when their text changes),
     /// clicks on them, and the Run window's runs (D-142).
     fn run_runs(&mut self, tree: &mut WidgetTree) {
+        let results = self.run.test_results();
         if !self.run_markers.is_empty() {
             let docs = self.all_docs();
             self.markers.retain(|e, _| docs.iter().any(|(d, _)| d == e));
@@ -1932,14 +1940,40 @@ impl Workbench {
                 let Some(e) = tree.get_mut_quiet::<EditorView>(*editor) else {
                     continue;
                 };
-                let version = e.buffer.version();
+                // Recomputed when the text or the test results change.
+                let version = e.buffer.version() ^ (self.run.results_version << 40);
                 if self.markers.get(editor).is_some_and(|(v, _)| *v == version) {
                     continue;
                 }
                 let found = find(path, &e.buffer.text());
-                let icon = oxide_ui::icons::gutter_run().clone();
-                let rects =
-                    e.set_gutter_markers(found.iter().map(|m| (m.line, icon.clone())).collect());
+                let results = &results;
+                let icon = |m: &profile::RunMarker| -> oxide_render::Icon {
+                    // A test's latest result, or its module's tests' (D-185).
+                    use test_runner::Status;
+                    let status = m.test.as_ref().and_then(|t| {
+                        if let Some(s) = results.get(t) {
+                            return Some(*s);
+                        }
+                        let prefix = format!("{t}::");
+                        let under: Vec<Status> = results
+                            .iter()
+                            .filter(|(n, _)| n.starts_with(&prefix))
+                            .map(|(_, s)| *s)
+                            .collect();
+                        if under.contains(&Status::Failed) {
+                            Some(Status::Failed)
+                        } else {
+                            (!under.is_empty()).then_some(Status::Passed)
+                        }
+                    });
+                    match status {
+                        Some(Status::Failed) => oxide_ui::icons::gutter_run_error(),
+                        Some(Status::Passed) => oxide_ui::icons::gutter_run_success(),
+                        _ => oxide_ui::icons::gutter_run(),
+                    }
+                    .clone()
+                };
+                let rects = e.set_gutter_markers(found.iter().map(|m| (m.line, icon(m))).collect());
                 self.markers.insert(*editor, (version, found));
                 for r in rects {
                     tree.invalidate(r);
@@ -2008,6 +2042,14 @@ impl Workbench {
         if let Some(name) = out.debug {
             self.debug_configuration(tree, &name);
         }
+        // Some of a run's tests again (D-185): Rerun Failed in the same tab;
+        // a test's (or module's) Run or Debug as a configuration of its own.
+        if let Some(r) = out.run_tests {
+            self.run_tests(tree, r);
+        }
+        if let Some(name) = out.goto_test {
+            self.goto_test(tree, &name);
+        }
         // Its gear: Edit Configurations at that configuration.
         if let Some(name) = out.edit {
             if self.run_configs.get(&name).is_some() {
@@ -2015,6 +2057,110 @@ impl Workbench {
             }
             self.edit_run_configs(tree);
         }
+    }
+
+    /// Run or debug some of a configuration's tests (D-185).
+    fn run_tests(&mut self, tree: &mut WidgetTree, r: run::RunTests) {
+        let Some(c) = self.run_configs.get(&r.config).cloned() else {
+            self.notice = Some(format!("The configuration \"{}\" is gone", r.config));
+            return;
+        };
+        let Some((for_tests, format)) = self.run_configs.kind(&c.kind).and_then(|t| {
+            let f = t.for_tests?;
+            Some((f, t.tests))
+        }) else {
+            self.notice = Some("These tests can't be run on their own".into());
+            return;
+        };
+        let values = for_tests(&c.values, &r.tests);
+        if r.same_tab {
+            // Rerun Failed Tests: the same configuration's tab.
+            let once = run_configs::RunConfiguration {
+                values: values.clone(),
+                ..c.clone()
+            };
+            let format = format.and_then(|f| f(&values));
+            match self.run_configs.command(&self.root_dir, &once) {
+                Ok(cmd) => self.run.start(cmd, format),
+                Err(e) => self.notice = Some(e),
+            }
+            return;
+        }
+        let name = if r.tests.len() == 1 {
+            format!("Test {}", r.label)
+        } else {
+            format!("Tests in {}", r.label)
+        };
+        let n = self.run_configs.temporary(&c.kind, &name, values);
+        if r.debug {
+            self.debug_configuration(tree, &n);
+        } else {
+            self.run_configuration(&n);
+        }
+    }
+
+    /// Go to a test's (or module's) source (D-185): a ▶ for it in an open
+    /// editor, else in the project's files.
+    fn goto_test(&mut self, tree: &mut WidgetTree, name: &str) {
+        let docs = self.all_docs();
+        for (editor, path) in &docs {
+            if let Some(m) = self
+                .markers
+                .get(editor)
+                .and_then(|(_, ms)| ms.iter().find(|m| m.test.as_deref() == Some(name)))
+            {
+                let (p, l) = (path.clone(), m.line);
+                self.jump(tree, &p, Some((l as u32, 0)));
+                return;
+            }
+        }
+        // The project's files of a language with runnables, not in
+        // excluded folders (at most a few thousand looked at).
+        let exts: Vec<&'static str> = self
+            .run_markers
+            .iter()
+            .flat_map(|(e, _)| e.iter().copied())
+            .collect();
+        let mut stack = vec![self.root_dir.clone()];
+        let mut looked = 0;
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for e in entries.flatten() {
+                let p = e.path();
+                let file_name = e.file_name().to_string_lossy().into_owned();
+                if p.is_dir() {
+                    if !file_name.starts_with('.') && !self.excluded.contains(&file_name) {
+                        stack.push(p);
+                    }
+                    continue;
+                }
+                let ext = p.extension().and_then(|x| x.to_str()).unwrap_or("");
+                if !exts.contains(&ext) {
+                    continue;
+                }
+                looked += 1;
+                if looked > 5000 {
+                    break;
+                }
+                let Ok(text) = std::fs::read_to_string(&p) else {
+                    continue;
+                };
+                let Some((_, find)) = self.run_markers.iter().find(|(e, _)| e.contains(&ext))
+                else {
+                    continue;
+                };
+                if let Some(m) = find(&p, &text)
+                    .into_iter()
+                    .find(|m| m.test.as_deref() == Some(name))
+                {
+                    self.jump(tree, &p, Some((m.line as u32, 0)));
+                    return;
+                }
+            }
+        }
+        self.notice = Some(format!("Can't find {name}"));
     }
 
     /// The run marker at the caret's line or the nearest above it in the
@@ -5123,6 +5269,7 @@ mod tests {
                 ("args".to_string(), "hi".to_string()),
             ]
             .into(),
+            test: None,
         };
         let m = marker.clone();
         wb.set_run_markers(vec![(vec!["txt"], Box::new(move |_, _| vec![m.clone()]))]);

@@ -16,6 +16,7 @@ use oxide_workbench::profile::{DebugPlan, RunConfig};
 use oxide_workbench::run_configs::{
     CWD, ConfigField, ConfigType, FieldKind, Values, folder, join_args, split_args,
 };
+use oxide_workbench::test_runner::{TestEvent, TestFormat, TestOutput};
 
 /// What `cargo` calls the target a file belongs to.
 #[derive(Clone, Debug, PartialEq)]
@@ -99,6 +100,119 @@ fn locate(pkg_dir: &Path, pkg: &str, file: &Path) -> Option<(Target, Vec<String>
     }
 }
 
+/// A runnable's test name as libtest reports it (`module::tests::adds`),
+/// or its module's for a group of tests.
+fn test_name(file: &Path, runnable: &Runnable) -> Option<String> {
+    let (pkg_dir, pkg) = package(file)?;
+    let (_, base) = locate(&pkg_dir, &pkg, file)?;
+    let path = match &runnable.kind {
+        RunnableKind::Test { path } | RunnableKind::TestGroup { path } => path,
+        RunnableKind::Main => return None,
+    };
+    Some(
+        base.iter()
+            .chain(path)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("::"),
+    )
+}
+
+/// Whether Cargo's arguments run tests (`test`, `t`).
+fn runs_tests(args: &[String]) -> bool {
+    args.first().is_some_and(|a| a == "test" || a == "t")
+}
+
+/// libtest's JSON events for the test runner (D-185): after `--`,
+/// `-Z unstable-options --format json --report-time --show-output`
+/// (`RUSTC_BOOTSTRAP=1` lets stable accept them, as intellij-rust does).
+/// Unless the command chose a format itself.
+fn with_json_tests(args: &mut Vec<String>) {
+    if args.iter().any(|a| a.starts_with("--format")) {
+        return;
+    }
+    if !args.iter().any(|a| a == "--") {
+        args.push("--".into());
+    }
+    args.extend(
+        [
+            "-Z",
+            "unstable-options",
+            "--format",
+            "json",
+            "--report-time",
+            "--show-output",
+        ]
+        .map(String::from),
+    );
+}
+
+/// The configuration's values running just `tests` (exactly): Cargo's
+/// arguments up to `--`, then the names.
+fn for_tests(values: &Values, tests: &[String]) -> Values {
+    let (program, args) = cargo_command(values);
+    let mut cargo: Vec<String> = args.iter().take_while(|a| *a != "--").cloned().collect();
+    cargo.push("--".into());
+    cargo.extend(tests.iter().cloned());
+    cargo.push("--exact".into());
+    let mut v = values.clone();
+    v.insert("command".into(), program);
+    v.insert("args".into(), join_args(&cargo));
+    v
+}
+
+/// Reads libtest's JSON events (and, should a line not be JSON, its
+/// plain `test name ... ok` lines, so a run without the JSON format still
+/// fills the tree).
+#[derive(Default)]
+struct Libtest;
+
+fn libtest() -> Box<dyn TestOutput> {
+    Box::new(Libtest)
+}
+
+impl TestOutput for Libtest {
+    fn line(&mut self, line: &str) -> Option<Vec<TestEvent>> {
+        let l = line.trim_end();
+        if l.starts_with('{') {
+            let v: serde_json::Value = serde_json::from_str(l).ok()?;
+            let name = v["name"].as_str().unwrap_or("").to_string();
+            let secs = v["exec_time"].as_f64();
+            let output = v["stdout"].as_str().unwrap_or("").to_string();
+            let e = match (v["type"].as_str()?, v["event"].as_str()?) {
+                ("suite", "started") => {
+                    TestEvent::SuiteStarted(v["test_count"].as_u64().unwrap_or(0) as usize)
+                }
+                ("suite", _) => return Some(Vec::new()),
+                ("test", "started") => TestEvent::Started(name),
+                ("test", "ok") => TestEvent::Passed { name, secs, output },
+                ("test", "failed") => TestEvent::Failed { name, secs, output },
+                ("test", "ignored") => TestEvent::Ignored(name),
+                _ => return Some(Vec::new()),
+            };
+            return Some(vec![e]);
+        }
+        // The plain format: `test models::tests::adds ... ok`.
+        let rest = l.strip_prefix("test ")?;
+        let (name, result) = rest.rsplit_once(" ... ")?;
+        let (name, output) = (name.to_string(), String::new());
+        Some(vec![match result {
+            "ok" => TestEvent::Passed {
+                name,
+                secs: None,
+                output,
+            },
+            "FAILED" => TestEvent::Failed {
+                name,
+                secs: None,
+                output,
+            },
+            r if r.starts_with("ignored") => TestEvent::Ignored(name),
+            _ => return None,
+        }])
+    }
+}
+
 /// The Cargo command for `runnable` in `file`, if Cargo can run it.
 fn run(file: &Path, runnable: &Runnable) -> Option<RunConfig> {
     let (pkg_dir, pkg) = package(file)?;
@@ -178,16 +292,22 @@ pub fn config_type(icon: Option<oxide_render::Icon>) -> ConfigType {
             },
         ],
         command: Box::new(|root, v| {
-            let (program, args) = cargo_command(v);
+            let (program, mut args) = cargo_command(v);
             if args.is_empty() {
                 return Err("No Cargo arguments".into());
+            }
+            // Tests report to the test runner as RustRover's do (D-185).
+            let mut env = Vec::new();
+            if runs_tests(&args) {
+                with_json_tests(&mut args);
+                env.push(("RUSTC_BOOTSTRAP".to_string(), "1".to_string()));
             }
             Ok(RunConfig {
                 name: String::new(),
                 program,
                 args,
                 cwd: folder(root, v.get(CWD)),
-                env: Vec::new(),
+                env,
             })
         }),
         debug: Some(Box::new(debug)),
@@ -205,6 +325,9 @@ pub fn config_type(icon: Option<oxide_render::Icon>) -> ConfigType {
         )),
         // The workspace's binaries and test suites (D-175).
         detect: Some(detect),
+        tests: Some(|v| runs_tests(&cargo_command(v).1).then_some(libtest as TestFormat)),
+        for_tests: Some(for_tests),
+        test_id: Some(test_name),
         // The first version kept Cargo's arguments in `command`.
         upgrade: Some(|v| {
             if !v.contains_key("args")
@@ -490,7 +613,11 @@ mod tests {
         let old = Values::from([("command".to_string(), "test --lib".to_string())]);
         let run = (cargo.command)(&dir, &old).unwrap();
         assert_eq!(run.program, "cargo");
-        assert_eq!(run.args, ["test", "--lib"]);
+        assert_eq!(
+            run.args[..2],
+            ["test", "--lib"],
+            "then the test runner's flags"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -524,6 +651,117 @@ mod tests {
         assert_eq!(found[1].1["args"], "run -p app --bin tool");
         assert_eq!(found[3].1["args"], "test -p core");
         assert_eq!(found[0].1[CWD], "", "the project root");
+    }
+
+    #[test]
+    fn test_runs_report_json_and_rerun_failed_runs_just_those() {
+        let cargo = config_type(None);
+        let v = Values::from([
+            ("command".to_string(), "cargo".to_string()),
+            (
+                "args".to_string(),
+                "test -p app -- tests::adds --exact".to_string(),
+            ),
+        ]);
+        let run = (cargo.command)(Path::new("/p"), &v).unwrap();
+        assert_eq!(
+            run.args,
+            [
+                "test",
+                "-p",
+                "app",
+                "--",
+                "tests::adds",
+                "--exact",
+                "-Z",
+                "unstable-options",
+                "--format",
+                "json",
+                "--report-time",
+                "--show-output"
+            ]
+        );
+        assert_eq!(run.env, [("RUSTC_BOOTSTRAP".to_string(), "1".to_string())]);
+        assert!((cargo.tests.unwrap())(&v).is_some());
+        let r = Values::from([("args".to_string(), "run --bin app".to_string())]);
+        assert!(
+            (cargo.tests.unwrap())(&r).is_none(),
+            "a run isn't a test run"
+        );
+        assert!((cargo.command)(Path::new("/p"), &r).unwrap().env.is_empty());
+        let failed = (cargo.for_tests.unwrap())(&v, &["a::one".into(), "b::two".into()]);
+        assert_eq!(failed["args"], "test -p app -- a::one b::two --exact");
+    }
+
+    #[test]
+    fn libtest_json_and_plain_lines_become_events() {
+        let mut p = Libtest;
+        let ev = |p: &mut Libtest, l: &str| p.line(l);
+        assert_eq!(
+            ev(
+                &mut p,
+                r#"{ "type": "suite", "event": "started", "test_count": 2 }"#
+            ),
+            Some(vec![TestEvent::SuiteStarted(2)])
+        );
+        assert_eq!(
+            ev(
+                &mut p,
+                r#"{ "type": "test", "event": "started", "name": "a::b" }"#
+            ),
+            Some(vec![TestEvent::Started("a::b".into())])
+        );
+        assert_eq!(
+            ev(
+                &mut p,
+                r#"{ "type": "test", "name": "a::b", "event": "failed", "exec_time": 0.002, "stdout": "boom\n" }"#
+            ),
+            Some(vec![TestEvent::Failed {
+                name: "a::b".into(),
+                secs: Some(0.002),
+                output: "boom\n".into()
+            }])
+        );
+        assert_eq!(
+            ev(&mut p, r#"{ "type": "suite", "event": "ok", "passed": 1 }"#),
+            Some(vec![])
+        );
+        assert_eq!(
+            ev(&mut p, "test x::y ... ignored, slow"),
+            Some(vec![TestEvent::Ignored("x::y".into())])
+        );
+        assert_eq!(
+            ev(&mut p, "   Compiling app v0.1.0"),
+            None,
+            "not the tool's: output"
+        );
+    }
+
+    #[test]
+    fn a_tests_name_is_its_module_path() {
+        let dir = package_dir(true);
+        let t = |kind| Runnable { line: 0, kind };
+        let file = dir.join("src/routes/mod.rs");
+        assert_eq!(
+            test_name(
+                &file,
+                &t(RunnableKind::Test {
+                    path: vec!["tests".into(), "adds".into()]
+                })
+            ),
+            Some("routes::tests::adds".into())
+        );
+        assert_eq!(
+            test_name(
+                &file,
+                &t(RunnableKind::TestGroup {
+                    path: vec!["tests".into()]
+                })
+            ),
+            Some("routes::tests".into())
+        );
+        assert_eq!(test_name(&file, &t(RunnableKind::Main)), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The Rust language's runnables, as Cargo runs them.

@@ -69,6 +69,17 @@ icon!(general_search, "generalSearch.svg");
 icon!(general_scroll_down, "generalScrollDown.svg");
 icon!(general_delete, "generalDelete.svg");
 icon!(general_settings, "generalSettings.svg");
+icon!(test_passed, "testPassed.svg");
+icon!(test_failed, "testFailed.svg");
+icon!(test_error, "testError.svg");
+icon!(test_ignored, "testIgnored.svg");
+icon!(test_not_run, "testNotRunYet.svg");
+icon!(test_terminated, "testTerminated.svg");
+icon!(run_restart_failed, "runRestartFailedTests.svg");
+icon!(general_expand_all, "generalExpandAll.svg");
+icon!(general_collapse_all, "generalCollapseAll.svg");
+icon!(gutter_run_success, "gutterRunSuccess.svg");
+icon!(gutter_run_error, "gutterRunError.svg");
 // The debugger (D-167): its tool window and toolbar.
 icon!(tool_window_debug, "toolWindowDebug.svg");
 icon!(run_run, "runRun.svg");

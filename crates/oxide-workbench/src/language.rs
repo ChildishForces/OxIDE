@@ -322,18 +322,19 @@ pub fn run_markers(
                 find(file, text)
                     .into_iter()
                     .filter_map(|run| {
-                        let (kind, (name, values)) = types.iter().find_map(|t| {
+                        let (t, (name, values)) = types.iter().find_map(|t| {
                             let (l, make) = t.runnables.as_ref()?;
                             (*l == language)
                                 .then(|| make(file, &run))
                                 .flatten()
-                                .map(|m| (t.id, m))
+                                .map(|m| (t, m))
                         })?;
                         Some(RunMarker {
                             line: run.line,
-                            kind: kind.to_string(),
+                            kind: t.id.to_string(),
                             name,
                             values,
+                            test: t.test_id.and_then(|f| f(file, &run)),
                         })
                     })
                     .collect()

@@ -26,6 +26,8 @@ pub struct IconBar {
     bounds: Rect,
     /// Buttons that start a new group (after a separator).
     group_starts: Vec<usize>,
+    /// Toggle buttons that are on (drawn pressed), by index.
+    on: Vec<bool>,
 }
 
 impl IconBar {
@@ -36,7 +38,21 @@ impl IconBar {
             on_click: None,
             bounds: Rect::default(),
             group_starts: Vec::new(),
+            on: Vec::new(),
         }
+    }
+
+    /// Show button `i` as a toggle that's on or off (pressed when on);
+    /// returns its rect if that changed (repaint it).
+    pub fn set_on(&mut self, i: usize, on: bool) -> Option<Rect> {
+        if self.on.len() <= i {
+            self.on.resize(i + 1, false);
+        }
+        if self.on[i] == on {
+            return None;
+        }
+        self.on[i] = on;
+        Some(self.rect(self.bounds, i))
     }
 
     /// Split the buttons into groups of these sizes (IntelliJ's toolbar
@@ -119,7 +135,10 @@ impl Widget for IconBar {
         self.bounds = b;
         for (i, (icon, _, enabled)) in self.buttons.iter().enumerate() {
             let r = self.rect(b, i);
-            if *enabled && self.hover == Some(i) {
+            if self.on.get(i).copied().unwrap_or(false) {
+                cx.scene
+                    .quad(Quad::fill(r, Color::rgba(1.0, 1.0, 1.0, 0.14)).rounded(4.0));
+            } else if *enabled && self.hover == Some(i) {
                 cx.scene
                     .quad(Quad::fill(r, Color::rgba(1.0, 1.0, 1.0, 0.08)).rounded(4.0));
             }

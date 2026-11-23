@@ -98,6 +98,9 @@ pub struct RunMarker {
     pub kind: String,
     pub name: String,
     pub values: crate::run_configs::Values,
+    /// The test (or module of tests) it runs, as the test runner names it
+    /// (D-185): its result marks the ▶.
+    pub test: Option<String>,
 }
 
 /// How to debug something (D-167): what to build first, then how to launch

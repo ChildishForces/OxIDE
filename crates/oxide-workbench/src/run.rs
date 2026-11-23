@@ -27,9 +27,14 @@ use oxide_terminal::LinkTarget;
 use winit::keyboard::{Key, ModifiersState};
 
 use crate::console::{Chunk, ConsoleDoc, ConsoleStyles, Kind, Program};
+use crate::test_runner::{
+    Status, TestEvent, TestFormat, TestOutput, TestTree, TestTreeView, TreeAsk,
+};
 use oxide_ui::Waker;
 use oxide_ui::kit::taffy::{Dimension, FlexDirection, LengthPercentageAuto, Style};
-use oxide_ui::kit::widgets::{IconBar, Panel, Popup, TabBar, TabItem, TextField};
+use oxide_ui::kit::widgets::{
+    IconBar, Label, Panel, Popup, TabBar, TabItem, TextField, scroll_view,
+};
 use oxide_ui::kit::{
     AccessCx, Action, EventCx, OverlayOptions, Placement, Widget, WidgetId, WidgetTree, actions,
 };
@@ -62,6 +67,96 @@ struct RunTab {
     input: Rc<RefCell<Vec<Typed>>>,
     /// The current find match (chars), to go on from.
     found: Option<std::ops::Range<usize>>,
+    /// How its test output reads (a test run), and the test run.
+    format: Option<TestFormat>,
+    tests: Option<TestRun>,
+}
+
+/// A tab's test run (D-185): the tree, its reader, and the widgets
+/// showing them.
+struct TestRun {
+    tree: Rc<RefCell<TestTree>>,
+    reader: Box<dyn TestOutput>,
+    /// Standard output not yet a whole line.
+    partial: String,
+    view: WidgetId,
+    toggles: WidgetId,
+    status: WidgetId,
+    progress: WidgetId,
+    asks: Rc<RefCell<Vec<TreeAsk>>>,
+    toggle_clicks: Rc<RefCell<Vec<usize>>>,
+    /// The node the output shows (the root: everything), its own console
+    /// (another read-only editor) and document.
+    shown: usize,
+    node_editor: WidgetId,
+    node_doc: Rc<RefCell<ConsoleDoc>>,
+    /// What the widgets last showed.
+    seen: (u64, bool, bool, usize),
+}
+
+/// The progress strip under the status: done of total, red once a test
+/// fails.
+struct Progress {
+    done: f32,
+    failed: bool,
+}
+
+impl Widget for Progress {
+    fn style(&self) -> Style {
+        Style {
+            flex_shrink: 0.0,
+            size: oxide_ui::kit::taffy::Size {
+                width: Dimension::percent(1.0),
+                height: Dimension::length(2.0),
+            },
+            ..Default::default()
+        }
+    }
+
+    fn draw(&mut self, cx: &mut oxide_ui::kit::DrawCx) {
+        let b = cx.bounds();
+        let color = if self.failed {
+            oxide_render::Color::hex(0xdb5c5c)
+        } else {
+            oxide_render::Color::hex(0x57965c)
+        };
+        let w = (b.w * self.done.clamp(0.0, 1.0)).round();
+        cx.scene.quad(oxide_render::Quad::fill(
+            oxide_render::Rect::new(b.x, b.y, w, b.h),
+            color,
+        ));
+    }
+
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::ProgressIndicator);
+        cx.node.set_numeric_value(self.done as f64);
+    }
+
+    oxide_ui::impl_as_any!();
+}
+
+/// Tests' latest results by name (the gutter's marks).
+pub type Results = Rc<std::collections::HashMap<String, Status>>;
+
+/// What a test's menu (a right-click in the tree) does.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TestMenu {
+    Run(usize, Vec<String>, String),
+    Debug(usize, Vec<String>, String),
+    GoTo(String),
+}
+
+/// Run or debug some of a configuration's tests (D-185).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunTests {
+    /// The configuration they're from.
+    pub config: String,
+    pub tests: Vec<String>,
+    /// What to call a new configuration for them (a test's, a module's).
+    pub label: String,
+    pub debug: bool,
+    /// In the same tab (Rerun Failed Tests), not as a new configuration.
+    pub same_tab: bool,
 }
 
 /// What was typed into a console.
@@ -154,12 +249,18 @@ pub struct Outcome {
     pub debug: Option<String>,
     /// Open Edit Configurations at this configuration (the toolbar's gear).
     pub edit: Option<String>,
+    /// Run or debug some tests (Rerun Failed, a test's menu), and go to a
+    /// test's (or module's) source (D-185).
+    pub run_tests: Option<RunTests>,
+    pub goto_test: Option<String>,
 }
 
 /// The toolbar's buttons, in order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tool {
     Rerun,
+    /// Rerun Failed Tests (a test run with failures).
+    RerunFailed,
     Debug,
     Stop,
     Find,
@@ -170,8 +271,9 @@ enum Tool {
 }
 
 /// In IntelliJ's groups: the run's, the output's, the configuration's.
-const TOOLS: [Tool; 7] = [
+const TOOLS: [Tool; 8] = [
     Tool::Rerun,
+    Tool::RerunFailed,
     Tool::Debug,
     Tool::Stop,
     Tool::Find,
@@ -179,7 +281,7 @@ const TOOLS: [Tool; 7] = [
     Tool::Clear,
     Tool::Edit,
 ];
-const TOOL_GROUPS: [usize; 3] = [3, 3, 1];
+const TOOL_GROUPS: [usize; 3] = [4, 3, 1];
 
 /// What the find field asks.
 enum FindRequest {
@@ -252,8 +354,16 @@ pub struct Run {
     handle: Rc<RefCell<Option<WorkbenchHandle>>>,
     tabs: Vec<RunTab>,
     selected: Option<usize>,
-    /// Asked to start, waiting for the next `sync` (it needs the waker).
-    pending: Vec<RunConfig>,
+    /// Asked to start, waiting for the next `sync` (it needs the waker),
+    /// with how its test output reads.
+    pending: Vec<(RunConfig, Option<TestFormat>)>,
+    /// The test trees' toggles (all runs'), a test's menu, and a count of
+    /// test results' changes (the gutter's marks follow it).
+    hide_passed: bool,
+    hide_ignored: bool,
+    menu: crate::status::Choices<TestMenu>,
+    pub results_version: u64,
+    results_cache: RefCell<Option<(u64, Results)>>,
     /// The last configuration run (⌃R).
     pub last: Option<RunConfig>,
     shown_running: Vec<bool>,
@@ -337,6 +447,10 @@ impl Run {
                     bar_row,
                     IconBar::new(vec![
                         (oxide_ui::icons::run_rerun().clone(), "Rerun  ⌘R".into()),
+                        (
+                            oxide_ui::icons::run_restart_failed().clone(),
+                            "Rerun Failed Tests".into(),
+                        ),
                         (oxide_ui::icons::run_debug().clone(), "Debug".into()),
                         (oxide_ui::icons::run_stop().clone(), "Stop  ⌘F2".into()),
                         (oxide_ui::icons::general_search().clone(), "Find  ⌘F".into()),
@@ -391,21 +505,49 @@ impl Run {
         }
     }
 
-    /// Run `config` on the next `sync`.
-    pub fn start(&mut self, config: RunConfig) {
+    /// Run `config` on the next `sync`; `tests`: it runs tests, read so.
+    pub fn start(&mut self, config: RunConfig, tests: Option<TestFormat>) {
         self.last = Some(config.clone());
-        self.pending.push(config);
+        self.pending.push((config, tests));
     }
 
     /// ⌘R in the Run window: the shown tab's configuration again.
     pub fn rerun_current(&mut self) {
-        if let Some(c) = self
+        if let Some((c, f)) = self
             .selected
             .and_then(|i| self.tabs.get(i))
-            .map(|t| t.config.clone())
+            .map(|t| (t.config.clone(), t.format))
         {
-            self.start(c);
+            self.start(c, f);
         }
+    }
+
+    /// Every test's latest result, by name (the gutter's marks): later
+    /// tabs' over earlier ones', and earlier runs' kept.
+    pub fn test_results(&self) -> Results {
+        if let Some((v, r)) = &*self.results_cache.borrow()
+            && *v == self.results_version
+        {
+            return r.clone();
+        }
+        // Earlier results stay until a test runs again (a rerun's tab
+        // replaces the tree it came from).
+        let mut out: std::collections::HashMap<String, Status> = self
+            .results_cache
+            .borrow()
+            .as_ref()
+            .map(|(_, r)| (**r).clone())
+            .unwrap_or_default();
+        for t in self.tabs.iter().filter_map(|t| t.tests.as_ref()) {
+            for (name, st) in t.tree.borrow().statuses() {
+                if matches!(st, Status::Passed | Status::Failed) {
+                    out.insert(name.to_string(), st);
+                }
+            }
+        }
+        let out = Rc::new(out);
+        *self.results_cache.borrow_mut() = Some((self.results_version, out.clone()));
+        out
     }
 
     /// ⌘F2: interrupt the shown tab's process (⌃C), else any running one.
@@ -457,7 +599,7 @@ impl Run {
             return out;
         };
         if let Some(w) = waker {
-            for config in std::mem::take(&mut self.pending) {
+            for (config, format) in std::mem::take(&mut self.pending) {
                 let w = w.clone();
                 let wake = Arc::new(move || w.wake());
                 let program = match Program::spawn(&config, wake) {
@@ -476,17 +618,21 @@ impl Run {
                 );
                 let styles = Rc::new(ConsoleStyles::new(doc.clone(), config.cwd.clone()));
                 let input: Rc<RefCell<Vec<Typed>>> = Rc::default();
-                let view = ConsoleKeys {
+                let keys = ConsoleKeys {
                     typed: input.clone(),
                 };
-                let view = tree.add_child(deck, view);
-                let mut e = EditorView::new("", None, Box::new(|_| Vec::new()))
-                    .plain("")
-                    .read_only()
-                    .no_scroll_past_end();
-                e.set_minimap(false);
-                e.set_line_styles(styles.clone());
-                let editor = tree.add_child(view, e);
+                // A test run: the tree beside the output (IntelliJ's).
+                let (view, editor, tests) = match format {
+                    Some(f) => {
+                        let (view, editor, run) = test_layout(tree, deck, keys, f, styles.clone());
+                        (view, editor, Some(run))
+                    }
+                    None => {
+                        let view = tree.add_child(deck, keys);
+                        let editor = console_editor(tree, view, styles.clone());
+                        (view, editor, None)
+                    }
+                };
                 let tab = RunTab {
                     view,
                     editor,
@@ -496,6 +642,8 @@ impl Run {
                     styles,
                     input,
                     found: None,
+                    format,
+                    tests,
                 };
                 // Running again reuses the configuration's tab (dropping
                 // the old program stops it).
@@ -542,9 +690,10 @@ impl Run {
                 TabRequest::Close(_) => {}
             }
         }
-        // Typing, output, processes that ended, link clicks.
+        // Typing, output, processes that ended, link clicks, test trees.
         let handle = self.handle.borrow().clone();
-        for t in &mut self.tabs {
+        let mut menus = Vec::new();
+        for t in self.tabs.iter_mut() {
             let typed: Vec<Typed> = t.input.borrow_mut().drain(..).collect();
             for k in typed {
                 let mut doc = t.doc.borrow_mut();
@@ -565,9 +714,28 @@ impl Run {
             for c in t.program.poll() {
                 let mut doc = t.doc.borrow_mut();
                 match c {
+                    // A test run's output goes through its reader: its
+                    // events fill the tree, the rest shows as output.
+                    Chunk::Out(b) if t.tests.is_some() => {
+                        let run = t.tests.as_mut().expect("a test run");
+                        run.partial.push_str(&String::from_utf8_lossy(&b));
+                        while let Some(nl) = run.partial.find('\n') {
+                            let line: String = run.partial.drain(..=nl).collect();
+                            test_line(run, &mut doc, &line);
+                        }
+                        self.results_version += 1;
+                    }
                     Chunk::Out(b) => doc.write_bytes(&b, Kind::Out),
                     Chunk::Err(b) => doc.write_bytes(&b, Kind::Err),
                     Chunk::Exit(code) => {
+                        if let Some(run) = t.tests.as_mut() {
+                            let rest = std::mem::take(&mut run.partial);
+                            if !rest.is_empty() {
+                                test_line(run, &mut doc, &rest);
+                            }
+                            run.tree.borrow_mut().finish();
+                            self.results_version += 1;
+                        }
                         let line = match code {
                             Some(code) => format!("Process finished with exit code {code}"),
                             None => "Process finished (stopped)".to_string(),
@@ -579,7 +747,36 @@ impl Run {
                     }
                 }
             }
-            show_changes(tree, t);
+            show_changes(tree, t.editor, &t.doc);
+            if let Some(run) = t.tests.as_mut() {
+                let ask = sync_tests(tree, run, t.editor, (self.hide_passed, self.hide_ignored));
+                match ask {
+                    Some(TestAsk::Toggles(i)) => match i {
+                        0 => self.hide_passed = !self.hide_passed,
+                        1 => self.hide_ignored = !self.hide_ignored,
+                        _ => run.tree.borrow_mut().set_all_expanded(i == 2),
+                    },
+                    Some(TestAsk::Open(name)) => out.goto_test = Some(name),
+                    Some(TestAsk::Menu(node, pos)) => {
+                        let tree_ = run.tree.borrow();
+                        let n = &tree_.nodes[node];
+                        let tests: Vec<String> = tree_
+                            .tests_under(node)
+                            .into_iter()
+                            .map(|i| tree_.nodes[i].full.clone())
+                            .collect();
+                        let label = if node == 0 {
+                            t.config.name.clone()
+                        } else {
+                            n.label.clone()
+                        };
+                        let full = n.full.clone();
+                        drop(tree_);
+                        menus.push((pos, tests, label, full));
+                    }
+                    None => {}
+                }
+            }
             // A click on a link opens it.
             let clicks = tree
                 .get_mut_quiet::<EditorView>(t.editor)
@@ -614,6 +811,56 @@ impl Run {
                 }
             }
         }
+        // A test's menu: Run, Debug, Go to Source.
+        if let Some((pos, tests, label, full)) = menus.pop()
+            && let Some(tab) = self.selected
+        {
+            let item =
+                |title: String, icon: &oxide_render::Icon| oxide_ui::kit::widgets::PopupItem {
+                    label: title,
+                    icon: Some(icon.clone()),
+                    ..Default::default()
+                };
+            let rows = vec![
+                (
+                    item(format!("Run '{label}'"), oxide_ui::icons::run_run()),
+                    TestMenu::Run(tab, tests.clone(), label.clone()),
+                ),
+                (
+                    item(format!("Debug '{label}'"), oxide_ui::icons::run_debug()),
+                    TestMenu::Debug(tab, tests, label),
+                ),
+                (
+                    oxide_ui::kit::widgets::PopupItem {
+                        label: "Go to Source".into(),
+                        ..Default::default()
+                    },
+                    TestMenu::GoTo(full),
+                ),
+            ];
+            let anchor = oxide_render::Rect::new(pos.0, pos.1, 1.0, 1.0);
+            self.menu
+                .show_items(tree, anchor, rows, Some(0), Placement::Below);
+        }
+        if let Some(choice) = self.menu.chosen(tree) {
+            let (debug, tab, tests, label) = match choice {
+                TestMenu::Run(tab, tests, label) => (false, tab, tests, label),
+                TestMenu::Debug(tab, tests, label) => (true, tab, tests, label),
+                TestMenu::GoTo(name) => {
+                    out.goto_test = Some(name);
+                    (false, usize::MAX, Vec::new(), String::new())
+                }
+            };
+            if let Some(t) = self.tabs.get(tab) {
+                out.run_tests = Some(RunTests {
+                    config: t.config.name.clone(),
+                    tests,
+                    label,
+                    debug,
+                    same_tab: false,
+                });
+            }
+        }
         if self.running_now(tree) != self.shown_running {
             self.refresh(tree, bar);
         }
@@ -637,6 +884,22 @@ impl Run {
             let Some(v) = view else { continue };
             match TOOLS.get(i) {
                 Some(Tool::Rerun) => self.rerun_current(),
+                Some(Tool::RerunFailed) => {
+                    if let Some(t) = self.selected.and_then(|i| self.tabs.get(i))
+                        && let Some(run) = &t.tests
+                    {
+                        let failed = run.tree.borrow().failed();
+                        if !failed.is_empty() {
+                            out.run_tests = Some(RunTests {
+                                config: t.config.name.clone(),
+                                tests: failed,
+                                label: t.config.name.clone(),
+                                debug: false,
+                                same_tab: true,
+                            });
+                        }
+                    }
+                }
                 Some(Tool::Edit) => {
                     out.edit = self
                         .selected
@@ -662,7 +925,7 @@ impl Run {
                     if let Some(t) = self.selected.and_then(|i| self.tabs.get_mut(i)) {
                         t.doc.borrow_mut().clear();
                         t.found = None;
-                        show_changes(tree, t);
+                        show_changes(tree, t.editor, &t.doc);
                     }
                     let _ = v;
                 }
@@ -711,9 +974,21 @@ impl Run {
             .selected
             .and_then(|i| self.tabs.get(i))
             .is_some_and(|t| !t.program.exited);
+        let failures = self
+            .selected
+            .and_then(|i| self.tabs.get(i))
+            .and_then(|t| t.tests.as_ref())
+            .is_some_and(|r| !r.tree.borrow().failed().is_empty());
         let enabled: Vec<bool> = TOOLS
             .iter()
-            .map(|t| view.is_some() && (*t != Tool::Stop || running))
+            .map(|t| {
+                view.is_some()
+                    && match t {
+                        Tool::Stop => running,
+                        Tool::RerunFailed => failures && !running,
+                        _ => true,
+                    }
+            })
             .collect();
         if enabled != self.shown_tools {
             self.shown_tools = enabled.clone();
@@ -807,12 +1082,12 @@ impl Run {
 /// Bring a console's editor up to its document: lines dropped from the
 /// front go, the changed lines and all after are replaced. A view at the
 /// end stays at the end (it follows the output); one scrolled up stays.
-fn show_changes(tree: &mut WidgetTree, t: &mut RunTab) {
-    let Some((dropped, from)) = t.doc.borrow_mut().take_change() else {
+fn show_changes(tree: &mut WidgetTree, editor: WidgetId, doc: &Rc<RefCell<ConsoleDoc>>) {
+    let Some((dropped, from)) = doc.borrow_mut().take_change() else {
         return;
     };
-    let h = tree.frame(t.editor).h;
-    let Some(e) = tree.get_mut_quiet::<EditorView>(t.editor) else {
+    let h = tree.frame(editor).h;
+    let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
         return;
     };
     let lh = e.line_height();
@@ -828,7 +1103,7 @@ fn show_changes(tree: &mut WidgetTree, t: &mut RunTab) {
         };
         rects.extend(e.apply_edits_keeping_caret(vec![(0..end, String::new())]));
     }
-    let doc = t.doc.borrow();
+    let doc = doc.borrow();
     let from = from.min(e.buffer.line_count().saturating_sub(1));
     let start = e.buffer.line_col_to_char(from, 0);
     let len = e.buffer.len_chars();
@@ -836,7 +1111,7 @@ fn show_changes(tree: &mut WidgetTree, t: &mut RunTab) {
     e.buffer.mark_saved();
     if follow {
         e.set_scroll_y(bottom(e));
-        rects.push(tree.frame(t.editor));
+        rects.push(tree.frame(editor));
     }
     for r in rects {
         tree.invalidate(r);
@@ -890,4 +1165,317 @@ fn find(tree: &mut WidgetTree, t: &mut RunTab, text: &str, older: bool) {
     e.buffer.set_caret(start + n, true);
     let f = tree.frame(t.editor);
     tree.invalidate(f);
+}
+
+/// A console's read-only editor over `styles`' document.
+fn console_editor(
+    tree: &mut WidgetTree,
+    parent: WidgetId,
+    styles: Rc<dyn oxide_editor::LineStyles>,
+) -> WidgetId {
+    let mut e = EditorView::new("", None, Box::new(|_| Vec::new()))
+        .plain("")
+        .read_only()
+        .no_scroll_past_end();
+    e.set_minimap(false);
+    e.set_line_styles(styles);
+    tree.add_child(parent, e)
+}
+
+fn fill(dir: FlexDirection) -> Style {
+    Style {
+        flex_direction: dir,
+        flex_grow: 1.0,
+        min_size: oxide_ui::kit::taffy::Size {
+            width: LengthPercentageAuto::length(0.0),
+            height: LengthPercentageAuto::length(0.0),
+        },
+        ..Default::default()
+    }
+}
+
+/// A test run's tab (D-185): the tree under its toggles on the left; on
+/// the right the status, a progress strip, and the output (the run's, or
+/// the selected test's). Returns the tab's view, its output editor and the
+/// test run.
+fn test_layout(
+    tree: &mut WidgetTree,
+    deck: WidgetId,
+    keys: ConsoleKeys,
+    format: TestFormat,
+    styles: Rc<ConsoleStyles>,
+) -> (WidgetId, WidgetId, TestRun) {
+    let view = tree.add_child(deck, Panel::new(fill(FlexDirection::Row)));
+    let pad = |v: f32| oxide_ui::kit::taffy::LengthPercentage::length(v);
+    let hairline = |tree: &mut WidgetTree, parent: WidgetId, vertical: bool| {
+        let (w, h) = if vertical {
+            (Dimension::length(1.0), Dimension::auto())
+        } else {
+            (Dimension::percent(1.0), Dimension::length(1.0))
+        };
+        tree.add_child(
+            parent,
+            Panel::new(Style {
+                flex_shrink: 0.0,
+                size: oxide_ui::kit::taffy::Size {
+                    width: w,
+                    height: h,
+                },
+                ..Default::default()
+            })
+            .background(oxide_ui::theme::SHELL),
+        );
+    };
+    // The tree, under its toggles.
+    let left = tree.add_child(
+        view,
+        Panel::new(Style {
+            flex_direction: FlexDirection::Column,
+            flex_shrink: 0.0,
+            size: oxide_ui::kit::taffy::Size {
+                width: Dimension::length(340.0),
+                height: Dimension::auto(),
+            },
+            ..Default::default()
+        }),
+    );
+    let toggle_row = tree.add_child(
+        left,
+        Panel::new(Style {
+            flex_shrink: 0.0,
+            padding: oxide_ui::kit::taffy::Rect {
+                left: pad(2.0),
+                right: pad(2.0),
+                top: pad(0.0),
+                bottom: pad(4.0),
+            },
+            ..Default::default()
+        }),
+    );
+    let toggle_clicks: Rc<RefCell<Vec<usize>>> = Rc::default();
+    let tc = toggle_clicks.clone();
+    let toggles = tree.add_child(
+        toggle_row,
+        IconBar::new(vec![
+            (oxide_ui::icons::test_passed().clone(), "Show Passed".into()),
+            (
+                oxide_ui::icons::test_ignored().clone(),
+                "Show Ignored".into(),
+            ),
+            (
+                oxide_ui::icons::general_expand_all().clone(),
+                "Expand All".into(),
+            ),
+            (
+                oxide_ui::icons::general_collapse_all().clone(),
+                "Collapse All".into(),
+            ),
+        ])
+        .groups(&[2, 2])
+        .on_click(move |_, i| tc.borrow_mut().push(i)),
+    );
+    let (_, doc) = scroll_view(tree, left, fill(FlexDirection::Column));
+    let test_tree: Rc<RefCell<TestTree>> = Rc::default();
+    let asks: Rc<RefCell<Vec<TreeAsk>>> = Rc::default();
+    let tv = tree.add_child(doc, TestTreeView::new(test_tree.clone(), asks.clone()));
+    hairline(tree, view, true);
+    // The status, the progress strip, the output.
+    let right = tree.add_child(view, Panel::new(fill(FlexDirection::Column)));
+    let status_row = tree.add_child(
+        right,
+        Panel::new(Style {
+            flex_shrink: 0.0,
+            padding: oxide_ui::kit::taffy::Rect {
+                left: pad(8.0),
+                right: pad(8.0),
+                top: pad(0.0),
+                bottom: pad(4.0),
+            },
+            ..Default::default()
+        }),
+    );
+    let status = tree.add_child(
+        status_row,
+        Label::new("Running tests…").color(oxide_ui::theme::UI_TEXT),
+    );
+    let progress = tree.add_child(
+        right,
+        Progress {
+            done: 0.0,
+            failed: false,
+        },
+    );
+    let console_box = tree.add_child(right, keys);
+    let editor = console_editor(tree, console_box, styles.clone());
+    let node_doc: Rc<RefCell<ConsoleDoc>> = Rc::default();
+    let node_styles = Rc::new(ConsoleStyles::new(node_doc.clone(), styles.cwd.clone()));
+    let node_editor = console_editor(tree, console_box, node_styles);
+    tree.set_hidden(node_editor, true);
+    let run = TestRun {
+        tree: test_tree,
+        reader: format(),
+        partial: String::new(),
+        view: tv,
+        toggles,
+        status,
+        progress,
+        asks,
+        toggle_clicks,
+        shown: 0,
+        node_editor,
+        node_doc,
+        seen: (u64::MAX, false, false, usize::MAX),
+    };
+    (view, editor, run)
+}
+
+/// A node's output, as its own console shows it: each test under it, its
+/// name (when more than one) then what it printed (red when it failed).
+fn node_output(tree: &TestTree, node: usize, doc: &mut ConsoleDoc) {
+    doc.clear();
+    let tests = tree.tests_under(node);
+    let many = tests.len() > 1;
+    for i in tests {
+        let n = &tree.nodes[i];
+        if many {
+            doc.write(&format!("{}\n", n.full), Kind::Command);
+        }
+        let kind = if n.status == Status::Failed {
+            Kind::Err
+        } else {
+            Kind::Out
+        };
+        if n.output.is_empty() {
+            let note = match n.status {
+                Status::Passed => "Passed",
+                Status::Failed => "Failed",
+                Status::Ignored => "Ignored",
+                Status::Running => "Running…",
+                Status::NotRun => "Not run",
+                Status::Terminated => "Terminated",
+            };
+            doc.write(&format!("{note}\n"), Kind::System);
+        } else {
+            doc.write_bytes(n.output.as_bytes(), kind);
+            if !n.output.ends_with('\n') {
+                doc.write("\n", kind);
+            }
+        }
+    }
+}
+
+/// What a test run's widgets asked for this frame.
+enum TestAsk {
+    /// A toggle: Show Passed, Show Ignored, Expand All, Collapse All.
+    Toggles(usize),
+    /// Go to this test's (or module's) source.
+    Open(String),
+    /// A node's menu, at this point.
+    Menu(usize, (f32, f32)),
+}
+
+/// A line of a test run's standard output: its events into the tree (and
+/// a finished test's output into the run's output, red when it failed), or
+/// the line itself into the output.
+fn test_line(run: &mut TestRun, doc: &mut ConsoleDoc, line: &str) {
+    match run.reader.line(line.trim_end_matches(['\n', '\r'])) {
+        Some(events) => {
+            for e in events {
+                match &e {
+                    TestEvent::Passed { output, .. } if !output.is_empty() => {
+                        doc.write_bytes(output.as_bytes(), Kind::Out)
+                    }
+                    TestEvent::Failed { output, .. } if !output.is_empty() => {
+                        doc.write_bytes(output.as_bytes(), Kind::Err)
+                    }
+                    _ => {}
+                }
+                run.tree.borrow_mut().event(e);
+            }
+        }
+        None => doc.write_bytes(line.as_bytes(), Kind::Out),
+    }
+}
+
+/// Keep a test run's widgets current: the tree's rows, the toggles, the
+/// status and progress, which console shows (the run's, or the selected
+/// node's); and take the tree's and toggles' requests.
+fn sync_tests(
+    tree: &mut WidgetTree,
+    run: &mut TestRun,
+    editor: WidgetId,
+    (hide_passed, hide_ignored): (bool, bool),
+) -> Option<TestAsk> {
+    let mut ask = run
+        .toggle_clicks
+        .borrow_mut()
+        .drain(..)
+        .next_back()
+        .map(TestAsk::Toggles);
+    let asks: Vec<TreeAsk> = run.asks.borrow_mut().drain(..).collect();
+    for a in asks {
+        match a {
+            TreeAsk::Select(i) => run.shown = i,
+            TreeAsk::Toggle(i) => run.tree.borrow_mut().toggle(i),
+            TreeAsk::Open(i) => {
+                ask = Some(TestAsk::Open(run.tree.borrow().nodes[i].full.clone()));
+            }
+            TreeAsk::Menu(i, pos) => ask = Some(TestAsk::Menu(i, pos)),
+        }
+    }
+    let changes = run.tree.borrow().changes;
+    let now = (changes, hide_passed, hide_ignored, run.shown);
+    if now == run.seen {
+        return ask;
+    }
+    let shown_changed = now.3 != run.seen.3;
+    run.seen = now;
+    let t = run.tree.borrow();
+    // The rows (the selection kept on its node).
+    let rows = t.rows(!hide_passed, !hide_ignored);
+    if let Some(v) = tree.get_mut::<TestTreeView>(run.view) {
+        let node = v.rows.get(v.selected).map(|r| r.0);
+        v.selected = node
+            .and_then(|n| rows.iter().position(|r| r.0 == n))
+            .unwrap_or(0);
+        v.rows = rows;
+    }
+    // The toggles: Show Passed and Show Ignored pressed while on.
+    if let Some(b) = tree.get_mut_quiet::<IconBar>(run.toggles) {
+        let rects: Vec<_> = [(0, !hide_passed), (1, !hide_ignored)]
+            .into_iter()
+            .filter_map(|(i, on)| b.set_on(i, on))
+            .collect();
+        for r in rects {
+            tree.invalidate(r);
+        }
+    }
+    // The status and progress.
+    let c = t.counts();
+    if let Some(l) = tree.get_mut::<Label>(run.status) {
+        l.set_text(t.summary());
+    }
+    if let Some(p) = tree.get_mut::<Progress>(run.progress) {
+        p.done = if c.total == 0 {
+            if t.finished { 1.0 } else { 0.0 }
+        } else {
+            (c.passed + c.failed + c.ignored) as f32 / c.total as f32
+        };
+        p.failed = c.failed > 0;
+    }
+    // The output: the run's for the root, else the node's own.
+    let node = run.shown;
+    if node != 0 {
+        node_output(&t, node, &mut run.node_doc.borrow_mut());
+    }
+    drop(t);
+    if shown_changed {
+        tree.set_hidden(editor, node != 0);
+        tree.set_hidden(run.node_editor, node == 0);
+    }
+    if node != 0 {
+        show_changes(tree, run.node_editor, &run.node_doc);
+    }
+    tree.set_needs_layout();
+    ask
 }
