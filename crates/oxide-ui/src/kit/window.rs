@@ -970,7 +970,16 @@ impl<D: WindowDelegate> KitWindow<D> {
         let action = b.actions[b.next % b.actions.len()].clone();
         b.next += 1;
         let t = Instant::now();
-        let handled = self.perform_action(cx, &action);
+        // `scroll:<px>`: a trackpad's precise scroll at the window's
+        // centre, through the event path, instead of an action.
+        let handled = match action.as_str().strip_prefix("scroll:") {
+            Some(px) => {
+                let dy = px.parse().unwrap_or(10.0);
+                let at = (cx.size.0 / 2.0, cx.size.1 / 2.0);
+                self.tree.scroll(at, 0.0, dy, true)
+            }
+            None => self.perform_action(cx, &action),
+        };
         for a in self.tree.take_pending_actions() {
             self.perform_action(cx, &a);
         }

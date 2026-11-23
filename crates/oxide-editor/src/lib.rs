@@ -1291,7 +1291,9 @@ impl EditorView {
         let extra = (self.buffer.line_count() as f32 * MINI_LINE - self.bounds.h).max(0.0);
         let max = self.max_scroll_y();
         if max > 0.0 {
-            self.scroll_y.clamp(0.0, max) / max * extra
+            // Whole device pixels: at a fraction, its thin blocks land
+            // between pixel rows and shimmer as it scrolls (D-202).
+            self.snap(self.scroll_y.clamp(0.0, max) / max * extra)
         } else {
             0.0
         }

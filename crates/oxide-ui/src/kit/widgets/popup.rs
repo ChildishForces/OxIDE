@@ -36,25 +36,19 @@ pub fn draw_popup(scene: &mut oxide_render::Scene, b: Rect) {
 }
 
 /// A popup in a window of its own (ADR 0013), as IntelliJ's popup windows
-/// look: a hard near-black outer edge with a lighter 1 px highlight inside
-/// it (D-199), drawn to the window's edges; the system draws the shadow
-/// from this shape (D-201). Content goes 2 px in.
+/// look: 8 px corners and a lighter 1 px edge (D-202). macOS draws the
+/// dark outline round the window and its shadow from this shape (D-201).
+/// Content goes 1 px in.
 pub fn draw_framed_popup(scene: &mut oxide_render::Scene, b: Rect) {
-    // The outer edge, then the highlight just inside it.
     scene.quad(
         Quad::fill(b, theme::POPUP)
-            .rounded(RADIUS)
-            .border(1.0, Color::rgba(0.0, 0.0, 0.0, 0.9)),
-    );
-    scene.quad(
-        Quad::fill(
-            Rect::new(b.x + 1.0, b.y + 1.0, b.w - 2.0, b.h - 2.0),
-            Color::rgba(0.0, 0.0, 0.0, 0.0),
-        )
-        .rounded(RADIUS - 1.0)
-        .border(1.0, Color::hex(0x4e5157)),
+            .rounded(FRAMED_RADIUS)
+            .border(1.0, Color::hex(0x4e5157)),
     );
 }
+
+/// A popup window's corners: 2 px rounder than an in-window popup's.
+pub const FRAMED_RADIUS: f32 = RADIUS + 2.0;
 
 /// A rounded, bordered panel with a soft shadow, sized to its content.
 pub struct Popup {

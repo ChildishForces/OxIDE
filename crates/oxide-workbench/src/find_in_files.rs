@@ -246,12 +246,12 @@ impl Widget for FifBox {
         Style {
             flex_direction: FlexDirection::Column,
             flex_grow: 1.0,
-            // Inside its 2 px edge.
+            // Inside its 1 px edge.
             padding: oxide_ui::kit::taffy::Rect {
-                left: LengthPercentage::length(2.0),
-                right: LengthPercentage::length(2.0),
-                top: LengthPercentage::length(2.0),
-                bottom: LengthPercentage::length(2.0),
+                left: LengthPercentage::length(1.0),
+                right: LengthPercentage::length(1.0),
+                top: LengthPercentage::length(1.0),
+                bottom: LengthPercentage::length(1.0),
             },
             ..Default::default()
         }

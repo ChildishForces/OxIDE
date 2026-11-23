@@ -2569,6 +2569,21 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - Windows and Linux: no system shadow on a borderless window there, so popups have none on those platforms for now.
 - **Remembered frames:** frames saved since D-198 include the old margin, so the popup may open 28 px larger once.
 
+### D-202 · Popup windows: no drawn dark edge, 8 px corners; the minimap scrolls by whole pixels (user)
+- **Popup windows (Chris):** macOS draws a dark outline around a borderless window with a shadow, so ours doubled it. `draw_framed_popup` now draws only the lighter 1 px edge, on corners 2 px rounder than an in-window popup's (8 px, `FRAMED_RADIUS`); content is 1 px in.
+- **Minimap flicker (Chris):** the minimap scrolls in proportion to the editor, so its offset was fractional on most frames; its thin blocks (1.5 px tall, a 1 px gap) landed between device pixels and shimmered. Its offset is now snapped to whole device pixels, as the editor's scroll is.
+- **Scrolling a very large file (Chris: "pretty bad"):** measured with a new bench step, `OXIDE_BENCH_ACTIONS=scroll:24`, a trackpad's precise scroll through the event path. The editor draws only visible rows, and on this 1× display it held 120 Hz:
+
+  | File | Frames | CPU per frame (mean / p99) |
+  |---|---|---|
+  | 200,000-line Rust file, minimap on, Page Down | 2,997 in 25 s, 5 dropped | 2.0 / 2.4 ms |
+  | Same file, `scroll:24` | 2,398 in 20 s, 3 dropped | 1.0 / 1.3 ms |
+  | 20,000 lines of about 1,500 characters (30 MB), `scroll:24` | 1,408 in 12 s, 4 dropped | 1.8 / 2.5 ms |
+
+  The last run had one hitch of 224 ms: 168 ms in the workbench's per-frame work, apparently analysis results being applied. Not reproduced yet: Chris's own case (the file, a Retina display, wheel or trackpad).
+- **Typing in big files:** the widest line is recomputed over the whole file after every edit (`longest_line_chars`). Noticed, not changed yet.
+- **Verified:** the editor-spike verifier (154 steps, 0 differing pixels); a snapshot of the popup's new edge; fmt, clippy, all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
