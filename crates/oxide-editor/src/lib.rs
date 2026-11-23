@@ -3593,6 +3593,9 @@ impl EditorView {
                     Some((from, to)) => (x0.max(from), x1.min(to)),
                     None => (x0, x1),
                 };
+                // On device pixels, so the inward corners' fillets meet the
+                // rows exactly (D-246).
+                let (x0, x1) = ((x0 * s).round() / s, (x1 * s).round() / s);
                 (x1 > x0).then_some((i, x0, x1))
             })
             .collect()
@@ -4147,17 +4150,35 @@ impl Widget for EditorView {
             };
             for &(i, x0, x1) in sel_spans.get(&row).into_iter().flatten() {
                 let (above, below) = (near(row.checked_sub(1), i), near(Some(row + 1), i));
+                let color = if focused {
+                    theme::SELECTION
+                } else {
+                    theme::SELECTION_INACTIVE
+                };
+                let r = Rect::new(x0, y, x1 - x0, self.line_h);
                 fill_selection(
                     cx.scene,
-                    Rect::new(x0, y, x1 - x0, self.line_h),
+                    r,
                     selection_corners((x0, x1), above, below),
-                    if focused {
-                        theme::SELECTION
-                    } else {
-                        theme::SELECTION_INACTIVE
-                    },
+                    color,
                     s,
                 );
+                // Inward corners filleted too (D-246): a ring whose inner
+                // edge is the fillet's arc, clipped to the corner's square.
+                for (square, (cx_, cy), radius) in selection_fillets(r, above, below) {
+                    let ring = Rect::new(
+                        cx_ - 2.0 * radius,
+                        cy - 2.0 * radius,
+                        4.0 * radius,
+                        4.0 * radius,
+                    );
+                    cx.scene.quad(
+                        Quad::fill(ring, Color::TRANSPARENT)
+                            .rounded(2.0 * radius)
+                            .border(radius, color)
+                            .clip(square),
+                    );
+                }
             }
 
             // Text (with the IME preedit spliced in on the caret line).
@@ -5094,6 +5115,41 @@ fn selection_corners(
     [!start(above), !end(above), !start(below), !end(below)]
 }
 
+/// The fillets in a selection row's inward corners (D-246): where the row
+/// above or below runs on past this row's start or end, the square just
+/// outside the corner (in this row, against the neighbour), the centre of
+/// the arc that rounds it, and its radius (no wider than the neighbour runs
+/// on, nor half the row).
+fn selection_fillets(
+    r: Rect,
+    above: Option<(f32, f32)>,
+    below: Option<(f32, f32)>,
+) -> Vec<(Rect, (f32, f32), f32)> {
+    let (x0, x1) = (r.x, r.x + r.w);
+    let max = SELECTION_RADIUS.min(r.h / 2.0);
+    let mut out = Vec::new();
+    for (n, top) in [(above, true), (below, false)] {
+        let Some((a, b)) = n else { continue };
+        // The square and the arc's centre, against the top or bottom edge.
+        let mut fillet = |x: f32, rad: f32, cx: f32| {
+            let sy = if top { r.y } else { r.y + r.h - rad };
+            let cy = if top { r.y + rad } else { r.y + r.h - rad };
+            out.push((Rect::new(x, sy, rad, rad), (cx, cy), rad));
+        };
+        // Past the end: right of it.
+        if a < x1 - 0.5 && b > x1 + 0.5 {
+            let rad = max.min(b - x1);
+            fillet(x1, rad, x1 + rad);
+        }
+        // Before the start: left of it.
+        if a < x0 - 0.5 && b > x0 + 0.5 {
+            let rad = max.min(x0 - a);
+            fillet(x0 - rad, rad, x0 - rad);
+        }
+    }
+    out
+}
+
 /// Fill a selection's row (D-245), rounding the corners asked for (top
 /// left, top right, bottom left, bottom right). Mixed corners draw a
 /// quarter at a time, split on device pixels so the quarters meet exactly.
@@ -5563,6 +5619,35 @@ mod tests {
             selection_corners((0.0, 40.0), Some((0.0, 40.2)), None),
             [false, false, true, true]
         );
+    }
+
+    /// Inward corners' fillets (D-246): a short row between longer ones
+    /// gets one each side of its end, against the rows above and below; a
+    /// row starting right of the one above gets one before its start; the
+    /// radius no wider than the neighbour runs on.
+    #[test]
+    fn selection_fillets_round_the_inward_corners() {
+        let r = Rect::new(0.0, 20.0, 16.0, 20.0);
+        let f = selection_fillets(r, Some((0.0, 100.0)), Some((0.0, 100.0)));
+        assert_eq!(
+            f,
+            vec![
+                (Rect::new(16.0, 20.0, 3.0, 3.0), (19.0, 23.0), 3.0),
+                (Rect::new(16.0, 37.0, 3.0, 3.0), (19.0, 37.0), 3.0),
+            ]
+        );
+        // The row above starts further left and ends just past: narrower.
+        let r = Rect::new(40.0, 20.0, 20.0, 20.0);
+        let f = selection_fillets(r, Some((0.0, 62.0)), None);
+        assert_eq!(
+            f,
+            vec![
+                (Rect::new(60.0, 20.0, 2.0, 2.0), (62.0, 22.0), 2.0),
+                (Rect::new(37.0, 20.0, 3.0, 3.0), (37.0, 23.0), 3.0),
+            ]
+        );
+        // Flush, or not touching: none.
+        assert!(selection_fillets(r, Some((40.0, 60.0)), Some((60.0, 90.0))).is_empty());
     }
 
     /// A right-click in the text (D-244): the caret moves there, unless

@@ -2935,6 +2935,11 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Damage:** unchanged. A row's corners depend only on rows of the same selection, and a selection change already repaints all of its lines before and after.
 - **Verified:** a test of the corners (alone; a mid-line first row over a full one; equal starts; a row ending where the next starts; ends equal to half a pixel); 6 new editor-spike steps (⇧← and ⇧→ one character, ⇧↓ and ⇧↑ one row, scrolling one row down and back with a 4-line selection in view; 0 differing pixels, blits included); a snapshot of a selection from mid-line over full lines and empty ones in a copy of `axum-service`; fmt, clippy, all tests, the three verifiers.
 
+### D-246 · Selections' inward corners rounded too (user, superseding part of D-245)
+- **What (Chris, a screenshot of a short `);` line between longer ones):** D-245 left inward corners square; they're rounded as well, so the selection's outline has no right angles. Where the row above or below runs on past a row's end (or starts before its start), the corner between them gets a fillet of the same 3 px radius, narrower if the neighbour runs on less than that.
+- **How:** no new primitive. A fillet is the square just outside the corner minus a quarter disc: drawn as a quad shaped as a circle of twice the radius, centred on the fillet's arc, with a transparent fill and a border as wide as the radius (so the border's inner edge is the arc), clipped to that square (`selection_fillets`). The quad shader clips on pixel centres, so the selection rows' left and right edges are now rounded to device pixels, and the fillets meet them with no seam; the selection colours are opaque.
+- **Verified:** a test of the fillets (a short row between longer ones: one above and one below its end; a row starting right of the one above: one before its start, and one narrowed where the neighbour runs on only 2 px; none when flush or not touching); the D-245 editor-spike steps, 0 differing pixels; a snapshot with empty-line stubs between longer lines; fmt, clippy, all tests, the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
