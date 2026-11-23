@@ -73,3 +73,88 @@ impl Widget for Tooltip {
 
     crate::impl_as_any!();
 }
+
+/// A tool window stripe's tooltip (D-240), as IntelliJ's: larger, beside
+/// its button, the name and then its shortcut muted (`"Commit  ⌘0"`: what
+/// follows two spaces is the shortcut).
+pub struct RailTooltip {
+    title: String,
+    keys: String,
+    shaped: Option<(f32, ShapedLine, ShapedLine)>,
+}
+
+const RAIL_PAD_X: f32 = 10.0;
+const RAIL_H: f32 = 30.0;
+const RAIL_GAP: f32 = 10.0;
+
+impl RailTooltip {
+    pub fn new(text: &str) -> Self {
+        let (title, keys) = text.split_once("  ").unwrap_or((text, ""));
+        Self {
+            title: title.trim().to_string(),
+            keys: keys.trim().to_string(),
+            shaped: None,
+        }
+    }
+
+    fn shaped(
+        &mut self,
+        text: &mut oxide_render::TextSystem,
+        scale: f32,
+    ) -> (ShapedLine, ShapedLine) {
+        if self.shaped.as_ref().is_none_or(|(s, ..)| *s != scale) {
+            let style = ui_style(13.0);
+            let t = text.shape_line(&self.title, &[], theme::UI_TEXT, &style, scale);
+            let k = text.shape_line(&self.keys, &[], theme::UI_TEXT_SECONDARY, &style, scale);
+            self.shaped = Some((scale, t, k));
+        }
+        let (_, t, k) = self.shaped.as_ref().unwrap();
+        (t.clone(), k.clone())
+    }
+}
+
+impl Widget for RailTooltip {
+    fn style(&self) -> Style {
+        Style::default()
+    }
+
+    fn measure(&mut self, cx: &mut MeasureCx, _width: Option<f32>) -> (f32, f32) {
+        let s = cx.scale;
+        let (t, k) = self.shaped(cx.text, s);
+        let keys = if self.keys.is_empty() {
+            0.0
+        } else {
+            RAIL_GAP + k.width / s
+        };
+        ((t.width / s + keys + 2.0 * RAIL_PAD_X).ceil(), RAIL_H)
+    }
+
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        let s = cx.scale;
+        cx.scene.quad(
+            Quad::fill(b, theme::POPUP)
+                .rounded(6.0)
+                .border(1.0, oxide_render::Color::hex(0x43454a)),
+        );
+        let (t, k) = self.shaped(cx.text, s);
+        let y = ((b.y + (b.h - t.height / s) / 2.0) * s).round() / s;
+        cx.text.paint_line(cx.scene, &t, (b.x + RAIL_PAD_X, y));
+        if !self.keys.is_empty() {
+            let x = b.x + RAIL_PAD_X + t.width / s + RAIL_GAP;
+            cx.text.paint_line(cx.scene, &k, (x, y));
+        }
+    }
+
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::Tooltip);
+        let label = if self.keys.is_empty() {
+            self.title.clone()
+        } else {
+            format!("{} {}", self.title, self.keys)
+        };
+        cx.node.set_label(label);
+    }
+
+    crate::impl_as_any!();
+}

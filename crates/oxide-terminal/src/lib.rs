@@ -784,6 +784,11 @@ impl TerminalView {
         drop(term);
         let mut rects = rects;
         if bar != self.bar_drawn {
+            // Scrolled through the history: the bar shows a while (D-240);
+            // output arriving alone doesn't show it.
+            if bar.1 != self.bar_drawn.1 {
+                self.bars.wake_v();
+            }
             self.bar_drawn = bar;
             let b = self.bounds;
             rects.push(Rect::new(
@@ -1104,7 +1109,14 @@ impl Widget for TerminalView {
                 }
             }
         }
-        self.bars.draw(cx.scene, &self.geometry());
+        let g = self.geometry();
+        self.bars.draw(cx.scene, &g);
+        // Its column repaints when the bar hides (D-240).
+        if let Some(at) = self.bars.v_hides_at(&g) {
+            let b = self.bounds;
+            let col = Rect::new(b.x + (b.w - BAR).max(0.0), b.y, BAR.min(b.w), b.h);
+            cx.set_needs_display_in_at(col, at);
+        }
     }
 
     fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
@@ -1136,6 +1148,15 @@ impl Widget for TerminalView {
             }
             Event::MouseMoved { pos } => {
                 self.mouse = *pos;
+                // Near the right edge: the bar shows (D-240).
+                let b = self.bounds;
+                if pos.0 >= b.x + b.w - 2.0 * BAR {
+                    let shown = self.bars.v_track(&self.geometry()).is_some();
+                    self.bars.wake_v();
+                    if !shown {
+                        cx.set_needs_display_in(Rect::new(b.x + b.w - BAR, b.y, BAR, b.h));
+                    }
+                }
                 // ⌘ over a link: underline it (⌘-click opens it).
                 let link = if cx.modifiers().super_key() {
                     let (col, row) = self.cell_at(*pos);

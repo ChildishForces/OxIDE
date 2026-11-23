@@ -812,9 +812,26 @@ impl WidgetTree {
                 }
                 continue;
             }
-            if matches!(options.placement, Placement::At | Placement::Fill) {
+            if matches!(
+                options.placement,
+                Placement::At | Placement::Fill | Placement::Side
+            ) {
                 let (x, y) = if options.placement == Placement::Fill {
                     (0.0, 0.0)
+                } else if options.placement == Placement::Side {
+                    let right = anchor.x + anchor.w + options.gap;
+                    let left = anchor.x - options.gap - w;
+                    let x = if right + w <= ww || left < 0.0 {
+                        right.min(ww - w).max(0.0)
+                    } else {
+                        left
+                    };
+                    (
+                        x,
+                        (anchor.y + (anchor.h - h) / 2.0)
+                            .round()
+                            .clamp(0.0, (wh - h).max(0.0)),
+                    )
                 } else {
                     (anchor.x.min(ww - w).max(0.0), anchor.y.min(wh - h).max(0.0))
                 };
@@ -836,7 +853,9 @@ impl WidgetTree {
                 Placement::Above if fits_above || !fits_below => clamp_y(above),
                 Placement::Below => clamp_y(above),
                 Placement::Above => clamp_y(below),
-                Placement::Beside(_) | Placement::At | Placement::Fill => unreachable!(),
+                Placement::Beside(_) | Placement::At | Placement::Fill | Placement::Side => {
+                    unreachable!()
+                }
             };
             let x = clamp_x(anchor.x);
             let old = self.overdraw_rect(id);
@@ -1455,16 +1474,35 @@ impl WidgetTree {
         let Some((id, text, pos, _)) = self.tooltip_due.take() else {
             return;
         };
-        let overlay = self.show_overlay(
-            super::widgets::Tooltip::new(text.clone()),
-            Rect::new(pos.0 + 4.0, pos.1 + 4.0, 1.0, 14.0),
-            super::OverlayOptions {
-                placement: super::Placement::Below,
-                gap: 2.0,
-                takes_keys_first: false,
-                dismiss_on_outside_click: true,
-            },
-        );
+        // A rail's: larger, beside its button (D-240).
+        let rail = self
+            .node(id)
+            .and_then(|n| n.widget.as_ref())
+            .is_some_and(|w| w.rail_tooltip());
+        let overlay = if rail {
+            let f = self.frame(id);
+            self.show_overlay(
+                super::widgets::RailTooltip::new(&text),
+                f,
+                super::OverlayOptions {
+                    placement: super::Placement::Side,
+                    gap: 6.0,
+                    takes_keys_first: false,
+                    dismiss_on_outside_click: true,
+                },
+            )
+        } else {
+            self.show_overlay(
+                super::widgets::Tooltip::new(text.clone()),
+                Rect::new(pos.0 + 4.0, pos.1 + 4.0, 1.0, 14.0),
+                super::OverlayOptions {
+                    placement: super::Placement::Below,
+                    gap: 2.0,
+                    takes_keys_first: false,
+                    dismiss_on_outside_click: true,
+                },
+            )
+        };
         self.tooltip_shown = Some((overlay, id, text));
     }
 

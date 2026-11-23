@@ -65,6 +65,9 @@ pub enum Placement {
     /// The whole window, whatever its size (a modal dialog and its scrim);
     /// the anchor is ignored.
     Fill,
+    /// Beside the anchor, vertically centred on it: to its right, or to
+    /// its left without room there (a stripe button's tooltip, D-240).
+    Side,
 }
 
 /// Options for [`WidgetTree::show_overlay`] (an `NSPanel`/`NSPopover`).
@@ -499,6 +502,12 @@ pub trait Widget: Any {
     fn tooltip(&self, pos: (f32, f32)) -> Option<String> {
         let _ = pos;
         None
+    }
+
+    /// Its tooltip is a rail's (D-240): larger, beside the widget, the
+    /// shortcut (after two spaces) muted.
+    fn rail_tooltip(&self) -> bool {
+        false
     }
 
     /// The item at `pos` (window px) in full, when it's clipped by the

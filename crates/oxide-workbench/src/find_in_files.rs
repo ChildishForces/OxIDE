@@ -591,6 +591,10 @@ impl Widget for ResultList {
         cx.scene.pop_clip();
         let g = self.geometry(n);
         self.bars.draw(cx.scene, &g);
+        // Gone after a while (D-240): repaint then.
+        if let Some(at) = self.bars.v_hides_at(&g) {
+            cx.set_needs_display_in_at(self.bounds, at);
+        }
     }
 
     fn claims(&self, pos: (f32, f32)) -> bool {
@@ -607,9 +611,22 @@ impl Widget for ResultList {
                 let to = (self.scroll + dy).clamp(0.0, self.max_scroll(n));
                 if to != self.scroll {
                     self.scroll = to;
+                    self.bars.wake_v();
                     cx.set_needs_display();
                 }
                 true
+            }
+            // Near the right edge: the bar shows (D-240).
+            Event::MouseMoved { pos }
+                if self.max_scroll(n) > 0.0
+                    && pos.0
+                        >= self.bounds.x + self.bounds.w
+                            - 2.0 * oxide_ui::kit::widgets::scrollbars::BAR
+                    && self.bars.v_track(&g).is_none() =>
+            {
+                self.bars.wake_v();
+                cx.set_needs_display();
+                false
             }
             Event::MouseDown { pos, .. } if self.bars.hit(&g, *pos) => {
                 if let Some((_, y)) = self.bars.press(&g, *pos) {

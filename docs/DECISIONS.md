@@ -2891,6 +2891,12 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Kit:** `Link` (link-blue text, optional icon, pointing hand, click callback; accessibility role Link); an empty-state helper (an opaque layer over a tool window's body, its content centred); a help icon of OxIDE's own.
 - **Verified:** tests (an expansion at once, with the highlight's box and radius, none outlined for the selection; Run available with "Nothing to show" until a run is asked for; the Debug window's empty state shown); snapshots of the Run and Debug windows empty, and of a long file name hovered unselected (outlined past the edge) and selected (the highlight carried across); fmt, clippy, all tests, the three verifiers.
 
+### D-240 · Vertical scrollbars hide too; expansions opt-in, outlined in SHELL; rail tooltips (user)
+- **Scrollbars (Chris: "auto hide the Y scrollbars too except for the editor panel"):** `Scrollbars` hide the vertical bar as they hide the horizontal one (D-192): shown while the view scrolls up or down or the mouse is near its edge, for 2 s after, or while its thumb is held (`wake_v`, `v_hides_at`; its timer is a cell, so a scroll from a `&self` path wakes it). The tree view, the kit scroll view, the terminal (on scrolling through its history, not on output arriving) and Find in Files' list wake it and repaint its column when it hides. The editor's vertical bar is its own (with the error stripe) and stays.
+- **Expansions (Chris):** opt in (`TreeView::expanding`): the Project tree and the Find window's tree; not Structure. Their outline past the view's edge is `theme::SHELL`, not `BORDER`.
+- **Rail tooltips (Chris, a recording of RustRover):** a tool window stripe button's tooltip is IntelliJ's larger one (`RailTooltip`): 30 px tall, 13 px text, the name then its shortcut muted, rounded 6 with a `#43454a` edge, beside the button and vertically centred on it, to its right, or to its left from the right stripe (`Placement::Side`, flipping without room). A widget asks for it with `Widget::rail_tooltip`; its tooltip text's shortcut follows two spaces. Same timing as other tooltips (0.6 s, then at once while moving between buttons).
+- **Verified:** tests (the vertical bar hidden until woken; expansions only where opted in); snapshots of the Project and Structure stripe tooltips and the right stripe's (flipped left); fmt, clippy, all tests, the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

@@ -293,6 +293,9 @@ pub struct TreeView {
     indent_guides: bool,
     /// Focused when last drawn (the selection's colour, for expansions).
     drawn_focused: bool,
+    /// Rows clipped by the view's edge show in full on hover (D-230; opt
+    /// in, D-240).
+    expanding: bool,
     /// The root isn't a row: its children are the top level (D-232).
     hide_root: bool,
     /// Nodes drawn without an icon (the label where it would be; D-232).
@@ -388,6 +391,7 @@ impl TreeView {
             hairline: false,
             indent_guides: false,
             drawn_focused: false,
+            expanding: false,
             hide_root: false,
             iconless: Vec::new(),
             node_spans: Vec::new(),
@@ -396,6 +400,14 @@ impl TreeView {
         view.root_path = shown_path(&view.tree.root);
         view.reset_rows();
         view
+    }
+
+    /// Show rows clipped by the view's right edge in full while the mouse
+    /// is over them (D-230, D-240): the Project tree's and the Find
+    /// window's do; the Structure tool window's doesn't.
+    pub fn expanding(mut self) -> Self {
+        self.expanding = true;
+        self
     }
 
     /// Icons for rows: `f` gets a name and whether it's a folder; `None`
@@ -936,6 +948,9 @@ impl TreeView {
 
     /// Scroll the rows' pixels, not the scrollbar's.
     fn scroll_rows(&self, cx: &mut EventCx, dy: f32) {
+        // The vertical bar shows while the rows move (D-240); the column
+        // repaints below.
+        self.bars.wake_v();
         let r = self.rows_rect();
         let mut blit = Rect::new(r.x, r.y, (r.w - BAR).max(0.0), r.h);
         // Under an opaque header (D-227): only below it and its hairline,
@@ -1416,6 +1431,10 @@ impl Widget for TreeView {
             cx.set_needs_display_in_at(row, at);
             cx.set_needs_display_in_at(self.bar_column(), at);
         }
+        // Its column when the vertical bar hides (D-240).
+        if let Some(at) = self.bars.v_hides_at(&g) {
+            cx.set_needs_display_in_at(self.bar_column(), at);
+        }
 
         // Keep the label cache near the viewport.
         if self.labels.len() > 4 * count + 256 {
@@ -1448,6 +1467,15 @@ impl Widget for TreeView {
             // Near the bottom: the horizontal bar shows (D-227).
             Event::MouseMoved { pos } => {
                 let r = self.rows_rect();
+                // Near the right edge: the vertical bar shows (D-240).
+                let col = self.bar_column();
+                if self.max_scroll() > 0.0 && pos.0 >= col.x - BAR {
+                    let shown = self.bars.v_track(&self.geometry()).is_some();
+                    self.bars.wake_v();
+                    if !shown {
+                        cx.set_needs_display_in(col);
+                    }
+                }
                 if self.max_scroll_x() > 0.0 && pos.1 >= r.y + r.h - 2.0 * BAR {
                     let shown = self.h_bar_row().is_some();
                     self.bars.wake_h();
@@ -1583,6 +1611,9 @@ impl Widget for TreeView {
     /// A row whose label runs past the view's right edge, in full
     /// (D-230): its icon and label over it, past the edge.
     fn expansion(&self, pos: (f32, f32)) -> Option<crate::kit::widgets::Expansion> {
+        if !self.expanding {
+            return None;
+        }
         let row = self.row_at(pos.0, pos.1)?;
         let id = self.rows[row];
         let node = &self.tree.nodes[id as usize];
@@ -1651,7 +1682,7 @@ impl Widget for TreeView {
             // Rounded as the highlight; outlined past the view's edge
             // unless it's the selection (D-239).
             radius: 4.0,
-            border: (row != self.selected).then_some((b.x + b.w, theme::BORDER)),
+            border: (row != self.selected).then_some((b.x + b.w, theme::SHELL)),
             icon: (!iconless).then(|| {
                 (
                     self.icon(id, node),
@@ -2001,7 +2032,7 @@ mod tests {
     fn a_clipped_row_shows_in_full_after_a_rest() {
         use crate::kit::{Widget, WidgetTree};
         let mut tree = WidgetTree::new();
-        let id = tree.add(sample());
+        let id = tree.add(sample().expanding());
         tree.set_root(id);
         let mut text = oxide_render::TextSystem::new();
         tree.layout((70.0, 200.0), 1.0, &mut text);

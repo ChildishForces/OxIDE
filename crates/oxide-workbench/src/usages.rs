@@ -295,12 +295,16 @@ impl Usages {
                 // The tree.
                 let list_box = tree.add(Panel::new(fill_column()));
                 let (opening, handle) = (tabs.clone(), wb.clone());
-                let mut view = TreeView::new(empty_tree()).on_open_node(move |_, node| {
-                    let t = opening.borrow();
-                    if let Some(Some(u)) = t.tab().and_then(|t| t.usages.get(node as usize)) {
-                        handle.open_at(u.path.clone(), (u.line, u.start));
-                    }
-                });
+                let mut view =
+                    TreeView::new(empty_tree())
+                        .expanding()
+                        .on_open_node(move |_, node| {
+                            let t = opening.borrow();
+                            if let Some(Some(u)) = t.tab().and_then(|t| t.usages.get(node as usize))
+                            {
+                                handle.open_at(u.path.clone(), (u.line, u.start));
+                            }
+                        });
                 view.set_hide_root(true);
                 view_cell.set(Some(tree.add_child(list_box, view)));
                 // The preview: the selected usage's file, or a hint.

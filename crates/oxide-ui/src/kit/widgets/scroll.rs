@@ -143,6 +143,10 @@ impl ScrollView {
         if dx != 0.0 {
             self.bars.wake_h();
         }
+        // Up or down: the vertical one (D-240).
+        if dy != 0.0 {
+            self.bars.wake_v();
+        }
         for r in self.bar_rects() {
             cx.set_needs_display_in(r);
         }
@@ -174,9 +178,13 @@ impl Widget for ScrollView {
         self.bounds = cx.bounds();
         let g = self.geometry();
         self.bars.draw(cx.scene, &g);
-        // Repaint its row when the horizontal bar hides (D-192).
+        // Repaint its row when the horizontal bar hides (D-192), its
+        // column when the vertical one does (D-240).
         if let Some(at) = self.bars.h_hides_at(&g) {
             cx.set_needs_display_in_at(self.bar_rects()[1], at);
+        }
+        if let Some(at) = self.bars.v_hides_at(&g) {
+            cx.set_needs_display_in_at(self.bar_rects()[0], at);
         }
     }
 
@@ -214,6 +222,19 @@ impl Widget for ScrollView {
                     cx.set_needs_display_in(r);
                 }
                 true
+            }
+            // Near the right edge: the vertical bar shows (D-240); the
+            // move goes on to whatever's under it.
+            Event::MouseMoved { pos } => {
+                let col = self.bar_rects()[0];
+                if self.max_offset().1 > 0.0 && pos.0 >= col.x - BAR {
+                    let shown = self.bars.v_track(&self.geometry()).is_some();
+                    self.bars.wake_v();
+                    if !shown {
+                        cx.set_needs_display_in(col);
+                    }
+                }
+                false
             }
             Event::Scroll { dx, dy, precise } => {
                 let (mx, my) = self.max_offset();

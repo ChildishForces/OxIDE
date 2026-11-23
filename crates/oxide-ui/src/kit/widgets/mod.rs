@@ -48,4 +48,4 @@ pub use split::{
 pub use tabs::{TAB_BAR_HEIGHT, TabBar, TabCallback, TabItem, TabMenuCallback};
 pub use text_field::TextField;
 pub use toggle::Toggle;
-pub use tooltip::Tooltip;
+pub use tooltip::{RailTooltip, Tooltip};

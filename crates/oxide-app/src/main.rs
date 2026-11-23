@@ -56,6 +56,7 @@ fn project_tool_window(
             // Profiles' file icons first (D-112), then the generic ones.
             tree.add(
                 TreeView::new(files)
+                    .expanding()
                     .icons(move |name, is_dir| {
                         (!is_dir)
                             .then(|| language::file_icon(&icons, name))

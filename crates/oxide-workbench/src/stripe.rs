@@ -80,6 +80,11 @@ impl StripeButton {
 
 impl Widget for StripeButton {
     /// Its tool window's name and shortcut, as IntelliJ's (D-164).
+    /// IntelliJ's larger stripe tooltip, beside the button (D-240).
+    fn rail_tooltip(&self) -> bool {
+        true
+    }
+
     fn tooltip(&self, _pos: (f32, f32)) -> Option<String> {
         Some(match &self.keys {
             Some(k) => format!("{}  {k}", self.title),
