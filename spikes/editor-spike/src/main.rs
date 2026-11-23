@@ -714,36 +714,38 @@ fn build_ui(editor: EditorView, project: FileTree) -> Ui {
     tree.append(project_panel, project);
     if let Some(v) = tree.get_mut_quiet::<TreeView>(project) {
         v.set_inset_top(30.0);
-        v.set_inset_bottom(28.0);
+        // The foot fades in and out, the scrollbar sharp over it (D-224).
+        v.set_foot(
+            28.0,
+            16.0,
+            theme::BG.with_alpha(0.6),
+            theme::BG.with_alpha(0.25),
+        );
     }
-    for top in [true, false] {
+    {
         let zero = oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0);
-        let auto = oxide_ui::kit::taffy::LengthPercentageAuto::auto();
-        let mut panel = Panel::new(Style {
-            position: oxide_ui::kit::taffy::Position::Absolute,
-            inset: oxide_ui::kit::taffy::Rect {
-                left: zero,
-                right: zero,
-                top: if top { zero } else { auto },
-                bottom: if top { auto } else { zero },
-            },
-            size: oxide_ui::kit::taffy::Size {
-                width: Dimension::auto(),
-                height: Dimension::length(if top { 30.0 } else { 28.0 }),
-            },
-            align_items: AlignItems::CENTER,
-            padding: pad(12.0, 0.0),
-            ..Default::default()
-        })
-        .backdrop_blur(16.0, theme::BG.with_alpha(0.6))
-        .backdrop_overlay(theme::BG.with_alpha(0.25));
-        if !top {
-            panel = panel.backdrop_from_bottom();
-        }
-        let p = tree.add_child(project_panel, panel);
-        if top {
-            tree.add_child(p, Label::new("Project").size(13.0).bold());
-        }
+        let header = tree.add_child(
+            project_panel,
+            Panel::new(Style {
+                position: oxide_ui::kit::taffy::Position::Absolute,
+                inset: oxide_ui::kit::taffy::Rect {
+                    left: zero,
+                    right: zero,
+                    top: zero,
+                    bottom: oxide_ui::kit::taffy::LengthPercentageAuto::auto(),
+                },
+                size: oxide_ui::kit::taffy::Size {
+                    width: Dimension::auto(),
+                    height: Dimension::length(30.0),
+                },
+                align_items: AlignItems::CENTER,
+                padding: pad(12.0, 0.0),
+                ..Default::default()
+            })
+            .backdrop_blur(16.0, theme::BG.with_alpha(0.6))
+            .backdrop_overlay(theme::BG.with_alpha(0.25)),
+        );
+        tree.add_child(header, Label::new("Project").size(13.0).bold());
     }
     let project_island = island(&mut tree, project_panel, oxide_ui::theme::PANEL);
     let editor_island = island(&mut tree, editor, oxide_ui::theme::BG);
@@ -2497,6 +2499,38 @@ mod verify {
                 }),
             ));
         }
+        // The foot fades out at the end and in again (D-224), caught
+        // half-way: each frame's state repaints the same as a full frame.
+        steps.push((
+            "project: to the end (the foot starts fading out)",
+            Box::new(move |t: &mut WidgetTree| {
+                let pf = t.frame(project);
+                t.scroll((pf.x + 100.0, pf.y + 200.0), 0.0, 1.0e6, true);
+                t.update(0.08);
+            }),
+        ));
+        steps.push((
+            "project: the foot faded out",
+            Box::new(move |t: &mut WidgetTree| while t.update(0.05) {}),
+        ));
+        steps.push((
+            "project: 1 px back up (the foot starts fading in)",
+            Box::new(move |t: &mut WidgetTree| {
+                let pf = t.frame(project);
+                t.scroll((pf.x + 100.0, pf.y + 200.0), 0.0, -1.0, true);
+                t.update(0.05);
+            }),
+        ));
+        steps.push((
+            "project: the foot faded in",
+            Box::new(move |t: &mut WidgetTree| {
+                while t.update(0.05) {}
+                let v = t
+                    .get_mut_quiet::<oxide_ui::tree::TreeView>(project)
+                    .unwrap();
+                assert_eq!(v.foot_shown(), 1.0);
+            }),
+        ));
         steps.push((
             "project: Up to the header",
             Box::new(move |t: &mut WidgetTree| {

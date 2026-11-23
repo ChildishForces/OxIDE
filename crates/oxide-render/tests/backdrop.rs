@@ -27,6 +27,7 @@ fn scene(scale: f32) -> Scene {
         tint: Color::rgba(0.2, 0.2, 0.2, 0.5),
         overlay: Color::TRANSPARENT,
         from_bottom: false,
+        strength: 1.0,
     });
     s.quad(Quad::fill(
         Rect::new(10.0, 5.0, 20.0, 4.0),
@@ -120,6 +121,7 @@ fn the_overlay_is_a_linear_gradient_to_transparent() {
         tint: Color::TRANSPARENT,
         overlay: Color::rgba(1.0, 0.0, 0.0, 0.25),
         from_bottom: false,
+        strength: 1.0,
     });
     let img = renderer.snapshot(&gpu, &s, &mut text, (W, H), Color::rgba(0.0, 0.0, 0.0, 1.0));
     // Top row: a quarter of the way to red (the blur of flat grey is grey).
@@ -157,12 +159,48 @@ fn from_the_bottom_it_is_strongest_at_the_bottom() {
         tint: Color::TRANSPARENT,
         overlay: Color::rgba(1.0, 0.0, 0.0, 0.25),
         from_bottom: true,
+        strength: 1.0,
     });
     let img = renderer.snapshot(&gpu, &s, &mut text, (W, H), Color::rgba(0.0, 0.0, 0.0, 1.0));
     let bottom = px(&img, 100, 39);
     assert!((155..=162).contains(&bottom[0]), "{bottom:?}");
     let top = px(&img, 100, 0);
     assert!(top[0].abs_diff(128) <= 2, "{top:?}");
+}
+
+/// At strength 0 (D-224) it's the content as it was: nothing shows.
+#[test]
+fn at_strength_zero_nothing_shows() {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let gpu = pollster::block_on(GpuContext::new(instance, None));
+    let mut text = TextSystem::new();
+    let mut renderer = Renderer::new(&gpu, wgpu::TextureFormat::Rgba8Unorm, &text);
+    let mut s = Scene::new(1.0);
+    for x in 0..W {
+        let c = if x % 2 == 0 { 0.0 } else { 1.0 };
+        s.quad(Quad::fill(
+            Rect::new(x as f32, 0.0, 1.0, H as f32),
+            Color::rgba(c, c, c, 1.0),
+        ));
+    }
+    s.backdrop(Backdrop {
+        bounds: Rect::new(0.0, 0.0, W as f32, 40.0),
+        clip: Rect::UNCLIPPED,
+        radius: 16.0,
+        tint: Color::rgba(0.2, 0.2, 0.2, 0.5),
+        overlay: Color::rgba(1.0, 0.0, 0.0, 0.25),
+        from_bottom: false,
+        strength: 0.0,
+    });
+    let img = renderer.snapshot(&gpu, &s, &mut text, (W, H), Color::rgba(0.0, 0.0, 0.0, 1.0));
+    for x in [100, 101] {
+        let p = px(&img, x, 0);
+        let want = if x % 2 == 0 { 0 } else { 255 };
+        assert!(
+            p[0].abs_diff(want) <= 2 && p[1].abs_diff(want) <= 2,
+            "{x}: {p:?}"
+        );
+    }
 }
 
 /// GPU time for a 2400×1520 frame with and without one 2400×88 backdrop
@@ -194,6 +232,7 @@ fn measure_backdrop_cost() {
                 tint: Color::rgba(0.1, 0.1, 0.1, 0.6),
                 overlay: Color::rgba(0.1, 0.1, 0.1, 0.25),
                 from_bottom: false,
+                strength: 1.0,
             });
         }
         s

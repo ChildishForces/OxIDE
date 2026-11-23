@@ -136,6 +136,7 @@ impl Widget for Panel {
                 tint,
                 overlay,
                 from_bottom: self.backdrop_from_bottom,
+                strength: 1.0,
             });
             return;
         }

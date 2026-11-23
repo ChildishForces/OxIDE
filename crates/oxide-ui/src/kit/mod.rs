@@ -559,6 +559,13 @@ pub trait Widget: Any {
         false
     }
 
+    /// The part of its frame it blurs (D-224): all of it when
+    /// [`Widget::backdrop`], else none. A widget that blurs a strip of
+    /// itself (a tree's foot) returns that strip while it shows.
+    fn backdrop_area(&self, frame: Rect) -> Option<Rect> {
+        self.backdrop().then_some(frame)
+    }
+
     /// Px this widget draws *outside* its frame (a focus ring, a popup's
     /// shadow): it's clipped and culled to that area, and moving it
     /// repaints that area too.

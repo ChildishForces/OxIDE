@@ -54,7 +54,7 @@ struct BackdropIn {
     @location(0) bounds: vec4<f32>, // logical px
     @location(1) clip: vec4<f32>,   // logical px
     @location(2) tint: vec4<f32>,   // straight alpha: the tint at the top
-    @location(3) params: vec4<f32>, // max_lod, from_bottom (0 or 1), _, _
+    @location(3) params: vec4<f32>, // max_lod, from_bottom (0 or 1), strength, _
     @location(4) overlay: vec4<f32>, // straight alpha: the overlay at the top
 };
 
@@ -95,7 +95,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // the top.
     // Upside down (D-223): strongest at the bottom edge instead.
     let t = select(1.0 - in.uv.y, in.uv.y, in.params.y > 0.5);
-    let ease = t * t;
+    // Scaled by its strength (D-224), to fade in and out.
+    let ease = t * t * in.params.z;
     let lod = in.params.x * ease;
     let level = floor(lod);
     let texel = exp2(level) / vec2<f32>(textureDimensions(src, 0));
@@ -111,6 +112,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     var rgb = mix(c.rgb, in.tint.rgb, a);
     // Then a plain gradient: the overlay colour at its alpha at the top,
     // transparent at the bottom (linear).
-    rgb = mix(rgb, in.overlay.rgb, in.overlay.a * t);
+    rgb = mix(rgb, in.overlay.rgb, in.overlay.a * t * in.params.z);
     return vec4<f32>(rgb, 1.0);
 }

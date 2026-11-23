@@ -586,15 +586,19 @@ impl WidgetTree {
         let mut out = Vec::new();
         for (i, slot) in self.slots.iter().enumerate() {
             let Some(node) = &slot.node else { continue };
-            if !node.widget.as_ref().is_some_and(|w| w.backdrop()) {
+            let Some(area) = node
+                .widget
+                .as_ref()
+                .and_then(|w| w.backdrop_area(node.frame))
+            else {
                 continue;
-            }
+            };
             let id = WidgetId {
                 index: i as u32,
                 generation: slot.generation,
             };
             if self.is_shown(id) {
-                out.push(node.frame);
+                out.push(area);
             }
         }
         out

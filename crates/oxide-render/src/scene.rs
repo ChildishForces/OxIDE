@@ -142,6 +142,9 @@ pub struct Backdrop {
     /// Upside down (D-223): strongest at the bottom edge, none at the top
     /// (content running on below a panel's bottom).
     pub from_bottom: bool,
+    /// How much of the effect shows, 0 to 1 (D-224): blur, tint and
+    /// overlay scale with it, for fading it in and out.
+    pub strength: f32,
 }
 
 #[derive(Default)]
