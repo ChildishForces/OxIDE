@@ -91,6 +91,13 @@ pub mod actions {
     pub const SAVE_ALL: Action = Action::new("file.saveAll");
     pub const DUPLICATE_LINE: Action = Action::new("editor.duplicateLine");
     pub const DELETE_LINE: Action = Action::new("editor.deleteLine");
+    // Multiple carets (D-211), IntelliJ's actions.
+    pub const ADD_NEXT_OCCURRENCE: Action = Action::new("editor.selectNextOccurrence");
+    pub const UNSELECT_OCCURRENCE: Action = Action::new("editor.unselectPreviousOccurrence");
+    pub const SELECT_ALL_OCCURRENCES: Action = Action::new("editor.selectAllOccurrences");
+    pub const CARETS_TO_LINE_ENDS: Action = Action::new("editor.addCaretsToLineEnds");
+    pub const CLONE_CARET_ABOVE: Action = Action::new("editor.cloneCaretAbove");
+    pub const CLONE_CARET_BELOW: Action = Action::new("editor.cloneCaretBelow");
     pub const EXPAND_ALL: Action = Action::new("tree.expandAll");
     pub const COLLAPSE_ALL: Action = Action::new("tree.collapseAll");
     pub const FLASH_REPAINTS: Action = Action::new("debug.flashRepaints");
@@ -417,6 +424,14 @@ impl Keymap {
             // CollapseAll)
             ("cmd+s", SAVE_ALL),
             ("cmd+d", DUPLICATE_LINE),
+            // SelectNextOccurrence, UnselectPreviousOccurrence,
+            // SelectAllOccurrences, EditorAddCaretPerSelectedLine. Clone
+            // Caret Above/Below have no keys on macOS (IntelliJ's is a
+            // double-⌥ gesture).
+            ("ctrl+g", ADD_NEXT_OCCURRENCE),
+            ("ctrl+shift+g", UNSELECT_OCCURRENCE),
+            ("ctrl+cmd+g", SELECT_ALL_OCCURRENCES),
+            ("alt+shift+g", CARETS_TO_LINE_ENDS),
             ("cmd+backspace", DELETE_LINE),
             ("cmd+=", EXPAND_ALL),
             ("cmd+-", COLLAPSE_ALL),
@@ -529,6 +544,12 @@ impl ActionRegistry {
             (DELETE_WORD_BACKWARD, "Delete to Word Start"),
             (DELETE_LINE, "Delete Line"),
             (DUPLICATE_LINE, "Duplicate Line or Selection"),
+            (ADD_NEXT_OCCURRENCE, "Add Selection for Next Occurrence"),
+            (UNSELECT_OCCURRENCE, "Unselect Occurrence"),
+            (SELECT_ALL_OCCURRENCES, "Select All Occurrences"),
+            (CARETS_TO_LINE_ENDS, "Add Carets to Ends of Selected Lines"),
+            (CLONE_CARET_ABOVE, "Clone Caret Above"),
+            (CLONE_CARET_BELOW, "Clone Caret Below"),
             (SELECT_ALL, "Select All"),
             (COPY, "Copy"),
             (CUT, "Cut"),

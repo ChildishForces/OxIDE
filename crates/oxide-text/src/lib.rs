@@ -82,8 +82,9 @@ struct Edit {
 #[derive(Clone, Debug)]
 struct UndoGroup {
     edits: Vec<Edit>,
-    before: Selection,
-    after: Selection,
+    /// Every caret before and after (the primary first, D-211).
+    before: Vec<Selection>,
+    after: Vec<Selection>,
     kind: EditKind,
     last: Instant,
 }
@@ -200,9 +201,17 @@ struct Text {
 /// may share ([`Buffer::share`]).
 pub struct Buffer {
     doc: Rc<RefCell<Text>>,
+    /// The primary caret: the newest, where typing shows and the view
+    /// follows.
     pub sel: Selection,
     /// Column the caret wants when moving vertically through short lines.
     goal_col: Option<usize>,
+    /// More carets (D-211), oldest first, each with its goal column.
+    extra: Vec<(Selection, Option<usize>)>,
+    /// While a command runs at each caret in turn (`each_caret`): every
+    /// caret before it, and whether its edits join the undo group the
+    /// first one made.
+    multi: Option<(Vec<Selection>, bool)>,
     /// Chars changed since the last `take_dirty`, in the current text:
     /// where to repaint after an edit away from the caret (undo, a fix,
     /// typing in another view of the same text).
@@ -257,6 +266,16 @@ fn follow(m: Range<usize>, edit: Range<usize>, n: usize) -> Range<usize> {
     }
 }
 
+/// Where a selection's ends go, as carets, when `edit` is replaced by `n`
+/// chars.
+fn moved(s: Selection, edit: &Range<usize>, n: usize) -> Selection {
+    let caret = |p: usize| follow(p..p, edit.clone(), n).end;
+    Selection {
+        anchor: caret(s.anchor),
+        head: caret(s.head),
+    }
+}
+
 /// A hash of `text`, comparable with [`Buffer::saved_hash`].
 pub fn hash_text(text: &str) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
@@ -287,6 +306,8 @@ impl Buffer {
             })),
             sel: Selection::default(),
             goal_col: None,
+            extra: Vec::new(),
+            multi: None,
             dirty: None,
             break_group: true,
             seen: 0,
@@ -301,6 +322,8 @@ impl Buffer {
             doc: self.doc.clone(),
             sel: self.sel,
             goal_col: None,
+            extra: Vec::new(),
+            multi: None,
             dirty: None,
             break_group: true,
             seen: self.doc.borrow().seq,
@@ -325,18 +348,21 @@ impl Buffer {
         if self.seen + 1 < first {
             // Too far behind: keep what still fits.
             let len = d.rope.len_chars();
-            self.sel = Selection {
-                anchor: self.sel.anchor.min(len),
-                head: self.sel.head.min(len),
+            let clamp = |s: Selection| Selection {
+                anchor: s.anchor.min(len),
+                head: s.head.min(len),
             };
+            self.sel = clamp(self.sel);
+            for (e, _) in &mut self.extra {
+                *e = clamp(*e);
+            }
             self.dirty = Some(0..len);
         } else {
             for (_, range, n) in d.log.iter().filter(|(n, ..)| *n > self.seen) {
-                let caret = |p: usize| follow(p..p, range.clone(), *n).end;
-                self.sel = Selection {
-                    anchor: caret(self.sel.anchor),
-                    head: caret(self.sel.head),
-                };
+                self.sel = moved(self.sel, range, *n);
+                for (e, _) in &mut self.extra {
+                    *e = moved(*e, range, *n);
+                }
                 self.dirty = Some(grow(self.dirty.take(), range.clone(), *n));
             }
         }
@@ -515,6 +541,11 @@ impl Buffer {
             for m in d.markers.iter_mut().flatten() {
                 *m = follow(m.clone(), range.clone(), n);
             }
+            // This view's other carets move with it (taken out while a
+            // command runs at each one, which maps them itself).
+            for (e, _) in &mut self.extra {
+                *e = moved(*e, &range, n);
+            }
             d.seq += 1;
             let seq = d.seq;
             d.log.push_back((seq, range.clone(), n));
@@ -566,7 +597,7 @@ impl Buffer {
         if self.read_only() || edits.is_empty() {
             return;
         }
-        let before = self.sel;
+        let before = self.selections();
         // Back to front, so earlier positions stay valid.
         edits.sort_by_key(|(r, _)| std::cmp::Reverse(r.start));
         let mut done = Vec::with_capacity(edits.len());
@@ -584,10 +615,13 @@ impl Buffer {
         let mut d = self.doc.borrow_mut();
         d.version += 1;
         d.redo.clear();
+        let after = std::iter::once(self.sel)
+            .chain(self.extra.iter().map(|(e, _)| *e))
+            .collect();
         d.undo.push(UndoGroup {
             edits: done,
             before,
-            after: self.sel,
+            after,
             kind: EditKind::Other,
             last: Instant::now(),
         });
@@ -684,9 +718,393 @@ impl Buffer {
         !self.doc.borrow().undo.is_empty()
     }
 
+    // ── Carets (D-211) ──────────────────────────────────────────────────
+
+    /// Every caret: the primary first, then the others oldest first.
+    pub fn selections(&self) -> Vec<Selection> {
+        std::iter::once(self.sel)
+            .chain(self.extra.iter().map(|(e, _)| *e))
+            .collect()
+    }
+
+    /// Every caret in the text's order, clamped to it (for drawing).
+    pub fn carets_in_order(&self) -> Vec<Selection> {
+        let len = self.len_chars();
+        let mut all: Vec<Selection> = self
+            .selections()
+            .into_iter()
+            .map(|s| Selection {
+                anchor: s.anchor.min(len),
+                head: s.head.min(len),
+            })
+            .collect();
+        all.sort_by_key(|s| (s.range().start, s.range().end));
+        all
+    }
+
+    /// There are carets besides the primary one.
+    pub fn has_extra_carets(&self) -> bool {
+        !self.extra.is_empty()
+    }
+
+    /// Keep only the primary caret (Escape).
+    pub fn clear_extra_carets(&mut self) {
+        self.extra.clear();
+        self.break_group = true;
+    }
+
+    /// Set every caret (the primary first), as undo and redo do.
+    fn restore(&mut self, all: &[Selection]) {
+        let len = self.len_chars();
+        let clamp = |s: &Selection| Selection {
+            anchor: s.anchor.min(len),
+            head: s.head.min(len),
+        };
+        self.sel = all.first().map_or(Selection::default(), clamp);
+        self.extra = all.iter().skip(1).map(|s| (clamp(s), None)).collect();
+        self.goal_col = None;
+    }
+
+    /// Set the carets from `(selection, goal, age)`: carets that overlap
+    /// (or meet, if one is empty) become one, the newest is the primary.
+    fn set_carets(&mut self, mut carets: Vec<(Selection, Option<usize>, usize)>) {
+        carets.sort_by_key(|(s, ..)| (s.range().start, s.range().end));
+        let mut merged: Vec<(Selection, Option<usize>, usize)> = Vec::with_capacity(carets.len());
+        for c in carets {
+            let r = c.0.range();
+            if let Some(last) = merged.last_mut() {
+                let l = last.0.range();
+                let meets = r.start < l.end
+                    || r == l
+                    || (r.start == l.end && (r.is_empty() || l.is_empty()));
+                if meets {
+                    let (start, end) = (l.start.min(r.start), l.end.max(r.end));
+                    // The newer one's direction and goal.
+                    let newer = if c.2 > last.2 { &c } else { &*last };
+                    let forward = newer.0.head >= newer.0.anchor;
+                    let (goal, age) = (newer.1, newer.2.max(last.2));
+                    *last = (
+                        if forward {
+                            Selection {
+                                anchor: start,
+                                head: end,
+                            }
+                        } else {
+                            Selection {
+                                anchor: end,
+                                head: start,
+                            }
+                        },
+                        goal,
+                        age,
+                    );
+                    continue;
+                }
+            }
+            merged.push(c);
+        }
+        merged.sort_by_key(|c| c.2);
+        let (sel, goal, _) = merged.pop().unwrap_or_default();
+        self.sel = sel;
+        self.goal_col = goal;
+        self.extra = merged.into_iter().map(|(s, g, _)| (s, g)).collect();
+    }
+
+    /// The carets with their goals and ages (the primary newest).
+    fn aged(&self) -> Vec<(Selection, Option<usize>, usize)> {
+        let n = self.extra.len();
+        self.extra
+            .iter()
+            .enumerate()
+            .map(|(i, (s, g))| (*s, *g, i))
+            .chain(std::iter::once((self.sel, self.goal_col, n)))
+            .collect()
+    }
+
+    /// Run `op` at each caret, from the last in the text to the first,
+    /// each time with that caret as `sel` and `k` its place in the text's
+    /// order; the others move with its edits. Its edits are one undo step,
+    /// which restores every caret.
+    fn each_caret(&mut self, mut op: impl FnMut(&mut Self, usize)) {
+        self.catch_up();
+        if self.extra.is_empty() {
+            op(self, 0);
+            return;
+        }
+        let before = self.selections();
+        let version = self.version();
+        let mut carets = self.aged();
+        carets.sort_by_key(|(s, ..)| (s.range().start, s.range().end));
+        // Taken out: `splice` would move them too.
+        self.extra.clear();
+        self.multi = Some((before, false));
+        for k in (0..carets.len()).rev() {
+            (self.sel, self.goal_col) = (carets[k].0, carets[k].1);
+            let seq = self.doc.borrow().seq;
+            op(self, k);
+            (carets[k].0, carets[k].1) = (self.sel, self.goal_col);
+            let d = self.doc.borrow();
+            for (_, range, n) in d.log.iter().filter(|(at, ..)| *at > seq) {
+                for (j, c) in carets.iter_mut().enumerate() {
+                    if j != k {
+                        c.0 = moved(c.0, range, *n);
+                    }
+                }
+            }
+        }
+        self.multi = None;
+        self.set_carets(carets);
+        if self.version() != version {
+            let after = self.selections();
+            if let Some(g) = self.doc.borrow_mut().undo.last_mut() {
+                g.after = after;
+            }
+        }
+    }
+
+    /// ⌥⇧-click: a caret at `at`, or remove the one there (unless it's
+    /// the only one).
+    pub fn toggle_caret(&mut self, at: usize) {
+        self.catch_up();
+        let at = at.min(self.len_chars());
+        let mut carets = self.aged();
+        let hit = |s: &Selection| {
+            let r = s.range();
+            r.start <= at && at <= r.end
+        };
+        if carets.len() > 1 && carets.iter().any(|(s, ..)| hit(s)) {
+            carets.retain(|(s, ..)| !hit(s));
+            if carets.is_empty() {
+                return;
+            }
+        } else {
+            let age = carets.len();
+            carets.push((Selection::caret(at), None, age));
+        }
+        self.set_carets(carets);
+        self.break_group = true;
+    }
+
+    /// Clone Caret Above / Below: a caret on the line above the first
+    /// caret (or below the last), at its goal column.
+    pub fn clone_caret(&mut self, below: bool) {
+        self.catch_up();
+        let order = self.carets_in_order();
+        let Some(edge) = (if below { order.last() } else { order.first() }).copied() else {
+            return;
+        };
+        let (line, col) = self.char_to_line_col(edge.head);
+        let goal = self
+            .aged()
+            .iter()
+            .find(|(s, ..)| *s == edge)
+            .and_then(|(_, g, _)| *g)
+            .unwrap_or(col);
+        let target = if below {
+            line + 1
+        } else {
+            match line.checked_sub(1) {
+                Some(l) => l,
+                None => return,
+            }
+        };
+        if target >= self.line_count() {
+            return;
+        }
+        let at = self.line_col_to_char(target, goal);
+        let mut carets = self.aged();
+        let age = carets.len();
+        carets.push((Selection::caret(at), Some(goal), age));
+        self.set_carets(carets);
+        self.break_group = true;
+    }
+
+    /// ⌥⇧G, Add Carets to Ends of Selected Lines: a caret at the end of
+    /// each line each selection covers (a caret's own line otherwise).
+    pub fn carets_to_line_ends(&mut self) {
+        self.catch_up();
+        let mut carets = Vec::new();
+        for s in self.carets_in_order() {
+            let r = s.range();
+            let first = self.rope().char_to_line(r.start);
+            let mut last = self.rope().char_to_line(r.end);
+            // A selection ending at a line's start doesn't take that line.
+            if last > first && self.rope().line_to_char(last) == r.end {
+                last -= 1;
+            }
+            for line in first..=last {
+                let end = self.rope().line_to_char(line) + self.line_len(line);
+                let age = carets.len();
+                carets.push((Selection::caret(end), None, age));
+            }
+        }
+        if !carets.is_empty() {
+            self.set_carets(carets);
+        }
+        self.break_group = true;
+    }
+
+    /// ⌃G, Add Selection for Next Occurrence: the word at the caret first;
+    /// then the next match of the primary's text (whole words, if it's a
+    /// word), wrapping round, as the new primary. False if none is left.
+    pub fn add_next_occurrence(&mut self) -> bool {
+        self.catch_up();
+        if self.sel.is_empty() {
+            let (a, b) = self.word_bounds(self.sel.head);
+            if a == b || !self.extra.is_empty() {
+                return false;
+            }
+            self.sel = Selection { anchor: a, head: b };
+            self.break_group = true;
+            return true;
+        }
+        let r = self.sel.range();
+        let taken: Vec<Range<usize>> = self.selections().iter().map(Selection::range).collect();
+        let found = self.occurrences(r.clone());
+        // The first after the primary not yet selected, else from the top.
+        let next = found
+            .iter()
+            .filter(|m| m.start >= r.end)
+            .chain(found.iter().filter(|m| m.start < r.start))
+            .find(|m| !taken.contains(m))
+            .cloned();
+        let Some(m) = next else {
+            return false;
+        };
+        let mut carets = self.aged();
+        let age = carets.len();
+        carets.push((
+            Selection {
+                anchor: m.start,
+                head: m.end,
+            },
+            None,
+            age,
+        ));
+        self.set_carets(carets);
+        self.break_group = true;
+        true
+    }
+
+    /// ⌃⇧G, Unselect Occurrence: drop the newest caret (the primary); the
+    /// one before becomes the primary.
+    pub fn remove_newest_caret(&mut self) -> bool {
+        self.catch_up();
+        let Some((sel, goal)) = self.extra.pop() else {
+            return false;
+        };
+        self.sel = sel;
+        self.goal_col = goal;
+        self.break_group = true;
+        true
+    }
+
+    /// ⌃⌘G, Select All Occurrences of the primary's text (the word at the
+    /// caret, if none); the primary stays where it was.
+    pub fn select_all_occurrences(&mut self) {
+        self.catch_up();
+        if self.sel.is_empty() {
+            let (a, b) = self.word_bounds(self.sel.head);
+            if a == b {
+                return;
+            }
+            self.sel = Selection { anchor: a, head: b };
+        }
+        let r = self.sel.range();
+        let found = self.occurrences(r.clone());
+        let mut carets: Vec<(Selection, Option<usize>, usize)> = found
+            .into_iter()
+            .filter(|m| *m != r)
+            .enumerate()
+            .map(|(i, m)| {
+                (
+                    Selection {
+                        anchor: m.start,
+                        head: m.end,
+                    },
+                    None,
+                    i,
+                )
+            })
+            .collect();
+        let age = carets.len();
+        carets.push((self.sel, None, age));
+        self.set_carets(carets);
+        self.break_group = true;
+    }
+
+    /// Where the text in `like` (chars) appears, in order, not overlapping:
+    /// whole words only if it is one.
+    fn occurrences(&self, like: Range<usize>) -> Vec<Range<usize>> {
+        let rope = self.rope();
+        let needle = rope.slice(like.clone()).to_string();
+        if needle.is_empty() {
+            return Vec::new();
+        }
+        let words = self.word_bounds(like.start) == (like.start, like.end)
+            && needle.chars().all(|c| class(c) == CharClass::Word);
+        let text = rope.to_string();
+        let mut out = Vec::new();
+        let mut from = 0;
+        while let Some(i) = text[from..].find(&needle) {
+            let start = from + i;
+            let end = start + needle.len();
+            from = end;
+            if words {
+                let before = text[..start].chars().next_back();
+                let after = text[end..].chars().next();
+                if before.is_some_and(|c| class(c) == CharClass::Word)
+                    || after.is_some_and(|c| class(c) == CharClass::Word)
+                {
+                    continue;
+                }
+            }
+            out.push(rope.byte_to_char(start)..rope.byte_to_char(end));
+        }
+        out
+    }
+
+    /// ⌥-drag, column selection: on each line from `anchor`'s to `head`'s
+    /// (line, column in chars), the columns between them, clamped to the
+    /// line; the head's line is the primary.
+    pub fn column_select(&mut self, anchor: (usize, usize), head: (usize, usize)) {
+        self.catch_up();
+        let last = self.line_count().saturating_sub(1);
+        let (a, h) = (anchor.0.min(last), head.0.min(last));
+        let lines: Vec<usize> = if a <= h {
+            (a..=h).collect()
+        } else {
+            (h..=a).rev().collect()
+        };
+        let carets = lines
+            .into_iter()
+            .enumerate()
+            .map(|(i, line)| {
+                let at = |col: usize| self.line_col_to_char(line, col);
+                (
+                    Selection {
+                        anchor: at(anchor.1),
+                        head: at(head.1),
+                    },
+                    Some(head.1),
+                    i,
+                )
+            })
+            .collect();
+        self.set_carets(carets);
+        self.break_group = true;
+    }
+
     // ── Selection ───────────────────────────────────────────────────────
 
+    /// Put the caret at `at` (extending the selection), as the only one.
     pub fn set_caret(&mut self, at: usize, extend: bool) {
+        self.extra.clear();
+        self.place(at, extend);
+    }
+
+    /// [`Self::set_caret`] for the caret a command is working on.
+    fn place(&mut self, at: usize, extend: bool) {
         self.catch_up();
         let at = at.min(self.len_chars());
         self.sel = if extend {
@@ -703,6 +1121,7 @@ impl Buffer {
 
     pub fn select_all(&mut self) {
         self.catch_up();
+        self.extra.clear();
         self.sel = Selection {
             anchor: 0,
             head: self.len_chars(),
@@ -713,6 +1132,7 @@ impl Buffer {
     /// Select the word (or run of punctuation/space) around `at`.
     pub fn select_word(&mut self, at: usize) {
         self.catch_up();
+        self.extra.clear();
         let (start, end) = self.word_bounds(at);
         self.sel = Selection {
             anchor: start,
@@ -723,6 +1143,7 @@ impl Buffer {
 
     pub fn select_line(&mut self, line: usize) {
         self.catch_up();
+        self.extra.clear();
         let start = self.rope().line_to_char(line);
         let end = if line + 1 < self.line_count() {
             self.rope().line_to_char(line + 1)
@@ -756,7 +1177,12 @@ impl Buffer {
         (base + s, base + e)
     }
 
+    /// Move every caret.
     pub fn move_caret(&mut self, motion: Motion, extend: bool) {
+        self.each_caret(|b, _| b.move_one(motion, extend));
+    }
+
+    fn move_one(&mut self, motion: Motion, extend: bool) {
         self.catch_up();
         // Without shift, Left/Right collapse a selection to its edge.
         if !extend && !self.sel.is_empty() && matches!(motion, Motion::Left | Motion::Right) {
@@ -766,7 +1192,7 @@ impl Buffer {
             } else {
                 r.end
             };
-            self.set_caret(at, false);
+            self.place(at, false);
             return;
         }
         let head = self.sel.head;
@@ -835,7 +1261,7 @@ impl Buffer {
             Motion::Up | Motion::Down | Motion::PageUp(_) | Motion::PageDown(_)
         );
         let goal = self.goal_col;
-        self.set_caret(new, extend);
+        self.place(new, extend);
         if keep_goal {
             self.goal_col = goal;
         }
@@ -862,25 +1288,41 @@ impl Buffer {
             inserted: text.to_string(),
         };
         let now = Instant::now();
-        let merge = !break_group
-            && kind != EditKind::Other
-            && !text.contains('\n')
-            && d.undo.last().is_some_and(|g| {
-                g.kind == kind && now.duration_since(g.last) < MERGE_WINDOW && g.after == before
-            });
-        if merge {
-            let g = d.undo.last_mut().unwrap();
+        // A command at several carets: one undo step (its first edit made
+        // or extended it; `each_caret` sets the carets after).
+        if let Some((_, true)) = &self.multi
+            && let Some(g) = d.undo.last_mut()
+        {
             g.edits.push(edit);
-            g.after = after;
             g.last = now;
         } else {
-            d.undo.push(UndoGroup {
-                edits: vec![edit],
-                before,
-                after,
-                kind,
-                last: now,
-            });
+            let before = match &self.multi {
+                Some((all, _)) => all.clone(),
+                None => vec![before],
+            };
+            let merge = !break_group
+                && kind != EditKind::Other
+                && !text.contains('\n')
+                && d.undo.last().is_some_and(|g| {
+                    g.kind == kind && now.duration_since(g.last) < MERGE_WINDOW && g.after == before
+                });
+            if merge {
+                let g = d.undo.last_mut().unwrap();
+                g.edits.push(edit);
+                g.after = vec![after];
+                g.last = now;
+            } else {
+                d.undo.push(UndoGroup {
+                    edits: vec![edit],
+                    before,
+                    after: vec![after],
+                    kind,
+                    last: now,
+                });
+            }
+            if let Some((_, join)) = &mut self.multi {
+                *join = true;
+            }
         }
         d.typed = kind == EditKind::Delete;
         self.break_group = text.contains('\n');
@@ -888,6 +1330,10 @@ impl Buffer {
 
     /// Type `text` over the selection.
     pub fn insert(&mut self, text: &str) {
+        self.each_caret(|b, _| b.insert_one(text));
+    }
+
+    fn insert_one(&mut self, text: &str) {
         self.catch_up();
         if self.read_only() {
             return;
@@ -902,7 +1348,22 @@ impl Buffer {
     }
 
     /// Paste: like insert, but always its own undo step.
+    /// With several carets and as many lines as carets, a line at each
+    /// (IntelliJ's); otherwise all of it at each.
     pub fn paste(&mut self, text: &str) {
+        let lines: Vec<&str> = text
+            .strip_suffix('\n')
+            .unwrap_or(text)
+            .split('\n')
+            .collect();
+        if !self.extra.is_empty() && lines.len() == self.extra.len() + 1 {
+            self.each_caret(|b, k| b.paste_one(lines[k]));
+        } else {
+            self.each_caret(|b, _| b.paste_one(text));
+        }
+    }
+
+    fn paste_one(&mut self, text: &str) {
         self.catch_up();
         if self.read_only() {
             return;
@@ -914,6 +1375,10 @@ impl Buffer {
     /// Enter: newline plus the current line's indent, one level deeper
     /// after an opening brace.
     pub fn newline(&mut self) {
+        self.each_caret(|b, _| b.newline_one());
+    }
+
+    fn newline_one(&mut self) {
         self.catch_up();
         if self.read_only() {
             return;
@@ -939,6 +1404,10 @@ impl Buffer {
 
     /// Tab: indent to the next tab stop.
     pub fn tab(&mut self) {
+        self.each_caret(|b, _| b.tab_one());
+    }
+
+    fn tab_one(&mut self) {
         self.catch_up();
         if self.read_only() {
             return;
@@ -954,6 +1423,10 @@ impl Buffer {
     }
 
     pub fn backspace(&mut self) {
+        self.each_caret(|b, _| b.backspace_one());
+    }
+
+    fn backspace_one(&mut self) {
         self.catch_up();
         if self.read_only() {
             return;
@@ -979,6 +1452,10 @@ impl Buffer {
     }
 
     pub fn delete_forward(&mut self) {
+        self.each_caret(|b, _| b.delete_forward_one());
+    }
+
+    fn delete_forward_one(&mut self) {
         self.catch_up();
         if self.read_only() {
             return;
@@ -992,13 +1469,17 @@ impl Buffer {
 
     /// Delete from the caret back to the previous word boundary.
     pub fn delete_word_left(&mut self) {
+        self.each_caret(|b, _| b.delete_word_left_one());
+    }
+
+    fn delete_word_left_one(&mut self) {
         self.catch_up();
         if self.read_only() {
             return;
         }
         if self.sel.is_empty() {
             let end = self.sel.head;
-            self.move_caret(Motion::WordLeft, true);
+            self.move_one(Motion::WordLeft, true);
             self.sel.anchor = end;
         }
         self.replace(self.sel.range(), "", EditKind::Other);
@@ -1006,6 +1487,10 @@ impl Buffer {
 
     /// Delete the lines the selection touches (JetBrains: Cmd+Backspace).
     pub fn delete_lines(&mut self) {
+        self.each_caret(|b, _| b.delete_lines_one());
+    }
+
+    fn delete_lines_one(&mut self) {
         self.catch_up();
         if self.read_only() {
             return;
@@ -1031,11 +1516,15 @@ impl Buffer {
         let line = self
             .rope()
             .char_to_line(self.sel.head.min(self.len_chars()));
-        self.set_caret(self.line_col_to_char(line, 0), false);
+        self.place(self.line_col_to_char(line, 0), false);
     }
 
     /// Duplicate the selection, or the caret's line (JetBrains: Cmd+D).
     pub fn duplicate(&mut self) {
+        self.each_caret(|b, _| b.duplicate_one());
+    }
+
+    fn duplicate_one(&mut self) {
         self.catch_up();
         if self.read_only() {
             return;
@@ -1046,7 +1535,7 @@ impl Buffer {
             let end = self.rope().line_to_char(line) + self.line_len(line);
             self.replace(end..end, &format!("\n{text}"), EditKind::Other);
             let target = self.line_col_to_char(line + 1, col);
-            self.set_caret(target, false);
+            self.place(target, false);
         } else {
             let r = self.sel.range();
             let text = self.selected_text();
@@ -1071,7 +1560,7 @@ impl Buffer {
             let removed = e.removed.clone();
             self.splice(e.at..end, &removed);
         }
-        self.sel = group.before;
+        self.restore(&group.before);
         let mut d = self.doc.borrow_mut();
         d.redo.push(group);
         d.version += 1;
@@ -1092,7 +1581,7 @@ impl Buffer {
             let inserted = e.inserted.clone();
             self.splice(e.at..end, &inserted);
         }
-        self.sel = group.after;
+        self.restore(&group.after);
         let mut d = self.doc.borrow_mut();
         d.undo.push(group);
         d.version += 1;
@@ -1318,6 +1807,146 @@ mod tests {
         let mut b = Buffer::new(text);
         b.set_caret(caret, false);
         b
+    }
+
+    /// Carets as `|` and selections as `[..]` in the text.
+    fn shown(b: &Buffer) -> String {
+        let text: Vec<char> = b.text().chars().collect();
+        let mut out = String::new();
+        let carets = b.carets_in_order();
+        for i in 0..=text.len() {
+            for c in &carets {
+                let r = c.range();
+                if r.is_empty() && r.start == i {
+                    out.push('|');
+                } else if r.end == i && !r.is_empty() {
+                    out.push(']');
+                }
+            }
+            for c in &carets {
+                let r = c.range();
+                if !r.is_empty() && r.start == i {
+                    out.push('[');
+                }
+            }
+            if i < text.len() {
+                out.push(text[i]);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn typing_at_three_carets_is_one_undo_step() {
+        let mut b = buf("ab\ncd\nef\n", 1);
+        b.toggle_caret(4);
+        b.toggle_caret(7);
+        assert_eq!(shown(&b), "a|b\nc|d\ne|f\n");
+        b.insert("X");
+        b.insert("Y");
+        assert_eq!(shown(&b), "aXY|b\ncXY|d\neXY|f\n");
+        b.undo();
+        assert_eq!(
+            shown(&b),
+            "a|b\nc|d\ne|f\n",
+            "both keystrokes, every caret back"
+        );
+        b.redo();
+        assert_eq!(shown(&b), "aXY|b\ncXY|d\neXY|f\n");
+    }
+
+    #[test]
+    fn carets_that_meet_become_one() {
+        let mut b = buf("abc", 1);
+        b.toggle_caret(2);
+        assert_eq!(shown(&b), "a|b|c");
+        b.backspace();
+        assert_eq!(shown(&b), "|c", "both deleted, then one caret");
+        assert!(!b.has_extra_carets());
+    }
+
+    #[test]
+    fn every_caret_moves_and_extends() {
+        let mut b = buf("one\ntwo\n", 0);
+        b.clone_caret(true);
+        assert_eq!(shown(&b), "|one\n|two\n");
+        b.move_caret(Motion::WordRight, true);
+        assert_eq!(shown(&b), "[one]\n[two]\n");
+        b.move_caret(Motion::LineStart, false);
+        assert_eq!(shown(&b), "|one\n|two\n");
+        b.clear_extra_carets();
+        assert_eq!(shown(&b), "one\n|two\n", "the newest stays");
+    }
+
+    #[test]
+    fn a_line_per_caret_when_pasting_as_many_lines() {
+        let mut b = buf("a\nb\nc\n", 1);
+        b.toggle_caret(3);
+        b.toggle_caret(5);
+        b.paste("1\n2\n3\n");
+        assert_eq!(b.text(), "a1\nb2\nc3\n");
+        b.paste("xy");
+        assert_eq!(b.text(), "a1xy\nb2xy\nc3xy\n");
+    }
+
+    #[test]
+    fn next_occurrence_selects_whole_words_and_wraps() {
+        let mut b = buf("foo food foo\nfoo", 13);
+        assert!(b.add_next_occurrence());
+        assert_eq!(shown(&b), "foo food foo\n[foo]");
+        assert!(b.add_next_occurrence());
+        assert_eq!(
+            shown(&b),
+            "[foo] food foo\n[foo]",
+            "wrapped, skipping `food`"
+        );
+        assert!(b.add_next_occurrence());
+        assert!(!b.add_next_occurrence(), "none left");
+        assert_eq!(shown(&b), "[foo] food [foo]\n[foo]");
+        assert!(b.remove_newest_caret());
+        assert_eq!(shown(&b), "[foo] food foo\n[foo]");
+        b.insert("bar");
+        assert_eq!(b.text(), "bar food foo\nbar");
+    }
+
+    #[test]
+    fn all_occurrences_at_once() {
+        let mut b = buf("x = x + x;", 4);
+        b.select_all_occurrences();
+        assert_eq!(shown(&b), "[x] = [x] + [x];");
+        assert_eq!(b.sel.range(), 4..5, "the primary stays where it was");
+    }
+
+    #[test]
+    fn carets_at_the_ends_of_selected_lines() {
+        let mut b = buf("ab\ncde\nf\n", 1);
+        b.set_caret(8, true);
+        b.carets_to_line_ends();
+        assert_eq!(shown(&b), "ab|\ncde|\nf|\n");
+    }
+
+    #[test]
+    fn column_selection_clamps_to_short_lines() {
+        let mut b = buf("abcd\nx\nwxyz\n", 0);
+        b.column_select((0, 1), (2, 3));
+        assert_eq!(
+            shown(&b),
+            "a[bc]d\nx[]\nw[xy]z\n".replace("[]", "|").as_str()
+        );
+        assert_eq!(b.sel.range(), 8..10, "the head's line is the primary");
+        b.insert("-");
+        assert_eq!(b.text(), "a-d\nx-\nw-z\n");
+    }
+
+    #[test]
+    fn another_view_s_edits_move_every_caret() {
+        let mut a = buf("ab\ncd\n", 1);
+        a.toggle_caret(4);
+        let mut other = a.share();
+        other.set_caret(0, false);
+        other.insert("zz");
+        a.catch_up();
+        assert_eq!(shown(&a), "zza|b\nc|d\n");
     }
 
     #[test]

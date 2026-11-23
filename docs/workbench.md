@@ -69,6 +69,13 @@ The IDE frame, built on `kit` (D-074). It never names a language: tool windows, 
 | `editor.findNext` / `editor.findPrevious` | ⌘G, F3 / ⇧⌘G, ⇧F3 |
 | `toolwindow.find` (Find tool window) | ⌘3 |
 
+## Multiple carets (D-211)
+
+IntelliJ's multiple carets and column selection (Edit ▸ Multiple Carets):
+- **Adding them:** ⌥⇧-click adds a caret (or removes the one there); ⌥-drag selects a column, a selection per line clamped to short lines; ⌃G (Add Selection for Next Occurrence) selects the word at the caret, then each next match (whole words if it's a word, wrapping round); ⌃⇧G unselects the newest; ⌃⌘G selects all occurrences; ⌥⇧G puts a caret at the end of each selected line; Clone Caret Above / Below (no keys: IntelliJ's is a double-⌥ gesture).
+- **Using them:** typing, deleting, new lines, tab, moves (each caret keeps its goal column), Duplicate and Delete Line work at every caret, as one undo step that restores every caret. Carets that meet become one; the newest is the primary (where the view follows and the input method composes). Copy takes every selection, a line each (or the carets' lines with no selection); pasting as many lines as there are carets puts one at each. Escape drops the others, keeping the newest.
+- **How:** `Buffer` keeps the other carets beside `sel` (`extra`); `each_caret` runs a command at each, last in the text first, mapping the others through its edits. The editor draws every selection and caret (all blinking together) and its view state includes them, so each caret's rows repaint.
+
 ## Code navigation (D-082)
 
 - **Go to Declaration / Implementation / Type Declaration** ask the active editor's language server (`textDocument/definition`, `implementation`, `typeDefinition`). The request is queued by the action and sent after the frame's `didChange`, so the server has the text on screen. The answer is used only if the caret and text haven't changed since.

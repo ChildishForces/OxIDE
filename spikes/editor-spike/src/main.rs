@@ -2094,6 +2094,74 @@ mod verify {
             ));
         }
 
+        // Multiple carets (D-211): each caret's rows repaint, from one
+        // character up, and edits at several places.
+        {
+            use oxide_ui::kit::Action;
+            use oxide_ui::kit::actions as a;
+            let plain: [(&'static str, Action); 9] = [
+                ("carets: clone below", a::CLONE_CARET_BELOW),
+                ("carets: clone below again", a::CLONE_CARET_BELOW),
+                ("carets: all right one char", a::MOVE_RIGHT),
+                ("carets: all down a row", a::MOVE_DOWN),
+                ("carets: all extend right", a::MOVE_RIGHT_SEL),
+                ("carets: all collapse", a::MOVE_LEFT),
+                ("carets: clone above", a::CLONE_CARET_ABOVE),
+                ("carets: escape drops the others", a::CANCEL),
+                ("carets: clone below once more", a::CLONE_CARET_BELOW),
+            ];
+            for (name, action) in plain {
+                steps.push((
+                    name,
+                    Box::new(move |t: &mut WidgetTree| {
+                        t.perform_action(&action);
+                    }),
+                ));
+            }
+            let edits: [(&'static str, Option<Action>, &'static str); 4] = [
+                ("carets: type at each", None, "q"),
+                ("carets: backspace at each", Some(a::DELETE_BACKWARD), ""),
+                ("carets: a new line at each", Some(a::INSERT_NEWLINE), ""),
+                ("carets: undo the new lines", Some(a::UNDO), ""),
+            ];
+            for (name, action, text) in edits {
+                let sx = syntax.clone();
+                steps.push((
+                    name,
+                    Box::new(move |t: &mut WidgetTree| {
+                        match &action {
+                            Some(action) => {
+                                t.perform_action(action);
+                            }
+                            None => {
+                                t.key_event(&Event::Ime(Ime::Commit(text.into())));
+                            }
+                        }
+                        let doc = sx.borrow().clone().unwrap();
+                        reparse(t, editor, &doc);
+                    }),
+                ));
+            }
+            let more: [(&'static str, Action); 8] = [
+                ("carets: escape", a::CANCEL),
+                ("occurrence: to the top", a::MOVE_TO_BEGINNING_OF_DOCUMENT),
+                ("occurrence: down a row", a::MOVE_DOWN),
+                ("occurrence: a word right", a::MOVE_WORD_RIGHT),
+                ("occurrence: the word", a::ADD_NEXT_OCCURRENCE),
+                ("occurrence: the next", a::ADD_NEXT_OCCURRENCE),
+                ("occurrence: unselect it", a::UNSELECT_OCCURRENCE),
+                ("occurrence: escape", a::CANCEL),
+            ];
+            for (name, action) in more {
+                steps.push((
+                    name,
+                    Box::new(move |t: &mut WidgetTree| {
+                        t.perform_action(&action);
+                    }),
+                ));
+            }
+        }
+
         let mut ok = true;
         println!("== editor-spike partial-redraw verification ==");
         for (step_no, (name, step)) in steps.into_iter().enumerate() {

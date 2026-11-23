@@ -30,7 +30,7 @@ const LINK: Color = Color::hex(0x287bde);
 const SNIPPET_CURRENT: Color = Color::hex(0x6a9ec6);
 const SNIPPET_STOP: Color = Color::hex(0x5a5d63);
 use oxide_render::{Color, Quad, Rect, ShapedLine, TextStyle};
-use oxide_text::{Buffer, Motion};
+use oxide_text::{Buffer, Motion, Selection};
 use oxide_ui::anim::Momentum;
 use oxide_ui::kit::widgets::scrollbars::{self, Geometry, Scrollbars};
 use oxide_ui::kit::{AccessCx, Action, DrawCx, Event, EventCx, MeasureCx, Widget};
@@ -183,6 +183,8 @@ struct ViewState {
     stops: Option<(Vec<Range<usize>>, usize)>,
     /// The horizontal scrollbar's row, if it shows (D-187).
     h_bar: Option<Rect>,
+    /// The other carets (D-211): each one's selection and its lines.
+    extra: Vec<((usize, usize), (usize, usize))>,
 }
 
 pub struct EditorView {
@@ -233,6 +235,8 @@ pub struct EditorView {
     /// (settings, D-160).
     sticky_max: usize,
     caret_blink: bool,
+    /// ⌥-dragging a column selection: where it started (line, column).
+    column_anchor: Option<(usize, usize)>,
     /// Each line's height (logical px; settings, D-160).
     line_h: f32,
     /// Debugging (D-167): breakpoints, clicks on line numbers (line, a
@@ -617,6 +621,7 @@ impl EditorView {
             annotations: None,
             sticky_max: MAX_STICKY,
             caret_blink: true,
+            column_anchor: None,
             line_h: LINE_HEIGHT,
             breakpoints: Vec::new(),
             gutter_clicks: Vec::new(),
@@ -1494,6 +1499,19 @@ impl EditorView {
             link: self.link.clone(),
             stops: self.snippet_stops(),
             h_bar: self.h_bar_row(),
+            extra: if self.buffer.has_extra_carets() {
+                self.buffer
+                    .selections()
+                    .iter()
+                    .skip(1)
+                    .map(|s| {
+                        let r = s.range();
+                        ((s.anchor, s.head), (line(r.start), line(r.end)))
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            },
         }
     }
 
@@ -1859,7 +1877,9 @@ impl EditorView {
             // Near the caret, and the change is there too.
             let near = before.caret_line.abs_diff(after.caret_line) <= 1
                 && changed >= before.caret_line.min(after.caret_line);
-            if delta.abs() == 1 && near && after.scroll == before.scroll {
+            // (One caret only: several edit in several places.)
+            let single = before.extra.is_empty() && after.extra.is_empty();
+            if delta.abs() == 1 && near && single && after.scroll == before.scroll {
                 // One line inserted or removed: move the text below it
                 // (not the gutter: line numbers stay put).
                 let below = self.rows_from(first_shift).intersect(&self.text_rect());
@@ -1917,6 +1937,11 @@ impl EditorView {
         }
         for (a, b) in [before.sel_lines, after.sel_lines].into_iter().flatten() {
             rows.extend(a..=b);
+        }
+        if before.extra != after.extra {
+            for (_, (a, b)) in before.extra.iter().chain(&after.extra) {
+                rows.extend(*a..=*b);
+            }
         }
         rows.sort_unstable();
         rows.dedup();
@@ -2007,6 +2032,15 @@ impl EditorView {
     }
 
     /// Char index under a point (logical px), using cached shaping.
+    /// The (line, column) cell under `pos`, the column on the monospace
+    /// grid even past the line's end (for column selection, D-211).
+    fn cell_at(&self, pos: (f32, f32)) -> (usize, usize) {
+        let line = ((pos.1 - self.bounds.y + self.scroll_y) / self.line_h).max(0.0) as usize;
+        let line = line.min(self.buffer.line_count().saturating_sub(1));
+        let col = ((pos.0 - self.text_x()) / self.char_w).round().max(0.0) as usize;
+        (line, col)
+    }
+
     fn hit(&self, x: f32, y: f32, scale: f32) -> usize {
         let line = ((y - self.bounds.y + self.scroll_y) / self.line_h).max(0.0) as usize;
         let line = line.min(self.buffer.line_count() - 1);
@@ -2035,15 +2069,35 @@ impl EditorView {
     }
 
     fn copy(&mut self) {
-        let text = if self.buffer.sel.is_empty() {
-            // JetBrains: copy with no selection copies the line.
-            let (line, _) = self.buffer.char_to_line_col(self.buffer.caret());
-            format!("{}\n", self.buffer.line(line))
-        } else {
-            self.buffer.selected_text()
-        };
+        let text = self.copied_text();
         if let Some(cb) = &mut self.clipboard {
             let _ = cb.set_text(text);
+        }
+    }
+
+    /// What Copy takes, from every caret (D-211): the selections, a line
+    /// each; with none, the carets' lines (JetBrains: copy with no
+    /// selection copies the line).
+    fn copied_text(&self) -> String {
+        let carets = self.buffer.carets_in_order();
+        if carets.iter().all(Selection::is_empty) {
+            let mut lines: Vec<usize> = carets
+                .iter()
+                .map(|c| self.buffer.char_to_line_col(c.head).0)
+                .collect();
+            lines.dedup();
+            lines
+                .into_iter()
+                .map(|l| format!("{}\n", self.buffer.line(l)))
+                .collect()
+        } else {
+            let rope = self.buffer.rope();
+            carets
+                .iter()
+                .filter(|c| !c.is_empty())
+                .map(|c| rope.slice(c.range()).to_string())
+                .collect::<Vec<_>>()
+                .join("\n")
         }
     }
 
@@ -2134,6 +2188,11 @@ impl EditorView {
                 self.end_snippet();
                 return true;
             }
+            // Then the other carets (D-211), then the selection.
+            if self.buffer.has_extra_carets() {
+                self.buffer.clear_extra_carets();
+                return true;
+            }
             if self.buffer.sel.is_empty() {
                 return false;
             }
@@ -2146,11 +2205,23 @@ impl EditorView {
             return true;
         } else if *a == CUT {
             self.copy();
-            if self.buffer.sel.is_empty() {
+            if self.buffer.selections().iter().all(Selection::is_empty) {
                 self.buffer.delete_lines();
             } else {
                 self.buffer.insert("");
             }
+        } else if *a == ADD_NEXT_OCCURRENCE {
+            self.buffer.add_next_occurrence();
+        } else if *a == UNSELECT_OCCURRENCE {
+            self.buffer.remove_newest_caret();
+        } else if *a == SELECT_ALL_OCCURRENCES {
+            self.buffer.select_all_occurrences();
+        } else if *a == CARETS_TO_LINE_ENDS {
+            self.buffer.carets_to_line_ends();
+        } else if *a == CLONE_CARET_ABOVE {
+            self.buffer.clone_caret(false);
+        } else if *a == CLONE_CARET_BELOW {
+            self.buffer.clone_caret(true);
         } else if *a == PASTE {
             let text = self.clipboard.as_mut().and_then(|cb| cb.get_text().ok());
             if let Some(t) = text {
@@ -2421,7 +2492,16 @@ impl Widget for EditorView {
         }
 
         let (caret_line, caret_col) = self.buffer.char_to_line_col(self.buffer.caret());
-        let sel = self.buffer.sel.range();
+        // Every caret (D-211): selections, the caret lines highlighted, and
+        // the carets besides the primary (drawn after the text).
+        let carets = self.buffer.carets_in_order();
+        let caret_rows: std::collections::HashSet<usize> = carets
+            .iter()
+            .filter(|c| c.is_empty())
+            .map(|c| self.buffer.char_to_line_col(c.head).0)
+            .collect();
+        let primary = self.buffer.caret();
+        let mut extra_carets: Vec<Rect> = Vec::new();
         let first = (self.scroll_y / self.line_h) as usize;
         let last = ((self.scroll_y + bounds.h) / self.line_h) as usize + 1;
         let last = last.min(self.buffer.line_count());
@@ -2451,7 +2531,7 @@ impl Widget for EditorView {
                     ),
                     EXECUTION_LINE,
                 ));
-            } else if line == caret_line && self.buffer.sel.is_empty() {
+            } else if caret_rows.contains(&line) {
                 cx.scene.quad(Quad::fill(
                     Rect::new(
                         bounds.x + gutter,
@@ -2605,8 +2685,10 @@ impl Widget for EditorView {
                 }
             }
 
-            // Selection.
-            if !sel.is_empty() && sel.start <= line_start + line_len && sel.end >= line_start {
+            // Selections.
+            for sel in carets.iter().map(|c| c.range()).filter(|r| {
+                !r.is_empty() && r.start <= line_start + line_len && r.end >= line_start
+            }) {
                 let c0 = sel.start.saturating_sub(line_start).min(line_len);
                 let c1 = (sel.end - line_start).min(line_len);
                 let x0 = shaped_plain.x_for_byte(cp(self.buffer.line_col_to_byte(line, c0))) / s;
@@ -2774,6 +2856,33 @@ impl Widget for EditorView {
                         cx.scene.quad(Quad::fill(self.caret_rect, theme::CARET));
                     }
                     let r = self.caret_rect;
+                    cx.set_needs_display_in_at(
+                        Rect::new(r.x - 1.0, r.y - 1.0, r.w + 2.0, r.h + 2.0),
+                        self.blink_epoch + BLINK * (phase as u32 + 1),
+                    );
+                }
+            }
+            // The other carets on this line, blinking with the primary.
+            for c in carets.iter().filter(|c| c.head != primary) {
+                let (l, col) = self.buffer.char_to_line_col(c.head);
+                if l != line {
+                    continue;
+                }
+                let byte = cp(self.buffer.line_col_to_byte(line, col));
+                let x = text_x + shaped.x_for_byte(byte) / s;
+                extra_carets.push(Rect::new(x, y + 2.0, 2.0, self.line_h - 4.0));
+            }
+            cx.scene.pop_clip();
+        }
+        if focused {
+            let phase = self.blink_epoch.elapsed().as_millis() / BLINK.as_millis();
+            let on = !self.caret_blink || phase.is_multiple_of(2);
+            cx.scene.push_clip(text_clip);
+            for r in &extra_carets {
+                if on {
+                    cx.scene.quad(Quad::fill(*r, theme::CARET));
+                }
+                if self.caret_blink {
                     cx.set_needs_display_in_at(
                         Rect::new(r.x - 1.0, r.y - 1.0, r.w + 2.0, r.h + 2.0),
                         self.blink_epoch + BLINK * (phase as u32 + 1),
@@ -3067,13 +3176,29 @@ impl Widget for EditorView {
                     self.invalidate_changes(cx, &before, edited_line);
                     return true;
                 }
+                let m = cx.modifiers();
+                self.column_anchor = None;
                 match click_count {
+                    // ⌥⇧-click: add a caret, or remove the one there (D-211).
+                    1 if m.alt_key() && m.shift_key() => {
+                        self.buffer.toggle_caret(at);
+                        self.dragging = false;
+                        self.drag_moved = false;
+                        self.invalidate_changes(cx, &before, edited_line);
+                        return true;
+                    }
+                    // ⌥-drag: a column selection.
+                    1 if m.alt_key() => {
+                        let cell = self.cell_at(*pos);
+                        self.column_anchor = Some(cell);
+                        self.buffer.column_select(cell, cell);
+                    }
                     2 => self.buffer.select_word(at),
                     3 => {
                         let (line, _) = self.buffer.char_to_line_col(at);
                         self.buffer.select_line(line);
                     }
-                    _ => self.buffer.set_caret(at, cx.modifiers().shift_key()),
+                    _ => self.buffer.set_caret(at, m.shift_key()),
                 }
                 self.dragging = *click_count == 1;
                 self.drag_moved = false;
@@ -3086,8 +3211,13 @@ impl Widget for EditorView {
             Event::MouseDragged { pos } => {
                 if self.dragging {
                     self.drag_moved = true;
-                    let at = self.hit(pos.0, pos.1, cx.scale());
-                    self.buffer.set_caret(at, true);
+                    if let Some(anchor) = self.column_anchor {
+                        let head = self.cell_at(*pos);
+                        self.buffer.column_select(anchor, head);
+                    } else {
+                        let at = self.hit(pos.0, pos.1, cx.scale());
+                        self.buffer.set_caret(at, true);
+                    }
                     self.reveal_caret();
                 }
                 true
@@ -3099,6 +3229,7 @@ impl Widget for EditorView {
                     self.clicks.push(self.buffer.caret());
                 }
                 self.dragging = false;
+                self.column_anchor = None;
                 self.thumb_grab = None;
                 if self.bars.release()
                     && let Some(bar) = self.h_bar_row()
@@ -3242,7 +3373,12 @@ impl Widget for EditorView {
             return false;
         }
         if *action == CANCEL {
-            return !self.buffer.sel.is_empty() || self.snippet.is_some();
+            return !self.buffer.sel.is_empty()
+                || self.snippet.is_some()
+                || self.buffer.has_extra_carets();
+        }
+        if *action == UNSELECT_OCCURRENCE {
+            return self.buffer.has_extra_carets();
         }
         if *action == INSERT_BACKTAB {
             return self.snippet.is_some();
@@ -3288,6 +3424,11 @@ impl Widget for EditorView {
             REDO,
             DUPLICATE_LINE,
             SAVE_ALL,
+            ADD_NEXT_OCCURRENCE,
+            SELECT_ALL_OCCURRENCES,
+            CARETS_TO_LINE_ENDS,
+            CLONE_CARET_ABOVE,
+            CLONE_CARET_BELOW,
         ]
         .contains(action)
     }
@@ -3714,6 +3855,37 @@ mod tests {
         tree.layout((800.0, 600.0), 1.0, &mut oxide_render::TextSystem::new());
         tree.set_focus(Some(id));
         (tree, id)
+    }
+
+    #[test]
+    fn several_carets_from_actions_copy_and_escape() {
+        use oxide_ui::kit::actions::*;
+        let (mut tree, id) = in_tree("let a = 1;\nlet b = a;\nlet c = a + a;\n");
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        e.buffer.set_caret(4, false); // in the first `a`
+        for _ in 0..3 {
+            assert!(tree.perform_action(&ADD_NEXT_OCCURRENCE).is_some());
+        }
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(e.buffer.selections().len(), 3, "the word, then two more");
+        assert_eq!(e.copied_text(), "a\na\na");
+        e.buffer.insert("x");
+        assert_eq!(e.buffer.text(), "let x = 1;\nlet b = x;\nlet c = x + a;\n");
+        // Escape drops the other carets first, then nothing's left to do.
+        assert!(tree.perform_action(&CANCEL).is_some());
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert!(!e.buffer.has_extra_carets());
+        assert!(tree.perform_action(&CANCEL).is_none());
+        // Carets on the selected lines' ends, then each line's text copied.
+        tree.perform_action(&SELECT_ALL);
+        tree.perform_action(&CARETS_TO_LINE_ENDS);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(
+            e.buffer.selections().len(),
+            3,
+            "not the empty last line, where the selection ends"
+        );
+        assert_eq!(e.copied_text(), "let x = 1;\nlet b = x;\nlet c = x + a;\n");
     }
 
     #[test]
