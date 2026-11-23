@@ -585,6 +585,12 @@ pub trait Widget: Any {
     }
 
     fn as_any_mut(&mut self) -> &mut dyn Any;
+
+    /// Its type's name, for traces (`OXIDE_TRACE_STALLS` names a slow
+    /// widget's `draw`).
+    fn type_name(&self) -> &'static str {
+        std::any::type_name::<Self>()
+    }
 }
 
 /// Implements `as_any_mut` for a widget type.

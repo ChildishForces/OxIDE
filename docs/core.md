@@ -123,6 +123,7 @@ rust-analyzer runs out of process (D-065). `oxide-lsp::LspClient` keeps the UI t
 - **Events:** answers, diagnostics, progress and status arrive as `LspEvent`s. The reader calls a wake callback (the host's `Waker`), and the UI thread drains them in `wake`. Server-to-client requests (`workspace/configuration`, progress tokens, `workspace/diagnostic/refresh`) are answered on the reader thread.
 - **Sync:** `oxide_text::Buffer::track_changes` records every edit (including undo and redo) as an LSP change in lines and UTF-16 columns. Each frame with a new buffer version sends them as one incremental `didChange`.
 - **Diagnostics are pulled** (`textDocument/diagnostic`) after each change and when the server asks (refresh, or once quiescent). rust-analyzer 1.98 didn't push diagnostics after edits. A result is applied only if it's for the document version on screen.
+- **A check's pushed diagnostics are throttled** (D-203). rust-analyzer republishes a file's whole growing set after every `cargo check` message, so a drain keeps only the latest set per file (`latest_diagnostics`), and sets are shown at most every 250 ms (`PUSHED_EVERY`; a timer thread wakes the UI for the last one).
 - **Cancellation:** a newer completion cancels the older one (`$/cancelRequest`); a cancelled id is forgotten, so a late answer is dropped. A completion answer is used only if the caret and version are still the ones it was asked for.
 
 ## 5.3 The trigram index: `oxide-index` (ADR 0012)

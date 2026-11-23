@@ -5043,20 +5043,35 @@ impl WindowDelegate for Workbench {
             }
             break;
         }
+        // `OXIDE_TRACE_STALLS`: name any step that's slow.
+        let mut step = Step::new();
         self.run_analysis(tree);
+        step.done("run_analysis");
         self.run_search(tree);
+        step.done("run_search");
         self.run_find_in_files(tree);
+        step.done("run_find_in_files");
         // The Find window's tabs (D-199).
         self.usages.sync(tree);
+        step.done("usages.sync");
         self.run_conflicts(tree);
+        step.done("run_conflicts");
         self.run_terminal(tree);
+        step.done("run_terminal");
         self.run_runs(tree);
+        step.done("run_runs");
         self.run_debug(tree);
+        step.done("run_debug");
         self.run_title_widget(tree);
+        step.done("run_title_widget");
         self.run_crumbs(tree);
+        step.done("run_crumbs");
         self.run_status(tree);
+        step.done("run_status");
         self.sync_minimap(tree);
+        step.done("sync_minimap");
         self.run_git(tree);
+        step.done("run_git");
         // The find bar searches the shown editor of the group it's in.
         if self.find.is_open() {
             let editor = self.editors.active().map(|d| d.editor);
@@ -5084,8 +5099,11 @@ impl WindowDelegate for Workbench {
                 }
             }
         }
+        step.done("find and tabs");
         self.sync_problems(tree);
+        step.done("sync_problems");
         self.update_status(tree);
+        step.done("update_status");
     }
 
     fn search_everywhere(
@@ -5131,19 +5149,26 @@ impl WindowDelegate for Workbench {
     }
 
     fn wake(&mut self, tree: &mut WidgetTree, _cx: &mut Cx) {
+        let mut step = Step::new();
         self.run_tasks(tree, None);
+        step.done("wake: run_tasks");
         self.run_terminal(tree);
         self.run_runs(tree);
         self.run_debug(tree);
         self.run_watch(tree);
+        step.done("wake: terminal, runs, debug, watch");
         self.analysis.poll(tree);
+        step.done("wake: analysis.poll");
         self.apply_semantic(tree);
+        step.done("wake: apply_semantic");
         self.syntax.poll(tree);
+        step.done("wake: syntax.poll");
         self.run_search(tree);
         self.run_navigation(tree);
         self.run_intentions(tree);
         self.run_hover(tree, false);
         self.update_status(tree);
+        step.done("wake: search, navigation, intentions, hover, status");
     }
 }
 
@@ -5191,6 +5216,26 @@ fn expression_at(text: &str, at: usize) -> Option<std::ops::Range<usize>> {
             .next()
             .is_some_and(|c| !c.is_ascii_digit()))
     .then_some(start..end)
+}
+
+/// Times the steps of a frame's work for `OXIDE_TRACE_STALLS`: a step
+/// over 2 ms is reported by name.
+struct Step(Option<std::time::Instant>);
+
+impl Step {
+    fn new() -> Self {
+        Self(oxide_ui::host::trace_stalls().then(std::time::Instant::now))
+    }
+
+    fn done(&mut self, what: &str) {
+        if let Some(t) = self.0 {
+            let ms = t.elapsed().as_secs_f32() * 1000.0;
+            if ms > 2.0 {
+                eprintln!("slow step: {what} took {ms:.1} ms");
+            }
+            self.0 = Some(std::time::Instant::now());
+        }
+    }
 }
 
 #[cfg(test)]

@@ -20,7 +20,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use oxide_editor::{EditorDiagnostic, EditorView};
 use oxide_lsp::{
@@ -207,6 +207,29 @@ fn char_at_utf16(text: &ropey::Rope, at: oxide_lsp::Position) -> usize {
     start + text.line(line).len_chars()
 }
 
+/// How often a check's streamed diagnostics are shown: each set takes a
+/// few ms for thousands of problems, and rust-analyzer sends a new one
+/// after every message.
+const PUSHED_EVERY: Duration = Duration::from_millis(250);
+
+/// `events` without diagnostics a later one in it replaces: a server
+/// publishes a file's whole set each time, and rust-analyzer republishes
+/// a check's growing set after every message (thousands, for a big file
+/// with many problems), so handling each one is quadratic (D-203).
+fn latest_diagnostics(events: Vec<LspEvent>) -> Vec<LspEvent> {
+    let mut seen = std::collections::HashSet::new();
+    let mut kept: Vec<LspEvent> = events
+        .into_iter()
+        .rev()
+        .filter(|e| match e {
+            LspEvent::Diagnostics { uri, pulled, .. } => seen.insert((uri.clone(), *pulled)),
+            _ => true,
+        })
+        .collect();
+    kept.reverse();
+    kept
+}
+
 /// How a language server is doing, for the Language Services popup
 /// (D-123).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -234,6 +257,12 @@ type PendingCompletion = (usize, RequestId, WidgetId, usize, usize, u64);
 
 pub struct Analysis {
     specs: Vec<LanguageServer>,
+    /// Pushed diagnostics waiting to be shown (`PUSHED_EVERY`): server
+    /// and event; when some were last shown; a wake-up is coming.
+    held: Vec<(usize, LspEvent)>,
+    pushed_at: Option<Instant>,
+    held_timer: bool,
+    waker: Option<Waker>,
     /// Ask for inlay hints (the editor's setting, D-160).
     pub inlay_hints: bool,
     /// Files outside it are served by an existing server (D-082).
@@ -328,6 +357,10 @@ impl Analysis {
     pub fn new(specs: Vec<LanguageServer>) -> Self {
         Self {
             specs,
+            held: Vec::new(),
+            pushed_at: None,
+            held_timer: false,
+            waker: None,
             inlay_hints: true,
             project_root: None,
             servers: Vec::new(),
@@ -424,6 +457,9 @@ impl Analysis {
         active: Option<WidgetId>,
         waker: &Waker,
     ) {
+        if self.waker.is_none() {
+            self.waker = Some(waker.clone());
+        }
         // Closed documents.
         let gone: Vec<WidgetId> = self
             .docs
@@ -573,9 +609,46 @@ impl Analysis {
                 Some(c) => c.events(),
                 None => continue,
             };
-            for event in events {
+            for event in latest_diagnostics(events) {
+                // A check's diagnostics stream in: shown at most every
+                // `PUSHED_EVERY`, the latest set for each file (D-203).
+                if let LspEvent::Diagnostics {
+                    uri, pulled: false, ..
+                } = &event
+                {
+                    if self.pushed_at.is_some_and(|t| t.elapsed() < PUSHED_EVERY) {
+                        self.held.retain(|(hs, e)| {
+                            *hs != s
+                                || !matches!(e, LspEvent::Diagnostics { uri: u, .. } if u == uri)
+                        });
+                        self.held.push((s, event));
+                        continue;
+                    }
+                    self.pushed_at = Some(Instant::now());
+                }
                 self.handle(tree, s, event);
             }
+        }
+        let Some(at) = self.pushed_at.filter(|_| !self.held.is_empty()) else {
+            return;
+        };
+        let due = at + PUSHED_EVERY;
+        let now = Instant::now();
+        if now >= due {
+            self.pushed_at = Some(now);
+            self.held_timer = false;
+            for (s, event) in std::mem::take(&mut self.held) {
+                self.handle(tree, s, event);
+            }
+        } else if !self.held_timer
+            && let Some(waker) = self.waker.clone()
+        {
+            // Back then to show the rest, even if nothing else comes.
+            self.held_timer = true;
+            std::thread::spawn(move || {
+                std::thread::sleep(due - now);
+                waker.wake();
+            });
         }
     }
 
@@ -611,6 +684,12 @@ impl Analysis {
             return;
         };
         let mut all = doc.pulled.clone();
+        let range_key =
+            |r: &oxide_lsp::Range| (r.start.line, r.start.character, r.end.line, r.end.character);
+        let mut shown: std::collections::HashSet<_> = all
+            .iter()
+            .map(|p| (range_key(&p.range), p.message.clone()))
+            .collect();
         for (m, d) in &doc.checked {
             let Some(r) = editor.buffer.marker(*m) else {
                 continue;
@@ -628,10 +707,7 @@ impl Analysis {
                 line: b.0,
                 character: b.1,
             };
-            if !all
-                .iter()
-                .any(|p| p.range == d.range && p.message == d.message)
-            {
+            if shown.insert((range_key(&d.range), d.message.clone())) {
                 all.push(d);
             }
         }
@@ -1726,6 +1802,46 @@ impl Analysis {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_latest_diagnostics_for_a_file_are_handled() {
+        let d = |uri: &str, version: i64, pulled: bool| LspEvent::Diagnostics {
+            uri: uri.into(),
+            version: Some(version),
+            items: Vec::new(),
+            pulled,
+        };
+        let kept = latest_diagnostics(vec![
+            d("a", 1, false),
+            d("b", 1, false),
+            LspEvent::DiagnosticsRefresh,
+            d("a", 2, false),
+            d("a", 1, true),
+            d("a", 3, false),
+        ]);
+        let shown: Vec<(String, i64, bool)> = kept
+            .iter()
+            .filter_map(|e| match e {
+                LspEvent::Diagnostics {
+                    uri,
+                    version,
+                    pulled,
+                    ..
+                } => Some((uri.clone(), version.unwrap(), *pulled)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("b".into(), 1, false),
+                ("a".into(), 1, true),
+                ("a".into(), 3, false)
+            ],
+            "pushed and pulled sets are separate; order is kept"
+        );
+        assert!(matches!(kept[1], LspEvent::DiagnosticsRefresh));
+    }
 
     fn item(label: &str, sort: &str, preselect: bool) -> oxide_lsp::CompletionItem {
         oxide_lsp::CompletionItem {

@@ -2584,6 +2584,19 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Typing in big files:** the widest line is recomputed over the whole file after every edit (`longest_line_chars`). Noticed, not changed yet.
 - **Verified:** the editor-spike verifier (154 steps, 0 differing pixels); a snapshot of the popup's new edge; fmt, clippy, all tests.
 
+### D-203 · Streamed check diagnostics are coalesced and throttled; stall traces name the slow step
+- **The cause of Chris's slow scrolling and caret blink:** found by tracing a 46,600-line file in a copy of `axum-service` with rust-analyzer running. During `cargo check`, rust-analyzer republishes the file's whole diagnostic set after every message: 1,286 sets here, growing to about 2,800 items each. The UI thread handled each one (markers, then UTF-16 → char positions, dedup, the editor's diff), so `analysis.poll` grew to 47, 102, 217, 424, 758, 1,366, then 2,682 ms per wake. That matches Chris's growing 20–90 ms frames and the 2.2 s stall.
+- **Fix:**
+  - each drain handles only the latest pushed set and the latest pulled set per file (`latest_diagnostics`; a set replaces the earlier ones);
+  - pushed sets are shown at most every 250 ms (`PUSHED_EVERY`); held ones wait, and a timer thread wakes the UI to show the last;
+  - checked diagnostics are deduplicated with a hash set (it was quadratic).
+- **Measured, same file and fresh check:** the largest `analysis.poll` went from 2,682 ms to 17 ms (typically 3–12 ms), at most four times a second. With about 2,800 diagnostics a set still costs about 3 ms to map and 8 ms to show; making that cheaper is left for later.
+- **Tracing:** `OXIDE_TRACE_STALLS` now names the slow part: a frame's update or paint over 8 ms by phase, any workbench `will_draw`/`wake` step over 2 ms, and any widget `draw` over 4 ms (`Widget::type_name`).
+- **Not verified:**
+  - scroll frame rate after the fix: the screen locked mid-session, so windowed benches presented nothing. Before it locked, scrolling the same file between checks held 120 Hz (2,579 frames in 40 s, 1.3 ms mean CPU), apart from the check stalls.
+  - whether D-202's minimap snapping cured the flicker on Chris's display.
+- **Verified:** a unit test of the coalescing; fmt, clippy, all tests; the three `--verify-partial` verifiers (0 differing pixels).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

@@ -348,6 +348,10 @@ impl<D: WindowDelegate> KitWindow<D> {
     }
 }
 
+/// `OXIDE_TRACE_STALLS`: a frame's update or paint slower than this is
+/// broken down by phase.
+const SLOW_PAINT_MS: f32 = 8.0;
+
 impl<D: WindowDelegate> View for KitWindow<D> {
     fn retained_backbuffer(&self) -> bool {
         true
@@ -384,9 +388,23 @@ impl<D: WindowDelegate> View for KitWindow<D> {
                 cx.request_redraw();
             }
         }
+        let t0 = Instant::now();
         let driving = self.delegate.update(&mut self.tree, cx, dt);
+        let t1 = Instant::now();
         let benching = self.bench_step(cx);
         let mut animating = self.tree.update(dt) || driving || benching;
+        if crate::host::trace_stalls() {
+            let ms = |a: Instant, b: Instant| (b - a).as_secs_f32() * 1000.0;
+            let t2 = Instant::now();
+            if ms(t0, t2) > SLOW_PAINT_MS {
+                eprintln!(
+                    "slow update: {:.1} ms (delegate {:.1}, tree {:.1})",
+                    ms(t0, t2),
+                    ms(t0, t1),
+                    ms(t1, t2)
+                );
+            }
+        }
         super::view::flush(&mut self.tree);
         // Secondary windows' timers and animations (ADR 0013).
         for w in &mut self.tree.windows {
@@ -410,6 +428,19 @@ impl<D: WindowDelegate> View for KitWindow<D> {
         self.tree.layout(cx.size, cx.scale, cx.text);
         let t2 = Instant::now();
         let regions = self.tree.paint(cx.scene, cx.text);
+        if crate::host::trace_stalls() {
+            let ms = |a: Instant, b: Instant| (b - a).as_secs_f32() * 1000.0;
+            let t3 = Instant::now();
+            if ms(t0, t3) > SLOW_PAINT_MS {
+                eprintln!(
+                    "slow paint: {:.1} ms (will_draw {:.1}, layout {:.1}, draw {:.1})",
+                    ms(t0, t3),
+                    ms(t0, t1),
+                    ms(t1, t2),
+                    ms(t2, t3)
+                );
+            }
+        }
         if let Some(b) = self.bench.as_mut()
             && b.start.is_some()
         {

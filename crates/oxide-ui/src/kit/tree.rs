@@ -121,6 +121,9 @@ fn contains(r: &Rect, (x, y): (f32, f32)) -> bool {
     x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
 }
 
+/// `OXIDE_TRACE_STALLS`: a widget's `draw` slower than this is reported.
+const SLOW_DRAW_MS: f32 = 4.0;
+
 impl WidgetTree {
     pub fn new() -> Self {
         let mut taffy = TaffyTree::new();
@@ -1728,7 +1731,19 @@ impl WidgetTree {
             rect_timers,
             child_frames,
         };
+        let started = crate::host::trace_stalls().then(std::time::Instant::now);
         widget.draw(&mut cx);
+        if let Some(t) = started {
+            let ms = t.elapsed().as_secs_f32() * 1000.0;
+            if ms > SLOW_DRAW_MS {
+                eprintln!(
+                    "slow draw: {} took {ms:.1} ms ({:.0}x{:.0})",
+                    widget.type_name(),
+                    frame.w,
+                    frame.h
+                );
+            }
+        }
         let children = {
             let node = self.node_mut(id).unwrap();
             node.widget = Some(widget);

@@ -23,7 +23,7 @@ use crate::stats::FrameTimer;
 /// or waiting for a swapchain image) that takes longer than this.
 const STALL: Duration = Duration::from_millis(20);
 
-fn trace_stalls() -> bool {
+pub fn trace_stalls() -> bool {
     // (The first call also starts the stall clock.)
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("OXIDE_TRACE_STALLS").is_some())
