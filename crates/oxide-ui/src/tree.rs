@@ -47,6 +47,8 @@ const LEFT: f32 = 8.0;
 const ICON: f32 = 16.0;
 const ICON_X: f32 = 18.0;
 const LABEL_X: f32 = ICON_X + ICON + 6.0;
+/// What a mark after the icon adds before the label (D-233).
+const MARK_W: f32 = 14.0;
 /// The selection: a rounded highlight inset from the edges.
 const SELECTION_FOCUSED: oxide_render::Color = oxide_render::Color::hex(0x2e436e);
 const SELECTION_UNFOCUSED: oxide_render::Color = oxide_render::Color::hex(0x43454a);
@@ -298,6 +300,9 @@ pub struct TreeView {
     /// Nodes' labels in styles of their own (a count muted, code coloured;
     /// D-232), over the plain or root label.
     node_spans: Vec<Option<NodeSpans>>,
+    /// A second, small icon after a node's icon (a symbol's visibility,
+    /// D-233), by node id.
+    node_marks: Vec<Option<oxide_render::Icon>>,
 }
 
 /// Indent guides (D-229): faint, a little above the panel.
@@ -386,6 +391,7 @@ impl TreeView {
             hide_root: false,
             iconless: Vec::new(),
             node_spans: Vec::new(),
+            node_marks: Vec::new(),
         };
         view.root_path = shown_path(&view.tree.root);
         view.reset_rows();
@@ -538,6 +544,17 @@ impl TreeView {
         self.labels.clear();
     }
 
+    /// A mark after each node's icon (by id; D-233), as IntelliJ shows a
+    /// symbol's visibility beside its kind.
+    pub fn set_node_marks(&mut self, marks: Vec<Option<oxide_render::Icon>>) {
+        self.node_marks = marks;
+        self.labels.clear();
+    }
+
+    fn mark(&self, id: u32) -> Option<&oxide_render::Icon> {
+        self.node_marks.get(id as usize)?.as_ref()
+    }
+
     /// A node's indent level as drawn: one less with the root hidden.
     fn level(&self, node: &Node) -> f32 {
         node.depth.saturating_sub(u16::from(self.hide_root)) as f32
@@ -547,6 +564,8 @@ impl TreeView {
     fn label_x(&self, id: u32) -> f32 {
         if self.iconless.get(id as usize).copied().unwrap_or(false) {
             ICON_X
+        } else if self.mark(id).is_some() {
+            LABEL_X + MARK_W
         } else {
             LABEL_X
         }
@@ -1293,10 +1312,15 @@ impl Widget for TreeView {
                 };
                 cx.text.paint_icon(cx.scene, chevron, (x, iy), ICON, 1.0);
             }
-            if label_x == LABEL_X {
+            if label_x != ICON_X {
                 let icon = self.icon(id, node);
                 cx.text
                     .paint_icon(cx.scene, &icon, (x + ICON_X, iy), ICON, 1.0);
+                // Its mark, just after it (a symbol's visibility, D-233).
+                if let Some(mark) = self.mark(id) {
+                    cx.text
+                        .paint_icon(cx.scene, mark, (x + ICON_X + ICON - 1.0, iy), ICON, 1.0);
+                }
             }
             let style = &self.style;
             let root_path = &self.root_path;

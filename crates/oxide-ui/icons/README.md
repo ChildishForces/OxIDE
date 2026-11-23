@@ -38,3 +38,5 @@ filled Rerun and Stop buttons while a configuration runs.
 `splitRight.svg` and `splitDown.svg` (a box split by a line, the tab menu's Split Right and Split Down, D-231) are OxIDE's own, in the same style.
 
 `preview.svg` (a box with a pane of lines on the right: the Find tool window's Preview toggle, D-232) is OxIDE's own, in the same style.
+
+`visibilityPublic.svg`, `visibilityRestricted.svg` and `visibilityPrivate.svg` (padlocks: open and green, outlined amber, closed and red; a symbol's visibility in Structure, D-233) are OxIDE's own, after IntelliJ's visibility marks.

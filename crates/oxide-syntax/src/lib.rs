@@ -67,7 +67,30 @@ pub struct Grammar {
     /// Node kinds that are symbols for breadcrumbs (D-143), each with a
     /// suffix for its label (e.g. `()` after a function's name).
     symbol_kinds: Vec<(&'static str, &'static str)>,
+    /// Symbols' visibility (D-233): the modifier's node kind, and the
+    /// language's reading of it.
+    visibility: Option<(&'static str, VisibilityOf)>,
 }
+
+/// Who can see a symbol (D-233), as IntelliJ marks it: from anywhere,
+/// from somewhere narrower (a package, a crate), or only where it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Visibility {
+    Public,
+    Restricted,
+    Private,
+}
+
+/// A language's reading of a symbol's visibility: its kind, its parent
+/// symbol's kind and label (a method in a trait's `impl`), and its
+/// visibility modifier's text (`pub(crate)`), if it has one. `None` where
+/// visibility doesn't apply (an `impl` block, an enum variant).
+pub type VisibilityOf = fn(
+    kind: &str,
+    parent_kind: Option<&str>,
+    parent_label: Option<&str>,
+    modifier: Option<&str>,
+) -> Option<Visibility>;
 
 impl Grammar {
     /// `highlights` is the grammar's `highlights.scm` query source.
@@ -85,6 +108,7 @@ impl Grammar {
             doc_prefixes: Vec::new(),
             doc_blocks: Vec::new(),
             symbol_kinds: Vec::new(),
+            visibility: None,
         })
     }
 
@@ -92,6 +116,13 @@ impl Grammar {
     /// suffix for each label.
     pub fn with_symbols(mut self, kinds: &[(&'static str, &'static str)]) -> Self {
         self.symbol_kinds = kinds.to_vec();
+        self
+    }
+
+    /// Symbols' visibility (D-233): `modifier` is the node kind of a
+    /// visibility modifier among a symbol's children; `of` reads it.
+    pub fn with_visibility(mut self, modifier: &'static str, of: VisibilityOf) -> Self {
+        self.visibility = Some((modifier, of));
         self
     }
 
@@ -486,6 +517,8 @@ pub struct Symbol {
     /// Where it starts: its line, and its byte (to ask for its children).
     pub line: usize,
     pub start: usize,
+    /// Who can see it, where the language says (D-233).
+    pub visibility: Option<Visibility>,
 }
 
 /// The grammar's entry for a symbol kind: the kind (as `'static`) and its
@@ -510,14 +543,53 @@ fn parent_symbol_kind(grammar: &Grammar, n: Node) -> Option<&'static str> {
     None
 }
 
-/// `n` as a symbol, if it's one with a label.
-fn symbol(grammar: &Grammar, n: Node, rope: &Rope) -> Option<Symbol> {
-    let (kind, suffix) = symbol_kind(grammar, n.kind())?;
+/// The symbol node enclosing `n`, if any.
+fn parent_symbol<'t>(grammar: &Grammar, n: Node<'t>) -> Option<Node<'t>> {
+    let mut p = n.parent();
+    while let Some(x) = p {
+        if symbol_kind(grammar, x.kind()).is_some() {
+            return Some(x);
+        }
+        p = x.parent();
+    }
+    None
+}
+
+/// A symbol's visibility, as its language reads it (D-233).
+fn visibility(grammar: &Grammar, n: Node, kind: &str, rope: &Rope) -> Option<Visibility> {
+    let (modifier_kind, of) = grammar.visibility?;
+    let text = |x: Node| {
+        let b = rope.len_bytes();
+        rope.byte_slice(x.start_byte().min(b)..x.end_byte().min(b))
+            .to_string()
+    };
+    let mut c = n.walk();
+    let modifier = n
+        .children(&mut c)
+        .find(|x| x.kind() == modifier_kind)
+        .map(text);
+    let parent = parent_symbol(grammar, n);
+    let parent_kind = parent
+        .and_then(|p| symbol_kind(grammar, p.kind()))
+        .map(|(k, _)| k);
+    let parent_label = parent.map(|p| label(grammar, p, rope));
+    of(
+        kind,
+        parent_kind,
+        parent_label.as_deref(),
+        modifier.as_deref(),
+    )
+}
+
+/// A symbol node's label: its name and the kind's suffix, else its
+/// header up to `{`.
+fn label(grammar: &Grammar, n: Node, rope: &Rope) -> String {
+    let suffix = symbol_kind(grammar, n.kind()).map_or("", |(_, s)| s);
     let text = |a: usize, b: usize| {
         rope.byte_slice(a.min(rope.len_bytes())..b.min(rope.len_bytes()))
             .to_string()
     };
-    let label = match n.child_by_field_name("name") {
+    match n.child_by_field_name("name") {
         Some(name) => format!("{}{suffix}", text(name.start_byte(), name.end_byte())),
         None => {
             let head = text(n.start_byte(), (n.start_byte() + 200).min(n.end_byte()));
@@ -525,13 +597,20 @@ fn symbol(grammar: &Grammar, n: Node, rope: &Rope) -> Option<Symbol> {
             let head = head.split(" where").next().unwrap_or("");
             head.split_whitespace().collect::<Vec<_>>().join(" ")
         }
-    };
+    }
+}
+
+/// `n` as a symbol, if it's one with a label.
+fn symbol(grammar: &Grammar, n: Node, rope: &Rope) -> Option<Symbol> {
+    let (kind, _) = symbol_kind(grammar, n.kind())?;
+    let label = label(grammar, n, rope);
     (!label.is_empty()).then(|| Symbol {
         label,
         kind,
         parent_kind: parent_symbol_kind(grammar, n),
         line: n.start_position().row,
         start: n.start_byte(),
+        visibility: visibility(grammar, n, kind, rope),
     })
 }
 

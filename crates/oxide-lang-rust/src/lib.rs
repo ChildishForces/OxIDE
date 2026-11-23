@@ -263,6 +263,32 @@ const RUST_SYMBOLS: &[(&str, &str)] = &[
     ("field_declaration", ""),
 ];
 
+/// Who can see a Rust item (D-233): `pub` from anywhere, `pub(crate)`,
+/// `pub(super)` and `pub(in …)` from somewhere narrower, nothing only its
+/// module. No mark where visibility isn't the item's own: `impl` blocks,
+/// enum variants and their fields, `macro_rules!` (`#[macro_export]`
+/// decides), and members of a trait or of a trait's `impl` (as visible
+/// as the trait).
+fn rust_visibility(
+    kind: &str,
+    parent_kind: Option<&str>,
+    parent_label: Option<&str>,
+    modifier: Option<&str>,
+) -> Option<oxide_syntax::Visibility> {
+    use oxide_syntax::Visibility;
+    if matches!(kind, "impl_item" | "enum_variant" | "macro_definition")
+        || matches!(parent_kind, Some("trait_item" | "enum_variant"))
+        || (parent_kind == Some("impl_item") && parent_label.is_some_and(|l| l.contains(" for ")))
+    {
+        return None;
+    }
+    Some(match modifier.map(str::trim) {
+        Some("pub") => Visibility::Public,
+        Some(m) if m.starts_with("pub") => Visibility::Restricted,
+        _ => Visibility::Private,
+    })
+}
+
 fn rust_grammar() -> Result<oxide_syntax::Grammar, String> {
     Ok(
         oxide_syntax::Grammar::new("Rust", tree_sitter_rust::LANGUAGE.into(), RUST_HIGHLIGHTS)?
@@ -271,7 +297,8 @@ fn rust_grammar() -> Result<oxide_syntax::Grammar, String> {
             .with_folds(&["block_comment"], &["use_declaration", "line_comment"])
             .with_doc_comments(&["///", "//!"])
             .with_doc_block_comments(&[("/**", "*/"), ("/*!", "*/")])
-            .with_symbols(RUST_SYMBOLS),
+            .with_symbols(RUST_SYMBOLS)
+            .with_visibility("visibility_modifier", rust_visibility),
     )
 }
 
@@ -352,6 +379,61 @@ mod highlight_tests {
             doc.symbols_at(&rope, src.len()).is_empty(),
             "outside everything"
         );
+    }
+
+    /// Symbols' visibility (D-233): `pub`, `pub(crate)` and none; no mark
+    /// for impls, trait members, trait impls' methods and variants.
+    #[test]
+    fn symbols_know_who_can_see_them() {
+        use oxide_syntax::Visibility::*;
+        let src = "pub struct A { pub x: u8, y: u8 }\n\
+                   pub(crate) fn f() {}\n\
+                   fn g() {}\n\
+                   impl A { pub fn new() {} fn helper() {} }\n\
+                   impl Clone for A { fn clone(&self) -> Self { todo!() } }\n\
+                   trait T { fn t(); }\n\
+                   enum E { V { a: u8 } }\n";
+        let rope = oxide_syntax::Rope::from_str(src);
+        let doc = SyntaxDoc::new(
+            std::sync::Arc::new(rust_grammar().unwrap()),
+            &oxide_syntax::Languages::none(),
+            &rope,
+        );
+        let vis = |parent: Option<usize>| -> Vec<(String, Option<oxide_syntax::Visibility>)> {
+            doc.symbol_children(&rope, parent)
+                .into_iter()
+                .map(|s| (s.label, s.visibility))
+                .collect()
+        };
+        let top = doc.symbol_children(&rope, None);
+        assert_eq!(
+            vis(None),
+            [
+                ("A".into(), Some(Public)),
+                ("f()".into(), Some(Restricted)),
+                ("g()".into(), Some(Private)),
+                ("impl A".into(), None),
+                ("impl Clone for A".into(), None),
+                ("T".into(), Some(Private)),
+                ("E".into(), Some(Private)),
+            ]
+        );
+        assert_eq!(
+            vis(Some(top[0].start)),
+            [("x".into(), Some(Public)), ("y".into(), Some(Private))]
+        );
+        assert_eq!(
+            vis(Some(top[3].start)),
+            [
+                ("new()".into(), Some(Public)),
+                ("helper()".into(), Some(Private))
+            ]
+        );
+        assert_eq!(vis(Some(top[4].start)), [("clone()".into(), None)]);
+        assert_eq!(vis(Some(top[5].start)), [("t()".into(), None)]);
+        let variant = doc.symbol_children(&rope, Some(top[6].start));
+        assert_eq!(variant[0].visibility, None);
+        assert_eq!(vis(Some(variant[0].start)), [("a".into(), None)]);
     }
 
     /// Breadcrumb popups (D-145): a file's top-level symbols, a symbol's

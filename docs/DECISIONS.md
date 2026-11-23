@@ -2851,6 +2851,13 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Unavailable without results:** the stripe button is hidden, ⌘3 and the menu item are disabled, and closing the last tab hides the window.
 - **Verified:** tests (the tree for three usages in two folders: the rows, the file level only where needed, Targets without an icon, the usage's spans; colours cut around the usage; tabs replace, open, switch and close, then none; the window unavailable without results, available with); a snapshot of Find in Files' results for "update" in the Find window (the tree, the toolbar, the preview at the selected usage); fmt, clippy, all tests, the three verifiers.
 
+### D-233 · Visibility marks on symbols in Structure (user)
+- **What (Chris):** "add private/public indicator in the structure tab for symbols", as RustRover's (its Structure showed `router()` with a green public mark and private functions with a lock).
+- **Syntax (language-neutral):** `oxide_syntax::Visibility` (Public, Restricted, Private) on each `Symbol`, `None` where it doesn't apply. A grammar opts in with `with_visibility(modifier_kind, of)`: the platform finds the symbol's child of that node kind and passes its text, the symbol's kind, and its parent symbol's kind and label to the language's `of`. (`symbol()` now builds its label with the same helper.)
+- **Rust (`oxide-lang-rust`):** `visibility_modifier`; `pub` public; `pub(crate)`, `pub(super)`, `pub(in …)` restricted; none private. None for `impl` blocks, enum variants and their fields, `macro_rules!` (`#[macro_export]` decides, not a modifier), members of a trait, and methods of a trait's `impl` (a parent whose label has ` for `), all as visible as what they're in.
+- **Marks:** OxIDE's own padlocks after IntelliJ's visibility icons: public open and green (`#5FB865`), restricted outlined amber (`#D6AE58`) with a dot, private closed and red (`#E55765`). `TreeView::set_node_marks`: a second icon just after the row's icon, the label 14 px further right. Structure and the File Structure popup show them; breadcrumbs don't.
+- **Verified:** a Rust test (a public struct with a public and a private field, `pub(crate) fn`, a private fn, an inherent impl's public and private methods, a trait impl's method, a trait's method, an enum variant and its field); a snapshot of Structure on the fixture's `routes/todos.rs` (`router()` public, the handlers private); fmt, clippy, all tests, the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

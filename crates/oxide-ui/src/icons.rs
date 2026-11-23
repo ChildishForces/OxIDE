@@ -65,6 +65,9 @@ icon!(general_pin_selected, "generalPinSelected.svg");
 icon!(split_right, "splitRight.svg");
 icon!(split_down, "splitDown.svg");
 icon!(preview, "preview.svg");
+icon!(visibility_public, "visibilityPublic.svg");
+icon!(visibility_restricted, "visibilityRestricted.svg");
+icon!(visibility_private, "visibilityPrivate.svg");
 icon!(close_small_hovered, "closeSmallHovered.svg");
 // The gutter's run marker (14×14, D-142).
 icon!(gutter_run, "gutterRun.svg");

@@ -27,6 +27,8 @@ const REBUILD_EVERY: Duration = Duration::from_millis(250);
 pub struct Outline {
     pub tree: FileTree,
     pub icons: Vec<Option<oxide_render::Icon>>,
+    /// Each symbol's visibility mark (D-233).
+    pub marks: Vec<Option<oxide_render::Icon>>,
     pub at: Vec<(u32, u32)>,
     /// Each symbol's start byte (to find the one around the caret).
     pub starts: Vec<usize>,
@@ -54,6 +56,7 @@ pub fn outline(
         depth: 0,
     }];
     let mut icons = vec![Some(file_icon.clone())];
+    let mut marks = vec![None];
     let mut at = vec![(0, 0)];
     let mut starts = vec![0];
     // Breadth first: (node, its start byte to ask for children; None for
@@ -74,6 +77,7 @@ pub fn outline(
             at.push(e.buffer.utf16_position(ch));
             starts.push(sym.start);
             icons.push(icon(sym.kind, sym.parent_kind));
+            marks.push(sym.visibility.map(visibility_mark));
             nodes.push(Node {
                 name: sym.label.into(),
                 parent,
@@ -93,9 +97,21 @@ pub fn outline(
             nodes,
         },
         icons,
+        marks,
         at,
         starts,
     }
+}
+
+/// A symbol's visibility as IntelliJ marks it beside its icon (D-233).
+pub fn visibility_mark(v: oxide_syntax::Visibility) -> oxide_render::Icon {
+    use oxide_syntax::Visibility::*;
+    match v {
+        Public => oxide_ui::icons::visibility_public(),
+        Restricted => oxide_ui::icons::visibility_restricted(),
+        Private => oxide_ui::icons::visibility_private(),
+    }
+    .clone()
 }
 
 /// The symbol node around byte `at` (the innermost), if any.
@@ -120,6 +136,7 @@ fn tree_view(o: &Outline, open: impl FnMut(u32) + 'static) -> TreeView {
     let mut open = open;
     let mut view = TreeView::new(o.tree.clone()).on_open_node(move |_, n| open(n));
     view.set_node_icons(o.icons.clone());
+    view.set_node_marks(o.marks.clone());
     view.set_root_detail(String::new());
     view.expand_all();
     view
@@ -226,6 +243,7 @@ impl Structure {
             if let Some(v) = tree.get_mut::<TreeView>(view) {
                 v.set_tree(o.tree);
                 v.set_node_icons(o.icons);
+                v.set_node_marks(o.marks);
                 v.expand_all();
                 if let Some(n) = here {
                     v.select_node(n);
