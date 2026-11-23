@@ -60,6 +60,8 @@ pub struct Outcome {
     pub notice: Option<String>,
     /// Debug this configuration (the toolbar's Debug).
     pub debug: Option<String>,
+    /// Open Edit Configurations at this configuration (the toolbar's gear).
+    pub edit: Option<String>,
 }
 
 /// The toolbar's buttons, in order.
@@ -71,16 +73,21 @@ enum Tool {
     Find,
     ScrollToEnd,
     Clear,
+    /// Edit Configurations at the run's configuration.
+    Edit,
 }
 
-const TOOLS: [Tool; 6] = [
+/// In IntelliJ's groups: the run's, the output's, the configuration's.
+const TOOLS: [Tool; 7] = [
     Tool::Rerun,
     Tool::Debug,
     Tool::Stop,
     Tool::Find,
     Tool::ScrollToEnd,
     Tool::Clear,
+    Tool::Edit,
 ];
+const TOOL_GROUPS: [usize; 3] = [3, 3, 1];
 
 /// What the find field asks.
 enum FindRequest {
@@ -204,6 +211,22 @@ impl Run {
                     },
                     ..Default::default()
                 }));
+                // Hairlines under the title and under the toolbar.
+                let hairline = |tree: &mut WidgetTree| {
+                    tree.add_child(
+                        column,
+                        Panel::new(Style {
+                            flex_shrink: 0.0,
+                            size: oxide_ui::kit::taffy::Size {
+                                width: Dimension::percent(1.0),
+                                height: Dimension::length(1.0),
+                            },
+                            ..Default::default()
+                        })
+                        .background(oxide_ui::theme::SHELL),
+                    );
+                };
+                hairline(tree);
                 let bar_row = tree.add_child(
                     column,
                     Panel::new(Style {
@@ -233,15 +256,30 @@ impl Run {
                             oxide_ui::icons::general_delete().clone(),
                             "Clear All".into(),
                         ),
+                        (
+                            oxide_ui::icons::general_settings().clone(),
+                            "Edit Configuration…".into(),
+                        ),
                     ])
+                    .groups(&TOOL_GROUPS)
                     .on_click(move |_, i| t.borrow_mut().push(i)),
                 );
                 toolbar.set(Some(bar));
+                hairline(tree);
+                // The output, inset from the island's edges (IntelliJ's
+                // console margin).
+                let pad = |v: f32| oxide_ui::kit::taffy::LengthPercentage::length(v);
                 let deck = tree.add_child(
                     column,
                     Panel::new(Style {
                         flex_direction: FlexDirection::Column,
                         flex_grow: 1.0,
+                        padding: oxide_ui::kit::taffy::Rect {
+                            left: pad(6.0),
+                            right: pad(4.0),
+                            top: pad(6.0),
+                            bottom: pad(2.0),
+                        },
                         min_size: oxide_ui::kit::taffy::Size {
                             width: LengthPercentageAuto::length(0.0),
                             height: LengthPercentageAuto::length(0.0),
@@ -340,16 +378,20 @@ impl Run {
                     }
                 };
                 let h = self.handle.borrow().clone();
-                let view = TerminalView::new(session).on_open_file(move |path, at| {
-                    if let Some(h) = &h {
-                        match at {
-                            Some((l, c)) => {
-                                h.open_at(path, (l.saturating_sub(1), c.saturating_sub(1)))
+                // The editor's line spacing (IntelliJ's console's).
+                let view =
+                    TerminalView::new(session)
+                        .row_height(20.0)
+                        .on_open_file(move |path, at| {
+                            if let Some(h) = &h {
+                                match at {
+                                    Some((l, c)) => {
+                                        h.open_at(path, (l.saturating_sub(1), c.saturating_sub(1)))
+                                    }
+                                    None => h.open(path),
+                                }
                             }
-                            None => h.open(path),
-                        }
-                    }
-                });
+                        });
                 let view = tree.add_child(deck, view);
                 // Running again reuses the configuration's tab (dropping
                 // the old session stops its process).
@@ -442,6 +484,12 @@ impl Run {
             let Some(v) = view else { continue };
             match TOOLS.get(i) {
                 Some(Tool::Rerun) => self.rerun_current(),
+                Some(Tool::Edit) => {
+                    out.edit = self
+                        .selected
+                        .and_then(|i| self.tabs.get(i))
+                        .map(|t| t.config.name.clone());
+                }
                 Some(Tool::Debug) => {
                     out.debug = self
                         .selected

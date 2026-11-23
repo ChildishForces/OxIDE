@@ -1852,6 +1852,13 @@ impl Workbench {
         if let Some(name) = out.debug {
             self.debug_configuration(tree, &name);
         }
+        // Its gear: Edit Configurations at that configuration.
+        if let Some(name) = out.edit {
+            if self.run_configs.get(&name).is_some() {
+                self.run_configs.selected = Some(name);
+            }
+            self.edit_run_configs(tree);
+        }
     }
 
     /// The run marker at the caret's line or the nearest above it in the

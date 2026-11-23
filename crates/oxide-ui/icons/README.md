@@ -14,7 +14,7 @@ so on, `general/refresh`, the 20×20 `toolwindows/debug` as
 `stepInto`, `stepOut`, `runToCursor`, `evaluateExpression`,
 `viewBreakpoints` and `debug` as `runResume.svg` and so on, `general/add`, `remove`,
 `copy`, `moveUp` and `moveDown` as `generalAdd.svg` and so on, `run/rerun` as
-`runRerun.svg`, `general/search`, `scrollDown` and `delete` as `generalSearch.svg`
+`runRerun.svg`, `general/search`, `scrollDown`, `delete` and `settings` as `generalSearch.svg`
 and so on; and
 the Terminal plugin's `plugins/terminal/resources/icons/expui/toolwindow/terminal`
 as `toolWindowTerminal.svg`). Licensed under the Apache License 2.0 (`LICENSE.txt`), with

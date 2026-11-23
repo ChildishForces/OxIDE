@@ -1,7 +1,8 @@
 //! A row of icon buttons (IntelliJ's toolbars: a tool window's, or a
 //! list's add, remove, move up and down): 16 px icons on 26 px buttons, a
 //! hover fill, tooltips with each button's name, and disabled buttons
-//! dimmed. A click calls `on_click` with the button's index.
+//! dimmed. Groups are split by a short vertical line (`groups`). A click
+//! calls `on_click` with the button's index.
 
 use oxide_render::{Color, Icon, Quad, Rect};
 use taffy::{Dimension, Style};
@@ -13,6 +14,8 @@ pub type OnClick = Box<dyn FnMut(&mut EventCx, usize)>;
 
 const BTN: f32 = 26.0;
 const GAP: f32 = 2.0;
+/// The space a group separator takes, its line in the middle.
+const SEP: f32 = 13.0;
 
 pub struct IconBar {
     /// Icon, name (the tooltip), enabled.
@@ -21,6 +24,8 @@ pub struct IconBar {
     on_click: Option<OnClick>,
     /// Where it was drawn (window px), for tooltips.
     bounds: Rect,
+    /// Buttons that start a new group (after a separator).
+    group_starts: Vec<usize>,
 }
 
 impl IconBar {
@@ -30,7 +35,28 @@ impl IconBar {
             hover: None,
             on_click: None,
             bounds: Rect::default(),
+            group_starts: Vec::new(),
         }
+    }
+
+    /// Split the buttons into groups of these sizes (IntelliJ's toolbar
+    /// separators), e.g. `[3, 3, 1]`.
+    pub fn groups(mut self, sizes: &[usize]) -> Self {
+        let mut at = 0;
+        self.group_starts = sizes
+            .iter()
+            .take(sizes.len().saturating_sub(1))
+            .map(|n| {
+                at += n;
+                at
+            })
+            .collect();
+        self
+    }
+
+    /// The separators before button `i`.
+    fn seps_before(&self, i: usize) -> usize {
+        self.group_starts.iter().filter(|&&g| g <= i).count()
     }
 
     pub fn on_click(mut self, f: impl FnMut(&mut EventCx, usize) + 'static) -> Self {
@@ -51,7 +77,7 @@ impl IconBar {
 
     fn rect(&self, b: Rect, i: usize) -> Rect {
         Rect::new(
-            b.x + i as f32 * (BTN + GAP),
+            b.x + i as f32 * (BTN + GAP) + self.seps_before(i) as f32 * SEP,
             b.y + (b.h - BTN) / 2.0,
             BTN,
             BTN,
@@ -80,7 +106,8 @@ impl Widget for IconBar {
 
     fn measure(&mut self, _cx: &mut MeasureCx, _w: Option<f32>) -> (f32, f32) {
         let n = self.buttons.len() as f32;
-        ((n * (BTN + GAP) - GAP).max(0.0), BTN + 2.0)
+        let seps = self.group_starts.len() as f32 * SEP;
+        ((n * (BTN + GAP) - GAP + seps).max(0.0), BTN + 2.0)
     }
 
     fn tooltip(&self, pos: (f32, f32)) -> Option<String> {
@@ -95,6 +122,14 @@ impl Widget for IconBar {
             if *enabled && self.hover == Some(i) {
                 cx.scene
                     .quad(Quad::fill(r, Color::rgba(1.0, 1.0, 1.0, 0.08)).rounded(4.0));
+            }
+            // A group's separator: a short line in the gap before it.
+            if self.group_starts.contains(&i) {
+                let x = (r.x - GAP - SEP / 2.0).round();
+                cx.scene.quad(Quad::fill(
+                    Rect::new(x, r.y + 5.0, 1.0, r.h - 10.0),
+                    Color::hex(0x43454a),
+                ));
             }
             let opacity = if *enabled { 1.0 } else { 0.35 };
             cx.text.paint_icon(

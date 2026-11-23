@@ -876,6 +876,9 @@ pub struct TerminalView {
     reporting: Option<u8>,
     /// The last mouse position (wheel reports need one).
     mouse: (f32, f32),
+    /// A row height taller than the font's (a run console's, the editor's
+    /// spacing), the extra split above and below; `None`: the font's own.
+    row_h: Option<f32>,
 }
 
 /// Opens a file a link points at: its path and 1-based line and column.
@@ -911,7 +914,16 @@ impl TerminalView {
             blink_epoch: std::time::Instant::now(),
             reporting: None,
             mouse: (0.0, 0.0),
+            row_h: None,
         }
+    }
+
+    /// Rows this tall (logical px) when taller than the font's: a console
+    /// spaced like the editor (D-177). Terminals keep the font's own, so
+    /// box drawing joins up (D-135).
+    pub fn row_height(mut self, px: f32) -> Self {
+        self.row_h = Some(px);
+        self
     }
 
     /// Where file links open (the editor).
@@ -1180,6 +1192,13 @@ impl Widget for TerminalView {
             self.char_w = m.width / s / 10.0;
             self.line_h = m.height.round() / s;
             self.baseline = m.baseline / s;
+            if let Some(h) = self.row_h.map(|h| (h * s).round() / s)
+                && h > self.line_h
+            {
+                // Half the extra above, on a device pixel.
+                self.baseline += ((h - self.line_h) / 2.0 * s).round() / s;
+                self.line_h = h;
+            }
         }
         if self.bounds != b {
             self.bounds = b;

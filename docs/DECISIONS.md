@@ -2243,6 +2243,11 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Left out of the reference's toolbar:** Soft wrap (the output grid always wraps; turning that off needs horizontal scrolling) and Settings (nothing to set yet).
 - **Verified:** unit tests (standard error red and output not, a typed line with a Backspace reaching the program's input, the exit code; find: the newest match first, any case, special characters taken literally, then the older and the newer); all tests, clippy and the three verifiers; headless runs on a fixture copy: the tab's ▶, the toolbar (Stop disabled once finished), the italic grey command line, cargo's "Finished"/"Running" in red, the test's output plain, and Find selecting "cargo test" with its field in the toolbar's row.
 
+### D-177 · The Run window's toolbar in groups, hairlines and the console's spacing (user)
+- **What (Chris), against his reference:** a hairline between the title and the toolbar and between the toolbar and the output; the toolbar's buttons in IntelliJ's groups (Rerun, Debug, Stop | Find, Scroll to the End, Clear All | the gear), the gear (missing before) opening Edit Configurations at the run's configuration; the output's padding.
+- **How:** `IconBar::groups` (a short separator line between groups, 13 px); hairlines in the shell's colour; the output inset 6 px; and the console's rows 20 px apart, the editor's spacing as in the reference, through `TerminalView::row_height` (the extra split above and below, on device pixels). The Terminal window keeps the font's own height so box drawing joins up (D-135).
+- **Verified:** all tests, clippy and the three verifiers; headless runs on a fixture copy: the hairlines, the three groups with their separators, the 20 px lines with the italic command line and red standard error, Find in the toolbar's row, and the gear opening the dialog at the run's configuration.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
