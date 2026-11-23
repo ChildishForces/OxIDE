@@ -1272,12 +1272,18 @@ impl Workbench {
         }
         // Indent guides in tool windows' trees (D-229).
         let guides = self.settings.bool("appearance.tree_indent_guides");
-        let bodies: Vec<WidgetId> = self
+        // Every tree in a tool window, however deep (the Find window's is
+        // inside its split, D-237).
+        let mut bodies: Vec<WidgetId> = Vec::new();
+        let mut stack: Vec<WidgetId> = self
             .areas
             .iter()
             .flat_map(|a| a.windows.iter().map(|w| w.1))
-            .flat_map(|content| tree.children(content).to_vec())
             .collect();
+        while let Some(id) = stack.pop() {
+            bodies.push(id);
+            stack.extend(tree.children(id).iter().copied());
+        }
         for body in bodies {
             if let Some(view) = tree.get_mut_quiet::<oxide_ui::tree::TreeView>(body)
                 && view.set_indent_guides(guides)
@@ -6943,6 +6949,26 @@ mod tests {
     /// The Find window is unavailable without results (D-232): its stripe
     /// button hidden and ⌘3 off; with results it's there, and closing the
     /// last tab hides it again.
+    /// Indent guides (D-229) reach every tool window's tree, the Find
+    /// window's too, deep inside its split (D-237).
+    #[test]
+    fn indent_guides_reach_the_find_tree() {
+        use settings::Scope;
+        let (mut tree, mut wb, dir) = bench();
+        wb.settings.set(
+            "appearance.tree_indent_guides",
+            Some(serde_json::Value::from(true)),
+            Scope::Global,
+        );
+        wb.apply_settings(&mut tree);
+        let view = wb.usages.list().unwrap();
+        let v = tree
+            .get_mut_quiet::<oxide_ui::tree::TreeView>(view)
+            .unwrap();
+        assert!(!v.set_indent_guides(true), "already on");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn find_is_unavailable_without_results() {
         let (mut tree, mut wb, dir) = bench();

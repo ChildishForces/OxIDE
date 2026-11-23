@@ -2874,6 +2874,10 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - Find in Files: its `Search` (query, context, mask, scope; `Outcome::FindWindow` now carries it). Rerun lists the scope's files again (`find_in_files::files_for`, shared with the popup) and searches them on a worker (`rerun_search`: open editors' text over the disk's, the search context through the syntax classifier, at most 5,000 matches), then the results replace the tab.
 - **Verified:** tests (`rerun_search`: two matches, an open editor's text over the disk's, a comment excluded; Rerun greyed until a tab can run again, handed over once when clicked); snapshots of the Find window with the Rerun button and the hairline, and after clicking Rerun (the same nine results, the tab replaced); fmt, clippy, all tests, the three verifiers.
 
+### D-237 · Indent guides reach the Find window's tree (user)
+- **Bug (Chris):** turning on indent guides (D-229) didn't change the Find window's tree. The setting was applied to each tool window's direct children only, and since D-232 the Find window's tree sits deeper (its column, its row, its split). Now it reaches every `TreeView` under a tool window, however deep.
+- **Verified:** a workbench test (the setting on: the Find window's tree already has guides); fmt, clippy, all tests, the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
