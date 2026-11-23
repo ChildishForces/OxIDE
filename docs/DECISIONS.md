@@ -2705,6 +2705,15 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Not yet:** folding comments, imports and LSP folding ranges (only syntax blocks); the placeholder starting at the `{` rather than at the end of the first line (a multi-line signature folds from its first line); remembering folds per file; soft wrap.
 - **Verified:** unit tests for `Folded` (mapping both ways, merging), the buffer's moves over a fold, `blocks_in`, and two editor tests (collapse at the caret, moving over it, nested collapse and expand; Collapse All, typing above a fold, a caret placed inside opening its folds, Expand All); 15 editor-spike verifier steps (collapse, moving over, expand, Collapse All, typing and undo with folds, gutter hover in and out with collapsed and open blocks, Expand All), 0 differing pixels; a snapshot of Collapse All in the app; fmt, clippy, all tests, the three verifiers.
 
+### D-213 · Multiple carets: completion at every caret, virtual space, Column Selection Mode, the ⌥⌥ gesture (user)
+- **What (Chris: "the remaining work on multiple carets"):** what D-211 left out.
+  - **Completion at every caret:** the accepted item replaces, at each other empty caret, the same prefix typed before it (carets whose text differs keep theirs); a snippet's tab stops stay with the primary, the other carets end after its last stop. Every caret is kept, through markers across the edit (`Buffer::add_carets` puts them back as the oldest).
+  - **Virtual space:** a column selection whose column is past a short line's end leaves `Buffer::virtual_col`: those carets draw at the column, and typing pads their lines with spaces first. Any other caret change (a move, a click, another command) ends it. Only empty carets stand in virtual space; a column *selection* beyond a line's end still stops at it.
+  - **Column Selection Mode** (⌘⇧8, EditorToggleColumnMode; Edit ▸ Multiple Carets): ⇧-moves grow a block from where it started (⇧⌥ arrows by 4 columns, ⇧⌘ arrows to column 0 or the line's end); a plain drag selects columns, ⌥-drag then selects normally. The menu has no tick mark for it yet (menus don't show checked states).
+  - **⌥⌥ gesture:** ⌥ tapped alone, then pressed again within 400 ms and held: ↑ / ↓ clone the caret above / below, repeating while held (`DoubleAlt` in `KitWindow`, beside ⇧⇧).
+  - **Left as IntelliJ has it:** Parameter Info follows the primary; the input method's composition shows at the primary and commits at every caret.
+- **Verified:** tests (padding at a virtual column; completion at matching carets only, every caret kept; Column Selection Mode's block, then ordinary selections; the ⌥⌥ arming timing); 6 editor-spike verifier steps (the mode, its block a row and a column at a time, to a line end, past short lines, Escape), 0 differing pixels; fmt, clippy, all tests, the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

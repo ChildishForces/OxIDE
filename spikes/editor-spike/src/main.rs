@@ -2167,6 +2167,38 @@ mod verify {
             }
         }
 
+        // Column selection past short lines and Column Selection Mode
+        // (D-213): virtual carets drawn at their column, typing pads.
+        {
+            use oxide_ui::kit::actions as a;
+            for (name, actions) in [
+                ("column mode: on", vec![a::COLUMN_MODE]),
+                ("column mode: a row down", vec![a::MOVE_DOWN_SEL]),
+                ("column mode: a column right", vec![a::MOVE_RIGHT_SEL]),
+                (
+                    "column mode: to a line end",
+                    vec![a::MOVE_TO_END_OF_LINE_SEL],
+                ),
+                (
+                    "column mode: two rows down",
+                    vec![a::MOVE_DOWN_SEL, a::MOVE_DOWN_SEL],
+                ),
+                (
+                    "column mode: escape, off",
+                    vec![a::CANCEL, a::CANCEL, a::COLUMN_MODE],
+                ),
+            ] {
+                steps.push((
+                    name,
+                    Box::new(move |t: &mut WidgetTree| {
+                        for action in &actions {
+                            t.perform_action(action);
+                        }
+                    }),
+                ));
+            }
+        }
+
         // Folding (D-212): collapsing and expanding, moving over a fold, an
         // edit with folds, and fold markers showing as the mouse enters the
         // gutter and hiding as it leaves.

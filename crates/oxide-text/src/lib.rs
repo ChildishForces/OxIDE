@@ -213,6 +213,10 @@ pub struct Buffer {
     /// Lines the view hides in folds (D-212): moves go by the rows shown.
     /// The view keeps it current.
     pub folded: Folded,
+    /// A column selection past the end of short lines (D-213): the column
+    /// their carets stand at, beyond the text. Typing pads them with spaces
+    /// first; any other change of the carets ends it.
+    virtual_col: Option<usize>,
     /// While a command runs at each caret in turn (`each_caret`): every
     /// caret before it, and whether its edits join the undo group the
     /// first one made.
@@ -313,6 +317,7 @@ impl Buffer {
             goal_col: None,
             extra: Vec::new(),
             folded: Folded::default(),
+            virtual_col: None,
             multi: None,
             dirty: None,
             break_group: true,
@@ -330,6 +335,7 @@ impl Buffer {
             goal_col: None,
             extra: Vec::new(),
             folded: Folded::default(),
+            virtual_col: None,
             multi: None,
             dirty: None,
             break_group: true,
@@ -754,6 +760,25 @@ impl Buffer {
         !self.extra.is_empty()
     }
 
+    /// Add carets at `at` (chars) besides the primary, as the oldest (a
+    /// completion applied at every caret puts them back after its edit).
+    pub fn add_carets(&mut self, at: impl IntoIterator<Item = usize>) {
+        self.catch_up();
+        let len = self.len_chars();
+        let mut carets: Vec<(Selection, Option<usize>, usize)> = at
+            .into_iter()
+            .enumerate()
+            .map(|(i, p)| (Selection::caret(p.min(len)), None, i))
+            .collect();
+        let base = carets.len();
+        carets.extend(
+            self.aged()
+                .into_iter()
+                .map(|(s, g, age)| (s, g, base + age)),
+        );
+        self.set_carets(carets);
+    }
+
     /// Keep only the primary caret (Escape).
     pub fn clear_extra_carets(&mut self) {
         self.extra.clear();
@@ -775,6 +800,7 @@ impl Buffer {
     /// Set the carets from `(selection, goal, age)`: carets that overlap
     /// (or meet, if one is empty) become one, the newest is the primary.
     fn set_carets(&mut self, mut carets: Vec<(Selection, Option<usize>, usize)>) {
+        self.virtual_col = None;
         carets.sort_by_key(|(s, ..)| (s.range().start, s.range().end));
         let mut merged: Vec<(Selection, Option<usize>, usize)> = Vec::with_capacity(carets.len());
         for c in carets {
@@ -834,6 +860,7 @@ impl Buffer {
     /// which restores every caret.
     fn each_caret(&mut self, mut op: impl FnMut(&mut Self, usize)) {
         self.catch_up();
+        self.virtual_col = None;
         if self.extra.is_empty() {
             op(self, 0);
             return;
@@ -1099,6 +1126,10 @@ impl Buffer {
             })
             .collect();
         self.set_carets(carets);
+        // Past a short line's end: its caret stands at the column.
+        let col = anchor.1.min(head.1);
+        let short = (a.min(h)..=a.max(h)).any(|l| self.line_len(l) < col);
+        self.virtual_col = short.then_some(col);
         self.break_group = true;
     }
 
@@ -1113,6 +1144,7 @@ impl Buffer {
     /// [`Self::set_caret`] for the caret a command is working on.
     fn place(&mut self, at: usize, extend: bool) {
         self.catch_up();
+        self.virtual_col = None;
         let at = at.min(self.len_chars());
         self.sel = if extend {
             Selection {
@@ -1351,7 +1383,26 @@ impl Buffer {
 
     /// Type `text` over the selection.
     pub fn insert(&mut self, text: &str) {
-        self.each_caret(|b, _| b.insert_one(text));
+        // Carets in virtual space get spaces up to their column first.
+        let column = self.virtual_col;
+        self.each_caret(|b, _| {
+            if let Some(col) = column
+                && b.sel.is_empty()
+            {
+                let (line, at) = b.char_to_line_col(b.sel.head);
+                if at == b.line_len(line) && at < col {
+                    b.insert_one(&format!("{}{text}", " ".repeat(col - at)));
+                    return;
+                }
+            }
+            b.insert_one(text);
+        });
+    }
+
+    /// The column carets past their line's end stand at (column
+    /// selection), if any.
+    pub fn virtual_col(&self) -> Option<usize> {
+        self.virtual_col
     }
 
     fn insert_one(&mut self, text: &str) {
@@ -1981,6 +2032,20 @@ mod tests {
         assert_eq!(b.sel.range(), 8..10, "the head's line is the primary");
         b.insert("-");
         assert_eq!(b.text(), "a-d\nx-\nw-z\n");
+    }
+
+    #[test]
+    fn typing_at_a_column_past_short_lines_pads_them() {
+        let mut b = buf("abcd\nx\nwxyz\n", 0);
+        b.column_select((0, 3), (2, 3));
+        assert_eq!(b.virtual_col(), Some(3), "line 1 is shorter");
+        b.insert("-");
+        assert_eq!(b.text(), "abc-d\nx  -\nwxy-z\n");
+        assert_eq!(b.virtual_col(), None);
+        // A move ends it.
+        b.column_select((0, 3), (2, 3));
+        b.move_caret(Motion::Left, false);
+        assert_eq!(b.virtual_col(), None);
     }
 
     #[test]

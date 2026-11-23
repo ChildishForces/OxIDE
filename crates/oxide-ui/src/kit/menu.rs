@@ -130,6 +130,8 @@ impl MenuBar {
                                 A(CARETS_TO_LINE_ENDS),
                                 A(CLONE_CARET_ABOVE),
                                 A(CLONE_CARET_BELOW),
+                                Sep,
+                                A(COLUMN_MODE),
                             ],
                         )),
                         Sep,

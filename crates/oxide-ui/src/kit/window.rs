@@ -137,6 +137,48 @@ impl DoubleShift {
     }
 }
 
+/// ⌥⌥ held: ⌥ tapped alone, then pressed again within [`DoubleShift::GAP`]
+/// and held. While held, ↑ and ↓ clone the caret above or below
+/// (IntelliJ's Clone Caret gesture, D-213).
+#[derive(Default)]
+pub(crate) struct DoubleAlt {
+    down_at: Option<Instant>,
+    clean: bool,
+    last_tap: Option<Instant>,
+    armed: bool,
+}
+
+impl DoubleAlt {
+    /// ⌥ went down or up.
+    pub(crate) fn alt(&mut self, pressed: bool, now: Instant) {
+        if pressed {
+            self.armed = self.last_tap.is_some_and(|t| now - t < DoubleShift::GAP);
+            self.down_at = Some(now);
+            self.clean = true;
+            return;
+        }
+        let tap =
+            !self.armed && self.clean && self.down_at.is_some_and(|d| now - d < DoubleShift::GAP);
+        self.last_tap = tap.then_some(now);
+        self.armed = false;
+        self.down_at = None;
+        self.clean = false;
+    }
+
+    /// Any other key: it isn't a tap any more (arrows while armed are
+    /// the gesture itself).
+    pub(crate) fn other(&mut self) {
+        self.clean = false;
+        if !self.armed {
+            self.last_tap = None;
+        }
+    }
+
+    pub(crate) fn armed(&self) -> bool {
+        self.armed
+    }
+}
+
 impl WindowDelegate for () {}
 
 pub struct KitWindow<D: WindowDelegate = ()> {
@@ -165,6 +207,7 @@ pub struct KitWindow<D: WindowDelegate = ()> {
     /// `OXIDE_BENCH_ACTIONS`: performs actions every frame and profiles.
     bench: Option<ActionBench>,
     double_shift: DoubleShift,
+    double_alt: DoubleAlt,
     /// `OXIDE_START_ACTIONS=a,b`: actions performed once, shortly after
     /// the window shows (live checks without clicking), and when.
     start_actions: Vec<Action>,
@@ -230,6 +273,7 @@ impl<D: WindowDelegate> KitWindow<D> {
             repaints: Vec::new(),
             bench: ActionBench::from_env(),
             double_shift: DoubleShift::default(),
+            double_alt: DoubleAlt::default(),
             start_actions: std::env::var("OXIDE_START_ACTIONS")
                 .map(|l| {
                     l.split(',')
@@ -491,6 +535,30 @@ impl<D: WindowDelegate> View for KitWindow<D> {
                 ),
                 WindowEvent::Ime(ime) => eprintln!("raw ime {ime:?}"),
                 WindowEvent::ModifiersChanged(m) => eprintln!("raw modifiers {:?}", m.state()),
+                _ => {}
+            }
+        }
+        // ⌥⌥ held, then ↑ / ↓: clone the caret (D-213).
+        if let WindowEvent::KeyboardInput { event: key, .. } = event {
+            use winit::keyboard::{Key, NamedKey};
+            let pressed = key.state == ElementState::Pressed;
+            match &key.logical_key {
+                Key::Named(NamedKey::Alt) if !key.repeat => {
+                    self.double_alt.alt(pressed, Instant::now());
+                }
+                Key::Named(arrow @ (NamedKey::ArrowUp | NamedKey::ArrowDown))
+                    if pressed && self.double_alt.armed() =>
+                {
+                    let action = if *arrow == NamedKey::ArrowUp {
+                        super::actions::CLONE_CARET_ABOVE
+                    } else {
+                        super::actions::CLONE_CARET_BELOW
+                    };
+                    let handled = self.perform_action(cx, &action);
+                    self.after_event(cx, handled);
+                    return;
+                }
+                _ if pressed => self.double_alt.other(),
                 _ => {}
             }
         }
@@ -1039,6 +1107,27 @@ impl<D: WindowDelegate> KitWindow<D> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn double_alt_arms_on_a_quick_second_press() {
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+        let mut d = DoubleAlt::default();
+        d.alt(true, ms(0));
+        d.alt(false, ms(80));
+        assert!(!d.armed());
+        d.alt(true, ms(200));
+        assert!(d.armed(), "tapped, then held");
+        d.other(); // the arrow
+        assert!(d.armed(), "still held");
+        d.alt(false, ms(900));
+        assert!(!d.armed());
+        // Too slow a second press doesn't arm.
+        d.alt(true, ms(1000));
+        d.alt(false, ms(1050));
+        d.alt(true, ms(1600));
+        assert!(!d.armed());
+    }
 
     #[test]
     fn double_shift_needs_two_clean_quick_taps() {

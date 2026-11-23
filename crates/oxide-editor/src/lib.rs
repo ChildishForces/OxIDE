@@ -194,6 +194,8 @@ struct ViewState {
     h_bar: Option<Rect>,
     /// The other carets (D-211): each one's selection and its lines.
     extra: Vec<((usize, usize), (usize, usize))>,
+    /// Carets past their lines' ends stand at this column (D-213).
+    virtual_col: Option<usize>,
 }
 
 pub struct EditorView {
@@ -246,6 +248,10 @@ pub struct EditorView {
     caret_blink: bool,
     /// ⌥-dragging a column selection: where it started (line, column).
     column_anchor: Option<(usize, usize)>,
+    /// Column Selection Mode (⌘⇧8, D-213): ⇧-moves and drags select
+    /// columns. The block's anchor and head cells while extending.
+    column_mode: bool,
+    column_block: Option<((usize, usize), (usize, usize))>,
     /// Collapsed folds (D-212): markers over the text each hides, from the
     /// end of its first line to the end of its last. The lines they hide,
     /// for the text version and folds they were worked out for.
@@ -569,6 +575,46 @@ impl EditorView {
                 cx.set_needs_display_in(r);
             }
         }
+    }
+
+    /// Column Selection Mode: a ⇧-move grows the block of columns from
+    /// where it started (D-213). False for any other action.
+    fn column_move(&mut self, action: &Action) -> bool {
+        use oxide_ui::kit::actions::*;
+        let page = self.page_lines();
+        let last = self.buffer.line_count().saturating_sub(1);
+        let (anchor, head) = self.column_block.unwrap_or_else(|| {
+            let (l, c) = self.buffer.char_to_line_col(self.buffer.caret());
+            ((l, c), (l, c))
+        });
+        let (line, col) = head;
+        let line_len = |l: usize| self.buffer.line_len(l);
+        let head = if *action == MOVE_UP_SEL {
+            (line.saturating_sub(1), col)
+        } else if *action == MOVE_DOWN_SEL {
+            ((line + 1).min(last), col)
+        } else if *action == MOVE_LEFT_SEL {
+            (line, col.saturating_sub(1))
+        } else if *action == MOVE_RIGHT_SEL {
+            (line, col + 1)
+        } else if *action == MOVE_WORD_LEFT_SEL {
+            (line, col.saturating_sub(4))
+        } else if *action == MOVE_WORD_RIGHT_SEL {
+            (line, col + 4)
+        } else if *action == MOVE_TO_BEGINNING_OF_LINE_SEL {
+            (line, 0)
+        } else if *action == MOVE_TO_END_OF_LINE_SEL {
+            (line, line_len(line))
+        } else if *action == PAGE_UP_SEL {
+            (line.saturating_sub(page), col)
+        } else if *action == PAGE_DOWN_SEL {
+            ((line + page).min(last), col)
+        } else {
+            return false;
+        };
+        self.buffer.column_select(anchor, head);
+        self.column_block = Some((anchor, head));
+        true
     }
 
     /// The fold commands (Code ▸ Folding). Returns whether one applied.
@@ -915,6 +961,8 @@ impl EditorView {
             sticky_max: MAX_STICKY,
             caret_blink: true,
             column_anchor: None,
+            column_mode: false,
+            column_block: None,
             folds: Vec::new(),
             fold_generation: 0,
             gutter_hover: false,
@@ -1805,6 +1853,7 @@ impl EditorView {
             link: self.link.clone(),
             stops: self.snippet_stops(),
             h_bar: self.h_bar_row(),
+            virtual_col: self.buffer.virtual_col(),
             extra: if self.buffer.has_extra_carets() {
                 self.buffer
                     .selections()
@@ -1866,10 +1915,47 @@ impl EditorView {
             }
         };
         self.end_snippet();
-        let main = self.buffer.add_marker(range.clone());
+        // Every other caret gets it too (D-213): where the same prefix was
+        // typed before it, in place of that prefix; the snippet's tab stops
+        // stay with the primary, the others end after its final stop.
+        let caret = self.buffer.caret();
+        let (before_len, after_len) = (
+            caret.saturating_sub(range.start),
+            range.end.saturating_sub(caret),
+        );
+        let prefix: String = {
+            let rope = self.buffer.rope();
+            rope.slice(range.start.min(caret)..caret).to_string()
+        };
+        let len = self.buffer.len_chars();
+        // (marker, whether it was completed): every other caret is kept.
+        let mut also: Vec<(usize, bool)> = Vec::new();
         let mut edits = others;
+        for s in self.buffer.selections().into_iter().skip(1) {
+            let at = s.head.min(len);
+            let r = at.saturating_sub(before_len)..(at + after_len).min(len);
+            let same = s.is_empty()
+                && at >= before_len
+                && self.buffer.rope().slice(r.start..at) == prefix.as_str();
+            if same {
+                also.push((self.buffer.add_marker(r.clone()), true));
+                edits.push((r, expanded.text.clone()));
+            } else {
+                also.push((self.buffer.add_marker(at..at), false));
+            }
+        }
+        let main = self.buffer.add_marker(range.clone());
         edits.push((range, expanded.text.clone()));
         self.buffer.apply_edits(edits, 0);
+        let last_stop = expanded.stops.last().map_or(0, |r| r.end);
+        let extra_carets: Vec<usize> = also
+            .iter()
+            .filter_map(|&(m, done)| {
+                let r = self.buffer.marker(m)?;
+                self.buffer.remove_marker(m);
+                Some(if done { r.start + last_stop } else { r.end })
+            })
+            .collect();
         let at = self.buffer.marker(main).map_or(0, |m| m.start);
         self.buffer.remove_marker(main);
         let ids: Vec<usize> = expanded
@@ -1883,6 +1969,12 @@ impl EditorView {
         } else {
             let end = at + expanded.stops[0].end;
             self.buffer.set_caret(end, false);
+        }
+        if !extra_carets.is_empty() {
+            self.buffer.add_carets(extra_carets);
+            // Their rows repaint too.
+            self.reveal_caret();
+            return vec![self.bounds];
         }
         self.reveal_caret();
         if (self.scroll_x, self.scroll_y) != scroll || self.buffer.line_count() != lines {
@@ -2244,7 +2336,7 @@ impl EditorView {
         for (a, b) in [before.sel_lines, after.sel_lines].into_iter().flatten() {
             rows.extend(a..=b);
         }
-        if before.extra != after.extra {
+        if before.extra != after.extra || before.virtual_col != after.virtual_col {
             for (_, (a, b)) in before.extra.iter().chain(&after.extra) {
                 rows.extend(*a..=*b);
             }
@@ -2438,6 +2530,16 @@ impl EditorView {
             self.reveal_caret();
             return true;
         }
+        if *action == COLUMN_MODE {
+            self.column_mode = !self.column_mode;
+            self.column_block = None;
+            return true;
+        }
+        if self.column_mode && self.column_move(action) {
+            self.reveal_caret();
+            return true;
+        }
+        self.column_block = None;
         let page = self.page_lines();
         let a = action;
         let motions = [
@@ -3239,7 +3341,14 @@ impl Widget for EditorView {
                     }
                     None => cp(byte),
                 };
-                let cxp = text_x + shaped.x_for_byte(caret_byte) / s;
+                let mut cxp = text_x + shaped.x_for_byte(caret_byte) / s;
+                // In virtual space, past the line's end (D-213).
+                if let Some(vc) = self.buffer.virtual_col()
+                    && caret_col == self.buffer.line_len(line)
+                    && caret_col < vc
+                {
+                    cxp += (vc - caret_col) as f32 * self.char_w;
+                }
                 self.caret_rect = Rect::new(cxp, y + 2.0, 2.0, self.line_h - 4.0);
                 // Blink while focused: each phase change repaints only the
                 // caret rectangle.
@@ -3264,7 +3373,14 @@ impl Widget for EditorView {
                     continue;
                 }
                 let byte = cp(self.buffer.line_col_to_byte(line, col));
-                let x = text_x + shaped.x_for_byte(byte) / s;
+                let mut x = text_x + shaped.x_for_byte(byte) / s;
+                if let Some(vc) = self.buffer.virtual_col()
+                    && c.is_empty()
+                    && col == self.buffer.line_len(line)
+                    && col < vc
+                {
+                    x += (vc - col) as f32 * self.char_w;
+                }
                 extra_carets.push(Rect::new(x, y + 2.0, 2.0, self.line_h - 4.0));
             }
             cx.scene.pop_clip();
@@ -3587,8 +3703,9 @@ impl Widget for EditorView {
                         self.invalidate_changes(cx, &before, edited_line);
                         return true;
                     }
-                    // ⌥-drag: a column selection.
-                    1 if m.alt_key() => {
+                    // ⌥-drag (a plain drag in Column Selection Mode): a
+                    // column selection.
+                    1 if m.alt_key() != self.column_mode && !m.shift_key() => {
                         let cell = self.cell_at(*pos);
                         self.column_anchor = Some(cell);
                         self.buffer.column_select(cell, cell);
@@ -3805,6 +3922,9 @@ impl Widget for EditorView {
         }
         if *action == EXPAND_ALL_REGIONS {
             return !self.folds.is_empty();
+        }
+        if *action == COLUMN_MODE {
+            return true;
         }
         if *action == INSERT_BACKTAB {
             return self.snippet.is_some();
@@ -4412,6 +4532,60 @@ mod tests {
                 .get_mut_quiet::<EditorView>(id)
                 .unwrap()
                 .validate(&EXPAND_ALL_REGIONS)
+        );
+    }
+
+    #[test]
+    fn a_completion_goes_in_at_every_caret_with_the_same_prefix() {
+        let (mut tree, id) = in_tree("let a = fo\nlet b = fo\nlet c = ba\n");
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        e.buffer.set_caret(10, false);
+        e.buffer.toggle_caret(21);
+        e.buffer.toggle_caret(32);
+        // The primary (newest) is on the last line: complete there.
+        let at = e.buffer.caret();
+        let caret_line = e.buffer.char_to_line_col(at).0;
+        assert_eq!(caret_line, 2);
+        e.buffer.set_caret(10, false);
+        e.buffer.add_carets([21, 32]);
+        e.apply_completion(8..10, "foo()", false, Vec::new());
+        assert_eq!(
+            e.buffer.text(),
+            "let a = foo()\nlet b = foo()\nlet c = ba\n",
+            "not where the prefix differs"
+        );
+        assert_eq!(e.buffer.selections().len(), 3, "every caret kept");
+    }
+
+    #[test]
+    fn column_selection_mode_grows_a_block_with_shift_moves() {
+        use oxide_ui::kit::actions::*;
+        let (mut tree, id) = in_tree("abcd\nefgh\nijkl\n");
+        tree.get_mut_quiet::<EditorView>(id)
+            .unwrap()
+            .buffer
+            .set_caret(1, false);
+        tree.perform_action(&COLUMN_MODE);
+        tree.perform_action(&MOVE_DOWN_SEL);
+        tree.perform_action(&MOVE_DOWN_SEL);
+        tree.perform_action(&MOVE_RIGHT_SEL);
+        tree.perform_action(&MOVE_RIGHT_SEL);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(e.copied_text(), "bc\nfg\njk");
+        // A plain move moves every caret (the block ends); off again,
+        // ⇧-moves select text.
+        tree.perform_action(&MOVE_RIGHT);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(e.buffer.selections().len(), 3);
+        tree.perform_action(&CANCEL);
+        tree.perform_action(&COLUMN_MODE);
+        tree.perform_action(&MOVE_DOWN_SEL);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert!(!e.buffer.has_extra_carets());
+        assert_eq!(
+            e.copied_text(),
+            "l\n",
+            "an ordinary selection, from the newest caret (on the last line)"
         );
     }
 
