@@ -332,6 +332,21 @@ impl Session {
         })
     }
 
+    /// End a piped program and what it started (SIGTERM to its process
+    /// group), e.g. when the IDE quits: unlike a shell on a pty, nothing
+    /// hangs up on it. A pty session is left to its hang-up.
+    pub fn terminate(&self) {
+        #[cfg(unix)]
+        if let Io::Pipes(p) = &self.io
+            && !self.exited
+        {
+            // SAFETY: as in `interrupt`.
+            unsafe {
+                libc::kill(-(p.pid as i32), libc::SIGTERM);
+            }
+        }
+    }
+
     /// Whether it runs on pipes (a run configuration's console).
     pub fn is_piped(&self) -> bool {
         matches!(self.io, Io::Pipes(_))

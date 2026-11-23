@@ -63,6 +63,8 @@ icon!(general_copy, "generalCopy.svg");
 icon!(general_move_up, "generalMoveUp.svg");
 icon!(general_move_down, "generalMoveDown.svg");
 icon!(run_rerun, "runRerun.svg");
+icon!(run_rerun_on_fill, "runRerunOnFill.svg");
+icon!(run_stop_on_fill, "runStopOnFill.svg");
 icon!(general_search, "generalSearch.svg");
 icon!(general_scroll_down, "generalScrollDown.svg");
 icon!(general_delete, "generalDelete.svg");

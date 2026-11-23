@@ -1672,10 +1672,20 @@ impl Workbench {
         let name = current.map(|c| c.name.clone());
         let icon = kind.and_then(|t| t.icon.clone());
         let debuggable = kind.is_some_and(|t| t.debug.is_some());
-        let running = self.run.running() || self.debug.running();
+        // Rerun while the selected one runs (or is debugged); Stop while
+        // anything does.
+        let running = name.as_deref().is_some_and(|n| {
+            self.run.is_running(tree, n)
+                || self
+                    .debug
+                    .session
+                    .as_ref()
+                    .is_some_and(|s| s.name == n && s.phase != debug::Phase::Ended)
+        });
+        let stoppable = self.run.running() || self.debug.running();
         let changed = tree
             .get_mut_quiet::<run_widget::RunWidget>(self.run_widget)
-            .is_some_and(|w| w.set(name, icon, running, debuggable));
+            .is_some_and(|w| w.set(name, icon, running, stoppable, debuggable));
         if changed {
             let before = tree.frame(self.title_row);
             tree.get_mut::<run_widget::RunWidget>(self.run_widget);
@@ -4563,6 +4573,9 @@ impl WindowDelegate for Workbench {
     fn will_exit(&mut self, tree: &mut WidgetTree) {
         self.save_all(tree);
         self.save_state(tree);
+        // Programs on pipes don't end with the IDE by themselves (D-178).
+        self.run.terminate_all(tree);
+        self.debug.stop();
     }
 
     fn wake(&mut self, tree: &mut WidgetTree, _cx: &mut Cx) {

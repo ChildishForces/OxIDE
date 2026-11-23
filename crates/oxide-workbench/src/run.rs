@@ -333,6 +333,25 @@ impl Run {
         false
     }
 
+    /// End every run (the IDE is quitting).
+    pub fn terminate_all(&self, tree: &mut WidgetTree) {
+        for t in &self.tabs {
+            if let Some(v) = tree.get_mut_quiet::<TerminalView>(t.view) {
+                v.session.terminate();
+            }
+        }
+    }
+
+    /// Is this configuration's run going (the title bar's Rerun)?
+    pub fn is_running(&self, tree: &mut WidgetTree, name: &str) -> bool {
+        self.tabs.iter().any(|t| {
+            t.config.name == name
+                && tree
+                    .get_mut_quiet::<TerminalView>(t.view)
+                    .is_some_and(|v| !v.session.exited)
+        })
+    }
+
     /// Is anything running (Stop is enabled)?
     pub fn running(&self) -> bool {
         self.shown_running.iter().any(|r| *r)

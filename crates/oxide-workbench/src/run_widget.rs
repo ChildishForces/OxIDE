@@ -40,6 +40,8 @@ pub enum Choice {
 
 const H: f32 = 26.0;
 const BTN: f32 = 28.0;
+/// Between the parts.
+const PART_GAP: f32 = 4.0;
 const PAD: f32 = 8.0;
 const ICON: f32 = 16.0;
 const GAP: f32 = 6.0;
@@ -57,8 +59,11 @@ pub struct RunWidget {
     /// The selected configuration's name (`None`: none yet) and icon.
     name: Option<String>,
     icon: Option<Icon>,
-    /// Something runs: Stop shows, red.
+    /// The selected configuration runs: Run is Rerun, on green
+    /// (RustRover's).
     running: bool,
+    /// Something runs: Stop shows, on red.
+    stoppable: bool,
     /// The selected configuration can be debugged.
     debuggable: bool,
     hover: Option<Part>,
@@ -76,6 +81,7 @@ impl RunWidget {
             name: None,
             icon: None,
             running: false,
+            stoppable: false,
             debuggable: false,
             hover: None,
             shaped: None,
@@ -92,6 +98,7 @@ impl RunWidget {
         name: Option<String>,
         icon: Option<Icon>,
         running: bool,
+        stoppable: bool,
         debuggable: bool,
     ) -> bool {
         let same_icon = match (&self.icon, &icon) {
@@ -102,6 +109,7 @@ impl RunWidget {
         if self.name == name
             && same_icon
             && self.running == running
+            && self.stoppable == stoppable
             && self.debuggable == debuggable
         {
             return false;
@@ -109,6 +117,7 @@ impl RunWidget {
         self.name = name;
         self.icon = icon;
         self.running = running;
+        self.stoppable = stoppable;
         self.debuggable = debuggable;
         true
     }
@@ -121,7 +130,7 @@ impl RunWidget {
 
     fn parts(&self) -> Vec<Part> {
         let mut v = vec![Part::Choose, Part::Run, Part::Debug];
-        if self.running {
+        if self.stoppable {
             v.push(Part::Stop);
         }
         v
@@ -140,7 +149,7 @@ impl RunWidget {
                     BTN
                 };
                 let r = Rect::new(x, y, w, H);
-                x += w + 2.0;
+                x += w + PART_GAP;
                 (p, r)
             })
             .collect()
@@ -153,7 +162,7 @@ impl RunWidget {
     }
 
     fn width(&self) -> f32 {
-        self.choose_w + (BTN + 2.0) * (self.parts().len() - 1) as f32
+        self.choose_w + (BTN + PART_GAP) * (self.parts().len() - 1) as f32
     }
 }
 
@@ -192,6 +201,7 @@ impl Widget for RunWidget {
         Some(match part {
             Part::Choose => "Run/Debug Configurations".into(),
             Part::Run if name.is_empty() => "Run  ⌃R".into(),
+            Part::Run if self.running => format!("Rerun '{name}'  ⌃R"),
             Part::Run => format!("Run '{name}'  ⌃R"),
             Part::Debug if name.is_empty() => "Debug  ⌃D".into(),
             Part::Debug => format!("Debug '{name}'  ⌃D"),
@@ -218,7 +228,25 @@ impl Widget for RunWidget {
             self.shaped = Some((s, label, line));
         }
         for (part, r) in self.rects(b) {
-            if self.hover == Some(part) {
+            // Rerun and Stop while running are filled buttons, green and
+            // red (lighter when hovered), their icons white.
+            let fill = match part {
+                Part::Run if self.running => Some(if self.hover == Some(part) {
+                    Color::hex(0x5fa865)
+                } else {
+                    Color::hex(0x4e8a53)
+                }),
+                Part::Stop => Some(if self.hover == Some(part) {
+                    Color::hex(0xe06c68)
+                } else {
+                    Color::hex(0xc94f4f)
+                }),
+                _ => None,
+            };
+            if let Some(c) = fill {
+                let f = Rect::new(r.x + 1.0, r.y, r.w - 2.0, r.h);
+                cx.scene.quad(Quad::fill(f, c).rounded(6.0));
+            } else if self.hover == Some(part) {
                 cx.scene
                     .quad(Quad::fill(r, Color::rgba(1.0, 1.0, 1.0, 0.08)).rounded(5.0));
             }
@@ -249,6 +277,15 @@ impl Widget for RunWidget {
                         0.8,
                     );
                 }
+                Part::Run if self.running => {
+                    cx.text.paint_icon(
+                        cx.scene,
+                        oxide_ui::icons::run_rerun_on_fill(),
+                        icon_at(r),
+                        ICON,
+                        1.0,
+                    );
+                }
                 Part::Run => {
                     let o = if self.name.is_some() { 1.0 } else { 0.4 };
                     cx.text
@@ -262,7 +299,7 @@ impl Widget for RunWidget {
                 Part::Stop => {
                     cx.text.paint_icon(
                         cx.scene,
-                        oxide_ui::icons::run_stop(),
+                        oxide_ui::icons::run_stop_on_fill(),
                         icon_at(r),
                         ICON,
                         1.0,

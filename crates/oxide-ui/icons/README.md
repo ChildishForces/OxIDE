@@ -22,4 +22,6 @@ IntelliJ's `NOTICE.txt`.
 
 **Modified:** renamed (the `_dark` and `@20x20` suffixes dropped; each file
 is the dark variant). Contents are unchanged, except `runRun.svg`: `gutter/run`'s
-path moved to the middle of a 16×16 box, for the title bar's Run button.
+path moved to the middle of a 16×16 box, for the title bar's Run button. `runRerunOnFill.svg` and
+`runStopOnFill.svg` are `run/rerun` and `run/stop` in white, for the title bar's
+filled Rerun and Stop buttons while a configuration runs.

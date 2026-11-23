@@ -2248,6 +2248,11 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **How:** `IconBar::groups` (a short separator line between groups, 13 px); hairlines in the shell's colour; the output inset 6 px; and the console's rows 20 px apart, the editor's spacing as in the reference, through `TerminalView::row_height` (the extra split above and below, on device pixels). The Terminal window keeps the font's own height so box drawing joins up (D-135).
 - **Verified:** all tests, clippy and the three verifiers; headless runs on a fixture copy: the hairlines, the three groups with their separators, the 20 px lines with the italic command line and red standard error, Find in the toolbar's row, and the gear opening the dialog at the run's configuration.
 
+### D-178 · The title bar's run widget while running, as RustRover's; runs end with the IDE (user)
+- **What (Chris):** match RustRover's widget while running: Rerun on a filled green button, Debug as it was, Stop on a filled red button. Rerun shows while the **selected** configuration runs (or is debugged); Stop while anything does. The icons are IntelliJ's `run/rerun` and `run/stop` in white (`runRerunOnFill.svg`, `runStopOnFill.svg`, marked modified in the icons' README).
+- **A bug found doing it:** a program run on pipes (D-176) outlived the IDE: nothing hangs up on it as on a pty, and sessions aren't dropped when the app exits. Quitting (and a snapshot's end) now ends every run's process group (`Session::terminate`, SIGTERM) and the debug session, in the workbench's `will_exit`. Found because the fixture's server was still listening after a snapshot; checked fixed the same way.
+- **Verified:** all tests, clippy and the three verifiers; a headless run on a fixture copy: `cargo run axum-service` chosen from the dropdown and run, the widget showing the green Rerun and red Stop (and the Run window the server's log), and the server gone once the app exited.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
