@@ -54,9 +54,17 @@ fn fnv(s: &str) -> u64 {
 }
 
 fn workspace_file(dir: &Path, root: &Path) -> PathBuf {
+    project_dir_in(dir, root).join("workspace.json")
+}
+
+fn project_dir_in(dir: &Path, root: &Path) -> PathBuf {
     dir.join("projects")
         .join(format!("{:016x}", fnv(&root.to_string_lossy())))
-        .join("workspace.json")
+}
+
+/// A project's own folder in the app's data (its workspace, its index).
+pub fn project_dir(root: &Path) -> Option<PathBuf> {
+    Some(project_dir_in(&data_dir()?, root))
 }
 
 /// Write `value` to `path` atomically.

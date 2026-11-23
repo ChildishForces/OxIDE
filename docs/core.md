@@ -125,6 +125,15 @@ rust-analyzer runs out of process (D-065). `oxide-lsp::LspClient` keeps the UI t
 - **Diagnostics are pulled** (`textDocument/diagnostic`) after each change and when the server asks (refresh, or once quiescent). rust-analyzer 1.98 didn't push diagnostics after edits. A result is applied only if it's for the document version on screen.
 - **Cancellation:** a newer completion cancels the older one (`$/cancelRequest`); a cancelled id is forgotten, so a late answer is dropped. A completion answer is used only if the caret and version are still the ones it was asked for.
 
+## 5.3 The trigram index: `oxide-index` (ADR 0012)
+
+Find in Files asks a trigram index which files can match, and reads only those. It runs on its own thread (`IndexService`):
+- **Start:** load the saved index and check it against the disk (modification time and size), or build it on every core.
+- **Changes:** the project watcher's changed paths go into an overlay, which is merged into the base when it grows.
+- **Saving:** 10 s after changes stop, and when the service stops.
+
+Searches take a `Handle` on their own threads (an `RwLock` read). The UI thread never queries the index: it only forwards changed paths and reads the build's progress.
+
 ## 6. Running
 
 ```sh

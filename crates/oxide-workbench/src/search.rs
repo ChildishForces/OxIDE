@@ -146,29 +146,7 @@ fn match_chunk(paths: &[String], query: &str) -> Vec<FileHit> {
 /// List `root`'s files, skipping `excluded` folder names and symlinked
 /// folders.
 pub(crate) fn walk(root: &Path, excluded: &[String]) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for e in entries.flatten() {
-            let Ok(kind) = e.file_type() else { continue };
-            let path = e.path();
-            if kind.is_dir() {
-                let name = e.file_name();
-                if !excluded.iter().any(|x| name == x.as_str()) {
-                    stack.push(path);
-                }
-            } else if kind.is_file()
-                && let Ok(rel) = path.strip_prefix(root)
-            {
-                out.push(rel.to_string_lossy().replace('\\', "/"));
-            }
-        }
-    }
-    out.sort();
-    out
+    oxide_index::walk(root, excluded)
 }
 
 /// The matcher thread's queues: queries in, (generation, hits) out.

@@ -368,6 +368,8 @@ pub struct Workbench {
     find: find::Find,
     /// Find in Files (D-116).
     find_in_files: find_in_files::FindInFiles,
+    /// The project's trigram index, for Find in Files (ADR 0012).
+    index: Option<oxide_index::IndexService>,
     /// Remember open tabs and the tool-window layout (D-105). Off for
     /// headless snapshots unless `OXIDE_STATE_DIR` points elsewhere.
     pub persist: bool,
@@ -849,6 +851,7 @@ impl Workbench {
             markers: std::collections::HashMap::new(),
             find: find::Find::default(),
             find_in_files: find_in_files::FindInFiles::default(),
+            index: None,
             persist: true,
             minimap: true,
             settings: settings::Settings::default(),
@@ -1253,6 +1256,7 @@ impl Workbench {
             open: &texts,
             current: self.editors.active().map(|d| d.path.clone()),
             preview: &preview,
+            index: self.index.as_ref().map(|i| i.handle()),
             wake,
         };
         match self.find_in_files.sync(tree, &ctx) {
@@ -2313,6 +2317,31 @@ impl Workbench {
     pub fn set_excluded(&mut self, dirs: Vec<String>) {
         self.excluded = dirs.clone();
         self.search.set_excluded(dirs);
+        // The index leaves them out too: build it again without them.
+        if self.index.is_some() {
+            self.start_index();
+        }
+    }
+
+    /// Start (or restart) the trigram index for Find in Files (ADR 0012),
+    /// kept in the project's state folder when state is kept at all.
+    fn start_index(&mut self) {
+        let Some(w) = self.waker.clone() else {
+            return;
+        };
+        // The old one saves and stops first.
+        self.index = None;
+        let store = self
+            .persist
+            .then(|| state::project_dir(&self.root_dir))
+            .flatten()
+            .map(|d| oxide_index::service::store_in(&d));
+        self.index = Some(oxide_index::IndexService::start(
+            self.root_dir.clone(),
+            self.excluded.clone(),
+            store,
+            std::sync::Arc::new(move || w.wake()),
+        ));
     }
 
     /// Answer Search Everywhere and act on a choice.
@@ -2932,6 +2961,9 @@ impl Workbench {
         paths.dedup();
         // Files or Git's own state changed: status again (D-152).
         self.git.refresh();
+        if let Some(index) = &self.index {
+            index.changed(paths.clone());
+        }
         if let Some((files_tree, files)) = rescan {
             self.search.set_files(files);
             let mut files_tree = Some(files_tree);
@@ -3136,6 +3168,7 @@ impl Workbench {
                 t.start(w.clone());
             }
             self.waker = Some(w);
+            self.start_index();
         }
         if self.waker.is_some() {
             for (t, status) in &mut self.tasks {
@@ -4509,6 +4542,14 @@ impl Workbench {
             fraction: None,
         }));
         running.extend(self.tasks.iter().filter_map(|(t, _)| t.progress()));
+        // The trigram index while it builds (ADR 0012).
+        if let Some((done, total)) = self.index.as_ref().and_then(|i| i.progress()) {
+            running.push(profile::TaskProgress {
+                title: "Indexing files".into(),
+                detail: Some(format!("{done} of {total} files")),
+                fraction: (total > 0).then(|| done as f32 / total as f32),
+            });
+        }
         self.background.sync(tree, running);
         if let Some(i) = self.services.sync(tree, self.analysis.servers())
             && let Some(w) = &self.waker

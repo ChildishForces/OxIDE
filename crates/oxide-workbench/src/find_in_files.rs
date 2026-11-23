@@ -22,7 +22,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 
 use oxide_editor::EditorView;
@@ -591,6 +591,8 @@ pub struct Ctx<'a> {
     pub current: Option<PathBuf>,
     /// A read-only editor showing `text` (`path`'s), coloured.
     pub preview: &'a dyn Fn(&Path, &str) -> EditorView,
+    /// The project's trigram index, once there is one (ADR 0012).
+    pub index: Option<oxide_index::Handle>,
     pub wake: Arc<dyn Fn() + Send + Sync>,
 }
 
@@ -999,13 +1001,16 @@ impl FindInFiles {
         })
     }
 
-    /// Start searching for `search` (`open` holds open editors' text).
-    /// `wake` is called when a batch is ready.
+    /// Start searching `files` for `query` (`open` holds open editors'
+    /// text). With an index, only the files it says can match are read
+    /// (ADR 0012); open editors' text is always searched. Files are read
+    /// on every core. `wake` is called when a batch is ready.
     fn start(
         &mut self,
         query: Query,
         files: Vec<PathBuf>,
         open: HashMap<PathBuf, String>,
+        index: Option<oxide_index::Handle>,
         wake: Arc<dyn Fn() + Send + Sync>,
     ) {
         if let Some(j) = self.job.take() {
@@ -1034,50 +1039,72 @@ impl FindInFiles {
         let _ = std::thread::Builder::new()
             .name("find-in-files".into())
             .spawn(move || {
-                let (mut found, mut files_hit, mut total) = (Vec::new(), 0usize, 0usize);
-                for path in files {
-                    if stop.load(Ordering::Relaxed) {
-                        return;
+                // Narrow by the index (whole words: by the text itself).
+                let plan = oxide_index::plan(&query.text, query.regex, query.case);
+                let files = match index.and_then(|h| h.candidates(&plan)) {
+                    Some(Some(c)) => {
+                        let can: std::collections::HashSet<PathBuf> = c.into_iter().collect();
+                        files
+                            .into_iter()
+                            .filter(|f| can.contains(f) || open.contains_key(f))
+                            .collect()
                     }
-                    let text = match open.get(&path) {
-                        Some(t) => t.clone(),
-                        None => {
-                            if std::fs::metadata(&path).map_or(true, |m| m.len() > MAX_FILE) {
-                                continue;
+                    _ => files,
+                };
+                let next = AtomicUsize::new(0);
+                let total = AtomicUsize::new(0);
+                let files_hit = AtomicUsize::new(0);
+                let threads = std::thread::available_parallelism()
+                    .map_or(4, |n| n.get())
+                    .min(files.len().div_ceil(8))
+                    .max(1);
+                std::thread::scope(|s| {
+                    for _ in 0..threads {
+                        let (tx, wake) = (tx.clone(), wake.clone());
+                        let (files, open, re, stop) = (&files, &open, &re, &stop);
+                        let (next, total, files_hit) = (&next, &total, &files_hit);
+                        s.spawn(move || {
+                            let mut found = Vec::new();
+                            loop {
+                                if stop.load(Ordering::Relaxed)
+                                    || total.load(Ordering::Relaxed) >= MAX_MATCHES
+                                {
+                                    break;
+                                }
+                                let Some(path) = files.get(next.fetch_add(1, Ordering::Relaxed))
+                                else {
+                                    break;
+                                };
+                                let Some(text) = text_of(path, open) else {
+                                    continue;
+                                };
+                                let before = found.len();
+                                'lines: for (n, line) in text.lines().enumerate() {
+                                    for m in re.find_iter(line).filter(|m| !m.is_empty()) {
+                                        if total.fetch_add(1, Ordering::Relaxed) >= MAX_MATCHES {
+                                            break 'lines;
+                                        }
+                                        found.push(hit(path, n as u32, line, m.range()));
+                                    }
+                                }
+                                if found.len() > before {
+                                    files_hit.fetch_add(1, Ordering::Relaxed);
+                                    if found.len() >= 100 {
+                                        let _ = tx.send(Batch::Found(std::mem::take(&mut found)));
+                                        wake();
+                                    }
+                                }
                             }
-                            // UTF-8 or UTF-16 (D-150).
-                            match oxide_text::read_text(&path) {
-                                Ok((t, _)) => t,
-                                Err(_) => continue, // binary
-                            }
-                        }
-                    };
-                    let before = total;
-                    for (n, line) in text.lines().enumerate() {
-                        for m in re.find_iter(line).filter(|m| !m.is_empty()) {
-                            found.push(hit(&path, n as u32, line, m.range()));
-                            total += 1;
-                            if total >= MAX_MATCHES {
-                                break;
-                            }
-                        }
-                        if total >= MAX_MATCHES {
-                            break;
-                        }
+                            let _ = tx.send(Batch::Found(found));
+                        });
                     }
-                    if total > before {
-                        files_hit += 1;
-                        if found.len() >= 100 {
-                            let _ = tx.send(Batch::Found(std::mem::take(&mut found)));
-                            wake();
-                        }
-                    }
-                    if total >= MAX_MATCHES {
-                        break;
-                    }
+                });
+                if stop.load(Ordering::Relaxed) {
+                    return;
                 }
-                let _ = tx.send(Batch::Found(found));
-                let _ = tx.send(Batch::Done { files: files_hit });
+                let _ = tx.send(Batch::Done {
+                    files: files_hit.load(Ordering::Relaxed),
+                });
                 wake();
             });
         self.job = Some(Job { rx, cancel });
@@ -1100,6 +1127,7 @@ impl FindInFiles {
                         search.query.clone(),
                         files,
                         ctx.open.clone(),
+                        ctx.index.clone(),
                         ctx.wake.clone(),
                     );
                     self.searched = Some(search.clone());
@@ -1122,6 +1150,20 @@ impl FindInFiles {
                 match b {
                     Batch::Found(f) => self.shared.borrow_mut().hits.extend(f),
                     Batch::Done { files } => {
+                        // Files were read in parallel: in order now, the
+                        // selected match kept.
+                        {
+                            let mut sh = self.shared.borrow_mut();
+                            let chosen = sh.hits.get(sh.selected).cloned();
+                            sh.hits.sort_by(|a, b| {
+                                (&a.path, a.line, a.start).cmp(&(&b.path, b.line, b.start))
+                            });
+                            if let Some(c) = chosen
+                                && let Some(i) = sh.hits.iter().position(|h| *h == c)
+                            {
+                                sh.selected = i;
+                            }
+                        }
                         let n = self.shared.borrow().hits.len();
                         self.status = if n == 0 {
                             String::new()
@@ -1433,6 +1475,18 @@ fn hit(path: &Path, n: u32, line: &str, bytes: Range<usize>) -> Hit {
     }
 }
 
+/// A file's text: an open editor's, else the disk's (UTF-8 or UTF-16,
+/// D-150), unless it's too big or binary.
+fn text_of(path: &Path, open: &HashMap<PathBuf, String>) -> Option<String> {
+    if let Some(t) = open.get(path) {
+        return Some(t.clone());
+    }
+    if std::fs::metadata(path).map_or(true, |m| m.len() > MAX_FILE) {
+        return None;
+    }
+    oxide_text::read_text(path).ok().map(|(t, _)| t)
+}
+
 /// The char boundary at or before byte `b`.
 fn floor_char(s: &str, mut b: usize) -> usize {
     b = b.min(s.len());
@@ -1663,6 +1717,7 @@ mod tests {
             },
             files,
             open,
+            None,
             Arc::new(|| {}),
         );
         assert_eq!(run(&mut f), 2);
@@ -1731,6 +1786,7 @@ mod tests {
             query.clone(),
             vec![a.clone()],
             HashMap::new(),
+            None,
             Arc::new(|| {}),
         );
         run(&mut f);
@@ -1754,5 +1810,71 @@ mod tests {
         assert_eq!(preserve_case("GET", "fetch"), "FETCH");
         assert_eq!(preserve_case("get", "Fetch"), "fetch");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod measure {
+    use super::*;
+
+    /// A search's time with and without the trigram index (ignored: run
+    /// by hand with `FIF_ROOT`).
+    #[test]
+    #[ignore]
+    fn measure_find_in_files() {
+        let root = std::env::var("FIF_ROOT").map(PathBuf::from).unwrap();
+        // Folders to leave out: `EXCLUDE`, comma-separated (`.git` by default).
+        let excluded: Vec<String> = std::env::var("EXCLUDE")
+            .unwrap_or_else(|_| ".git".into())
+            .split(',')
+            .map(String::from)
+            .collect();
+        let files: Vec<PathBuf> = crate::search::walk(&root, &excluded)
+            .into_iter()
+            .map(|p| root.join(p))
+            .collect();
+        let t = std::time::Instant::now();
+        let service =
+            oxide_index::IndexService::start(root.clone(), excluded, None, Arc::new(|| {}));
+        while !service.handle().ready() {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        eprintln!("{} files; index built in {:?}", files.len(), t.elapsed());
+        for q in [
+            "fetch",
+            "set_needs_display_in",
+            "zzqqxx_none",
+            "fn [a-z]+_damage",
+        ] {
+            for index in [None, Some(service.handle())] {
+                let mut f = FindInFiles::default();
+                let t = std::time::Instant::now();
+                let with = index.is_some();
+                f.start(
+                    Query {
+                        text: q.into(),
+                        regex: q.contains('['),
+                        ..Default::default()
+                    },
+                    files.clone(),
+                    HashMap::new(),
+                    index,
+                    Arc::new(|| {}),
+                );
+                let job = f.job.take().unwrap();
+                let mut n = 0;
+                while let Ok(b) = job.rx.recv() {
+                    match b {
+                        Batch::Found(h) => n += h.len(),
+                        Batch::Done { .. } => break,
+                    }
+                }
+                eprintln!(
+                    "{q:>24} {}: {n:>5} matches in {:?}",
+                    if with { "indexed" } else { "scanned" },
+                    t.elapsed()
+                );
+            }
+        }
     }
 }

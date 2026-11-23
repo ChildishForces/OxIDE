@@ -2435,6 +2435,30 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - Two new editor-spike verifier steps: 2 s later the bar hides (a frame's timers fire); the mouse near the bottom brings it back. Both have 0 differing pixels.
   - fmt, clippy, all tests and the three verifiers.
 
+### D-193 · A trigram index for Find in Files (user)
+- **What (Chris):** "It doesn't feel as fast as JB's"; after the numbers and options, "Real fix please". ADR 0012 has the design and the measurements.
+- **The problem, measured:** with no content index, every keystroke re-read every file on one thread: 14–26 ms on this repository, about 5.5 s on the Cargo registry's 110k files (2.3 GB). The best scan of raw bytes on 16 threads still took 1.4 s there: opening the files is the cost.
+- **Built:**
+  - A new platform crate, `oxide-index`. It holds the trigrams (case-folded ASCII, none across lines), each trigram's file list as varint gaps, a query planner (with `regex-syntax`) turning plain text, whole words or a regex into the trigrams any match needs, and the index: built on every core, updated through an overlay merged when it grows, saved per project and checked against the disk on loading.
+  - `IndexService` runs it on its own thread. The workbench starts it with the project's excluded folders, forwards the watcher's changes, and shows "Indexing files" while it builds. Find in Files reads only the candidates (plus open editors' text), on every core.
+  - `walk` moved into `oxide-index`, and Search Everywhere uses it there.
+- **Measured** (warm disk cache):
+
+  | | Before | After |
+  |---|---|---|
+  | Registry, rare identifier | 5.5 s | 2.9 ms |
+  | Registry, `set_needs_display_in` | 5.4 s | 59 ms |
+  | Registry, `fn [a-z]+_damage` | 5.7 s | 27 ms |
+  | Registry, `fetch` (5,000-match cap) | 1.1 s | 52 ms |
+  | This repository | 4 ms | 0.6–1.6 ms |
+
+  The registry's index takes 1.6–2.0 s to build, holds 123 MB of lists (136 MB on disk), loads in 42 ms, and is checked against the disk in 0.58 s. Peak memory while building is 690 MB.
+- **Verified:**
+  - Unit tests: trigrams, posting lists, query plans (plain, case-insensitive with Unicode case variants, concatenation, alternation, classes, optional and repeated parts); candidates are a superset of the files that really match; updates, merging and deleted folders; save, load and the check against the disk; the service building, following a change, saving when dropped and loading next time.
+  - Snapshots on a fixture copy: the index built on the first run and loaded on the second, with the same results. A file written by another program mid-run was found by Find in Files (watcher → index → search).
+  - fmt, clippy, all tests and the three verifiers.
+- **Not verified:** a first build from a cold disk (the measurements had the files in the OS cache), and how a project of a few hundred thousand files behaves.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

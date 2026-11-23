@@ -4023,6 +4023,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxide-index"
+version = "0.0.0"
+dependencies = [
+ "oxide-text",
+ "regex",
+ "regex-syntax",
+]
+
+[[package]]
 name = "oxide-lang-markdown"
 version = "0.0.0"
 dependencies = [
@@ -4140,6 +4149,7 @@ dependencies = [
  "oxide-dap",
  "oxide-editor",
  "oxide-git",
+ "oxide-index",
  "oxide-lsp",
  "oxide-render",
  "oxide-syntax",
