@@ -2878,6 +2878,11 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Bug (Chris):** turning on indent guides (D-229) didn't change the Find window's tree. The setting was applied to each tool window's direct children only, and since D-232 the Find window's tree sits deeper (its column, its row, its split). Now it reaches every `TreeView` under a tool window, however deep.
 - **Verified:** a workbench test (the setting on: the Find window's tree already has guides); fmt, clippy, all tests, the three verifiers.
 
+### D-238 · The Run window is unavailable without runs (user)
+- **What (Chris):** "make the run panel disappear when no active runs". As the Find window (D-232): while the Run window has no tabs (a run, finished or not, keeps its tab until it's closed, as IntelliJ's), its stripe button is hidden, ⌘4 and its menu item are disabled, and it hides if it was showing (a layout remembered with it open, the last tab closed). A run that's been asked for counts at once (`Run::has_tabs` includes the pending one), so starting one brings the window. I read "no active runs" as no run tabs; hiding the window when every run has finished would take their output away.
+- **How:** one helper for both (`tool_window_available`, `sync_available`), checked each frame after each window's sync.
+- **Verified:** a workbench test (hidden and disabled at first; a run asked for: shown and enabled); a startup snapshot of the left stripe without the Run (or Find) button; fmt, clippy, all tests, the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

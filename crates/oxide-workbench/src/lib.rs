@@ -1689,9 +1689,26 @@ impl Workbench {
             self.usages.set_preview_editor(tree, e, &u);
         }
         self.apply_preview_parse(tree);
-        let has = self.usages.has_tabs();
-        let action = usages::Usages::action();
-        if let Some((a, w)) = self.find_tool_window(&action) {
+        self.sync_available(tree, &usages::Usages::action());
+    }
+
+    /// Whether a tool window has anything to show (D-232, D-238): Find
+    /// without results and Run without runs are unavailable.
+    fn tool_window_available(&self, action: &Action) -> bool {
+        if *action == usages::Usages::action() {
+            self.usages.has_tabs()
+        } else if *action == run::Run::action() {
+            self.run.has_tabs()
+        } else {
+            true
+        }
+    }
+
+    /// An unavailable tool window's stripe button is hidden, and the
+    /// window hides if it was showing.
+    fn sync_available(&mut self, tree: &mut WidgetTree, action: &Action) {
+        let has = self.tool_window_available(action);
+        if let Some((a, w)) = self.find_tool_window(action) {
             let button = self.areas[a].windows[w].2;
             if tree.is_hidden(button) == has {
                 tree.set_hidden(button, !has);
@@ -2847,8 +2864,10 @@ impl Workbench {
             }
         }
         let out = self.run.sync(tree, self.waker.as_ref());
+        // Without runs the window is unavailable (D-238).
+        self.sync_available(tree, &run::Run::action());
         if out.show {
-            let tw = Action(format!("toolwindow.{}", "run").into());
+            let tw = run::Run::action();
             if let Some((a, w)) = self.find_tool_window(&tw)
                 && !(self.areas[a].shown == Some(w) && self.area_visible(tree, a))
             {
@@ -5439,8 +5458,8 @@ impl Workbench {
             return true;
         }
         if self.find_tool_window(action).is_some() {
-            // Find without results is unavailable (D-232).
-            if *action == usages::Usages::action() && !self.usages.has_tabs() {
+            // Find without results, Run without runs (D-232, D-238).
+            if !self.tool_window_available(action) {
                 return false;
             }
             self.toggle_tool_window(tree, action);
@@ -5888,8 +5907,7 @@ impl WindowDelegate for Workbench {
                     .session
                     .as_ref()
                     .is_some_and(|s| s.phase == debug::Phase::Running))
-            || (self.find_tool_window(action).is_some()
-                && (*action != usages::Usages::action() || self.usages.has_tabs()))
+            || (self.find_tool_window(action).is_some() && self.tool_window_available(action))
             || (*action == actions::FILE_STRUCTURE && self.editors.active().is_some())
             || ((*action == LOCAL_HISTORY || *action == LOCAL_HISTORY_REVERT)
                 && self.editors.active().is_some())
@@ -6949,6 +6967,35 @@ mod tests {
     /// The Find window is unavailable without results (D-232): its stripe
     /// button hidden and ⌘3 off; with results it's there, and closing the
     /// last tab hides it again.
+    /// The Run window is unavailable without runs (D-238): its stripe
+    /// button hidden and ⌘4 off, until a run starts.
+    #[test]
+    fn run_is_unavailable_without_runs() {
+        let (mut tree, mut wb, dir) = bench();
+        let run = run::Run::action();
+        let button = |wb: &Workbench| {
+            let (a, w) = wb.find_tool_window(&run).unwrap();
+            wb.areas[a].windows[w].2
+        };
+        wb.sync_available(&mut tree, &run);
+        assert!(tree.is_hidden(button(&wb)));
+        assert!(!oxide_ui::kit::WindowDelegate::validate_action(&wb, &run));
+        wb.run.start(
+            profile::RunConfig {
+                name: "x".into(),
+                program: "true".into(),
+                args: Vec::new(),
+                cwd: dir.clone(),
+                env: Vec::new(),
+            },
+            None,
+        );
+        wb.sync_available(&mut tree, &run);
+        assert!(!tree.is_hidden(button(&wb)), "a run about to start");
+        assert!(oxide_ui::kit::WindowDelegate::validate_action(&wb, &run));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Indent guides (D-229) reach every tool window's tree, the Find
     /// window's too, deep inside its split (D-237).
     #[test]

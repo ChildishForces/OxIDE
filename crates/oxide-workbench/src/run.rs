@@ -511,6 +511,17 @@ impl Run {
         self.pending.push((config, tests));
     }
 
+    /// The Run tool window's toggle (`toolwindow.run`).
+    pub fn action() -> Action {
+        Action(format!("toolwindow.{}", "run").into())
+    }
+
+    /// Whether there are runs to show, finished or not, or one about to
+    /// start (else the window is unavailable, D-238).
+    pub fn has_tabs(&self) -> bool {
+        !self.tabs.is_empty() || !self.pending.is_empty()
+    }
+
     /// ⌘R in the Run window: the shown tab's configuration again.
     pub fn rerun_current(&mut self) {
         if let Some((c, f)) = self
