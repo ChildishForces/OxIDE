@@ -45,6 +45,19 @@ icon!(tool_window_terminal, "toolWindowTerminal.svg");
 icon!(tool_window_run, "toolWindowRun.svg");
 // Tabs' close button, and as hovered (a 13 % circle behind it).
 icon!(close_small, "closeSmall.svg");
+// Find and replace (D-191): inline buttons in the search field (16×16),
+// and the popup's filter and pin.
+icon!(inline_match_case, "inlineMatchCase.svg");
+icon!(inline_words, "inlineWords.svg");
+icon!(inline_regex, "inlineRegex.svg");
+icon!(inline_new_line, "inlineNewLine.svg");
+icon!(inline_search_history, "inlineSearchHistory.svg");
+icon!(inline_preserve_case, "inlinePreserveCase.svg");
+icon!(inline_close, "inlineClose.svg");
+icon!(inline_browse, "inlineBrowse.svg");
+icon!(general_filter, "generalFilter.svg");
+icon!(general_pin, "generalPin.svg");
+icon!(general_pin_selected, "generalPinSelected.svg");
 icon!(close_small_hovered, "closeSmallHovered.svg");
 // The gutter's run marker (14×14, D-142).
 icon!(gutter_run, "gutterRun.svg");

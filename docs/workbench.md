@@ -61,6 +61,8 @@ The IDE frame, built on `kit` (D-074). It never names a language: tool windows, 
 | `editor.findUsages` (Edit menu) | ⌥F7 |
 | `editor.find` / `editor.replace` (Edit menu) | ⌘F / ⌘R |
 | `ide.findInPath` (Find in Files, Edit menu) | ⇧⌘F |
+| `ide.replaceInPath` (Replace in Files, Edit menu) | ⇧⌘R |
+| `find.openInFindWindow` (in the popup) | ⌘⏎ |
 | `editor.reformatCode` (Reformat Code, Code menu) | ⌥⌘L |
 | `toolwindow.terminal` (Terminal) / `terminal.newSession` | ⌥F12 / ⌘T |
 | `run.run` / `run.runContext` / `run.stop` (Run menu); `toolwindow.run` | ⌃R / ⌃⇧R / ⌘F2; ⌘4 |
@@ -154,9 +156,18 @@ The active editor shows the server's inlay hints (`textDocument/inlayHint`): typ
 
 ⌘F opens the find bar (`find.rs`) in the current editor group, under its tab bar, seeded with a one-line selection. Typing searches the whole file as you go, highlights every match (`EditorView::set_search`), and selects the first from the selection's start. The count shows "3/12". Enter / ⌘G go to the next match, ⇧Enter / ⇧⌘G to the previous, both wrapping; Escape or × closes and clears the highlights. Options: match case (`Cc`), whole words (`W`), regex (`.*`); case-insensitive by default, as IntelliJ. ⌘R adds a replace row: **Replace** replaces the current match and moves on; **Replace All** is one undo step. In regex mode `$1` expands. Matching uses the `regex` crate (plain text escaped, whole words as `\b…\b`), at most 10,000 matches. The bar searches again whenever the text changes.
 
-## Find in Files (D-116)
+## Find and Replace in Files (D-116, D-191)
 
-⇧⌘F opens a popup at the top of the window (`find_in_files.rs`), seeded with a one-line selection, with the same options as the find bar (`Cc`, `W`, `.*`; `find::Query`). Typing searches the project on a background thread, cancelling the previous search: every file Search Everywhere indexed (so excluded folders stay out), open editors' unsaved text in place of the file on disk, skipping files over 2 MB and anything not UTF-8, line by line, at most 5,000 matches. Results stream back in batches and the status shows "13 matches in 4 files" (or "Indexing…" until the file list is ready). They show as they arrive in the Find tool window, grouped by file as for Find Usages (`Usages::show_titled`, "Find in Files: 'AppState'"); Enter closes the popup and focuses the list, Escape closes it and keeps the results.
+⇧⌘F (Find in Files) and ⇧⌘R (Replace in Files) open IntelliJ's popup (`find_in_files.rs`), about 680 × 560 px, centred near the top of the window and seeded with a one-line selection:
+
+- **Header:** the title, the count ("13 matches in 4 files", or "Indexing…" until the file list is ready), **File mask** (comma-separated name patterns with `*` and `?`, `!` to exclude: `*.rs, !*_test.rs`; typing one turns it on), and a pin (Enter leaves the popup open).
+- **The query:** a `SearchField` with recent searches (the icon at its start; the last 20 this session), Clear, and Match Case, Words and Regex (`find::Query`). Replace in Files adds the replacement under it, with Preserve Case. An invalid pattern turns the field's border red.
+- **Scope:** In Project (every file Search Everywhere indexed, so excluded folders stay out), Directory (a folder under the project or anywhere else, and everything in it), or Scope (Open Files, Current File).
+- **Matches:** one row each: the line from its first non-blank (around the match on a long line), the match highlighted, and the file and line number on the right; virtualized, with a scrollbar. ↑ ↓ ⇞ ⇟ in the field move through them, a click selects, a double-click or Enter opens one (the popup closes unless pinned).
+- **Preview:** the selected match's file (name and folder above it) in a read-only editor, coloured as an open one, the match selected and every match highlighted.
+- **Footer:** Open in Find Window (⌘⏎): the matches in the Find tool window, grouped by file (`Usages::show_titled`). Replace in Files adds Replace (the selected match) and Replace All, which asks first: files that aren't open change on disk, past Undo. Replacing finds each match again in the file's current text, expands `$1` in regex mode, applies through the language-server edit path (open files change in their editor, one undo step each; `workspace_edit::apply`), then searches again.
+
+Searching runs on a background thread, cancelling the previous search, as the query, options, mask or scope change: open editors' unsaved text in place of the file on disk, skipping files over 2 MB and anything not UTF-8 or UTF-16, line by line, at most 5,000 matches, which stream in as they're found. Escape or a click outside closes the popup.
 
 ## Terminal (D-129)
 

@@ -1,0 +1,438 @@
+//! A search field (IntelliJ's find popups' and find bar's, D-191): the
+//! query in a bordered box with, inside it, a leading icon (search history,
+//! clickable), a clear button while there's text, and icon toggles on the
+//! right (Match Case, Words, Regex; Preserve Case for a replacement). A
+//! toggle that's on sits on a blue square.
+
+use std::time::{Duration, Instant};
+
+use oxide_render::{Color, Icon, Quad, Rect, ShapedLine};
+use taffy::{Dimension, Style};
+
+use crate::kit::widgets::basic::ui_style;
+use crate::kit::widgets::text_field::TextCallback;
+use crate::kit::{AccessCx, DrawCx, Event, EventCx, Widget};
+use crate::text_input::{InputResult, TextInput};
+use crate::theme;
+
+const BLINK: Duration = Duration::from_millis(500);
+pub const HEIGHT: f32 = 30.0;
+/// A button inside the field: its square and its icon.
+const BTN: f32 = 22.0;
+const ICON: f32 = 16.0;
+const GAP: f32 = 2.0;
+/// A toggle that's on (IntelliJ's selected inline button).
+const ON: Color = Color::hex(0x2f4d8a);
+const HOVER: Color = Color::rgba(1.0, 1.0, 1.0, 0.1);
+
+/// Called when a toggle changes: its index and state.
+pub type ToggleCallback = Box<dyn FnMut(&mut EventCx, usize, bool)>;
+/// Called when the leading icon is pressed (with its rect, for a popup).
+pub type LeadingCallback = Box<dyn FnMut(&mut EventCx, Rect)>;
+
+/// The parts that take a click.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Part {
+    Leading,
+    Clear,
+    Toggle(usize),
+}
+
+pub struct SearchField {
+    pub input: TextInput,
+    pub placeholder: String,
+    leading: Option<Icon>,
+    /// Icon, tooltip, on.
+    toggles: Vec<(Icon, String, bool)>,
+    /// The query is bad (an invalid pattern): a red border.
+    pub error: bool,
+    on_change: Option<TextCallback>,
+    on_toggle: Option<ToggleCallback>,
+    on_leading: Option<LeadingCallback>,
+    hover: Option<Part>,
+    shaped: Option<(f32, ShapedLine)>,
+    blink_epoch: Instant,
+    caret_rect: Option<Rect>,
+    bounds: Rect,
+}
+
+impl SearchField {
+    pub fn new(placeholder: impl Into<String>) -> Self {
+        Self {
+            input: TextInput::default(),
+            placeholder: placeholder.into(),
+            leading: None,
+            toggles: Vec::new(),
+            error: false,
+            on_change: None,
+            on_toggle: None,
+            on_leading: None,
+            hover: None,
+            shaped: None,
+            blink_epoch: Instant::now(),
+            caret_rect: None,
+            bounds: Rect::default(),
+        }
+    }
+
+    /// The icon at the start (e.g. search history), pressed with `f`.
+    pub fn leading(mut self, icon: Icon, f: impl FnMut(&mut EventCx, Rect) + 'static) -> Self {
+        self.leading = Some(icon);
+        self.on_leading = Some(Box::new(f));
+        self
+    }
+
+    /// A toggle at the end: its icon, tooltip and state.
+    pub fn toggle(mut self, icon: Icon, tooltip: impl Into<String>, on: bool) -> Self {
+        self.toggles.push((icon, tooltip.into(), on));
+        self
+    }
+
+    pub fn on_toggle(mut self, f: impl FnMut(&mut EventCx, usize, bool) + 'static) -> Self {
+        self.on_toggle = Some(Box::new(f));
+        self
+    }
+
+    pub fn on_change(mut self, f: impl FnMut(&mut EventCx, &str) + 'static) -> Self {
+        self.on_change = Some(Box::new(f));
+        self
+    }
+
+    pub fn text(&self) -> &str {
+        &self.input.text
+    }
+
+    /// Replace the text, caret at the end (no `on_change`).
+    pub fn set_text(&mut self, text: impl Into<String>) {
+        let text = text.into();
+        if text != self.input.text {
+            self.input.text = text;
+            self.input.caret = self.input.text.len();
+            self.input.preedit = None;
+            self.shaped = None;
+        }
+    }
+
+    pub fn toggle_on(&self, i: usize) -> bool {
+        self.toggles.get(i).is_some_and(|t| t.2)
+    }
+
+    pub fn set_toggle(&mut self, i: usize, on: bool) {
+        if let Some(t) = self.toggles.get_mut(i) {
+            t.2 = on;
+        }
+    }
+
+    /// The rects of the parts, in `b`: leading icon, clear button (only
+    /// with text), toggles right to left from the end.
+    fn parts(&self, b: Rect) -> Vec<(Part, Rect)> {
+        let y = b.y + (b.h - BTN) / 2.0;
+        let mut v = Vec::new();
+        if self.leading.is_some() {
+            v.push((Part::Leading, Rect::new(b.x + 4.0, y, BTN + 6.0, BTN)));
+        }
+        let mut x = b.x + b.w - 4.0;
+        for i in (0..self.toggles.len()).rev() {
+            x -= BTN;
+            v.push((Part::Toggle(i), Rect::new(x, y, BTN, BTN)));
+            x -= GAP;
+        }
+        if !self.input.text.is_empty() {
+            x -= 4.0 + BTN;
+            v.push((Part::Clear, Rect::new(x, y, BTN, BTN)));
+        }
+        v
+    }
+
+    /// Where the text goes: between the leading icon and the buttons.
+    fn text_rect(&self, b: Rect) -> Rect {
+        let parts = self.parts(b);
+        let left = parts
+            .iter()
+            .find(|(p, _)| *p == Part::Leading)
+            .map_or(b.x + 8.0, |(_, r)| r.x + r.w + 4.0);
+        let right = parts
+            .iter()
+            .filter(|(p, _)| *p != Part::Leading)
+            .map(|(_, r)| r.x)
+            .fold(b.x + b.w - 8.0, f32::min)
+            - 4.0;
+        Rect::new(left, b.y, (right - left).max(0.0), b.h)
+    }
+
+    fn part_at(&self, pos: (f32, f32)) -> Option<Part> {
+        self.parts(self.bounds)
+            .into_iter()
+            .find(|(_, r)| pos.0 >= r.x && pos.0 < r.x + r.w && pos.1 >= r.y && pos.1 < r.y + r.h)
+            .map(|(p, _)| p)
+    }
+
+    fn edited(&mut self, cx: &mut EventCx) {
+        cx.accessibility_changed();
+        if let Some(f) = &mut self.on_change {
+            f(cx, &self.input.text);
+        }
+    }
+}
+
+impl Widget for SearchField {
+    fn style(&self) -> Style {
+        Style {
+            size: taffy::Size {
+                width: Dimension::percent(1.0),
+                height: Dimension::length(HEIGHT),
+            },
+            flex_shrink: 0.0,
+            ..Default::default()
+        }
+    }
+
+    fn tooltip(&self, pos: (f32, f32)) -> Option<String> {
+        match self.part_at(pos)? {
+            Part::Leading => Some("Recent Searches".into()),
+            Part::Clear => Some("Clear".into()),
+            Part::Toggle(i) => self.toggles.get(i).map(|t| t.1.clone()),
+        }
+    }
+
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        self.bounds = b;
+        let s = cx.scale;
+        let focused = cx.is_focused() && cx.is_window_focused();
+        let border = if self.error {
+            Color::hex(0xdb5c5c)
+        } else if focused {
+            theme::FOCUS_RING
+        } else {
+            Color::hex(0x4e5157)
+        };
+        cx.scene.quad(
+            Quad::fill(b, theme::POPUP)
+                .rounded(4.0)
+                .border(if focused || self.error { 2.0 } else { 1.0 }, border),
+        );
+        let snap = |v: f32| (v * s).round() / s;
+        for (part, r) in self.parts(b) {
+            let on = matches!(part, Part::Toggle(i) if self.toggle_on(i));
+            if on {
+                cx.scene.quad(Quad::fill(r, ON).rounded(4.0));
+            } else if self.hover == Some(part) {
+                cx.scene.quad(Quad::fill(r, HOVER).rounded(4.0));
+            }
+            let icon = match part {
+                Part::Leading => self.leading.clone(),
+                Part::Clear => Some(crate::icons::inline_close().clone()),
+                Part::Toggle(i) => self.toggles.get(i).map(|t| t.0.clone()),
+            };
+            if let Some(icon) = icon {
+                let w = icon.size().0.min(r.w);
+                let at = (snap(r.x + (r.w - w) / 2.0), snap(r.y + (r.h - ICON) / 2.0));
+                cx.text.paint_icon(cx.scene, &icon, at, w, 1.0);
+            }
+        }
+        // The text, clipped to its room.
+        let t = self.text_rect(b);
+        let style = ui_style(theme::UI_FONT_SIZE);
+        let (display, preedit, caret) = self.input.display();
+        cx.scene.push_clip(t);
+        let line = if display.is_empty() {
+            let l = cx
+                .text
+                .shape_line(&self.placeholder, &[], theme::TEXT_MUTED, &style, s);
+            let y = snap(b.y + (b.h - l.height / s) / 2.0);
+            cx.text.paint_line(cx.scene, &l, (t.x, y));
+            // The caret sits at the start of an empty field.
+            let mut empty = cx.text.shape_line("", &[], theme::TEXT, &style, s);
+            empty.height = l.height;
+            Some(empty)
+        } else {
+            let l = cx.text.shape_line(&display, &[], theme::UI_TEXT, &style, s);
+            let y = snap(b.y + (b.h - l.height / s) / 2.0);
+            cx.text.paint_line(cx.scene, &l, (t.x, y));
+            if let Some(r) = preedit {
+                let x0 = t.x + l.x_for_byte(r.start) / s;
+                let x1 = t.x + l.x_for_byte(r.end) / s;
+                cx.scene.quad(Quad::fill(
+                    Rect::new(x0, b.y + b.h - 7.0, x1 - x0, 1.0),
+                    theme::TEXT,
+                ));
+            }
+            Some(l)
+        };
+        if let Some(l) = &line {
+            let x = t.x + l.x_for_byte(caret.min(display.len())) / s;
+            let caret_rect = Rect::new(x, b.y + 7.0, 1.5, b.h - 14.0);
+            self.caret_rect = Some(caret_rect);
+            if focused {
+                let phase = self.blink_epoch.elapsed().as_millis() / BLINK.as_millis();
+                if phase.is_multiple_of(2) {
+                    cx.scene.quad(Quad::fill(caret_rect, theme::CARET));
+                }
+                cx.set_needs_display_at(self.blink_epoch + BLINK * (phase as u32 + 1));
+            }
+        }
+        cx.scene.pop_clip();
+        self.shaped = line.filter(|_| !display.is_empty()).map(|l| (s, l));
+    }
+
+    fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
+        self.bounds = cx.bounds();
+        match event {
+            Event::MouseMoved { pos } => {
+                let h = self.part_at(*pos);
+                if h != self.hover {
+                    self.hover = h;
+                    cx.set_needs_display();
+                }
+                true
+            }
+            Event::MouseExited => {
+                if self.hover.take().is_some() {
+                    cx.set_needs_display();
+                }
+                true
+            }
+            Event::MouseDown {
+                pos, click_count, ..
+            } => {
+                cx.request_focus();
+                match self.part_at(*pos) {
+                    Some(Part::Leading) => {
+                        let r = self
+                            .parts(self.bounds)
+                            .into_iter()
+                            .find(|(p, _)| *p == Part::Leading)
+                            .map_or(self.bounds, |(_, r)| r);
+                        if let Some(f) = &mut self.on_leading {
+                            f(cx, r);
+                        }
+                    }
+                    Some(Part::Clear) => {
+                        self.set_text("");
+                        self.edited(cx);
+                    }
+                    Some(Part::Toggle(i)) => {
+                        let on = !self.toggle_on(i);
+                        self.set_toggle(i, on);
+                        if let Some(f) = &mut self.on_toggle {
+                            f(cx, i, on);
+                        }
+                    }
+                    None => {
+                        if *click_count >= 2 {
+                            self.input.caret = self.input.text.len();
+                        } else if let Some((scale, line)) = &self.shaped {
+                            let t = self.text_rect(self.bounds);
+                            let byte = line.byte_for_x((pos.0 - t.x) * scale);
+                            if self.input.preedit.is_none() {
+                                self.input.caret = byte.min(self.input.text.len());
+                            }
+                        }
+                    }
+                }
+                self.blink_epoch = Instant::now();
+                cx.set_needs_display();
+                true
+            }
+            Event::KeyDown(_) | Event::Ime(_) => {
+                let we = match event {
+                    Event::KeyDown(k) => winit::event::WindowEvent::KeyboardInput {
+                        device_id: winit::event::DeviceId::dummy(),
+                        event: k.clone(),
+                        is_synthetic: false,
+                    },
+                    Event::Ime(i) => winit::event::WindowEvent::Ime(i.clone()),
+                    _ => unreachable!(),
+                };
+                let result = self.input.handle(&we);
+                if result == InputResult::Ignored {
+                    return false;
+                }
+                self.blink_epoch = Instant::now();
+                cx.set_needs_display();
+                if result == InputResult::Edited {
+                    self.edited(cx);
+                }
+                true
+            }
+            Event::FocusGained | Event::FocusLost => {
+                self.blink_epoch = Instant::now();
+                cx.set_needs_display();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn perform(&mut self, cx: &mut EventCx, action: &crate::kit::Action) -> bool {
+        let result = self.input.perform(action);
+        if result == InputResult::Ignored {
+            return false;
+        }
+        self.blink_epoch = Instant::now();
+        cx.set_needs_display();
+        if result == InputResult::Edited {
+            self.edited(cx);
+        }
+        true
+    }
+
+    fn validate(&self, action: &crate::kit::Action) -> bool {
+        TextInput::validates(action)
+    }
+
+    fn accepts_focus(&self) -> bool {
+        true
+    }
+
+    fn accepts_text_input(&self) -> bool {
+        true
+    }
+
+    fn ime_cursor_rect(&self) -> Option<Rect> {
+        self.caret_rect
+    }
+
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::SearchInput);
+        cx.node.set_label(self.placeholder.as_str());
+        cx.node.set_value(self.input.text.as_str());
+        cx.node.add_action(accesskit::Action::Focus);
+    }
+
+    crate::impl_as_any!();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn buttons_sit_inside_and_the_text_between_them() {
+        let mut f = SearchField::new("Find")
+            .leading(crate::icons::inline_search_history().clone(), |_, _| {})
+            .toggle(
+                crate::icons::inline_match_case().clone(),
+                "Match Case",
+                false,
+            )
+            .toggle(crate::icons::inline_regex().clone(), "Regex", true);
+        let b = Rect::new(0.0, 0.0, 400.0, HEIGHT);
+        let parts = f.parts(b);
+        assert_eq!(parts.len(), 3, "no clear button while empty");
+        let last = parts.iter().find(|(p, _)| *p == Part::Toggle(1)).unwrap().1;
+        assert_eq!(last.x, 400.0 - 4.0 - BTN, "the last toggle at the end");
+        f.set_text("fetch");
+        let parts = f.parts(b);
+        assert!(parts.iter().any(|(p, _)| *p == Part::Clear));
+        let t = f.text_rect(b);
+        let clear = parts.iter().find(|(p, _)| *p == Part::Clear).unwrap().1;
+        assert!(
+            t.x + t.w <= clear.x,
+            "the text stops before the clear button"
+        );
+        assert!(t.x >= 4.0 + BTN + 6.0, "and starts after the leading icon");
+        assert!(f.toggle_on(1) && !f.toggle_on(0));
+    }
+}

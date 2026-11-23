@@ -122,6 +122,7 @@ pub mod actions {
     pub const FIND_PREVIOUS: Action = Action::new("editor.findPrevious");
     /// ⌘⇧F: Find in Files (IntelliJ's Find in Path, D-116).
     pub const FIND_IN_FILES: Action = Action::new("ide.findInPath");
+    pub const REPLACE_IN_FILES: Action = Action::new("ide.replaceInPath");
     /// Window ▸ Background Tasks: the running tasks' popup (IntelliJ's
     /// `ShowProcessWindow`, D-118).
     pub const SHOW_BACKGROUND_TASKS: Action = Action::new("ide.showBackgroundTasks");
@@ -441,11 +442,12 @@ impl Keymap {
             ("f3", FIND_NEXT),
             ("cmd+shift+g", FIND_PREVIOUS), // FindPrevious
             ("shift+f3", FIND_PREVIOUS),
-            ("cmd+shift+f", FIND_IN_FILES), // FindInPath
-            ("cmd+alt+l", REFORMAT_CODE),   // ReformatCode
-            ("alt+cmd+f7", SHOW_USAGES),    // ShowUsages
-            ("alt+f7", FIND_USAGES),        // FindUsages
-            ("cmd+1", PROJECT_TOOL_WINDOW), // ActivateProjectToolWindow
+            ("cmd+shift+f", FIND_IN_FILES),    // FindInPath
+            ("cmd+shift+r", REPLACE_IN_FILES), // ReplaceInPath
+            ("cmd+alt+l", REFORMAT_CODE),      // ReformatCode
+            ("alt+cmd+f7", SHOW_USAGES),       // ShowUsages
+            ("alt+f7", FIND_USAGES),           // FindUsages
+            ("cmd+1", PROJECT_TOOL_WINDOW),    // ActivateProjectToolWindow
             ("cmd+alt+shift+f", FLASH_REPAINTS),
         ] {
             m.bind(keys, action);
@@ -557,6 +559,7 @@ impl ActionRegistry {
             (FIND_NEXT, "Find Next Occurrence"),
             (FIND_PREVIOUS, "Find Previous Occurrence"),
             (FIND_IN_FILES, "Find in Files…"),
+            (REPLACE_IN_FILES, "Replace in Files…"),
             (REFORMAT_CODE, "Reformat Code"),
             (SHOW_BACKGROUND_TASKS, "Show Background Tasks"),
             (SHOW_LANGUAGE_SERVICES, "Show Language Services"),

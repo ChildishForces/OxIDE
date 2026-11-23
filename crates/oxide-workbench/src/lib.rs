@@ -1210,8 +1210,8 @@ impl Workbench {
         self.run_hover(tree, true);
     }
 
-    /// Find in Files: search as the query changes, and show the results
-    /// in the Find tool window.
+    /// Find and Replace in Files (D-191): search as the popup changes,
+    /// preview the selected match, and open, show or replace what it asks.
     fn run_find_in_files(&mut self, tree: &mut WidgetTree) {
         if !self.find_in_files.busy() {
             return;
@@ -1229,25 +1229,51 @@ impl Workbench {
                     .map(|v| (p.clone(), v.buffer.text()))
             })
             .collect();
-        let files = self.search.files();
-        let outcome = self
-            .find_in_files
-            .sync(tree, files, &|| texts.clone(), wake);
-        let (name, results, focus) = match outcome {
-            find_in_files::Outcome::None => return,
-            find_in_files::Outcome::Show(n, r) => (n, r, false),
-            find_in_files::Outcome::ShowAndFocus(n, r) => (n, r, true),
+        let search = &self.search;
+        let files = || search.files();
+        let styler = self.syntax.code_styler();
+        let highlighter_for = &self.highlighter_for;
+        // The preview: a read-only editor, coloured as an open one.
+        let preview = |path: &Path, text: &str| {
+            let mut e =
+                EditorView::new(text, Some(path.to_path_buf()), highlighter_for(path)).read_only();
+            e.set_minimap(false);
+            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+            if text.lines().count() < 5_000 {
+                let rows = styler(ext, text);
+                if !rows.is_empty() {
+                    e.set_line_styles(Rc::new(diff::Precomputed(rows)));
+                }
+            }
+            e
         };
-        let text_of = |p: &Path| match texts.get(p) {
-            Some(t) => Some(t.clone()),
-            None => oxide_text::read_text(p).ok().map(|(t, _)| t),
+        let ctx = find_in_files::Ctx {
+            root: &self.root_dir,
+            files: &files,
+            open: &texts,
+            current: self.editors.active().map(|d| d.path.clone()),
+            preview: &preview,
+            wake,
         };
-        let root = self.root_dir.clone();
-        self.usages
-            .show_titled(tree, "Find in Files: ", &name, results, &root, &text_of);
-        self.show_tool_window(tree, &usages::Usages::action(), focus);
-        if focus && let Some(list) = self.usages.list() {
-            tree.set_focus(Some(list));
+        match self.find_in_files.sync(tree, &ctx) {
+            find_in_files::Outcome::None => {}
+            find_in_files::Outcome::Navigate(path, line, col) => {
+                self.jump(tree, &path, Some((line, col)));
+            }
+            find_in_files::Outcome::FindWindow(name, results) => {
+                let text_of = |p: &Path| match texts.get(p) {
+                    Some(t) => Some(t.clone()),
+                    None => oxide_text::read_text(p).ok().map(|(t, _)| t),
+                };
+                let root = self.root_dir.clone();
+                self.usages
+                    .show_titled(tree, "Find in Files: ", &name, results, &root, &text_of);
+                self.show_tool_window(tree, &usages::Usages::action(), true);
+                if let Some(list) = self.usages.list() {
+                    tree.set_focus(Some(list));
+                }
+            }
+            find_in_files::Outcome::Edit(edit) => self.apply_edit(tree, &edit),
         }
     }
 
@@ -3154,6 +3180,11 @@ impl Workbench {
             ("alt+f9", debug::RUN_TO_CURSOR, "Run to Cursor"),
             ("cmd+shift+f8", debug::VIEW_BREAKPOINTS, "View Breakpoints…"),
             ("cmd+l", GOTO_LINE, "Line/Column…"),
+            (
+                "cmd+enter",
+                find_in_files::OPEN_IN_FIND_WINDOW,
+                "Open in Find Window",
+            ),
             ("cmd+,", SETTINGS, "Settings…"),
             ("cmd+shift+k", GIT_PUSH, "Push…"),
             ("cmd+k", GIT_COMMIT, "Commit…"),
@@ -4538,13 +4569,17 @@ impl Workbench {
             self.background.toggle();
             return true;
         }
-        if *action == actions::FIND_IN_FILES {
+        if *action == actions::FIND_IN_FILES || *action == actions::REPLACE_IN_FILES {
             let seed = self.editors.active().and_then(|d| {
                 tree.get_mut_quiet::<EditorView>(d.editor)
                     .map(|e| e.buffer.selected_text())
             });
-            let w = tree.root().map_or(1000.0, |r| tree.frame(r).w);
-            self.find_in_files.open(tree, w, seed);
+            let window = tree.root().map_or((1000.0, 700.0), |r| {
+                let f = tree.frame(r);
+                (f.w, f.h)
+            });
+            let replacing = *action == actions::REPLACE_IN_FILES;
+            self.find_in_files.open(tree, window, seed, replacing);
             return true;
         }
         if *action == actions::FIND_NEXT || *action == actions::FIND_PREVIOUS {
@@ -4867,6 +4902,7 @@ impl WindowDelegate for Workbench {
                 actions::GOTO_CLASS,
                 actions::GOTO_SYMBOL,
                 actions::FIND_IN_FILES,
+                actions::REPLACE_IN_FILES,
             ]
             .contains(action)
             || ((goto_kind(action).is_some()

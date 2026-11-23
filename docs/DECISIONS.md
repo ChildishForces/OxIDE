@@ -2380,6 +2380,45 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Measured live** (a window on a fixture copy, `screencapture`): button centres at x 20, 40, 60, y 20 (default), and at 16, 36, 56, y 16 (compact). Those are exactly JBR's positions.
 - **Not verified:** this terminal has no Accessibility permission, so I couldn't click or drag in the title bar. Clicks reaching the run widget, dragging the window and double-click to zoom need a check by hand, and so do entering and leaving full screen.
 
+### D-191 · Find and Replace in Files, IntelliJ's popup (user)
+- **What (Chris):** a real find and replace interface, like the JetBrains IDEs' Find in Files popup (with a screenshot). It replaces D-116's single-row popup, which sent its results straight to the Find tool window.
+- **The popup** (⇧⌘F, and ⇧⌘R for Replace in Files; `find_in_files.rs`; `docs/workbench.md` has the details):
+  - the header: title, count, file mask and pin;
+  - the query in a new kit `SearchField` (recent searches, Clear, Match Case, Words and Regex inside the field; IntelliJ's `inline/*` icons), plus the replacement with Preserve Case;
+  - scope tabs: In Project, Directory, Scope (Open Files or Current File);
+  - a virtualized list of matches (the line, the match highlighted, the file and line);
+  - a coloured read-only preview of the selected match's file;
+  - Open in Find Window (⌘⏎), Replace and Replace All.
+- **Choices:**
+  - **Navigation:** ↑ ↓ in the field move through the matches, so typing and choosing need no focus change; Enter opens the selected one.
+  - **Replacing:** each match is found again in the file's current text, so a file edited since the search still gets the right edit. Edits go through the language-server edit path (`workspace_edit::apply`): open files change in their editor as one undo step each, and the rest change on disk.
+  - **Replace All asks first,** because changes on disk are past Undo.
+  - **History:** recent searches are kept for the session only.
+- **Verified:**
+  - Unit tests:
+    - background search over files and unsaved text;
+    - a row's excerpt and its match, including far along a long line;
+    - file masks with exclusions;
+    - replacing with `$1` groups, Preserve Case, and only the selected match;
+    - the search field's layout.
+  - Headless snapshots on fixture copies:
+    - the popup on "fetch": 2 matches in `todos.rs` with the preview;
+    - Replace mode, ↓ moving the selection and the preview following;
+    - Replace All's confirmation, then ListQuery → TodoQuery changed in 3 files on disk, and the popup searched again (nothing left);
+    - Enter opening `todos.rs` at the match;
+    - ⌘⏎ filling the Find window.
+  - fmt, clippy, all tests and the three verifiers.
+- **Not done yet:**
+  - **Search field:** a multi-line query (IntelliJ's new-line button: matching is line by line), and ⌥C/⌥W/⌥X for the toggles.
+  - **Popup controls:**
+    - the filter menu (in comments, in strings…);
+    - the Module scope;
+    - Changed Files and other scopes;
+    - "Open results in new tab";
+    - moving or resizing the popup.
+  - **Results:** showing the replacement in the rows or the preview.
+  - **Redraw:** the result list repaints in full on each change (it's about eight rows).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

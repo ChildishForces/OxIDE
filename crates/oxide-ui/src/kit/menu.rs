@@ -128,6 +128,7 @@ impl MenuBar {
                         A(FIND_NEXT),
                         A(FIND_PREVIOUS),
                         A(FIND_IN_FILES),
+                        A(REPLACE_IN_FILES),
                         Sep,
                         A(FIND_USAGES),
                         A(SHOW_USAGES),
