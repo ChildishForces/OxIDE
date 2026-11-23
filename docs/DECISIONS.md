@@ -2632,6 +2632,22 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **No unit test for fix 5:** the workbench's `Syntax::sync` needs a host `Waker`, which tests can't make. Verified in the app: the tree stays at 4,550 root children, and each parse starts from the length before its change.
 - **Verified:** unit tests (line widths), fmt, clippy, all tests, the three `--verify-partial` verifiers (0 differing pixels).
 
+### D-206 · Diagnostics conversion, and startup: grammars and fonts made off the critical path
+- **Diagnostics** (the rest of D-203): each one is placed with one line lookup (`underline`: the UTF-16 columns to bytes within that line) instead of about ten rope calls, and is copied less: duplicates are found by a hash of the message, not a copy of it, and the editor's diff borrows messages. In-app, a set of about 2,800 now takes about 4.3 ms to show, down from 8.4 ms: placing them went from about 5 ms to 1.1 ms. The duplicate check (2.7 ms: markers, positions, copying each diagnostic) is the biggest part left. Unit test: UTF-16 columns, ranges spanning lines, empty ranges, line ends.
+- **Startup**, measured with new `OXIDE_TRACE_STALLS` marks (ms since `main`, Chris's workspace state copied, the OxIDE repo):
+  - **Grammars** were compiled on the first frame (Rust's queries take 12.3 ms, Markdown's 2.7 ms). They're now compiled on a `grammars` thread as soon as the workbench makes `Syntax`, which is about 100 ms before the window exists. The first frame's `syntax.sync` went from 20 to 5 ms, and the first paint from 48 to 33–37 ms.
+  - **Fonts:** the `TextSystem` (26 ms, mostly font discovery) is built on a `fonts` thread from the moment the host starts, overlapping macOS's launch. The renderer is now ready 2–3 ms after the GPU instead of 28 ms.
+  - **Occlusion retry:** in the first second after the window is shown, the host retries an occluded window every 8 ms, not every 100 ms. The first frame is usually painted before macOS calls the window visible. In these runs another wake usually came sooner anyway, so it changed little.
+  - **Tried and reverted:** showing the window before setting up the GPU, so that macOS's ~80 ms visibility delay would overlap setup. Showing it costs ~30 ms itself, and the first frame landed no sooner.
+
+  | | First frame on screen |
+  |---|---|
+  | Before (5 runs) | 261–348 ms |
+  | After (5 runs) | 237–251 ms |
+
+  What's left is mostly macOS: about 85–100 ms launching the app before the event loop runs, and about 80 ms before a new window counts as visible.
+- **Verified:** fmt, clippy, all tests, the three `--verify-partial` verifiers (0 differing pixels), a headless snapshot (coloured on the first frame).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

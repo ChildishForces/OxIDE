@@ -1182,8 +1182,11 @@ impl Workbench {
                 }
             }
         }
+        let mut step = Step::new();
         self.syntax.sync(tree, &docs, &changes, &waker);
+        step.done("run_analysis: syntax.sync");
         self.analysis.sync(tree, &docs, &changes, active, &waker);
+        step.done("run_analysis: analysis.sync");
         if let Some((kind, editor)) = self.pending_goto.take()
             && !self.analysis.goto(tree, kind, editor)
         {

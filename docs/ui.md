@@ -26,8 +26,10 @@ EventLoop<UiEvent>
 
 1. Create the window **invisible**. AccessKit's adapter must be attached before the window is first shown.
 2. Create the AccessKit adapter. Its callbacks arrive as `UiEvent::Accessibility` user events through an `EventLoopProxy`.
-3. Create the surface, device and renderer, as in rendering.md §6.
+3. Create the surface, device and renderer, as in rendering.md §6. The `TextSystem` (font discovery, ~26 ms) has been built on a `fonts` thread since `run` began, while macOS launched the app; `init` takes it (D-206).
 4. In snapshot mode, settle the view's animations (up to 240 simulated 60 Hz steps), render one frame offscreen, write the PNG, and exit. Otherwise, show and focus the window and request the first frame.
+
+`OXIDE_TRACE_STALLS` prints the startup's steps in ms since `main` began (`host::started`): host, event loop, window, GPU, renderer, first frame presented. On this Mac (D-206) the first frame is on screen at about 240 ms. About 85–100 ms of that is macOS launching the app before the event loop runs, and about 80 ms is macOS calling the new window visible after it's shown. Showing the window earlier didn't help, because showing it takes about 30 ms itself.
 
 ### 1.2 The `View` trait
 
@@ -49,7 +51,7 @@ EventLoop<UiEvent>
   - `about_to_wait` requests another frame while the last `update` returned true. This is "redraw on demand", which gives 0% CPU at idle.
 - **Occluded (D-022):**
   - `get_current_texture` returning `Occluded` sets `occluded`.
-  - While it is set, `about_to_wait` switches to `WaitUntil(now + 100 ms)` and requests a frame, so the host *polls* visibility instead of waiting for an `Occluded(false)` event that may never arrive. The first successful frame clears it.
+  - While it is set, `about_to_wait` switches to `WaitUntil(now + 100 ms)` and requests a frame, so the host *polls* visibility instead of waiting for an `Occluded(false)` event that may never arrive. The first successful frame clears it. In the first second after the window is shown it polls every 8 ms: the first frame is usually painted before macOS calls the window visible (D-206).
   - **Gotcha:** when the screen is locked, every window is occluded, so windowed benchmarks can't run. Use `--bench-headless` instead.
 - **Live resize (macOS, D-048):** the layer's contents gravity is top-left, so frames are never stretched. On `Resized`, the host reconfigures the surface and draws a frame *synchronously*, with `presentsWithTransaction` on until resize events stop for 200 ms. The frame and the new window size then appear together.
 - **Animating frames with nothing to show (D-060):** a frame whose damage is empty returns before presenting, so it never blocks on vsync. If the view is still animating, the host doesn't request the next frame at once, which would spin at 100% CPU with `dt ≈ 0`. It sets `WaitUntil(frame start + one refresh)`, and `new_events` requests the frame when that time comes.

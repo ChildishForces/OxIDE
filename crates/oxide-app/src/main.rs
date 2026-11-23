@@ -68,6 +68,7 @@ fn project_tool_window(
 }
 
 fn main() {
+    oxide_ui::host::started();
     let mut args = std::env::args().skip(1);
     let mut paths = Vec::new();
     let mut snapshot = None;

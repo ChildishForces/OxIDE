@@ -144,6 +144,16 @@ impl Syntax {
                 .find(|e| e.names.iter().any(|n| n.eq_ignore_ascii_case(name)))?
                 .get()
         });
+        // Compile the grammars' queries now, off the UI thread (Rust's take
+        // 12 ms): the window takes longer than that to appear, so the first
+        // frame finds them loaded (D-206). One the UI needs first waits for
+        // this load rather than repeating it.
+        if !grammars.is_empty() {
+            let warm = grammars.clone();
+            let _ = std::thread::Builder::new()
+                .name("grammars".into())
+                .spawn(move || warm.iter().for_each(|e| drop(e.get())));
+        }
         Self {
             grammars,
             languages,

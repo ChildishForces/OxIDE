@@ -877,15 +877,15 @@ impl EditorView {
     /// rows whose problems changed, plus the error stripe. Use with
     /// `WidgetTree::get_mut_quiet` and `invalidate`.
     pub fn set_diagnostics(&mut self, diagnostics: Vec<EditorDiagnostic>) -> Vec<Rect> {
-        let by_line = |ds: &[EditorDiagnostic]| {
-            let mut m: HashMap<usize, Vec<(usize, usize, String)>> = HashMap::new();
+        fn by_line(ds: &[EditorDiagnostic]) -> HashMap<usize, Vec<(usize, usize, &str)>> {
+            let mut m: HashMap<usize, Vec<(usize, usize, &str)>> = HashMap::new();
             for d in ds {
                 m.entry(d.line)
                     .or_default()
-                    .push((d.start, d.end, d.message.clone()));
+                    .push((d.start, d.end, d.message.as_str()));
             }
             m
-        };
+        }
         let (old, new) = (by_line(&self.diagnostics), by_line(&diagnostics));
         let changed: HashSet<usize> = old
             .keys()

@@ -29,6 +29,21 @@ pub fn trace_stalls() -> bool {
     *ON.get_or_init(|| std::env::var_os("OXIDE_TRACE_STALLS").is_some())
 }
 
+/// When the process started, as near as the app can say: `main` calls
+/// [`started`] first; otherwise the host's first use of it.
+static STARTED: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+
+/// Mark the process's start, for `OXIDE_TRACE_STALLS`'s startup times
+/// (call first thing in `main`).
+pub fn started() {
+    STARTED.get_or_init(Instant::now);
+}
+
+/// Milliseconds since [`started`].
+fn since_start() -> f32 {
+    STARTED.get_or_init(Instant::now).elapsed().as_secs_f32() * 1000.0
+}
+
 /// `OXIDE_TRACE_FRAMES=1`: log each step of the frame loop with a
 /// timestamp (input, redraw request, frame, damage, present).
 fn trace_frames() -> bool {
@@ -395,10 +410,17 @@ struct Host<V: View> {
     repeat_delays: Vec<f32>,
     /// Region re-rendered by the last presented frame (for stats/debug).
     pub(crate) last_damage: Option<Vec<oxide_render::Rect>>,
+    /// When the main window was first shown (see `about_to_wait_inner`).
+    shown_at: Option<Instant>,
+    /// The text system, being made on a thread from the start (D-206).
+    text: Option<std::thread::JoinHandle<TextSystem>>,
 }
 
 /// Open a window and run `view` until it exits.
 pub fn run<V: View>(view: V, options: HostOptions) {
+    if trace_stalls() {
+        eprintln!("startup: host starts at {:.0} ms", since_start());
+    }
     let event_loop = EventLoop::<UiEvent>::with_user_event()
         .build()
         .expect("event loop");
@@ -426,12 +448,20 @@ pub fn run<V: View>(view: V, options: HostOptions) {
         repeat_gaps: Vec::new(),
         repeat_delays: Vec::new(),
         last_damage: None,
+        shown_at: None,
+        text: std::thread::Builder::new()
+            .name("fonts".into())
+            .spawn(TextSystem::new)
+            .ok(),
     };
     event_loop.run_app(&mut host).expect("run app");
 }
 
 impl<V: View> Host<V> {
     fn init(&mut self, event_loop: &ActiveEventLoop) {
+        if trace_stalls() {
+            eprintln!("startup: event loop running at {:.0} ms", since_start());
+        }
         // The AccessKit adapter must exist before the window is first shown.
         let attrs = Window::default_attributes()
             .with_title(self.options.title.clone())
@@ -450,6 +480,9 @@ impl<V: View> Host<V> {
             attrs
         };
         let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
+        if trace_stalls() {
+            eprintln!("startup: window made at {:.0} ms", since_start());
+        }
         let titlebar_height = if self.options.transparent_titlebar {
             crate::platform::configure_window(&window)
         } else {
@@ -466,6 +499,9 @@ impl<V: View> Host<V> {
             .create_surface(window.clone())
             .expect("create surface");
         let gpu = pollster::block_on(GpuContext::new(instance, Some(&surface)));
+        if trace_stalls() {
+            eprintln!("startup: GPU ready at {:.0} ms", since_start());
+        }
         let size = window.inner_size();
         let mut config = surface
             .get_default_config(&gpu.adapter, size.width.max(1), size.height.max(1))
@@ -483,8 +519,16 @@ impl<V: View> Host<V> {
         surface.configure(&gpu.device, &config);
         crate::platform::configure_layer(&surface);
 
-        let text = TextSystem::new();
+        // Made on a thread while macOS launched the app (fonts: ~26 ms).
+        let text = self
+            .text
+            .take()
+            .and_then(|t| t.join().ok())
+            .unwrap_or_default();
         let renderer = Renderer::new(&gpu, config.format, &text);
+        if trace_stalls() {
+            eprintln!("startup: renderer ready at {:.0} ms", since_start());
+        }
         let scale = window.scale_factor() as f32;
         let refresh_ms = window
             .current_monitor()
@@ -525,6 +569,7 @@ impl<V: View> Host<V> {
         window.set_visible(true);
         window.focus_window();
         window.request_redraw();
+        self.shown_at = Some(Instant::now());
     }
 
     fn snapshot(&mut self, path: &std::path::Path) {
@@ -978,6 +1023,12 @@ impl<V: View> Host<V> {
         cx.window.pre_present_notify();
         gfx.gpu.queue.present(texture);
         trace(format_args!("present"));
+        if trace_stalls() {
+            static FIRST: std::sync::Once = std::sync::Once::new();
+            FIRST.call_once(|| {
+                eprintln!("startup: first frame presented at {:.0} ms", since_start())
+            });
+        }
         cx.timer
             .record(build + Duration::from_secs_f32(encode_ms / 1000.0));
         if let Some(at) = self.key_at.take()
@@ -1493,10 +1544,15 @@ impl<V: View> Host<V> {
         if self.occluded {
             // Sleep 100 ms; `new_events` requests the retry when the timer
             // fires. (Requesting a redraw here would be delivered at once,
-            // ignoring `WaitUntil`, and spin at 100% CPU.)
-            event_loop.set_control_flow(ControlFlow::WaitUntil(
-                Instant::now() + Duration::from_millis(100),
-            ));
+            // ignoring `WaitUntil`, and spin at 100% CPU.) In the first
+            // second after the window is shown, every 8 ms: the first frame
+            // is usually ready before macOS calls the window visible, and
+            // waited up to 100 ms for this retry (D-206).
+            let just_shown = self
+                .shown_at
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(1));
+            let retry = Duration::from_millis(if just_shown { 8 } else { 100 });
+            event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + retry));
             return;
         }
         // Leave live-resize mode once resize events stop. Returning early

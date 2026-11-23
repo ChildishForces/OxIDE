@@ -207,6 +207,37 @@ fn char_at_utf16(text: &ropey::Rope, at: oxide_lsp::Position) -> usize {
     start + text.line(line).len_chars()
 }
 
+/// Where a diagnostic's wavy underline goes: its line, and the byte
+/// range in that line from its start to its end (or the line's end, if it
+/// ends on another line), at least one character.
+fn underline(rope: &ropey::Rope, range: &oxide_lsp::Range) -> (usize, usize, usize) {
+    let line = (range.start.line as usize).min(rope.len_lines().saturating_sub(1));
+    let text = rope.line(line);
+    // The byte of a UTF-16 column, clamped to the line before its ending.
+    let byte_at = |col: u32| {
+        let (mut units, mut byte) = (0, 0);
+        for c in text.chars() {
+            if units >= col || c == '\n' || c == '\r' {
+                break;
+            }
+            units += c.len_utf16() as u32;
+            byte += c.len_utf8();
+        }
+        byte
+    };
+    let start = byte_at(range.start.character);
+    let mut end = if range.end.line == range.start.line {
+        byte_at(range.end.character)
+    } else {
+        byte_at(u32::MAX)
+    };
+    if end <= start {
+        let next = text.byte_slice(start..).chars().next();
+        end = start + next.map_or(1, char::len_utf8);
+    }
+    (line, start, end)
+}
+
 /// How often a check's streamed diagnostics are shown: each set takes a
 /// few ms for thousands of problems, and rust-analyzer sends a new one
 /// after every message.
@@ -684,12 +715,21 @@ impl Analysis {
             return;
         };
         let mut all = doc.pulled.clone();
-        let range_key =
-            |r: &oxide_lsp::Range| (r.start.line, r.start.character, r.end.line, r.end.character);
-        let mut shown: std::collections::HashSet<_> = all
-            .iter()
-            .map(|p| (range_key(&p.range), p.message.clone()))
-            .collect();
+        // Without duplicates: by range and message (hashed, not copied).
+        let key = |d: &oxide_lsp::Diagnostic| {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            d.message.hash(&mut h);
+            let r = &d.range;
+            (
+                r.start.line,
+                r.start.character,
+                r.end.line,
+                r.end.character,
+                h.finish(),
+            )
+        };
+        let mut shown: std::collections::HashSet<_> = all.iter().map(key).collect();
         for (m, d) in &doc.checked {
             let Some(r) = editor.buffer.marker(*m) else {
                 continue;
@@ -707,42 +747,27 @@ impl Analysis {
                 line: b.0,
                 character: b.1,
             };
-            if shown.insert((range_key(&d.range), d.message.clone())) {
+            if shown.insert(key(&d)) {
                 all.push(d);
             }
         }
-        doc.diagnostics = all.clone();
         self.diagnostics_generation += 1;
+        // Where each shows: one line lookup each (D-206).
+        let rope = editor.buffer.rope().clone();
         let converted = all
             .iter()
             .filter(|d| matches!(d.severity, Severity::Error | Severity::Warning))
             .map(|d| {
-                let b = &editor.buffer;
-                let start = b.char_at_utf16(d.range.start.line, d.range.start.character);
-                let (line, col) = b.char_to_line_col(start);
-                // To the end of the range, or of its first line; at
-                // least one character.
-                let end = if d.range.end.line == d.range.start.line {
-                    b.char_at_utf16(d.range.end.line, d.range.end.character)
-                } else {
-                    b.line_col_to_char(line, b.line_len(line))
-                };
-                let end_col = b
-                    .char_to_line_col(end)
-                    .1
-                    .max(col + 1)
-                    .min(b.line_len(line).max(col + 1));
+                let (line, start, end) = underline(&rope, &d.range);
                 EditorDiagnostic {
                     line,
-                    start: b.line_col_to_byte(line, col),
-                    end: b.line_col_to_byte(line, end_col),
+                    start,
+                    end,
                     message: d.message.clone(),
                 }
             })
             .collect::<Vec<_>>();
-        for r in editor.set_diagnostics(converted.clone()) {
-            tree.invalidate(r);
-        }
+        doc.diagnostics = all;
         let others: Vec<WidgetId> = self
             .aliases
             .iter()
@@ -754,6 +779,11 @@ impl Analysis {
                 for r in e.set_diagnostics(converted.clone()) {
                     tree.invalidate(r);
                 }
+            }
+        }
+        if let Some(editor) = tree.get_mut_quiet::<EditorView>(id) {
+            for r in editor.set_diagnostics(converted) {
+                tree.invalidate(r);
             }
         }
     }
@@ -1802,6 +1832,33 @@ impl Analysis {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_underline_spans_its_range_in_utf16_columns() {
+        let rope = ropey::Rope::from_str("let é = \"😀x\";\nnext\n");
+        let r = |a: (u32, u32), b: (u32, u32)| oxide_lsp::Range {
+            start: oxide_lsp::Position {
+                line: a.0,
+                character: a.1,
+            },
+            end: oxide_lsp::Position {
+                line: b.0,
+                character: b.1,
+            },
+        };
+        // `é` is one UTF-16 unit and two bytes.
+        assert_eq!(underline(&rope, &r((0, 4), (0, 5))), (0, 4, 6));
+        // The emoji is two units and four bytes: `x` is at unit 11.
+        assert_eq!(underline(&rope, &r((0, 11), (0, 12))), (0, 14, 15));
+        // Ending on a later line: to this line's end.
+        assert_eq!(underline(&rope, &r((0, 4), (1, 2))), (0, 4, 17));
+        // Empty: one character.
+        assert_eq!(underline(&rope, &r((0, 4), (0, 4))), (0, 4, 6));
+        // At the line's end: its line ending.
+        assert_eq!(underline(&rope, &r((0, 99), (0, 99))), (0, 17, 18));
+        // Past the last line: the last one.
+        assert_eq!(underline(&rope, &r((9, 0), (9, 1))).0, 2);
+    }
 
     #[test]
     fn only_the_latest_diagnostics_for_a_file_are_handled() {

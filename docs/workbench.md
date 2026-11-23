@@ -404,7 +404,7 @@ The app merges every installed language's contributions, activates every profile
 ## Syntax highlighting (D-077)
 
 Profiles contribute grammars (`GrammarContribution`: extensions, plus a loader for the tree-sitter language and its highlights query). The workbench's `Syntax`:
-- **opens each matching document:** files up to 5,000 lines are parsed at once (≤ ~20 ms), so they're coloured on the first frame; bigger ones parse on `oxide-syntax`'s thread;
+- **opens each matching document:** files up to 5,000 lines are parsed at once (≤ ~20 ms), so they're coloured on the first frame; bigger ones parse on `oxide-syntax`'s thread. The grammars' queries are compiled on a `grammars` thread as soon as `Syntax` is made (Rust's take 12 ms), so the first frame finds them ready (D-206);
 - **gives the editor a `LineStyles`:** the editor pulls styles for exactly the rows it draws;
 - **feeds each frame's edits** (the same drained change log the language server gets) to the document's tree with `Tree::edit` at once, and to the syntax thread for a re-parse. A document opened this frame already has them in its text, so they're not applied again (a tree a step ahead of its text garbles every re-parse after it, D-205);
 - **adopts each finished parse** and repaints only the rows it changed. The syntax thread applies edits that arrived during a parse to the tree it sends, so the UI replays at most the newest few; the old tree is freed on a background thread (`oxide_syntax::drop_elsewhere`: freeing a 200,000-line tree takes 10–80 ms).
