@@ -19,7 +19,7 @@ The IDE frame, built on `kit` (D-074). It never names a language: tool windows, 
 
 - **Docking areas.** Three `kit` splits (`split`, D-073), nested:
   - `(left | (editors | right)) / bottom`, between the stripes: the bottom tool windows span all three columns and push them up (D-128).
-  - The left column is `left / left split` (D-220): IntelliJ's second group of left tool windows (Structure) sits under the first (Project, Commit). Either fills the column alone; both share it, the split one at its own height (320 px at first, dragged and remembered).
+  - The left column is `left / left split` (D-220): IntelliJ's second group of left tool windows (Structure) sits under the first (Project, Commit). Either fills the column alone; both share it, in equal halves (following the window's height) until the divider's dragged; then the dragged height is kept and remembered (D-221).
 
   Each area's pane is the split's sized, collapsible side, so showing or hiding an area slides it (180 ms). The splits are assembled inside-out with `WidgetTree::detach`.
 - **Tool windows.** A `ToolWindow` has an id, title, `Anchor` (left, bottom, right, or `LeftSplit`: the left column's lower half, D-220), a stripe icon (with a short label as the fallback), optional keys, `open` at start, a `content` builder, and an optional `title_accessory` builder: a widget placed in the header after the title, with the header's height and the width left (D-130; the Terminal's session tabs).

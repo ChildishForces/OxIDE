@@ -2772,6 +2772,11 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Not done:** moving a tool window between groups (IntelliJ's drag or Move To), the right side's split group, Bookmarks and the other tool windows of the second group.
 - **Verified:** a split test (the other pane hides: the sized one grows upward smoothly to fill, keeps its size, comes back to it with the gap; without animation too); a workbench test (Structure under Project; Project closes and Structure fills the column; Project back over it at 320 px; both closed: the column goes; Structure alone slides in filling it; Hide All); snapshots of both, Structure alone, and the stripe's divider; fmt, clippy, all tests, the three verifiers.
 
+### D-221 · The left split opens at half the column (user)
+- **What (Chris):** "make the default opening distance 50% of the column, so that the panels are equal heights" (D-220 opened it at 320 px).
+- **How:** the workbench keeps the left split's pane at half the column, less the gap (whole px; an odd height gives the top panel the spare pixel), set before it opens and each frame (so it follows the window's height), until the pane's size differs from what it set: the divider was dragged, and from then on that height is the user's, remembered as before. Half isn't saved, so a project opens at half again. A remembered 320 (D-220's default, saved for every project since) is read as half.
+- **Verified:** the workbench test (equal halves within a pixel, not saved; dragged to 200: kept and saved); a snapshot of Project over Structure in equal halves; fmt, clippy, all tests, the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

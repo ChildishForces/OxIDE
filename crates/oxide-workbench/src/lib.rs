@@ -328,6 +328,9 @@ pub struct Workbench {
     history: history::History,
     history_seen: std::collections::HashMap<WidgetId, u64>,
     history_choices: status::Choices<(history::Revision, bool)>,
+    /// The left split's height while it's half the column (D-221): kept
+    /// at half until the divider's dragged (then it's the user's).
+    left_split_auto: Option<f32>,
     /// The Terminal tool window's sessions (D-129).
     terminal: terminal::Terminal,
     /// The Run tool window, and profiles' run markers with each editor's
@@ -449,6 +452,10 @@ fn column(grow: bool) -> Style {
         ..Default::default()
     }
 }
+
+/// The left split's height before the column's laid out (then it's half
+/// the column, D-221).
+const LEFT_SPLIT_SIZE: f32 = 320.0;
 
 /// The status bar's height, under the islands: RustRover's 25 px plus a pixel above and below (D-149), thinner
 /// than the side rails (D-148, Chris's choice; supersedes D-133 for the
@@ -601,7 +608,7 @@ impl Workbench {
             decks[3],
             SplitOptions {
                 gap: Some(theme::metrics().island_gap),
-                ..SplitOptions::new(Axis::Vertical, Side::Trailing, 320.0)
+                ..SplitOptions::new(Axis::Vertical, Side::Trailing, LEFT_SPLIT_SIZE)
             },
         );
         let outer = split(
@@ -900,6 +907,7 @@ impl Workbench {
             history: history::History::default(),
             history_seen: std::collections::HashMap::new(),
             history_choices: status::Choices::default(),
+            left_split_auto: Some(LEFT_SPLIT_SIZE),
             terminal,
             run,
             git,
@@ -3051,6 +3059,10 @@ impl Workbench {
                 .and_then(|w| area.windows[w].0.as_str().strip_prefix("toolwindow."))
                 .map(str::to_string);
             ws.sizes[a] = oxide_ui::kit::widgets::pane_size(tree, area.split);
+            // Half the column isn't a size to remember (D-221).
+            if a == 3 && self.left_split_auto.is_some() {
+                ws.sizes[a] = None;
+            }
         }
         ws.settings = self.settings.project_values();
         ws.run = self.run_configs.local_json();
@@ -3159,7 +3171,12 @@ impl Workbench {
             self.editors.select(tree, i);
         }
         for a in 0..4 {
-            if let Some(size) = ws.sizes[a] {
+            // The left split's old fixed default (D-220) is half the
+            // column now (D-221).
+            if let Some(size) = ws.sizes[a].filter(|s| a != 3 || *s != LEFT_SPLIT_SIZE) {
+                if a == 3 {
+                    self.left_split_auto = None;
+                }
                 oxide_ui::kit::widgets::set_pane_size(tree, self.areas[a].split, size);
             }
             match &ws.shown[a] {
@@ -3772,6 +3789,29 @@ impl Workbench {
         self.focus_editor(tree);
     }
 
+    /// Keep the left split at half the column (D-221), the two panels
+    /// equal, until its divider's dragged.
+    fn sync_left_split(&mut self, tree: &mut WidgetTree) {
+        let Some(auto) = self.left_split_auto else {
+            return;
+        };
+        let split = self.areas[3].split;
+        let Some(now) = oxide_ui::kit::widgets::pane_size(tree, split) else {
+            return;
+        };
+        if now != auto {
+            // Dragged: the user's height from now on.
+            self.left_split_auto = None;
+            return;
+        }
+        let h = tree.frame(split).h;
+        let half = ((h - theme::metrics().island_gap) / 2.0).floor();
+        if half > 0.0 && half != auto {
+            oxide_ui::kit::widgets::set_pane_size(tree, split, half);
+            self.left_split_auto = Some(half);
+        }
+    }
+
     /// Whether an area shows (or is sliding in). The left column's two
     /// (D-220) show when the column does and their pane in it does.
     fn area_visible(&self, tree: &mut WidgetTree, a: usize) -> bool {
@@ -3796,6 +3836,7 @@ impl Workbench {
             set_pane_visible(tree, self.areas[a].split, visible, animated);
             return;
         }
+        self.sync_left_split(tree);
         let column = self.areas[0].split;
         let left = self.areas[3].split;
         let mut want = [self.area_visible(tree, 0), self.area_visible(tree, 3)];
@@ -5522,6 +5563,7 @@ impl WindowDelegate for Workbench {
         }
         self.remember_folds(tree);
         self.run_history(tree);
+        self.sync_left_split(tree);
         // File structure (D-218): the tool window follows the active file;
         // a symbol chosen in the popup is gone to.
         {
@@ -6301,6 +6343,7 @@ mod tests {
     fn left_split_tool_windows_share_the_column() {
         let (mut tree, mut wb, dir) = bench();
         let mut text = oxide_render::TextSystem::new();
+        let mut text_after = oxide_render::TextSystem::new();
         let mut settle = |tree: &mut WidgetTree| {
             let mut frames = 0;
             while tree.update(1.0 / 120.0) {
@@ -6322,7 +6365,7 @@ mod tests {
         assert!(wb.area_visible(&mut tree, 0) && wb.area_visible(&mut tree, 3));
         let (t, b) = (tree.frame(top), tree.frame(bottom));
         assert_eq!((t.x, t.y, t.w), (column.x, column.y, column.w));
-        assert_eq!(b.h, 320.0);
+        assert!((t.h - b.h).abs() <= 1.0, "half the column each (D-221)");
         assert!(b.y > t.y + t.h, "under it, a gap between");
         assert_eq!(b.y + b.h, column.y + column.h);
         // Project closes: Structure grows to fill the column.
@@ -6336,8 +6379,19 @@ mod tests {
         wb.stripe_clicked.set(true);
         perform(&mut wb, &mut tree, &project);
         assert!(settle(&mut tree) > 5, "shrank back");
-        assert_eq!(tree.frame(bottom).h, 320.0);
+        assert!((tree.frame(top).h - tree.frame(bottom).h).abs() <= 1.0);
         assert_eq!(tree.frame(top).y, column.y);
+        assert_eq!(
+            wb.capture_state(&mut tree).sizes[3],
+            None,
+            "half isn't saved"
+        );
+        // Dragged: that height stays, and is what's remembered.
+        oxide_ui::kit::widgets::set_pane_size(&mut tree, wb.areas[3].split, 200.0);
+        wb.sync_left_split(&mut tree);
+        tree.layout((1200.0, 800.0), 1.0, &mut text_after);
+        assert_eq!(tree.frame(bottom).h, 200.0);
+        assert_eq!(wb.capture_state(&mut tree).sizes[3], Some(200.0));
         // Project and Structure close: the column goes.
         for a in [&project, &structure] {
             wb.stripe_clicked.set(true);
