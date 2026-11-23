@@ -1,0 +1,678 @@
+//! The Run window's console (D-181): a program run on pipes, and its
+//! output as a styled document shown in a read-only editor, so it scrolls
+//! as the editor does (pixel by pixel, a scrollbar, momentum, blits)
+//! rather than a terminal's lines.
+//!
+//! - `Program` runs a command with piped standard input, output and error
+//!   in its own process group; output arrives as chunks with a waker.
+//! - `ConsoleDoc` is the text and its styles: standard error red, the
+//!   command line italic grey, typed input green, the program's own ANSI
+//!   colours (SGR) kept and other escape sequences dropped; a carriage
+//!   return rewrites its line (progress counters). It caps at
+//!   `MAX_LINES`, dropping the oldest.
+//! - `ConsoleStyles` hands the editor each row's styles, `file:line` links
+//!   underlined (`oxide_terminal::find_link`).
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+
+use oxide_editor::LineStyles;
+use oxide_render::{Color, SpanStyle};
+use oxide_terminal::LinkTarget;
+
+use crate::profile::RunConfig;
+
+/// What the program sent.
+#[derive(Debug, PartialEq)]
+pub enum Chunk {
+    Out(Vec<u8>),
+    Err(Vec<u8>),
+    /// It ended: its exit code (128 + the signal when killed).
+    Exit(Option<i32>),
+}
+
+/// A running program on pipes.
+pub struct Program {
+    stdin: Option<std::process::ChildStdin>,
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pid: u32,
+    chunks: Receiver<Chunk>,
+    /// It has exited.
+    pub exited: bool,
+}
+
+/// Called (on a reader thread) when output arrives.
+pub type Wake = Arc<dyn Fn() + Send + Sync>;
+
+fn pump(mut from: impl std::io::Read, tx: Sender<Chunk>, wake: Wake, err: bool) {
+    let mut buf = [0u8; 16384];
+    loop {
+        match from.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                let bytes = buf[..n].to_vec();
+                let c = if err {
+                    Chunk::Err(bytes)
+                } else {
+                    Chunk::Out(bytes)
+                };
+                if tx.send(c).is_err() {
+                    break;
+                }
+                wake();
+            }
+        }
+    }
+}
+
+impl Program {
+    /// Start `cmd` (its environment added), in its own process group so
+    /// Stop reaches what it starts.
+    pub fn spawn(cmd: &RunConfig, wake: Wake) -> std::io::Result<Self> {
+        use std::process::{Command, Stdio};
+        let mut c = Command::new(&cmd.program);
+        c.args(&cmd.args)
+            .current_dir(&cmd.cwd)
+            .env("TERM_PROGRAM", "OxIDE")
+            .envs(cmd.env.iter().cloned())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut c, 0);
+        let mut child = c.spawn()?;
+        let (tx, chunks) = channel();
+        let out = child.stdout.take().expect("piped");
+        let err = child.stderr.take().expect("piped");
+        let readers = [
+            {
+                let (tx, w) = (tx.clone(), wake.clone());
+                std::thread::Builder::new()
+                    .name("run-stdout".into())
+                    .spawn(move || pump(out, tx, w, false))?
+            },
+            {
+                let (tx, w) = (tx.clone(), wake.clone());
+                std::thread::Builder::new()
+                    .name("run-stderr".into())
+                    .spawn(move || pump(err, tx, w, true))?
+            },
+        ];
+        let pid = child.id();
+        let stdin = child.stdin.take();
+        let w = wake.clone();
+        // The exit, once all output is in.
+        std::thread::Builder::new()
+            .name("run-wait".into())
+            .spawn(move || {
+                for r in readers {
+                    let _ = r.join();
+                }
+                let code = child.wait().ok().and_then(|s| {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::process::ExitStatusExt;
+                        s.code().or(s.signal().map(|n| 128 + n))
+                    }
+                    #[cfg(not(unix))]
+                    {
+                        s.code()
+                    }
+                });
+                let _ = tx.send(Chunk::Exit(code));
+                w();
+            })?;
+        Ok(Self {
+            stdin,
+            pid,
+            chunks,
+            exited: false,
+        })
+    }
+
+    /// What arrived since the last call.
+    pub fn poll(&mut self) -> Vec<Chunk> {
+        let v: Vec<Chunk> = self.chunks.try_iter().collect();
+        if v.iter().any(|c| matches!(c, Chunk::Exit(_))) {
+            self.exited = true;
+        }
+        v
+    }
+
+    /// Send a typed line to its input.
+    pub fn send_line(&mut self, line: &str) {
+        if let Some(w) = self.stdin.as_mut() {
+            use std::io::Write;
+            let _ = w
+                .write_all(format!("{line}\n").as_bytes())
+                .and_then(|_| w.flush());
+        }
+    }
+
+    /// End its input (⌃D).
+    pub fn close_input(&mut self) {
+        self.stdin = None;
+    }
+
+    #[cfg(unix)]
+    fn signal(&self, sig: i32) {
+        if !self.exited {
+            // SAFETY: kill only sends a signal to the group we started.
+            unsafe {
+                libc::kill(-(self.pid as i32), sig);
+            }
+        }
+    }
+
+    /// Ask it to stop: SIGINT to its process group, as ⌃C would (Windows:
+    /// not yet).
+    pub fn interrupt(&self) {
+        #[cfg(unix)]
+        self.signal(libc::SIGINT);
+    }
+
+    /// End it and what it started (SIGTERM to its group).
+    pub fn terminate(&self) {
+        #[cfg(unix)]
+        self.signal(libc::SIGTERM);
+    }
+}
+
+impl Drop for Program {
+    fn drop(&mut self) {
+        self.terminate();
+    }
+}
+
+// ── The document ────────────────────────────────────────────────────────
+
+/// What a piece of console text is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Out,
+    Err,
+    /// The command line, first.
+    Command,
+    /// What the user typed.
+    Input,
+    /// The IDE's own lines ("Process finished…").
+    System,
+}
+
+pub const RED: Color = Color::hex(0xf75464);
+pub const GREY: Color = Color::hex(0x8c8f96);
+pub const GREEN: Color = Color::hex(0x5fb865);
+const LINK: Color = Color::hex(0x548af7);
+
+/// The oldest lines go beyond this many.
+pub const MAX_LINES: usize = 50_000;
+
+/// The ANSI colours (normal, then bright), IntelliJ's dark console's.
+const ANSI: [u32; 16] = [
+    0x1e1f22, 0xf0524f, 0x5c962c, 0xa68a0d, 0x3993d4, 0xa771bf, 0x00a3a3, 0xdfe1e5, 0x595b5d,
+    0xff4050, 0x4fc414, 0xe5bf00, 0x1fb0ff, 0xed7eed, 0x00e5e5, 0xffffff,
+];
+
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+struct Sgr {
+    fg: Option<Color>,
+    bold: bool,
+    italic: bool,
+}
+
+impl Sgr {
+    fn apply(&mut self, params: &str) {
+        let codes: Vec<u32> = if params.is_empty() {
+            vec![0]
+        } else {
+            params.split(';').filter_map(|p| p.parse().ok()).collect()
+        };
+        let mut i = 0;
+        while i < codes.len() {
+            match codes[i] {
+                0 => *self = Sgr::default(),
+                1 => self.bold = true,
+                3 => self.italic = true,
+                22 => self.bold = false,
+                23 => self.italic = false,
+                39 => self.fg = None,
+                c @ 30..=37 => self.fg = Some(Color::hex(ANSI[(c - 30) as usize])),
+                c @ 90..=97 => self.fg = Some(Color::hex(ANSI[(c - 90 + 8) as usize])),
+                38 if codes.get(i + 1) == Some(&5) => {
+                    if let Some(&n) = codes.get(i + 2) {
+                        self.fg = (n < 16).then(|| Color::hex(ANSI[n as usize]));
+                    }
+                    i += 2;
+                }
+                38 if codes.get(i + 1) == Some(&2) => {
+                    if let (Some(&r), Some(&g), Some(&b)) =
+                        (codes.get(i + 2), codes.get(i + 3), codes.get(i + 4))
+                    {
+                        self.fg = Some(Color::hex((r << 16) | (g << 8) | b));
+                    }
+                    i += 4;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+    }
+}
+
+/// The console's text and styles.
+#[derive(Default)]
+pub struct ConsoleDoc {
+    pub lines: Vec<String>,
+    /// Per line: byte ranges and their styles.
+    spans: Vec<Vec<(Range<usize>, SpanStyle)>>,
+    /// The first line changed since `take_change` (`None`: nothing).
+    dirty_from: Option<usize>,
+    /// Lines dropped from the front since `take_change`.
+    dropped: usize,
+    /// A `\r` was seen: the next text rewrites the line.
+    pending_cr: bool,
+    /// Per stream: an escape sequence cut by a chunk's end, and the
+    /// program's SGR state.
+    escape: HashMap<u8, String>,
+    sgr: HashMap<u8, Sgr>,
+    /// Bytes of the line being typed (at the end of the last line).
+    input: usize,
+}
+
+fn style_for(kind: Kind, sgr: Sgr) -> SpanStyle {
+    let (color, italic) = match kind {
+        Kind::Err => (RED, false),
+        Kind::Command => (GREY, true),
+        Kind::Input => (GREEN, false),
+        Kind::System => (GREY, false),
+        Kind::Out => (sgr.fg.unwrap_or(oxide_ui::theme::TEXT), false),
+    };
+    SpanStyle {
+        color,
+        bold: sgr.bold,
+        italic: italic || sgr.italic,
+        ..Default::default()
+    }
+}
+
+impl ConsoleDoc {
+    fn last(&mut self) -> usize {
+        if self.lines.is_empty() {
+            self.lines.push(String::new());
+            self.spans.push(Vec::new());
+        }
+        self.lines.len() - 1
+    }
+
+    fn touch(&mut self, line: usize) {
+        self.dirty_from = Some(self.dirty_from.map_or(line, |d| d.min(line)));
+    }
+
+    /// Text on the last line, styled (runs of the same style merge).
+    fn put(&mut self, text: &str, style: SpanStyle) {
+        if text.is_empty() {
+            return;
+        }
+        let l = self.last();
+        if self.pending_cr {
+            // A carriage return: the line is rewritten.
+            self.pending_cr = false;
+            self.lines[l].clear();
+            self.spans[l].clear();
+        }
+        let start = self.lines[l].len();
+        self.lines[l].push_str(text);
+        let end = self.lines[l].len();
+        match self.spans[l].last_mut() {
+            Some((r, s)) if r.end == start && *s == style => r.end = end,
+            _ => self.spans[l].push((start..end, style)),
+        }
+        self.touch(l);
+    }
+
+    fn newline(&mut self) {
+        let l = self.last();
+        self.pending_cr = false;
+        self.touch(l);
+        self.lines.push(String::new());
+        self.spans.push(Vec::new());
+        self.touch(l + 1);
+    }
+
+    /// Plain text of a kind (no escape sequences in it).
+    pub fn write(&mut self, text: &str, kind: Kind) {
+        self.write_bytes(text.as_bytes(), kind);
+    }
+
+    /// Output as it arrives: ANSI SGR applied, other escapes dropped (an
+    /// escape cut at the chunk's end waits for the next), `\r` rewrites
+    /// the line.
+    pub fn write_bytes(&mut self, bytes: &[u8], kind: Kind) {
+        let stream = kind as u8;
+        let mut text = self.escape.remove(&stream).unwrap_or_default();
+        text.push_str(&String::from_utf8_lossy(bytes));
+        let mut sgr = self.sgr.get(&stream).copied().unwrap_or_default();
+        let mut run = String::new();
+        let mut chars = text.char_indices().peekable();
+        while let Some((i, c)) = chars.next() {
+            match c {
+                '\x1b' => {
+                    // An escape: CSI (`ESC [ … final`) or a two-byte one.
+                    let rest = &text[i..];
+                    let Some(len) = escape_len(rest) else {
+                        self.escape.insert(stream, rest.to_string());
+                        break;
+                    };
+                    let seq = &rest[..len];
+                    if let Some(p) = seq.strip_prefix("\x1b[").and_then(|s| s.strip_suffix('m')) {
+                        self.put(&std::mem::take(&mut run), style_for(kind, sgr));
+                        sgr.apply(p);
+                    }
+                    for _ in 1..seq.chars().count() {
+                        chars.next();
+                    }
+                }
+                '\n' => {
+                    self.put(&std::mem::take(&mut run), style_for(kind, sgr));
+                    self.newline();
+                }
+                '\r' => {
+                    self.put(&std::mem::take(&mut run), style_for(kind, sgr));
+                    if chars.peek().is_none_or(|&(_, n)| n != '\n') {
+                        self.pending_cr = true;
+                    }
+                }
+                c if c < ' ' && c != '\t' => {}
+                c => run.push(c),
+            }
+        }
+        self.put(&run, style_for(kind, sgr));
+        self.sgr.insert(stream, sgr);
+        self.input = 0;
+        // The oldest lines go.
+        if self.lines.len() > MAX_LINES {
+            let n = self.lines.len() - MAX_LINES;
+            self.lines.drain(..n);
+            self.spans.drain(..n);
+            self.dropped += n;
+            self.dirty_from = self.dirty_from.map(|d| d.saturating_sub(n));
+        }
+    }
+
+    /// A typed character (green, at the end) and Backspace.
+    pub fn type_text(&mut self, text: &str) {
+        self.put(text, style_for(Kind::Input, Sgr::default()));
+        self.input += text.len();
+    }
+
+    pub fn backspace(&mut self) -> bool {
+        if self.input == 0 {
+            return false;
+        }
+        let l = self.last();
+        let line = &mut self.lines[l];
+        if let Some(c) = line.pop() {
+            self.input -= c.len_utf8();
+            let end = line.len();
+            let spans = &mut self.spans[l];
+            spans.retain(|(r, _)| r.start < end);
+            if let Some((r, _)) = spans.last_mut() {
+                r.end = r.end.min(end);
+            }
+            self.touch(l);
+        }
+        true
+    }
+
+    /// The typed line (sent on Return): its text, and a new line.
+    pub fn take_input(&mut self) -> String {
+        let l = self.last();
+        let line = &self.lines[l];
+        let typed = line[line.len() - self.input.min(line.len())..].to_string();
+        self.input = 0;
+        self.newline();
+        typed
+    }
+
+    pub fn clear(&mut self) {
+        let dropped = self.lines.len();
+        *self = Self::default();
+        self.dropped = dropped;
+        self.dirty_from = Some(0);
+    }
+
+    /// What changed since the last call: lines dropped from the front,
+    /// and the first changed line (all after it to be replaced).
+    pub fn take_change(&mut self) -> Option<(usize, usize)> {
+        let d = self.dirty_from.take()?;
+        let dropped = std::mem::take(&mut self.dropped);
+        Some((dropped, d))
+    }
+
+    /// The text from line `from` on, as the editor holds it.
+    pub fn text_from(&self, from: usize) -> String {
+        self.lines
+            .get(from..)
+            .map(|l| l.join("\n"))
+            .unwrap_or_default()
+    }
+}
+
+/// The length of the escape sequence at the start of `s`, if complete.
+fn escape_len(s: &str) -> Option<usize> {
+    let mut it = s.char_indices().skip(1);
+    let (_, c) = it.next()?;
+    if c != '[' {
+        return Some(1 + c.len_utf8());
+    }
+    for (i, c) in it {
+        if ('\u{40}'..='\u{7e}').contains(&c) {
+            return Some(i + 1);
+        }
+    }
+    None
+}
+
+/// The editor's styles from the console's, links underlined.
+pub struct ConsoleStyles {
+    pub doc: Rc<RefCell<ConsoleDoc>>,
+    /// Where relative links resolve (the run's folder).
+    pub cwd: PathBuf,
+    exists: RefCell<HashMap<String, bool>>,
+}
+
+impl ConsoleStyles {
+    pub fn new(doc: Rc<RefCell<ConsoleDoc>>, cwd: PathBuf) -> Self {
+        Self {
+            doc,
+            cwd,
+            exists: RefCell::default(),
+        }
+    }
+
+    fn exists(&self, path: &str) -> bool {
+        *self
+            .exists
+            .borrow_mut()
+            .entry(path.to_string())
+            .or_insert_with(|| self.cwd.join(path).exists())
+    }
+
+    /// The links in a line: their char ranges and targets.
+    pub fn links(&self, line: &str) -> Vec<(Range<usize>, LinkTarget)> {
+        let chars: Vec<char> = line.chars().collect();
+        let mut out = Vec::new();
+        let mut col = 0;
+        while col < chars.len() {
+            match oxide_terminal::find_link(&chars, col, &|p| self.exists(p)) {
+                Some((r, t)) => {
+                    col = r.end.max(col + 1);
+                    out.push((r, t));
+                }
+                None => col += 1,
+            }
+        }
+        out
+    }
+
+    /// The link at char `col` of `line`, if any.
+    pub fn link_at(&self, line: &str, col: usize) -> Option<LinkTarget> {
+        self.links(line)
+            .into_iter()
+            .find(|(r, _)| r.contains(&col))
+            .map(|(_, t)| t)
+    }
+
+    pub fn resolve(&self, path: &str) -> PathBuf {
+        let p = Path::new(path);
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            self.cwd.join(p)
+        }
+    }
+}
+
+impl LineStyles for ConsoleStyles {
+    fn line_styles(
+        &self,
+        rope: &ropey::Rope,
+        rows: Range<usize>,
+    ) -> Vec<Vec<(Range<usize>, SpanStyle)>> {
+        let doc = self.doc.borrow();
+        rows.map(|row| {
+            let mut spans = doc.spans.get(row).cloned().unwrap_or_default();
+            // Links: underlined, in the link colour.
+            let text: String = if row < rope.len_lines() {
+                rope.line(row).chars().filter(|c| *c != '\n').collect()
+            } else {
+                String::new()
+            };
+            for (r, _) in self.links(&text) {
+                let byte = |c: usize| text.char_indices().nth(c).map_or(text.len(), |(b, _)| b);
+                spans.push((
+                    byte(r.start)..byte(r.end),
+                    SpanStyle {
+                        color: LINK,
+                        underline: true,
+                        ..Default::default()
+                    },
+                ));
+            }
+            spans
+        })
+        .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn colors(doc: &ConsoleDoc, line: usize) -> Vec<(String, Color)> {
+        doc.spans[line]
+            .iter()
+            .map(|(r, s)| (doc.lines[line][r.clone()].to_string(), s.color))
+            .collect()
+    }
+
+    #[test]
+    fn output_is_styled_by_stream_and_ansi_and_carriage_returns_rewrite() {
+        let mut d = ConsoleDoc::default();
+        d.write("tool run\n", Kind::Command);
+        d.write_bytes(b"   Compiling app\n", Kind::Err);
+        d.write_bytes(b"plain \x1b[32mgreen\x1b[0m done\x1b[K\n", Kind::Out);
+        // An escape cut at the chunk's end waits for the rest.
+        d.write_bytes(b"a\x1b[3", Kind::Out);
+        d.write_bytes(b"1mred\x1b[0m\n", Kind::Out);
+        d.write_bytes(b"10%\r50%\r100%\n", Kind::Out);
+        assert_eq!(
+            d.lines,
+            [
+                "tool run",
+                "   Compiling app",
+                "plain green done",
+                "ared",
+                "100%",
+                ""
+            ]
+        );
+        assert!(d.spans[0][0].1.italic, "the command line is italic");
+        assert_eq!(colors(&d, 1)[0].1, RED);
+        let c = colors(&d, 2);
+        assert_eq!(c[1], ("green".into(), Color::hex(ANSI[2])));
+        assert_eq!(c[2].1, oxide_ui::theme::TEXT);
+        assert_eq!(colors(&d, 3)[1], ("red".into(), Color::hex(ANSI[1])));
+        assert_eq!(d.take_change(), Some((0, 0)));
+        assert_eq!(d.take_change(), None);
+    }
+
+    #[test]
+    fn typing_edits_the_input_and_the_document_caps() {
+        let mut d = ConsoleDoc::default();
+        d.write("name? ", Kind::Out);
+        d.type_text("bob");
+        d.type_text("x");
+        assert!(d.backspace());
+        assert_eq!(d.take_input(), "bob");
+        assert_eq!(d.lines, ["name? bob", ""]);
+        assert!(!d.backspace(), "only what was typed");
+        let _ = d.take_change();
+        for i in 0..MAX_LINES + 5 {
+            d.write(&format!("{i}\n"), Kind::Out);
+        }
+        assert_eq!(d.lines.len(), MAX_LINES);
+        let (dropped, _) = d.take_change().unwrap();
+        // Two lines before, MAX_LINES + 5 more: seven over.
+        assert_eq!(dropped, 7, "the oldest lines go");
+    }
+
+    #[test]
+    fn links_are_found_and_resolved_against_the_run_folder() {
+        let dir = std::env::temp_dir().join(format!("oxide-console-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/main.rs"), "").unwrap();
+        let s = ConsoleStyles::new(Rc::default(), dir.clone());
+        let line = "error at src/main.rs:12:5 and src/nope.rs:3";
+        let links = s.links(line);
+        assert_eq!(links.len(), 1, "only files that exist");
+        assert!(matches!(
+            s.link_at(line, 12),
+            Some(LinkTarget::File { line: Some(12), .. })
+        ));
+        assert_eq!(s.resolve("src/main.rs"), dir.join("src/main.rs"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_program_sends_output_errors_and_its_exit() {
+        let wake: Wake = Arc::new(|| {});
+        let cmd = RunConfig {
+            name: "t".into(),
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                "read x; echo out-$x; echo err >&2; exit 3".into(),
+            ],
+            cwd: std::env::temp_dir(),
+            env: vec![],
+        };
+        let mut p = Program::spawn(&cmd, wake).unwrap();
+        p.send_line("hi");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut got = Vec::new();
+        while !p.exited {
+            assert!(std::time::Instant::now() < deadline);
+            got.extend(p.poll());
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(got.contains(&Chunk::Out(b"out-hi\n".to_vec())));
+        assert!(got.contains(&Chunk::Err(b"err\n".to_vec())));
+        assert_eq!(got.last(), Some(&Chunk::Exit(Some(3))));
+    }
+}

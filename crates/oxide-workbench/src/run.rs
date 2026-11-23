@@ -1,8 +1,10 @@
-//! The Run tool window (⌘4, D-142, D-176): run configurations' output, a
-//! tab per configuration (a ▶ before its name), as IntelliJ's. Each run is
-//! a console on pipes (`Session::spawn_piped`): the command line first,
-//! italic and grey, then the program's output, its standard error in red;
-//! `file:line` links work, and typed lines go to its input. A tab spins
+//! The Run tool window (⌘4, D-142, D-176, D-181): run configurations'
+//! output, a tab per configuration (a ▶ before its name), as IntelliJ's.
+//! Each run is a program on pipes shown in a console (`console.rs`): a
+//! read-only editor, so it scrolls as the editor does. The command line
+//! first, italic and grey, then the program's output, its standard error
+//! in red; `file:line` links open with a click, and typed lines go to its
+//! input. The view follows the output while it's at the end. A tab spins
 //! while its process runs; when it ends, "Process finished with exit code
 //! N" is printed and the tab stays. Running a configuration again reuses
 //! its tab (the old process, if still running, is stopped). The toolbar:
@@ -20,7 +22,11 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use oxide_terminal::{Session, TerminalView};
+use oxide_editor::EditorView;
+use oxide_terminal::LinkTarget;
+use winit::keyboard::{Key, ModifiersState};
+
+use crate::console::{Chunk, ConsoleDoc, ConsoleStyles, Kind, Program};
 use oxide_ui::Waker;
 use oxide_ui::kit::taffy::{Dimension, FlexDirection, LengthPercentageAuto, Style};
 use oxide_ui::kit::widgets::{IconBar, Panel, Popup, TabBar, TabItem, TextField};
@@ -46,10 +52,96 @@ pub const CHOOSE_DEBUG: Action = Action::new("run.chooseDebug");
 pub const EDIT_CONFIGS: Action = Action::new("run.editConfigurations");
 
 struct RunTab {
+    /// The console's box (it takes typing) and its read-only editor.
     view: WidgetId,
+    editor: WidgetId,
     config: RunConfig,
-    /// The "Process finished" line has been printed.
-    reported: bool,
+    program: Program,
+    doc: Rc<RefCell<ConsoleDoc>>,
+    styles: Rc<ConsoleStyles>,
+    input: Rc<RefCell<Vec<Typed>>>,
+    /// The current find match (chars), to go on from.
+    found: Option<std::ops::Range<usize>>,
+}
+
+/// What was typed into a console.
+#[derive(Clone, Debug, PartialEq)]
+enum Typed {
+    Text(String),
+    Enter,
+    Backspace,
+    Interrupt,
+    EndOfInput,
+}
+
+/// A console's box: what its read-only editor declines (typing, Return,
+/// Backspace, ⌃C, ⌃D) goes to the program.
+struct ConsoleKeys {
+    typed: Rc<RefCell<Vec<Typed>>>,
+}
+
+impl Widget for ConsoleKeys {
+    fn style(&self) -> Style {
+        Style {
+            flex_direction: FlexDirection::Column,
+            flex_grow: 1.0,
+            min_size: oxide_ui::kit::taffy::Size {
+                width: LengthPercentageAuto::length(0.0),
+                height: LengthPercentageAuto::length(0.0),
+            },
+            ..Default::default()
+        }
+    }
+
+    fn draw(&mut self, _cx: &mut oxide_ui::kit::DrawCx) {}
+
+    fn event(&mut self, cx: &mut EventCx, event: &oxide_ui::kit::Event) -> bool {
+        let t = match event {
+            oxide_ui::kit::Event::Ime(winit::event::Ime::Commit(text)) => Typed::Text(text.clone()),
+            oxide_ui::kit::Event::KeyDown(k)
+                if cx.modifiers().contains(ModifiersState::CONTROL) =>
+            {
+                match &k.logical_key {
+                    Key::Character(c) if c.eq_ignore_ascii_case("c") => Typed::Interrupt,
+                    Key::Character(c) if c.eq_ignore_ascii_case("d") => Typed::EndOfInput,
+                    _ => return false,
+                }
+            }
+            _ => return false,
+        };
+        self.typed.borrow_mut().push(t);
+        true
+    }
+
+    fn perform(&mut self, _cx: &mut EventCx, action: &Action) -> bool {
+        let t = if *action == actions::INSERT_NEWLINE {
+            Typed::Enter
+        } else if *action == actions::DELETE_BACKWARD {
+            Typed::Backspace
+        } else if *action == actions::INSERT_TAB {
+            Typed::Text("\t".into())
+        } else {
+            return false;
+        };
+        self.typed.borrow_mut().push(t);
+        true
+    }
+
+    fn validate(&self, action: &Action) -> bool {
+        [
+            actions::INSERT_NEWLINE,
+            actions::DELETE_BACKWARD,
+            actions::INSERT_TAB,
+        ]
+        .contains(action)
+    }
+
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::Log);
+        cx.node.set_label("Run output");
+    }
+
+    oxide_ui::impl_as_any!();
 }
 
 /// What `sync` asks of the workbench.
@@ -319,14 +411,12 @@ impl Run {
     /// ⌘F2: interrupt the shown tab's process (⌃C), else any running one.
     pub fn stop(&self, tree: &mut WidgetTree) -> bool {
         let order = self.selected.into_iter().chain(0..self.tabs.len());
+        let _ = tree;
         for i in order {
-            if let Some(v) = self
-                .tabs
-                .get(i)
-                .and_then(|t| tree.get_mut_quiet::<TerminalView>(t.view))
-                && !v.session.exited
+            if let Some(t) = self.tabs.get(i)
+                && !t.program.exited
             {
-                v.session.interrupt();
+                t.program.interrupt();
                 return true;
             }
         }
@@ -334,22 +424,17 @@ impl Run {
     }
 
     /// End every run (the IDE is quitting).
-    pub fn terminate_all(&self, tree: &mut WidgetTree) {
+    pub fn terminate_all(&self, _tree: &mut WidgetTree) {
         for t in &self.tabs {
-            if let Some(v) = tree.get_mut_quiet::<TerminalView>(t.view) {
-                v.session.terminate();
-            }
+            t.program.terminate();
         }
     }
 
     /// Is this configuration's run going (the title bar's Rerun)?
-    pub fn is_running(&self, tree: &mut WidgetTree, name: &str) -> bool {
-        self.tabs.iter().any(|t| {
-            t.config.name == name
-                && tree
-                    .get_mut_quiet::<TerminalView>(t.view)
-                    .is_some_and(|v| !v.session.exited)
-        })
+    pub fn is_running(&self, _tree: &mut WidgetTree, name: &str) -> bool {
+        self.tabs
+            .iter()
+            .any(|t| t.config.name == name && !t.program.exited)
     }
 
     /// Is anything running (Stop is enabled)?
@@ -374,62 +459,57 @@ impl Run {
         if let Some(w) = waker {
             for config in std::mem::take(&mut self.pending) {
                 let w = w.clone();
-                // The command line first, italic and grey, as IntelliJ
-                // shows it.
-                let banner = format!(
-                    "\x1b[3;90m{} {}\x1b[0m\r\n",
-                    config.program,
-                    config.args.join(" ")
-                );
-                let session = match Session::spawn_piped(
-                    &config.cwd,
-                    &config.program,
-                    &config.args,
-                    &config.env,
-                    &config.name,
-                    Some(&banner),
-                    Arc::new(move || w.wake()),
-                ) {
-                    Ok(s) => s,
+                let wake = Arc::new(move || w.wake());
+                let program = match Program::spawn(&config, wake) {
+                    Ok(p) => p,
                     Err(e) => {
                         out.notice = Some(format!("Can't run {}: {e}", config.program));
                         continue;
                     }
                 };
-                let h = self.handle.borrow().clone();
-                // The editor's line spacing (IntelliJ's console's).
-                let view =
-                    TerminalView::new(session)
-                        .row_height(20.0)
-                        .on_open_file(move |path, at| {
-                            if let Some(h) = &h {
-                                match at {
-                                    Some((l, c)) => {
-                                        h.open_at(path, (l.saturating_sub(1), c.saturating_sub(1)))
-                                    }
-                                    None => h.open(path),
-                                }
-                            }
-                        });
+                // The command line first, italic and grey, as IntelliJ
+                // shows it.
+                let doc: Rc<RefCell<ConsoleDoc>> = Rc::default();
+                doc.borrow_mut().write(
+                    &format!("{} {}\n", config.program, config.args.join(" ")),
+                    Kind::Command,
+                );
+                let styles = Rc::new(ConsoleStyles::new(doc.clone(), config.cwd.clone()));
+                let input: Rc<RefCell<Vec<Typed>>> = Rc::default();
+                let view = ConsoleKeys {
+                    typed: input.clone(),
+                };
                 let view = tree.add_child(deck, view);
+                let mut e = EditorView::new("", None, Box::new(|_| Vec::new()))
+                    .plain("")
+                    .read_only();
+                e.set_minimap(false);
+                e.set_line_styles(styles.clone());
+                let editor = tree.add_child(view, e);
+                let tab = RunTab {
+                    view,
+                    editor,
+                    config,
+                    program,
+                    doc,
+                    styles,
+                    input,
+                    found: None,
+                };
                 // Running again reuses the configuration's tab (dropping
-                // the old session stops its process).
-                let i = match self.tabs.iter().position(|t| t.config.name == config.name) {
+                // the old program stops it).
+                let i = match self
+                    .tabs
+                    .iter()
+                    .position(|t| t.config.name == tab.config.name)
+                {
                     Some(i) => {
                         tree.remove(self.tabs[i].view);
-                        self.tabs[i] = RunTab {
-                            view,
-                            config,
-                            reported: false,
-                        };
+                        self.tabs[i] = tab;
                         i
                     }
                     None => {
-                        self.tabs.push(RunTab {
-                            view,
-                            config,
-                            reported: false,
-                        });
+                        self.tabs.push(tab);
                         self.tabs.len() - 1
                     }
                 };
@@ -461,23 +541,76 @@ impl Run {
                 TabRequest::Close(_) => {}
             }
         }
-        // Output, and processes that ended.
+        // Typing, output, processes that ended, link clicks.
+        let handle = self.handle.borrow().clone();
         for t in &mut self.tabs {
-            let Some(v) = tree.get_mut_quiet::<TerminalView>(t.view) else {
-                continue;
-            };
-            let mut rects = v.poll();
-            if v.session.exited && !t.reported {
-                t.reported = true;
-                let line = match v.session.exit_code {
-                    Some(code) => format!("Process finished with exit code {code}"),
-                    None => "Process finished (stopped)".to_string(),
-                };
-                v.session.print(&format!("\r\n\x1b[90m{line}\x1b[0m\r\n"));
-                rects.push(tree.frame(t.view));
+            let typed: Vec<Typed> = t.input.borrow_mut().drain(..).collect();
+            for k in typed {
+                let mut doc = t.doc.borrow_mut();
+                match k {
+                    Typed::Text(s) if !t.program.exited => doc.type_text(&s),
+                    Typed::Backspace => {
+                        doc.backspace();
+                    }
+                    Typed::Enter if !t.program.exited => {
+                        let line = doc.take_input();
+                        t.program.send_line(&line);
+                    }
+                    Typed::Interrupt => t.program.interrupt(),
+                    Typed::EndOfInput => t.program.close_input(),
+                    _ => {}
+                }
             }
-            for r in rects {
-                tree.invalidate(r);
+            for c in t.program.poll() {
+                let mut doc = t.doc.borrow_mut();
+                match c {
+                    Chunk::Out(b) => doc.write_bytes(&b, Kind::Out),
+                    Chunk::Err(b) => doc.write_bytes(&b, Kind::Err),
+                    Chunk::Exit(code) => {
+                        let line = match code {
+                            Some(code) => format!("Process finished with exit code {code}"),
+                            None => "Process finished (stopped)".to_string(),
+                        };
+                        if doc.lines.last().is_some_and(|l| !l.is_empty()) {
+                            doc.write("\n", Kind::System);
+                        }
+                        doc.write(&format!("\n{line}\n"), Kind::System);
+                    }
+                }
+            }
+            show_changes(tree, t);
+            // A click on a link opens it.
+            let clicks = tree
+                .get_mut_quiet::<EditorView>(t.editor)
+                .map(|e| {
+                    e.take_clicks()
+                        .into_iter()
+                        .map(|at| {
+                            let (line, col) = e.buffer.char_to_line_col(at);
+                            (e.buffer.line(line).to_string(), col)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            for (line, col) in clicks {
+                match t.styles.link_at(&line, col) {
+                    Some(LinkTarget::Url(u)) => {
+                        oxide_ui::open_url(&u);
+                    }
+                    Some(LinkTarget::File { path, line, col }) => {
+                        if let Some(h) = &handle {
+                            let p = t.styles.resolve(&path);
+                            match line {
+                                Some(l) => h.open_at(
+                                    p,
+                                    (l.saturating_sub(1), col.unwrap_or(1).saturating_sub(1)),
+                                ),
+                                None => h.open(p),
+                            }
+                        }
+                    }
+                    None => {}
+                }
             }
         }
         if self.running_now(tree) != self.shown_running {
@@ -519,16 +652,18 @@ impl Run {
                     self.stop(tree);
                 }
                 Some(Tool::Find) => self.open_find(tree, bar),
-                Some(Tool::ScrollToEnd) | Some(Tool::Clear) => {
-                    if let Some(t) = tree.get_mut_quiet::<TerminalView>(v) {
-                        if TOOLS[i] == Tool::Clear {
-                            t.session.clear();
-                        } else {
-                            t.session.scroll_to_end();
-                        }
+                Some(Tool::ScrollToEnd) => {
+                    if let Some(t) = self.selected.and_then(|i| self.tabs.get(i)) {
+                        scroll_to_end(tree, t.editor);
                     }
-                    let f = tree.frame(v);
-                    tree.invalidate(f);
+                }
+                Some(Tool::Clear) => {
+                    if let Some(t) = self.selected.and_then(|i| self.tabs.get_mut(i)) {
+                        t.doc.borrow_mut().clear();
+                        t.found = None;
+                        show_changes(tree, t);
+                    }
+                    let _ = v;
                 }
                 None => {}
             }
@@ -552,34 +687,29 @@ impl Run {
         }
         let requests: Vec<FindRequest> = self.find_requests.borrow_mut().drain(..).collect();
         for r in requests {
-            let Some(v) = view else { continue };
+            let Some(t) = self.selected.and_then(|i| self.tabs.get_mut(i)) else {
+                continue;
+            };
             match r {
-                FindRequest::Text(t) => {
-                    self.find_text = t;
-                    if let Some(tv) = tree.get_mut_quiet::<TerminalView>(v) {
-                        tv.session.find("", true);
-                        tv.session.find(&self.find_text, true);
-                    }
+                FindRequest::Text(text) => {
+                    self.find_text = text;
+                    t.found = None;
+                    find(tree, t, &self.find_text, true);
                 }
-                FindRequest::Next(older) => {
-                    if let Some(tv) = tree.get_mut_quiet::<TerminalView>(v) {
-                        tv.session.find(&self.find_text, older);
-                    }
-                }
+                FindRequest::Next(older) => find(tree, t, &self.find_text, older),
                 FindRequest::Close => {
                     if let Some((overlay, _)) = self.find_open.take() {
                         tree.close_overlay(overlay);
                     }
-                    tree.set_focus(Some(v));
+                    tree.set_focus(Some(t.editor));
                 }
             }
-            let f = tree.frame(v);
-            tree.invalidate(f);
         }
         // Which buttons apply: all with a run shown, Stop while it runs.
-        let running = view
-            .and_then(|v| tree.get_mut_quiet::<TerminalView>(v))
-            .is_some_and(|t| !t.session.exited);
+        let running = self
+            .selected
+            .and_then(|i| self.tabs.get(i))
+            .is_some_and(|t| !t.program.exited);
         let enabled: Vec<bool> = TOOLS
             .iter()
             .map(|t| view.is_some() && (*t != Tool::Stop || running))
@@ -633,14 +763,8 @@ impl Run {
         self.find_open = Some((overlay, field));
     }
 
-    fn running_now(&self, tree: &mut WidgetTree) -> Vec<bool> {
-        self.tabs
-            .iter()
-            .map(|t| {
-                tree.get_mut_quiet::<TerminalView>(t.view)
-                    .is_some_and(|v| !v.session.exited)
-            })
-            .collect()
+    fn running_now(&self, _tree: &mut WidgetTree) -> Vec<bool> {
+        self.tabs.iter().map(|t| !t.program.exited).collect()
     }
 
     fn select(&mut self, tree: &mut WidgetTree, bar: WidgetId, i: usize) {
@@ -677,4 +801,92 @@ impl Run {
         }
         tree.set_needs_layout();
     }
+}
+
+/// Bring a console's editor up to its document: lines dropped from the
+/// front go, the changed lines and all after are replaced. A view at the
+/// end stays at the end (it follows the output); one scrolled up stays.
+fn show_changes(tree: &mut WidgetTree, t: &mut RunTab) {
+    let Some((dropped, from)) = t.doc.borrow_mut().take_change() else {
+        return;
+    };
+    let h = tree.frame(t.editor).h;
+    let Some(e) = tree.get_mut_quiet::<EditorView>(t.editor) else {
+        return;
+    };
+    let lh = e.line_height();
+    let bottom = |e: &EditorView| (e.buffer.line_count() as f32 * lh - h).max(0.0);
+    let follow = e.scroll_y >= bottom(e) - lh;
+    let mut rects = Vec::new();
+    if dropped > 0 {
+        let lc = e.buffer.line_count();
+        let end = if dropped >= lc {
+            e.buffer.len_chars()
+        } else {
+            e.buffer.line_col_to_char(dropped, 0)
+        };
+        rects.extend(e.apply_edits_keeping_caret(vec![(0..end, String::new())]));
+    }
+    let doc = t.doc.borrow();
+    let from = from.min(e.buffer.line_count().saturating_sub(1));
+    let start = e.buffer.line_col_to_char(from, 0);
+    let len = e.buffer.len_chars();
+    rects.extend(e.apply_edits_keeping_caret(vec![(start..len, doc.text_from(from))]));
+    e.buffer.mark_saved();
+    if follow {
+        e.set_scroll_y(bottom(e));
+        rects.push(tree.frame(t.editor));
+    }
+    for r in rects {
+        tree.invalidate(r);
+    }
+}
+
+/// Scroll a console to its last line.
+fn scroll_to_end(tree: &mut WidgetTree, editor: WidgetId) {
+    let h = tree.frame(editor).h;
+    if let Some(e) = tree.get_mut_quiet::<EditorView>(editor) {
+        let bottom = (e.buffer.line_count() as f32 * e.line_height() - h).max(0.0);
+        e.set_scroll_y(bottom);
+    }
+    let f = tree.frame(editor);
+    tree.invalidate(f);
+}
+
+/// Find `text` (any case) in a console: the match above the current one
+/// (`older`), or below; without one, the newest. Selects it and scrolls
+/// to it.
+fn find(tree: &mut WidgetTree, t: &mut RunTab, text: &str, older: bool) {
+    let Some(e) = tree.get_mut_quiet::<EditorView>(t.editor) else {
+        return;
+    };
+    if text.is_empty() {
+        t.found = None;
+        return;
+    }
+    let hay: Vec<char> = e
+        .buffer
+        .text()
+        .chars()
+        .flat_map(char::to_lowercase)
+        .collect();
+    let needle: Vec<char> = text.chars().flat_map(char::to_lowercase).collect();
+    let n = needle.len();
+    if n == 0 || hay.len() < n {
+        return;
+    }
+    let at = |i: usize| hay[i..i + n] == needle[..];
+    let last = hay.len() - n;
+    let hit = match (&t.found, older) {
+        (None, _) => (0..=last).rev().find(|&i| at(i)),
+        (Some(r), true) => (0..r.start.min(last + 1)).rev().find(|&i| at(i)),
+        (Some(r), false) => (r.start + 1..=last).find(|&i| at(i)),
+    };
+    let Some(start) = hit else { return };
+    t.found = Some(start..start + n);
+    let (line, col) = e.buffer.utf16_position(start);
+    e.go_to(line, col);
+    e.buffer.set_caret(start + n, true);
+    let f = tree.frame(t.editor);
+    tree.invalidate(f);
 }

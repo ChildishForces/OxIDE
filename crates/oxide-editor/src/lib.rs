@@ -228,6 +228,11 @@ pub struct EditorView {
     /// the end of lines.
     breakpoints: Vec<BreakpointMark>,
     gutter_clicks: Vec<(usize, bool)>,
+    /// Read-only (`read_only`), plain clicks for the owner, and whether the
+    /// press being dragged has moved (D-181).
+    read_only: bool,
+    clicks: Vec<usize>,
+    drag_moved: bool,
     execution_line: Option<usize>,
     debug_values: Vec<(usize, String)>,
     annotation_w: f32,
@@ -593,6 +598,9 @@ impl EditorView {
             line_h: LINE_HEIGHT,
             breakpoints: Vec::new(),
             gutter_clicks: Vec::new(),
+            read_only: false,
+            clicks: Vec::new(),
+            drag_moved: false,
             execution_line: None,
             debug_values: Vec::new(),
             annotation_w: 0.0,
@@ -876,6 +884,30 @@ impl EditorView {
 
     /// A plain text box (D-154): no gutter or minimap, `placeholder` shown
     /// while it's empty.
+    /// Read-only (D-181): selecting, moving, scrolling and Copy work;
+    /// typing and editing commands are declined, so they reach the owner
+    /// (a console sends them to its program).
+    pub fn read_only(mut self) -> Self {
+        self.read_only = true;
+        self
+    }
+
+    /// Plain clicks on the text since the last call: where the caret went.
+    pub fn take_clicks(&mut self) -> Vec<usize> {
+        std::mem::take(&mut self.clicks)
+    }
+
+    /// What a read-only editor still does: move, select, scroll, copy.
+    fn allowed_read_only(action: &Action) -> bool {
+        let n = action.0.as_ref();
+        n.starts_with("move")
+            || n.starts_with("page")
+            || n.starts_with("scroll")
+            || n == "selectAll"
+            || n == "copy"
+            || n == "cancelOperation"
+    }
+
     pub fn plain(mut self, placeholder: &str) -> Self {
         self.gutter = false;
         self.minimap = false;
@@ -1010,7 +1042,8 @@ impl EditorView {
         self.bounds.x + self.gutter_width() + 8.0 - self.scroll_x
     }
 
-    fn max_scroll_y(&self) -> f32 {
+    /// How far it scrolls (the last line can rise to the middle).
+    pub fn max_scroll_y(&self) -> f32 {
         // Allow scrolling the last line up to the middle of the view.
         (self.buffer.line_count() as f32 * self.line_h - self.bounds.h / 2.0).max(0.0)
     }
@@ -2686,6 +2719,8 @@ impl Widget for EditorView {
         let before = self.state();
         let edited_line = before.caret_line;
         let handled = match event {
+            // Typing is the owner's in a read-only editor.
+            Event::Ime(_) | Event::KeyDown(_) if self.read_only => false,
             Event::Ime(ime) => {
                 self.blink_epoch = Instant::now();
                 match ime {
@@ -2865,6 +2900,7 @@ impl Widget for EditorView {
                     _ => self.buffer.set_caret(at, cx.modifiers().shift_key()),
                 }
                 self.dragging = *click_count == 1;
+                self.drag_moved = false;
                 true
             }
             Event::MouseDragged { pos } if self.thumb_grab.is_some() => {
@@ -2873,6 +2909,7 @@ impl Widget for EditorView {
             }
             Event::MouseDragged { pos } => {
                 if self.dragging {
+                    self.drag_moved = true;
                     let at = self.hit(pos.0, pos.1, cx.scale());
                     self.buffer.set_caret(at, true);
                     self.reveal_caret();
@@ -2880,6 +2917,11 @@ impl Widget for EditorView {
                 true
             }
             Event::MouseUp { .. } => {
+                // A plain click (pressed and let go without dragging):
+                // owners may act on it (a console's links, D-181).
+                if self.dragging && !self.drag_moved && self.buffer.sel.is_empty() {
+                    self.clicks.push(self.buffer.caret());
+                }
                 self.dragging = false;
                 self.thumb_grab = None;
                 if self.mini_grab.take().is_some() {
@@ -2974,6 +3016,9 @@ impl Widget for EditorView {
         if self.preedit.is_some() {
             return false; // the input method owns the keyboard
         }
+        if self.read_only && !Self::allowed_read_only(action) {
+            return false;
+        }
         self.bounds = cx.bounds();
         // Text changed through another view since our last frame (or by
         // an edit made for us): repaint it all before this event's own
@@ -2999,6 +3044,9 @@ impl Widget for EditorView {
 
     fn validate(&self, action: &Action) -> bool {
         use oxide_ui::kit::actions::*;
+        if self.read_only && !Self::allowed_read_only(action) {
+            return false;
+        }
         if *action == CANCEL {
             return !self.buffer.sel.is_empty() || self.snippet.is_some();
         }

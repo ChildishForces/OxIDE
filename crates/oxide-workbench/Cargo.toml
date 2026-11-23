@@ -26,3 +26,7 @@ notify = "9.0.0"
 oxide-git.workspace = true
 oxide-dap.workspace = true
 toml = "1"
+
+[target.'cfg(unix)'.dependencies]
+# Signals to a run's process group (Stop, D-181).
+libc = "0.2"

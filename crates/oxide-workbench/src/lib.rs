@@ -22,6 +22,7 @@ mod background;
 mod breadcrumbs;
 mod commit;
 mod completion;
+mod console;
 pub mod debug;
 mod debug_breakpoints;
 mod diff;

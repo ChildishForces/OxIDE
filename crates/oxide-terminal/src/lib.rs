@@ -77,71 +77,10 @@ impl EventListener for Listener {
     }
 }
 
-/// How a session talks to its process.
-enum Io {
-    /// A pseudo-terminal (shells, D-129).
-    Pty(Notifier),
-    /// Pipes (run configurations, D-176): standard output and error read
-    /// apart, input edited a line at a time here.
-    Pipes(Pipes),
-}
-
-struct Pipes {
-    stdin: std::sync::Mutex<Option<std::process::ChildStdin>>,
-    /// The process (and its process group's) id.
-    #[cfg_attr(not(unix), allow(dead_code))]
-    pid: u32,
-    /// The line being typed (sent on Return).
-    line: std::sync::Mutex<Vec<u8>>,
-}
-
-/// Standard error's colour in a piped session (IntelliJ's console red).
-const STDERR_SGR: &[u8] = b"\x1b[31m";
-/// What the user types into a piped session (IntelliJ's console green).
-const INPUT_SGR: &str = "\x1b[32m";
-
-/// Copy one of a piped program's streams into the terminal: lines ending
-/// in `\n` get a carriage return too (no terminal does that for them),
-/// standard error in red.
-fn pump(
-    mut from: impl std::io::Read,
-    term: Arc<FairMutex<Term<Listener>>>,
-    listener: Listener,
-    sgr: Option<&'static [u8]>,
-) {
-    let mut parser: alacritty_terminal::vte::ansi::Processor =
-        alacritty_terminal::vte::ansi::Processor::new();
-    let mut buf = [0u8; 8192];
-    let mut after_cr = false;
-    loop {
-        let n = match from.read(&mut buf) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => n,
-        };
-        let mut out = Vec::with_capacity(n + 16);
-        if let Some(c) = sgr {
-            out.extend_from_slice(c);
-        }
-        for &b in &buf[..n] {
-            if b == b'\n' && !after_cr {
-                out.push(b'\r');
-            }
-            out.push(b);
-            after_cr = b == b'\r';
-        }
-        if sgr.is_some() {
-            out.extend_from_slice(b"\x1b[39m");
-        }
-        parser.advance(&mut *term.lock(), &out);
-        listener.send_event(TermEvent::Wakeup);
-    }
-}
-
-/// A shell in a pseudo-terminal, or a program on pipes, and the terminal
-/// state its output builds.
+/// A shell in a pseudo-terminal, and the terminal state its output builds.
 pub struct Session {
     term: Arc<FairMutex<Term<Listener>>>,
-    io: Io,
+    notifier: Notifier,
     events: Receiver<TermEvent>,
     size: Size,
     cell: (u16, u16),
@@ -228,7 +167,7 @@ impl Session {
         let title = title.to_string();
         Ok(Self {
             term,
-            io: Io::Pty(notifier),
+            notifier,
             events,
             size,
             cell,
@@ -241,190 +180,10 @@ impl Session {
         })
     }
 
-    /// Run `program` on pipes, as IntelliJ's run console does (D-176): its
-    /// standard output as it comes, its standard error in red, what's typed
-    /// into the view sent a line at a time (⌃C interrupts, ⌃D ends the
-    /// input). The program sees no terminal, so it prints plainly.
-    /// `banner` comes first (e.g. the command line).
-    pub fn spawn_piped(
-        cwd: &Path,
-        program: &str,
-        args: &[String],
-        env: &[(String, String)],
-        title: &str,
-        banner: Option<&str>,
-        wake: Arc<dyn Fn() + Send + Sync>,
-    ) -> std::io::Result<Self> {
-        use std::process::{Command, Stdio};
-        let mut cmd = Command::new(program);
-        cmd.args(args)
-            .current_dir(cwd)
-            .env("TERM_PROGRAM", "OxIDE")
-            .envs(env.iter().cloned())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        // Its own process group, so Stop reaches what it starts too.
-        #[cfg(unix)]
-        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-        let mut child = cmd.spawn()?;
-        let size = Size { cols: 80, rows: 24 };
-        let cell = (8, 16);
-        let (tx, events) = channel();
-        let listener = Listener { tx, wake };
-        let config = Config {
-            scrolling_history: HISTORY,
-            ..Default::default()
-        };
-        let term = Arc::new(FairMutex::new(Term::new(config, &size, listener.clone())));
-        // No caret: input is echoed where it's typed.
-        let mut parser: alacritty_terminal::vte::ansi::Processor =
-            alacritty_terminal::vte::ansi::Processor::new();
-        parser.advance(&mut *term.lock(), b"\x1b[?25l");
-        if let Some(b) = banner {
-            parser.advance(&mut *term.lock(), b.as_bytes());
-        }
-        let stdout = child.stdout.take().expect("piped");
-        let stderr = child.stderr.take().expect("piped");
-        let readers = [
-            {
-                let (t, l) = (term.clone(), listener.clone());
-                std::thread::Builder::new()
-                    .name("run-stdout".into())
-                    .spawn(move || pump(stdout, t, l, None))?
-            },
-            {
-                let (t, l) = (term.clone(), listener.clone());
-                std::thread::Builder::new()
-                    .name("run-stderr".into())
-                    .spawn(move || pump(stderr, t, l, Some(STDERR_SGR)))?
-            },
-        ];
-        let pid = child.id();
-        let stdin = child.stdin.take();
-        // Exit is reported once all its output is in.
-        std::thread::Builder::new()
-            .name("run-wait".into())
-            .spawn(move || {
-                for r in readers {
-                    let _ = r.join();
-                }
-                if let Ok(status) = child.wait() {
-                    listener.send_event(TermEvent::ChildExit(status));
-                }
-            })?;
-        Ok(Self {
-            term,
-            io: Io::Pipes(Pipes {
-                stdin: std::sync::Mutex::new(stdin),
-                pid,
-                line: std::sync::Mutex::new(Vec::new()),
-            }),
-            events,
-            size,
-            cell,
-            title: title.to_string(),
-            exited: false,
-            exit_code: None,
-            cwd: cwd.to_path_buf(),
-            #[cfg(unix)]
-            foreground: None,
-        })
-    }
-
-    /// End a piped program and what it started (SIGTERM to its process
-    /// group), e.g. when the IDE quits: unlike a shell on a pty, nothing
-    /// hangs up on it. A pty session is left to its hang-up.
-    pub fn terminate(&self) {
-        #[cfg(unix)]
-        if let Io::Pipes(p) = &self.io
-            && !self.exited
-        {
-            // SAFETY: as in `interrupt`.
-            unsafe {
-                libc::kill(-(p.pid as i32), libc::SIGTERM);
-            }
-        }
-    }
-
-    /// Whether it runs on pipes (a run configuration's console).
-    pub fn is_piped(&self) -> bool {
-        matches!(self.io, Io::Pipes(_))
-    }
-
-    /// Clear the screen and the scrollback (the console's Clear All).
-    pub fn clear(&self) {
-        self.print("\x1b[H\x1b[2J\x1b[3J");
-    }
-
-    /// Find `text` (plain, any case) in the output and select it, scrolled
-    /// into view: the match before the selection (`older`), or after it;
-    /// without one, the newest. Returns whether there was a match.
-    pub fn find(&self, text: &str, older: bool) -> bool {
-        use alacritty_terminal::index::Direction;
-        use alacritty_terminal::term::search::RegexSearch;
-        if text.is_empty() {
-            self.term.lock().selection = None;
-            return false;
-        }
-        let escaped: String = text
-            .chars()
-            .flat_map(|c| {
-                let special = "\\.+*?()|[]{}^$#&-~".contains(c);
-                special
-                    .then_some('\\')
-                    .into_iter()
-                    .chain(std::iter::once(c))
-            })
-            .collect();
-        let Ok(mut regex) = RegexSearch::new(&format!("(?i){escaped}")) else {
-            return false;
-        };
-        let mut term = self.term.lock();
-        let grid = term.grid();
-        let (bottom, top) = (
-            Point::new(grid.bottommost_line(), grid.last_column()),
-            Point::new(grid.topmost_line(), Column(0)),
-        );
-        let range = term.selection.as_ref().and_then(|s| s.to_range(&term));
-        let (origin, side, direction) = match (range, older) {
-            (Some(r), true) => (r.start, Side::Left, Direction::Left),
-            (Some(r), false) => (r.end, Side::Right, Direction::Right),
-            (None, true) => (bottom, Side::Right, Direction::Left),
-            (None, false) => (top, Side::Left, Direction::Right),
-        };
-        // Step off the current match so the next one is found.
-        let origin = match (range.is_some(), direction) {
-            (true, Direction::Left) => {
-                origin.sub(&*term, alacritty_terminal::index::Boundary::None, 1)
-            }
-            (true, Direction::Right) => {
-                origin.add(&*term, alacritty_terminal::index::Boundary::None, 1)
-            }
-            _ => origin,
-        };
-        let Some(m) = term.search_next(&mut regex, origin, direction, side, None) else {
-            return false;
-        };
-        let mut sel = Selection::new(SelectionType::Simple, *m.start(), Side::Left);
-        sel.update(*m.end(), Side::Right);
-        term.selection = Some(sel);
-        term.scroll_to_point(*m.start());
-        true
-    }
-
-    /// Show the latest output (the console's Scroll to the End).
-    pub fn scroll_to_end(&self) {
-        self.term.lock().scroll_display(Scroll::Bottom);
-    }
-
     /// A command is running (the pty's foreground process group isn't the
     /// shell's): what a tab's spinner shows (D-131). Always false where
     /// this can't be told.
     pub fn busy(&self) -> bool {
-        if self.is_piped() {
-            return !self.exited;
-        }
         #[cfg(unix)]
         if let Some((file, shell)) = &self.foreground {
             use std::os::fd::AsRawFd;
@@ -436,67 +195,11 @@ impl Session {
         false
     }
 
-    /// Send bytes to the shell; on pipes, edit the line being typed and
-    /// send it on Return.
+    /// Send bytes to the shell.
     pub fn write(&self, bytes: impl Into<Cow<'static, [u8]>>) {
         let bytes = bytes.into();
-        if bytes.is_empty() {
-            return;
-        }
-        match &self.io {
-            Io::Pty(n) => n.notify(bytes),
-            Io::Pipes(p) => self.type_line(p, &bytes),
-        }
-    }
-
-    /// Typing into a piped session: echoed in green, Backspace edits,
-    /// Return sends the line, ⌃C interrupts, ⌃D ends the input; other
-    /// control sequences (arrows…) are dropped.
-    fn type_line(&self, p: &Pipes, bytes: &[u8]) {
-        if bytes.first() == Some(&0x1b) {
-            return;
-        }
-        let mut echo = String::new();
-        let mut line = p.line.lock().expect("line");
-        for &b in bytes {
-            match b {
-                0x03 => {
-                    self.interrupt();
-                    line.clear();
-                }
-                0x04 => {
-                    p.stdin.lock().expect("stdin").take();
-                }
-                0x7f | 0x08 => {
-                    // One character (its UTF-8 continuation bytes too).
-                    while let Some(c) = line.pop() {
-                        if c & 0xC0 != 0x80 {
-                            echo.push_str("\x08 \x08");
-                            break;
-                        }
-                    }
-                }
-                b'\r' | b'\n' => {
-                    line.push(b'\n');
-                    if let Some(w) = p.stdin.lock().expect("stdin").as_mut() {
-                        use std::io::Write;
-                        let _ = w.write_all(&line).and_then(|_| w.flush());
-                    }
-                    line.clear();
-                    echo.push_str("\r\n");
-                }
-                b if b < 0x20 && b != b'\t' => {}
-                b => {
-                    line.push(b);
-                    echo.push_str(INPUT_SGR);
-                    echo.push_str(&String::from_utf8_lossy(&[b]));
-                    echo.push_str("\x1b[39m");
-                }
-            }
-        }
-        drop(line);
-        if !echo.is_empty() {
-            self.print(&echo);
+        if !bytes.is_empty() {
+            self.notifier.notify(bytes);
         }
     }
 
@@ -508,9 +211,7 @@ impl Session {
         self.size = size;
         self.cell = cell;
         self.term.lock().resize(size);
-        if let Io::Pty(n) = &mut self.io {
-            n.on_resize(window_size(size, cell));
-        }
+        self.notifier.on_resize(window_size(size, cell));
     }
 
     /// Write `text` into the terminal as if the program had printed it
@@ -521,21 +222,9 @@ impl Session {
         parser.advance(&mut *self.term.lock(), text.as_bytes());
     }
 
-    /// Ask the program to stop: ⌃C to its foreground process group (on
-    /// pipes, SIGINT to its process group; Windows: not yet).
+    /// Ask the program to stop: ⌃C to its foreground process group.
     pub fn interrupt(&self) {
-        match &self.io {
-            Io::Pty(n) => n.notify(b"\x03".to_vec()),
-            #[cfg(unix)]
-            Io::Pipes(p) => {
-                // SAFETY: kill only sends a signal to the group we started.
-                unsafe {
-                    libc::kill(-(p.pid as i32), libc::SIGINT);
-                }
-            }
-            #[cfg(not(unix))]
-            Io::Pipes(_) => {}
-        }
+        self.write(b"\x03".to_vec());
     }
 
     /// Handle what the terminal reported. Returns whether its content
@@ -561,8 +250,7 @@ impl Session {
                     changed = true;
                 }
                 TermEvent::Exit => self.exited = true,
-                // A terminal's answers to queries; a piped program asked none.
-                TermEvent::PtyWrite(s) if !self.is_piped() => self.write(s.into_bytes()),
+                TermEvent::PtyWrite(s) => self.write(s.into_bytes()),
                 _ => {}
             }
         }
@@ -571,22 +259,9 @@ impl Session {
 }
 
 impl Drop for Session {
-    /// Stop the I/O thread; dropping the pty hangs up on the shell. A piped
-    /// program still running is terminated (with its process group).
+    /// Stop the I/O thread; dropping the pty hangs up on the shell.
     fn drop(&mut self) {
-        match &self.io {
-            Io::Pty(n) => {
-                let _ = n.0.send(Msg::Shutdown);
-            }
-            #[cfg(unix)]
-            Io::Pipes(p) if !self.exited => {
-                // SAFETY: as in `interrupt`.
-                unsafe {
-                    libc::kill(-(p.pid as i32), libc::SIGTERM);
-                }
-            }
-            Io::Pipes(_) => {}
-        }
+        let _ = self.notifier.0.send(Msg::Shutdown);
     }
 }
 
@@ -891,9 +566,6 @@ pub struct TerminalView {
     reporting: Option<u8>,
     /// The last mouse position (wheel reports need one).
     mouse: (f32, f32),
-    /// A row height taller than the font's (a run console's, the editor's
-    /// spacing), the extra split above and below; `None`: the font's own.
-    row_h: Option<f32>,
 }
 
 /// Opens a file a link points at: its path and 1-based line and column.
@@ -929,16 +601,7 @@ impl TerminalView {
             blink_epoch: std::time::Instant::now(),
             reporting: None,
             mouse: (0.0, 0.0),
-            row_h: None,
         }
-    }
-
-    /// Rows this tall (logical px) when taller than the font's: a console
-    /// spaced like the editor (D-177). Terminals keep the font's own, so
-    /// box drawing joins up (D-135).
-    pub fn row_height(mut self, px: f32) -> Self {
-        self.row_h = Some(px);
-        self
     }
 
     /// Where file links open (the editor).
@@ -1207,13 +870,6 @@ impl Widget for TerminalView {
             self.char_w = m.width / s / 10.0;
             self.line_h = m.height.round() / s;
             self.baseline = m.baseline / s;
-            if let Some(h) = self.row_h.map(|h| (h * s).round() / s)
-                && h > self.line_h
-            {
-                // Half the extra above, on a device pixel.
-                self.baseline += ((h - self.line_h) / 2.0 * s).round() / s;
-                self.line_h = h;
-            }
         }
         if self.bounds != b {
             self.bounds = b;
@@ -1856,109 +1512,6 @@ mod tests {
     /// A run configuration's command (D-142): it runs, exits with its code,
     /// and a notice can be printed after it.
     #[cfg(unix)]
-    #[test]
-    fn a_piped_program_shows_errors_in_red_and_takes_typed_lines() {
-        let mut s = Session::spawn_piped(
-            &std::env::temp_dir(),
-            "/bin/sh",
-            &[
-                "-c".into(),
-                "echo out; echo err >&2; read x; echo got-$x; exit 2".into(),
-            ],
-            &[],
-            "test",
-            Some("BANNER\r\n"),
-            Arc::new(|| {}),
-        )
-        .expect("spawn");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        let text = |s: &Session| {
-            let term = s.term.lock();
-            let grid = term.grid();
-            (0..grid.screen_lines())
-                .map(|r| {
-                    let row = &grid[Line(r as i32)];
-                    (0..grid.columns())
-                        .map(|c| row[Column(c)].c)
-                        .collect::<String>()
-                })
-                .collect::<Vec<_>>()
-        };
-        let red = |s: &Session, row: i32| {
-            let term = s.term.lock();
-            term.grid()[Line(row)][Column(0)].fg
-        };
-        while !text(&s).iter().any(|l| l.starts_with("err")) {
-            assert!(std::time::Instant::now() < deadline, "{:?}", text(&s));
-            std::thread::sleep(std::time::Duration::from_millis(10));
-            s.drain();
-        }
-        let lines = text(&s);
-        let row = |p: &str| lines.iter().position(|l| l.starts_with(p)).unwrap() as i32;
-        assert_eq!(row("BANNER"), 0);
-        assert_eq!(
-            red(&s, row("err")),
-            AnsiColor::Named(NamedColor::Red),
-            "stderr is red"
-        );
-        assert_ne!(red(&s, row("out")), AnsiColor::Named(NamedColor::Red));
-        // A typed line, edited, goes to its input on Return.
-        s.write(b"hix".to_vec());
-        s.write(b"\x7f".to_vec());
-        s.write(b"\r".to_vec());
-        while !s.exited {
-            assert!(std::time::Instant::now() < deadline);
-            std::thread::sleep(std::time::Duration::from_millis(10));
-            s.drain();
-        }
-        assert_eq!(s.exit_code, Some(2));
-        assert!(
-            text(&s).iter().any(|l| l.starts_with("got-hi ")),
-            "{:?}",
-            text(&s)
-        );
-    }
-
-    #[test]
-    fn find_selects_the_newest_match_then_older_ones() {
-        let mut s = Session::spawn_piped(
-            &std::env::temp_dir(),
-            "/bin/sh",
-            &[
-                "-c".into(),
-                "echo Alpha one; echo beta; echo alpha (two)".into(),
-            ],
-            &[],
-            "test",
-            None,
-            Arc::new(|| {}),
-        )
-        .expect("spawn");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !s.exited {
-            assert!(std::time::Instant::now() < deadline);
-            std::thread::sleep(std::time::Duration::from_millis(10));
-            s.drain();
-        }
-        let selected = |s: &Session| s.term.lock().selection_to_string();
-        assert!(
-            s.find("ALPHA (", true),
-            "any case, special characters plain"
-        );
-        assert_eq!(selected(&s).as_deref(), Some("alpha ("));
-        // A new search (an empty one clears the selection) starts newest.
-        assert!(!s.find("", true));
-        assert!(s.find("alpha", true));
-        assert_eq!(selected(&s).as_deref(), Some("alpha"), "the newest first");
-        // Then the one above it (the first line's, capitalised).
-        assert!(s.find("alpha", true));
-        assert_eq!(selected(&s).as_deref(), Some("Alpha"), "then the older one");
-        // And forward again.
-        assert!(s.find("alpha", false));
-        assert_eq!(selected(&s).as_deref(), Some("alpha"));
-        assert!(!s.find("gamma", true));
-    }
-
     #[test]
     fn a_program_runs_and_reports_its_exit_code() {
         let mut s = Session::spawn_program(
