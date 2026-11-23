@@ -277,6 +277,42 @@ impl Syntax {
 
     /// Highlights code blocks in documentation popups with the
     /// contributed grammars (by language name; `rust`, `markdown`, …).
+    /// What's comment and string in a file (Find in Files' search
+    /// context, D-199), on any thread: per line, the byte ranges whose
+    /// captures start `comment`, or `string` or `character` (injected
+    /// languages' too). Files with no grammar are all code.
+    pub fn classifier(&self) -> crate::find_in_files::Classifier {
+        use crate::find_in_files::Region;
+        let languages = self.languages.clone();
+        Arc::new(move |path: &Path, text: &str| {
+            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+            let Some(grammar) = languages.get(ext) else {
+                return Vec::new();
+            };
+            let rope = Rope::from_str(text);
+            let doc = oxide_syntax::SyntaxDoc::new(grammar, &languages, &rope);
+            let n = rope.len_lines();
+            let mut out: Vec<Vec<(std::ops::Range<usize>, Region)>> = vec![Vec::new(); n];
+            for layer in doc.highlight_layers(&rope, 0..n) {
+                let names = layer.grammar.capture_names();
+                for (line, spans) in out.iter_mut().zip(layer.rows) {
+                    for s in spans {
+                        let name = names[s.capture as usize];
+                        let region = if name.starts_with("comment") {
+                            Region::Comment
+                        } else if name.starts_with("string") || name.starts_with("character") {
+                            Region::String
+                        } else {
+                            continue;
+                        };
+                        line.push((s.bytes, region));
+                    }
+                }
+            }
+            out
+        })
+    }
+
     pub fn code_styler(&self) -> oxide_ui::kit::widgets::CodeStyler {
         let languages = self.languages.clone();
         Rc::new(move |lang: &str, code: &str| {

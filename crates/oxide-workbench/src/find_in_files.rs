@@ -32,7 +32,7 @@ use oxide_ui::kit::taffy::{
 };
 use oxide_ui::kit::widgets::{
     Button, IconBar, Label, Panel, PopUpButton, Popup, PopupItem, PopupList, SHADOW_MARGIN,
-    Scrollbars, SearchField, TextField, Toggle, draw_popup, scrollbars, ui_style,
+    Scrollbars, SearchField, TextField, Toggle, draw_framed_popup, scrollbars, ui_style,
 };
 use oxide_ui::kit::{
     AccessCx, Action, DrawCx, Event, EventCx, OverlayOptions, Placement, Widget, WidgetId,
@@ -73,10 +73,64 @@ pub enum Scope {
     CurrentFile,
 }
 
+/// Where in the code a match may be (IntelliJ's search context, D-199).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Context {
+    #[default]
+    Anywhere,
+    InComments,
+    InStrings,
+    ExceptComments,
+    ExceptStrings,
+    ExceptCommentsAndStrings,
+}
+
+const CONTEXTS: [(Context, &str); 6] = [
+    (Context::Anywhere, "Anywhere"),
+    (Context::InComments, "In Comments"),
+    (Context::InStrings, "In String Literals"),
+    (Context::ExceptComments, "Except Comments"),
+    (Context::ExceptStrings, "Except String Literals"),
+    (
+        Context::ExceptCommentsAndStrings,
+        "Except Comments and String Literals",
+    ),
+];
+
+/// What a stretch of code is, as the syntax sees it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Region {
+    Code,
+    Comment,
+    String,
+}
+
+impl Context {
+    /// Does a match in `r` count?
+    pub fn allows(self, r: Region) -> bool {
+        match self {
+            Context::Anywhere => true,
+            Context::InComments => r == Region::Comment,
+            Context::InStrings => r == Region::String,
+            Context::ExceptComments => r != Region::Comment,
+            Context::ExceptStrings => r != Region::String,
+            Context::ExceptCommentsAndStrings => r == Region::Code,
+        }
+    }
+}
+
+/// A file's comments and strings: per line, byte ranges and what they
+/// are (the rest is code). From the syntax layer, on the search threads.
+pub type Classifier = Arc<dyn Fn(&Path, &str) -> Regions + Send + Sync>;
+
+/// Per line, its comments' and strings' byte ranges.
+pub type Regions = Vec<Vec<(Range<usize>, Region)>>;
+
 /// A search: what, in which files.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Search {
     pub query: Query,
+    pub context: Context,
     /// Comma-separated file name patterns (`*.rs, !*_test.rs`), if on.
     pub mask: Option<String>,
     pub scope: Scope,
@@ -116,6 +170,7 @@ enum Request {
     ReplaceAll,
     Close,
     History(Rect),
+    Filter(Rect),
 }
 
 /// The popup's state, shared with its widgets.
@@ -133,6 +188,9 @@ struct Shared {
     replacement: String,
     preserve_case: bool,
     pinned: bool,
+    /// Open in Find Window makes a new tab (else it replaces the
+    /// current one), as IntelliJ's checkbox.
+    new_tab: bool,
     hits: Vec<Hit>,
     /// Bumped whenever `hits` is replaced (not just added to): the list
     /// shapes its rows again.
@@ -154,6 +212,7 @@ impl Shared {
         };
         Search {
             query: self.search.query.clone(),
+            context: self.search.context,
             mask: (self.mask_on && !self.mask.trim().is_empty()).then(|| self.mask.clone()),
             scope,
         }
@@ -187,20 +246,20 @@ impl Widget for FifBox {
         Style {
             flex_direction: FlexDirection::Column,
             flex_grow: 1.0,
-            // Inside its 1 px border.
+            // Inside its 2 px edge.
             padding: oxide_ui::kit::taffy::Rect {
-                left: LengthPercentage::length(1.0),
-                right: LengthPercentage::length(1.0),
-                top: LengthPercentage::length(1.0),
-                bottom: LengthPercentage::length(1.0),
+                left: LengthPercentage::length(2.0),
+                right: LengthPercentage::length(2.0),
+                top: LengthPercentage::length(2.0),
+                bottom: LengthPercentage::length(2.0),
             },
             ..Default::default()
         }
     }
 
-    /// The in-window popup's look: its shadow, corners and border.
+    /// A popup window's look: its shadow, corners and double edge.
     fn draw(&mut self, cx: &mut DrawCx) {
-        draw_popup(cx.scene, cx.bounds());
+        draw_framed_popup(cx.scene, cx.bounds());
     }
 
     fn clips_to_bounds(&self) -> bool {
@@ -523,13 +582,15 @@ impl Widget for ResultList {
             );
         }
         if n == 0 {
-            let l = cx.text.shape_line(
-                "Nothing to show",
-                &[],
-                theme::TEXT_MUTED,
-                &ui_style(13.0),
-                s,
-            );
+            // IntelliJ's words: before a query, and when nothing matched.
+            let empty = if sh.search.query.text.is_empty() {
+                "Type search query to find in files"
+            } else {
+                "Nothing found"
+            };
+            let l = cx
+                .text
+                .shape_line(empty, &[], theme::TEXT_MUTED, &ui_style(13.0), s);
             cx.text.paint_line(
                 cx.scene,
                 &l,
@@ -611,6 +672,14 @@ type Chosen = Rc<std::cell::Cell<Option<usize>>>;
 struct Ui {
     /// Its window (ADR 0013).
     window: WinId,
+    /// The pin and filter buttons, Open in Find Window, and what they
+    /// last showed (pinned, filtered, enabled).
+    pin: WidgetId,
+    filter: WidgetId,
+    open_button: WidgetId,
+    shown: (bool, bool, bool),
+    /// The search context menu, and what was chosen in it.
+    filter_menu: Option<(WidgetId, Chosen)>,
     status: WidgetId,
     field: WidgetId,
     list: WidgetId,
@@ -655,6 +724,8 @@ pub struct Ctx<'a> {
     pub preview: &'a dyn Fn(&Path, &str) -> EditorView,
     /// The project's trigram index, once there is one (ADR 0012).
     pub index: Option<oxide_index::Handle>,
+    /// What's comment and string in a file, for the search context.
+    pub classify: Option<Classifier>,
     pub wake: Arc<dyn Fn() + Send + Sync>,
 }
 
@@ -668,6 +739,8 @@ pub struct FindInFiles {
     /// The running search's first matches replace the list (until then,
     /// the last search's stay).
     fresh: bool,
+    /// What's comment and string in a file (the search context, D-199).
+    classify: Option<Classifier>,
     status: String,
     history: Vec<String>,
     /// Where its window was last (screen, logical px), remembered per
@@ -680,8 +753,9 @@ pub enum Outcome {
     None,
     /// Open a match (path, line, UTF-16 column).
     Navigate(PathBuf, u32, u32),
-    /// Show these in the Find tool window, titled.
-    FindWindow(String, Vec<Usage>),
+    /// Show these in the Find tool window, titled; in a new tab or the
+    /// current one.
+    FindWindow(String, Vec<Usage>, bool),
     /// Apply this edit (replacing), then search again.
     Edit(oxide_lsp::WorkspaceEdit),
 }
@@ -829,7 +903,18 @@ impl FindInFiles {
         });
         mask_field.set_text(mask);
         tree.add_child(header, mask_field);
-        let s3 = sh.clone();
+        // The search context (a menu), and the pin.
+        let (s3, s3b) = (sh.clone(), sh.clone());
+        let mut filter = IconBar::new(vec![(
+            oxide_ui::icons::general_filter().clone(),
+            "Search Context".into(),
+        )])
+        .on_click(move |cx, _| {
+            let b = cx.bounds();
+            s3b.borrow_mut().requests.push(Request::Filter(b));
+        });
+        let _ = filter.set_on(0, sh.borrow().search.context != Context::Anywhere);
+        let filter = tree.add_child(header, filter);
         let mut pin = IconBar::new(vec![(
             oxide_ui::icons::general_pin().clone(),
             "Pin Window".into(),
@@ -839,7 +924,7 @@ impl FindInFiles {
             s.pinned = !s.pinned;
         });
         let _ = pin.set_on(0, sh.borrow().pinned);
-        tree.add_child(header, pin);
+        let pin = tree.add_child(header, pin);
 
         // The query, and the replacement.
         let fields = tree.add_child(
@@ -942,7 +1027,29 @@ impl FindInFiles {
             },
         );
 
-        // The preview: the file's name and folder, then its text.
+        // The preview: a hairline, the file's name and folder (on the
+        // popup's background), then its text (on the editor's).
+        tree.add_child(
+            body,
+            Panel::new(Style {
+                flex_shrink: 0.0,
+                size: oxide_ui::kit::taffy::Size {
+                    width: Dimension::percent(1.0),
+                    height: Dimension::length(1.0),
+                },
+                ..Default::default()
+            })
+            .background(theme::BORDER),
+        );
+        let preview_head = tree.add_child(body, Panel::new(row(8.0, (12.0, 0.0), Some(30.0))));
+        let preview_name = tree.add_child(
+            preview_head,
+            Label::new("").size(13.0).color(theme::UI_TEXT),
+        );
+        let preview_dir = tree.add_child(
+            preview_head,
+            Label::new("").size(12.0).color(theme::UI_TEXT_SECONDARY),
+        );
         let preview_box = tree.add_child(
             body,
             Panel::new(Style {
@@ -953,38 +1060,27 @@ impl FindInFiles {
                     width: LengthPercentageAuto::length(0.0),
                     height: LengthPercentageAuto::length(0.0),
                 },
-                border: oxide_ui::kit::taffy::Rect {
-                    left: LengthPercentage::length(0.0),
-                    right: LengthPercentage::length(0.0),
-                    top: LengthPercentage::length(1.0),
-                    bottom: LengthPercentage::length(0.0),
-                },
                 ..Default::default()
             })
-            .border(1.0, theme::BORDER)
             .background(theme::BG)
             .clipping(),
-        );
-        let preview_head =
-            tree.add_child(preview_box, Panel::new(row(8.0, (12.0, 0.0), Some(30.0))));
-        let preview_name = tree.add_child(
-            preview_head,
-            Label::new("").size(13.0).color(theme::UI_TEXT),
-        );
-        let preview_dir = tree.add_child(
-            preview_head,
-            Label::new("").size(12.0).color(theme::UI_TEXT_SECONDARY),
         );
 
         // The footer.
         let footer = tree.add_child(body, Panel::new(row(8.0, (12.0, 0.0), Some(44.0))));
+        let s14 = sh.clone();
+        tree.add_child(
+            footer,
+            Toggle::new("Open results in new tab", sh.borrow().new_tab)
+                .on_change(move |_, v| s14.borrow_mut().new_tab = v),
+        );
         tree.add_child(footer, grow());
         tree.add_child(
             footer,
             Label::new("⌘⏎").size(12.0).color(theme::UI_TEXT_SECONDARY),
         );
         let s11 = sh.clone();
-        tree.add_child(
+        let open_button = tree.add_child(
             footer,
             Button::new("Open in Find Window")
                 .on_click(move |_| s11.borrow_mut().requests.push(Request::FindWindow)),
@@ -1007,6 +1103,11 @@ impl FindInFiles {
         tree.set_focus(Some(field));
         self.ui = Some(Ui {
             window: win,
+            pin,
+            filter,
+            open_button,
+            shown: (false, false, true),
+            filter_menu: None,
             status,
             field,
             list,
@@ -1040,7 +1141,8 @@ impl FindInFiles {
 
     /// Keep `text` as the most recent search.
     fn remember(&mut self, text: String) {
-        if text.is_empty() {
+        // Not blank ones: they'd show as an empty row.
+        if text.trim().is_empty() {
             return;
         }
         self.history.retain(|t| *t != text);
@@ -1134,6 +1236,10 @@ impl FindInFiles {
         let (tx, rx) = channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let stop = cancel.clone();
+        // The search context: matches only in (or not in) comments and
+        // strings, as the file's syntax says.
+        let context = self.shared.borrow().search.context;
+        let classify = self.classify.clone();
         let _ = std::thread::Builder::new()
             .name("find-in-files".into())
             .spawn(move || {
@@ -1160,6 +1266,7 @@ impl FindInFiles {
                     for _ in 0..threads {
                         let (tx, wake) = (tx.clone(), wake.clone());
                         let (files, open, re, stop) = (&files, &open, &re, &stop);
+                        let classify = classify.clone();
                         let (next, total, files_hit) = (&next, &total, &files_hit);
                         s.spawn(move || {
                             let mut found = Vec::new();
@@ -1177,8 +1284,28 @@ impl FindInFiles {
                                     continue;
                                 };
                                 let before = found.len();
+                                // Classified once, at its first match.
+                                let mut regions: Option<Regions> = None;
                                 'lines: for (n, line) in text.lines().enumerate() {
                                     for m in re.find_iter(line).filter(|m| !m.is_empty()) {
+                                        if context != Context::Anywhere {
+                                            let r = regions.get_or_insert_with(|| {
+                                                classify
+                                                    .as_ref()
+                                                    .map_or_else(Vec::new, |c| c(path, &text))
+                                            });
+                                            let region = r
+                                                .get(n)
+                                                .and_then(|spans| {
+                                                    spans
+                                                        .iter()
+                                                        .find(|(rg, _)| rg.contains(&m.start()))
+                                                })
+                                                .map_or(Region::Code, |(_, k)| *k);
+                                            if !context.allows(region) {
+                                                continue;
+                                            }
+                                        }
                                         if total.fetch_add(1, Ordering::Relaxed) >= MAX_MATCHES {
                                             break 'lines;
                                         }
@@ -1233,6 +1360,7 @@ impl FindInFiles {
         if self.ui.is_some() && self.searched.as_ref() != Some(&search) {
             match Self::files(&search, ctx) {
                 Ok(files) => {
+                    self.classify = ctx.classify.clone();
                     self.start(
                         search.query.clone(),
                         files,
@@ -1277,6 +1405,42 @@ impl FindInFiles {
             return (Outcome::None, false);
         };
         crate::set_label(tree, ui.status, self.status.clone());
+        // The pin and filter show their state; Open in Find Window needs
+        // matches.
+        let now = {
+            let s = self.shared.borrow();
+            (
+                s.pinned,
+                s.search.context != Context::Anywhere,
+                !s.hits.is_empty(),
+            )
+        };
+        if now != ui.shown {
+            ui.shown = now;
+            for (id, on) in [(ui.pin, now.0), (ui.filter, now.1)] {
+                if let Some(r) = tree
+                    .get_mut_quiet::<IconBar>(id)
+                    .and_then(|b| b.set_on(0, on))
+                {
+                    tree.invalidate(r);
+                }
+            }
+            if let Some(b) = tree.get_mut::<Button>(ui.open_button) {
+                b.set_enabled(now.2);
+            }
+        }
+        // The search context, chosen.
+        if let Some((menu, chosen)) = &ui.filter_menu {
+            if let Some(i) = chosen.get() {
+                let menu = *menu;
+                ui.filter_menu = None;
+                tree.close_overlay(menu);
+                self.shared.borrow_mut().search.context = CONTEXTS[i].0;
+                tree.set_focus(Some(ui.field));
+            } else if !tree.is_overlay(*menu) {
+                ui.filter_menu = None;
+            }
+        }
         let bad = search.query.regex().is_err() && !search.query.text.is_empty();
         if let Some(f) = tree.get_mut_quiet::<SearchField>(ui.field)
             && f.error != bad
@@ -1344,6 +1508,7 @@ impl FindInFiles {
             match r {
                 Request::Close => return (Outcome::None, true),
                 Request::History(at) => self.show_history(tree, at),
+                Request::Filter(at) => self.show_filter(tree, at),
                 Request::Open => {
                     let Some(hit) = self.selected() else {
                         continue;
@@ -1354,14 +1519,15 @@ impl FindInFiles {
                     return (Outcome::Navigate(hit.path, hit.line, hit.start), !pinned);
                 }
                 Request::FindWindow => {
-                    let (title, usages) = {
+                    let (title, usages, new_tab) = {
                         let s = self.shared.borrow();
                         (
                             format!("'{}'", s.search.query.text),
                             s.hits.iter().map(Hit::usage).collect(),
+                            s.new_tab,
                         )
                     };
-                    return (Outcome::FindWindow(title, usages), true);
+                    return (Outcome::FindWindow(title, usages, new_tab), true);
                 }
                 Request::Replace | Request::ReplaceAll => {
                     let only = if r == Request::Replace {
@@ -1543,6 +1709,54 @@ impl FindInFiles {
             let end = v.buffer.char_at_utf16(hit.line, hit.end);
             v.buffer.set_caret(end, true);
         }
+    }
+
+    /// The search contexts, under the filter button; the current one
+    /// ticked.
+    fn show_filter(&mut self, tree: &mut WidgetTree, at: Rect) {
+        let Some(ui) = &mut self.ui else {
+            return;
+        };
+        if let Some((m, _)) = ui.filter_menu.take() {
+            tree.close_overlay(m);
+            return;
+        }
+        let current = self.shared.borrow().search.context;
+        let items = CONTEXTS
+            .iter()
+            .map(|(c, title)| PopupItem {
+                label: title.to_string(),
+                detail: if *c == current {
+                    "✓".into()
+                } else {
+                    String::new()
+                },
+                ..Default::default()
+            })
+            .collect();
+        let popup = tree.show_overlay(
+            Popup::default(),
+            at,
+            OverlayOptions {
+                placement: Placement::Below,
+                takes_keys_first: true,
+                ..Default::default()
+            },
+        );
+        let chosen: Chosen = Rc::default();
+        let c = chosen.clone();
+        let selected = CONTEXTS
+            .iter()
+            .position(|(c, _)| *c == current)
+            .unwrap_or(0);
+        let mut list = PopupList::new(items, 0)
+            .ui_font()
+            .max_rows(CONTEXTS.len())
+            .on_accept(move |_, i| c.set(Some(i)));
+        list.set_selected(selected);
+        list.overlay = Some(popup);
+        tree.add_child(popup, list);
+        ui.filter_menu = Some((popup, chosen));
     }
 
     /// The recent searches, under the field's history icon.
@@ -1957,6 +2171,60 @@ mod tests {
             Arc::new(|| {}),
         );
         assert_eq!(f.hits().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The search context keeps matches in, or out of, comments and
+    /// strings as the classifier marks them (D-199).
+    #[test]
+    fn the_search_context_filters_by_comment_and_string() {
+        let dir = temp("context");
+        let a = dir.join("a.rs");
+        std::fs::write(&a, "let x = 1; // x\nlet s = \"x\";\n").unwrap();
+        // `//` to the end is a comment, quotes are a string.
+        let classify: Classifier = Arc::new(|_, text: &str| {
+            text.lines()
+                .map(|l| {
+                    let mut v = Vec::new();
+                    if let Some(i) = l.find("//") {
+                        v.push((i..l.len(), Region::Comment));
+                    }
+                    if let (Some(i), Some(j)) = (l.find('"'), l.rfind('"'))
+                        && j > i
+                    {
+                        v.push((i..j + 1, Region::String));
+                    }
+                    v
+                })
+                .collect()
+        });
+        let find = |context: Context| {
+            let mut f = FindInFiles {
+                classify: Some(classify.clone()),
+                ..Default::default()
+            };
+            f.shared.borrow_mut().search.context = context;
+            f.start(
+                Query {
+                    text: "x".into(),
+                    words: true,
+                    ..Default::default()
+                },
+                vec![a.clone()],
+                HashMap::new(),
+                None,
+                Arc::new(|| {}),
+            );
+            run(&mut f);
+            let mut at: Vec<(u32, u32)> = f.hits().iter().map(|h| (h.line, h.start)).collect();
+            at.sort();
+            at
+        };
+        assert_eq!(find(Context::Anywhere), [(0, 4), (0, 14), (1, 9)]);
+        assert_eq!(find(Context::InComments), [(0, 14)]);
+        assert_eq!(find(Context::InStrings), [(1, 9)]);
+        assert_eq!(find(Context::ExceptCommentsAndStrings), [(0, 4)]);
+        assert_eq!(find(Context::ExceptComments), [(0, 4), (1, 9)]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

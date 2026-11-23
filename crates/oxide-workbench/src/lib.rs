@@ -1257,6 +1257,7 @@ impl Workbench {
             current: self.editors.active().map(|d| d.path.clone()),
             preview: &preview,
             index: self.index.as_ref().map(|i| i.handle()),
+            classify: Some(self.syntax.classifier()),
             wake,
         };
         match self.find_in_files.sync(tree, &ctx) {
@@ -1264,14 +1265,21 @@ impl Workbench {
             find_in_files::Outcome::Navigate(path, line, col) => {
                 self.jump(tree, &path, Some((line, col)));
             }
-            find_in_files::Outcome::FindWindow(name, results) => {
+            find_in_files::Outcome::FindWindow(name, results, new_tab) => {
                 let text_of = |p: &Path| match texts.get(p) {
                     Some(t) => Some(t.clone()),
                     None => oxide_text::read_text(p).ok().map(|(t, _)| t),
                 };
                 let root = self.root_dir.clone();
-                self.usages
-                    .show_titled(tree, "Find in Files: ", &name, results, &root, &text_of);
+                self.usages.show_titled(
+                    tree,
+                    "Find in Files: ",
+                    &name,
+                    results,
+                    &root,
+                    &text_of,
+                    new_tab,
+                );
                 self.show_tool_window(tree, &usages::Usages::action(), true);
                 if let Some(list) = self.usages.list() {
                     tree.set_focus(Some(list));
@@ -5038,6 +5046,8 @@ impl WindowDelegate for Workbench {
         self.run_analysis(tree);
         self.run_search(tree);
         self.run_find_in_files(tree);
+        // The Find window's tabs (D-199).
+        self.usages.sync(tree);
         self.run_conflicts(tree);
         self.run_terminal(tree);
         self.run_runs(tree);

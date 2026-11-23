@@ -790,6 +790,10 @@ impl<D: WindowDelegate> View for KitWindow<D> {
         let Some(w) = self.tree.window_mut(id) else {
             return;
         };
+        // Its timers (a tooltip's delay, a caret's blink) fire when its
+        // window wakes for them, not just on the main window's frames.
+        w.tree.update(0.0);
+        super::view::flush(&mut w.tree);
         if cx.full {
             w.tree.invalidate_all();
         }

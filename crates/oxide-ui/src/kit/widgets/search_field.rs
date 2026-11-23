@@ -230,14 +230,18 @@ impl Widget for SearchField {
         let snap = |v: f32| (v * s).round() / s;
         for (part, r) in self.parts(b) {
             let on = matches!(part, Part::Toggle(i) if self.toggle_on(i));
+            let hovered = self.hover == Some(part);
             if on {
                 cx.scene.quad(Quad::fill(r, ON).rounded(4.0));
-            } else if self.hover == Some(part) {
+            } else if hovered && part != Part::Clear {
                 cx.scene.quad(Quad::fill(r, HOVER).rounded(4.0));
             }
+            // Clear: the tabs' round close button (a circle behind it when
+            // hovered), D-199.
             let icon = match part {
                 Part::Leading => self.leading.clone(),
-                Part::Clear => Some(crate::icons::inline_close().clone()),
+                Part::Clear if hovered => Some(crate::icons::close_small_hovered().clone()),
+                Part::Clear => Some(crate::icons::close_small().clone()),
                 Part::Toggle(i) => self.toggles.get(i).map(|t| t.0.clone()),
             };
             if let Some(icon) = icon {

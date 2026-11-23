@@ -10,11 +10,12 @@ use crate::kit::widgets::basic::ui_style;
 use crate::kit::{AccessCx, Action, DrawCx, Event, EventCx, MeasureCx, Widget, actions};
 use crate::theme;
 
-const SHADOW: f32 = 14.0;
+/// How far a popup's shadow spreads (a popup window's more, D-199).
+const SHADOW: f32 = 20.0;
 const RADIUS: f32 = 6.0;
 /// Room a popup's shadow needs around it: a popup in a window of its own
 /// (ADR 0013) is inset by this.
-pub const SHADOW_MARGIN: f32 = SHADOW + 4.0;
+pub const SHADOW_MARGIN: f32 = SHADOW + 8.0;
 pub const POPUP_ROW: f32 = 22.0;
 
 /// A popup's look at `b`: its soft shadow (reaching `SHADOW_MARGIN`
@@ -27,12 +28,40 @@ pub fn draw_popup(scene: &mut oxide_render::Scene, b: Rect) {
             Color::rgba(0.0, 0.0, 0.0, 0.45),
         )
         .rounded(RADIUS)
-        .blur(SHADOW * 0.7),
+        .blur(14.0 * 0.7),
     );
     scene.quad(
         Quad::fill(b, theme::POPUP)
             .rounded(RADIUS)
             .border(1.0, theme::BORDER),
+    );
+}
+
+/// A popup in a window of its own (ADR 0013), as IntelliJ's popup windows
+/// look: a wider, lighter shadow, then a hard near-black outer edge with a
+/// lighter 1 px highlight inside it (D-199). Content goes 2 px in.
+pub fn draw_framed_popup(scene: &mut oxide_render::Scene, b: Rect) {
+    scene.quad(
+        Quad::fill(
+            Rect::new(b.x, b.y + 5.0, b.w, b.h),
+            Color::rgba(0.0, 0.0, 0.0, 0.32),
+        )
+        .rounded(RADIUS)
+        .blur(SHADOW),
+    );
+    // The outer edge, then the highlight just inside it.
+    scene.quad(
+        Quad::fill(b, theme::POPUP)
+            .rounded(RADIUS)
+            .border(1.0, Color::rgba(0.0, 0.0, 0.0, 0.9)),
+    );
+    scene.quad(
+        Quad::fill(
+            Rect::new(b.x + 1.0, b.y + 1.0, b.w - 2.0, b.h - 2.0),
+            Color::rgba(0.0, 0.0, 0.0, 0.0),
+        )
+        .rounded(RADIUS - 1.0)
+        .border(1.0, Color::hex(0x4e5157)),
     );
 }
 

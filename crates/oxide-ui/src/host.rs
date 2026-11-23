@@ -676,6 +676,22 @@ impl<V: View> Host<V> {
                 self.view.paint(&mut pcx, cx);
                 sync_title_bar(&self.options, &mut self.title_bar, cx);
                 take_snap_windows(&mut self.view, cx, &mut snap_windows);
+                // And the secondary windows (laid out, so clicks find
+                // their widgets); these frames are discarded too.
+                for &(id, f) in snap_windows.iter() {
+                    let mut scene = Scene::new(cx.scale);
+                    let mut pcx = PaintCx {
+                        scene: &mut scene,
+                        text: &mut gfx.text,
+                        size: (f.w, f.h),
+                        scale: cx.scale,
+                        redraw_at: None,
+                        full: true,
+                        damage: None,
+                        blits: Vec::new(),
+                    };
+                    self.view.window_paint(id, &mut pcx, cx);
+                }
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
         }

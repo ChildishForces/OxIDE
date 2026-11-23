@@ -2,6 +2,10 @@
 //! tool window, grouped by file like IntelliJ's: a title row, then each
 //! file with its count, then its usages (line number and the code, the
 //! usage in bold). Enter or a double-click opens one.
+//!
+//! Each search's results are a tab in the window's header (D-199): a new
+//! one replaces the current tab, unless it asks for a tab of its own
+//! (Find in Files' "Open results in new tab"). Tabs close with their ×.
 
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
@@ -9,7 +13,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use oxide_render::{Color, SpanStyle};
-use oxide_ui::kit::widgets::{ListView, StyledRow};
+use oxide_ui::kit::taffy::{Dimension, FlexDirection, LengthPercentageAuto, Style};
+use oxide_ui::kit::widgets::{ListView, Panel, StyledRow, TabBar, TabItem};
 use oxide_ui::kit::{Action, WidgetId, WidgetTree};
 use oxide_ui::theme;
 
@@ -47,10 +52,31 @@ enum Row {
     },
 }
 
+/// The results' tabs: each a title and its rows, and the one shown.
+#[derive(Default)]
+struct Tabs {
+    tabs: Vec<(String, Vec<Row>)>,
+    current: usize,
+}
+
+impl Tabs {
+    fn rows(&self) -> &[Row] {
+        self.tabs.get(self.current).map_or(&[], |t| &t.1)
+    }
+}
+
+enum TabRequest {
+    Select(usize),
+    Close(usize),
+}
+
 #[derive(Default)]
 pub struct Usages {
-    rows: Rc<RefCell<Vec<Row>>>,
+    tabs: Rc<RefCell<Tabs>>,
     list: Rc<Cell<Option<WidgetId>>>,
+    /// The header's tab bar, and its clicks.
+    bar: Rc<Cell<Option<WidgetId>>>,
+    requests: Rc<RefCell<Vec<TabRequest>>>,
 }
 
 impl Usages {
@@ -60,7 +86,8 @@ impl Usages {
 
     /// The Find tool window (bottom, ⌘3 as in IntelliJ).
     pub fn tool_window(&self) -> ToolWindow {
-        let (rows, list) = (self.rows.clone(), self.list.clone());
+        let (rows, list) = (self.tabs.clone(), self.list.clone());
+        let (bar_cell, requests) = (self.bar.clone(), self.requests.clone());
         ToolWindow {
             id: ID.into(),
             title: "Find".into(),
@@ -69,12 +96,39 @@ impl Usages {
             stripe_label: "F".into(),
             keys: Some("cmd+3".into()),
             open: false,
-            title_accessory: None,
+            // The results' tabs, in the header.
+            title_accessory: Some(Box::new(move |tree: &mut WidgetTree, _| {
+                let row = tree.add(Panel::new(Style {
+                    flex_direction: FlexDirection::Row,
+                    align_items: oxide_ui::kit::taffy::AlignItems::CENTER,
+                    flex_grow: 1.0,
+                    min_size: oxide_ui::kit::taffy::Size {
+                        width: LengthPercentageAuto::length(0.0),
+                        height: LengthPercentageAuto::auto(),
+                    },
+                    size: oxide_ui::kit::taffy::Size {
+                        width: Dimension::auto(),
+                        height: Dimension::percent(1.0),
+                    },
+                    ..Default::default()
+                }));
+                let (sel, close) = (requests.clone(), requests.clone());
+                let bar = tree.add_child(
+                    row,
+                    TabBar::new()
+                        .inline()
+                        .small()
+                        .on_select(move |_, i| sel.borrow_mut().push(TabRequest::Select(i)))
+                        .on_close(move |_, i| close.borrow_mut().push(TabRequest::Close(i))),
+                );
+                bar_cell.set(Some(bar));
+                row
+            })),
             content: Box::new(move |tree: &mut WidgetTree, wb| {
                 let (r, a, handle) = (rows.clone(), rows.clone(), wb.clone());
-                let view = ListView::styled(0, move |i| style(r.borrow().get(i)))
+                let view = ListView::styled(0, move |i| style(r.borrow().rows().get(i)))
                     .on_activate(move |_, i| {
-                        if let Some(Row::Usage { usage, .. }) = a.borrow().get(i) {
+                        if let Some(Row::Usage { usage, .. }) = a.borrow().rows().get(i) {
                             handle.open_at(usage.path.clone(), (usage.line, usage.start));
                         }
                     })
@@ -96,11 +150,12 @@ impl Usages {
         root: &Path,
         text_of: &dyn Fn(&Path) -> Option<String>,
     ) {
-        self.show_titled(tree, "Usages of ", name, usages, root, text_of);
+        self.show_titled(tree, "Usages of ", name, usages, root, text_of, false);
     }
 
     /// [`show`](Self::show) under another title (`head` then `name`): Find
-    /// in Files' results (D-116).
+    /// in Files' results (D-116), in a new tab if `new_tab`.
+    #[allow(clippy::too_many_arguments)]
     pub fn show_titled(
         &self,
         tree: &mut WidgetTree,
@@ -109,6 +164,7 @@ impl Usages {
         usages: Vec<Usage>,
         root: &Path,
         text_of: &dyn Fn(&Path) -> Option<String>,
+        new_tab: bool,
     ) {
         let mut rows = vec![Row::Title {
             head: head.to_string(),
@@ -137,15 +193,87 @@ impl Usages {
             }
             i += n;
         }
-        let first_usage = rows.iter().position(|r| matches!(r, Row::Usage { .. }));
-        let n = rows.len();
-        *self.rows.borrow_mut() = rows;
+        // A tab of its own, or in place of the current one.
+        let title = format!(
+            "{}{name}",
+            head.trim_end_matches([':', ' ']).to_string() + " "
+        );
+        {
+            let mut t = self.tabs.borrow_mut();
+            if new_tab || t.tabs.is_empty() {
+                t.tabs.push((title, rows));
+                t.current = t.tabs.len() - 1;
+            } else {
+                let i = t.current;
+                t.tabs[i] = (title, rows);
+            }
+        }
+        self.refresh(tree);
+    }
+
+    /// Show the current tab's rows (the first usage selected) and the tabs.
+    fn refresh(&self, tree: &mut WidgetTree) {
+        let (n, first_usage, items, current) = {
+            let t = self.tabs.borrow();
+            let rows = t.rows();
+            let items: Vec<TabItem> = t
+                .tabs
+                .iter()
+                .map(|(title, _)| TabItem {
+                    title: title.clone(),
+                    ..Default::default()
+                })
+                .collect();
+            (
+                rows.len(),
+                rows.iter().position(|r| matches!(r, Row::Usage { .. })),
+                items,
+                t.current,
+            )
+        };
         if let Some(id) = self.list.get()
             && let Some(list) = tree.get_mut::<ListView>(id)
         {
             list.set_rows(n);
             list.selected = first_usage;
         }
+        if let Some(bar) = self.bar.get()
+            && let Some(b) = tree.get_mut::<TabBar>(bar)
+        {
+            let selected = (!items.is_empty()).then_some(current);
+            let r = b.set_tabs(items, selected);
+            tree.invalidate(r);
+        }
+    }
+
+    /// Each frame: switch or close tabs as asked.
+    pub fn sync(&self, tree: &mut WidgetTree) {
+        let requests: Vec<TabRequest> = self.requests.borrow_mut().drain(..).collect();
+        if requests.is_empty() {
+            return;
+        }
+        {
+            let mut t = self.tabs.borrow_mut();
+            for r in requests {
+                match r {
+                    TabRequest::Select(i) if i < t.tabs.len() => t.current = i,
+                    TabRequest::Close(i) if i < t.tabs.len() => {
+                        t.tabs.remove(i);
+                        if t.current > i || t.current >= t.tabs.len() {
+                            t.current = t.current.saturating_sub(1);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        self.refresh(tree);
+    }
+
+    /// How many tabs of results there are.
+    #[cfg(test)]
+    fn tab_count(&self) -> usize {
+        self.tabs.borrow().tabs.len()
     }
 
     /// The list, to focus.
@@ -288,7 +416,8 @@ mod tests {
             Path::new("/r"),
             &text,
         );
-        let rows = usages.rows.borrow();
+        let tabs = usages.tabs.borrow();
+        let rows = tabs.rows();
         let kinds: Vec<String> = rows
             .iter()
             .map(|r| match r {
@@ -299,5 +428,51 @@ mod tests {
             .collect();
         assert_eq!(kinds, ["title 3", "a.rs 2", "  x", "  z", "b.rs 1", "  y"]);
         assert_eq!(style(rows.get(2)).text, "   1  x");
+    }
+
+    /// Results replace the current tab, or open one of their own; tabs
+    /// switch and close (D-199).
+    #[test]
+    fn results_go_in_tabs() {
+        let u = |line| Usage {
+            path: PathBuf::from("/r/a.rs"),
+            line,
+            start: 0,
+            end: 1,
+        };
+        let usages = Usages::default();
+        let mut tree = WidgetTree::new();
+        let text = |_: &Path| Some("x\ny".to_string());
+        let show = |tree: &mut WidgetTree, name: &str, new_tab| {
+            usages.show_titled(
+                tree,
+                "Find in Files: ",
+                name,
+                vec![u(0)],
+                Path::new("/r"),
+                &text,
+                new_tab,
+            );
+        };
+        show(&mut tree, "'a'", false);
+        show(&mut tree, "'b'", false);
+        assert_eq!(usages.tab_count(), 1, "replaced");
+        show(&mut tree, "'c'", true);
+        assert_eq!(usages.tab_count(), 2);
+        let title = |i: usize| usages.tabs.borrow().tabs[i].0.clone();
+        assert_eq!(
+            (title(0), title(1)),
+            ("Find in Files 'b'".into(), "Find in Files 'c'".into())
+        );
+        assert_eq!(usages.tabs.borrow().current, 1);
+        usages.requests.borrow_mut().push(TabRequest::Select(0));
+        usages.sync(&mut tree);
+        assert_eq!(usages.tabs.borrow().current, 0);
+        usages.requests.borrow_mut().push(TabRequest::Close(0));
+        usages.sync(&mut tree);
+        assert_eq!(
+            (usages.tab_count(), title(0)),
+            (1, "Find in Files 'c'".into())
+        );
     }
 }

@@ -2520,6 +2520,38 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Not verified:** resizing by hand (no Accessibility permission here to drag), and how clicks on the shadow's faint pixels behave: macOS may give the window clicks where its pixels aren't fully transparent.
 - **Supersedes** D-197's titled window with a hidden title bar.
 
+### D-199 · Find in Files: IntelliJ's window edge, search context, results in tabs, and fixes (user)
+- **What (Chris), from a RustRover screenshot:**
+  - a hard dark border around the highlight border, and a larger, lighter shadow;
+  - the preview's file name on the editor's background, with extra borders left and right;
+  - a pin that didn't show its state;
+  - a square clear button;
+  - no tooltips in the field;
+  - no filter options;
+  - no "Open results in new tab";
+  - an empty entry in recent searches.
+- **The window's look:** `draw_framed_popup`. The shadow is wider and lighter (a 20 px blur at 32% opacity, 5 px down, inside a 28 px margin), and the edge is IntelliJ's double line: near-black outside, `#4e5157` inside. In-window popups keep their look.
+- **Preview:** the file's name and folder sit on the popup's background under a 1 px hairline; the editor's box below has no border.
+- **Pin and filter:** both show their state (highlighted while pinned, or while a filter is on).
+- **Search context:** the funnel opens IntelliJ's six contexts.
+  - Matches are classified on the search threads, only for files with matches and only when a context is set. `Syntax::classifier` parses the file with its grammar and injections; spans whose capture names start `comment` (or `string`, `character`) are comments (or strings). Files with no grammar are all code.
+- **Search field:**
+  - **Clear** is the tabs' round close button (hover circle included).
+  - **Tooltips:** a secondary window's tree now runs its timers when that window paints (`update` in `window_paint`). Before, its tooltips and other timers only fired on the main window's frames, so tooltips never showed.
+- **Results in tabs:**
+  - **The popup:** an "Open results in new tab" checkbox in the footer; Open in Find Window is disabled with no matches. The empty list reads "Type search query to find in files" or "Nothing found".
+  - **The Find tool window** keeps results in tabs in its header (`TabBar`, closable). A new search replaces the current tab unless it asks for its own.
+- **Recent searches:** blank queries aren't kept. I couldn't reproduce an empty entry otherwise; a query of only spaces would have shown as one.
+- **Snapshots:** secondary windows are painted on every loop iteration too, so clicks inside them land on laid-out widgets.
+- **Verified:**
+  - Unit tests: the search context with a stand-in classifier (anywhere, in comments, in strings, except both, except comments); the Find window's tabs (replace, new, select, close).
+  - Snapshots on a fixture copy:
+    - the popup with the funnel, pin, preview header and footer checkbox;
+    - "todo": 58 matches in 8 files anywhere, 2 in 2 files with In Comments chosen from the funnel (both doc comments), the funnel highlighted;
+    - the pin highlighted after a click, and "Match Case" shown on hovering Cc.
+  - fmt, clippy, all tests and the three verifiers.
+- **Not verified:** a live capture of the new edge at 2× (the screen was locked).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
