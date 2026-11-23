@@ -2479,6 +2479,14 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Shaping:** the result list kept its shaped rows unless the row count fell, which would show stale rows after a swap to a list as long or longer. A generation number, bumped on each replacement, now resets them.
 - **Verified:** a unit test (old matches shown until the new ones come; a search finding nothing empties the list when it ends; a bad pattern keeps it); fmt, clippy, all tests.
 
+### D-196 · Find in Files: highlights on the right text, and the popup's border kept (user)
+- **The highlights (Chris: right matches, wrong substring marked):**
+  - **The bug:** when a search ends its matches are sorted by file, since the threads find them out of order. The list caches each row's shaped text by position, and the sort didn't reset that cache, so a row could keep the text of the match that was there before the sort under the highlight of the one there now. The sort now bumps the list's generation (D-195), so rows are shaped again.
+  - **The selection:** after the sort it stays on the first row unless you'd moved off it, instead of following whichever match arrived first.
+- **The border (Chris):** the preview's background ran to the popup's edges and covered its 1 px border. The popup now has a pixel of padding.
+- **Also:** `Cargo.lock`'s line for `oxide-ui`'s `arboard` dependency (D-194), missed from that commit.
+- **Verified:** the unit test now checks that the sort bumps the generation. A snapshot of this repository, typing "update" a letter at a time, has every row's highlight on its match and the border unbroken beside the preview. fmt, clippy, all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

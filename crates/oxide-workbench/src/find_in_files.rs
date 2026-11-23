@@ -662,8 +662,10 @@ impl FindInFiles {
         let h = HEIGHT.min(window.1 - 120.0).max(320.0);
         let top = ((window.1 - h) / 2.0 - 40.0).max(48.0);
         let anchor = Rect::new(((window.0 - w) / 2.0).max(0.0), top, w, 0.0);
+        // A pixel of padding: the preview's background stays inside the
+        // popup's border.
         let popup = tree.show_overlay(
-            Popup { padding: 0.0 },
+            Popup { padding: 1.0 },
             anchor,
             OverlayOptions {
                 placement: Placement::Below,
@@ -1347,7 +1349,11 @@ impl FindInFiles {
                         // selected match kept.
                         {
                             let mut sh = self.shared.borrow_mut();
-                            let chosen = sh.hits.get(sh.selected).cloned();
+                            // The selected match stays selected, unless it's
+                            // the first (nothing chosen yet): the first then.
+                            let chosen = (sh.selected > 0)
+                                .then(|| sh.hits.get(sh.selected).cloned())
+                                .flatten();
                             sh.hits.sort_by(|a, b| {
                                 (&a.path, a.line, a.start).cmp(&(&b.path, b.line, b.start))
                             });
@@ -1356,6 +1362,9 @@ impl FindInFiles {
                             {
                                 sh.selected = i;
                             }
+                            // Rows moved: the list shapes them again (its
+                            // rows are cached by position).
+                            sh.generation += 1;
                         }
                         let n = self.shared.borrow().hits.len();
                         self.status = if n == 0 {
@@ -1814,6 +1823,15 @@ mod tests {
         assert!(
             f.shared.borrow().generation > generation,
             "the list shapes again"
+        );
+        // Sorting when the search ends moves rows: that's a new generation
+        // too, or rows would keep their old text under new highlights.
+        let before = f.shared.borrow().generation;
+        search(&mut f, "beta");
+        wait(&mut f);
+        assert!(
+            f.shared.borrow().generation >= before + 2,
+            "replaced, then sorted"
         );
         // Nothing found: the list empties when the search ends.
         search(&mut f, "gamma");

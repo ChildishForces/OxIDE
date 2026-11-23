@@ -4124,6 +4124,7 @@ version = "0.0.0"
 dependencies = [
  "accesskit",
  "accesskit_winit",
+ "arboard",
  "muda",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
