@@ -232,3 +232,8 @@ pub fn configure_layer(surface: &wgpu::Surface<'_>) {
 pub fn set_presents_with_transaction(surface: &wgpu::Surface<'_>, on: bool) {
     with_layer(surface, |layer| layer.setPresentsWithTransaction(on));
 }
+
+/// The local time zone's offset from UTC now, in seconds.
+pub(super) fn utc_offset() -> i32 {
+    objc2_foundation::NSTimeZone::localTimeZone().secondsFromGMT() as i32
+}

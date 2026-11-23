@@ -30,6 +30,7 @@ mod editors;
 mod find;
 mod find_in_files;
 mod git;
+mod history;
 mod hover;
 mod intentions;
 mod keymap_page;
@@ -121,6 +122,9 @@ pub mod workbench_actions {
     pub const GIT_PUSH: Action = Action::new("git.push");
     /// Git ▸ Commit… (⌘K): the Commit tool window, its message focused.
     pub const GIT_COMMIT: Action = Action::new("git.commit");
+    /// File ▸ Local History ▸ Show History, Revert… (D-219).
+    pub const LOCAL_HISTORY: Action = Action::new("localHistory.show");
+    pub const LOCAL_HISTORY_REVERT: Action = Action::new("localHistory.revert");
 }
 use workbench_actions::*;
 
@@ -313,6 +317,12 @@ pub struct Workbench {
     problems: problems::Problems,
     /// The Structure tool window and File Structure popup (D-218).
     structure: structure::Structure,
+    /// Local History (D-219): revisions kept, each editor's saved text as
+    /// last kept, and the revisions popup (a revision, and whether to
+    /// revert to it rather than compare).
+    history: history::History,
+    history_seen: std::collections::HashMap<WidgetId, u64>,
+    history_choices: status::Choices<(history::Revision, bool)>,
     /// The Terminal tool window's sessions (D-129).
     terminal: terminal::Terminal,
     /// The Run tool window, and profiles' run markers with each editor's
@@ -839,6 +849,9 @@ impl Workbench {
             usages_for: None,
             problems,
             structure,
+            history: history::History::default(),
+            history_seen: std::collections::HashMap::new(),
+            history_choices: status::Choices::default(),
             terminal,
             run,
             git,
@@ -1347,6 +1360,67 @@ impl Workbench {
             }
         }
         self.preview_parse = None;
+    }
+
+    /// Local History (D-219): keep each file's text when it's first seen
+    /// and whenever it's saved (any way: ⌘S, autosave, switching apps);
+    /// act on a revision chosen: compare it with the text, or go back to
+    /// it (one undo step).
+    fn run_history(&mut self, tree: &mut WidgetTree) {
+        let docs = self.all_docs();
+        self.history_seen
+            .retain(|e, _| docs.iter().any(|(d, _)| d == e));
+        for (editor, path) in docs {
+            let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+                continue;
+            };
+            let Some(hash) = e.buffer.saved_hash() else {
+                continue;
+            };
+            let label = match self.history_seen.get(&editor) {
+                Some(&h) if h == hash => continue,
+                Some(_) => "Saved",
+                None => "Opened",
+            };
+            self.history_seen.insert(editor, hash);
+            if e.buffer.is_modified() {
+                continue;
+            }
+            let text = e.buffer.text();
+            self.history.record(&path, &text, label);
+        }
+        let Some((rev, revert)) = self.history_choices.chosen(tree) else {
+            return;
+        };
+        let Some(old) = self.history.text(&rev) else {
+            self.notice = Some("That revision's text is gone".into());
+            return;
+        };
+        if revert {
+            let Some(editor) = self
+                .all_docs()
+                .into_iter()
+                .find(|(_, p)| *p == rev.path)
+                .map(|(e, _)| e)
+            else {
+                return;
+            };
+            if let Some(e) = tree.get_mut_quiet::<EditorView>(editor) {
+                let len = e.buffer.len_chars();
+                let caret = e.buffer.caret().min(old.chars().count());
+                e.buffer.apply_edits(vec![(0..len, old)], caret);
+                let f = tree.frame(editor);
+                tree.invalidate(f);
+            }
+            self.notice = Some("Reverted to the revision (⌘Z undoes it)".into());
+        } else {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |t| t.as_secs() as i64);
+            let when = oxide_git::when(rev.time as i64, oxide_ui::local_utc_offset(), now);
+            let path = rev.path.clone();
+            self.open_diff(tree, &path, old, &format!("Local History: {when}"));
+        }
     }
 
     /// Folds per file (D-214): a newly opened editor gets its file's
@@ -2966,6 +3040,9 @@ impl Workbench {
                 self.notice = Some(e);
             }
         }
+        // Local History in the project's state folder (D-219).
+        self.history =
+            history::History::open(state::project_dir(&self.root_dir).map(|d| d.join("history")));
         let Some(ws) = state::Workspace::load(&self.root_dir) else {
             return;
         };
@@ -3400,6 +3477,8 @@ impl Workbench {
             (GIT_ANNOTATE, "Annotate with Git Blame"),
             (GIT_BRANCHES, "Branches…"),
             (GIT_INIT, "Create Git Repository…"),
+            (LOCAL_HISTORY, "Show History"),
+            (LOCAL_HISTORY_REVERT, "Revert to Revision…"),
         ] {
             if registry.title(&action).is_none() {
                 registry.register_owned(action, title.to_string());
@@ -3467,6 +3546,22 @@ impl Workbench {
                 app.items.insert(at + 1, MenuItem::Action(SETTINGS));
             }
             // A Git menu, after Run (D-152).
+            // File › Local History (D-219).
+            if let Some(file) = bar.menus.iter_mut().find(|m| m.title == "File")
+                && !file
+                    .items
+                    .iter()
+                    .any(|i| matches!(i, MenuItem::Submenu(m) if m.title == "Local History"))
+            {
+                file.items.push(MenuItem::Separator);
+                file.items.push(MenuItem::Submenu(oxide_ui::kit::Menu::new(
+                    "Local History",
+                    vec![
+                        MenuItem::Action(LOCAL_HISTORY),
+                        MenuItem::Action(LOCAL_HISTORY_REVERT),
+                    ],
+                )));
+            }
             if !bar.menus.iter().any(|m| m.title == "Git") {
                 let at = bar
                     .menus
@@ -4747,6 +4842,44 @@ impl Workbench {
                 .open(tree, group, seed, *action == actions::REPLACE);
             return true;
         }
+        // Local History (D-219): the active file's revisions, to compare
+        // with or go back to.
+        if *action == LOCAL_HISTORY || *action == LOCAL_HISTORY_REVERT {
+            let Some(d) = self.editors.active() else {
+                return false;
+            };
+            let revert = *action == LOCAL_HISTORY_REVERT;
+            let revs = self.history.revisions(&d.path);
+            if revs.is_empty() {
+                self.notice = Some("No local history for this file yet".into());
+                return true;
+            }
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |t| t.as_secs() as i64);
+            let offset = oxide_ui::local_utc_offset();
+            let rows = revs
+                .into_iter()
+                .map(|r| {
+                    let item = oxide_ui::kit::widgets::PopupItem {
+                        label: oxide_git::when(r.time as i64, offset, now),
+                        detail: r.label.clone(),
+                        ..Default::default()
+                    };
+                    (item, (r, revert))
+                })
+                .collect();
+            let f = tree.frame(d.editor);
+            let anchor = oxide_render::Rect::new(f.x + f.w / 2.0 - 120.0, f.y + 8.0, 240.0, 0.0);
+            self.history_choices.show_items(
+                tree,
+                anchor,
+                rows,
+                Some(0),
+                oxide_ui::kit::Placement::Below,
+            );
+            return true;
+        }
         // File Structure (⌘F12, D-218): the active file's symbols.
         if *action == actions::FILE_STRUCTURE {
             let Some(d) = self.editors.active() else {
@@ -5124,6 +5257,8 @@ impl WindowDelegate for Workbench {
                     .is_some_and(|s| s.phase == debug::Phase::Running))
             || self.find_tool_window(action).is_some()
             || (*action == actions::FILE_STRUCTURE && self.editors.active().is_some())
+            || ((*action == LOCAL_HISTORY || *action == LOCAL_HISTORY_REVERT)
+                && self.editors.active().is_some())
             || (*action == actions::CANCEL && self.structure.popup_open())
             || self.profile_actions.iter().any(|(a, _, _)| a == action)
             || [
@@ -5255,6 +5390,7 @@ impl WindowDelegate for Workbench {
             g.sync_modified(tree);
         }
         self.remember_folds(tree);
+        self.run_history(tree);
         // File structure (D-218): the tool window follows the active file;
         // a symbol chosen in the popup is gone to.
         {

@@ -62,23 +62,31 @@ impl Commit {
     /// `Today 14:02`, `Yesterday 09:30`, else `22/11/2026` (`now` is the
     /// current time, seconds since the epoch).
     pub fn when(&self, now: i64) -> String {
-        let local = self.time + self.offset as i64;
-        let (day, secs) = (local.div_euclid(86_400), local.rem_euclid(86_400));
-        let today = (now + self.offset as i64).div_euclid(86_400);
-        let hm = format!("{:02}:{:02}", secs / 3600, secs % 3600 / 60);
-        if day == today {
-            format!("Today {hm}")
-        } else if day == today - 1 {
-            format!("Yesterday {hm}")
-        } else {
-            self.date()
-        }
+        when(self.time, self.offset, now)
     }
 
     /// The day, `22/11/2026`, in the author's time zone.
     pub fn date(&self) -> String {
         let local = self.time + self.offset as i64;
         let (y, m, d) = civil(local.div_euclid(86_400));
+        format!("{d:02}/{m:02}/{y}")
+    }
+}
+
+/// When `time` (seconds since the epoch) was, as IntelliJ shows it in a
+/// zone `offset` seconds from UTC: `Today 14:02`, `Yesterday 09:30`, else
+/// `22/11/2026` (`now`: the current time). Also Local History's (D-219).
+pub fn when(time: i64, offset: i32, now: i64) -> String {
+    let local = time + offset as i64;
+    let (day, secs) = (local.div_euclid(86_400), local.rem_euclid(86_400));
+    let today = (now + offset as i64).div_euclid(86_400);
+    let hm = format!("{:02}:{:02}", secs / 3600, secs % 3600 / 60);
+    if day == today {
+        format!("Today {hm}")
+    } else if day == today - 1 {
+        format!("Yesterday {hm}")
+    } else {
+        let (y, m, d) = civil(day);
         format!("{d:02}/{m:02}/{y}")
     }
 }

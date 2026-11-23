@@ -2757,6 +2757,13 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Not yet:** filtering the popup's tree as you type (speed search jumps to matches, as the project tree's does); sorting and the tool window's toolbar (sort alphabetically, show fields, autoscroll options); inherited members.
 - **Verified:** a `TreeView` test (selecting a node expands its parent; Enter opens a node with children through `on_open_node`); snapshots of the popup and the tool window on `oxide-index/src/index.rs`, and of navigating with the popup (three rows down, Enter: the caret at `const DEAD`, the popup closed); fmt, clippy, all tests, the three verifiers.
 
+### D-219 · Local History (user)
+- **What (Chris: "do 1-3", the third):** IntelliJ's Local History: File ▸ Local History ▸ Show History (compare a revision with the file, in the diff viewer) and Revert to Revision… (the editor's text replaced by it, one undo step). A popup lists the active file's revisions, newest first: when (as the Git log shows it, in local time) and why (`Opened`, `Saved`).
+- **When a revision is kept:** when a file's editor first sees its saved text, and whenever it's saved, however (⌘S, autosave on switching apps, closing a tab, quitting): the workbench watches each editor's saved hash each frame. A text equal to the file's last revision isn't kept again; texts over 4 MB aren't kept. Changes made outside OxIDE are kept when an editor reloads them (its saved hash changes), not otherwise; IntelliJ's labels, external-change events and directory history are not done.
+- **Stored:** in the project's state folder: `history/log.jsonl` (a JSON line per revision: path, time, hash, label; appended) and `history/blobs/` (each distinct text once, named by its hash). Revisions older than five days (IntelliJ's default is five working days) go when the project opens, with the texts nothing else uses. Own design, not IntelliJ's storage. Without a state folder (headless snapshots) it's kept in memory.
+- **Local time:** `oxide_ui::local_utc_offset()` (macOS: `NSTimeZone`); elsewhere UTC for now. `oxide_git::when` (the Git log's "Today 14:02") is now a free function so history uses it too.
+- **Verified:** a test of the store (the same text kept once, newest first, reopened, an old revision and its text dropped, in memory); snapshots in a temporary copy with its own state folder: typing and saving twice gives Opened, Saved, Saved; Show History on the oldest opens the diff (`Local History: Today 18:14` against the file); Revert to Revision on it restores the text with a notice; fmt, clippy, all tests, the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

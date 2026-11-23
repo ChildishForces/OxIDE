@@ -463,6 +463,10 @@ The language server's semantic tokens are painted over the grammar's colours (`s
 - Documents without a grammar still get a `LineStyles`, so semantic tokens alone colour them.
 - **Styles** (D-079): `syntax_theme` maps captures to a `Highlight` (colour or none, bold, italic, underline, strikethrough). Layers merge with `Highlight::over`: a colourless style keeps the colour below. Semantic tokens always set a colour, and LSP's `deprecated` modifier adds a strikethrough. IntelliJ's conventions: statics in italics (`constant.static`), mutable bindings underlined (`variable.mutable`), deprecated items struck through.
 
+## Local History (D-219)
+
+`history.rs` keeps each file's text when an editor first sees it and whenever it's saved (any way), unless it's the same as the last revision, in the project's state folder (`history/log.jsonl` plus `history/blobs/`, a text once per hash; in memory without a state folder). Revisions older than five days go when the project opens. `run_history` (each frame) compares each editor's saved hash with the last one it saw. File ▸ Local History ▸ Show History lists the active file's revisions (a `status::Choices` popup) and opens the chosen one in the diff viewer; Revert to Revision… replaces the editor's text with it as one undo step.
+
 ## Saving
 
 As in IntelliJ, nothing asks to be saved and nothing is lost. The workbench saves modified files when a tab closes, when the window loses focus (switching apps) and when the app quits (`WindowDelegate::window_focus_changed`, `will_exit`). ⌘S saves all.

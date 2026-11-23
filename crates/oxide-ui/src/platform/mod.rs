@@ -22,6 +22,19 @@ pub fn open_url(url: &str) -> bool {
     r.is_ok()
 }
 
+/// The local time zone's offset from UTC now, in seconds (for showing
+/// times, D-219). UTC where the platform isn't asked yet.
+pub fn local_utc_offset() -> i32 {
+    #[cfg(target_os = "macos")]
+    {
+        macos::utc_offset()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        0
+    }
+}
+
 /// No-ops elsewhere.
 #[cfg(not(target_os = "macos"))]
 mod other {
