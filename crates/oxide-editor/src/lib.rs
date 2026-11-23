@@ -174,10 +174,14 @@ pub trait Scopes {
 /// The gutter after the line numbers: room for an icon (a run marker,
 /// D-142) 4 px clear of the number, as IntelliJ's icon column.
 const NUMBER_RIGHT: f32 = 22.0;
-/// Rendered doc comments' text and code blocks' background (IntelliJ's
-/// rendered docs: the popup's text colour; D-215).
-const DOC_TEXT: Color = Color::hex(0xbcbec4);
+/// Rendered doc comments (D-215, D-216), as RustRover's: text in the
+/// muted green of doc comments, a guide bar at their left, code blocks on
+/// a darker background.
+const DOC_TEXT: Color = Color::hex(0x6f9a7c);
+const DOC_GUIDE: Color = Color::hex(0x3f5f8f);
 const DOC_CODE_BG: Color = Color::hex(0x2b2d30);
+/// The popup's prose colour, which rendered rows take as doc text.
+const POPUP_PROSE: Color = Color::hex(0xbcbec4);
 
 /// Renders of doc comments' Markdown by (its hash, columns).
 type DocRenders = HashMap<(u64, usize), std::rc::Rc<Vec<DocRow>>>;
@@ -717,7 +721,7 @@ impl EditorView {
                 use std::hash::{Hash, Hasher};
                 let mut h = std::collections::hash_map::DefaultHasher::new();
                 md.hash(&mut h);
-                let key = (h.finish(), cols.saturating_sub(indent));
+                let key = (h.finish(), cols.saturating_sub(indent + 2));
                 let rows = self
                     .doc_renders
                     .borrow_mut()
@@ -896,11 +900,15 @@ impl EditorView {
             }
             return true;
         }
-        // Past the end of a collapsed line's text: its placeholder.
-        let end = self.char_rect(
-            self.buffer
-                .line_col_to_char(line, self.buffer.line_len(line)),
-        );
+        // On a collapsed line's placeholder: from its opening delimiter
+        // (in the chip, D-216), else past the line's end.
+        let text = self.buffer.line(line);
+        let head = text.trim_end();
+        let col = match head.chars().last() {
+            Some('{' | '(' | '[') => head.chars().count() - 1,
+            _ => self.buffer.line_len(line),
+        };
+        let end = self.char_rect(self.buffer.line_col_to_char(line, col));
         pos.0 >= end.x && self.collapsed().iter().any(|f| f.1 == line) && self.expand(line)
     }
 
@@ -2130,9 +2138,20 @@ impl EditorView {
                 ));
             }
             DocRowKind::Text | DocRowKind::Code => {
+                let spans: Vec<(Range<usize>, SpanStyle)> = r
+                    .spans
+                    .iter()
+                    .map(|(range, st)| {
+                        let mut st = *st;
+                        if st.color == POPUP_PROSE {
+                            st.color = DOC_TEXT;
+                        }
+                        (range.clone(), st)
+                    })
+                    .collect();
                 let shaped = cx
                     .text
-                    .shape_line_styled(&r.text, &r.spans, DOC_TEXT, &self.style, s);
+                    .shape_line_styled(&r.text, &spans, DOC_TEXT, &self.style, s);
                 if r.kind == DocRowKind::Code {
                     cx.scene.quad(Quad::fill(
                         Rect::new(x - 4.0, y, shaped.width / s + 8.0, self.line_h),
@@ -3427,8 +3446,16 @@ impl Widget for EditorView {
         for &(row, line, sub) in &shown {
             let y = bounds.y + row as f32 * self.line_h - self.scroll_y;
             if let Some(d) = docs.get(&line) {
+                // A guide bar where the comment starts, the text after it.
+                let bar = text_x + d.indent as f32 * self.char_w;
+                cx.scene.push_clip(text_clip);
+                cx.scene.quad(Quad::fill(
+                    Rect::new((bar * s).round() / s, y, 2.0, self.line_h),
+                    DOC_GUIDE,
+                ));
+                cx.scene.pop_clip();
                 if let Some(r) = d.rows.get(sub) {
-                    let x = text_x + d.indent as f32 * self.char_w;
+                    let x = bar + 2.0 * self.char_w;
                     self.draw_doc_row(cx, r, x, y, text_clip);
                 }
                 if sub == 0 && self.gutter {
@@ -3684,32 +3711,62 @@ impl Widget for EditorView {
                     .rounded(3.0),
                 );
             }
-            cx.text.paint_line(cx.scene, &shaped, (text_x, y));
-            // A collapsed fold's placeholder after its first line: `…` on
-            // a hint's background, then its last line (`}`), as IntelliJ's
-            // `{...}` (D-212). A click there opens it.
-            if let Some(&last) = collapsed_at.get(&line) {
-                let x0 = text_x + shaped.width / s + 2.0;
-                let dots = cx
-                    .text
-                    .shape_line("…", &[], inlay::HINT_TEXT, &self.style, s);
-                let w = dots.width / s + 8.0;
-                cx.scene.quad(
-                    Quad::fill(Rect::new(x0, y + 2.0, w, self.line_h - 4.0), inlay::HINT_BG)
-                        .rounded(3.0),
-                );
-                cx.text.paint_line(cx.scene, &dots, (x0 + 4.0, y));
+            // A collapsed fold (D-212, D-216): its first line up to its
+            // opening delimiter, then one chip holding the delimiters and
+            // three dots, as RustRover's `{...}`. A click there opens it.
+            let fold = collapsed_at.get(&line).map(|&last| {
+                let text = self.buffer.line(line);
+                let head = text.trim_end();
+                // The opening delimiter ending the line goes in the chip.
+                let open = head
+                    .chars()
+                    .last()
+                    .filter(|c| matches!(c, '{' | '(' | '['))
+                    .map(|c| (head.len() - c.len_utf8(), c));
                 let close = self.buffer.line(last);
                 let close = close.trim();
-                // A closing delimiter (`}`, `*/`), not a folded run's last
-                // comment or import (D-214).
-                if !close.is_empty() && !close.chars().any(char::is_alphanumeric) {
-                    let spans = (self.highlight)(close);
-                    let t = cx
-                        .text
-                        .shape_line(close, &spans, theme::TEXT, &self.style, s);
-                    cx.text.paint_line(cx.scene, &t, (x0 + w + 2.0, y));
+                // The last line, if it's only a closing delimiter (`}`,
+                // `});`, `*/`), not a folded run's last comment or import.
+                let close = (!close.is_empty() && !close.chars().any(char::is_alphanumeric))
+                    .then(|| close.to_string());
+                (open, close)
+            });
+            match &fold {
+                Some((Some((byte, _)), _)) => {
+                    let cut = text_x + shaped.x_for_byte(tp(*byte)) / s;
+                    cx.scene.push_clip(Rect::new(
+                        text_clip.x,
+                        y,
+                        (cut - text_clip.x).max(0.0),
+                        self.line_h,
+                    ));
+                    cx.text.paint_line(cx.scene, &shaped, (text_x, y));
+                    cx.scene.pop_clip();
                 }
+                _ => cx.text.paint_line(cx.scene, &shaped, (text_x, y)),
+            }
+            if let Some((open, close)) = fold {
+                let x0 = match open {
+                    Some((byte, _)) => text_x + shaped.x_for_byte(tp(byte)) / s,
+                    None => text_x + shaped.width / s + 4.0,
+                };
+                let label = format!(
+                    "{}...{}",
+                    open.map(|(_, c)| c.to_string()).unwrap_or_default(),
+                    close.unwrap_or_default()
+                );
+                let chip = cx
+                    .text
+                    .shape_line(&label, &[], inlay::HINT_TEXT, &self.style, s);
+                let w = chip.width / s + 6.0;
+                cx.scene.quad(
+                    Quad::fill(
+                        Rect::new(x0 - 1.0, y + 2.0, w, self.line_h - 4.0),
+                        inlay::HINT_BG,
+                    )
+                    .rounded(3.0),
+                );
+                cx.text.paint_line(cx.scene, &chip, (x0 + 2.0, y));
             }
             // Debug values at the end of the line (D-167).
             if let Some((_, v)) = self.debug_values.iter().find(|(l, _)| *l == line) {

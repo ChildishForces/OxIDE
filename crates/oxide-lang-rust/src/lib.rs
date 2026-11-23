@@ -270,6 +270,7 @@ fn rust_grammar() -> Result<oxide_syntax::Grammar, String> {
             .with_scopes(RUST_SCOPES)
             .with_folds(&["block_comment"], &["use_declaration", "line_comment"])
             .with_doc_comments(&["///", "//!"])
+            .with_doc_block_comments(&[("/**", "*/"), ("/*!", "*/")])
             .with_symbols(RUST_SYMBOLS),
     )
 }

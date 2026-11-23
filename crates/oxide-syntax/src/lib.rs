@@ -60,8 +60,10 @@ pub struct Grammar {
     /// (line comments, imports).
     fold_kinds: Vec<&'static str>,
     fold_runs: Vec<&'static str>,
-    /// Line prefixes of doc comments (`///`), rendered in place (D-215).
+    /// Line prefixes of doc comments (`///`), rendered in place (D-215),
+    /// and block doc comments' delimiters (`/**`, `*/`; D-216).
     doc_prefixes: Vec<&'static str>,
+    doc_blocks: Vec<(&'static str, &'static str)>,
     /// Node kinds that are symbols for breadcrumbs (D-143), each with a
     /// suffix for its label (e.g. `()` after a function's name).
     symbol_kinds: Vec<(&'static str, &'static str)>,
@@ -81,6 +83,7 @@ impl Grammar {
             fold_kinds: Vec::new(),
             fold_runs: Vec::new(),
             doc_prefixes: Vec::new(),
+            doc_blocks: Vec::new(),
             symbol_kinds: Vec::new(),
         })
     }
@@ -108,6 +111,59 @@ impl Grammar {
         self
     }
 
+    /// Block doc comments' opening and closing delimiters (`/**`, `*/`),
+    /// rendered in place too (D-216). An opener followed by its own last
+    /// character (`/***`) or straight by its closer (`/**/`) isn't one.
+    pub fn with_doc_block_comments(mut self, delimiters: &[(&'static str, &'static str)]) -> Self {
+        self.doc_blocks = delimiters.to_vec();
+        self
+    }
+
+    /// The block doc comment starting on line `l` (its first line opens
+    /// it): (last line, its Markdown).
+    fn doc_block_at(&self, rope: &Rope, l: usize) -> Option<(usize, String)> {
+        let first = rope.line(l).to_string();
+        let t = first.trim_start();
+        let (open, close) = self.doc_blocks.iter().find(|(o, c)| {
+            t.strip_prefix(o).is_some_and(|rest| {
+                !rest.starts_with(o.chars().last().unwrap_or(' ')) && !rest.starts_with(c)
+            })
+        })?;
+        let n = rope.len_lines();
+        let mut md = String::new();
+        let mut text = t[open.len()..].to_string();
+        let start = l;
+        let mut l = l;
+        loop {
+            let (body, done) = match text.find(close) {
+                Some(i) => (text[..i].to_string(), true),
+                None => (text.clone(), false),
+            };
+            let body = body.trim_end_matches(['\n', '\r']);
+            // A middle line's leading `*` (and a space) isn't text.
+            let body = body.trim_start();
+            let body = body
+                .strip_prefix('*')
+                .map_or(body, |b| b.strip_prefix(' ').unwrap_or(b));
+            if !(md.is_empty() && body.trim().is_empty()) {
+                md.push_str(body.trim_end());
+                md.push('\n');
+            }
+            if done {
+                while md.ends_with("\n\n") {
+                    md.pop();
+                }
+                return Some((l, md));
+            }
+            l += 1;
+            // Unclosed (or absurdly long): not a doc comment to render.
+            if l >= n || l - start > 5000 {
+                return None;
+            }
+            text = rope.line(l).to_string();
+        }
+    }
+
     /// A line's doc comment text (after its prefix and one space), if it's
     /// a doc comment line.
     fn doc_line<'a>(&self, line: &'a str) -> Option<&'a str> {
@@ -126,7 +182,7 @@ impl Grammar {
     /// as (first line, last line, their Markdown), in order (D-215).
     pub fn doc_blocks_in(&self, rope: &Rope, lines: Range<usize>) -> Vec<(usize, usize, String)> {
         let n = rope.len_lines();
-        if self.doc_prefixes.is_empty() || lines.start >= n {
+        if (self.doc_prefixes.is_empty() && self.doc_blocks.is_empty()) || lines.start >= n {
             return Vec::new();
         }
         let is_doc = |l: usize| l < n && self.doc_line(&rope.line(l).to_string()).is_some();
@@ -136,7 +192,23 @@ impl Grammar {
         while l > 0 && is_doc(l) && is_doc(l - 1) && lines.start - l < 2000 {
             l -= 1;
         }
+        if !self.doc_blocks.is_empty() {
+            for k in (lines.start.saturating_sub(200)..lines.start).rev() {
+                if let Some((last, md)) = self.doc_block_at(rope, k) {
+                    if last >= lines.start {
+                        out.push((k, last, md));
+                        l = l.max(last + 1);
+                    }
+                    break;
+                }
+            }
+        }
         while l < lines.end.min(n) {
+            if let Some((last, md)) = self.doc_block_at(rope, l) {
+                out.push((l, last, md));
+                l = last + 1;
+                continue;
+            }
             if !is_doc(l) {
                 l += 1;
                 continue;

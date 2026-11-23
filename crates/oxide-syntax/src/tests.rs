@@ -632,3 +632,25 @@ fn folds_from_bodies_and_runs_of_comments_and_imports() {
         "the imports, two comments (not the one alone after a blank line), the block comment, fn f from its `{{`"
     );
 }
+
+#[test]
+fn doc_comments_by_line_prefix_and_block() {
+    let g = Arc::try_unwrap(rust())
+        .ok()
+        .unwrap()
+        .with_doc_comments(&["///", "//!"])
+        .with_doc_block_comments(&[("/**", "*/"), ("/*!", "*/")]);
+    let src = "/// One.\n/// Two.\n//// not docs\nfn a() {}\n/**\n * A **route**.\n *\n * More.\n */\nfn b() {}\n/** Short. */\n/***/\n";
+    let rope = Rope::from_str(src);
+    let blocks = g.doc_blocks_in(&rope, 0..rope.len_lines());
+    assert_eq!(
+        blocks,
+        [
+            (0, 1, "One.\nTwo.\n".to_string()),
+            (4, 8, "A **route**.\n\nMore.\n".to_string()),
+            (10, 10, "Short.\n".to_string()),
+        ]
+    );
+    // From inside a block: the whole of it.
+    assert_eq!(g.doc_blocks_in(&rope, 6..7)[0].0, 4);
+}
