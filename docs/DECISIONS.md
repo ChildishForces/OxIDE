@@ -2940,6 +2940,12 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **How:** no new primitive. A fillet is the square just outside the corner minus a quarter disc: drawn as a quad shaped as a circle of twice the radius, centred on the fillet's arc, with a transparent fill and a border as wide as the radius (so the border's inner edge is the arc), clipped to that square (`selection_fillets`). The quad shader clips on pixel centres, so the selection rows' left and right edges are now rounded to device pixels, and the fillets meet them with no seam; the selection colours are opaque.
 - **Verified:** a test of the fillets (a short row between longer ones: one above and one below its end; a row starting right of the one above: one before its start, and one narrowed where the neighbour runs on only 2 px; none when flush or not touching); the D-245 editor-spike steps, 0 differing pixels; a snapshot with empty-line stubs between longer lines; fmt, clippy, all tests, the three verifiers.
 
+### D-247 · The editor's selection is grey without the focus (user)
+- **What (Chris, a screenshot of RustRover with its window in the background):** when the window isn't focused, the editor's selection is RustRover's grey, `#4c4f56` (sampled from the screenshot's selected rows; its editor background is `#191a1c`), not the dark blue `SELECTION_INACTIVE` (`#0d293e`) the editor shared with lists and fields.
+- **Also while the editor itself isn't focused** (another widget in a focused window): the editor already used one inactive colour for both cases, and the screenshot doesn't tell them apart (its focus may be in the terminal), so both are grey. Easy to split if Chris wants blue there.
+- **How:** `theme::EDITOR_SELECTION_INACTIVE`, used only by the editor; lists, text and search fields keep `SELECTION_INACTIVE`. Repainting is unchanged: a window focus change already repaints the focused widget, and losing the widget focus repaints the selection's lines.
+- **Verified:** a snapshot with the focus moved to the project tree after selecting (grey, rounded as D-245/D-246); fmt, clippy, all tests, the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

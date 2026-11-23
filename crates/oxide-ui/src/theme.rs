@@ -129,6 +129,9 @@ pub const TYPE: Color = Color::hex(0x769aa5);
 pub const SELECTION: Color = Color::hex(0x2f65ca);
 /// Selection without keyboard focus.
 pub const SELECTION_INACTIVE: Color = Color::hex(0x0d293e);
+/// The editor's selection while it or its window doesn't have the focus:
+/// RustRover's grey (D-247).
+pub const EDITOR_SELECTION_INACTIVE: Color = Color::hex(0x4c4f56);
 /// Speed-search match background.
 pub const SEARCH_MATCH: Color = Color::hex(0x32593d);
 pub const SEARCH_NO_MATCH: Color = Color::hex(0x743a3a);

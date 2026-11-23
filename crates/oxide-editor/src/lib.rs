@@ -4153,7 +4153,7 @@ impl Widget for EditorView {
                 let color = if focused {
                     theme::SELECTION
                 } else {
-                    theme::SELECTION_INACTIVE
+                    theme::EDITOR_SELECTION_INACTIVE
                 };
                 let r = Rect::new(x0, y, x1 - x0, self.line_h);
                 fill_selection(
