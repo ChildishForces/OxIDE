@@ -99,6 +99,8 @@ pub mod actions {
     pub const CLONE_CARET_ABOVE: Action = Action::new("editor.cloneCaretAbove");
     pub const CLONE_CARET_BELOW: Action = Action::new("editor.cloneCaretBelow");
     pub const COLUMN_MODE: Action = Action::new("editor.toggleColumnMode");
+    /// Soft wrap in this editor (D-217), IntelliJ's EditorToggleUseSoftWraps.
+    pub const TOGGLE_SOFT_WRAP: Action = Action::new("editor.toggleSoftWrap");
     // Folding (D-212), IntelliJ's ExpandRegion, CollapseRegion,
     // ExpandAllRegions, CollapseAllRegions.
     pub const EXPAND_REGION: Action = Action::new("editor.expandRegion");
@@ -569,6 +571,7 @@ impl ActionRegistry {
             (CLONE_CARET_ABOVE, "Clone Caret Above"),
             (CLONE_CARET_BELOW, "Clone Caret Below"),
             (COLUMN_MODE, "Column Selection Mode"),
+            (TOGGLE_SOFT_WRAP, "Soft-Wrap"),
             (EXPAND_REGION, "Expand"),
             (COLLAPSE_REGION, "Collapse"),
             (EXPAND_ALL_REGIONS, "Expand All"),

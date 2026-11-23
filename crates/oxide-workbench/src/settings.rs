@@ -528,6 +528,13 @@ pub fn platform() -> Vec<SettingDef> {
             10,
         ),
         SettingDef::bool("editor.caret_blink", "Caret blinks", "Editor/General", true),
+        SettingDef::text(
+            "editor.soft_wrap_files",
+            "Soft-wrap these files",
+            "Editor/General",
+            "*.md; *.txt; *.rst; *.adoc",
+        )
+        .help("Name patterns (`*.md`), separated by `;`. View ▸ Soft-Wrap turns it on or off in one editor."),
         SettingDef::bool(
             "editor.inlay_hints",
             "Show inlay hints",

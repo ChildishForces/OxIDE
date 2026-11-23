@@ -1358,6 +1358,11 @@ impl Workbench {
                     if let Some(f) = self.fold_memory.get(&path) {
                         e.restore_folds(f.clone());
                     }
+                    // Soft wrap for the files the setting names (D-217).
+                    let patterns = self.settings.text("editor.soft_wrap_files");
+                    if name_matches(&path, &patterns) {
+                        e.set_soft_wrap(true);
+                    }
                     self.fold_seen.insert(editor, e.fold_generation());
                 }
                 Some(&g) if g != e.fold_generation() => {
@@ -5359,6 +5364,26 @@ type FoundRunnables = (WidgetId, u64, Vec<language::Runnable>);
 /// Files with fewer lines find their runnables on the UI thread, on the
 /// frame after an edit (about 0.2 ms); bigger ones on a worker (D-205).
 const RUNNABLES_HERE_LINES: usize = 2_000;
+
+/// Whether `path`'s name matches one of `patterns` (`*.md; README`,
+/// separated by `;` or `,`): `*` stands for anything.
+fn name_matches(path: &Path, patterns: &str) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    patterns
+        .split([';', ','])
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .any(|p| match p.split_once('*') {
+            Some((head, tail)) => {
+                name.len() >= head.len() + tail.len()
+                    && name.starts_with(head)
+                    && name.ends_with(tail)
+            }
+            None => name == p,
+        })
+}
 
 /// Times the steps of a frame's work for `OXIDE_TRACE_STALLS`: a step
 /// over 2 ms is reported by name.

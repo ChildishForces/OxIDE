@@ -230,6 +230,9 @@ struct ViewState {
     extra: Vec<((usize, usize), (usize, usize))>,
     /// Carets past their lines' ends stand at this column (D-213).
     virtual_col: Option<usize>,
+    /// Rows the text takes (soft wrap can change them without a line
+    /// count change, D-217).
+    rows: usize,
 }
 
 pub struct EditorView {
@@ -302,6 +305,11 @@ pub struct EditorView {
     doc_link_clicks: Vec<String>,
     /// Where links were drawn in rendered doc comments (for clicks).
     doc_link_boxes: Vec<(Rect, String)>,
+    /// Soft wrap (D-217): on or off, and its breaks for the current text
+    /// and width (bumping `wrap_generation` when they change).
+    soft_wrap: bool,
+    wrap: Option<std::rc::Rc<oxide_text::WrapMap>>,
+    wrap_generation: u64,
     /// Remembered folds waiting for the text's blocks, and how many draws
     /// they've waited.
     pending_folds: Vec<(usize, usize)>,
@@ -432,7 +440,11 @@ impl EditorView {
     /// Lines hidden in collapsed folds (D-212), worked out again when the
     /// text or the folds change.
     fn folded(&self) -> std::cell::Ref<'_, oxide_text::Folded> {
-        let key = (self.buffer.version(), self.fold_generation, self.doc_cols());
+        let key = (
+            self.buffer.version(),
+            self.fold_generation + (self.wrap_generation << 32),
+            self.doc_cols(),
+        );
         if self.folded_cache.borrow().0 != key {
             let mut regions: Vec<oxide_text::Region> = self
                 .folds
@@ -459,7 +471,20 @@ impl EditorView {
                     opaque: true,
                 });
             }
-            *self.folded_cache.borrow_mut() = (key, oxide_text::Folded::from_regions(regions));
+            // Soft wrap: a line's later rows (D-217).
+            if let Some(w) = &self.wrap {
+                regions.extend(w.wrapped().map(|(line, extra)| oxide_text::Region {
+                    line,
+                    hide: 0,
+                    extra,
+                    opaque: false,
+                }));
+            }
+            let mut folded = oxide_text::Folded::from_regions(regions);
+            if let Some(w) = &self.wrap {
+                folded = folded.with_wrap(w.clone());
+            }
+            *self.folded_cache.borrow_mut() = (key, folded);
         }
         std::cell::Ref::map(self.folded_cache.borrow(), |(_, f)| f)
     }
@@ -668,6 +693,96 @@ impl EditorView {
             self.unrender_doc(*m);
         }
         !inside.is_empty() || !docs.is_empty()
+    }
+
+    // ── Soft wrap (D-217) ───────────────────────────────────────────────
+
+    /// Wrap long lines at the editor's width (View ▸ Soft-Wrap).
+    pub fn set_soft_wrap(&mut self, on: bool) {
+        if self.soft_wrap != on {
+            self.soft_wrap = on;
+            self.scroll_x = 0.0;
+            self.sync_wrap();
+        }
+    }
+
+    pub fn soft_wrap(&self) -> bool {
+        self.soft_wrap
+    }
+
+    /// Columns soft wrap breaks lines at: the text's width.
+    fn wrap_cols(&self) -> usize {
+        if self.char_w <= 0.0 {
+            return 80;
+        }
+        (((self.text_viewport_width() - self.char_w) / self.char_w) as usize).max(20)
+    }
+
+    /// Bring the breaks up to date: all of them for a new width (only lines
+    /// longer than it are looked at), else the lines edits touched since.
+    fn sync_wrap(&mut self) {
+        if !self.soft_wrap {
+            if self.wrap.take().is_some() {
+                self.wrap_generation += 1;
+            }
+            return;
+        }
+        let cols = self.wrap_cols();
+        let tab = self.buffer.format().indent.width.max(1);
+        let dirty = self.buffer.take_wrap_dirty();
+        let n = self.buffer.line_count();
+        match &mut self.wrap {
+            Some(w) if w.cols == cols => {
+                let Some(d) = dirty else {
+                    return;
+                };
+                let len = self.buffer.len_chars();
+                let a = self.buffer.char_to_line_col(d.start.min(len)).0;
+                let b = self.buffer.char_to_line_col(d.end.min(len)).0;
+                let delta = n as isize - w.line_count() as isize;
+                let old_end = ((b + 1) as isize - delta).max(a as isize) as usize;
+                let buffer = &self.buffer;
+                std::rc::Rc::make_mut(w).replace(
+                    a..old_end,
+                    a..b + 1,
+                    |i| buffer.line_len(i) > cols,
+                    |i| buffer.line(i),
+                    tab,
+                );
+            }
+            _ => {
+                let long: Vec<bool> = self
+                    .buffer
+                    .with_line_lengths(|lens| lens.iter().map(|&l| l as usize > cols).collect());
+                let buffer = &self.buffer;
+                self.wrap = Some(std::rc::Rc::new(oxide_text::WrapMap::new(
+                    cols,
+                    n,
+                    |i| long.get(i).copied().unwrap_or(false),
+                    |i| buffer.line(i),
+                    tab,
+                )));
+            }
+        }
+        self.wrap_generation += 1;
+    }
+
+    /// Row `sub` of a wrapped line: its first and end char columns, its
+    /// indent (columns) and whether it's the line's last row.
+    fn wrap_segment(&self, line: usize, sub: usize) -> Option<(usize, usize, usize, bool)> {
+        let w = self.wrap.as_ref()?;
+        let breaks = w.breaks(line);
+        if breaks.is_empty() {
+            return None;
+        }
+        let (start, end) = w.segment(line, sub, self.buffer.line_len(line));
+        let indent = if sub > 0 { w.indent(line) } else { 0 };
+        Some((start, end, indent, sub == breaks.len()))
+    }
+
+    /// The row of `line` (0 its first) char column `col` is on, wrapped.
+    fn wrap_sub(&self, line: usize, col: usize) -> usize {
+        self.wrap.as_ref().map_or(0, |w| w.sub_of(line, col))
     }
 
     // ── Rendered doc comments (D-215) ────────────────────────────────
@@ -1351,6 +1466,9 @@ impl EditorView {
             fold_ranges: Vec::new(),
             pending_folds: Vec::new(),
             pending_tries: 0,
+            soft_wrap: false,
+            wrap: None,
+            wrap_generation: 0,
             rendered: Vec::new(),
             doc_renders: Default::default(),
             doc_styler: None,
@@ -1587,10 +1705,18 @@ impl EditorView {
     /// anchors at the start of the word, so it doesn't move while typing).
     /// Uses the monospace cell width, which is exact for ASCII.
     pub fn char_rect(&self, at: usize) -> Rect {
-        let (line, col) = self.buffer.char_to_line_col(at);
-        let col = self.display_col(line, col);
-        let x = self.text_x() + col as f32 * self.char_w;
-        let y = self.bounds.y + self.row_of(line) as f32 * self.line_h - self.scroll_y;
+        let (line, col_char) = self.buffer.char_to_line_col(at);
+        let col = self.display_col(line, col_char);
+        // Wrapped (D-217): on its row, from that row's start.
+        let (sub, x) = match self.wrap_segment(line, self.wrap_sub(line, col_char)) {
+            Some((start, _, indent, _)) => (
+                self.wrap_sub(line, col_char),
+                (indent + col).saturating_sub(self.display_col(line, start)),
+            ),
+            None => (0, col),
+        };
+        let x = self.text_x() + x as f32 * self.char_w;
+        let y = self.bounds.y + (self.row_of(line) + sub) as f32 * self.line_h - self.scroll_y;
         Rect::new(x, y, self.char_w, self.line_h)
     }
 
@@ -1850,6 +1976,10 @@ impl EditorView {
     /// Horizontal scrolling only exists when the longest line overflows the
     /// viewport, and stops a little past its end (D-039).
     fn max_scroll_x(&self) -> f32 {
+        // Soft wrap: nothing goes past the right edge (D-217).
+        if self.soft_wrap {
+            return 0.0;
+        }
         let widest = (self.buffer.longest_line_chars() + self.inlay_extra) as f32 * self.char_w;
         (widest + 2.0 * self.char_w - self.text_viewport_width()).max(0.0)
     }
@@ -1867,7 +1997,9 @@ impl EditorView {
     fn row_rect(&self, line: usize) -> Rect {
         let b = self.bounds;
         let y = b.y + self.row_of(line) as f32 * self.line_h - self.scroll_y;
-        Rect::new(b.x, y, b.w - self.right_w(), self.line_h).intersect(&b)
+        // All its rows, wrapped (D-217).
+        let rows = 1 + self.wrap.as_ref().map_or(0, |w| w.breaks(line).len());
+        Rect::new(b.x, y, b.w - self.right_w(), rows as f32 * self.line_h).intersect(&b)
     }
 
     /// Gutter + text, excluding the scrollbar track.
@@ -2299,6 +2431,7 @@ impl EditorView {
             stops: self.snippet_stops(),
             h_bar: self.h_bar_row(),
             virtual_col: self.buffer.virtual_col(),
+            rows: self.row_count(),
             extra: if self.buffer.has_extra_carets() {
                 self.buffer
                     .selections()
@@ -2675,6 +2808,14 @@ impl EditorView {
             return;
         }
         let delta = after.line_count as isize - before.line_count as isize;
+        // A line now takes more or fewer rows (soft wrap): the rows below
+        // move (D-217).
+        let row_delta = after.rows as isize - before.rows as isize;
+        if row_delta != delta {
+            let from = edited_line.min(after.caret_line);
+            cx.set_needs_display_in(self.rows_from(from));
+            cx.set_needs_display_in(self.track_rect());
+        }
         if delta != 0 {
             let changed = dirty
                 .as_ref()
@@ -2722,7 +2863,12 @@ impl EditorView {
                 && changed >= before.caret_line.min(after.caret_line);
             // (One caret only: several edit in several places.)
             let single = before.extra.is_empty() && after.extra.is_empty();
-            if delta.abs() == 1 && near && single && after.scroll == before.scroll {
+            if delta.abs() == 1
+                && row_delta == delta
+                && near
+                && single
+                && after.scroll == before.scroll
+            {
                 // One line inserted or removed: move the text below it
                 // (not the gutter: line numbers stay put).
                 let below = self.rows_from(first_shift).intersect(&self.text_rect());
@@ -2848,7 +2994,8 @@ impl EditorView {
     /// Ensure the caret is inside the viewport.
     fn reveal_caret(&mut self) {
         let (line, col) = self.buffer.char_to_line_col(self.buffer.caret());
-        let top = self.row_of(line) as f32 * self.line_h;
+        // Its row, wrapped (D-217).
+        let top = (self.row_of(line) + self.wrap_sub(line, col)) as f32 * self.line_h;
         let margin = self.line_h * 2.0;
         if top < self.scroll_y + margin {
             self.scroll_y = (top - margin).max(0.0);
@@ -2887,8 +3034,26 @@ impl EditorView {
 
     fn hit(&self, x: f32, y: f32, scale: f32) -> usize {
         let row = ((y - self.bounds.y + self.scroll_y) / self.line_h).max(0.0) as usize;
-        let line = self.line_of_row(row);
+        let (line, sub) = self.folded().locate(row);
         let line = line.min(self.buffer.line_count() - 1);
+        // A wrapped line's row (D-217): x within its segment, as the line
+        // would be drawn unwrapped; clamped to the row's columns.
+        let mut clamp: Option<(usize, usize)> = None;
+        let x = match self.wrap_segment(line, sub) {
+            Some((start, end, indent, last)) => {
+                let seg = self.display_col(line, start) as f32 * self.char_w;
+                clamp = Some((
+                    start,
+                    if last {
+                        end
+                    } else {
+                        end.saturating_sub(1).max(start)
+                    },
+                ));
+                (x - indent as f32 * self.char_w + seg).max(self.text_x() + seg)
+            }
+            None => x,
+        };
         let text = self.buffer.line(line);
         let d = self.display(line);
         let byte = if !d.is_empty() {
@@ -2910,6 +3075,10 @@ impl EditorView {
             }
         };
         let col = self.buffer.line_byte_to_col(line, byte);
+        let col = match clamp {
+            Some((a, b)) => col.clamp(a, b),
+            None => col,
+        };
         self.buffer.line_col_to_char(line, col)
     }
 
@@ -2978,6 +3147,13 @@ impl EditorView {
         if *action == COLUMN_MODE {
             self.column_mode = !self.column_mode;
             self.column_block = None;
+            return true;
+        }
+        if *action == TOGGLE_SOFT_WRAP {
+            self.set_soft_wrap(!self.soft_wrap);
+            // Every row moved: repaint it all.
+            self.fold_generation += 1;
+            self.reveal_caret();
             return true;
         }
         if self.column_mode && self.column_move(action) {
@@ -3336,6 +3512,13 @@ impl Widget for EditorView {
         if self.scroll_x != 0.0 {
             self.scroll_x = self.snap(self.scroll_x.clamp(0.0, self.max_scroll_x()));
         }
+        // Soft wrap for this width and text (D-217).
+        let wraps = self.wrap_generation;
+        self.sync_wrap();
+        if self.wrap_generation != wraps && self.wrap.is_some() {
+            // Rows changed outside this frame's damage: everything next.
+            cx.set_needs_display_in_at(bounds, Instant::now());
+        }
         // A caret put inside a fold from outside (a go-to, a search):
         // open it, and repaint everything next frame (rows moved).
         if self.open_folds_at_carets() | self.apply_pending_folds() {
@@ -3541,8 +3724,9 @@ impl Widget for EditorView {
                 };
                 cx.scene.quad(q);
             }
-            // Line number, right-aligned in the gutter.
-            if self.gutter {
+            // Line number, right-aligned in the gutter (on a wrapped line's
+            // first row only).
+            if self.gutter && sub == 0 {
                 let style = &self.style;
                 let num = self.numbers.entry(line).or_insert_with(|| {
                     cx.text
@@ -3609,6 +3793,35 @@ impl Widget for EditorView {
             let tp = |b: usize| disp.text_pos(b);
             let ep = |b: usize| disp.end_pos(b);
             let cp = |b: usize| disp.caret_pos(b);
+            // A wrapped line's row (D-217): the line shifted left to this
+            // row's first column, later rows indented, clipped to the row's
+            // columns. Everything below draws against `text_x` as usual.
+            let segment = self.wrap_segment(line, sub);
+            let text_x = match segment {
+                Some((start, end, indent, last)) => {
+                    let byte = |c: usize| tp(self.buffer.line_col_to_byte(line, c));
+                    let seg_x = shaped_plain.x_for_byte(byte(start)) / s;
+                    let left = text_x + indent as f32 * self.char_w;
+                    let right = if last {
+                        text_clip.x + text_clip.w
+                    } else {
+                        left + shaped_plain.x_for_byte(byte(end)) / s - seg_x
+                    };
+                    let from = if sub == 0 { text_clip.x } else { left };
+                    cx.scene.pop_clip();
+                    cx.scene.push_clip(
+                        Rect::new(from, y, (right - from).max(0.0), self.line_h)
+                            .intersect(&text_clip),
+                    );
+                    left - seg_x
+                }
+                None => text_x,
+            };
+            // Whether char column `c` is drawn on this row.
+            let on_row = |c: usize| match segment {
+                Some((start, end, _, last)) => c >= start && (c < end || last && c == end),
+                None => true,
+            };
 
             // A diff's backgrounds (D-153), under everything else.
             for (r, color) in &self.line_bgs {
@@ -3864,7 +4077,7 @@ impl Widget for EditorView {
             }
 
             // Caret and preedit underline.
-            if line == caret_line {
+            if line == caret_line && on_row(caret_col) {
                 let byte = self.buffer.line_col_to_byte(line, caret_col);
                 let caret_byte = match &preedit_here {
                     Some(p) => {
@@ -3907,7 +4120,7 @@ impl Widget for EditorView {
             // The other carets on this line, blinking with the primary.
             for c in carets.iter().filter(|c| c.head != primary) {
                 let (l, col) = self.buffer.char_to_line_col(c.head);
-                if l != line {
+                if l != line || !on_row(col) {
                     continue;
                 }
                 let byte = cp(self.buffer.line_col_to_byte(line, col));
@@ -4036,6 +4249,7 @@ impl Widget for EditorView {
             self.line_spans.clear();
             cx.set_needs_display();
         }
+        self.sync_wrap();
         let before = self.state();
         let edited_line = before.caret_line;
         let folds = self.fold_generation;
@@ -4391,6 +4605,7 @@ impl Widget for EditorView {
             _ => false,
         };
         self.check_snippet();
+        self.sync_wrap();
         self.open_folds_at_carets();
         if self.fold_generation != folds {
             self.line_spans.clear();
@@ -4419,11 +4634,13 @@ impl Widget for EditorView {
             self.line_spans.clear();
             cx.set_needs_display();
         }
+        self.sync_wrap();
         let before = self.state();
         let edited_line = before.caret_line;
         self.blink_epoch = Instant::now();
         let folds = self.fold_generation;
         let handled = self.command(action);
+        self.sync_wrap();
         self.check_snippet();
         self.open_folds_at_carets();
         // Folding moved every row below: repaint the view.
@@ -4463,7 +4680,7 @@ impl Widget for EditorView {
         if *action == EXPAND_ALL_REGIONS {
             return !self.folds.is_empty();
         }
-        if *action == COLUMN_MODE {
+        if *action == COLUMN_MODE || *action == TOGGLE_SOFT_WRAP {
             return true;
         }
         if *action == TOGGLE_RENDERED_DOC || *action == TOGGLE_ALL_RENDERED_DOCS {
@@ -5025,6 +5242,55 @@ mod tests {
 
     const DOCS: &str =
         "fn x() {}\n/// Adds **two** numbers.\n///\n/// Really.\nfn add() {\n    1;\n}\n";
+
+    #[test]
+    fn soft_wrap_shows_a_long_line_on_rows_and_moves_by_them() {
+        use oxide_ui::kit::actions::*;
+        let long = "word ".repeat(60); // 300 columns
+        let (mut tree, id) = in_tree(&format!("{long}\nnext\n"));
+        tree.perform_action(&TOGGLE_SOFT_WRAP);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert!(e.soft_wrap());
+        let cols = e.wrap_cols();
+        let rows = e.row_count();
+        assert!(
+            rows > 3 && rows >= 300 / cols + 2,
+            "{rows} rows at {cols} columns"
+        );
+        // Down goes through the long line's rows before the next line.
+        tree.perform_action(&MOVE_DOWN);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        let (line, col) = e.buffer.char_to_line_col(e.buffer.caret());
+        assert_eq!(line, 0, "still the long line");
+        assert!(col >= cols / 2, "on its second row: column {col}");
+        assert_eq!(e.wrap_sub(0, col), 1);
+        let r = e.char_rect(e.buffer.caret());
+        let first = e.char_rect(0);
+        assert_eq!(r.y - first.y, e.line_h, "drawn a row down");
+        for _ in 0..(rows - 3) {
+            tree.perform_action(&MOVE_DOWN);
+        }
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(
+            e.buffer.char_to_line_col(e.buffer.caret()).0,
+            1,
+            "then `next`"
+        );
+        // Typing more onto the long line adds rows.
+        let end = e.buffer.line_len(0);
+        e.buffer.set_caret(end, false);
+        let before = e.row_count();
+        tree.perform_action(&MOVE_LEFT);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        e.buffer.insert(&"x".repeat(cols));
+        tree.perform_action(&MOVE_RIGHT);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert!(e.row_count() > before, "rows added");
+        // Off again: a row per line.
+        tree.perform_action(&TOGGLE_SOFT_WRAP);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(e.row_count(), 3);
+    }
 
     #[test]
     fn a_doc_comment_renders_in_place_and_carets_go_round_it() {

@@ -18,7 +18,7 @@ use ropey::Rope;
 
 mod folded;
 mod format;
-pub use folded::{Folded, Region};
+pub use folded::{Folded, Region, WrapMap, wrap_line};
 pub use format::{
     DecodeError, Encoding, FileFormat, Indent, LineEnding, decode, detect_indent, detected_indent,
     encode, read_text,
@@ -227,6 +227,9 @@ pub struct Buffer {
     dirty: Option<Range<usize>>,
     /// Set by caret moves so the next edit starts a new undo group.
     break_group: bool,
+    /// Chars changed since the last `take_wrap_dirty` (as `dirty`): the
+    /// lines soft wrap must break again (D-217).
+    wrap_dirty: Option<Range<usize>>,
     /// The last splice this view has mapped its selection through.
     seen: u64,
 }
@@ -320,6 +323,7 @@ impl Buffer {
             virtual_col: None,
             multi: None,
             dirty: None,
+            wrap_dirty: None,
             break_group: true,
             seen: 0,
         }
@@ -338,6 +342,7 @@ impl Buffer {
             virtual_col: None,
             multi: None,
             dirty: None,
+            wrap_dirty: None,
             break_group: true,
             seen: self.doc.borrow().seq,
         }
@@ -370,6 +375,7 @@ impl Buffer {
                 *e = clamp(*e);
             }
             self.dirty = Some(0..len);
+            self.wrap_dirty = Some(0..len);
         } else {
             for (_, range, n) in d.log.iter().filter(|(n, ..)| *n > self.seen) {
                 self.sel = moved(self.sel, range, *n);
@@ -377,6 +383,7 @@ impl Buffer {
                     *e = moved(*e, range, *n);
                 }
                 self.dirty = Some(grow(self.dirty.take(), range.clone(), *n));
+                self.wrap_dirty = Some(grow(self.wrap_dirty.take(), range.clone(), *n));
             }
         }
         self.seen = d.seq;
@@ -567,6 +574,7 @@ impl Buffer {
             }
             self.seen = seq;
         }
+        self.wrap_dirty = Some(grow(self.wrap_dirty.take(), range.clone(), n));
         self.dirty = Some(grow(self.dirty.take(), range, n));
     }
 
@@ -574,6 +582,21 @@ impl Buffer {
     /// any.
     pub fn take_dirty(&mut self) -> Option<Range<usize>> {
         self.dirty.take()
+    }
+
+    /// The chars changed since the last call, for soft wrap (D-217).
+    pub fn take_wrap_dirty(&mut self) -> Option<Range<usize>> {
+        self.catch_up();
+        self.wrap_dirty.take()
+    }
+
+    /// Run `f` with every line's length in chars (without its ending),
+    /// kept through edits (D-205).
+    pub fn with_line_lengths<R>(&self, f: impl FnOnce(&[u32]) -> R) -> R {
+        let mut d = self.doc.borrow_mut();
+        let d = &mut *d;
+        let w = d.widths.get_or_insert_with(|| LineWidths::new(&d.rope));
+        f(&w.lens)
     }
 
     /// Track `range` (chars) through later edits. Typing at either end of
@@ -1236,10 +1259,22 @@ impl Buffer {
         }
         let head = self.sel.head;
         let (line, col) = self.char_to_line_col(head);
-        // By rows shown: lines in folds are skipped (D-212).
-        let row = self.folded.row(line) as isize;
+        // By rows shown: lines in folds are skipped (D-212); with soft
+        // wrap, a line's own rows, keeping the column within the row
+        // (D-217).
+        let len = self.line_len(line);
+        let (sub, vcol) = match self.folded.wrap() {
+            Some(w) => {
+                let sub = w.sub_of(line, col);
+                let (start, _) = w.segment(line, sub, len);
+                let indent = if sub > 0 { w.indent(line) } else { 0 };
+                (sub, col - start.min(col) + indent)
+            }
+            None => (0, col),
+        };
+        let row = self.folded.row(line) as isize + sub as isize;
         let vertical = |this: &mut Self, target: isize| {
-            let goal = *this.goal_col.get_or_insert(col);
+            let goal = *this.goal_col.get_or_insert(vcol);
             let last = this.folded.rows(this.line_count()) as isize - 1;
             if target < 0 {
                 return 0;
@@ -1247,19 +1282,35 @@ impl Buffer {
             if target > last {
                 return this.len_chars();
             }
-            let mut line = this.folded.line(target as usize);
+            let (mut line, mut sub) = this.folded.locate(target as usize);
             // Past a rendered doc comment, the way it was going (D-215).
             if let Some((a, b)) = this.folded.opaque(line) {
                 let down = target > row;
-                line = if down && b + 1 < this.line_count() {
-                    b + 1
+                let to = if down && b + 1 < this.line_count() {
+                    this.folded.row(b + 1)
                 } else if !down && a > 0 {
-                    this.folded.line(this.folded.row(a - 1))
+                    this.folded.row(a) - 1
                 } else {
                     return head;
                 };
+                (line, sub) = this.folded.locate(to);
             }
-            this.line_col_to_char(line, goal)
+            match this.folded.wrap() {
+                Some(w) => {
+                    let len = this.line_len(line);
+                    let (start, end) = w.segment(line, sub, len);
+                    let indent = if sub > 0 { w.indent(line) } else { 0 };
+                    let c = start + goal.saturating_sub(indent);
+                    // Not past its row (its end is the next row's start).
+                    let c = if sub == w.breaks(line).len() {
+                        c.min(end)
+                    } else {
+                        c.min(end.saturating_sub(1)).max(start)
+                    };
+                    this.rope().line_to_char(line) + c
+                }
+                None => this.line_col_to_char(line, goal),
+            }
         };
         let new = match motion {
             Motion::Left => head.saturating_sub(1),

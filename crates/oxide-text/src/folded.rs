@@ -23,6 +23,9 @@ pub struct Folded {
     regions: Vec<Region>,
     /// Rows minus lines, before each region (`extra - hide` summed).
     before: Vec<isize>,
+    /// Soft wrap's breaks, when on (D-217): its wrapped lines are regions
+    /// too (a row per break), and moves go by their rows.
+    wrap: Option<std::rc::Rc<WrapMap>>,
 }
 
 impl Folded {
@@ -52,6 +55,10 @@ impl Folded {
         for r in regions {
             match merged.last_mut() {
                 Some(last) if r.line <= last.line + last.hide => {
+                    // A fold's first line that wraps keeps its rows.
+                    if r.line == last.line && !last.opaque && !r.opaque {
+                        last.extra = last.extra.max(r.extra);
+                    }
                     last.hide = last.hide.max(r.line + r.hide - last.line);
                 }
                 _ => merged.push(r),
@@ -66,7 +73,20 @@ impl Folded {
         Self {
             regions: merged,
             before,
+            wrap: None,
         }
+    }
+
+    /// With soft wrap's breaks (the caller adds its wrapped lines as
+    /// regions).
+    pub fn with_wrap(mut self, wrap: std::rc::Rc<WrapMap>) -> Self {
+        self.wrap = Some(wrap);
+        self
+    }
+
+    /// Soft wrap's breaks, if it's on.
+    pub fn wrap(&self) -> Option<&WrapMap> {
+        self.wrap.as_deref()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -226,5 +246,192 @@ mod tests {
         assert_eq!(f.opaque(4), Some((2, 5)));
         assert_eq!(f.opaque(8), None, "a fold isn't opaque");
         assert_eq!(f.hidden(2), None, "its first line is shown (rendered)");
+    }
+}
+
+/// Soft wrap (D-217): where each line breaks into rows for a width, and
+/// how far its later rows are indented.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WrapMap {
+    /// The width (columns) it was made for.
+    pub cols: usize,
+    /// Per line: the continuation indent (columns) and the char columns
+    /// where its second, third… rows start (empty: one row).
+    lines: Vec<(u32, Vec<u32>)>,
+}
+
+impl WrapMap {
+    /// Wrap every line of `line(i)` for `i < count`, only scanning those
+    /// `long(i)` says may be longer than `cols`.
+    pub fn new(
+        cols: usize,
+        count: usize,
+        long: impl Fn(usize) -> bool,
+        line: impl Fn(usize) -> String,
+        tab: usize,
+    ) -> Self {
+        let lines = (0..count)
+            .map(|i| {
+                if long(i) {
+                    wrap_line(&line(i), cols, tab)
+                } else {
+                    (0, Vec::new())
+                }
+            })
+            .collect();
+        Self { cols, lines }
+    }
+
+    /// Lines `old` (before an edit) are now `new` of the text: wrap those
+    /// again.
+    pub fn replace(
+        &mut self,
+        old: std::ops::Range<usize>,
+        new: std::ops::Range<usize>,
+        long: impl Fn(usize) -> bool,
+        line: impl Fn(usize) -> String,
+        tab: usize,
+    ) {
+        let old = old.start.min(self.lines.len())..old.end.min(self.lines.len());
+        let fresh: Vec<(u32, Vec<u32>)> = new
+            .map(|i| {
+                if long(i) {
+                    wrap_line(&line(i), self.cols, tab)
+                } else {
+                    (0, Vec::new())
+                }
+            })
+            .collect();
+        self.lines.splice(old, fresh);
+    }
+
+    pub fn line_count(&self) -> usize {
+        self.lines.len()
+    }
+
+    /// Where line `l`'s later rows start (char columns).
+    pub fn breaks(&self, l: usize) -> &[u32] {
+        self.lines.get(l).map_or(&[], |(_, b)| b.as_slice())
+    }
+
+    /// How far line `l`'s later rows are indented (columns).
+    pub fn indent(&self, l: usize) -> usize {
+        self.lines.get(l).map_or(0, |(i, _)| *i as usize)
+    }
+
+    /// The lines that wrap, with how many rows they add.
+    pub fn wrapped(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.lines
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, b))| !b.is_empty())
+            .map(|(l, (_, b))| (l, b.len()))
+    }
+
+    /// The row of line `l` (0 for its first) char column `col` is on.
+    pub fn sub_of(&self, l: usize, col: usize) -> usize {
+        self.breaks(l).partition_point(|&b| b as usize <= col)
+    }
+
+    /// Row `sub` of line `l`: its first and end char columns (`len` the
+    /// line's length).
+    pub fn segment(&self, l: usize, sub: usize, len: usize) -> (usize, usize) {
+        let b = self.breaks(l);
+        let start = if sub == 0 {
+            0
+        } else {
+            b.get(sub - 1).map_or(len, |&c| c as usize)
+        };
+        let end = b.get(sub).map_or(len, |&c| c as usize);
+        (start, end)
+    }
+}
+
+/// One line's soft wrap for `cols` columns: its continuation indent (its
+/// own indent, at most half the width) and where its later rows start,
+/// at the last space that fits (the space stays at the end of the row),
+/// else mid-word. Tabs go to the next stop of `tab`.
+pub fn wrap_line(text: &str, cols: usize, tab: usize) -> (u32, Vec<u32>) {
+    let chars: Vec<char> = text.trim_end_matches(['\n', '\r']).chars().collect();
+    let cols = cols.max(8);
+    let width = |c: char, at: usize| {
+        if c == '\t' {
+            tab.max(1) - at % tab.max(1)
+        } else {
+            1
+        }
+    };
+    let mut col = 0;
+    let indent_w: usize = chars
+        .iter()
+        .take_while(|c| **c == ' ' || **c == '\t')
+        .map(|&c| {
+            let w = width(c, col);
+            col += w;
+            w
+        })
+        .sum();
+    let indent = indent_w.min(cols / 2);
+    let mut breaks = Vec::new();
+    let mut start = 0; // char index of this row
+    let mut x = 0; // columns used on this row
+    let mut room = cols;
+    let mut last_space: Option<usize> = None; // break here (after a space)
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let w = width(c, x);
+        if x + w > room && i > start {
+            let at = match last_space {
+                Some(s) if s > start => s,
+                _ => i,
+            };
+            breaks.push(at as u32);
+            start = at;
+            room = cols - indent;
+            last_space = None;
+            // Columns of what moved to the new row.
+            x = (start..i)
+                .map(|k| if chars[k] == '\t' { tab.max(1) } else { 1 })
+                .sum();
+            continue;
+        }
+        x += w;
+        if c == ' ' && i + 1 < chars.len() && chars[i + 1] != ' ' && i + 1 > start {
+            last_space = Some(i + 1);
+        }
+        i += 1;
+    }
+    (indent as u32, breaks)
+}
+
+#[cfg(test)]
+mod wrap_tests {
+    use super::*;
+
+    #[test]
+    fn lines_wrap_at_spaces_with_their_indent() {
+        assert_eq!(wrap_line("short", 20, 4), (0, vec![]));
+        // "    let alpha = beta + gamma;" at 16 columns.
+        let (indent, breaks) = wrap_line("    let alpha = beta + gamma;", 16, 4);
+        assert_eq!(indent, 4);
+        assert_eq!(
+            breaks,
+            [16, 23],
+            "`    let alpha = ` / `beta + ` / `gamma;`"
+        );
+        // A word longer than the row breaks mid-word.
+        assert_eq!(wrap_line("abcdefghijklmnopqrstuvwxyz", 10, 4).1, [10, 20]);
+        let m = WrapMap::new(
+            16,
+            2,
+            |_| true,
+            |_| "    let alpha = beta + gamma;".into(),
+            4,
+        );
+        assert_eq!(m.sub_of(0, 15), 0);
+        assert_eq!(m.sub_of(0, 16), 1);
+        assert_eq!(m.segment(0, 1, 29), (16, 23));
+        assert_eq!(m.wrapped().collect::<Vec<_>>(), [(0, 2), (1, 2)]);
     }
 }

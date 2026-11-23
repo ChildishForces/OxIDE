@@ -2207,6 +2207,56 @@ mod verify {
             }
         }
 
+        // Soft wrap (D-217): on, the caret down and right through a wrapped
+        // line's rows a row and a char at a time, typing that adds a row,
+        // undo, off.
+        {
+            use oxide_ui::kit::actions as a;
+            steps.push((
+                "wrap: a long line",
+                Box::new(move |t: &mut WidgetTree| {
+                    t.perform_action(&a::MOVE_TO_BEGINNING_OF_DOCUMENT);
+                    t.perform_action(&a::MOVE_TO_END_OF_LINE);
+                    let long = " wrap".repeat(60);
+                    t.key_event(&Event::Ime(Ime::Commit(long)));
+                }),
+            ));
+            for (name, action) in [
+                ("wrap: on", a::TOGGLE_SOFT_WRAP),
+                ("wrap: to the top", a::MOVE_TO_BEGINNING_OF_DOCUMENT),
+                ("wrap: down a row (same line)", a::MOVE_DOWN),
+                ("wrap: right a char", a::MOVE_RIGHT),
+                ("wrap: down again", a::MOVE_DOWN),
+                ("wrap: up", a::MOVE_UP),
+                ("wrap: to the line's end", a::MOVE_TO_END_OF_LINE),
+            ] {
+                steps.push((
+                    name,
+                    Box::new(move |t: &mut WidgetTree| {
+                        t.perform_action(&action);
+                    }),
+                ));
+            }
+            steps.push((
+                "wrap: typing adds a row",
+                Box::new(move |t: &mut WidgetTree| {
+                    t.key_event(&Event::Ime(Ime::Commit(" more".repeat(20))));
+                }),
+            ));
+            for (name, action) in [
+                ("wrap: undo it", a::UNDO),
+                ("wrap: off", a::TOGGLE_SOFT_WRAP),
+                ("wrap: undo the long line", a::UNDO),
+            ] {
+                steps.push((
+                    name,
+                    Box::new(move |t: &mut WidgetTree| {
+                        t.perform_action(&action);
+                    }),
+                ));
+            }
+        }
+
         // Rendered doc comments (D-215): one rendered and moved past,
         // the book icons with the mouse over the gutter, all rendered and
         // shown as text again.

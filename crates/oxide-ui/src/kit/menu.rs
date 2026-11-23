@@ -160,6 +160,8 @@ impl MenuBar {
                         A(TOGGLE_RENDERED_DOC),
                         A(TOGGLE_ALL_RENDERED_DOCS),
                         Sep,
+                        A(TOGGLE_SOFT_WRAP),
+                        Sep,
                         A(EXPAND_ALL),
                         A(COLLAPSE_ALL),
                         Sep,

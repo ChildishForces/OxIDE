@@ -94,6 +94,13 @@ IntelliJ's rendered view of doc comments: a doc comment's Markdown shown formatt
 - **Carets** don't go into it: Up and Down go over it, Left and Right across; ⌃⌥Q on the item's line below it (or in a raw one) toggles it; a caret that ends up inside it some other way shows it as text. A click on it follows a link (web links open in the browser), nothing else.
 - **How:** a rendered doc comment is an opaque region of the row map (`oxide_text::Region`: its lines shown as its rendering's rows), so drawing, hit-testing, scrolling and the minimap follow; `oxide_ui::kit::widgets::render_rows` turns Markdown into rows (the hover popup's parser).
 
+## Soft wrap (D-217)
+
+View ▸ Soft-Wrap (IntelliJ's EditorToggleUseSoftWraps) wraps long lines at the editor's width; files matching `editor.soft_wrap_files` (`*.md; *.txt; *.rst; *.adoc` by default) open wrapped.
+- **Breaks:** at the last space that fits (the space stays on the row), else mid-word; later rows indented to the line's own indent (at most half the width), as IntelliJ's. No horizontal scrolling while it's on.
+- **Rows:** a wrapped line is a region of the row map (its later rows as `extra`), so drawing, scrolling, the minimap, hit-testing and folds work by rows. Line numbers on a line's first row only. Up and Down go by rows, keeping the column within the row; the caret draws on the row its column is in.
+- **Cost:** the breaks (`oxide_text::WrapMap`) are kept per line: worked out in full for a new width (only lines longer than it are read, from the lengths the buffer keeps), then only for the lines edits touched (`Buffer::take_wrap_dirty`). Turning it on and typing in a 200,000-line file stays under the stall threshold.
+
 ## Code navigation (D-082)
 
 - **Go to Declaration / Implementation / Type Declaration** ask the active editor's language server (`textDocument/definition`, `implementation`, `typeDefinition`). The request is queued by the action and sent after the frame's `didChange`, so the server has the text on screen. The answer is used only if the caret and text haven't changed since.
