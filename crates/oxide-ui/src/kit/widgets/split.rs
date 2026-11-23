@@ -375,6 +375,19 @@ impl Widget for SplitContainer {
 /// Build a split under `parent`: `leading` (left/top) and `trailing`
 /// (right/bottom), with the side named in `options.sized` at
 /// `options.size`. Returns the container id.
+/// Change the gap of a split made with one (`container` is what `split`
+/// returned), e.g. when the islands' spacing changes with the density
+/// (D-188). An open divider takes it now; a closed one when it opens.
+pub fn set_split_gap(tree: &mut WidgetTree, container: WidgetId, gap: f32) {
+    if let Some(c) = tree.get_mut::<SplitContainer>(container) {
+        if c.thick.get() == c.full {
+            c.thick.set(gap);
+        }
+        c.full = gap;
+    }
+    tree.set_needs_layout();
+}
+
 pub fn split(
     tree: &mut WidgetTree,
     parent: WidgetId,

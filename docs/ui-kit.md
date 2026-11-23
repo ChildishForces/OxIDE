@@ -227,7 +227,11 @@ let host = hosting(&mut tree, parent, Appearance); // NSHostingView
 
 Views so far: `label`, `button`, `toggle`, `text_field`, `vstack!`/`hstack!` (leading-aligned by default), `spacer`, `divider`, `embed`; modifiers `.padding`, `.frame`, `.grow`, `.background`, `.boxed`. A `label` takes `.width(w)` to line up a form's labels (D-172), `.bold()` for a heading and `.mono()` for code or a command line (D-173); `picker` is a pop-up button.
 
-## 8. Not yet
+## 8. Density
+
+`theme::metrics()` gives the frame's sizes for the current density, IntelliJ's default or compact (`theme::set_compact`, the UI thread's; D-188): header height, stripe buttons, toolbar buttons and icons, the run widget, island gap and corners, tree rows. Size from it in `style`, `measure` and `draw`, not from constants, so a density change takes effect on the next layout. `widgets::set_split_gap` changes an island split's gap.
+
+## 9. Not yet
 
 - **The SwiftUI-style declarative layer.**
 - **Context menus.**

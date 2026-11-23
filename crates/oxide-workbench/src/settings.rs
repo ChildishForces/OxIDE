@@ -487,6 +487,13 @@ pub fn platform() -> Vec<SettingDef> {
             true,
         ),
         SettingDef::bool(
+            "appearance.compact",
+            "Compact mode",
+            "Appearance & Behavior/Appearance",
+            false,
+        )
+        .help("Smaller toolbars, tool window buttons, icons, gaps and tree rows, as IntelliJ's."),
+        SettingDef::bool(
             "appearance.scrollbars",
             "Show scrollbars",
             "Appearance & Behavior/Appearance",

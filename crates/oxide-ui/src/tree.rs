@@ -32,7 +32,14 @@ use crate::kit::{AccessCx, Action, DrawCx, Event, EventCx, Widget};
 use crate::text_input::{InputResult, TextInput};
 use crate::theme;
 
+/// A row's height at the default density; `row_height()` is the current.
 pub const ROW_HEIGHT: f32 = 24.0;
+
+/// A row's height now: 24 px, 22 in compact mode (D-188).
+pub fn row_height() -> f32 {
+    theme::metrics().tree_row
+}
+
 pub const INDENT: f32 = 18.0;
 /// Row layout (IntelliJ's New UI, D-112): the chevron at a row's indent,
 /// the icon after it, then the name.
@@ -488,7 +495,7 @@ impl TreeView {
     }
 
     fn max_scroll(&self) -> f32 {
-        (self.rows.len() as f32 * ROW_HEIGHT - self.viewport_height()).max(0.0)
+        (self.rows.len() as f32 * row_height() - self.viewport_height()).max(0.0)
     }
 
     /// Scroll position snapped to whole device pixels (so blits match a
@@ -509,12 +516,12 @@ impl TreeView {
     /// Select a row and scroll it into view.
     pub fn select(&mut self, row: usize) {
         self.selected = row.min(self.rows.len().saturating_sub(1));
-        let top = self.selected as f32 * ROW_HEIGHT;
+        let top = self.selected as f32 * row_height();
         let vh = self.viewport_height();
         if top < self.scroll {
             self.scroll = top;
-        } else if top + ROW_HEIGHT > self.scroll + vh {
-            self.scroll = top + ROW_HEIGHT - vh;
+        } else if top + row_height() > self.scroll + vh {
+            self.scroll = top + row_height() - vh;
         }
         self.scroll = self.snap(self.scroll.clamp(0.0, self.max_scroll()));
     }
@@ -563,7 +570,7 @@ impl TreeView {
         if x < self.bounds.x || x >= self.bounds.x + self.bounds.w || y < top {
             return None;
         }
-        let row = ((y - top + self.scroll) / ROW_HEIGHT) as usize;
+        let row = ((y - top + self.scroll) / row_height()) as usize;
         (row < self.rows.len()).then_some(row)
     }
 
@@ -578,7 +585,7 @@ impl TreeView {
         let r = self.rows_rect();
         Geometry {
             view: r,
-            content: (r.w, self.rows.len() as f32 * ROW_HEIGHT),
+            content: (r.w, self.rows.len() as f32 * row_height()),
             offset: (0.0, self.scroll),
         }
     }
@@ -611,16 +618,16 @@ impl TreeView {
         let r = self.rows_rect();
         Rect::new(
             r.x,
-            r.y + row as f32 * ROW_HEIGHT - self.scroll,
+            r.y + row as f32 * row_height() - self.scroll,
             r.w,
-            ROW_HEIGHT,
+            row_height(),
         )
         .intersect(&r)
     }
 
     fn rows_from(&self, row: usize) -> Rect {
         let r = self.rows_rect();
-        let y = (r.y + row as f32 * ROW_HEIGHT - self.scroll).max(r.y);
+        let y = (r.y + row as f32 * row_height() - self.scroll).max(r.y);
         Rect::new(r.x, y, r.w, (r.y + r.h - y).max(0.0))
     }
 
@@ -675,7 +682,7 @@ impl TreeView {
     fn command(&mut self, action: &Action) -> (bool, Option<usize>) {
         use crate::kit::actions::*;
         let last = self.rows.len().saturating_sub(1);
-        let page = (self.viewport_height() / ROW_HEIGHT).floor().max(1.0) as usize;
+        let page = (self.viewport_height() / row_height()).floor().max(1.0) as usize;
         let a = action;
         if let Some(search) = &mut self.search {
             if *a == CANCEL {
@@ -854,13 +861,13 @@ impl Widget for TreeView {
         let rows_rect = self.rows_rect();
         cx.scene.push_clip(rows_rect);
         let top = rows_rect.y;
-        let first = (self.scroll / ROW_HEIGHT) as usize;
-        let count = (rows_rect.h / ROW_HEIGHT) as usize + 2;
+        let first = (self.scroll / row_height()) as usize;
+        let count = (rows_rect.h / row_height()) as usize + 2;
         let query = self.search.as_ref().map(|s| s.text.clone());
         for row in first..(first + count).min(self.rows.len()) {
             let id = self.rows[row];
             let node = &self.tree.nodes[id as usize];
-            let y = top + row as f32 * ROW_HEIGHT - self.scroll;
+            let y = top + row as f32 * row_height() - self.scroll;
             if row == self.selected {
                 let color = if focused {
                     SELECTION_FOCUSED
@@ -869,14 +876,14 @@ impl Widget for TreeView {
                 };
                 cx.scene.quad(
                     Quad::fill(
-                        Rect::new(bounds.x + 4.0, y + 1.0, bounds.w - 8.0, ROW_HEIGHT - 2.0),
+                        Rect::new(bounds.x + 4.0, y + 1.0, bounds.w - 8.0, row_height() - 2.0),
                         color,
                     )
                     .rounded(4.0),
                 );
             }
             let x = bounds.x + LEFT + node.depth as f32 * INDENT;
-            let iy = y + (ROW_HEIGHT - ICON) / 2.0;
+            let iy = y + (row_height() - ICON) / 2.0;
             if node.is_dir && !node.children.is_empty() {
                 let chevron = if self.expanded[id as usize] {
                     crate::icons::chevron_down()
@@ -927,14 +934,14 @@ impl Widget for TreeView {
                 }
             });
             let lx = x + LABEL_X;
-            let ly = y + (ROW_HEIGHT - line.height / s) / 2.0;
+            let ly = y + (row_height() - line.height / s) / 2.0;
             if let Some(ranges) = query.as_deref().and_then(|q| match_ranges(&node.name, q)) {
                 for r in ranges {
                     let x0 = lx + line.x_for_byte(r.start) / s;
                     let x1 = lx + line.x_for_byte(r.end) / s;
                     cx.scene.quad(
                         Quad::fill(
-                            Rect::new(x0, y + 3.0, x1 - x0, ROW_HEIGHT - 6.0),
+                            Rect::new(x0, y + 3.0, x1 - x0, row_height() - 6.0),
                             theme::SEARCH_MATCH,
                         )
                         .rounded(3.0),
@@ -1117,8 +1124,8 @@ impl Widget for TreeView {
             cx.add_virtual_child(u32::MAX, field);
         }
         // Rows within a page of the viewport (D-024).
-        let page = (self.viewport_height() / ROW_HEIGHT) as usize + 1;
-        let first = (self.scroll / ROW_HEIGHT) as usize;
+        let page = (self.viewport_height() / row_height()) as usize + 1;
+        let first = (self.scroll / row_height()) as usize;
         for row in first.saturating_sub(page)..(first + 2 * page).min(self.rows.len()) {
             let id = self.rows[row];
             let node = &self.tree.nodes[id as usize];
@@ -1127,8 +1134,8 @@ impl Widget for TreeView {
             item.set_level(node.depth as usize + 1);
             item.set_selected(row == self.selected);
             let top = self.rows_rect().y;
-            let y = top + row as f32 * ROW_HEIGHT - self.scroll;
-            item.set_bounds(cx.rect(Rect::new(self.bounds.x, y, self.bounds.w, ROW_HEIGHT)));
+            let y = top + row as f32 * row_height() - self.scroll;
+            item.set_bounds(cx.rect(Rect::new(self.bounds.x, y, self.bounds.w, row_height())));
             item.add_action(AkAction::Focus);
             item.add_action(AkAction::Click);
             item.add_action(AkAction::ScrollIntoView);

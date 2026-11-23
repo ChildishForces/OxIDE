@@ -232,8 +232,20 @@ struct Gfx {
     present_pending: bool,
 }
 
+/// The title bar follows the density (D-188): after a paint that changed
+/// it, remake it; the view sees its new height next frame.
+fn sync_title_bar(options: &HostOptions, compact_title: &mut bool, cx: &mut Cx) {
+    if options.transparent_titlebar && crate::theme::compact() != *compact_title {
+        *compact_title = crate::theme::compact();
+        cx.titlebar_height = crate::platform::set_title_bar(&cx.window, *compact_title);
+        cx.window.request_redraw();
+    }
+}
+
 struct Host<V: View> {
     view: V,
+    /// The title bar was last made for compact mode (D-188).
+    compact_title: bool,
     options: HostOptions,
     proxy: EventLoopProxy<UiEvent>,
     gfx: Option<Gfx>,
@@ -275,6 +287,7 @@ pub fn run<V: View>(view: V, options: HostOptions) {
     event_loop.set_control_flow(ControlFlow::Wait);
     let mut host = Host {
         view,
+        compact_title: false,
         options,
         proxy: event_loop.create_proxy(),
         gfx: None,
@@ -496,6 +509,7 @@ impl<V: View> Host<V> {
                     blits: Vec::new(),
                 };
                 self.view.paint(&mut pcx, cx);
+                sync_title_bar(&self.options, &mut self.compact_title, cx);
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
         }
@@ -575,6 +589,7 @@ impl<V: View> Host<V> {
         };
         self.view.paint(&mut pcx, cx);
         self.redraw_at = pcx.redraw_at;
+        sync_title_bar(&self.options, &mut self.compact_title, cx);
         let blits = std::mem::take(&mut pcx.blits);
         let damage = if retained && self.backbuffer_valid {
             pcx.damage.take()

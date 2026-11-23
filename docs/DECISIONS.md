@@ -2324,6 +2324,47 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - The terminal has no horizontal bar. Its lines wrap to the width, so there's nothing to scroll.
   - Not tried in a live window: dragging the bars with a real mouse, and toggling the setting.
 
+### D-188 · Rails, header and buttons at IntelliJ's sizes; compact mode (user)
+- **What (Chris):** match the side rails, the title section and button sizes to IntelliJ's real values, and add compact mode. **Supersedes D-133's 40 px rails** (a 28 px button plus 6 px padding, chosen to make the chrome even, not taken from IntelliJ).
+- **Where the numbers come from:** intellij-community's source, not screenshots. Islands Dark (`ManyIslandsDark.theme.json`) overrides the New UI dark theme (`expUI_dark`), which overrides Darcula (`darcula.theme.json`), which overrides `JBUI.CurrentTheme`'s defaults. In compact mode a key ending in `.compact` replaces its plain one (`LafManagerImpl`). The header heights are constants in `CustomHeader.kt`.
+
+  | | Default | Compact | Key |
+  |---|---|---|---|
+  | Header | 40 | 32 | `HEADER_HEIGHT_NORMAL` / `_COMPACT` |
+  | Stripe button | 37×40 | 32×32 | `StripeToolbar.Button.size` (Islands; Darcula's `size.compact`) |
+  | Stripe icon | 20 | 16 | `StripeToolbar.Button.iconSize` |
+  | Highlight inset (t, l, b, r) | 5, 5, 5, 2 | 4, 5, 4, 3 | `leftStripeIcon.padding` (mirrored on the right) |
+  | Highlight corners | arc 12 | arc 8 | `Button.ToolWindow.arc` |
+  | Header buttons, icons | 30, 20 | 26, 16 | `MainToolbar.Button.size`, `iconSize` |
+  | Run widget height, button width | 30 | 26 | `RunWidget.toolbarHeight`, `actionButtonWidth` |
+  | Run configuration name | 13 | 12 | `configurationSelectorFontSizeOffset.compact` −1 |
+  | Island gap | 6 | 4 | `Island.borderWidth` |
+  | Island corners | arc 20 | arc 16 | `Island.arc` |
+  | Tree rows | 24 | 22 | `Tree.rowHeight` |
+
+  Arcs are diameters (D-134). IntelliJ insets each island by half its border (`IslandsUICustomization`), so a stripe is a button wide and the island starts half a gap further: 40 px from the side (34 compact), 43 px from the top (34 compact).
+- **Compact mode:** View ▸ Appearance ▸ Compact Mode, and Settings ▸ Appearance & Behavior ▸ Appearance ▸ Compact mode (`appearance.compact`, off by default). It applies live and is remembered as a setting.
+  - `theme::metrics()` holds both sets of sizes. Stripe buttons, the run widget and the project tree read it as they lay out and draw. `Workbench::apply_density` re-applies the header band, stripes, split gaps and island corners.
+  - The flag is per thread (the UI thread's), so tests can't change each other's layouts.
+- **macOS title bar:** the unified compact toolbar makes the system title bar 40 px, which matches the default header. In compact mode the host removes the toolbar (`platform::set_title_bar`), so the plain title bar fits within 32 px.
+- **Verified:**
+  - Measured in headless snapshots (1 px = 1 logical px):
+    - Default: islands start 40 px from the left and 43 px from the top; the stripe highlight is 30 px wide at x 5.
+    - Compact: 34 and 34; the highlight is 24 px wide.
+    - Toggling compact mode on and back off restores the default layout exactly.
+  - A workbench test checks the stripe's width, the button's size and the island's position in both densities, and the tree row height.
+  - fmt, clippy, all tests and the three verifiers pass.
+- **Not done:**
+  - Other sizes compact mode changes in IntelliJ:
+    - tool window headers (ours are 30 px; IntelliJ's `ToolWindow.Header.height` is 41, compact 31);
+    - editor tab heights;
+    - the status bar's insets and font (−1);
+    - list rows;
+    - the editor's gutter gaps and line spacing.
+  - The status bar stays 27 px (D-149).
+  - The project name is still a centred label, not IntelliJ's project widget.
+  - **Traffic lights in compact mode:** macOS centres them in its own title bar, under 32 px, not in IntelliJ's 32 px band, so they may sit a pixel or two high. Not checked in a live window.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

@@ -100,6 +100,8 @@ pub mod workbench_actions {
     pub const HIDE_ALL_TOOL_WINDOWS: Action = Action::new("toolwindow.hideAll");
     /// View ▸ Minimap: show or hide the editors' minimap (D-147).
     pub const TOGGLE_MINIMAP: Action = Action::new("editor.toggleMinimap");
+    /// View › Appearance › Compact Mode (D-188).
+    pub const TOGGLE_COMPACT: Action = Action::new("ide.toggleCompactMode");
     /// Git ▸ Annotate with Git Blame: who last changed each line (D-156).
     pub const GIT_ANNOTATE: Action = Action::new("git.annotate");
     /// OxIDE ▸ Settings… (⌘,; ADR 0008).
@@ -220,9 +222,13 @@ pub struct Workbench {
     other_groups: Vec<EditorArea>,
     /// The row or column holding the groups.
     groups_box: WidgetId,
-    /// The band under the transparent title bar, and its height.
+    /// The band under the transparent title bar, the system title bar's
+    /// height, and the project's name in it.
     title_row: WidgetId,
     title_height: f32,
+    title_label: WidgetId,
+    /// The left and right tool window stripes.
+    stripes: [WidgetId; 2],
     /// The row under it: stripes and the islands' splits.
     main: WidgetId,
     /// The view each file is registered under with the language servers
@@ -410,35 +416,38 @@ fn column(grow: bool) -> Style {
     }
 }
 
-/// The window chrome around the islands is this thick on every side
-/// (D-133): a stripe (a button and its padding) left and right, the
-/// status bar below, the title bar band above.
-const RAIL: f32 = stripe::SIZE + 2.0 * STRIPE_PAD;
 /// The status bar's height, under the islands: RustRover's 25 px plus a pixel above and below (D-149), thinner
 /// than the side rails (D-148, Chris's choice; supersedes D-133 for the
 /// bottom edge).
 const STATUS_BAR: f32 = 27.0;
-const STRIPE_PAD: f32 = 6.0;
 
-fn stripe_style() -> Style {
-    let p = LengthPercentage::length(STRIPE_PAD);
+/// A tool window stripe (D-188, IntelliJ's sizes; supersedes D-133's
+/// 40 px rails): a column of buttons as wide as one, from the header down
+/// (`top` cancels the islands' inset from the header), then half the
+/// islands' gap before them, as IntelliJ's islands are inset by half their
+/// border. 37 + 3 = 40 px by default; 32 + 2 = 34 compact.
+fn stripe_style(right: bool, top: f32) -> Style {
+    let m = theme::metrics();
+    let half = LengthPercentage::length(m.island_gap / 2.0);
+    let zero = LengthPercentage::length(0.0);
     Style {
         flex_direction: FlexDirection::Column,
-        align_items: AlignItems::CENTER,
         flex_shrink: 0.0,
-        gap: oxide_ui::kit::taffy::Size {
-            width: p,
-            height: p,
-        },
         padding: oxide_ui::kit::taffy::Rect {
-            left: p,
-            right: p,
-            top: p,
-            bottom: p,
+            left: if right { half } else { zero },
+            right: if right { zero } else { half },
+            top: zero,
+            bottom: zero,
+        },
+        margin: oxide_ui::kit::taffy::Rect {
+            left: LengthPercentageAuto::length(0.0),
+            right: LengthPercentageAuto::length(0.0),
+            top: LengthPercentageAuto::length(-top),
+            bottom: LengthPercentageAuto::length(0.0),
         },
         size: oxide_ui::kit::taffy::Size {
-            width: Dimension::length(40.0),
-            height: Dimension::percent(1.0),
+            width: Dimension::length(m.stripe_button.0 + m.island_gap / 2.0),
+            height: Dimension::auto(),
         },
         ..Default::default()
     }
@@ -481,7 +490,7 @@ impl Workbench {
             || root_dir.display().to_string(),
             |n| n.to_string_lossy().into_owned(),
         );
-        tree.add_child(
+        let title_label = tree.add_child(
             title_row,
             Label::new(project_name).color(theme::TEXT).size(13.0),
         );
@@ -495,13 +504,16 @@ impl Workbench {
                 padding: oxide_ui::kit::taffy::Rect {
                     left: LengthPercentage::length(0.0),
                     right: LengthPercentage::length(0.0),
-                    top: LengthPercentage::length(theme::ISLAND_GAP),
+                    top: LengthPercentage::length(theme::metrics().island_gap),
                     bottom: LengthPercentage::length(0.0),
                 },
                 ..column(true)
             }),
         );
-        let left_stripe = tree.add_child(main, Panel::new(stripe_style()).background(theme::SHELL));
+        let left_stripe = tree.add_child(
+            main,
+            Panel::new(stripe_style(false, 0.0)).background(theme::SHELL),
+        );
         // The bottom tool windows' buttons sit at the bottom of the left
         // stripe, as in IntelliJ's new UI.
         let spacer = Panel::new(Style {
@@ -515,7 +527,7 @@ impl Workbench {
                 tree.add(
                     Panel::new(column(true))
                         .background(theme::PANEL)
-                        .island(theme::ISLAND_RADIUS, theme::SHELL),
+                        .island(theme::metrics().island_radius, theme::SHELL),
                 )
             })
             .collect();
@@ -524,8 +536,8 @@ impl Workbench {
         let groups_box = tree.add(Panel::new(Style {
             flex_direction: FlexDirection::Row,
             gap: oxide_ui::kit::taffy::Size {
-                width: LengthPercentage::length(theme::ISLAND_GAP),
-                height: LengthPercentage::length(theme::ISLAND_GAP),
+                width: LengthPercentage::length(theme::metrics().island_gap),
+                height: LengthPercentage::length(theme::metrics().island_gap),
             },
             ..column(true)
         }));
@@ -539,7 +551,7 @@ impl Workbench {
             groups_box,
             decks[2],
             SplitOptions {
-                gap: Some(theme::ISLAND_GAP),
+                gap: Some(theme::metrics().island_gap),
                 ..SplitOptions::new(Axis::Horizontal, Side::Trailing, 300.0)
             },
         );
@@ -551,7 +563,7 @@ impl Workbench {
             decks[0],
             inner,
             SplitOptions {
-                gap: Some(theme::ISLAND_GAP),
+                gap: Some(theme::metrics().island_gap),
                 ..SplitOptions::new(Axis::Horizontal, Side::Leading, 260.0)
             },
         );
@@ -563,12 +575,14 @@ impl Workbench {
             decks[1],
             SplitOptions {
                 min: 60.0,
-                gap: Some(theme::ISLAND_GAP),
+                gap: Some(theme::metrics().island_gap),
                 ..SplitOptions::new(Axis::Vertical, Side::Trailing, 220.0)
             },
         );
-        let right_stripe =
-            tree.add_child(main, Panel::new(stripe_style()).background(theme::SHELL));
+        let right_stripe = tree.add_child(
+            main,
+            Panel::new(stripe_style(true, 0.0)).background(theme::SHELL),
+        );
         let splits = [outer, bottom, inner];
 
         // Status bar.
@@ -661,6 +675,7 @@ impl Workbench {
                 left_stripe
             };
             let button = StripeButton::new(&tw.stripe_label, &tw.title, action.clone())
+                .right(tw.anchor == Anchor::Right)
                 .icon(tw.icon.clone())
                 .keys(tw.keys.as_deref())
                 .on_click(stripe_clicked.clone());
@@ -756,6 +771,8 @@ impl Workbench {
             groups_box,
             title_row,
             title_height: 0.0,
+            title_label,
+            stripes: [left_stripe, right_stripe],
             main,
             primaries: std::collections::HashMap::new(),
             areas,
@@ -854,6 +871,7 @@ impl Workbench {
         for action in to_open {
             wb.show_tool_window(tree, &action, false);
         }
+        wb.apply_density(tree);
         wb
     }
 
@@ -983,7 +1001,74 @@ impl Workbench {
     }
 
     /// Apply the settings in effect to everything that reads them.
+    /// Size the frame for the density (D-188): the header band, the
+    /// stripes, the islands' gaps and corners. Widgets that read
+    /// `theme::metrics()` themselves (stripe buttons, the run widget, the
+    /// project tree) take it on the relayout and repaint.
+    fn apply_density(&mut self, tree: &mut WidgetTree) {
+        let m = theme::metrics();
+        // The header: IntelliJ's height (40, compact 32), or the system
+        // title bar's if that's taller. Headless, no band.
+        let header = if self.title_height > 0.0 {
+            self.title_height.max(m.header)
+        } else {
+            0.0
+        };
+        if let Some(p) = tree.get_mut::<Panel>(self.title_row) {
+            p.style.size.height = Dimension::length(header);
+        }
+        let font = if theme::compact() { 12.0 } else { 13.0 };
+        if let Some(l) = tree.get_mut::<Label>(self.title_label) {
+            l.set_text_style(oxide_ui::kit::widgets::ui_style(font));
+        }
+        // The islands sit half their gap below the header (a whole gap
+        // from the window's top without one); the stripes start at it.
+        let top = if header > 0.0 {
+            m.island_gap / 2.0
+        } else {
+            m.island_gap
+        };
+        if let Some(p) = tree.get_mut::<Panel>(self.main) {
+            p.style.padding.top = LengthPercentage::length(top);
+        }
+        for (i, id) in self.stripes.into_iter().enumerate() {
+            if let Some(p) = tree.get_mut::<Panel>(id) {
+                p.style = stripe_style(i == 1, top);
+            }
+        }
+        if let Some(p) = tree.get_mut::<Panel>(self.groups_box) {
+            let g = LengthPercentage::length(m.island_gap);
+            p.style.gap = oxide_ui::kit::taffy::Size {
+                width: g,
+                height: g,
+            };
+        }
+        for area in &self.areas {
+            oxide_ui::kit::widgets::set_split_gap(tree, area.split, m.island_gap);
+            if let Some(p) = tree.get_mut::<Panel>(area.deck) {
+                p.radius = m.island_radius;
+            }
+        }
+        let groups: Vec<WidgetId> = std::iter::once(&self.editors)
+            .chain(&self.other_groups)
+            .map(|g| g.container)
+            .collect();
+        for id in groups {
+            if let Some(p) = tree.get_mut::<Panel>(id) {
+                p.radius = m.island_radius;
+            }
+        }
+        tree.set_needs_layout();
+        tree.invalidate_all();
+    }
+
     fn apply_settings(&mut self, tree: &mut WidgetTree) {
+        // Compact mode (D-188).
+        let compact = self.settings.bool("appearance.compact");
+        if compact != theme::compact() {
+            theme::set_compact(compact);
+            self.apply_density(tree);
+        }
         let s = &self.settings;
         self.minimap = s.bool("editor.minimap");
         self.show_crumbs = s.bool("appearance.breadcrumbs");
@@ -3087,6 +3172,7 @@ impl Workbench {
         }
         for (action, title) in [
             (TOGGLE_MINIMAP, "Minimap"),
+            (TOGGLE_COMPACT, "Compact Mode"),
             (debug::PAUSE, "Pause Program"),
             (run::EDIT_CONFIGS, "Edit Configurations…"),
             (GIT_SHOW_DIFF, "Show Diff"),
@@ -3203,6 +3289,28 @@ impl Workbench {
                         )
                         .map_or(m.items.len(), |i| i + 1);
                     m.items.insert(at, MenuItem::Action(TOGGLE_MINIMAP));
+                }
+            }
+            // View › Appearance › Compact Mode, after the Minimap.
+            for m in &mut bar.menus {
+                if m.title == "View"
+                    && !m
+                        .items
+                        .iter()
+                        .any(|i| matches!(i, MenuItem::Submenu(s) if s.title == "Appearance"))
+                {
+                    let at = m
+                        .items
+                        .iter()
+                        .position(|i| matches!(i, MenuItem::Action(a) if *a == TOGGLE_MINIMAP))
+                        .map_or(m.items.len(), |i| i + 1);
+                    m.items.insert(
+                        at,
+                        MenuItem::Submenu(oxide_ui::kit::Menu::new(
+                            "Appearance",
+                            vec![MenuItem::Action(TOGGLE_COMPACT)],
+                        )),
+                    );
                 }
             }
             // Navigate › Line/Column…, after the Go to items.
@@ -4473,6 +4581,15 @@ impl Workbench {
             self.edit_run_configs(tree);
         } else if *action == run::CHOOSE_RUN || *action == run::CHOOSE_DEBUG {
             self.show_run_popup(tree, *action == run::CHOOSE_DEBUG);
+        } else if *action == TOGGLE_COMPACT {
+            // A setting (the dialog shows it too), as IntelliJ's.
+            self.settings.set(
+                "appearance.compact",
+                Some(serde_json::Value::Bool(!theme::compact())),
+                settings::Scope::Global,
+            );
+            self.save_settings();
+            self.run_settings(tree);
         } else if *action == TOGGLE_MINIMAP {
             // A setting now (D-160): the dialog and the file show it too.
             self.settings.set(
@@ -4704,6 +4821,7 @@ impl WindowDelegate for Workbench {
             .contains(action)
             || (*action == GOTO_LINE && self.editors.active().is_some())
             || *action == TOGGLE_MINIMAP
+            || *action == TOGGLE_COMPACT
             || *action == SETTINGS
             || (*action == GIT_INIT && self.git.repo.is_none())
             || (self.git.repo.is_some()
@@ -4780,26 +4898,7 @@ impl WindowDelegate for Workbench {
         // Keep clear of the title bar (its height comes from the window).
         if cx.titlebar_height != self.title_height {
             self.title_height = cx.titlebar_height;
-            if let Some(p) = tree.get_mut::<Panel>(self.title_row) {
-                // As thick as the other rails, unless the title bar needs
-                // more (D-133).
-                let h = if self.title_height > 0.0 {
-                    self.title_height.max(RAIL)
-                } else {
-                    0.0
-                };
-                p.style.size.height = Dimension::length(h);
-            }
-            // The islands start just below it, not a gap further down.
-            if let Some(p) = tree.get_mut::<Panel>(self.main) {
-                p.style.padding.top = LengthPercentage::length(if self.title_height > 0.0 {
-                    0.0
-                } else {
-                    theme::ISLAND_GAP
-                });
-            }
-            tree.set_needs_layout();
-            tree.invalidate_all();
+            self.apply_density(tree);
         }
         self.run_settings_dialog(tree);
         self.run_settings(tree);
@@ -5114,6 +5213,41 @@ mod tests {
         assert_eq!(wb.editors.docs.len(), 2);
         assert_eq!(shown(&tree, &wb), 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// IntelliJ's sizes, then compact mode's, and back (D-188).
+    #[test]
+    fn compact_mode_resizes_the_stripes_and_islands() {
+        let (mut tree, mut wb, _dir) = bench();
+        let mut text = oxide_render::TextSystem::new();
+        let measure =
+            |tree: &mut WidgetTree, text: &mut oxide_render::TextSystem, wb: &Workbench| {
+                tree.layout((1200.0, 800.0), 1.0, text);
+                let stripe = tree.frame(wb.stripes[0]);
+                let button = tree.frame(tree.children(wb.stripes[0])[0]);
+                let deck = tree.frame(wb.areas[0].deck);
+                (stripe.w, (button.w, button.h), deck.x)
+            };
+        assert_eq!(
+            measure(&mut tree, &mut text, &wb),
+            (40.0, (37.0, 40.0), 40.0),
+            "a 37×40 button, half the 6 px gap, the island"
+        );
+        perform(&mut wb, &mut tree, &TOGGLE_COMPACT);
+        wb.run_settings(&mut tree);
+        assert!(theme::compact());
+        assert_eq!(
+            measure(&mut tree, &mut text, &wb),
+            (34.0, (32.0, 32.0), 34.0),
+            "a 32 px button, half the 4 px gap"
+        );
+        assert_eq!(oxide_ui::tree::row_height(), 22.0);
+        perform(&mut wb, &mut tree, &TOGGLE_COMPACT);
+        wb.run_settings(&mut tree);
+        assert_eq!(
+            measure(&mut tree, &mut text, &wb),
+            (40.0, (37.0, 40.0), 40.0)
+        );
     }
 
     #[test]

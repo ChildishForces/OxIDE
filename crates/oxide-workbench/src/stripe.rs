@@ -2,13 +2,11 @@
 //! highlighted while its tool window is shown. Clicking sends the tool
 //! window's toggle action along the responder chain.
 
-use oxide_render::{Color, Icon, Quad};
+use oxide_render::{Color, Icon, Quad, Rect};
 use oxide_ui::kit::taffy::{Dimension, Style};
 use oxide_ui::kit::widgets::ui_style;
 use oxide_ui::kit::{AccessCx, Action, DrawCx, Event, EventCx, Widget};
 use oxide_ui::theme;
-
-pub const SIZE: f32 = 28.0;
 
 pub struct StripeButton {
     label: String,
@@ -20,6 +18,8 @@ pub struct StripeButton {
     clicked: Option<std::rc::Rc<std::cell::Cell<bool>>>,
     /// Its shortcut, as shown in its tooltip (`⌘1`; D-164).
     keys: Option<String>,
+    /// In the right stripe: its highlight's insets are mirrored (D-188).
+    right: bool,
 }
 
 impl StripeButton {
@@ -32,7 +32,31 @@ impl StripeButton {
             selected: false,
             clicked: None,
             keys: None,
+            right: false,
         }
+    }
+
+    /// In the right stripe.
+    pub fn right(mut self, right: bool) -> Self {
+        self.right = right;
+        self
+    }
+
+    /// The highlight in `b`: IntelliJ's button less its icon padding, on
+    /// the islands' side of the stripe (D-188).
+    fn highlight(&self, b: Rect) -> Rect {
+        let (top, left, bottom, right) = theme::metrics().stripe_inset;
+        let (left, right) = if self.right {
+            (right, left)
+        } else {
+            (left, right)
+        };
+        Rect::new(
+            b.x + left,
+            b.y + top,
+            b.w - left - right,
+            b.h - top - bottom,
+        )
     }
 
     /// The shortcut its tooltip shows (`cmd+1`).
@@ -64,18 +88,21 @@ impl Widget for StripeButton {
     }
 
     fn style(&self) -> Style {
+        // IntelliJ's `StripeToolbar.Button.size` (D-188).
+        let (w, h) = theme::metrics().stripe_button;
         Style {
             flex_shrink: 0.0,
             size: oxide_ui::kit::taffy::Size {
-                width: Dimension::length(SIZE),
-                height: Dimension::length(SIZE),
+                width: Dimension::length(w),
+                height: Dimension::length(h),
             },
             ..Default::default()
         }
     }
 
     fn draw(&mut self, cx: &mut DrawCx) {
-        let b = cx.bounds();
+        let b = self.highlight(cx.bounds());
+        let m = theme::metrics();
         let bg = if self.selected {
             Some(Color::hex(0x4e5254))
         } else if cx.is_hovered() {
@@ -84,13 +111,13 @@ impl Widget for StripeButton {
             None
         };
         if let Some(bg) = bg {
-            cx.scene.quad(Quad::fill(b, bg).rounded(6.0));
+            cx.scene.quad(Quad::fill(b, bg).rounded(m.stripe_radius));
         }
         let s = cx.scale;
         if let Some(icon) = &self.icon {
-            // At its own size (20 for IntelliJ's stripe icons), centred on
+            // IntelliJ's stripe icon size (20, compact 16), centred on
             // device pixels.
-            let size = icon.size().0.min(b.w);
+            let size = m.stripe_icon.min(b.w);
             let x = ((b.x + (b.w - size) / 2.0) * s).round() / s;
             let y = ((b.y + (b.h - size) / 2.0) * s).round() / s;
             cx.text.paint_icon(cx.scene, icon, (x, y), size, 1.0);

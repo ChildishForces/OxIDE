@@ -38,13 +38,31 @@ pub enum Choice {
     Edit,
 }
 
-const H: f32 = 26.0;
-const BTN: f32 = 28.0;
 /// Between the parts.
 const PART_GAP: f32 = 4.0;
-const PAD: f32 = 8.0;
+/// The chooser's insets, left and right (`MainToolbar.Dropdown`'s 10 and
+/// 6, D-188).
+const PAD: (f32, f32) = (10.0, 6.0);
+/// The configuration's own icon and the chevron (16 px).
 const ICON: f32 = 16.0;
 const GAP: f32 = 6.0;
+
+/// The widget's height and its buttons' width (`RunWidget.toolbarHeight`,
+/// `actionButtonWidth`: 30, compact 26; D-188).
+fn h() -> f32 {
+    theme::metrics().run_widget
+}
+
+/// The buttons' icons: the header's size (20, compact 16).
+fn action_icon() -> f32 {
+    theme::metrics().toolbar_icon
+}
+
+/// The configuration's name: 13 px, one less in compact mode
+/// (`configurationSelectorFontSizeOffset.compact`).
+fn font() -> f32 {
+    if theme::compact() { 12.0 } else { 13.0 }
+}
 
 /// The parts, left to right.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -67,7 +85,8 @@ pub struct RunWidget {
     /// The selected configuration can be debugged.
     debuggable: bool,
     hover: Option<Part>,
-    shaped: Option<(f32, String, ShapedLine)>,
+    /// The name, shaped at (scale, font size).
+    shaped: Option<((f32, f32), String, ShapedLine)>,
     /// The chooser's width (measured with the text).
     choose_w: f32,
     /// Where it was drawn (window px), for tooltips.
@@ -138,17 +157,13 @@ impl RunWidget {
 
     /// Each part's rect within `b`.
     fn rects(&self, b: Rect) -> Vec<(Part, Rect)> {
-        let y = b.y + (b.h - H) / 2.0;
+        let (h, y) = (h(), b.y + (b.h - h()) / 2.0);
         let mut x = b.x;
         self.parts()
             .into_iter()
             .map(|p| {
-                let w = if p == Part::Choose {
-                    self.choose_w
-                } else {
-                    BTN
-                };
-                let r = Rect::new(x, y, w, H);
+                let w = if p == Part::Choose { self.choose_w } else { h };
+                let r = Rect::new(x, y, w, h);
                 x += w + PART_GAP;
                 (p, r)
             })
@@ -162,7 +177,7 @@ impl RunWidget {
     }
 
     fn width(&self) -> f32 {
-        self.choose_w + (BTN + PART_GAP) * (self.parts().len() - 1) as f32
+        self.choose_w + (h() + PART_GAP) * (self.parts().len() - 1) as f32
     }
 }
 
@@ -189,10 +204,10 @@ impl Widget for RunWidget {
         let label = self.label();
         let line = cx
             .text
-            .shape_line(&label, &[], theme::UI_TEXT, &ui_style(13.0), cx.scale);
+            .shape_line(&label, &[], theme::UI_TEXT, &ui_style(font()), cx.scale);
         let icon = if self.icon.is_some() { ICON + GAP } else { 0.0 };
-        self.choose_w = (PAD + icon + line.width / cx.scale + GAP + 12.0 + PAD).round();
-        (self.width(), H)
+        self.choose_w = (PAD.0 + icon + line.width / cx.scale + GAP + 12.0 + PAD.1).round();
+        (self.width(), h())
     }
 
     fn tooltip(&self, pos: (f32, f32)) -> Option<String> {
@@ -217,16 +232,17 @@ impl Widget for RunWidget {
         if self
             .shaped
             .as_ref()
-            .is_none_or(|(sc, l, _)| *sc != s || *l != label)
+            .is_none_or(|(key, l, _)| *key != (s, font()) || *l != label)
         {
             let color = if self.name.is_some() {
                 theme::UI_TEXT
             } else {
                 theme::TEXT_MUTED
             };
-            let line = cx.text.shape_line(&label, &[], color, &ui_style(13.0), s);
-            self.shaped = Some((s, label, line));
+            let line = cx.text.shape_line(&label, &[], color, &ui_style(font()), s);
+            self.shaped = Some(((s, font()), label, line));
         }
+        let radius = theme::metrics().toolbar_radius;
         for (part, r) in self.rects(b) {
             // Rerun and Stop while running are filled buttons, green and
             // red (lighter when hovered), their icons white.
@@ -245,15 +261,19 @@ impl Widget for RunWidget {
             };
             if let Some(c) = fill {
                 let f = Rect::new(r.x + 1.0, r.y, r.w - 2.0, r.h);
-                cx.scene.quad(Quad::fill(f, c).rounded(6.0));
+                cx.scene.quad(Quad::fill(f, c).rounded(radius));
             } else if self.hover == Some(part) {
                 cx.scene
-                    .quad(Quad::fill(r, Color::rgba(1.0, 1.0, 1.0, 0.08)).rounded(5.0));
+                    .quad(Quad::fill(r, Color::rgba(1.0, 1.0, 1.0, 0.08)).rounded(radius));
             }
-            let icon_at = |r: Rect| (r.x + (r.w - ICON) / 2.0, r.y + (r.h - ICON) / 2.0);
+            let size = action_icon();
+            let icon_at = |r: Rect| {
+                let at = |v: f32| (v * s).round() / s;
+                (at(r.x + (r.w - size) / 2.0), at(r.y + (r.h - size) / 2.0))
+            };
             match part {
                 Part::Choose => {
-                    let mut x = r.x + PAD;
+                    let mut x = r.x + PAD.0;
                     if let Some(icon) = &self.icon {
                         cx.text.paint_icon(
                             cx.scene,
@@ -282,26 +302,26 @@ impl Widget for RunWidget {
                         cx.scene,
                         oxide_ui::icons::run_rerun_on_fill(),
                         icon_at(r),
-                        ICON,
+                        size,
                         1.0,
                     );
                 }
                 Part::Run => {
                     let o = if self.name.is_some() { 1.0 } else { 0.4 };
                     cx.text
-                        .paint_icon(cx.scene, oxide_ui::icons::run_run(), icon_at(r), ICON, o);
+                        .paint_icon(cx.scene, oxide_ui::icons::run_run(), icon_at(r), size, o);
                 }
                 Part::Debug => {
                     let o = if self.debuggable { 1.0 } else { 0.4 };
                     cx.text
-                        .paint_icon(cx.scene, oxide_ui::icons::run_debug(), icon_at(r), ICON, o);
+                        .paint_icon(cx.scene, oxide_ui::icons::run_debug(), icon_at(r), size, o);
                 }
                 Part::Stop => {
                     cx.text.paint_icon(
                         cx.scene,
                         oxide_ui::icons::run_stop_on_fill(),
                         icon_at(r),
-                        ICON,
+                        size,
                         1.0,
                     );
                 }
