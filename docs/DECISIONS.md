@@ -2282,6 +2282,12 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **What (Chris):** standard error in a lighter red, as in his reference screenshot. `#F1888E`, the solid glyph colour sampled from it (its other reds are anti-aliased edges), replaces `#F75464` in the run console.
 - **Verified:** all tests, clippy and the three verifiers; a headless run on a fixture copy with cargo's messages in the new red.
 
+### D-184 · Tidy-up: the title bar's run widget confirmed, the Commit toolbar on `IconBar`, Settings choices as pop-up buttons (user)
+- **The title bar's run widget works in a real window** (Chris checked it): clicks reach it, not the window drag. That was D-171's open question; it's closed. The Windows/Linux gap (no title bar there) stays as D-171 says.
+- **The Commit window's toolbar** is now the kit's `IconBar` (D-173) in a padded row, as the Run and Debug windows' are; its own copy is gone. All three tool window toolbars share one widget.
+- **Settings choices are pop-up buttons** (`view::picker`, D-173) instead of a row of buttons, as IntelliJ's combo boxes: the revisit D-161 left open.
+- **Verified:** all tests, clippy and the three verifiers; headless runs on a fixture copy: the Commit window's toolbar; "Check command" as a pop-up button, opened, `cargo check` chosen and OK writing `check_command = "check"` to `settings.toml` (a state folder of its own).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

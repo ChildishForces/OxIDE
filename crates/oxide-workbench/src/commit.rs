@@ -12,7 +12,7 @@ use oxide_editor::EditorView;
 use oxide_git::{FileStatus, StatusKind};
 use oxide_render::{Color, Icon, Quad, Rect, ShapedLine};
 use oxide_ui::kit::taffy::{Dimension, FlexDirection, LengthPercentage, Style};
-use oxide_ui::kit::widgets::{Button, Panel, Toggle, scroll_view, ui_style};
+use oxide_ui::kit::widgets::{Button, IconBar, Panel, Toggle, scroll_view, ui_style};
 use oxide_ui::kit::{
     AccessCx, Action, DrawCx, Event, EventCx, MeasureCx, Widget, WidgetId, WidgetTree, actions,
 };
@@ -492,101 +492,6 @@ impl Widget for ChangesList {
     oxide_ui::impl_as_any!();
 }
 
-/// A row of icon buttons (IntelliJ's tool window toolbar).
-struct IconBar {
-    buttons: Vec<(Icon, Request, &'static str)>,
-    hover: Option<usize>,
-    requests: Requests,
-    /// Its left edge as last drawn (for tooltips).
-    left: f32,
-}
-
-const ICON_BTN: f32 = 26.0;
-
-impl Widget for IconBar {
-    /// The button under the mouse's name (D-164).
-    fn tooltip(&self, pos: (f32, f32)) -> Option<String> {
-        let i = ((pos.0 - self.left - 6.0) / ICON_BTN).floor();
-        (i >= 0.0)
-            .then(|| self.buttons.get(i as usize).map(|b| b.2.to_string()))
-            .flatten()
-    }
-
-    fn style(&self) -> Style {
-        Style {
-            flex_shrink: 0.0,
-            size: oxide_ui::kit::taffy::Size {
-                width: Dimension::percent(1.0),
-                height: Dimension::length(ICON_BTN + 4.0),
-            },
-            ..Default::default()
-        }
-    }
-
-    fn draw(&mut self, cx: &mut DrawCx) {
-        let b = cx.bounds();
-        self.left = b.x;
-        for (i, (icon, _, _)) in self.buttons.iter().enumerate() {
-            let r = Rect::new(
-                b.x + 6.0 + i as f32 * ICON_BTN,
-                b.y + 2.0,
-                ICON_BTN - 2.0,
-                ICON_BTN - 2.0,
-            );
-            if self.hover == Some(i) {
-                cx.scene
-                    .quad(Quad::fill(r, Color::hex(0x393b40)).rounded(4.0));
-            }
-            cx.text.paint_icon(
-                cx.scene,
-                icon,
-                (r.x + (r.w - 16.0) / 2.0, r.y + (r.h - 16.0) / 2.0),
-                16.0,
-                1.0,
-            );
-        }
-    }
-
-    fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
-        let b = cx.bounds();
-        let at = |x: f32| {
-            let i = ((x - b.x - 6.0) / ICON_BTN).floor();
-            (i >= 0.0 && (i as usize) < self.buttons.len()).then_some(i as usize)
-        };
-        match event {
-            Event::MouseMoved { pos } => {
-                let h = at(pos.0);
-                if h != self.hover {
-                    self.hover = h;
-                    cx.set_needs_display();
-                }
-                true
-            }
-            Event::MouseExited => {
-                if self.hover.take().is_some() {
-                    cx.set_needs_display();
-                }
-                true
-            }
-            Event::MouseDown { pos, .. } => {
-                if let Some(i) = at(pos.0) {
-                    self.requests.borrow_mut().push(self.buttons[i].1.clone());
-                }
-                true
-            }
-            _ => false,
-        }
-    }
-
-    fn accessibility(&mut self, cx: &mut AccessCx) {
-        cx.node.set_role(accesskit::Role::Toolbar);
-        let names: Vec<&str> = self.buttons.iter().map(|b| b.2).collect();
-        cx.node.set_label(names.join(", "));
-    }
-
-    oxide_ui::impl_as_any!();
-}
-
 /// The window's widgets, once built.
 #[derive(Clone, Copy)]
 struct Ids {
@@ -653,30 +558,48 @@ impl Commit {
                 }));
                 let r = requests.clone();
                 let empty = no_repository(tree, col, move |_| r.borrow_mut().push(Request::Init));
+                // The toolbar: the kit's icon bar (D-184), padded as the
+                // Run and Debug windows' are.
+                let pad = |v: f32| LengthPercentage::length(v);
                 let bar = tree.add_child(
                     col,
-                    IconBar {
-                        buttons: vec![
-                            (
-                                oxide_ui::icons::refresh().clone(),
-                                Request::Refresh,
-                                "Refresh",
-                            ),
-                            (
-                                oxide_ui::icons::vcs_revert().clone(),
-                                Request::Rollback,
-                                "Rollback",
-                            ),
-                            (
-                                oxide_ui::icons::vcs_diff().clone(),
-                                Request::Diff(PathBuf::new()),
-                                "Show Diff",
-                            ),
-                        ],
-                        hover: None,
-                        requests: requests.clone(),
-                        left: 0.0,
-                    },
+                    Panel::new(Style {
+                        flex_shrink: 0.0,
+                        padding: oxide_ui::kit::taffy::Rect {
+                            left: pad(6.0),
+                            right: pad(6.0),
+                            top: pad(2.0),
+                            bottom: pad(2.0),
+                        },
+                        ..Default::default()
+                    }),
+                );
+                let buttons = [
+                    (Request::Refresh, "Refresh"),
+                    (Request::Rollback, "Rollback"),
+                    (Request::Diff(PathBuf::new()), "Show Diff"),
+                ];
+                let icons = [
+                    oxide_ui::icons::refresh(),
+                    oxide_ui::icons::vcs_revert(),
+                    oxide_ui::icons::vcs_diff(),
+                ];
+                let rb = requests.clone();
+                let reqs: Vec<Request> = buttons.iter().map(|(r, _)| r.clone()).collect();
+                tree.add_child(
+                    bar,
+                    IconBar::new(
+                        icons
+                            .iter()
+                            .zip(&buttons)
+                            .map(|(i, (_, t))| ((*i).clone(), t.to_string()))
+                            .collect(),
+                    )
+                    .on_click(move |_, i| {
+                        if let Some(r) = reqs.get(i) {
+                            rb.borrow_mut().push(r.clone());
+                        }
+                    }),
                 );
                 let list_host = tree.add_child(
                     col,

@@ -17,7 +17,7 @@ use oxide_ui::kit::taffy::{
     Style,
 };
 use oxide_ui::kit::view::{
-    self, AnyView, Component, Hosted, State, ViewCx, ViewExt, button, label, text_field, toggle,
+    self, AnyView, Component, Hosted, State, ViewCx, ViewExt, label, picker, text_field, toggle,
 };
 use oxide_ui::kit::widgets::{Button, Label, Panel, Popup, TextField, scroll_view, ui_style};
 use oxide_ui::kit::{
@@ -122,23 +122,21 @@ impl Component for Row {
                 .spacing(10.0)
                 .alignment(view::Alignment::Center)
                 .boxed(),
-            Kind::Choice(options) => {
-                let buttons: Vec<view::ButtonView> = options
-                    .iter()
-                    .map(|&(value, name)| {
-                        let b = button(name).on_click(move || text.set(value.to_string()));
-                        if text.get() == *value {
-                            b.default_button()
-                        } else {
-                            b
-                        }
-                    })
-                    .collect();
-                oxide_ui::hstack![label(d.title), view::hstack(buttons).spacing(4.0)]
-                    .spacing(10.0)
-                    .alignment(view::Alignment::Center)
-                    .boxed()
-            }
+            // A pop-up button (D-184), as IntelliJ's combo boxes.
+            Kind::Choice(options) => oxide_ui::hstack![
+                label(d.title),
+                picker(
+                    options
+                        .iter()
+                        .map(|&(value, name)| (value.to_string(), name.to_string()))
+                        .collect(),
+                    text,
+                )
+                .width(220.0),
+            ]
+            .spacing(10.0)
+            .alignment(view::Alignment::Center)
+            .boxed(),
         };
         oxide_ui::vstack![
             control,
