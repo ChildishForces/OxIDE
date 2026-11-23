@@ -2907,6 +2907,14 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Icons:** Options, Hide and Select Opened File are OxIDE's own, in IntelliJ's style.
 - **Verified:** tests (the controls hidden until the window holds the focus; Options and Hide by default; moving to the right moves the content and button, shows the right stripe, keeps it showing, and is saved; the — hides it; moving back hides the right stripe; a tree node found by its path); snapshots of the Project header hovered (◎, expand, collapse, ⋮, —), its Options menu with Move To open, and Project moved to the right; fmt, clippy, all tests, the three verifiers.
 
+### D-242 · The gutter: breakpoints in place of numbers, fades, smaller numbers, the current line through it (user)
+- **Breakpoints (Chris, superseding D-168):** a breakpoint's dot replaces its line's number again (as D-167 and IntelliJ's New UI), right-aligned to where the numbers end; the 18 px breakpoint column is gone (the gutter is that much narrower). With the mouse over a number, a faint dot (55% red) grows in over 0.12 s as the number fades out, and goes the same way when the mouse moves on; a click sets the breakpoint as before.
+- **Fold markers (Chris):** a block's chevron (and a doc comment's book icon) fades in and out over 0.12 s with the gutter hover instead of appearing at once; a collapsed fold's stays.
+- **Numbers (Chris):** 2 px smaller than the text, vertically centred on their line, and lighter (`#a1a3ab`) on the caret's line.
+- **Current line (Chris):** its highlight runs through the gutter (stopping at the gutter's hairline).
+- **How:** the editor's `update` steps the fades (`step_gutter_fades`), repainting only the cells involved; a number fading is shaped with its alpha, uncached.
+- **Verified:** an editor test (the gutter without a breakpoint column; the dot half shown after 0.06 s, fully after 0.12 s, gone and forgotten after the mouse moves into the text); 8 new editor-spike steps painting each frame of the hover's fades coming and going, 0 differing pixels; a snapshot of the gutter (the caret's line highlighted through it with a lighter number; the hover dot in place of 5); fmt, clippy, all tests, the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

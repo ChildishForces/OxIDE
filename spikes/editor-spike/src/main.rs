@@ -2451,12 +2451,30 @@ mod verify {
                     t.mouse_moved((ef.x + 30.0, line_y(6.0)));
                 }),
             ));
+            // The hover's fades (D-242): a number's dot and the fold
+            // markers, painted a frame at a time.
+            for _ in 0..4 {
+                steps.push((
+                    "gutter: a frame of the hover's fades",
+                    Box::new(move |t: &mut WidgetTree| {
+                        t.update(0.04);
+                    }),
+                ));
+            }
             steps.push((
                 "fold: and away",
                 Box::new(move |t: &mut WidgetTree| {
                     t.mouse_moved((ef.x + 300.0, line_y(6.0)));
                 }),
             ));
+            for _ in 0..4 {
+                steps.push((
+                    "gutter: a frame of the fades going",
+                    Box::new(move |t: &mut WidgetTree| {
+                        t.update(0.04);
+                    }),
+                ));
+            }
         }
 
         // The Project tree under its blurred header and foot (D-223): the

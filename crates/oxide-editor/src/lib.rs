@@ -198,8 +198,15 @@ struct RenderedDoc {
 
 /// The fold markers' column, the gutter's last before the code (D-212).
 const FOLD_W: f32 = 14.0;
-/// The breakpoints' column, left of the line numbers (D-168).
-const BREAKPOINT_COLUMN: f32 = 18.0;
+/// A breakpoint's dot: in place of its line's number, right-aligned to
+/// where numbers end (D-242, superseding D-168's column).
+const BREAKPOINT_DOT: f32 = 12.0;
+/// The number on the caret's line, lighter than the others (D-242).
+const LINE_NUMBER_CURRENT: Color = Color::hex(0xa1a3ab);
+/// Line numbers are this much smaller than the text (D-242).
+const NUMBER_SMALLER: f32 = 2.0;
+/// How long the hover dot and the fold markers take to fade (D-242).
+const GUTTER_FADE: f32 = 0.12;
 
 /// At most this many sticky headers (RustRover's default).
 const MAX_STICKY: usize = 5;
@@ -351,7 +358,14 @@ pub struct EditorView {
     wheel_rest: oxide_ui::anim::SubpixelRest,
     /// Shaped lines by content hash, at `cache_scale`.
     lines: HashMap<u64, ShapedLine>,
-    numbers: HashMap<usize, ShapedLine>,
+    /// Shaped line numbers by (line, on the caret's line).
+    numbers: HashMap<(usize, bool), ShapedLine>,
+    /// The line whose number the mouse is over (a breakpoint's dot shows
+    /// there, D-242), and the dots fading in or out: (line, how shown).
+    number_hover: Option<usize>,
+    dot_fades: Vec<(usize, f32)>,
+    /// The fold markers' fade with the gutter hover (0 to 1, D-242).
+    fold_shown: f32,
     cache_scale: f32,
     /// Width of one monospace cell, logical px.
     char_w: f32,
@@ -1030,6 +1044,76 @@ impl EditorView {
         pos.0 >= end.x && self.collapsed().iter().any(|f| f.1 == line) && self.expand(line)
     }
 
+    /// The line numbers' text style: the editor's, 2 px smaller (D-242).
+    fn number_style(&self) -> oxide_render::TextStyle {
+        let mut st = self.style.clone();
+        st.size = (st.size - NUMBER_SMALLER).max(6.0);
+        st
+    }
+
+    /// A line's number cell (window px): where its number or dot goes.
+    fn number_rect(&self, line: usize) -> Rect {
+        let b = self.bounds;
+        let x = b.x + self.annotation_w;
+        let right = b.x + self.gutter_width() - self.fold_w() - NUMBER_RIGHT;
+        let y = b.y + self.row_of(line) as f32 * self.line_h - self.scroll_y;
+        Rect::new(x, y, (right - x + 1.0).max(0.0), self.line_h)
+    }
+
+    /// The number the mouse is over: its dot fades in, the last one's
+    /// out (D-242).
+    fn set_number_hover(&mut self, cx: &mut EventCx, line: Option<usize>) {
+        if line == self.number_hover {
+            return;
+        }
+        self.number_hover = line;
+        if let Some(l) = line
+            && !self.dot_fades.iter().any(|f| f.0 == l)
+        {
+            self.dot_fades.push((l, 0.0));
+        }
+        cx.request_animation();
+    }
+
+    /// A frame of the gutter's fades (D-242): the hover dots and the fold
+    /// markers, each repainting its cells. Whether any's still moving.
+    fn step_gutter_fades(&mut self, cx: &mut EventCx, dt: f32) -> bool {
+        let step = dt / GUTTER_FADE;
+        let toward = |v: f32, target: f32| {
+            if v < target {
+                (v + step).min(target)
+            } else {
+                (v - step).max(target)
+            }
+        };
+        let mut moving = false;
+        let hover = self.number_hover;
+        let mut fades = std::mem::take(&mut self.dot_fades);
+        for f in &mut fades {
+            let target = if Some(f.0) == hover { 1.0 } else { 0.0 };
+            if f.1 != target {
+                f.1 = toward(f.1, target);
+                moving |= f.1 != target;
+                cx.set_needs_display_in(self.number_rect(f.0));
+            }
+        }
+        fades.retain(|f| f.1 > 0.0 || Some(f.0) == hover);
+        self.dot_fades = fades;
+        let target = if self.gutter_hover { 1.0 } else { 0.0 };
+        if self.fold_shown != target {
+            self.fold_shown = toward(self.fold_shown, target);
+            moving |= self.fold_shown != target;
+            let lines = self.visible_lines();
+            for (a, _) in self.blocks_in(lines.clone()) {
+                cx.set_needs_display_in(self.fold_rect(a));
+            }
+            for (a, ..) in self.doc_blocks_in(lines) {
+                cx.set_needs_display_in(self.marker_rect(a));
+            }
+        }
+        moving
+    }
+
     /// The mouse went over the gutter or left it: blocks' fold markers
     /// show or hide (each marker's cell repainted, not the column).
     fn set_gutter_hover(&mut self, cx: &mut EventCx, over: bool) {
@@ -1037,6 +1121,8 @@ impl EditorView {
             return;
         }
         self.gutter_hover = over;
+        // The markers fade in or out (D-242), repainting as they do.
+        cx.request_animation();
         if over {
             let lines = self.visible_lines();
             for (a, _) in self.blocks_in(lines.clone()) {
@@ -1523,6 +1609,9 @@ impl EditorView {
             wheel_rest: Default::default(),
             lines: HashMap::new(),
             numbers: HashMap::new(),
+            number_hover: None,
+            dot_fades: Vec::new(),
+            fold_shown: 0.0,
             cache_scale: 0.0,
             char_w: 7.8,
             preedit: None,
@@ -1951,12 +2040,7 @@ impl EditorView {
             return 0.0;
         }
         let digits = self.buffer.line_count().to_string().len().max(3) as f32;
-        BREAKPOINT_COLUMN
-            + digits * self.char_w
-            + 4.0
-            + NUMBER_RIGHT
-            + self.annotation_w
-            + self.fold_w()
+        digits * self.char_w + 4.0 + NUMBER_RIGHT + self.annotation_w + self.fold_w()
     }
 
     fn text_x(&self) -> f32 {
@@ -3381,13 +3465,14 @@ impl EditorView {
                     theme::SHELL,
                 ));
             }
-            let style = &self.style;
-            let num = self.numbers.entry(line).or_insert_with(|| {
+            let style = self.number_style();
+            let num = self.numbers.entry((line, false)).or_insert_with(|| {
                 cx.text
-                    .shape_line(&(line + 1).to_string(), &[], theme::LINE_NUMBER, style, s)
+                    .shape_line(&(line + 1).to_string(), &[], theme::LINE_NUMBER, &style, s)
             });
             let nx = b.x + gutter - fold_w - NUMBER_RIGHT - num.width / s;
-            cx.text.paint_line(cx.scene, num, (nx, y));
+            let ny = ((y + (self.line_h - num.height / s) / 2.0) * s).round() / s;
+            cx.text.paint_line(cx.scene, num, (nx, ny));
             cx.scene.push_clip(self.text_rect());
             let disp = self.display(line);
             let shaped = self.shaped(cx, line, &disp);
@@ -3607,7 +3692,7 @@ impl Widget for EditorView {
         let collapsed_at: HashMap<usize, usize> =
             self.collapsed().iter().map(|f| (f.1, f.2)).collect();
         let block_starts: std::collections::HashSet<usize> = match (shown.first(), shown.last()) {
-            (Some(a), Some(b)) if fold_w > 0.0 && self.gutter_hover => self
+            (Some(a), Some(b)) if fold_w > 0.0 && self.fold_shown > 0.0 => self
                 .blocks_in(a.1..b.1 + 1)
                 .into_iter()
                 .map(|b| b.0)
@@ -3623,7 +3708,7 @@ impl Widget for EditorView {
             .map(|d| (d.first, d))
             .collect();
         let raw_docs: std::collections::HashSet<usize> = match (shown.first(), shown.last()) {
-            (Some(a), Some(b)) if self.gutter && self.gutter_hover => self
+            (Some(a), Some(b)) if self.gutter && self.fold_shown > 0.0 => self
                 .doc_blocks_in(a.1..b.1 + 1)
                 .into_iter()
                 .map(|d| d.0)
@@ -3666,8 +3751,13 @@ impl Widget for EditorView {
                     (m.x * s).round() / s,
                     ((y + (self.line_h - 14.0) / 2.0) * s).round() / s,
                 );
-                cx.text
-                    .paint_icon(cx.scene, oxide_ui::icons::doc_read(), at, 14.0, 1.0);
+                cx.text.paint_icon(
+                    cx.scene,
+                    oxide_ui::icons::doc_read(),
+                    at,
+                    14.0,
+                    self.fold_shown,
+                );
             }
             // The line execution stopped on (D-167).
             if self.execution_line == Some(line) {
@@ -3681,15 +3771,19 @@ impl Widget for EditorView {
                     EXECUTION_LINE,
                 ));
             } else if caret_rows.contains(&line) {
-                cx.scene.quad(Quad::fill(
+                // Through the gutter too (D-242), but not its hairline.
+                let parts = [
+                    Rect::new(bounds.x, y, (gutter - 1.0).max(0.0), self.line_h),
                     Rect::new(
                         bounds.x + gutter,
                         y,
                         bounds.w - gutter - self.right_w(),
                         self.line_h,
                     ),
-                    theme::CURRENT_LINE,
-                ));
+                ];
+                for r in parts {
+                    cx.scene.quad(Quad::fill(r, theme::CURRENT_LINE));
+                }
             }
 
             // Its blame annotation (D-156), first in the gutter.
@@ -3706,16 +3800,22 @@ impl Widget for EditorView {
                 cx.text.paint_line(cx.scene, &a, (bounds.x + 8.0, y));
                 cx.scene.pop_clip();
             }
-            // A breakpoint, in its column left of the number (D-168).
+            // A breakpoint, in place of its number, right-aligned to where
+            // numbers end (D-242).
             let bp = self
                 .breakpoints
                 .iter()
                 .find(|m| m.line == line)
                 .map(|m| m.kind);
+            let numbers_end = bounds.x + gutter - fold_w - NUMBER_RIGHT;
+            let fade = self
+                .dot_fades
+                .iter()
+                .find(|(l, _)| *l == line)
+                .map_or(0.0, |f| f.1);
             if let Some(kind) = bp {
-                let d = 12.0;
-                let cxp = bounds.x + self.annotation_w + BREAKPOINT_COLUMN / 2.0 + 1.0;
-                let r = Rect::new(cxp - d / 2.0, y + (self.line_h - d) / 2.0, d, d);
+                let d = BREAKPOINT_DOT;
+                let r = Rect::new(numbers_end - d, y + (self.line_h - d) / 2.0, d, d);
                 let q = match kind {
                     BreakpointKind::Line => Quad::fill(r, BREAKPOINT).rounded(d / 2.0),
                     BreakpointKind::Conditional => Quad::fill(r, BREAKPOINT)
@@ -3732,15 +3832,49 @@ impl Widget for EditorView {
                 cx.scene.quad(q);
             }
             // Line number, right-aligned in the gutter (on a wrapped line's
-            // first row only).
-            if self.gutter && sub == 0 {
-                let style = &self.style;
-                let num = self.numbers.entry(line).or_insert_with(|| {
-                    cx.text
-                        .shape_line(&(line + 1).to_string(), &[], theme::LINE_NUMBER, style, s)
-                });
-                let nx = bounds.x + gutter - fold_w - NUMBER_RIGHT - num.width / s;
-                cx.text.paint_line(cx.scene, num, (nx, y));
+            // first row only), 2 px smaller than the text and lighter on
+            // the caret's line; a breakpoint's dot instead, and while the
+            // mouse is over it a faint dot fading in as the number fades
+            // out (D-242).
+            if self.gutter && sub == 0 && bp.is_none() {
+                let current = caret_rows.contains(&line);
+                let color = if current {
+                    LINE_NUMBER_CURRENT
+                } else {
+                    theme::LINE_NUMBER
+                };
+                let style = self.number_style();
+                let faded;
+                let num = if fade > 0.0 {
+                    faded = cx.text.shape_line(
+                        &(line + 1).to_string(),
+                        &[],
+                        color.with_alpha(1.0 - fade),
+                        &style,
+                        s,
+                    );
+                    &faded
+                } else {
+                    self.numbers.entry((line, current)).or_insert_with(|| {
+                        cx.text
+                            .shape_line(&(line + 1).to_string(), &[], color, &style, s)
+                    })
+                };
+                let nx = numbers_end - num.width / s;
+                let ny = ((y + (self.line_h - num.height / s) / 2.0) * s).round() / s;
+                cx.text.paint_line(cx.scene, num, (nx, ny));
+                if fade > 0.0 {
+                    // Growing as it comes, translucent: a dot to click.
+                    let d = BREAKPOINT_DOT * (0.6 + 0.4 * fade);
+                    let r = Rect::new(
+                        numbers_end - (BREAKPOINT_DOT + d) / 2.0,
+                        y + (self.line_h - d) / 2.0,
+                        d,
+                        d,
+                    );
+                    cx.scene
+                        .quad(Quad::fill(r, BREAKPOINT.with_alpha(0.55 * fade)).rounded(d / 2.0));
+                }
             }
             // Its change marker (D-152): a bar in the gutter's last column.
             for c in self.changes.iter().filter(|c| c.lines.contains(&line)) {
@@ -3776,7 +3910,14 @@ impl Widget for EditorView {
                     ((r.x + (r.w - 12.0) / 2.0) * s).round() / s,
                     ((r.y + (r.h - 12.0) / 2.0) * s).round() / s,
                 );
-                cx.text.paint_icon(cx.scene, icon, at, 12.0, 1.0);
+                // A block's fades with the gutter hover; a collapsed one's
+                // stays (D-242).
+                let opacity = if collapsed_at.contains_key(&line) {
+                    1.0
+                } else {
+                    self.fold_shown
+                };
+                cx.text.paint_icon(cx.scene, icon, at, 12.0, opacity);
             }
             // A gutter icon (a run marker), after the number.
             if let Some((_, icon)) = self.markers.iter().find(|(l, _)| *l == line) {
@@ -4524,6 +4665,14 @@ impl Widget for EditorView {
                 let in_gutter = contains(&self.content_rect(), *pos)
                     && pos.0 < self.bounds.x + self.gutter_width();
                 self.set_gutter_hover(cx, in_gutter);
+                // Over a number: its breakpoint dot fades in (D-242).
+                let over = (self.in_numbers(*pos)).then(|| {
+                    self.line_of_row(
+                        ((pos.1 - self.bounds.y + self.scroll_y) / self.line_h) as usize,
+                    )
+                });
+                let over = over.filter(|&l| l < self.buffer.line_count());
+                self.set_number_hover(cx, over);
                 // Near the bottom of the text: the horizontal bar shows
                 // (it hides 2 s after the mouse leaves, D-192).
                 let t = self.text_rect();
@@ -4590,6 +4739,7 @@ impl Widget for EditorView {
             Event::MouseExited => {
                 self.mouse = None;
                 self.set_gutter_hover(cx, false);
+                self.set_number_hover(cx, None);
                 self.hover = None;
                 self.link = None;
                 self.link_candidate = None;
@@ -4756,7 +4906,8 @@ impl Widget for EditorView {
             self.wheel_rest.keep(d, self.scroll_y - before.1);
             self.scroll_damage(cx, before);
         }
-        self.momentum.velocity != 0.0
+        let fading = self.step_gutter_fades(cx, dt);
+        self.momentum.velocity != 0.0 || fading
     }
 
     fn accepts_focus(&self) -> bool {
@@ -5168,6 +5319,45 @@ mod tests {
         tree.layout((800.0, 600.0), 1.0, &mut oxide_render::TextSystem::new());
         tree.set_focus(Some(id));
         (tree, id)
+    }
+
+    /// Over a line number its breakpoint's dot fades in (D-242), and out
+    /// once the mouse moves on; the numbers' column has no separate
+    /// breakpoint column any more.
+    #[test]
+    fn a_breakpoint_dot_fades_in_over_a_number() {
+        let (mut tree, id) = in_tree("a\nb\nc\n");
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((800.0, 600.0), 1.0, &mut text);
+        let mut scene = oxide_render::Scene::new(1.0);
+        tree.paint(&mut scene, &mut text);
+        let (cell, digits) = {
+            let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+            (e.number_rect(1), 3.0 * e.char_w)
+        };
+        {
+            let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+            assert_eq!(
+                e.gutter_width(),
+                digits + 4.0 + NUMBER_RIGHT + e.annotation_w + e.fold_w(),
+                "no breakpoint column"
+            );
+        }
+        let fade = |tree: &mut oxide_ui::kit::WidgetTree| {
+            let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+            e.dot_fades.iter().find(|f| f.0 == 1).map_or(0.0, |f| f.1)
+        };
+        tree.mouse_moved((cell.x + cell.w - 4.0, cell.y + cell.h / 2.0));
+        tree.update(GUTTER_FADE / 2.0);
+        assert!((fade(&mut tree) - 0.5).abs() < 1e-3, "half-way");
+        while tree.update(1.0 / 120.0) {}
+        assert_eq!(fade(&mut tree), 1.0);
+        // Into the text: it fades out, and the fold markers' hover too.
+        tree.mouse_moved((600.0, cell.y + cell.h / 2.0));
+        while tree.update(1.0 / 120.0) {}
+        assert_eq!(fade(&mut tree), 0.0);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert!(e.dot_fades.is_empty(), "forgotten once gone");
     }
 
     /// Every row red: styles standing in for a finished parse.
