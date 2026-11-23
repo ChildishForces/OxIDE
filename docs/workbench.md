@@ -76,6 +76,14 @@ IntelliJ's multiple carets and column selection (Edit ▸ Multiple Carets):
 - **Using them:** typing, deleting, new lines, tab, moves (each caret keeps its goal column), Duplicate and Delete Line work at every caret, as one undo step that restores every caret. Carets that meet become one; the newest is the primary (where the view follows and the input method composes). Copy takes every selection, a line each (or the carets' lines with no selection); pasting as many lines as there are carets puts one at each. Escape drops the others, keeping the newest.
 - **How:** `Buffer` keeps the other carets beside `sel` (`extra`); `each_caret` runs a command at each, last in the text first, mapping the others through its edits. The editor draws every selection and caret (all blinking together) and its view state includes them, so each caret's rows repaint.
 
+## Code folding (D-212)
+
+IntelliJ's folding (Code ▸ Folding): ⌘- collapses the innermost block at the caret (again: the one around it), ⌘= expands the fold on the caret's line, ⌘⇧- collapses every block and ⌘⇧= expands all. (In a tree, ⌘= and ⌘- stay its Expand All / Collapse All: the editor's actions are tried first and aren't handled there.)
+- **What folds:** the blocks the syntax tree gives for sticky headers (the language's scope kinds) that span lines, through `Scopes::blocks_in`. A fold keeps its first line and hides the rest, through the closing line; after the first line's text, a `…` on a hint's background then the last line's text (`{…}`). A click on it opens it.
+- **The gutter:** a column for fold markers before the code (14 px, only in editors with blocks): ▸ on a collapsed fold always, ▾ on every block while the mouse is over the gutter; a click folds or unfolds. Only the markers' cells repaint when the mouse comes and goes.
+- **Moving:** Up, Down and the page keys go by the rows shown, over folds; Left and Right jump across one. A caret that ends up inside a fold some other way (a search, a go-to, an edit) opens it. Folds move with edits (a marker over the hidden text) and go when their lines merge.
+- **How:** rows are lines with the folded ones left out (`oxide_text::Folded`: binary searches over the hidden ranges, so thousands of folds stay cheap). Every line-to-pixel conversion in the editor goes through it (`row_of`, `line_of_row`, `row_count`): drawing, hit-testing, scrolling, sticky headers, the minimap, the error stripe and the gutter's marks; the buffer's moves use the same map.
+
 ## Code navigation (D-082)
 
 - **Go to Declaration / Implementation / Type Declaration** ask the active editor's language server (`textDocument/definition`, `implementation`, `typeDefinition`). The request is queued by the action and sent after the frame's `didChange`, so the server has the text on screen. The answer is used only if the caret and text haven't changed since.

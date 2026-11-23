@@ -103,6 +103,10 @@ impl Scopes for DocScopes {
     fn scopes_at(&self, rope: &Rope, line: usize) -> Vec<(usize, usize)> {
         self.0.borrow().scopes_at(rope, line)
     }
+
+    fn blocks_in(&self, rope: &Rope, lines: Range<usize>) -> Vec<(usize, usize)> {
+        self.0.borrow().blocks_in(rope, lines)
+    }
 }
 
 struct Doc {

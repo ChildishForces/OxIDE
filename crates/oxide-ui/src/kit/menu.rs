@@ -187,6 +187,17 @@ impl MenuBar {
                         Sep,
                         A(CODE_COMPLETION),
                         Sep,
+                        MenuItem::Submenu(Menu::new(
+                            "Folding",
+                            vec![
+                                A(EXPAND_REGION),
+                                A(COLLAPSE_REGION),
+                                Sep,
+                                A(EXPAND_ALL_REGIONS),
+                                A(COLLAPSE_ALL_REGIONS),
+                            ],
+                        )),
+                        Sep,
                         A(REFORMAT_CODE),
                     ],
                 ),

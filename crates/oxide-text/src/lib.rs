@@ -16,7 +16,9 @@ use std::rc::Rc;
 
 use ropey::Rope;
 
+mod folded;
 mod format;
+pub use folded::Folded;
 pub use format::{
     DecodeError, Encoding, FileFormat, Indent, LineEnding, decode, detect_indent, detected_indent,
     encode, read_text,
@@ -208,6 +210,9 @@ pub struct Buffer {
     goal_col: Option<usize>,
     /// More carets (D-211), oldest first, each with its goal column.
     extra: Vec<(Selection, Option<usize>)>,
+    /// Lines the view hides in folds (D-212): moves go by the rows shown.
+    /// The view keeps it current.
+    pub folded: Folded,
     /// While a command runs at each caret in turn (`each_caret`): every
     /// caret before it, and whether its edits join the undo group the
     /// first one made.
@@ -307,6 +312,7 @@ impl Buffer {
             sel: Selection::default(),
             goal_col: None,
             extra: Vec::new(),
+            folded: Folded::default(),
             multi: None,
             dirty: None,
             break_group: true,
@@ -323,6 +329,7 @@ impl Buffer {
             sel: self.sel,
             goal_col: None,
             extra: Vec::new(),
+            folded: Folded::default(),
             multi: None,
             dirty: None,
             break_group: true,
@@ -1197,24 +1204,27 @@ impl Buffer {
         }
         let head = self.sel.head;
         let (line, col) = self.char_to_line_col(head);
+        // By rows shown: lines in folds are skipped (D-212).
+        let row = self.folded.row(line) as isize;
         let vertical = |this: &mut Self, target: isize| {
             let goal = *this.goal_col.get_or_insert(col);
-            let last = this.line_count() as isize - 1;
+            let last = this.folded.rows(this.line_count()) as isize - 1;
             if target < 0 {
                 return 0;
             }
             if target > last {
                 return this.len_chars();
             }
-            this.line_col_to_char(target as usize, goal)
+            let line = this.folded.line(target as usize);
+            this.line_col_to_char(line, goal)
         };
         let new = match motion {
             Motion::Left => head.saturating_sub(1),
             Motion::Right => (head + 1).min(self.len_chars()),
-            Motion::Up => vertical(self, line as isize - 1),
-            Motion::Down => vertical(self, line as isize + 1),
-            Motion::PageUp(n) => vertical(self, line as isize - n as isize),
-            Motion::PageDown(n) => vertical(self, line as isize + n as isize),
+            Motion::Up => vertical(self, row - 1),
+            Motion::Down => vertical(self, row + 1),
+            Motion::PageUp(n) => vertical(self, row - n as isize),
+            Motion::PageDown(n) => vertical(self, row + n as isize),
             Motion::LineStart => {
                 // Smart home: first non-space, then column 0.
                 let text = self.line(line);
@@ -1255,6 +1265,17 @@ impl Buffer {
                 }
                 at
             }
+        };
+        // Into a fold sideways: across it, to the end of its first line
+        // going back, past its last going on.
+        let new = match self
+            .folded
+            .hidden(self.rope().char_to_line(new.min(self.len_chars())))
+        {
+            Some((a, _)) if new < head => self.rope().line_to_char(a - 1) + self.line_len(a - 1),
+            Some((_, b)) if b + 1 < self.line_count() => self.rope().line_to_char(b + 1),
+            Some(_) => self.len_chars(),
+            None => new,
         };
         let keep_goal = matches!(
             motion,
@@ -1834,6 +1855,30 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn moves_skip_folded_lines() {
+        // Lines 1-2 folded away after line 0.
+        let mut b = buf("fn a() {\n    x;\n}\nnext\n", 3);
+        b.folded = Folded::new(vec![(1, 2)]);
+        b.move_caret(Motion::Down, false);
+        assert_eq!(b.char_to_line_col(b.caret()), (3, 3), "down over the fold");
+        b.move_caret(Motion::Up, false);
+        assert_eq!(b.char_to_line_col(b.caret()), (0, 3));
+        b.move_caret(Motion::LineEnd, false);
+        b.move_caret(Motion::Right, false);
+        assert_eq!(
+            b.char_to_line_col(b.caret()),
+            (3, 0),
+            "right: past the fold"
+        );
+        b.move_caret(Motion::Left, false);
+        assert_eq!(
+            b.char_to_line_col(b.caret()),
+            (0, 8),
+            "left: back before it"
+        );
     }
 
     #[test]

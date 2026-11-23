@@ -314,6 +314,14 @@ impl DocSyntax {
         }
     }
 
+    /// The blocks that can fold, starting on `lines` (D-212).
+    pub fn blocks_in(&self, rope: &Rope, lines: Range<usize>) -> Vec<(usize, usize)> {
+        match &self.tree {
+            Some(t) => crate::blocks_in(&self.grammar, t, rope, lines),
+            None => Vec::new(),
+        }
+    }
+
     /// The symbols around byte `at` for breadcrumbs (D-143), outermost
     /// first.
     pub fn symbols_at(&self, rope: &Rope, at: usize) -> Vec<crate::Symbol> {

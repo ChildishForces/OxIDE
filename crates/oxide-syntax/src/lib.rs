@@ -234,6 +234,53 @@ pub(crate) fn scopes_at(
     out
 }
 
+/// The blocks (the grammar's scope kinds, more than one line) that start
+/// on `lines`, as (first line, last line), in order: what can fold (D-212).
+/// Only nodes overlapping those lines are visited.
+pub(crate) fn blocks_in(
+    grammar: &Grammar,
+    tree: &Tree,
+    rope: &Rope,
+    lines: Range<usize>,
+) -> Vec<(usize, usize)> {
+    let n = rope.len_lines();
+    if grammar.scope_kinds.is_empty() || lines.start >= n {
+        return Vec::new();
+    }
+    let start = rope.line_to_byte(lines.start);
+    let end = if lines.end >= n {
+        rope.len_bytes()
+    } else {
+        rope.line_to_byte(lines.end)
+    };
+    let mut out = Vec::new();
+    let mut cursor = tree.walk();
+    loop {
+        let node = cursor.node();
+        let overlaps = node.end_byte() >= start && node.start_byte() < end.max(start + 1);
+        if overlaps {
+            let (a, b) = (node.start_position().row, node.end_position().row);
+            if b > a && lines.contains(&a) && grammar.scope_kinds.contains(&node.kind()) {
+                out.push((a, b));
+            }
+            if cursor.goto_first_child() {
+                continue;
+            }
+        }
+        // Next sibling, or up until there is one.
+        loop {
+            if cursor.goto_next_sibling() {
+                break;
+            }
+            if !cursor.goto_parent() {
+                out.sort_unstable();
+                out.dedup();
+                return out;
+            }
+        }
+    }
+}
+
 /// A symbol for breadcrumbs (D-143): a node of one of the grammar's symbol
 /// kinds.
 #[derive(Clone, Debug, PartialEq)]
@@ -391,6 +438,14 @@ impl SyntaxDoc {
     pub fn scopes_at(&self, rope: &Rope, line: usize) -> Vec<(usize, usize)> {
         match &self.tree {
             Some(t) => scopes_at(&self.grammar, t, rope, line),
+            None => Vec::new(),
+        }
+    }
+
+    /// The blocks that can fold, starting on `lines` (D-212).
+    pub fn blocks_in(&self, rope: &Rope, lines: Range<usize>) -> Vec<(usize, usize)> {
+        match &self.tree {
+            Some(t) => blocks_in(&self.grammar, t, rope, lines),
             None => Vec::new(),
         }
     }

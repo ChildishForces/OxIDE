@@ -909,6 +909,10 @@ mod verify {
         fn scopes_at(&self, rope: &Rope, line: usize) -> Vec<(usize, usize)> {
             self.0.borrow().scopes_at(rope, line)
         }
+
+        fn blocks_in(&self, rope: &Rope, lines: std::ops::Range<usize>) -> Vec<(usize, usize)> {
+            self.0.borrow().blocks_in(rope, lines)
+        }
     }
 
     impl LineStyles for Colors {
@@ -1480,9 +1484,10 @@ mod verify {
         // ⌘ over a word underlines it as a link (D-082); moving to the
         // next word moves the underline; releasing ⌘ clears it.
         for (name, x, cmd) in [
-            ("⌘-hover a word (link underline)", 128.0, true),
-            ("⌘-hover the next word", 168.0, true),
-            ("move without ⌘ (underline gone)", 169.0, false),
+            // (+14: the fold markers' column, D-212.)
+            ("⌘-hover a word (link underline)", 142.0, true),
+            ("⌘-hover the next word", 182.0, true),
+            ("move without ⌘ (underline gone)", 183.0, false),
         ] {
             steps.push((
                 name,
@@ -2160,6 +2165,102 @@ mod verify {
                     }),
                 ));
             }
+        }
+
+        // Folding (D-212): collapsing and expanding, moving over a fold, an
+        // edit with folds, and fold markers showing as the mouse enters the
+        // gutter and hiding as it leaves.
+        {
+            use oxide_ui::kit::Action;
+            use oxide_ui::kit::actions as a;
+            {
+                let sx = syntax.clone();
+                steps.push((
+                    "fold: down into a block",
+                    Box::new(move |t: &mut WidgetTree| {
+                        for _ in 0..200 {
+                            t.perform_action(&a::MOVE_DOWN);
+                            let e = t.get_mut_quiet::<EditorView>(editor).unwrap();
+                            let line = e.buffer.char_to_line_col(e.buffer.caret()).0;
+                            let rope = e.buffer.rope().clone();
+                            if let Some(doc) = sx.borrow().as_ref()
+                                && !doc.borrow().scopes_at(&rope, line).is_empty()
+                            {
+                                break;
+                            }
+                        }
+                    }),
+                ));
+            }
+            let plain: [(&'static str, Vec<Action>); 6] = [
+                ("fold: collapse it", vec![a::COLLAPSE_REGION]),
+                ("fold: down over it", vec![a::MOVE_DOWN]),
+                ("fold: back up", vec![a::MOVE_UP]),
+                ("fold: expand it", vec![a::EXPAND_REGION]),
+                ("fold: collapse all", vec![a::COLLAPSE_ALL_REGIONS]),
+                ("fold: down a row", vec![a::MOVE_DOWN]),
+            ];
+            for (name, actions) in plain {
+                steps.push((
+                    name,
+                    Box::new(move |t: &mut WidgetTree| {
+                        for action in &actions {
+                            t.perform_action(action);
+                        }
+                    }),
+                ));
+            }
+            for (name, action) in [
+                ("fold: type with folds", None),
+                ("fold: undo it", Some(a::UNDO)),
+            ] {
+                let sx = syntax.clone();
+                steps.push((
+                    name,
+                    Box::new(move |t: &mut WidgetTree| {
+                        match &action {
+                            Some(action) => {
+                                t.perform_action(action);
+                            }
+                            None => {
+                                t.key_event(&Event::Ime(Ime::Commit("z".into())));
+                            }
+                        }
+                        let doc = sx.borrow().clone().unwrap();
+                        reparse(t, editor, &doc);
+                    }),
+                ));
+            }
+            steps.push((
+                "fold: mouse over the gutter",
+                Box::new(move |t: &mut WidgetTree| {
+                    t.mouse_moved((ef.x + 30.0, line_y(4.0)));
+                }),
+            ));
+            steps.push((
+                "fold: mouse back to the text",
+                Box::new(move |t: &mut WidgetTree| {
+                    t.mouse_moved((ef.x + 300.0, line_y(4.0)));
+                }),
+            ));
+            steps.push((
+                "fold: expand all",
+                Box::new(move |t: &mut WidgetTree| {
+                    t.perform_action(&a::EXPAND_ALL_REGIONS);
+                }),
+            ));
+            steps.push((
+                "fold: mouse over the gutter, open",
+                Box::new(move |t: &mut WidgetTree| {
+                    t.mouse_moved((ef.x + 30.0, line_y(6.0)));
+                }),
+            ));
+            steps.push((
+                "fold: and away",
+                Box::new(move |t: &mut WidgetTree| {
+                    t.mouse_moved((ef.x + 300.0, line_y(6.0)));
+                }),
+            ));
         }
 
         let mut ok = true;

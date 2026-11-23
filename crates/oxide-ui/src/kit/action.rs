@@ -98,6 +98,12 @@ pub mod actions {
     pub const CARETS_TO_LINE_ENDS: Action = Action::new("editor.addCaretsToLineEnds");
     pub const CLONE_CARET_ABOVE: Action = Action::new("editor.cloneCaretAbove");
     pub const CLONE_CARET_BELOW: Action = Action::new("editor.cloneCaretBelow");
+    // Folding (D-212), IntelliJ's ExpandRegion, CollapseRegion,
+    // ExpandAllRegions, CollapseAllRegions.
+    pub const EXPAND_REGION: Action = Action::new("editor.expandRegion");
+    pub const COLLAPSE_REGION: Action = Action::new("editor.collapseRegion");
+    pub const EXPAND_ALL_REGIONS: Action = Action::new("editor.expandAllRegions");
+    pub const COLLAPSE_ALL_REGIONS: Action = Action::new("editor.collapseAllRegions");
     pub const EXPAND_ALL: Action = Action::new("tree.expandAll");
     pub const COLLAPSE_ALL: Action = Action::new("tree.collapseAll");
     pub const FLASH_REPAINTS: Action = Action::new("debug.flashRepaints");
@@ -433,6 +439,12 @@ impl Keymap {
             ("ctrl+cmd+g", SELECT_ALL_OCCURRENCES),
             ("alt+shift+g", CARETS_TO_LINE_ENDS),
             ("cmd+backspace", DELETE_LINE),
+            // The editor's folding first; in a tree they aren't handled,
+            // so the tree's Expand All / Collapse All take the keys.
+            ("cmd+=", EXPAND_REGION),
+            ("cmd+-", COLLAPSE_REGION),
+            ("cmd+shift+=", EXPAND_ALL_REGIONS),
+            ("cmd+shift+-", COLLAPSE_ALL_REGIONS),
             ("cmd+=", EXPAND_ALL),
             ("cmd+-", COLLAPSE_ALL),
             // OxIDE debugging (not in IntelliJ; Cmd+Shift+F is Find in Path).
@@ -550,6 +562,10 @@ impl ActionRegistry {
             (CARETS_TO_LINE_ENDS, "Add Carets to Ends of Selected Lines"),
             (CLONE_CARET_ABOVE, "Clone Caret Above"),
             (CLONE_CARET_BELOW, "Clone Caret Below"),
+            (EXPAND_REGION, "Expand"),
+            (COLLAPSE_REGION, "Collapse"),
+            (EXPAND_ALL_REGIONS, "Expand All"),
+            (COLLAPSE_ALL_REGIONS, "Collapse All"),
             (SELECT_ALL, "Select All"),
             (COPY, "Copy"),
             (CUT, "Cut"),

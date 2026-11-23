@@ -150,11 +150,20 @@ fn contains(r: &Rect, p: (f32, f32)) -> bool {
 /// the profile's scope kinds.
 pub trait Scopes {
     fn scopes_at(&self, rope: &ropey::Rope, line: usize) -> Vec<(usize, usize)>;
+
+    /// The blocks starting on `lines`, as (first line, last line), in
+    /// order: what can fold (D-212).
+    fn blocks_in(&self, rope: &ropey::Rope, lines: Range<usize>) -> Vec<(usize, usize)> {
+        let _ = (rope, lines);
+        Vec::new()
+    }
 }
 
 /// The gutter after the line numbers: room for an icon (a run marker,
 /// D-142) 4 px clear of the number, as IntelliJ's icon column.
 const NUMBER_RIGHT: f32 = 22.0;
+/// The fold markers' column, the gutter's last before the code (D-212).
+const FOLD_W: f32 = 14.0;
 /// The breakpoints' column, left of the line numbers (D-168).
 const BREAKPOINT_COLUMN: f32 = 18.0;
 
@@ -237,6 +246,16 @@ pub struct EditorView {
     caret_blink: bool,
     /// ⌥-dragging a column selection: where it started (line, column).
     column_anchor: Option<(usize, usize)>,
+    /// Collapsed folds (D-212): markers over the text each hides, from the
+    /// end of its first line to the end of its last. The lines they hide,
+    /// for the text version and folds they were worked out for.
+    folds: Vec<usize>,
+    fold_generation: u64,
+    /// The mouse is over the gutter: blocks show their fold markers.
+    gutter_hover: bool,
+    /// Rows whose fold marker was drawn (repainted when the mouse leaves).
+    fold_markers_drawn: Vec<Rect>,
+    folded_cache: std::cell::RefCell<((u64, u64), oxide_text::Folded)>,
     /// Each line's height (logical px; settings, D-160).
     line_h: f32,
     /// Debugging (D-167): breakpoints, clicks on line numbers (line, a
@@ -344,9 +363,277 @@ fn hash_with_spans(s: &str, spans: &[(Range<usize>, SpanStyle)]) -> u64 {
 impl EditorView {
     /// Rows currently on screen (from the last layout or event).
     pub fn visible_lines(&self) -> Range<usize> {
-        let first = (self.scroll_y / self.line_h) as usize;
-        let last = ((self.scroll_y + self.bounds.h) / self.line_h) as usize + 1;
-        first.min(self.buffer.line_count())..last.min(self.buffer.line_count())
+        let rows = self.row_count();
+        let first = ((self.scroll_y / self.line_h) as usize).min(rows);
+        let last = (((self.scroll_y + self.bounds.h) / self.line_h) as usize + 1).min(rows);
+        let n = self.buffer.line_count();
+        if first >= last {
+            let l = self.line_of_row(first).min(n);
+            return l..l;
+        }
+        self.line_of_row(first).min(n)..(self.line_of_row(last - 1) + 1).min(n)
+    }
+
+    /// Lines hidden in collapsed folds (D-212), worked out again when the
+    /// text or the folds change.
+    fn folded(&self) -> std::cell::Ref<'_, oxide_text::Folded> {
+        let key = (self.buffer.version(), self.fold_generation);
+        if self.folded_cache.borrow().0 != key {
+            let ranges = self
+                .folds
+                .iter()
+                .filter_map(|&m| {
+                    let r = self.buffer.marker(m)?;
+                    let first = self.buffer.char_to_line_col(r.start).0;
+                    let last = self.buffer.char_to_line_col(r.end).0;
+                    (last > first).then_some((first + 1, last))
+                })
+                .collect();
+            *self.folded_cache.borrow_mut() = (key, oxide_text::Folded::new(ranges));
+        }
+        std::cell::Ref::map(self.folded_cache.borrow(), |(_, f)| f)
+    }
+
+    // ── Folding (D-212) ─────────────────────────────────────────────────
+
+    /// The fold markers' column width: editors whose text has blocks.
+    fn fold_w(&self) -> f32 {
+        if self.gutter && self.scopes.is_some() {
+            FOLD_W
+        } else {
+            0.0
+        }
+    }
+
+    /// A line's fold marker cell.
+    fn fold_rect(&self, line: usize) -> Rect {
+        let x = self.bounds.x + self.gutter_width() - self.fold_w() - 1.0;
+        let y = self.bounds.y + self.row_of(line) as f32 * self.line_h - self.scroll_y;
+        Rect::new(x, y, self.fold_w(), self.line_h)
+    }
+
+    /// The blocks that can fold, starting on `lines`.
+    fn blocks_in(&self, lines: Range<usize>) -> Vec<(usize, usize)> {
+        match &self.scopes {
+            Some(sc) => sc.blocks_in(&self.buffer.rope(), lines),
+            None => Vec::new(),
+        }
+    }
+
+    /// The collapsed folds that are still there: (marker, first line, last
+    /// line), by first line.
+    fn collapsed(&self) -> Vec<(usize, usize, usize)> {
+        let mut out: Vec<(usize, usize, usize)> = self
+            .folds
+            .iter()
+            .filter_map(|&m| {
+                let r = self.buffer.marker(m)?;
+                let first = self.buffer.char_to_line_col(r.start).0;
+                let last = self.buffer.char_to_line_col(r.end).0;
+                (last > first).then_some((m, first, last))
+            })
+            .collect();
+        out.sort_by_key(|f| f.1);
+        out
+    }
+
+    /// Collapse lines `first..=last`: `first` stays, with a placeholder.
+    pub fn collapse(&mut self, first: usize, last: usize) {
+        let n = self.buffer.line_count();
+        if last <= first || last >= n || self.collapsed().iter().any(|f| f.1 == first) {
+            return;
+        }
+        let rope_end = |l: usize| self.buffer.line_col_to_char(l, self.buffer.line_len(l));
+        let (start, end) = (rope_end(first), rope_end(last));
+        let m = self.buffer.add_marker(start..end);
+        self.folds.push(m);
+        self.fold_generation += 1;
+    }
+
+    /// Expand the fold starting on `line`. False if there's none.
+    pub fn expand(&mut self, line: usize) -> bool {
+        let Some((m, ..)) = self.collapsed().into_iter().find(|f| f.1 == line) else {
+            return false;
+        };
+        self.drop_fold(m);
+        true
+    }
+
+    fn drop_fold(&mut self, m: usize) {
+        self.folds.retain(|&f| f != m);
+        self.buffer.remove_marker(m);
+        self.fold_generation += 1;
+    }
+
+    /// Expand every fold.
+    pub fn expand_all(&mut self) {
+        for m in std::mem::take(&mut self.folds) {
+            self.buffer.remove_marker(m);
+        }
+        self.fold_generation += 1;
+    }
+
+    /// Forget folds whose text went (their lines merged into one).
+    fn prune_folds(&mut self) {
+        let live: Vec<usize> = self.collapsed().iter().map(|f| f.0).collect();
+        let dead: Vec<usize> = self
+            .folds
+            .iter()
+            .copied()
+            .filter(|m| !live.contains(m))
+            .collect();
+        for m in dead {
+            self.drop_fold(m);
+        }
+    }
+
+    /// Expand any fold a caret is inside (a search, a go-to, an edit put
+    /// it there). True if one opened.
+    fn open_folds_at_carets(&mut self) -> bool {
+        if self.folds.is_empty() {
+            return false;
+        }
+        let lines: Vec<usize> = self
+            .buffer
+            .selections()
+            .iter()
+            .map(|c| {
+                self.buffer
+                    .char_to_line_col(c.head.min(self.buffer.len_chars()))
+                    .0
+            })
+            .collect();
+        let inside: Vec<usize> = self
+            .collapsed()
+            .into_iter()
+            .filter(|&(_, first, last)| lines.iter().any(|&l| l > first && l <= last))
+            .map(|f| f.0)
+            .collect();
+        for m in &inside {
+            self.drop_fold(*m);
+        }
+        !inside.is_empty()
+    }
+
+    /// A press on a fold marker or a placeholder: fold or unfold there.
+    /// True if it did.
+    fn fold_click(&mut self, pos: (f32, f32)) -> bool {
+        let fw = self.fold_w();
+        if fw == 0.0 || !contains(&self.content_rect(), pos) {
+            return false;
+        }
+        let row = ((pos.1 - self.bounds.y + self.scroll_y) / self.line_h).max(0.0) as usize;
+        if row >= self.row_count() {
+            return false;
+        }
+        let line = self.line_of_row(row);
+        let r = self.fold_rect(line);
+        if pos.0 >= r.x && pos.0 < r.x + r.w {
+            if self.expand(line) {
+                return true;
+            }
+            let Some(&(a, b)) = self.blocks_in(line..line + 1).iter().find(|b| b.0 == line) else {
+                return false;
+            };
+            self.collapse(a, b);
+            // A caret it hid goes to the fold's first line.
+            let caret = self.buffer.char_to_line_col(self.buffer.caret()).0;
+            if caret > a && caret <= b {
+                let end = self.buffer.line_col_to_char(a, self.buffer.line_len(a));
+                self.buffer.set_caret(end, false);
+            }
+            return true;
+        }
+        // Past the end of a collapsed line's text: its placeholder.
+        let end = self.char_rect(
+            self.buffer
+                .line_col_to_char(line, self.buffer.line_len(line)),
+        );
+        pos.0 >= end.x && self.collapsed().iter().any(|f| f.1 == line) && self.expand(line)
+    }
+
+    /// The mouse went over the gutter or left it: blocks' fold markers
+    /// show or hide (each marker's cell repainted, not the column).
+    fn set_gutter_hover(&mut self, cx: &mut EventCx, over: bool) {
+        if over == self.gutter_hover || self.fold_w() == 0.0 {
+            return;
+        }
+        self.gutter_hover = over;
+        if over {
+            let lines = self.visible_lines();
+            for (a, _) in self.blocks_in(lines) {
+                cx.set_needs_display_in(self.fold_rect(a));
+            }
+        } else {
+            for r in std::mem::take(&mut self.fold_markers_drawn) {
+                cx.set_needs_display_in(r);
+            }
+        }
+    }
+
+    /// The fold commands (Code ▸ Folding). Returns whether one applied.
+    fn fold_command(&mut self, action: &Action) -> bool {
+        use oxide_ui::kit::actions::*;
+        let caret_line = self.buffer.char_to_line_col(self.buffer.caret()).0;
+        if *action == EXPAND_REGION {
+            // The fold on the caret's line, else one the caret's block holds.
+            return self.expand(caret_line);
+        }
+        if *action == COLLAPSE_REGION {
+            let Some(scopes) = self.scopes.clone() else {
+                return false;
+            };
+            let chain = scopes.scopes_at(&self.buffer.rope(), caret_line);
+            let folded: Vec<usize> = self.collapsed().iter().map(|f| f.1).collect();
+            // The innermost block not yet collapsed.
+            let Some(&(first, last)) = chain.iter().rev().find(|(a, _)| !folded.contains(a)) else {
+                return false;
+            };
+            self.collapse(first, last);
+            // The caret leaves the hidden lines for the fold's first line.
+            if caret_line > first {
+                let end = self
+                    .buffer
+                    .line_col_to_char(first, self.buffer.line_len(first));
+                self.buffer.set_caret(end, false);
+            }
+            return true;
+        }
+        if *action == EXPAND_ALL_REGIONS {
+            if self.folds.is_empty() {
+                return false;
+            }
+            self.expand_all();
+            return true;
+        }
+        if *action == COLLAPSE_ALL_REGIONS {
+            let n = self.buffer.line_count();
+            let blocks = self.blocks_in(0..n);
+            if blocks.is_empty() {
+                return false;
+            }
+            for (a, b) in blocks {
+                self.collapse(a, b);
+            }
+            self.open_folds_at_carets();
+            return true;
+        }
+        false
+    }
+
+    /// The row `line` shows on (a folded line: its fold's first line's).
+    fn row_of(&self, line: usize) -> usize {
+        self.folded().row(line)
+    }
+
+    /// The line shown on `row`.
+    fn line_of_row(&self, row: usize) -> usize {
+        self.folded().line(row)
+    }
+
+    /// Rows the text takes.
+    fn row_count(&self) -> usize {
+        self.folded().rows(self.buffer.line_count())
     }
 
     /// The styles changed somewhere (a parse or other analysis landed):
@@ -399,7 +686,11 @@ impl EditorView {
             let d = stack.len();
             let slot = self.scroll_y + d as f32 * self.line_h;
             // The line under the headers so far.
-            let probe = (slot / self.line_h) as usize;
+            let probe_row = (slot / self.line_h) as usize;
+            if probe_row >= self.row_count() {
+                break;
+            }
+            let probe = self.line_of_row(probe_row);
             if probe >= n {
                 break;
             }
@@ -409,7 +700,7 @@ impl EditorView {
             }
             let (start, end) = chain[d];
             // Its first line must be above the slot (else it's in view).
-            if start as f32 * self.line_h >= slot {
+            if self.row_of(start) as f32 * self.line_h >= slot {
                 break;
             }
             stack.push((start, end));
@@ -418,7 +709,7 @@ impl EditorView {
             .iter()
             .enumerate()
             .map(|(i, &(start, end))| {
-                let pushed = end as f32 * self.line_h - self.scroll_y - self.line_h;
+                let pushed = self.row_of(end) as f32 * self.line_h - self.scroll_y - self.line_h;
                 (start, (i as f32 * self.line_h).min(pushed))
             })
             .filter(|&(_, y)| y > -self.line_h)
@@ -500,12 +791,14 @@ impl EditorView {
     /// A change's mark in the gutter (window px): a bar beside its lines,
     /// or a small mark between lines for a deletion.
     pub fn change_rect(&self, c: &ChangeMarker) -> Rect {
-        let x = self.bounds.x + self.gutter_width() - CHANGE_W - 1.0;
-        let y = self.bounds.y + c.lines.start as f32 * self.line_h - self.scroll_y;
+        let x = self.bounds.x + self.gutter_width() - self.fold_w() - CHANGE_W - 1.0;
+        let row = self.row_of(c.lines.start);
+        let y = self.bounds.y + row as f32 * self.line_h - self.scroll_y;
         if c.lines.is_empty() {
             Rect::new(x, y - 3.0, CHANGE_W + 1.0, 6.0)
         } else {
-            Rect::new(x, y, CHANGE_W, c.lines.len() as f32 * self.line_h)
+            let rows = (self.row_of(c.lines.end - 1) + 1).saturating_sub(row);
+            Rect::new(x, y, CHANGE_W, rows as f32 * self.line_h)
         }
     }
 
@@ -533,8 +826,8 @@ impl EditorView {
     /// The gutter icon's rect on a line (window px): the space between the
     /// line number and the text.
     pub fn marker_rect(&self, line: usize) -> Rect {
-        let y = self.bounds.y + line as f32 * self.line_h - self.scroll_y;
-        let x = self.bounds.x + self.gutter_width() - NUMBER_RIGHT + 4.0;
+        let y = self.bounds.y + self.row_of(line) as f32 * self.line_h - self.scroll_y;
+        let x = self.bounds.x + self.gutter_width() - self.fold_w() - NUMBER_RIGHT + 4.0;
         Rect::new(x, y + (self.line_h - 14.0) / 2.0, 14.0, 14.0)
     }
 
@@ -622,6 +915,11 @@ impl EditorView {
             sticky_max: MAX_STICKY,
             caret_blink: true,
             column_anchor: None,
+            folds: Vec::new(),
+            fold_generation: 0,
+            gutter_hover: false,
+            fold_markers_drawn: Vec::new(),
+            folded_cache: std::cell::RefCell::new(((u64::MAX, 0), oxide_text::Folded::default())),
             line_h: LINE_HEIGHT,
             breakpoints: Vec::new(),
             gutter_clicks: Vec::new(),
@@ -850,7 +1148,7 @@ impl EditorView {
         let (line, col) = self.buffer.char_to_line_col(at);
         let col = self.display_col(line, col);
         let x = self.text_x() + col as f32 * self.char_w;
-        let y = self.bounds.y + line as f32 * self.line_h - self.scroll_y;
+        let y = self.bounds.y + self.row_of(line) as f32 * self.line_h - self.scroll_y;
         Rect::new(x, y, self.char_w, self.line_h)
     }
 
@@ -1063,7 +1361,7 @@ impl EditorView {
         let g = self.gutter_width();
         self.gutter
             && pos.0 >= b.x + self.annotation_w
-            && pos.0 < b.x + g - NUMBER_RIGHT + 2.0
+            && pos.0 < b.x + g - self.fold_w() - NUMBER_RIGHT + 2.0
             && pos.1 >= b.y
             && pos.1 < b.y + b.h
     }
@@ -1078,7 +1376,12 @@ impl EditorView {
             return 0.0;
         }
         let digits = self.buffer.line_count().to_string().len().max(3) as f32;
-        BREAKPOINT_COLUMN + digits * self.char_w + 4.0 + NUMBER_RIGHT + self.annotation_w
+        BREAKPOINT_COLUMN
+            + digits * self.char_w
+            + 4.0
+            + NUMBER_RIGHT
+            + self.annotation_w
+            + self.fold_w()
     }
 
     fn text_x(&self) -> f32 {
@@ -1094,7 +1397,7 @@ impl EditorView {
         } else {
             self.bounds.h
         };
-        (self.buffer.line_count() as f32 * self.line_h - past).max(0.0)
+        (self.row_count() as f32 * self.line_h - past).max(0.0)
     }
 
     /// Width available to text, logical px (excludes gutter and scrollbar).
@@ -1121,7 +1424,7 @@ impl EditorView {
     /// with row repaints.
     fn row_rect(&self, line: usize) -> Rect {
         let b = self.bounds;
-        let y = b.y + line as f32 * self.line_h - self.scroll_y;
+        let y = b.y + self.row_of(line) as f32 * self.line_h - self.scroll_y;
         Rect::new(b.x, y, b.w - self.right_w(), self.line_h).intersect(&b)
     }
 
@@ -1152,14 +1455,14 @@ impl EditorView {
     /// From `line`'s row to the bottom of the view (excluding the track).
     fn rows_from(&self, line: usize) -> Rect {
         let b = self.bounds;
-        let y = (b.y + line as f32 * self.line_h - self.scroll_y).max(b.y);
+        let y = (b.y + self.row_of(line) as f32 * self.line_h - self.scroll_y).max(b.y);
         Rect::new(b.x, y, b.w - self.right_w(), (b.y + b.h - y).max(0.0))
     }
 
     /// The error-stripe mark for `line` (with a pixel of slack).
     fn stripe_mark(&self, line: usize) -> Rect {
         let track = self.track_rect();
-        let y = track.y + line as f32 / self.buffer.line_count() as f32 * track.h;
+        let y = track.y + self.row_of(line) as f32 / self.row_count().max(1) as f32 * track.h;
         Rect::new(track.x, y - 1.0, TRACK, 5.0)
     }
 
@@ -1308,7 +1611,7 @@ impl EditorView {
     /// How far the minimap itself is scrolled (px): proportionally to the
     /// editor, when the file is taller than it.
     fn mini_scroll(&self) -> f32 {
-        let extra = (self.buffer.line_count() as f32 * MINI_LINE - self.bounds.h).max(0.0);
+        let extra = (self.row_count() as f32 * MINI_LINE - self.bounds.h).max(0.0);
         let max = self.max_scroll_y();
         if max > 0.0 {
             // Whole device pixels: at a fraction, its thin blocks land
@@ -1337,7 +1640,7 @@ impl EditorView {
         if max <= 0.0 {
             return;
         }
-        let extra = (self.buffer.line_count() as f32 * MINI_LINE - self.bounds.h).max(0.0);
+        let extra = (self.row_count() as f32 * MINI_LINE - self.bounds.h).max(0.0);
         let k = MINI_LINE / self.line_h - extra / max;
         if k <= 0.0 {
             return;
@@ -1382,13 +1685,15 @@ impl EditorView {
         cx.scene
             .quad(Quad::fill(Rect::new(m.x, m.y, 1.0, m.h), theme::SHELL));
         let scroll = self.mini_scroll();
+        // By rows, as the text shows (folded lines left out, D-212).
         let first = (scroll / MINI_LINE) as usize;
-        let last = (((scroll + m.h) / MINI_LINE).ceil() as usize).min(self.buffer.line_count());
+        let last = (((scroll + m.h) / MINI_LINE).ceil() as usize).min(self.row_count());
         let max_cols = ((m.w - 2.0 * MINI_INSET) / MINI_CHAR) as u16;
         // Lines whose text hasn't been seen with these styles: pull their
         // styles in contiguous batches.
         let texts: Vec<(usize, String, u64)> = (first..last)
-            .map(|l| {
+            .map(|row| {
+                let l = self.line_of_row(row);
                 let t = self.buffer.line(l);
                 let h = hash(&t);
                 (l, t, h)
@@ -1422,16 +1727,17 @@ impl EditorView {
                 i += 1;
                 continue;
             }
-            let mut j = i;
-            while j < texts.len() && want[j] {
+            // A run of consecutive lines (a fold breaks it).
+            let mut j = i + 1;
+            while j < texts.len() && want[j] && texts[j].0 == texts[j - 1].0 + 1 {
                 j += 1;
             }
             let (a, b) = (texts[i].0, texts[j - 1].0 + 1);
             let styles = match &self.styles {
                 Some(st) => st.line_styles(&self.buffer.rope(), a..b),
-                None => (a..b)
-                    .map(|l| {
-                        (self.highlight)(&texts[l - first].1)
+                None => (i..j)
+                    .map(|k| {
+                        (self.highlight)(&texts[k].1)
                             .into_iter()
                             .map(|(r, c)| (r, SpanStyle::from(c)))
                             .collect()
@@ -1451,8 +1757,8 @@ impl EditorView {
         }
         let s = cx.scale;
         let block_h = (MINI_LINE * s - 1.0).max(1.0) / s;
-        for (l, _, h) in &texts {
-            let y = m.y + *l as f32 * MINI_LINE - scroll;
+        for (k, (_, _, h)) in texts.iter().enumerate() {
+            let y = m.y + (first + k) as f32 * MINI_LINE - scroll;
             let Some((_, runs)) = self.mini_runs.get(h) else {
                 continue;
             };
@@ -2005,7 +2311,7 @@ impl EditorView {
     /// Ensure the caret is inside the viewport.
     fn reveal_caret(&mut self) {
         let (line, col) = self.buffer.char_to_line_col(self.buffer.caret());
-        let top = line as f32 * self.line_h;
+        let top = self.row_of(line) as f32 * self.line_h;
         let margin = self.line_h * 2.0;
         if top < self.scroll_y + margin {
             self.scroll_y = (top - margin).max(0.0);
@@ -2035,14 +2341,16 @@ impl EditorView {
     /// The (line, column) cell under `pos`, the column on the monospace
     /// grid even past the line's end (for column selection, D-211).
     fn cell_at(&self, pos: (f32, f32)) -> (usize, usize) {
-        let line = ((pos.1 - self.bounds.y + self.scroll_y) / self.line_h).max(0.0) as usize;
+        let row = ((pos.1 - self.bounds.y + self.scroll_y) / self.line_h).max(0.0) as usize;
+        let line = self.line_of_row(row);
         let line = line.min(self.buffer.line_count().saturating_sub(1));
         let col = ((pos.0 - self.text_x()) / self.char_w).round().max(0.0) as usize;
         (line, col)
     }
 
     fn hit(&self, x: f32, y: f32, scale: f32) -> usize {
-        let line = ((y - self.bounds.y + self.scroll_y) / self.line_h).max(0.0) as usize;
+        let row = ((y - self.bounds.y + self.scroll_y) / self.line_h).max(0.0) as usize;
+        let line = self.line_of_row(row);
         let line = line.min(self.buffer.line_count() - 1);
         let text = self.buffer.line(line);
         let d = self.display(line);
@@ -2122,6 +2430,14 @@ impl EditorView {
     /// undo and IDE actions. Returns whether the action was handled.
     fn command(&mut self, action: &Action) -> bool {
         use oxide_ui::kit::actions::*;
+        // Moves go by the rows shown (D-212).
+        self.prune_folds();
+        let folded = self.folded().clone();
+        self.buffer.folded = folded;
+        if self.fold_command(action) {
+            self.reveal_caret();
+            return true;
+        }
         let page = self.page_lines();
         let a = action;
         let motions = [
@@ -2288,6 +2604,7 @@ impl EditorView {
         let s = cx.scale;
         let c = self.content_rect();
         let gutter = self.gutter_width();
+        let fold_w = self.fold_w();
         let text_x = self.text_x();
         let last = headers.len() - 1;
         if let Some(styles) = self.styles.clone() {
@@ -2339,7 +2656,7 @@ impl EditorView {
                 cx.text
                     .shape_line(&(line + 1).to_string(), &[], theme::LINE_NUMBER, style, s)
             });
-            let nx = b.x + gutter - NUMBER_RIGHT - num.width / s;
+            let nx = b.x + gutter - fold_w - NUMBER_RIGHT - num.width / s;
             cx.text.paint_line(cx.scene, num, (nx, y));
             cx.scene.push_clip(self.text_rect());
             let disp = self.display(line);
@@ -2459,7 +2776,7 @@ impl Widget for EditorView {
         if self.center_caret && bounds.h > 0.0 {
             self.center_caret = false;
             let (line, _) = self.buffer.char_to_line_col(self.buffer.caret());
-            let top = line as f32 * self.line_h;
+            let top = self.row_of(line) as f32 * self.line_h;
             // Already comfortably visible: don't move.
             if top < self.scroll_y + self.line_h
                 || top > self.scroll_y + bounds.h - 2.0 * self.line_h
@@ -2472,8 +2789,14 @@ impl Widget for EditorView {
         if self.scroll_x != 0.0 {
             self.scroll_x = self.snap(self.scroll_x.clamp(0.0, self.max_scroll_x()));
         }
+        // A caret put inside a fold from outside (a go-to, a search):
+        // open it, and repaint everything next frame (rows moved).
+        if self.open_folds_at_carets() {
+            cx.set_needs_display_in_at(bounds, Instant::now());
+        }
         let s = cx.scale;
         let gutter = self.gutter_width();
+        let fold_w = self.fold_w();
         let text_x = self.text_x();
         let focused = cx.is_focused() && cx.is_window_focused();
 
@@ -2502,24 +2825,52 @@ impl Widget for EditorView {
             .collect();
         let primary = self.buffer.caret();
         let mut extra_carets: Vec<Rect> = Vec::new();
+        // The rows in view and the lines on them (folds skip lines, D-212).
         let first = (self.scroll_y / self.line_h) as usize;
-        let last = ((self.scroll_y + bounds.h) / self.line_h) as usize + 1;
-        let last = last.min(self.buffer.line_count());
-        // Pull styles for exactly the rows being drawn.
+        let last = (((self.scroll_y + bounds.h) / self.line_h) as usize + 1).min(self.row_count());
+        let shown: Vec<(usize, usize)> = (first..last.max(first))
+            .map(|row| (row, self.line_of_row(row)))
+            .collect();
+        // Pull styles for exactly the lines being drawn, a run of
+        // consecutive lines at a time.
         if let Some(styles) = self.styles.clone() {
-            let rows = styles.line_styles(&self.buffer.rope(), first..last);
-            for (i, spans) in rows.into_iter().enumerate() {
-                self.line_spans.insert(first + i, spans);
+            let mut i = 0;
+            while i < shown.len() {
+                let mut j = i + 1;
+                while j < shown.len() && shown[j].1 == shown[j - 1].1 + 1 {
+                    j += 1;
+                }
+                let (a, b) = (shown[i].1, shown[j - 1].1 + 1);
+                let rows = styles.line_styles(&self.buffer.rope(), a..b);
+                for (k, spans) in rows.into_iter().enumerate() {
+                    self.line_spans.insert(a + k, spans);
+                }
+                i = j;
             }
             if self.line_spans.len() > 2048 {
-                self.line_spans.retain(|l, _| (first..last).contains(l));
+                let keep: std::collections::HashSet<usize> = shown.iter().map(|s| s.1).collect();
+                self.line_spans.retain(|l, _| keep.contains(l));
             }
         }
         let text_clip = self.text_rect();
         self.diag_hitboxes.clear();
+        // Folds (D-212): the collapsed ones' first lines (and last), and
+        // the blocks that can fold starting in view (their markers show
+        // while the mouse is over the gutter).
+        let collapsed_at: HashMap<usize, usize> =
+            self.collapsed().iter().map(|f| (f.1, f.2)).collect();
+        let block_starts: std::collections::HashSet<usize> = match (shown.first(), shown.last()) {
+            (Some(a), Some(b)) if fold_w > 0.0 && self.gutter_hover => self
+                .blocks_in(a.1..b.1 + 1)
+                .into_iter()
+                .map(|b| b.0)
+                .collect(),
+            _ => Default::default(),
+        };
+        self.fold_markers_drawn.clear();
 
-        for line in first..last {
-            let y = bounds.y + line as f32 * self.line_h - self.scroll_y;
+        for &(row, line) in &shown {
+            let y = bounds.y + row as f32 * self.line_h - self.scroll_y;
             // The line execution stopped on (D-167).
             if self.execution_line == Some(line) {
                 cx.scene.quad(Quad::fill(
@@ -2589,7 +2940,7 @@ impl Widget for EditorView {
                     cx.text
                         .shape_line(&(line + 1).to_string(), &[], theme::LINE_NUMBER, style, s)
                 });
-                let nx = bounds.x + gutter - NUMBER_RIGHT - num.width / s;
+                let nx = bounds.x + gutter - fold_w - NUMBER_RIGHT - num.width / s;
                 cx.text.paint_line(cx.scene, num, (nx, y));
             }
             // Its change marker (D-152): a bar in the gutter's last column.
@@ -2607,6 +2958,26 @@ impl Widget for EditorView {
             }) {
                 let r = self.change_rect(c);
                 cx.scene.quad(Quad::fill(r, CHANGE_DELETED).rounded(1.0));
+            }
+            // A fold marker: a collapsed fold's always, a block's while the
+            // mouse is over the gutter (D-212).
+            let fold = if collapsed_at.contains_key(&line) {
+                Some(oxide_ui::icons::chevron_right())
+            } else if block_starts.contains(&line) {
+                Some(oxide_ui::icons::chevron_down())
+            } else {
+                None
+            };
+            if let Some(icon) = fold {
+                let r = self.fold_rect(line);
+                if !collapsed_at.contains_key(&line) {
+                    self.fold_markers_drawn.push(r);
+                }
+                let at = (
+                    ((r.x + (r.w - 12.0) / 2.0) * s).round() / s,
+                    ((r.y + (r.h - 12.0) / 2.0) * s).round() / s,
+                );
+                cx.text.paint_icon(cx.scene, icon, at, 12.0, 1.0);
             }
             // A gutter icon (a run marker), after the number.
             if let Some((_, icon)) = self.markers.iter().find(|(l, _)| *l == line) {
@@ -2733,6 +3104,30 @@ impl Widget for EditorView {
                 );
             }
             cx.text.paint_line(cx.scene, &shaped, (text_x, y));
+            // A collapsed fold's placeholder after its first line: `…` on
+            // a hint's background, then its last line (`}`), as IntelliJ's
+            // `{...}` (D-212). A click there opens it.
+            if let Some(&last) = collapsed_at.get(&line) {
+                let x0 = text_x + shaped.width / s + 2.0;
+                let dots = cx
+                    .text
+                    .shape_line("…", &[], inlay::HINT_TEXT, &self.style, s);
+                let w = dots.width / s + 8.0;
+                cx.scene.quad(
+                    Quad::fill(Rect::new(x0, y + 2.0, w, self.line_h - 4.0), inlay::HINT_BG)
+                        .rounded(3.0),
+                );
+                cx.text.paint_line(cx.scene, &dots, (x0 + 4.0, y));
+                let close = self.buffer.line(last);
+                let close = close.trim();
+                if !close.is_empty() {
+                    let spans = (self.highlight)(close);
+                    let t = cx
+                        .text
+                        .shape_line(close, &spans, theme::TEXT, &self.style, s);
+                    cx.text.paint_line(cx.scene, &t, (x0 + w + 2.0, y));
+                }
+            }
             // Debug values at the end of the line (D-167).
             if let Some((_, v)) = self.debug_values.iter().find(|(l, _)| *l == line) {
                 let style = SpanStyle {
@@ -2989,6 +3384,7 @@ impl Widget for EditorView {
         }
         let before = self.state();
         let edited_line = before.caret_line;
+        let folds = self.fold_generation;
         let handled = match event {
             // Typing is the owner's in a read-only editor.
             Event::Ime(_) | Event::KeyDown(_) if self.read_only => false,
@@ -3031,6 +3427,8 @@ impl Widget for EditorView {
                 }
                 true
             }
+            // A fold marker or a placeholder (D-212).
+            Event::MouseDown { pos, .. } if self.fold_click(*pos) => true,
             // The minimap: grab the slider where pressed, or centre it on
             // the press, then follow the mouse (D-147).
             Event::MouseDown { pos, .. }
@@ -3082,7 +3480,8 @@ impl Widget for EditorView {
             Event::MouseDown { pos, button, .. }
                 if self.in_numbers(*pos) && self.sticky_at(*pos).is_none() =>
             {
-                let line = ((pos.1 - self.bounds.y + self.scroll_y) / self.line_h) as usize;
+                let line = self
+                    .line_of_row(((pos.1 - self.bounds.y + self.scroll_y) / self.line_h) as usize);
                 if line < self.buffer.line_count() {
                     let right = *button == winit::event::MouseButton::Right;
                     self.gutter_clicks.push((line, right));
@@ -3096,7 +3495,8 @@ impl Widget for EditorView {
                     && pos.0 < self.bounds.x + self.annotation_w
                     && self.sticky_at(*pos).is_none() =>
             {
-                let line = ((pos.1 - self.bounds.y + self.scroll_y) / self.line_h) as usize;
+                let line = self
+                    .line_of_row(((pos.1 - self.bounds.y + self.scroll_y) / self.line_h) as usize);
                 if self
                     .annotations
                     .as_ref()
@@ -3158,7 +3558,7 @@ impl Widget for EditorView {
                     .count();
                 self.buffer
                     .set_caret(self.buffer.line_col_to_char(line, indent), false);
-                let to = (line.saturating_sub(slot)) as f32 * self.line_h;
+                let to = (self.row_of(line).saturating_sub(slot)) as f32 * self.line_h;
                 self.scroll_y = self.snap(to.clamp(0.0, self.max_scroll_y()));
                 true
             }
@@ -3243,6 +3643,9 @@ impl Widget for EditorView {
             }
             Event::MouseMoved { pos } => {
                 self.mouse = Some(*pos);
+                let in_gutter = contains(&self.content_rect(), *pos)
+                    && pos.0 < self.bounds.x + self.gutter_width();
+                self.set_gutter_hover(cx, in_gutter);
                 // Near the bottom of the text: the horizontal bar shows
                 // (it hides 2 s after the mouse leaves, D-192).
                 let t = self.text_rect();
@@ -3308,6 +3711,7 @@ impl Widget for EditorView {
             }
             Event::MouseExited => {
                 self.mouse = None;
+                self.set_gutter_hover(cx, false);
                 self.hover = None;
                 self.link = None;
                 self.link_candidate = None;
@@ -3330,6 +3734,11 @@ impl Widget for EditorView {
             _ => false,
         };
         self.check_snippet();
+        self.open_folds_at_carets();
+        if self.fold_generation != folds {
+            self.line_spans.clear();
+            cx.set_needs_display();
+        }
         self.invalidate_changes(cx, &before, edited_line);
         if self.buffer.version() != before.version {
             cx.accessibility_changed();
@@ -3356,8 +3765,15 @@ impl Widget for EditorView {
         let before = self.state();
         let edited_line = before.caret_line;
         self.blink_epoch = Instant::now();
+        let folds = self.fold_generation;
         let handled = self.command(action);
         self.check_snippet();
+        self.open_folds_at_carets();
+        // Folding moved every row below: repaint the view.
+        if self.fold_generation != folds {
+            self.line_spans.clear();
+            cx.set_needs_display();
+        }
         if handled {
             self.invalidate_changes(cx, &before, edited_line);
             if self.buffer.version() != before.version {
@@ -3379,6 +3795,16 @@ impl Widget for EditorView {
         }
         if *action == UNSELECT_OCCURRENCE {
             return self.buffer.has_extra_carets();
+        }
+        if *action == EXPAND_REGION {
+            let line = self.buffer.char_to_line_col(self.buffer.caret()).0;
+            return self.collapsed().iter().any(|f| f.1 == line);
+        }
+        if *action == COLLAPSE_REGION || *action == COLLAPSE_ALL_REGIONS {
+            return self.scopes.is_some();
+        }
+        if *action == EXPAND_ALL_REGIONS {
+            return !self.folds.is_empty();
         }
         if *action == INSERT_BACKTAB {
             return self.snippet.is_some();
@@ -3855,6 +4281,138 @@ mod tests {
         tree.layout((800.0, 600.0), 1.0, &mut oxide_render::TextSystem::new());
         tree.set_focus(Some(id));
         (tree, id)
+    }
+
+    /// Blocks from braces, standing in for a syntax tree.
+    struct Braces;
+
+    impl Braces {
+        fn all(rope: &ropey::Rope) -> Vec<(usize, usize)> {
+            let mut open = Vec::new();
+            let mut out = Vec::new();
+            for (l, line) in rope.lines().enumerate() {
+                for c in line.chars() {
+                    match c {
+                        '{' => open.push(l),
+                        '}' => {
+                            if let Some(a) = open.pop()
+                                && l > a
+                            {
+                                out.push((a, l));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            out.sort_unstable();
+            out
+        }
+    }
+
+    impl Scopes for Braces {
+        fn scopes_at(&self, rope: &ropey::Rope, line: usize) -> Vec<(usize, usize)> {
+            Self::all(rope)
+                .into_iter()
+                .filter(|&(a, b)| a <= line && line <= b)
+                .collect()
+        }
+
+        fn blocks_in(&self, rope: &ropey::Rope, lines: Range<usize>) -> Vec<(usize, usize)> {
+            Self::all(rope)
+                .into_iter()
+                .filter(|(a, _)| lines.contains(a))
+                .collect()
+        }
+    }
+
+    const FOLDING: &str =
+        "fn a() {\n    one;\n    if x {\n        two;\n    }\n}\nfn b() {\n    three;\n}\nend\n";
+
+    fn folding_tree() -> (oxide_ui::kit::WidgetTree, oxide_ui::kit::WidgetId) {
+        let (mut tree, id) = in_tree(FOLDING);
+        tree.get_mut::<EditorView>(id)
+            .unwrap()
+            .set_scopes(std::rc::Rc::new(Braces));
+        tree.layout((800.0, 600.0), 1.0, &mut oxide_render::TextSystem::new());
+        (tree, id)
+    }
+
+    fn caret_line(tree: &mut oxide_ui::kit::WidgetTree, id: oxide_ui::kit::WidgetId) -> usize {
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        e.buffer.char_to_line_col(e.buffer.caret()).0
+    }
+
+    #[test]
+    fn collapse_the_block_at_the_caret_and_move_past_it() {
+        use oxide_ui::kit::actions::*;
+        let (mut tree, id) = folding_tree();
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        e.buffer.set_caret(e.buffer.line_col_to_char(3, 4), false); // `two`
+        tree.perform_action(&COLLAPSE_REGION);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(
+            e.collapsed().iter().map(|f| (f.1, f.2)).collect::<Vec<_>>(),
+            [(2, 4)]
+        );
+        assert_eq!(
+            e.row_count(),
+            9,
+            "two lines hidden (of 11, with the empty last)"
+        );
+        assert_eq!(
+            caret_line(&mut tree, id),
+            2,
+            "the caret left the hidden lines"
+        );
+        tree.perform_action(&MOVE_DOWN);
+        assert_eq!(caret_line(&mut tree, id), 5, "down: over the fold");
+        tree.perform_action(&MOVE_UP);
+        assert_eq!(caret_line(&mut tree, id), 2);
+        // Again: the block around it.
+        tree.perform_action(&COLLAPSE_REGION);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(e.row_count(), 6, "fn a's lines 1-5 hidden");
+        assert_eq!(e.line_of_row(1), 6);
+        tree.perform_action(&MOVE_UP);
+        tree.perform_action(&EXPAND_REGION);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(e.row_count(), 9, "fn a open, its inner block still folded");
+    }
+
+    #[test]
+    fn collapse_all_then_a_caret_inside_opens_its_fold() {
+        use oxide_ui::kit::actions::*;
+        let (mut tree, id) = folding_tree();
+        tree.perform_action(&MOVE_TO_END_OF_DOCUMENT);
+        tree.perform_action(&COLLAPSE_ALL_REGIONS);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(e.row_count(), 4, "fn a, fn b, end and the last line");
+        // Typing above a fold keeps it.
+        e.buffer.set_caret(0, false);
+        tree.perform_action(&INSERT_NEWLINE);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(e.row_count(), 5);
+        // A caret put inside (a search, a go-to) opens the folds round it.
+        let inside = e.buffer.line_col_to_char(4, 8);
+        e.buffer.set_caret(inside, false);
+        // (Any action: Escape, which leaves the caret where it is.)
+        tree.perform_action(&CANCEL);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(
+            e.row_count(),
+            10,
+            "fn a and its inner block opened; fn b's two lines stay hidden"
+        );
+        tree.perform_action(&EXPAND_ALL_REGIONS);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(e.row_count(), 12);
+        assert!(
+            !tree
+                .get_mut_quiet::<EditorView>(id)
+                .unwrap()
+                .validate(&EXPAND_ALL_REGIONS)
+        );
     }
 
     #[test]

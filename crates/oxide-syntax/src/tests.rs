@@ -591,3 +591,24 @@ fn a_parse_within_a_budget_gives_up_when_it_runs_out() {
         .expect("quick");
     assert!(!doc.injections().is_empty(), "with its inline layers");
 }
+
+#[test]
+fn blocks_that_fold_start_on_the_lines_asked() {
+    let g = Arc::new(
+        Arc::try_unwrap(rust())
+            .ok()
+            .unwrap()
+            .with_scopes(&["function_item", "impl_item"]),
+    );
+    let src = "impl A {\n    fn a() {\n        1;\n    }\n    fn b() {}\n}\nfn c() {\n    2;\n}\n";
+    let rope = Rope::from_str(src);
+    let doc = SyntaxDoc::new(g, &Languages::none(), &rope);
+    let tree = doc.tree.as_ref().unwrap();
+    assert_eq!(
+        blocks_in(doc.grammar(), tree, &rope, 0..rope.len_lines()),
+        [(0, 5), (1, 3), (6, 8)],
+        "one-line `fn b` doesn't fold"
+    );
+    assert_eq!(blocks_in(doc.grammar(), tree, &rope, 1..2), [(1, 3)]);
+    assert_eq!(blocks_in(doc.grammar(), tree, &rope, 4..6), []);
+}
