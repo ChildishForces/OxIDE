@@ -8,6 +8,7 @@
 use std::ops::Range;
 
 use oxide_render::{Color, Icon, Quad, Rect, ShapedLine, SpanStyle, TextStyle};
+
 use taffy::{Dimension, Style};
 
 use crate::kit::{DrawCx, Widget};
@@ -20,6 +21,11 @@ pub struct Expansion {
     /// Where it's drawn, window px: over the item, past the view's edge.
     pub rect: Rect,
     pub background: Color,
+    /// Its corners' radius (a row's highlight's, D-239).
+    pub radius: f32,
+    /// An outline from this x (window px) on: only where it sticks out of
+    /// its view (D-239), in this colour.
+    pub border: Option<(f32, Color)>,
     /// An icon and where it goes, relative to `rect`.
     pub icon: Option<(Icon, Rect)>,
     pub text: String,
@@ -56,7 +62,24 @@ impl Widget for ExpansionView {
     fn draw(&mut self, cx: &mut DrawCx) {
         let b = cx.bounds();
         let s = cx.scale;
-        cx.scene.quad(Quad::fill(b, self.e.background));
+        cx.scene
+            .quad(Quad::fill(b, self.e.background).rounded(self.e.radius));
+        // The outline, clipped to where it's past the view's edge.
+        if let Some((from, color)) = self.e.border {
+            let clip = Rect::new(
+                from,
+                b.y - 1.0,
+                (b.x + b.w + 1.0 - from).max(0.0),
+                b.h + 2.0,
+            );
+            cx.scene.push_clip(clip);
+            cx.scene.quad(
+                Quad::fill(b, Color::TRANSPARENT)
+                    .rounded(self.e.radius)
+                    .border(1.0, color),
+            );
+            cx.scene.pop_clip();
+        }
         if let Some((icon, r)) = &self.e.icon {
             cx.text
                 .paint_icon(cx.scene, icon, (b.x + r.x, b.y + r.y), r.w, 1.0);

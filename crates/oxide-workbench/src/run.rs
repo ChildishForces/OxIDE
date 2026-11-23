@@ -367,6 +367,8 @@ pub struct Run {
     /// The last configuration run (⌃R).
     pub last: Option<RunConfig>,
     shown_running: Vec<bool>,
+    /// "Nothing to show", over the window without runs (D-239).
+    empty: Rc<Cell<Option<WidgetId>>>,
 }
 
 impl Run {
@@ -377,6 +379,7 @@ impl Run {
         let (toolbar, tools) = (self.toolbar.clone(), self.tools.clone());
         let bar_cell: Rc<Cell<Option<WidgetId>>> = Rc::default();
         let bar_for_content = bar_cell.clone();
+        let empty_cell = self.empty.clone();
         ToolWindow {
             id: "run".into(),
             title: "Run".into(),
@@ -500,6 +503,12 @@ impl Run {
                 if let Some(bar) = bar_for_content.get() {
                     ids.set(Some((bar, deck)));
                 }
+                // Without runs: "Nothing to show" (D-239).
+                let label = tree.add(
+                    oxide_ui::kit::widgets::Label::new("Nothing to show")
+                        .color(oxide_ui::theme::UI_TEXT_SECONDARY),
+                );
+                empty_cell.set(Some(crate::empty_state(tree, column, label)));
                 column
             }),
         }
@@ -516,8 +525,24 @@ impl Run {
         Action(format!("toolwindow.{}", "run").into())
     }
 
+    /// "Nothing to show" while there are no runs (D-239).
+    pub fn sync_empty(&self, tree: &mut WidgetTree) {
+        if let Some(e) = self.empty.get() {
+            let none = !self.has_tabs();
+            if tree.is_hidden(e) == none {
+                tree.set_hidden(e, !none);
+            }
+        }
+    }
+
+    /// The empty state, once built.
+    #[cfg(test)]
+    pub fn empty_state(&self) -> Option<WidgetId> {
+        self.empty.get()
+    }
+
     /// Whether there are runs to show, finished or not, or one about to
-    /// start (else the window is unavailable, D-238).
+    /// start.
     pub fn has_tabs(&self) -> bool {
         !self.tabs.is_empty() || !self.pending.is_empty()
     }

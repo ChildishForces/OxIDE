@@ -2883,6 +2883,14 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **How:** one helper for both (`tool_window_available`, `sync_available`), checked each frame after each window's sync.
 - **Verified:** a workbench test (hidden and disabled at first; a run asked for: shown and enabled); a startup snapshot of the left stripe without the Run (or Find) button; fmt, clippy, all tests, the three verifiers.
 
+### D-239 · Tree rows in full and their highlight; Run and Debug empty states (user)
+- **Highlight (Chris):** a selected row's rounded highlight spans the view as before, or the whole row where the row is wider (with the tree scrolled sideways, from its left edge out to the label's end), instead of being cut at the view's edge.
+- **Rows in full, at once (Chris, a recording of RustRover):** the expansion (D-230) shows as soon as the mouse is over a clipped row (no 1 s wait), as a rounded box the shape of the highlight (a pixel in from the row, radius 4): on the selection's colour when the row's selected, blending into its highlight; otherwise on the panel's colour with an outline (`theme::BORDER`) only where it sticks out past the view (`Expansion::border`, clipped to there).
+- **Run (Chris, revising D-238):** the Run window stays available without runs (its stripe button will be one users can choose to show), and says "Nothing to show" (muted, centred) until a run starts. D-238's hiding now applies to the Find window only.
+- **Debug (Chris, a screenshot of IntelliJ's):** until a session, the Debug window shows how to start one: "To debug your code, do one of the following:", "— Click the Run icon in the editor gutter", "— Launch a run configuration (⌃⌥D)" (the link opens the Debug… chooser), and a help link "Debugging code" (to RustRover's debugging guide until OxIDE has documentation). The header's Debugger and Console tabs hide meanwhile. IntelliJ's "Select "Debug…" in the editor context menu" is left out: the editor has no context menu yet.
+- **Kit:** `Link` (link-blue text, optional icon, pointing hand, click callback; accessibility role Link); an empty-state helper (an opaque layer over a tool window's body, its content centred); a help icon of OxIDE's own.
+- **Verified:** tests (an expansion at once, with the highlight's box and radius, none outlined for the selection; Run available with "Nothing to show" until a run is asked for; the Debug window's empty state shown); snapshots of the Run and Debug windows empty, and of a long file name hovered unselected (outlined past the edge) and selected (the highlight carried across); fmt, clippy, all tests, the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

@@ -65,6 +65,7 @@ icon!(general_pin_selected, "generalPinSelected.svg");
 icon!(split_right, "splitRight.svg");
 icon!(split_down, "splitDown.svg");
 icon!(preview, "preview.svg");
+icon!(help, "help.svg");
 icon!(visibility_public, "visibilityPublic.svg");
 icon!(visibility_restricted, "visibilityRestricted.svg");
 icon!(visibility_private, "visibilityPrivate.svg");

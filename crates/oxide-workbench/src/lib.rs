@@ -183,6 +183,42 @@ impl ToolWindow {
     }
 }
 
+/// "Debugging code" in the Debug window's empty state (D-239): RustRover's
+/// guide, until OxIDE has documentation of its own.
+const DEBUGGING_HELP: &str = "https://www.jetbrains.com/help/rust/debugging-code.html";
+
+/// A tool window's empty state (D-239): over `parent` (made a positioning
+/// container), below its top hairline, opaque and on its own layer,
+/// `content` centred. Hidden and shown by its owner.
+pub(crate) fn empty_state(tree: &mut WidgetTree, parent: WidgetId, content: WidgetId) -> WidgetId {
+    use oxide_ui::kit::taffy::{JustifyContent, Position};
+    if let Some(p) = tree.get_mut_quiet::<Panel>(parent) {
+        p.style.position = Position::Relative;
+    }
+    let zero = LengthPercentageAuto::length(0.0);
+    let overlay = tree.add_child(
+        parent,
+        Panel::new(Style {
+            position: Position::Absolute,
+            inset: oxide_ui::kit::taffy::Rect {
+                left: zero,
+                right: zero,
+                top: LengthPercentageAuto::length(1.0),
+                bottom: zero,
+            },
+            flex_direction: FlexDirection::Column,
+            align_items: AlignItems::CENTER,
+            justify_content: JustifyContent::CENTER,
+            ..Default::default()
+        })
+        .background(theme::PANEL)
+        .over_content()
+        .labeled("Empty"),
+    );
+    tree.append(overlay, content);
+    overlay
+}
+
 /// A Find in Files search running again for the Find window (D-236).
 type FindRerun = (
     String,
@@ -1692,13 +1728,13 @@ impl Workbench {
         self.sync_available(tree, &usages::Usages::action());
     }
 
-    /// Whether a tool window has anything to show (D-232, D-238): Find
-    /// without results and Run without runs are unavailable.
+    /// Whether a tool window has anything to show (D-232): Find without
+    /// results is unavailable. (Run was too, D-238, until D-239.)
     fn tool_window_available(&self, action: &Action) -> bool {
+        // Run stays (D-239: its stripe button will be one the user can
+        // choose to show), with "Nothing to show" without runs.
         if *action == usages::Usages::action() {
             self.usages.has_tabs()
-        } else if *action == run::Run::action() {
-            self.run.has_tabs()
         } else {
             true
         }
@@ -2544,6 +2580,18 @@ impl Workbench {
     /// edits move them, the session's news shows where it stopped, and the
     /// Debug window's buttons act.
     fn run_debug(&mut self, tree: &mut WidgetTree) {
+        // The empty state (D-239): its links, and whether it shows.
+        for link in self.debug.take_empty_links() {
+            match link {
+                debug::EmptyLink::ChooseDebug => {
+                    self.perform_action_without_cx(tree, &run::CHOOSE_DEBUG);
+                }
+                debug::EmptyLink::Help => {
+                    oxide_ui::open_url(DEBUGGING_HELP);
+                }
+            }
+        }
+        self.debug.sync_empty(tree);
         let docs = self.all_docs();
         for (editor, path) in &docs {
             let f = tree.frame(*editor);
@@ -2864,8 +2912,8 @@ impl Workbench {
             }
         }
         let out = self.run.sync(tree, self.waker.as_ref());
-        // Without runs the window is unavailable (D-238).
-        self.sync_available(tree, &run::Run::action());
+        // "Nothing to show" without runs (D-239).
+        self.run.sync_empty(tree);
         if out.show {
             let tw = run::Run::action();
             if let Some((a, w)) = self.find_tool_window(&tw)
@@ -6967,19 +7015,21 @@ mod tests {
     /// The Find window is unavailable without results (D-232): its stripe
     /// button hidden and ⌘3 off; with results it's there, and closing the
     /// last tab hides it again.
-    /// The Run window is unavailable without runs (D-238): its stripe
-    /// button hidden and ⌘4 off, until a run starts.
+    /// The Run window stays available without runs (D-239, replacing
+    /// D-238), saying "Nothing to show" until a run starts.
     #[test]
-    fn run_is_unavailable_without_runs() {
+    fn run_says_nothing_to_show_without_runs() {
         let (mut tree, mut wb, dir) = bench();
         let run = run::Run::action();
-        let button = |wb: &Workbench| {
-            let (a, w) = wb.find_tool_window(&run).unwrap();
-            wb.areas[a].windows[w].2
-        };
-        wb.sync_available(&mut tree, &run);
-        assert!(tree.is_hidden(button(&wb)));
-        assert!(!oxide_ui::kit::WindowDelegate::validate_action(&wb, &run));
+        wb.run_runs(&mut tree);
+        let (a, w) = wb.find_tool_window(&run).unwrap();
+        assert!(
+            !tree.is_hidden(wb.areas[a].windows[w].2),
+            "its button stays"
+        );
+        assert!(oxide_ui::kit::WindowDelegate::validate_action(&wb, &run));
+        let empty = wb.run.empty_state().unwrap();
+        assert!(!tree.is_hidden(empty), "Nothing to show");
         wb.run.start(
             profile::RunConfig {
                 name: "x".into(),
@@ -6990,9 +7040,19 @@ mod tests {
             },
             None,
         );
-        wb.sync_available(&mut tree, &run);
-        assert!(!tree.is_hidden(button(&wb)), "a run about to start");
-        assert!(oxide_ui::kit::WindowDelegate::validate_action(&wb, &run));
+        wb.run.sync_empty(&mut tree);
+        assert!(tree.is_hidden(empty), "a run about to start");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The Debug window's empty state (D-239): shown until a session.
+    #[test]
+    fn debug_shows_how_to_start_until_a_session() {
+        let (mut tree, mut wb, dir) = bench();
+        wb.run_debug(&mut tree);
+        let empty = wb.debug.empty_state().unwrap();
+        assert!(!tree.is_hidden(empty));
+        assert!(wb.debug.take_empty_links().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

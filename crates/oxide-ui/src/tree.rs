@@ -1286,20 +1286,6 @@ impl Widget for TreeView {
                     ));
                 }
             }
-            if row == self.selected {
-                let color = if focused {
-                    SELECTION_FOCUSED
-                } else {
-                    SELECTION_UNFOCUSED
-                };
-                cx.scene.quad(
-                    Quad::fill(
-                        Rect::new(bounds.x + 4.0, y + 1.0, bounds.w - 8.0, row_height() - 2.0),
-                        color,
-                    )
-                    .rounded(4.0),
-                );
-            }
             let indent = LEFT + self.level(node) * INDENT;
             let x = bounds.x + indent - self.scroll_x;
             let label_x = self.label_x(id);
@@ -1366,6 +1352,25 @@ impl Widget for TreeView {
             });
             let lx = x + label_x;
             let ly = y + (row_height() - line.height / s) / 2.0;
+            // The selection: as wide as the view, or the whole row when it's
+            // wider (scrolled sideways with it; D-239). Under the icons and
+            // text, which a layer draws after its quads.
+            if row == self.selected {
+                let color = if focused {
+                    SELECTION_FOCUSED
+                } else {
+                    SELECTION_UNFOCUSED
+                };
+                let left = bounds.x + 4.0 - self.scroll_x;
+                let right = (lx + line.width / s + 8.0).max(bounds.x + bounds.w - 4.0);
+                cx.scene.quad(
+                    Quad::fill(
+                        Rect::new(left, y + 1.0, right - left, row_height() - 2.0),
+                        color,
+                    )
+                    .rounded(4.0),
+                );
+            }
             if let Some(ranges) = query.as_deref().and_then(|q| match_ranges(&node.name, q)) {
                 for r in ranges {
                     let x0 = lx + line.x_for_byte(r.start) / s;
@@ -1599,8 +1604,9 @@ impl Widget for TreeView {
         // From just before the icon (or the view's left edge).
         let x0 = (icon_x - 4.0).max(b.x);
         let r = self.rows_rect();
-        let y = r.y + self.lead() + row as f32 * row_height() - self.scroll;
-        let h = row_height();
+        // The row's highlight's box: a pixel in from the row (D-239).
+        let y = r.y + self.lead() + row as f32 * row_height() - self.scroll + 1.0;
+        let h = row_height() - 2.0;
         let own = self.node_spans.get(id as usize).and_then(|s| s.clone());
         let (text, spans, color) = if let Some(spans) = own {
             (node.name.to_string(), spans, theme::UI_TEXT)
@@ -1642,6 +1648,10 @@ impl Widget for TreeView {
             } else {
                 theme::PANEL
             },
+            // Rounded as the highlight; outlined past the view's edge
+            // unless it's the selection (D-239).
+            radius: 4.0,
+            border: (row != self.selected).then_some((b.x + b.w, theme::BORDER)),
             icon: (!iconless).then(|| {
                 (
                     self.icon(id, node),
@@ -1983,9 +1993,10 @@ mod tests {
         assert_eq!(with - without, depths);
     }
 
-    /// A row clipped by the view's edge shows in full after the mouse
-    /// rests a second (D-230); the overlay lets the mouse through to the
-    /// row, and a scroll or a row that fits closes it.
+    /// A row clipped by the view's edge shows in full as the mouse comes
+    /// over it (D-230, D-239), rounded as the highlight; the overlay lets
+    /// the mouse through to the row, and a scroll or a row that fits
+    /// closes it.
     #[test]
     fn a_clipped_row_shows_in_full_after_a_rest() {
         use crate::kit::{Widget, WidgetTree};
@@ -2004,13 +2015,12 @@ mod tests {
             .expansion(at)
             .expect("clipped");
         assert!(e.rect.x + e.rect.w > 70.0, "past the edge: {:?}", e.rect);
-        assert_eq!(e.rect.h, row_height());
+        assert_eq!(e.rect.h, row_height() - 2.0, "the highlight's box");
+        assert_eq!(e.radius, 4.0);
+        assert_eq!(e.border.map(|b| b.0), None, "the selection: no outline");
         tree.mouse_moved(at);
         tree.update(0.0);
-        assert!(!tree.showing_expansion(), "not before the rest");
-        std::thread::sleep(std::time::Duration::from_millis(1050));
-        tree.update(0.0);
-        assert!(tree.showing_expansion());
+        assert!(tree.showing_expansion(), "at once (D-239)");
         tree.layout((70.0, 200.0), 1.0, &mut text);
         assert_eq!(
             tree.hit_test(at),

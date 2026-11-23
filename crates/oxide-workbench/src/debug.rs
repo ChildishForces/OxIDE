@@ -1046,6 +1046,75 @@ pub struct Debug {
     shown_threads: Vec<String>,
     eval: Option<EvalPopup>,
     hover: Option<HoverPopup>,
+    /// The empty state (D-239), and its links clicked.
+    empty: Rc<RefCell<Option<WidgetId>>>,
+    empty_links: Rc<RefCell<Vec<EmptyLink>>>,
+    /// The header's Debugger and Console tabs (hidden while empty).
+    title_tabs: Rc<RefCell<Option<WidgetId>>>,
+}
+
+/// A link in the Debug window's empty state (D-239).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EmptyLink {
+    /// "run configuration": the Debug… chooser (⌃⌥D).
+    ChooseDebug,
+    /// "Debugging code": help.
+    Help,
+}
+
+/// The empty state's lines and links (D-239), as IntelliJ's: how to start
+/// debugging. (IntelliJ's "Select "Debug…" in the editor context menu" is
+/// left out until the editor has one.)
+fn empty_state(tree: &mut WidgetTree, links: &Rc<RefCell<Vec<EmptyLink>>>) -> WidgetId {
+    use oxide_ui::kit::widgets::{Label, Link};
+    let muted = theme::UI_TEXT_SECONDARY;
+    let column = tree.add(Panel::new(Style {
+        flex_direction: FlexDirection::Column,
+        gap: oxide_ui::kit::taffy::Size {
+            width: oxide_ui::kit::taffy::LengthPercentage::length(0.0),
+            height: oxide_ui::kit::taffy::LengthPercentage::length(7.0),
+        },
+        ..Default::default()
+    }));
+    let row = |tree: &mut WidgetTree| {
+        tree.add_child(
+            column,
+            Panel::new(Style {
+                flex_direction: FlexDirection::Row,
+                align_items: oxide_ui::kit::taffy::AlignItems::CENTER,
+                ..Default::default()
+            }),
+        )
+    };
+    tree.add_child(
+        column,
+        Label::new("To debug your code, do one of the following:").color(muted),
+    );
+    tree.add_child(
+        column,
+        Label::new("— Click the Run icon in the editor gutter").color(muted),
+    );
+    let launch = row(tree);
+    tree.add_child(launch, Label::new("— Launch a ").color(muted));
+    let l = links.clone();
+    tree.add_child(
+        launch,
+        Link::new("run configuration")
+            .on_click(move |_| l.borrow_mut().push(EmptyLink::ChooseDebug)),
+    );
+    tree.add_child(launch, Label::new(" (⌃⌥D)").color(muted));
+    let help = row(tree);
+    if let Some(p) = tree.get_mut_quiet::<Panel>(help) {
+        p.style.margin.top = LengthPercentageAuto::length(16.0);
+    }
+    let l = links.clone();
+    tree.add_child(
+        help,
+        Link::new("Debugging code")
+            .icon(oxide_ui::icons::help())
+            .on_click(move |_| l.borrow_mut().push(EmptyLink::Help)),
+    );
+    column
 }
 
 impl Debug {
@@ -1053,8 +1122,9 @@ impl Debug {
     pub fn tool_window(&self) -> ToolWindow {
         let (requests, ids, tab) = (self.requests.clone(), self.ids.clone(), self.tab.clone());
         let keys = self.keys.clone();
-        let bar_cell: Rc<RefCell<Option<WidgetId>>> = Rc::default();
+        let bar_cell = self.title_tabs.clone();
         let bar_for_content = bar_cell.clone();
+        let (empty_cell, empty_links) = (self.empty.clone(), self.empty_links.clone());
         let tab_for_bar = tab.clone();
         ToolWindow {
             id: "debug".into(),
@@ -1257,6 +1327,9 @@ impl Debug {
                     console: console_view,
                     debugger,
                 });
+                // Nothing to debug yet: how to start (D-239).
+                let content = empty_state(tree, &empty_links);
+                *empty_cell.borrow_mut() = Some(crate::empty_state(tree, col, content));
                 // The console's box is the console view's parent.
                 col
             }),
@@ -1843,6 +1916,34 @@ impl Debug {
     }
 
     /// Bring the Debug window's widgets up to date.
+    /// The empty state while nothing's been debugged (D-239); a finished
+    /// session stays shown as before.
+    pub fn sync_empty(&self, tree: &mut WidgetTree) {
+        if let Some(e) = *self.empty.borrow() {
+            let none = self.session.is_none() && self.shown_name.is_empty();
+            if tree.is_hidden(e) == none {
+                tree.set_hidden(e, !none);
+            }
+            // Its header's Debugger and Console tabs too.
+            if let Some(bar) = *self.title_tabs.borrow()
+                && tree.is_hidden(bar) != none
+            {
+                tree.set_hidden(bar, none);
+            }
+        }
+    }
+
+    /// The empty state's links clicked since the last call.
+    pub fn take_empty_links(&self) -> Vec<EmptyLink> {
+        std::mem::take(&mut *self.empty_links.borrow_mut())
+    }
+
+    /// The empty state, once built.
+    #[cfg(test)]
+    pub fn empty_state(&self) -> Option<WidgetId> {
+        *self.empty.borrow()
+    }
+
     pub fn sync_ui(&mut self, tree: &mut WidgetTree) {
         let Some(ids) = *self.ids.borrow() else {
             return;

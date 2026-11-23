@@ -1311,9 +1311,9 @@ impl WidgetTree {
         handled
     }
 
-    /// How long the mouse rests on a clipped item before it shows in full
-    /// (D-230; Chris: a second, as RustRover).
-    const EXPANSION_DELAY: std::time::Duration = std::time::Duration::from_millis(1000);
+    /// How long the mouse rests on a clipped item before it shows in full:
+    /// not at all (D-239; D-230 waited a second).
+    const EXPANSION_DELAY: std::time::Duration = std::time::Duration::ZERO;
 
     /// The mouse moved over `hit`: keep the expansion shown or pending for
     /// the same item, or wait for a new one.
