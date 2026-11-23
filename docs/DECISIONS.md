@@ -2552,6 +2552,12 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - fmt, clippy, all tests and the three verifiers.
 - **Not verified:** a live capture of the new edge at 2× (the screen was locked).
 
+### D-200 · Shadows are a real Gaussian blur: corners no longer doubled (user)
+- **What (Chris):** the popup window's shadow looked composited at the corners, as if each edge were blurred and layered; he also wanted it a little smaller.
+- **Why:** not edges layered (it was one quad). The quad shader faded a shadow by the rounded box's signed distance (`1 - smoothstep(-blur, blur, d)`), which keeps a corner as dark as an edge at the same distance. A real blur is lighter there: the box covers only a quarter of the kernel at a corner, half at an edge.
+- **Now:** blurred quads use Evan Wallace's closed form for a Gaussian-blurred rounded rectangle (as GPUI's): exact along x with `erf`, four samples along y. σ is a third of the blur, so the falloff fits the quad's existing margin and an edge stays at half strength. Every shadow benefits: popups, tooltips, sticky headers.
+- **Verified:** the popup window's image composited over white and enlarged: a smooth corner falloff, lighter than the edges, no doubling. fmt, clippy, all tests and the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

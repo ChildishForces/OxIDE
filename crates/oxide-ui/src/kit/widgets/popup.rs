@@ -15,7 +15,9 @@ const SHADOW: f32 = 20.0;
 const RADIUS: f32 = 6.0;
 /// Room a popup's shadow needs around it: a popup in a window of its own
 /// (ADR 0013) is inset by this.
-pub const SHADOW_MARGIN: f32 = SHADOW + 8.0;
+pub const SHADOW_MARGIN: f32 = FRAMED_BLUR + 8.0;
+/// A popup window's shadow (D-200: smaller than D-199's 20).
+const FRAMED_BLUR: f32 = 15.0;
 pub const POPUP_ROW: f32 = 22.0;
 
 /// A popup's look at `b`: its soft shadow (reaching `SHADOW_MARGIN`
@@ -43,11 +45,11 @@ pub fn draw_popup(scene: &mut oxide_render::Scene, b: Rect) {
 pub fn draw_framed_popup(scene: &mut oxide_render::Scene, b: Rect) {
     scene.quad(
         Quad::fill(
-            Rect::new(b.x, b.y + 5.0, b.w, b.h),
-            Color::rgba(0.0, 0.0, 0.0, 0.32),
+            Rect::new(b.x, b.y + 4.0, b.w, b.h),
+            Color::rgba(0.0, 0.0, 0.0, 0.34),
         )
         .rounded(RADIUS)
-        .blur(SHADOW),
+        .blur(FRAMED_BLUR),
     );
     // The outer edge, then the highlight just inside it.
     scene.quad(

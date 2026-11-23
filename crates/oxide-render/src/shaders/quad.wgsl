@@ -54,6 +54,49 @@ fn sd_rounded_box(p: vec2<f32>, half: vec2<f32>, r: f32) -> f32 {
     return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - r;
 }
 
+// A Gaussian-blurred rounded rectangle (Evan Wallace's closed form, as
+// GPUI's): exact along x (`erf`), integrated along y with four samples.
+// Corners fall off as a real blur does, lighter than the edges (D-200);
+// a distance-based falloff kept them as dark as the edges.
+const PI: f32 = 3.141592653589793;
+
+fn gaussian(x: f32, sigma: f32) -> f32 {
+    return exp(-(x * x) / (2.0 * sigma * sigma)) / (sqrt(2.0 * PI) * sigma);
+}
+
+// erf, approximated (Abramowitz and Stegun 7.1.27), for two values.
+fn erf2(x: vec2<f32>) -> vec2<f32> {
+    let s = sign(x);
+    let a = abs(x);
+    var r = 1.0 + (0.278393 + (0.230389 + (0.000972 + 0.078108 * a) * a) * a) * a;
+    r = r * r;
+    return s - s / (r * r);
+}
+
+// The blurred box's coverage along x at height y (from its centre), its
+// width narrowed by the rounded corner at that height.
+fn blur_along_x(x: f32, y: f32, sigma: f32, corner: f32, half: vec2<f32>) -> f32 {
+    let delta = min(half.y - corner - abs(y), 0.0);
+    let curved = half.x - corner + sqrt(max(0.0, corner * corner - delta * delta));
+    let integral = 0.5 + 0.5 * erf2((x + vec2<f32>(-curved, curved)) * (sqrt(0.5) / sigma));
+    return integral.y - integral.x;
+}
+
+fn shadow(p: vec2<f32>, half: vec2<f32>, corner: f32, sigma: f32) -> f32 {
+    let low = p.y - half.y;
+    let high = p.y + half.y;
+    let start = clamp(-3.0 * sigma, low, high);
+    let end = clamp(3.0 * sigma, low, high);
+    let step = (end - start) / 4.0;
+    var y = start + step * 0.5;
+    var alpha = 0.0;
+    for (var i = 0; i < 4; i++) {
+        alpha += blur_along_x(p.x, p.y - y, sigma, corner, half) * gaussian(y, sigma) * step;
+        y += step;
+    }
+    return alpha;
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let p = in.position.xy;
@@ -67,8 +110,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
     var color: vec4<f32>;
     if (blur > 0.0) {
-        // Shadow: smooth falloff across [-blur, blur] around the edge.
-        let a = 1.0 - smoothstep(-blur, blur, d);
+        // Shadow: a Gaussian blur of the rounded box, 3σ = `blur` (the
+        // geometry's margin), so an edge is at half strength as before.
+        let a = shadow(in.local, in.half_size, radius, blur / 3.0);
         color = vec4<f32>(in.background.rgb, in.background.a * a);
     } else {
         let coverage = clamp(0.5 - d, 0.0, 1.0);
