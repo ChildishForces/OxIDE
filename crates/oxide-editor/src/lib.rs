@@ -47,6 +47,9 @@ const SCROLLBAR: Color = Color::rgba(1.0, 1.0, 1.0, 0.12);
 const SCROLLBAR_PAD: f32 = 2.0;
 /// IntelliJ's default caret blink period.
 const BLINK: Duration = Duration::from_millis(500);
+/// Inlay hints by line, as spliced in.
+type InlaysByLine = HashMap<usize, Vec<inlay::Insert>>;
+
 /// Width of the scrollbar / error-stripe track on the right.
 const TRACK: f32 = 12.0;
 /// The minimap (D-147): its width, each line's height and each
@@ -294,6 +297,10 @@ pub struct EditorView {
     /// Inlay hints (D-101), each held by a buffer marker so it follows
     /// edits until fresh ones arrive.
     inlays: Vec<(usize, Inlay)>,
+    /// `inlays_by_line`, for the text version it was made for: drawing
+    /// looks up each row's hints there, not by placing every hint for
+    /// every row (D-204).
+    inlay_index: std::cell::RefCell<Option<(u64, InlaysByLine)>>,
     /// The most hint characters on one line (for horizontal scrolling).
     inlay_extra: usize,
     /// Find in file (D-115): every match (chars, sorted), highlighted
@@ -623,6 +630,7 @@ impl EditorView {
             hover_word: None,
             hover_asked: None,
             inlays: Vec::new(),
+            inlay_index: Default::default(),
             inlay_extra: 0,
             search: Vec::new(),
             style: TextStyle {
@@ -744,6 +752,7 @@ impl EditorView {
             self.inlays.push((id, i));
         }
         let after = self.inlays_by_line();
+        self.inlay_index.replace(None);
         self.inlay_extra = after
             .values()
             .map(|v| v.iter().map(|i| i.text.chars().count()).sum::<usize>())
@@ -766,7 +775,7 @@ impl EditorView {
     }
 
     /// The hints, by line, as spliced in (where they are now).
-    fn inlays_by_line(&self) -> HashMap<usize, Vec<inlay::Insert>> {
+    fn inlays_by_line(&self) -> InlaysByLine {
         let mut out: HashMap<usize, Vec<inlay::Insert>> = HashMap::new();
         let len = self.buffer.len_chars();
         for (id, i) in &self.inlays {
@@ -789,17 +798,16 @@ impl EditorView {
         if self.inlays.is_empty() && !tabs {
             return inlay::Display::default();
         }
-        let len = self.buffer.len_chars();
-        let inserts: Vec<inlay::Insert> = self
-            .inlays
-            .iter()
-            .filter_map(|(id, i)| {
-                let m = self.buffer.marker(*id)?;
-                let at = if i.before_next { m.start } else { m.end }.min(len);
-                let (l, col) = self.buffer.char_to_line_col(at);
-                (l == line).then(|| inlay::insert(self.buffer.line_col_to_byte(l, col), i))
-            })
-            .collect();
+        let version = self.buffer.version();
+        let mut index = self.inlay_index.borrow_mut();
+        if index.as_ref().is_none_or(|(v, _)| *v != version) {
+            *index = Some((version, self.inlays_by_line()));
+        }
+        let inserts: Vec<inlay::Insert> = index
+            .as_ref()
+            .and_then(|(_, by_line)| by_line.get(&line).cloned())
+            .unwrap_or_default();
+        drop(index);
         if tabs {
             // Tabs to the file's tab stops (D-150).
             let width = self.buffer.format().indent.width;
@@ -3592,6 +3600,27 @@ mod tests {
                 e.scroll_x
             );
         }
+    }
+
+    #[test]
+    fn inlay_hints_drawn_on_a_row_follow_edits() {
+        let (mut tree, id) = in_tree("let a = 1;\nlet b = 2;\n");
+        let e = tree.get_mut::<EditorView>(id).unwrap();
+        e.set_inlays(vec![Inlay {
+            at: 16, // after `let b` on the second line
+            label: ": i32".into(),
+            before_next: false,
+            pad_left: false,
+            pad_right: false,
+        }]);
+        assert!(e.display(0).is_empty());
+        assert_eq!(e.display(1).text, "let b: i32 = 2;");
+        // A line inserted above moves it a row down (the index is per
+        // text version).
+        e.buffer.set_caret(0, false);
+        e.buffer.insert("// hi\n");
+        assert!(e.display(1).is_empty(), "not where it was");
+        assert_eq!(e.display(2).text, "let b: i32 = 2;");
     }
 
     #[test]

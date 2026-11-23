@@ -2597,6 +2597,21 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - whether D-202's minimap snapping cured the flicker on Chris's display.
 - **Verified:** a unit test of the coalescing; fmt, clippy, all tests; the three `--verify-partial` verifiers (0 differing pixels).
 
+### D-204 · Inlay hints are looked up by line, not placed for every row drawn
+- **Chris:** still laggy after D-203, smooth until rust-analyzer finished, then not, in `oxide-index/src/index.rs` (813 lines, so not about file size).
+- **Cause:** `EditorView::display(line)`, called several times for each drawn row, placed **every** inlay hint (a marker lookup plus rope line and column conversions) to find that row's. That's rows × hints rope lookups a frame, and hints arrive only once the server is ready. A profile of scrolling in a window the size of Chris's display (7680×2160, 1×) put about 1,500 of the UI thread's busy samples in rope lookups, all from that scan.
+- **Fix:** the hints are indexed by line (`inlays_by_line`, already used to diff them) and kept for the text version they were made for (`inlay_index`). Any edit, in any view, makes a new version and so a new index; new hints clear it.
+- **Measured** (Chris's workspace state copied to a temp folder, `index.rs`, a 7680×2120 window, `scroll:±12`):
+
+  | | CPU per frame (mean / p99) | Scene building (mean) | Editor draws over 4 ms |
+  |---|---|---|---|
+  | Before | 3.52 / 4.40 ms | 3.24 ms | 52 in 60 s |
+  | After | 2.01 / 3.43 ms | 1.57 ms | 6 in 60 s |
+
+  In a default-sized window, before and after, it held 120 Hz with about 1.5 ms a frame.
+- **Not reproduced:** the lag Chris sees. With Chris's workspace state, the same file, compact mode and rust-analyzer finished, my benches held 120 Hz at 1× both before and after this fix. Untested: a real trackpad's event stream, and a full-size window on the Retina display. The dropped frames in the big window (46 before, 272 after, at low CPU) are waits for the next frame to present, not CPU time.
+- **Verified:** a unit test (a row's hints follow an edit); fmt, clippy, all tests; the three `--verify-partial` verifiers (0 differing pixels).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
