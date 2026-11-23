@@ -712,8 +712,10 @@ impl Workbench {
             );
             tree.add_child(
                 header,
+                // Bold, as Chris asked (D-189).
                 Label::new(tw.title.clone())
                     .size(13.0)
+                    .bold()
                     .color(theme::UI_TEXT),
             );
             if let Some(accessory) = tw.title_accessory {

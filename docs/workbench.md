@@ -22,7 +22,7 @@ The IDE frame, built on `kit` (D-074). It never names a language: tool windows, 
 
   Each area's pane is the split's sized, collapsible side, so showing or hiding an area slides it (180 ms). The splits are assembled inside-out with `WidgetTree::detach`.
 - **Tool windows.** A `ToolWindow` has an id, title, `Anchor` (left, bottom or right), a stripe icon (with a short label as the fallback), optional keys, `open` at start, a `content` builder, and an optional `title_accessory` builder: a widget placed in the header after the title, with the header's height and the width left (D-130; the Terminal's session tabs).
-  - Its content is wrapped in a header (title) and put in its area's deck.
+  - Its content is wrapped in a header (its title, 13 px bold, D-189) and put in its area's deck.
   - An area shows one tool window at a time; the others are `set_hidden`.
   - Its toggle action is `toolwindow.<id>`. Keys are bound, it's listed in View › Tool Windows, and Find Action finds it.
 - **Toggle (IntelliJ):**

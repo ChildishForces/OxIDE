@@ -2365,6 +2365,10 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - The project name is still a centred label, not IntelliJ's project widget.
   - **Traffic lights in compact mode:** macOS centres them in its own title bar, under 32 px, not in IntelliJ's 32 px band, so they may sit a pixel or two high. Not checked in a live window.
 
+### D-189 · Tool window titles in bold (user)
+- **What (Chris):** make all panel titles bold. Every tool window's header title (Project, Commit, Problems, Run, Debug, Terminal, Cargo…) is one label in the workbench's header, so all of them change; it's now 13 px at weight 600, the weight the declarative `label(..).bold()` uses. The kit `Label` gains `.bold()`.
+- **Verified:** a headless snapshot (the Project title bold); fmt, clippy, all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

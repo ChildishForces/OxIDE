@@ -216,6 +216,12 @@ impl Label {
         self
     }
 
+    /// Bold (weight 600, as the declarative `label(..).bold()`).
+    pub fn bold(mut self) -> Self {
+        self.text_style.weight = 600.0;
+        self
+    }
+
     pub fn with_style(mut self, style: Style) -> Self {
         self.style = style;
         self
