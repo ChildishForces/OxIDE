@@ -2648,6 +2648,18 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   What's left is mostly macOS: about 85–100 ms launching the app before the event loop runs, and about 80 ms before a new window counts as visible.
 - **Verified:** fmt, clippy, all tests, the three `--verify-partial` verifiers (0 differing pixels), a headless snapshot (coloured on the first frame).
 
+### D-207 · Run markers: a file's package looked up once, not twice per runnable
+- **What:** each ▶ asked for its file's package twice (once for its configuration, once for its test name). Each ask walked up the folders reading every `Cargo.toml` it found, and checked whether `src/lib.rs` exists. Files under 2,000 lines do this on the UI thread after every edit (D-205).
+- **Fix:** `oxide-lang-rust`'s `package` and `has_lib` keep their last answer for a second (per thread), keyed by the file or the package folder. A renamed package or a new `lib.rs` shows within a second.
+- **Measured** (`mark` for one file):
+
+  | File | Markers | Before | After |
+  |---|---|---|---|
+  | 46,600 lines in a Cargo package | 128 | 2.94 ms | 0.27 ms |
+  | 203,875 lines, no package | 0 | 1.50 ms | 0.07 ms |
+
+- **Verified:** `oxide-lang-rust`'s tests (temporary packages in each test, one cache per thread); fmt, clippy, all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

@@ -38,8 +38,33 @@ impl Target {
     }
 }
 
-/// The package a file is in: its folder and name.
+/// The package a file is in: its folder and name. Each of a file's
+/// runnables asks, twice, so the last answer is kept for a second rather
+/// than reading `Cargo.toml` thousands of times for a file with many
+/// tests (D-207).
 fn package(file: &Path) -> Option<(PathBuf, String)> {
+    type Last = Option<(PathBuf, std::time::Instant, Option<(PathBuf, String)>)>;
+    thread_local! {
+        static LAST: std::cell::RefCell<Last> = const { std::cell::RefCell::new(None) };
+    }
+    if let Some(found) = LAST.with_borrow(|last| match last {
+        Some((f, at, found)) if f == file && at.elapsed() < std::time::Duration::from_secs(1) => {
+            Some(found.clone())
+        }
+        _ => None,
+    }) {
+        return found;
+    }
+    let found = read_package(file);
+    LAST.set(Some((
+        file.to_path_buf(),
+        std::time::Instant::now(),
+        found.clone(),
+    )));
+    found
+}
+
+fn read_package(file: &Path) -> Option<(PathBuf, String)> {
     let mut dir = file.parent();
     while let Some(d) = dir {
         if let Ok(toml) = std::fs::read_to_string(d.join("Cargo.toml")) {
@@ -89,7 +114,7 @@ fn locate(pkg_dir: &Path, pkg: &str, file: &Path) -> Option<(Target, Vec<String>
         ["tests", f] if f.ends_with(".rs") => Some((Target::Test(stem(f)), Vec::new())),
         ["examples", f] if f.ends_with(".rs") => Some((Target::Example(stem(f)), Vec::new())),
         ["src", ..] => {
-            let target = if pkg_dir.join("src/lib.rs").exists() {
+            let target = if has_lib(pkg_dir) {
                 Target::Lib
             } else {
                 Target::Bin(pkg.into())
@@ -98,6 +123,30 @@ fn locate(pkg_dir: &Path, pkg: &str, file: &Path) -> Option<(Target, Vec<String>
         }
         _ => None,
     }
+}
+
+/// The package has a library target (`src/lib.rs`), as last looked
+/// within a second (see [`package`]).
+fn has_lib(pkg_dir: &Path) -> bool {
+    type Last = Option<(PathBuf, std::time::Instant, bool)>;
+    thread_local! {
+        static LAST: std::cell::RefCell<Last> = const { std::cell::RefCell::new(None) };
+    }
+    if let Some(lib) = LAST.with_borrow(|last| match last {
+        Some((d, at, lib)) if d == pkg_dir && at.elapsed() < std::time::Duration::from_secs(1) => {
+            Some(*lib)
+        }
+        _ => None,
+    }) {
+        return lib;
+    }
+    let lib = pkg_dir.join("src/lib.rs").exists();
+    LAST.set(Some((
+        pkg_dir.to_path_buf(),
+        std::time::Instant::now(),
+        lib,
+    )));
+    lib
 }
 
 /// A runnable's test name as libtest reports it (`module::tests::adds`),
