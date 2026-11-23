@@ -62,6 +62,10 @@ icon!(general_remove, "generalRemove.svg");
 icon!(general_copy, "generalCopy.svg");
 icon!(general_move_up, "generalMoveUp.svg");
 icon!(general_move_down, "generalMoveDown.svg");
+icon!(run_rerun, "runRerun.svg");
+icon!(general_search, "generalSearch.svg");
+icon!(general_scroll_down, "generalScrollDown.svg");
+icon!(general_delete, "generalDelete.svg");
 // The debugger (D-167): its tool window and toolbar.
 icon!(tool_window_debug, "toolWindowDebug.svg");
 icon!(run_run, "runRun.svg");

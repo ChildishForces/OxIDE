@@ -1848,6 +1848,10 @@ impl Workbench {
         if let Some(n) = out.notice {
             self.notice = Some(n);
         }
+        // The Run window's Debug: the same configuration, debugged.
+        if let Some(name) = out.debug {
+            self.debug_configuration(tree, &name);
+        }
     }
 
     /// The run marker at the caret's line or the nearest above it in the
