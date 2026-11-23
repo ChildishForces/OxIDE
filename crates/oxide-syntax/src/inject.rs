@@ -457,7 +457,9 @@ fn region(tree: &Tree, rope: &Rope, touched: &Touched, old: &[Injection]) -> Vec
 /// the edits changed (`None`: everything). Layers outside the touched
 /// region are kept as they are; inside it, layers whose text didn't change
 /// keep their trees (and their own injections). Also returns the spans of
-/// the layers it parsed, whose rows may look different.
+/// the layers it parsed, whose rows may look different. With a
+/// `deadline`, `None` once it passes (the layers are then incomplete).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn update(
     host: &Arc<Grammar>,
     tree: &Tree,
@@ -466,7 +468,8 @@ pub(crate) fn update(
     parsers: &mut HashMap<&'static str, Parser>,
     old: Vec<Injection>,
     touched: Option<&Touched>,
-) -> (Vec<Injection>, Vec<Range<usize>>) {
+    deadline: Option<std::time::Instant>,
+) -> Option<(Vec<Injection>, Vec<Range<usize>>)> {
     let mut parsed = Vec::new();
     let regions = match touched {
         Some(t) => region(tree, rope, t, &old),
@@ -520,6 +523,9 @@ pub(crate) fn update(
                 find(&grammar, &tree, rope, Some(p), span)
             }
         };
+        if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+            return None;
+        }
         for (language, ranges) in found {
             let resolved = if host.name.eq_ignore_ascii_case(&language) {
                 Some(host.clone())
@@ -557,6 +563,9 @@ pub(crate) fn update(
                     out.push(Injection { ranges, ..p });
                 }
                 previous => {
+                    if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+                        return None;
+                    }
                     let parser = parsers.entry(g.name).or_insert_with(|| {
                         let mut p = Parser::new();
                         p.set_language(&g.language)
@@ -582,7 +591,7 @@ pub(crate) fn update(
         }
     }
     out.sort_by_key(|i| (i.depth, i.ranges[0].start_byte));
-    (out, parsed)
+    Some((out, parsed))
 }
 
 /// Edited byte ranges in the final text, for `changes` applied in order.

@@ -2666,6 +2666,21 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - **Open editors' text** was copied (`Buffer::text`) every frame while the popup was open, just in case a search started; with a 200,000-line file open that's 8 MB a frame. It's now a map of rope snapshots (O(1) to clone); the search's worker and the preview turn them into text when they need it.
 - **Verified:** the snapshot shows the preview coloured after the parse lands; Find in Files' tests; fmt, clippy, all tests.
 
+### D-209 · Parsing a file on opening gives up after 16 ms (supersedes D-077's line limit alone)
+- **What:** D-077 parses files up to 5,000 lines on the UI thread when they open, so they're coloured on the first frame, sized for Rust (about 20 ms). Markdown is far slower per line: opening `DECISIONS.md` (2,708 lines) blocked for 108 ms. That's 44 ms for tree-sitter-md's block parse, 9 ms to find its 2,193 inline layers, and the rest parsing them.
+- **Fix:** `SyntaxDoc::new_within(…, budget)` gives up once the budget passes. The main parse is cancelled through tree-sitter's progress callback (`parse_until`; the parser is reset after), and the injected layers are checked after finding them and before each one. The workbench passes 16 ms (`PARSE_NOW_BUDGET`, two frames at 120 Hz); a file that doesn't fit goes to the syntax thread like a big one, so its first frame has the interim colours. The 5,000-line limit stays.
+- **Measured** (first frame, opening the file):
+
+  | File | Lines | `syntax.sync` before | after |
+  |---|---|---|---|
+  | `docs/DECISIONS.md` | 2,708 | 107.6 ms | 16.8 ms (then the syntax thread) |
+  | `CLAUDE.md` | 184 | 7.0 ms | 6.8 ms |
+  | `oxide-index/src/index.rs` | 813 | 4.7 ms | 4.6 ms |
+  | `find_in_files.rs` | 2,356 | — | 10.4 ms |
+
+- **Revisit:** a grammar known to be slow could skip the attempt and save those 16 ms.
+- **Verified:** a unit test (2,000 Markdown paragraphs give up within 2 ms and return within 50; a small file parses with its inline layers); fmt, clippy, all tests; the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

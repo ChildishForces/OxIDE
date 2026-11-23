@@ -31,10 +31,13 @@ use crate::language::GrammarContribution;
 use crate::semantic::{self, Rows};
 use crate::syntax_theme::Highlight;
 
-/// Files up to this many lines are parsed on the UI thread when they open
-/// (~20 ms or less), so they're coloured on the first frame. Bigger ones
-/// parse in the background (a 100k-line file takes ~200 ms).
+/// Files up to this many lines are parsed on the UI thread when they open,
+/// so they're coloured on the first frame, if that takes at most
+/// `PARSE_NOW_BUDGET`. Bigger or slower ones parse in the background (a
+/// 100k-line file takes ~200 ms; 2,700 lines of Markdown took 108 ms,
+/// D-209).
 const PARSE_NOW_LINES: usize = 5_000;
+const PARSE_NOW_BUDGET: std::time::Duration = std::time::Duration::from_millis(16);
 
 /// A document's highlighting, shared with its editor: the grammar's
 /// (if it has one) with semantic tokens on top.
@@ -229,7 +232,7 @@ impl Syntax {
                 let rope = editor.buffer.rope().clone();
                 if rope.len_lines() <= PARSE_NOW_LINES
                     && let Some((tree, injections)) =
-                        syntax.parse_now(&rope, editor.buffer.version())
+                        syntax.parse_now(&rope, editor.buffer.version(), PARSE_NOW_BUDGET)
                 {
                     service.adopt(doc_id, grammar, tree, injections);
                 } else {

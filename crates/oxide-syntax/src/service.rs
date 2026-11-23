@@ -284,8 +284,15 @@ impl DocSyntax {
     /// injections (to hand to the service with [`SyntaxService::adopt`]).
     /// For small files on open: colours on the first frame instead of a
     /// flash of plain text.
-    pub fn parse_now(&mut self, rope: &Rope, version: u64) -> Option<(Tree, Vec<Injection>)> {
-        let doc = SyntaxDoc::new(self.grammar.clone(), &self.languages, rope);
+    /// `None` if it would take longer than `budget` (then parse it on the
+    /// syntax thread, as a big file).
+    pub fn parse_now(
+        &mut self,
+        rope: &Rope,
+        version: u64,
+        budget: std::time::Duration,
+    ) -> Option<(Tree, Vec<Injection>)> {
+        let doc = SyntaxDoc::new_within(self.grammar.clone(), &self.languages, rope, budget)?;
         let tree = doc.tree?;
         self.tree = Some(tree.clone());
         self.injections = doc.injections.clone();

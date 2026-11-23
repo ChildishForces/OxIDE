@@ -127,6 +127,16 @@ pub struct SyntaxDoc {
 
 /// Parse `rope` (reading its chunks in place, without copying the text).
 fn parse(parser: &mut Parser, rope: &Rope, old: Option<&Tree>) -> Option<Tree> {
+    parse_until(parser, rope, old, None)
+}
+
+/// [`parse`], given up (`None`) once `deadline` passes.
+fn parse_until(
+    parser: &mut Parser,
+    rope: &Rope,
+    old: Option<&Tree>,
+    deadline: Option<std::time::Instant>,
+) -> Option<Tree> {
     let len = rope.len_bytes();
     let mut read = |byte: usize, _: Point| -> &[u8] {
         if byte >= len {
@@ -135,7 +145,26 @@ fn parse(parser: &mut Parser, rope: &Rope, old: Option<&Tree>) -> Option<Tree> {
         let (chunk, start, _, _) = rope.chunk_at_byte(byte);
         &chunk.as_bytes()[byte - start..]
     };
-    parser.parse_with_options(&mut read, old, None)
+    let Some(deadline) = deadline else {
+        return parser.parse_with_options(&mut read, old, None);
+    };
+    let mut check = |_: &tree_sitter::ParseState| {
+        if std::time::Instant::now() >= deadline {
+            std::ops::ControlFlow::Break(())
+        } else {
+            std::ops::ControlFlow::Continue(())
+        }
+    };
+    let tree = parser.parse_with_options(
+        &mut read,
+        old,
+        Some(tree_sitter::ParseOptions::new().progress_callback(&mut check)),
+    );
+    if tree.is_none() {
+        // Cancelled: the next parse starts afresh.
+        parser.reset();
+    }
+    tree
 }
 
 fn point((row, column): (usize, usize)) -> Point {
@@ -384,6 +413,42 @@ impl SyntaxDoc {
         doc
     }
 
+    /// [`Self::new`], unless it takes longer than `budget` (checked after
+    /// the main parse and before each injected layer): for parsing on the
+    /// UI thread only when it's quick. Markdown's inline layers make it
+    /// ten times slower per line than Rust (D-209).
+    pub fn new_within(
+        grammar: Arc<Grammar>,
+        languages: &Languages,
+        rope: &Rope,
+        budget: std::time::Duration,
+    ) -> Option<Self> {
+        let deadline = std::time::Instant::now() + budget;
+        let mut parser = Parser::new();
+        parser
+            .set_language(&grammar.language)
+            .expect("grammar matches the tree-sitter runtime");
+        let tree = parse_until(&mut parser, rope, None, Some(deadline));
+        let (injections, _) = inject::update(
+            &grammar,
+            tree.as_ref()?,
+            rope,
+            languages,
+            &mut HashMap::new(),
+            Vec::new(),
+            None,
+            Some(deadline),
+        )?;
+        Some(Self {
+            grammar,
+            languages: languages.clone(),
+            parser,
+            tree,
+            injections,
+            parsers: HashMap::new(),
+        })
+    }
+
     /// Re-match injections where `touched` says (everywhere if `None`).
     /// Returns the spans of the layers it parsed.
     fn update_injections(
@@ -403,7 +468,9 @@ impl SyntaxDoc {
             &mut self.parsers,
             old,
             touched,
-        );
+            None,
+        )
+        .expect("no deadline");
         self.injections = injections;
         parsed
     }

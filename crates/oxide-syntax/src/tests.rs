@@ -496,7 +496,9 @@ fn the_ui_side_keeps_injections_aligned_while_parses_are_in_flight() {
     );
     b.track_changes();
     let mut doc = DocSyntax::new(rust.clone(), langs.clone());
-    let (tree, injections) = doc.parse_now(&b.rope(), b.version()).unwrap();
+    let (tree, injections) = doc
+        .parse_now(&b.rope(), b.version(), std::time::Duration::from_secs(10))
+        .unwrap();
     service.adopt(1, rust.clone(), tree, injections);
     woke.recv_timeout(Duration::from_secs(5)).unwrap(); // the adopt
     assert!(service.results().is_empty());
@@ -559,4 +561,33 @@ fn the_ui_side_keeps_injections_aligned_while_parses_are_in_flight() {
             && t.contains("docs")
             && c == "text.emphasis")
     );
+}
+
+#[test]
+fn a_parse_within_a_budget_gives_up_when_it_runs_out() {
+    let (_, langs) = languages();
+    let md = langs.get("markdown").unwrap();
+    // Markdown with many paragraphs: each is an inline layer.
+    let text = "Some *text* with `code` and a [link](x).\n\n".repeat(2_000);
+    let rope = Rope::from_str(&text);
+    let t = Instant::now();
+    assert!(
+        SyntaxDoc::new_within(
+            md.clone(),
+            &langs,
+            &rope,
+            std::time::Duration::from_millis(2)
+        )
+        .is_none(),
+        "too slow for 2 ms"
+    );
+    assert!(
+        t.elapsed() < std::time::Duration::from_millis(50),
+        "{:?}",
+        t.elapsed()
+    );
+    let small = Rope::from_str("# Title\n\nSome *text*.\n");
+    let doc = SyntaxDoc::new_within(md, &langs, &small, std::time::Duration::from_secs(5))
+        .expect("quick");
+    assert!(!doc.injections().is_empty(), "with its inline layers");
 }
