@@ -39,4 +39,4 @@ filled Rerun and Stop buttons while a configuration runs.
 
 `preview.svg` (a box with a pane of lines on the right: the Find tool window's Preview toggle, D-232) is OxIDE's own, in the same style.
 
-`visibilityPublic.svg`, `visibilityRestricted.svg` and `visibilityPrivate.svg` (padlocks: open and green, outlined amber, closed and red; a symbol's visibility in Structure, D-233) are OxIDE's own, after IntelliJ's visibility marks.
+`visibilityPublic.svg`, `visibilityRestricted.svg` and `visibilityPrivate.svg` (outlined padlocks with a tinted inside, as RustRover's: green with its shackle open to the right, amber closed, red closed; a symbol's visibility in Structure, D-233, D-234) are OxIDE's own, after IntelliJ's visibility marks.
