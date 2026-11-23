@@ -2805,6 +2805,11 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Why the verifier missed it:** its steps scrolled precisely, then ran the animation to the end before painting, while the app paints every frame of momentum. New editor-spike steps paint each frame: a wheel notch down near the end (the foot fading out while the rows move) and one back up (fading in), 30 frames each. Before the fix the first momentum frame differed by 1,156 pixels and it never healed (3,931 by the end); now all 77 Project steps match with 0 differing pixels.
 - **Verified:** fmt, clippy, all tests, the three verifiers.
 
+### D-226 · The foot fades with the scroll left, not on a timer (user)
+- **What (Chris):** "Instead of an eased boolean animation, why not instead fade out as a percentage of its remaining height left to scroll." Supersedes D-224's 0.2 s fade (the scrollbar over the foot stays).
+- **How:** the foot's strength is `(max_scroll − scroll) / height`, clamped to 0..1: full while at least its 28 px are left to scroll, linear over the last 28, nothing at the end. No animation, no state: it follows the scroll exactly, both ways, and new rows or a new size need no special case. A blit repaints the foot when it showed before the scroll or after it (its strength changed with the scroll); `backdrop_area` reports the strip while the strength is above 0.
+- **Verified:** a tree test (full with 20 of 20 px left, 0.75 at 15, 0.25 at 5, nothing at the end and no strip blurred); editor-spike steps replacing D-224's fade steps: to the end, then 3, 11 and 20 px back, 6 and 1 px on, to the end again, 1 px back up, plus D-225's 60 painted frames of momentum near the end; all 0 differing pixels; fmt, clippy, all tests, the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

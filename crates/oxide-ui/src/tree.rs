@@ -274,26 +274,20 @@ pub struct TreeView {
     /// What a footer over the bottom covers (D-223): rows scrolled into
     /// view stay above it (the last ones can still reach the bottom).
     inset_bottom: f32,
-    /// A blur at the foot while rows run on below it (D-223, D-224),
-    /// fading in and out; drawn before the scrollbar, so the bar stays
-    /// sharp over it.
+    /// A blur at the foot while rows run on below it (D-223), fading out
+    /// over the last of the scroll (D-226); drawn before the scrollbar, so
+    /// the bar stays sharp over it (D-224).
     foot: Option<Foot>,
 }
 
-/// A tree's foot blur: its height and look, and how far it's faded in
-/// (0 to 1) towards its target.
+/// A tree's foot blur: its height and look.
 #[derive(Clone, Copy, Debug)]
 struct Foot {
     height: f32,
     radius: f32,
     tint: oxide_render::Color,
     overlay: oxide_render::Color,
-    shown: f32,
-    target: f32,
 }
-
-/// How long the foot takes to fade in or out (D-224).
-const FOOT_FADE: f32 = 0.2;
 
 /// `path` for display: the home folder as `~`.
 fn shown_path(path: &Path) -> String {
@@ -555,7 +549,6 @@ impl TreeView {
         if self.search.is_some() {
             self.search_matched = self.find_match(self.selected, true, true).is_some();
         }
-        self.snap_foot();
     }
 
     pub fn expand_all(&mut self) {
@@ -589,10 +582,11 @@ impl TreeView {
         self.inset_bottom = px;
     }
 
-    /// Blur the bottom `height` px while rows run on below it (D-223,
-    /// D-224): a progressive backdrop blur, strongest at the bottom edge,
-    /// fading in as rows go past it and out at the end; the scrollbar
-    /// stays sharp over it. Rows scrolled into view stay above it.
+    /// Blur the bottom `height` px while rows run on below it (D-223): a
+    /// progressive backdrop blur, strongest at the bottom edge, at full
+    /// strength while at least `height` px are left to scroll and fading
+    /// with what's left (D-226), gone at the end; the scrollbar stays
+    /// sharp over it (D-224). Rows scrolled into view stay above it.
     pub fn set_foot(
         &mut self,
         height: f32,
@@ -601,49 +595,30 @@ impl TreeView {
         overlay: oxide_render::Color,
     ) {
         self.inset_bottom = height;
-        let target = if self.more_below() { 1.0 } else { 0.0 };
         self.foot = Some(Foot {
             height,
             radius,
             tint,
             overlay,
-            shown: target,
-            target,
         });
     }
 
-    /// How far the foot has faded in (0 to 1); 0 without one.
-    pub fn foot_shown(&self) -> f32 {
-        self.foot.map_or(0.0, |f| f.shown)
+    /// The foot's strength now (0 to 1; 0 without one): the scroll left
+    /// over its height (D-226).
+    pub fn foot_strength(&self) -> f32 {
+        self.foot_strength_at(self.scroll)
+    }
+
+    fn foot_strength_at(&self, scroll: f32) -> f32 {
+        self.foot.map_or(0.0, |f| {
+            ((self.max_scroll() - scroll) / f.height.max(1.0)).clamp(0.0, 1.0)
+        })
     }
 
     fn foot_rect(&self, frame: Rect) -> Option<Rect> {
         let f = self.foot?;
         let h = f.height.min(frame.h);
         Some(Rect::new(frame.x, frame.y + frame.h - h, frame.w, h))
-    }
-
-    /// After anything that may scroll or change the rows: fade the foot
-    /// towards whether rows run on below it.
-    fn sync_foot(&mut self, cx: &mut EventCx) {
-        let more = self.more_below();
-        if let Some(f) = &mut self.foot {
-            let target = if more { 1.0 } else { 0.0 };
-            if f.target != target {
-                f.target = target;
-                cx.request_animation();
-            }
-        }
-    }
-
-    /// Without an event to animate from (new rows, a new size): there at
-    /// once.
-    fn snap_foot(&mut self) {
-        let more = self.more_below();
-        if let Some(f) = &mut self.foot {
-            f.target = if more { 1.0 } else { 0.0 };
-            f.shown = f.target;
-        }
     }
 
     /// Whether rows run on below the view's bottom edge (more to scroll
@@ -808,8 +783,12 @@ impl TreeView {
         // The foot's blurred pixels the blit carries (D-225): the tree
         // can't see this widget's own backdrop while it's handling an
         // event or an update (it's borrowed out), so repaint them here.
-        if let (Some(f), Some(foot)) = (self.foot, self.foot_rect(self.bounds))
-            && (f.shown > 0.0 || f.target > 0.0)
+        // Shown before the scroll or after it (its strength follows the
+        // scroll, D-226).
+        let foot_showed =
+            self.foot_strength_at(self.scroll + dy) > 0.0 || self.foot_strength() > 0.0;
+        if let Some(foot) = self.foot_rect(self.bounds)
+            && foot_showed
         {
             let carried = Rect::new(foot.x, foot.y + dy, foot.w, foot.h).intersect(&blit);
             for d in [foot, carried] {
@@ -828,7 +807,7 @@ impl TreeView {
         if top > 0.0 {
             top += dy.max(0.0);
         }
-        if self.foot.is_some_and(|f| f.shown > 0.0 || f.target > 0.0) {
+        if foot_showed {
             bottom += (-dy).max(0.0);
         } else {
             // No foot blurring it: the whole column.
@@ -1045,11 +1024,7 @@ impl Widget for TreeView {
 
     fn draw(&mut self, cx: &mut DrawCx) {
         let bounds = cx.bounds();
-        let resized = self.bounds.w != bounds.w || self.bounds.h != bounds.h;
         self.bounds = bounds;
-        if resized {
-            self.snap_foot();
-        }
         if self.label_scale != cx.scale {
             self.labels.clear();
             self.label_scale = cx.scale;
@@ -1185,11 +1160,10 @@ impl Widget for TreeView {
         }
         cx.scene.pop_clip();
         // The foot's blur, then the scrollbar sharp over it (D-224).
+        let strength = self.foot_strength();
         if let (Some(f), Some(r)) = (self.foot, self.foot_rect(bounds))
-            && f.shown > 0.0
+            && strength > 0.0
         {
-            // Eased in and out.
-            let t = f.shown;
             cx.scene.backdrop(oxide_render::Backdrop {
                 bounds: r,
                 clip: Rect::UNCLIPPED,
@@ -1197,7 +1171,7 @@ impl Widget for TreeView {
                 tint: f.tint,
                 overlay: f.overlay,
                 from_bottom: true,
-                strength: t * t * (3.0 - 2.0 * t),
+                strength,
             });
         }
         self.bars.draw(cx.scene, &self.geometry());
@@ -1282,7 +1256,6 @@ impl Widget for TreeView {
             cx.accessibility_changed();
         }
         self.flush_open(cx);
-        self.sync_foot(cx);
         handled
     }
 
@@ -1297,7 +1270,6 @@ impl Widget for TreeView {
             }
         }
         self.flush_open(cx);
-        self.sync_foot(cx);
         handled
     }
 
@@ -1334,30 +1306,11 @@ impl Widget for TreeView {
                 self.scroll_rows(cx, before - self.scroll);
             }
         }
-        // The foot fades towards its target (D-224).
-        self.sync_foot(cx);
-        let mut fading = false;
-        let frame = self.bounds;
-        if let Some(f) = &mut self.foot
-            && f.shown != f.target
-        {
-            let step = dt / FOOT_FADE;
-            f.shown = if f.target > f.shown {
-                (f.shown + step).min(f.target)
-            } else {
-                (f.shown - step).max(f.target)
-            };
-            fading = f.shown != f.target;
-            if let Some(r) = self.foot_rect(frame) {
-                cx.set_needs_display_in(r);
-            }
-        }
-        self.momentum.velocity != 0.0 || fading
+        self.momentum.velocity != 0.0
     }
 
     fn backdrop_area(&self, frame: Rect) -> Option<Rect> {
-        let f = self.foot?;
-        if f.shown > 0.0 || f.target > 0.0 {
+        if self.foot_strength() > 0.0 {
             self.foot_rect(frame)
         } else {
             None
@@ -1574,55 +1527,37 @@ mod tests {
         assert_eq!(v.row_at(10.0, h + 1.0), Some(1));
     }
 
-    /// The foot (D-224) fades out over 0.2 s as the rows reach their end,
-    /// and in again as they scroll back; it blurs only its strip.
+    /// The foot's strength is the scroll left over its height (D-226):
+    /// full until the last `height` px, then fading to nothing at the end;
+    /// it blurs only its strip, and nothing at the end.
     #[test]
-    fn the_foot_fades_with_whether_there_is_more_below() {
-        use crate::kit::{Widget, WidgetTree};
+    fn the_foot_fades_with_the_scroll_left() {
+        use crate::kit::Widget;
         let mut v = sample();
         v.set_expanded(1, true);
         v.set_expanded(4, true);
         let h = row_height();
-        let mut tree = WidgetTree::new();
-        let id = tree.add(v);
-        tree.set_root(id);
-        let mut text = oxide_render::TextSystem::new();
-        // Seven rows in a view of four.
-        tree.layout((200.0, 4.0 * h), 1.0, &mut text);
-        let mut scene = oxide_render::Scene::new(1.0);
-        tree.paint(&mut scene, &mut text);
-        let view = tree.get_mut_quiet::<TreeView>(id).unwrap();
-        view.set_foot(
+        // Seven rows in a view of four: three rows to scroll.
+        v.bounds = Rect::new(0.0, 0.0, 200.0, 4.0 * h);
+        v.set_foot(
             20.0,
             16.0,
             oxide_render::Color::TRANSPARENT,
             oxide_render::Color::TRANSPARENT,
         );
-        assert_eq!(view.foot_shown(), 1.0, "more below: there at once");
-        let frame = Rect::new(0.0, 0.0, 200.0, 4.0 * h);
+        assert_eq!(v.max_scroll(), 3.0 * h);
+        assert_eq!(v.foot_strength(), 1.0);
+        let frame = v.bounds;
         assert_eq!(
-            view.backdrop_area(frame),
+            v.backdrop_area(frame),
             Some(Rect::new(0.0, 4.0 * h - 20.0, 200.0, 20.0)),
             "only its strip"
         );
-        tree.scroll((50.0, 20.0), 0.0, 1000.0, true);
-        tree.update(0.1);
-        let shown = tree.get_mut_quiet::<TreeView>(id).unwrap().foot_shown();
-        assert!((shown - 0.5).abs() < 1e-4, "half-way: {shown}");
-        while tree.update(0.05) {}
-        let view = tree.get_mut_quiet::<TreeView>(id).unwrap();
-        assert_eq!(view.foot_shown(), 0.0);
-        assert_eq!(view.backdrop_area(frame), None, "gone: nothing blurred");
-        tree.scroll((50.0, 20.0), 0.0, -1.0, true);
-        let mut frames = 0;
-        while tree.update(1.0 / 120.0) {
-            frames += 1;
+        for (left, strength) in [(20.0, 1.0), (15.0, 0.75), (5.0, 0.25), (0.0, 0.0)] {
+            v.scroll = v.max_scroll() - left;
+            assert_eq!(v.foot_strength(), strength, "{left} px left");
         }
-        assert_eq!(
-            tree.get_mut_quiet::<TreeView>(id).unwrap().foot_shown(),
-            1.0
-        );
-        assert!((23..=25).contains(&frames), "0.2 s at 120 Hz: {frames}");
+        assert_eq!(v.backdrop_area(frame), None, "at the end: nothing blurred");
     }
 
     #[test]

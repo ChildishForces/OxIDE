@@ -2499,40 +2499,41 @@ mod verify {
                 }),
             ));
         }
-        // The foot fades out at the end and in again (D-224), caught
-        // half-way: each frame's state repaints the same as a full frame.
+        // The foot fades with the scroll left over its last 28 px (D-226):
+        // step through them a few px at a time, to the end and back.
         steps.push((
-            "project: to the end (the foot starts fading out)",
+            "project: to the end",
             Box::new(move |t: &mut WidgetTree| {
                 let pf = t.frame(project);
                 t.scroll((pf.x + 100.0, pf.y + 200.0), 0.0, 1.0e6, true);
-                t.update(0.08);
             }),
         ));
+        for (name, dy) in [
+            ("project: 3 px back (the foot faint)", -3.0),
+            ("project: 11 px back", -11.0),
+            ("project: 20 px back (the foot full)", -20.0),
+            ("project: 6 px on", 6.0),
+            ("project: 1 px on", 1.0),
+            ("project: to the end again", 100.0),
+        ] {
+            steps.push((
+                name,
+                Box::new(move |t: &mut WidgetTree| {
+                    let pf = t.frame(project);
+                    t.scroll((pf.x + 100.0, pf.y + 200.0), 0.0, dy, true);
+                }),
+            ));
+        }
         steps.push((
-            "project: the foot faded out",
-            Box::new(move |t: &mut WidgetTree| while t.update(0.05) {}),
-        ));
-        steps.push((
-            "project: 1 px back up (the foot starts fading in)",
+            "project: 1 px back up",
             Box::new(move |t: &mut WidgetTree| {
                 let pf = t.frame(project);
                 t.scroll((pf.x + 100.0, pf.y + 200.0), 0.0, -1.0, true);
-                t.update(0.05);
-            }),
-        ));
-        steps.push((
-            "project: the foot faded in",
-            Box::new(move |t: &mut WidgetTree| {
-                while t.update(0.05) {}
-                let v = t
-                    .get_mut_quiet::<oxide_ui::tree::TreeView>(project)
-                    .unwrap();
-                assert_eq!(v.foot_shown(), 1.0);
             }),
         ));
         // A wheel's momentum, painted frame by frame as the app does, near
-        // the end so the foot fades out and in while the rows move (D-225).
+        // the end so the foot fades out and in while the rows move (D-225,
+        // D-226).
         steps.push((
             "project: 40 px from the end",
             Box::new(move |t: &mut WidgetTree| {
@@ -2556,7 +2557,7 @@ mod verify {
             for i in 0..30 {
                 steps.push((
                     if i % 10 == 0 {
-                        "project: a frame of momentum and fade"
+                        "project: a frame of momentum"
                     } else {
                         "project: …"
                     },
