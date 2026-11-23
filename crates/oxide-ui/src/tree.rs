@@ -234,8 +234,14 @@ pub struct TreeView {
     pub selected: usize,
     /// Logical px from the top of the rows.
     pub scroll: f32,
+    /// Logical px scrolled sideways (D-227): rows wider than the view.
+    pub scroll_x: f32,
+    /// The widest row drawn so far (logical px from the view's left
+    /// edge): only grows, so a vertical scroll never clamps `scroll_x`
+    /// under a blit; a new tree starts it again.
     /// Its scrollbar (vertical only: rows don't scroll sideways, D-187).
     pub bars: Scrollbars,
+    content_w: f32,
     momentum: Momentum,
     /// What pixel snapping dropped from the wheel's last steps (D-140).
     wheel_rest: crate::anim::SubpixelRest,
@@ -278,6 +284,9 @@ pub struct TreeView {
     /// over the last of the scroll (D-226); drawn before the scrollbar, so
     /// the bar stays sharp over it (D-224).
     foot: Option<Foot>,
+    /// The header over the inset is opaque (D-227): a hairline under it
+    /// while the rows are scrolled, and blits leave the inset alone.
+    hairline: bool,
 }
 
 /// A tree's foot blur: its height and look.
@@ -325,7 +334,9 @@ impl TreeView {
             expanded,
             selected: 0,
             scroll: 0.0,
-            bars: Scrollbars::new(false, true),
+            bars: Scrollbars::new(true, true),
+            scroll_x: 0.0,
+            content_w: 0.0,
             momentum: Momentum { velocity: 0.0 },
             wheel_rest: Default::default(),
             labels: HashMap::new(),
@@ -352,6 +363,7 @@ impl TreeView {
             inset_top: 0.0,
             inset_bottom: 0.0,
             foot: None,
+            hairline: false,
         };
         view.root_path = shown_path(&view.tree.root);
         view.rows = view.visible_descendants(0);
@@ -532,6 +544,8 @@ impl TreeView {
             .map(|i| old.path(i as u32))
             .collect();
         let selected = old.path(self.selected_node());
+        // Widths again from the new rows (the caller repaints the view).
+        self.content_w = 0.0;
         self.expanded = (0..tree.nodes.len())
             .map(|i| i == 0 || (tree.nodes[i].is_dir && expanded.contains(&tree.path(i as u32))))
             .collect();
@@ -603,6 +617,28 @@ impl TreeView {
         });
     }
 
+    /// No foot blur (D-227).
+    pub fn clear_foot(&mut self) {
+        self.foot = None;
+        self.inset_bottom = 0.0;
+    }
+
+    /// An opaque header over the inset instead of a blurred one (D-227):
+    /// a hairline (`theme::BORDER`) under it while the rows are scrolled
+    /// down, and scrolls leave the inset and the hairline's row alone.
+    pub fn set_top_hairline(&mut self, on: bool) {
+        self.hairline = on;
+    }
+
+    /// The hairline's row under an opaque header, while it shows.
+    fn hairline_rect(&self) -> Option<Rect> {
+        let lead = self.lead();
+        (self.hairline && lead > 0.0 && self.scroll > 0.0).then(|| {
+            let r = self.rows_rect();
+            Rect::new(r.x, r.y + lead, r.w, 1.0)
+        })
+    }
+
     /// The foot's strength now (0 to 1; 0 without one): the scroll left
     /// over its height (D-226).
     pub fn foot_strength(&self) -> f32 {
@@ -653,6 +689,32 @@ impl TreeView {
 
     fn viewport_height(&self) -> f32 {
         (self.bounds.h - self.search_height()).max(0.0)
+    }
+
+    /// How far rows can scroll sideways (D-227).
+    fn max_scroll_x(&self) -> f32 {
+        (self.content_w - self.rows_rect().w).max(0.0)
+    }
+
+    /// Scroll sideways by `dx`: the rows repaint (no blit), and the
+    /// horizontal bar shows for a while.
+    fn scroll_x_by(&mut self, cx: &mut EventCx, dx: f32) {
+        let x = self.snap((self.scroll_x + dx).clamp(0.0, self.max_scroll_x()));
+        self.set_scroll_x(cx, x);
+    }
+
+    fn set_scroll_x(&mut self, cx: &mut EventCx, x: f32) {
+        if x != self.scroll_x {
+            self.scroll_x = x;
+            self.bars.wake_h();
+            cx.set_needs_display_in(self.rows_rect());
+        }
+    }
+
+    /// The horizontal bar's row, while it shows: kept out of blits (it's
+    /// fixed while rows move under it).
+    fn h_bar_row(&self) -> Option<Rect> {
+        self.bars.h_track(&self.geometry())
     }
 
     fn max_scroll(&self) -> f32 {
@@ -753,8 +815,11 @@ impl TreeView {
         let lead = self.lead().min(r.h);
         Geometry {
             view: Rect::new(r.x, r.y + lead, r.w, r.h - lead),
-            content: (r.w, self.rows.len() as f32 * row_height()),
-            offset: (0.0, self.scroll),
+            content: (
+                self.content_w.max(r.w),
+                self.rows.len() as f32 * row_height(),
+            ),
+            offset: (self.scroll_x, self.scroll),
         }
     }
 
@@ -778,7 +843,23 @@ impl TreeView {
     /// Scroll the rows' pixels, not the scrollbar's.
     fn scroll_rows(&self, cx: &mut EventCx, dy: f32) {
         let r = self.rows_rect();
-        let blit = Rect::new(r.x, r.y, (r.w - BAR).max(0.0), r.h);
+        let mut blit = Rect::new(r.x, r.y, (r.w - BAR).max(0.0), r.h);
+        // Under an opaque header (D-227): only below it and its hairline,
+        // which repaints (it comes and goes with the scroll).
+        if self.hairline && self.lead() > 0.0 {
+            let top = self.lead() + 1.0;
+            blit = Rect::new(blit.x, blit.y + top, blit.w, (blit.h - top).max(0.0));
+            // Split at the bar's column, so it doesn't merge with it.
+            let y = r.y + self.lead();
+            let col = (r.w - BAR).max(0.0);
+            cx.set_needs_display_in(Rect::new(r.x, y, col, 1.0));
+            cx.set_needs_display_in(Rect::new(r.x + col, y, r.w - col, 1.0));
+        }
+        // Not the horizontal bar's row: it repaints instead (D-227).
+        if let Some(row) = self.h_bar_row() {
+            blit.h = (row.y - blit.y).clamp(0.0, blit.h);
+            cx.set_needs_display_in(Rect::new(r.x, row.y, r.w, row.h));
+        }
         cx.scroll_rect(blit, 0.0, dy);
         // The foot's blurred pixels the blit carries (D-225): the tree
         // can't see this widget's own backdrop while it's handling an
@@ -801,17 +882,29 @@ impl TreeView {
         // what's under it, so the blit repaints those strips whole anyway,
         // with the band it carries their blurred pixels into (`dy` past
         // them); a column touching them would merge everything into one.
+        // A blurred strip repaints across the full width (the column
+        // too), merged with what touches it: the band the blit carries it
+        // into while that overlaps it (`|dy|` up to its height), or else
+        // the strip the move exposes beside it. Under an opaque header
+        // (nothing carried, the exposed strip below the hairline) the
+        // column repaints from the header down.
         let col = self.bar_column();
-        let mut top = self.lead();
-        let mut bottom = self.inset_bottom;
-        if top > 0.0 {
-            top += dy.max(0.0);
+        let lead = self.lead();
+        let mut top = lead;
+        if lead > 0.0 && !self.hairline && dy > 0.0 {
+            top = if dy <= lead { lead + dy } else { dy };
         }
+        let mut bottom = 0.0;
         if foot_showed {
-            bottom += (-dy).max(0.0);
-        } else {
-            // No foot blurring it: the whole column.
-            bottom = 0.0;
+            let inset = self.inset_bottom;
+            bottom = inset;
+            if dy < 0.0 {
+                bottom = if -dy <= inset { inset - dy } else { -dy };
+            }
+        }
+        // The horizontal bar's row repaints whole (D-227).
+        if let Some(row) = self.h_bar_row() {
+            bottom = bottom.max(col.y + col.h - row.y);
         }
         cx.set_needs_display_in(Rect::new(
             col.x,
@@ -1024,7 +1117,15 @@ impl Widget for TreeView {
 
     fn draw(&mut self, cx: &mut DrawCx) {
         let bounds = cx.bounds();
+        // Not the first draw (from no size at all).
+        let resized = self.bounds.w > 0.0 && self.bounds.w != bounds.w;
         self.bounds = bounds;
+        // Sideways (D-227): kept in range; a resize that leaves rows wider
+        // than the view shows the bar a while.
+        self.scroll_x = self.snap(self.scroll_x.clamp(0.0, self.max_scroll_x()));
+        if resized && self.max_scroll_x() > 0.0 {
+            self.bars.wake_h();
+        }
         if self.label_scale != cx.scale {
             self.labels.clear();
             self.label_scale = cx.scale;
@@ -1090,7 +1191,8 @@ impl Widget for TreeView {
                     .rounded(4.0),
                 );
             }
-            let x = bounds.x + LEFT + node.depth as f32 * INDENT;
+            let indent = LEFT + node.depth as f32 * INDENT;
+            let x = bounds.x + indent - self.scroll_x;
             let iy = y + (row_height() - ICON) / 2.0;
             if node.is_dir && !node.children.is_empty() {
                 let chevron = if self.expanded[id as usize] {
@@ -1157,8 +1259,13 @@ impl Widget for TreeView {
                 }
             }
             cx.text.paint_line(cx.scene, line, (lx, ly));
+            let right = indent + LABEL_X + line.width / s + 8.0;
+            self.content_w = self.content_w.max(right);
         }
         cx.scene.pop_clip();
+        if let Some(line) = self.hairline_rect() {
+            cx.scene.quad(Quad::fill(line, theme::BORDER));
+        }
         // The foot's blur, then the scrollbar sharp over it (D-224).
         let strength = self.foot_strength();
         if let (Some(f), Some(r)) = (self.foot, self.foot_rect(bounds))
@@ -1174,7 +1281,14 @@ impl Widget for TreeView {
                 strength,
             });
         }
-        self.bars.draw(cx.scene, &self.geometry());
+        let g = self.geometry();
+        self.bars.draw(cx.scene, &g);
+        // Repaint the horizontal bar's row when it hides (D-227).
+        // The vertical bar's track then reaches the corner again.
+        if let (Some(row), Some(at)) = (self.bars.h_track(&g), self.bars.h_hides_at(&g)) {
+            cx.set_needs_display_in_at(row, at);
+            cx.set_needs_display_in_at(self.bar_column(), at);
+        }
 
         // Keep the label cache near the viewport.
         if self.labels.len() > 4 * count + 256 {
@@ -1192,31 +1306,61 @@ impl Widget for TreeView {
         let before = self.state(None);
         let mut changed_from = None;
         let handled = match event {
-            Event::Scroll { dy, precise, .. } => {
+            Event::Scroll { dx, dy, precise } => {
+                if *dx != 0.0 {
+                    self.scroll_x_by(cx, *dx);
+                }
                 if *precise {
                     self.scroll_by(*dy);
-                } else {
+                } else if *dy != 0.0 {
                     self.momentum.wheel(*dy);
                     cx.request_animation();
                 }
                 true
             }
+            // Near the bottom: the horizontal bar shows (D-227).
+            Event::MouseMoved { pos } => {
+                let r = self.rows_rect();
+                if self.max_scroll_x() > 0.0 && pos.1 >= r.y + r.h - 2.0 * BAR {
+                    let shown = self.h_bar_row().is_some();
+                    self.bars.wake_h();
+                    if !shown && let Some(row) = self.h_bar_row() {
+                        cx.set_needs_display_in(row);
+                        // The vertical bar's track stops short of it now.
+                        cx.set_needs_display_in(self.bar_column());
+                    }
+                }
+                false
+            }
             // The scrollbar: grab its thumb, or page (D-187).
             Event::MouseDown { pos, .. } if self.bars.hit(&self.geometry(), *pos) => {
-                if let Some((_, y)) = self.bars.press(&self.geometry(), *pos) {
+                if let Some((x, y)) = self.bars.press(&self.geometry(), *pos) {
                     self.scroll = self.snap(y);
+                    let x = self.snap(x);
+                    self.set_scroll_x(cx, x);
                 }
                 cx.set_needs_display_in(self.bar_column());
+                if let Some(row) = self.h_bar_row() {
+                    cx.set_needs_display_in(row);
+                }
                 true
             }
             Event::MouseDragged { pos } if self.bars.dragging() => {
-                if let Some((_, y)) = self.bars.drag(&self.geometry(), *pos) {
+                if let Some((x, y)) = self.bars.drag(&self.geometry(), *pos) {
                     self.scroll = self.snap(y);
+                    let x = self.snap(x);
+                    self.set_scroll_x(cx, x);
+                }
+                if let Some(row) = self.h_bar_row() {
+                    cx.set_needs_display_in(row);
                 }
                 true
             }
             Event::MouseUp { .. } if self.bars.release() => {
                 cx.set_needs_display_in(self.bar_column());
+                if let Some(row) = self.h_bar_row() {
+                    cx.set_needs_display_in(row);
+                }
                 true
             }
             Event::MouseDown {
@@ -1226,7 +1370,7 @@ impl Widget for TreeView {
                     return false;
                 };
                 let depth = self.tree.nodes[self.rows[row] as usize].depth as f32;
-                let arrow_x = self.bounds.x + LEFT + depth * INDENT;
+                let arrow_x = self.bounds.x + LEFT + depth * INDENT - self.scroll_x;
                 let node = self.rows[row];
                 let is_dir = self.tree.nodes[node as usize].is_dir;
                 if is_dir
@@ -1558,6 +1702,45 @@ mod tests {
             assert_eq!(v.foot_strength(), strength, "{left} px left");
         }
         assert_eq!(v.backdrop_area(frame), None, "at the end: nothing blurred");
+    }
+
+    /// Rows wider than the view scroll sideways (D-227): the content's
+    /// width comes from the rows drawn, a sideways scroll stops at its
+    /// edge, the bar wakes on a resize (not the first draw), and a wider
+    /// view brings it back in range.
+    #[test]
+    fn rows_wider_than_the_view_scroll_sideways() {
+        use crate::kit::WidgetTree;
+        let mut tree = WidgetTree::new();
+        let id = tree.add(sample());
+        tree.set_root(id);
+        let mut text = oxide_render::TextSystem::new();
+        let mut scene = oxide_render::Scene::new(1.0);
+        let mut frame = |t: &mut WidgetTree, w: f32| {
+            t.layout((w, 200.0), 1.0, &mut text);
+            scene.clear(1.0);
+            t.invalidate_all();
+            t.paint(&mut scene, &mut text);
+        };
+        frame(&mut tree, 60.0);
+        let v = tree.get_mut_quiet::<TreeView>(id).unwrap();
+        assert!(v.content_w > 60.0, "the rows are wider: {}", v.content_w);
+        assert!(v.h_bar_row().is_none(), "no bar on the first draw");
+        // Whole device px (scale 1 here).
+        let max = v.max_scroll_x().round();
+        tree.scroll((30.0, 50.0), 1000.0, 0.0, true);
+        let v = tree.get_mut_quiet::<TreeView>(id).unwrap();
+        assert_eq!(v.scroll_x, max, "stops at the edge");
+        assert!(v.h_bar_row().is_some(), "the bar shows while it scrolls");
+        tree.scroll((30.0, 50.0), -7.0, 0.0, true);
+        assert_eq!(
+            tree.get_mut_quiet::<TreeView>(id).unwrap().scroll_x,
+            max - 7.0
+        );
+        // Narrower: the bar shows; wide enough: back in range.
+        frame(&mut tree, 50.0);
+        frame(&mut tree, 1000.0);
+        assert_eq!(tree.get_mut_quiet::<TreeView>(id).unwrap().scroll_x, 0.0);
     }
 
     #[test]

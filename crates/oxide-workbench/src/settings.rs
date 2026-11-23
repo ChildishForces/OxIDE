@@ -494,6 +494,13 @@ pub fn platform() -> Vec<SettingDef> {
         )
         .help("Smaller toolbars, tool window buttons, icons, gaps and tree rows, as IntelliJ's."),
         SettingDef::bool(
+            "appearance.blur_panel_edges",
+            "Blur the edges of tool windows' content (experimental)",
+            "Appearance & Behavior/Appearance",
+            false,
+        )
+        .help("Content scrolls under a blurred title, and blurs at the bottom while there's more below. Off: a hairline under the title once scrolled."),
+        SettingDef::bool(
             "appearance.scrollbars",
             "Show scrollbars",
             "Appearance & Behavior/Appearance",

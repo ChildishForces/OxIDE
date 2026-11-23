@@ -39,6 +39,10 @@ pub struct Panel {
     pub backdrop: Option<(f32, Color, Color)>,
     /// The backdrop is upside down: strongest at the bottom edge (D-223).
     pub backdrop_from_bottom: bool,
+    /// Start a new scene layer before drawing (D-227): a panel laid over
+    /// other widgets' content, whose text would otherwise draw over its
+    /// background (a layer draws all its quads, then all its glyphs).
+    pub layer: bool,
 }
 
 impl Panel {
@@ -53,6 +57,7 @@ impl Panel {
             island: None,
             backdrop: None,
             backdrop_from_bottom: false,
+            layer: false,
         }
     }
 
@@ -93,6 +98,13 @@ impl Panel {
         self
     }
 
+    /// Draw on a new layer, over everything drawn before it, text
+    /// included (D-227): for an opaque panel laid over content.
+    pub fn over_content(mut self) -> Self {
+        self.layer = true;
+        self
+    }
+
     /// Clip children to the frame (and cull the subtree with it).
     pub fn clipping(mut self) -> Self {
         self.clips = true;
@@ -128,6 +140,9 @@ impl Widget for Panel {
 
     fn draw(&mut self, cx: &mut DrawCx) {
         let b = cx.bounds();
+        if self.layer && self.backdrop.is_none() {
+            cx.scene.push_layer();
+        }
         if let Some((radius, tint, overlay)) = self.backdrop {
             cx.scene.backdrop(oxide_render::Backdrop {
                 bounds: b,

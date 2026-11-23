@@ -868,7 +868,7 @@ fn main() {
         return;
     }
     if verify {
-        let ok = verify::run(ui.tree, ui.editor, ui.project);
+        let ok = verify::run(ui.tree, ui.editor, ui.project, ui.split);
         std::process::exit(if ok { 0 } else { 1 });
     }
 
@@ -1070,7 +1070,7 @@ mod verify {
     use oxide_ui::theme;
     use winit::event::{Ime, MouseButton};
 
-    pub fn run(mut tree: WidgetTree, editor: WidgetId, project: WidgetId) -> bool {
+    pub fn run(mut tree: WidgetTree, editor: WidgetId, project: WidgetId, split: WidgetId) -> bool {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let gpu = pollster::block_on(GpuContext::new(instance, None));
         let mut text = TextSystem::new();
@@ -2566,6 +2566,68 @@ mod verify {
                     }),
                 ));
             }
+        }
+        // Sideways (D-227): a narrower column leaves rows wider than the
+        // view; the x bar shows, and its row stays out of vertical blits.
+        let scroll_project = move |t: &mut WidgetTree, dx: f32, dy: f32| {
+            let pf = t.frame(project);
+            t.scroll((pf.x + 60.0, pf.y + 200.0), dx, dy, true);
+        };
+        steps.push((
+            "project: narrower (the x bar shows)",
+            Box::new(move |t: &mut WidgetTree| {
+                oxide_ui::kit::widgets::set_pane_size(t, split, 150.0);
+            }),
+        ));
+        for (name, dx, dy) in [
+            ("project: 7 px sideways", 7.0, 0.0),
+            ("project: 1 px sideways", 1.0, 0.0),
+            ("project: 3 px back sideways", -3.0, 0.0),
+            ("project: 1 px down with the x bar", 0.0, 1.0),
+            ("project: 24 px up with the x bar", 0.0, -24.0),
+        ] {
+            steps.push((
+                name,
+                Box::new(move |t: &mut WidgetTree| scroll_project(t, dx, dy)),
+            ));
+        }
+        // The setting off (D-227): an opaque header, a hairline under it
+        // once scrolled; across y = 0 both ways, a pixel at a time.
+        steps.push((
+            "project: opaque header with a hairline",
+            Box::new(move |t: &mut WidgetTree| {
+                let panel = t.parent(project).unwrap();
+                let header = t.children(panel)[1];
+                if let Some(p) = t.get_mut_quiet::<oxide_ui::kit::widgets::Panel>(header) {
+                    p.backdrop = None;
+                    p.background = Some(oxide_ui::theme::PANEL);
+                    p.layer = true;
+                }
+                let v = t
+                    .get_mut_quiet::<oxide_ui::tree::TreeView>(project)
+                    .unwrap();
+                v.clear_foot();
+                v.set_top_hairline(true);
+                let f = t.frame(panel);
+                t.invalidate(f);
+            }),
+        ));
+        for (name, dy) in [
+            ("project: hairline: 1 px", 1.0),
+            ("project: hairline: 7 px", 7.0),
+            ("project: hairline: 3 px back", -3.0),
+            ("project: hairline: to the top (it goes)", -1.0e6),
+            ("project: hairline: 1 px down (it comes)", 1.0),
+            (
+                "project: hairline: 5.3 rows",
+                5.3 * oxide_ui::tree::ROW_HEIGHT,
+            ),
+            ("project: hairline: 1 px back to the top", -1.0e6),
+        ] {
+            steps.push((
+                name,
+                Box::new(move |t: &mut WidgetTree| scroll_project(t, 0.0, dy)),
+            ));
         }
         steps.push((
             "project: Up to the header",

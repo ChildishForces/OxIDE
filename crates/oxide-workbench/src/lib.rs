@@ -333,6 +333,10 @@ pub struct Workbench {
     /// share: a drag sets a new share, a column resize keeps it.
     left_split_fraction: f32,
     left_split_set: Option<(f32, f32)>,
+    /// Tool windows whose header lies over their tree (D-223): the header
+    /// and the tree; blurred edges or a hairline (the setting, D-227).
+    panel_edges: Vec<(WidgetId, WidgetId)>,
+    panel_edges_blur: bool,
     /// The Terminal tool window's sessions (D-129).
     terminal: terminal::Terminal,
     /// The Run tool window, and profiles' run markers with each editor's
@@ -464,6 +468,32 @@ const PANEL_FOOT: f32 = 28.0;
 /// blur (D-138, D-139) over the islands' colour.
 fn panel_blur() -> (f32, oxide_render::Color, oxide_render::Color) {
     (16.0, theme::BG.with_alpha(0.6), theme::BG.with_alpha(0.25))
+}
+
+/// A tool window's header over its tree (D-223, D-227): blurred, with the
+/// tree's foot blurred too, or opaque with a hairline under it once the
+/// rows are scrolled.
+fn set_panel_edges(tree: &mut WidgetTree, header: WidgetId, body: WidgetId, blur: bool) {
+    if let Some(p) = tree.get_mut_quiet::<Panel>(header) {
+        if blur {
+            p.backdrop = Some(panel_blur());
+            p.background = None;
+        } else {
+            p.backdrop = None;
+            p.background = Some(theme::PANEL);
+            // Over the rows' text too.
+            p.layer = true;
+        }
+    }
+    if let Some(view) = tree.get_mut_quiet::<oxide_ui::tree::TreeView>(body) {
+        view.set_top_hairline(!blur);
+        if blur {
+            let (radius, tint, overlay) = panel_blur();
+            view.set_foot(PANEL_FOOT, radius, tint, overlay);
+        } else {
+            view.clear_foot();
+        }
+    }
 }
 
 /// An overlay along a tool window's top edge, full width.
@@ -746,6 +776,7 @@ impl Workbench {
         let stripe_clicked: Rc<std::cell::Cell<bool>> = Rc::default();
         let mut bottom_buttons = Vec::new();
         let mut split_buttons = Vec::new();
+        let mut panel_edges = Vec::new();
         let mut to_open = Vec::new();
         for tw in tool_windows {
             let action = tw.action();
@@ -836,9 +867,6 @@ impl Workbench {
             // while there's more below (D-223, an experiment).
             if let Some(view) = tree.get_mut_quiet::<oxide_ui::tree::TreeView>(body) {
                 view.set_inset_top(PANEL_HEADER);
-                // Its foot fades in and out, the scrollbar over it (D-224).
-                let (radius, tint, overlay) = panel_blur();
-                view.set_foot(PANEL_FOOT, radius, tint, overlay);
                 if let Some(p) = tree.get_mut_quiet::<Panel>(content) {
                     p.style.position = oxide_ui::kit::taffy::Position::Relative;
                 }
@@ -846,11 +874,13 @@ impl Workbench {
                     p.style.position = oxide_ui::kit::taffy::Position::Absolute;
                     p.style.inset = top_overlay();
                     p.style.size.width = Dimension::auto();
-                    p.backdrop = Some(panel_blur());
                 }
                 // Drawn after the body, over it.
                 tree.detach(header);
                 tree.append(content, header);
+                // Opaque with a hairline, or blurred (the setting, D-227).
+                set_panel_edges(tree, header, body, false);
+                panel_edges.push((header, body));
             }
             tree.set_hidden(content, true);
             areas[a].windows.push((action.clone(), content, button));
@@ -953,6 +983,8 @@ impl Workbench {
             history_choices: status::Choices::default(),
             left_split_fraction: 0.5,
             left_split_set: None,
+            panel_edges,
+            panel_edges_blur: false,
             terminal,
             run,
             git,
@@ -1213,6 +1245,16 @@ impl Workbench {
         if compact != theme::compact() {
             theme::set_compact(compact);
             self.apply_density(tree);
+        }
+        // Tool windows' edges: blurred, or a hairline (D-227).
+        let blur = self.settings.bool("appearance.blur_panel_edges");
+        if blur != self.panel_edges_blur {
+            self.panel_edges_blur = blur;
+            for &(header, body) in &self.panel_edges {
+                set_panel_edges(tree, header, body, blur);
+                let f = tree.frame(body);
+                tree.invalidate(f);
+            }
         }
         let s = &self.settings;
         self.minimap = s.bool("editor.minimap");
