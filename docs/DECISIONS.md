@@ -2714,6 +2714,15 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - **Left as IntelliJ has it:** Parameter Info follows the primary; the input method's composition shows at the primary and commits at every caret.
 - **Verified:** tests (padding at a virtual column; completion at matching carets only, every caret kept; Column Selection Mode's block, then ordinary selections; the ⌥⌥ arming timing); 6 editor-spike verifier steps (the mode, its block a row and a column at a time, to a line end, past short lines, Escape), 0 differing pixels; fmt, clippy, all tests, the three verifiers.
 
+### D-214 · Folding: from the body, comments and imports, language server ranges, remembered per file (user)
+- **What (Chris: "the remaining work on … folding"):** what D-212 left out.
+  - **From the body:** a scope kind's block folds from its `body` field's line (tree-sitter's usual field name: Rust's functions, impls, modules, structs, traits), so `fn f(\n a,\n) {` keeps its signature and folds from the `{`. Without a body, the node itself. Collapse (⌘-) also picks the block whose signature the caret is on.
+  - **Comments and imports:** `Grammar::with_folds(kinds, runs)`: kinds that fold on their own, and kinds whose nodes on consecutive lines fold as one run (the run starts where the previous sibling isn't one; a blank line breaks it). Rust contributes `block_comment`, and runs of `line_comment` (doc comments included) and `use_declaration`. The placeholder shows the last line only if it's a closing delimiter (no letters or digits).
+  - **Language server ranges:** `textDocument/foldingRange` (`lineFoldingOnly`), asked for the active document once per version, one request at a time, once the server is quiescent; applied only for the version on screen. They add folds starting on lines the syntax tree has none for (rust-analyzer's argument lists, match arms, regions).
+  - **Remembered per file:** the workbench keeps each file's collapsed (first, last) lines, updated when an editor's folds change, saved in the project's workspace state (`folds`, the latest 300 files still there). Reopening a file collapses them again once its blocks are known (polled every 50 ms for up to 30 s while a parse is coming), only those still matching a block.
+- **Note:** the code landed in commit 362a968 without these docs (a docs script failed after the commit had been chained on separate lines); they followed in the next commit.
+- **Verified:** tests (`blocks_in` from bodies, comment and import runs broken by a blank line, block comments; remembered folds applying only where blocks match; server ranges merged; the folding range decoding; the workspace state round trip with folds); a snapshot of Collapse All on `oxide-index/src/index.rs` (module docs, imports, doc comments, structs, functions, the impl and the tests module folded); fmt, clippy, all tests, the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
