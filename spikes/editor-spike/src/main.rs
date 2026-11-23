@@ -1170,6 +1170,44 @@ mod verify {
                     t.mouse_up((ef.x + 300.0, line_y(25.0)), MouseButton::Left);
                 }),
             ),
+            // Rounded selections (D-245): a row's corners follow its
+            // neighbours', so the smallest changes and a one-row scroll.
+            (
+                "selection: ⇧← a char",
+                Box::new(|t: &mut WidgetTree| {
+                    t.perform_action(&oxide_ui::kit::actions::MOVE_LEFT_SEL);
+                }),
+            ),
+            (
+                "selection: ⇧→ a char",
+                Box::new(|t: &mut WidgetTree| {
+                    t.perform_action(&oxide_ui::kit::actions::MOVE_RIGHT_SEL);
+                }),
+            ),
+            (
+                "selection: ⇧↓ a row",
+                Box::new(|t: &mut WidgetTree| {
+                    t.perform_action(&oxide_ui::kit::actions::MOVE_DOWN_SEL);
+                }),
+            ),
+            (
+                "selection: ⇧↑ a row",
+                Box::new(|t: &mut WidgetTree| {
+                    t.perform_action(&oxide_ui::kit::actions::MOVE_UP_SEL);
+                }),
+            ),
+            (
+                "selection: scroll a row",
+                Box::new(move |t: &mut WidgetTree| {
+                    t.scroll((ef.x + 200.0, ef.y + 200.0), 0.0, 20.0, true);
+                }),
+            ),
+            (
+                "selection: scroll back",
+                Box::new(move |t: &mut WidgetTree| {
+                    t.scroll((ef.x + 200.0, ef.y + 200.0), 0.0, -20.0, true);
+                }),
+            ),
             (
                 "newline (lines shift)",
                 Box::new(|t: &mut WidgetTree| {

@@ -213,6 +213,9 @@ const DOT_FADE: f32 = GUTTER_FADE * 0.75;
 
 /// At most this many sticky headers (RustRover's default).
 const MAX_STICKY: usize = 5;
+/// A selection's corners, where its outline turns outwards (D-245, as
+/// RustRover's rounded selection).
+const SELECTION_RADIUS: f32 = 3.0;
 /// The last header's shadow reaches this far below it.
 const STICKY_SHADOW: f32 = 8.0;
 
@@ -3522,6 +3525,79 @@ impl EditorView {
             .map(|&(line, _)| line)
     }
 
+    /// The selections drawn on display row `row` (D-245): which caret's,
+    /// from and to x (window px). A wrapped line's row holds only its own
+    /// columns; a rendered doc comment's rows hold none.
+    #[allow(clippy::too_many_arguments)]
+    fn selection_spans(
+        &mut self,
+        cx: &mut DrawCx,
+        row: usize,
+        carets: &[Selection],
+        caret_line: usize,
+        text_x: f32,
+        text_clip: Rect,
+        docs: &HashMap<usize, RenderedDoc>,
+    ) -> Vec<(usize, f32, f32)> {
+        let (line, sub) = self.folded().locate(row);
+        if docs.contains_key(&line) {
+            return Vec::new();
+        }
+        let line_start = self.buffer.rope().line_to_char(line);
+        let line_len = self.buffer.line_len(line);
+        let hits: Vec<(usize, Range<usize>)> = carets
+            .iter()
+            .map(Selection::range)
+            .enumerate()
+            .filter(|(_, r)| {
+                !r.is_empty() && r.start <= line_start + line_len && r.end >= line_start
+            })
+            .collect();
+        if hits.is_empty() {
+            return Vec::new();
+        }
+        let disp = if self.preedit.is_some() && line == caret_line {
+            inlay::Display::default()
+        } else {
+            self.display(line)
+        };
+        let shaped = self.shaped(cx, line, &disp);
+        let s = cx.scale;
+        let x_of = |b: usize| shaped.x_for_byte(disp.caret_pos(b)) / s;
+        let byte = |c: usize| self.buffer.line_col_to_byte(line, c);
+        // As `draw` places a wrapped line's row (D-217).
+        let (text_x, cols) = match self.wrap_segment(line, sub) {
+            Some((start, end, indent, last)) => {
+                let seg_x = shaped.x_for_byte(disp.text_pos(byte(start))) / s;
+                let left = text_x + indent as f32 * self.char_w;
+                let right = if last {
+                    text_clip.x + text_clip.w
+                } else {
+                    left + shaped.x_for_byte(disp.text_pos(byte(end))) / s - seg_x
+                };
+                let from = if sub == 0 { text_clip.x } else { left };
+                (left - seg_x, Some((from, right)))
+            }
+            None => (text_x, None),
+        };
+        hits.into_iter()
+            .filter_map(|(i, sel)| {
+                let c0 = sel.start.saturating_sub(line_start).min(line_len);
+                let c1 = (sel.end - line_start).min(line_len);
+                let x0 = text_x + x_of(byte(c0));
+                let mut x1 = text_x + x_of(byte(c1));
+                if sel.end > line_start + line_len {
+                    x1 += self.char_w; // show the selected newline
+                }
+                let (x0, x1) = match cols {
+                    Some((from, to)) => (x0.max(from), x1.min(to)),
+                    None => (x0, x1),
+                };
+                (x1 > x0).then_some((i, x0, x1))
+            })
+            .collect()
+    }
+
     fn shaped(&mut self, cx: &mut DrawCx, line: usize, d: &inlay::Display) -> ShapedLine {
         if !d.is_empty() {
             // With hints: the display line, its spans moved around them.
@@ -3741,6 +3817,19 @@ impl Widget for EditorView {
             _ => Default::default(),
         };
         self.doc_link_boxes.clear();
+        // Every row's selections, and the rows just past the view's: a
+        // row's corners round where its neighbours' don't cover them
+        // (D-245), the same whether it's drawn fresh or blitted.
+        let mut sel_spans: HashMap<usize, Vec<(usize, f32, f32)>> = HashMap::new();
+        if carets.iter().any(|c| !c.is_empty()) {
+            for row in first.saturating_sub(1)..(last + 1).min(self.row_count()) {
+                let spans =
+                    self.selection_spans(cx, row, &carets, caret_line, text_x, text_clip, &docs);
+                if !spans.is_empty() {
+                    sel_spans.insert(row, spans);
+                }
+            }
+        }
 
         for &(row, line, sub) in &shown {
             let y = bounds.y + row as f32 * self.line_h - self.scroll_y;
@@ -4049,26 +4138,26 @@ impl Widget for EditorView {
                 }
             }
 
-            // Selections.
-            for sel in carets.iter().map(|c| c.range()).filter(|r| {
-                !r.is_empty() && r.start <= line_start + line_len && r.end >= line_start
-            }) {
-                let c0 = sel.start.saturating_sub(line_start).min(line_len);
-                let c1 = (sel.end - line_start).min(line_len);
-                let x0 = shaped_plain.x_for_byte(cp(self.buffer.line_col_to_byte(line, c0))) / s;
-                let mut x1 =
-                    shaped_plain.x_for_byte(cp(self.buffer.line_col_to_byte(line, c1))) / s;
-                if sel.end > line_start + line_len {
-                    x1 += self.char_w; // show the selected newline
-                }
-                cx.scene.quad(Quad::fill(
-                    Rect::new(text_x + x0, y, x1 - x0, self.line_h),
+            // Selections, rounded where the outline turns outwards
+            // (D-245): a corner the row above or below doesn't cover.
+            let near = |r: Option<usize>, i: usize| {
+                r.and_then(|r| sel_spans.get(&r))
+                    .and_then(|v| v.iter().find(|t| t.0 == i))
+                    .map(|t| (t.1, t.2))
+            };
+            for &(i, x0, x1) in sel_spans.get(&row).into_iter().flatten() {
+                let (above, below) = (near(row.checked_sub(1), i), near(Some(row + 1), i));
+                fill_selection(
+                    cx.scene,
+                    Rect::new(x0, y, x1 - x0, self.line_h),
+                    selection_corners((x0, x1), above, below),
                     if focused {
                         theme::SELECTION
                     } else {
                         theme::SELECTION_INACTIVE
                     },
-                ));
+                    s,
+                );
             }
 
             // Text (with the IME preedit spliced in on the caret line).
@@ -4992,6 +5081,52 @@ fn wavy(cx: &mut DrawCx, x0: f32, x1: f32, y: f32) {
     }
 }
 
+/// Which of a selection row's corners round (D-245): top left, top right,
+/// bottom left, bottom right; those its row above or below doesn't cover
+/// (from and to x), where the outline turns outwards.
+fn selection_corners(
+    (x0, x1): (f32, f32),
+    above: Option<(f32, f32)>,
+    below: Option<(f32, f32)>,
+) -> [bool; 4] {
+    let start = |n: Option<(f32, f32)>| n.is_some_and(|(a, b)| a <= x0 + 0.5 && x0 < b - 0.5);
+    let end = |n: Option<(f32, f32)>| n.is_some_and(|(a, b)| a < x1 - 0.5 && x1 <= b + 0.5);
+    [!start(above), !end(above), !start(below), !end(below)]
+}
+
+/// Fill a selection's row (D-245), rounding the corners asked for (top
+/// left, top right, bottom left, bottom right). Mixed corners draw a
+/// quarter at a time, split on device pixels so the quarters meet exactly.
+fn fill_selection(
+    scene: &mut oxide_render::Scene,
+    r: Rect,
+    round: [bool; 4],
+    color: Color,
+    s: f32,
+) {
+    let radius = SELECTION_RADIUS.min(r.w / 2.0).min(r.h / 2.0);
+    let quad = |rounded: bool| {
+        let q = Quad::fill(r, color);
+        if rounded { q.rounded(radius) } else { q }
+    };
+    if round.iter().all(|&c| c == round[0]) {
+        scene.quad(quad(round[0]));
+        return;
+    }
+    let mx = ((r.x + r.w / 2.0) * s).round() / s;
+    let my = ((r.y + r.h / 2.0) * s).round() / s;
+    let (right, bottom) = (r.x + r.w, r.y + r.h);
+    let quarters = [
+        Rect::new(r.x, r.y, mx - r.x, my - r.y),
+        Rect::new(mx, r.y, right - mx, my - r.y),
+        Rect::new(r.x, my, mx - r.x, bottom - my),
+        Rect::new(mx, my, right - mx, bottom - my),
+    ];
+    for (q, rounded) in quarters.into_iter().zip(round) {
+        scene.quad(quad(rounded).clip(q));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5399,6 +5534,35 @@ mod tests {
         assert_eq!(fade(&mut tree), 0.0);
         let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
         assert!(e.dot_fades.is_empty(), "forgotten once gone");
+    }
+
+    /// A selection's corners (D-245): rounded where its outline turns
+    /// outwards, square where a row above or below carries it on.
+    #[test]
+    fn selection_corners_round_where_the_outline_turns_outwards() {
+        // Alone: all four.
+        assert_eq!(selection_corners((10.0, 50.0), None, None), [true; 4]);
+        // A first row from mid-line over a full one: its bottom left sits
+        // on the row below, its bottom right sticks out.
+        assert_eq!(
+            selection_corners((30.0, 80.0), None, Some((0.0, 60.0))),
+            [true, true, false, true]
+        );
+        // Rows the same at the left: square there, both ways.
+        assert_eq!(
+            selection_corners((0.0, 40.0), Some((0.0, 80.0)), Some((0.0, 20.0))),
+            [false, false, false, true]
+        );
+        // A row ending where the one above starts doesn't join it.
+        assert_eq!(
+            selection_corners((0.0, 30.0), Some((30.0, 80.0)), None),
+            [true, true, true, true]
+        );
+        // Equal ends (to half a pixel): square.
+        assert_eq!(
+            selection_corners((0.0, 40.0), Some((0.0, 40.2)), None),
+            [false, false, true, true]
+        );
     }
 
     /// A right-click in the text (D-244): the caret moves there, unless

@@ -42,6 +42,7 @@ The IDE frame, built on `kit` (D-074). It never names a language: tool windows, 
   - closing **saves** a modified file (IntelliJ autosaves) and selects a neighbour;
   - duplicate names get their folder in the tab title;
   - modified dots update per tab.
+  - selections are drawn as RustRover's rounded ones (D-245): each row runs from the selection's start to its end on that line, plus a character's width for a selected newline, and its corners are rounded (3 px) where the outline turns outwards, where the row above or below doesn't cover them; inward corners stay square. A row's corners depend on its neighbours, so the editor works out the selection's extent on every row in view and the rows just past it (`selection_spans`) before drawing; a row with mixed corners is drawn a quarter at a time, split on device pixels.
 - **Status bar.** Left: breadcrumbs (or a status message). Right: background work and problems, then the file's `line:column`, line separator, encoding and indent, then the profiles (see *File format in the status bar*).
 
 ## Actions (IntelliJ macOS keys)
