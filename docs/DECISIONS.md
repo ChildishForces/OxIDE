@@ -2915,6 +2915,10 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **How:** the editor's `update` steps the fades (`step_gutter_fades`), repainting only the cells involved; a number fading is shaped with its alpha, uncached.
 - **Verified:** an editor test (the gutter without a breakpoint column; the dot half shown after 0.06 s, fully after 0.12 s, gone and forgotten after the mouse moves into the text); 8 new editor-spike steps painting each frame of the hover's fades coming and going, 0 differing pixels; a snapshot of the gutter (the caret's line highlighted through it with a lighter number; the hover dot in place of 5); fmt, clippy, all tests, the three verifiers.
 
+### D-243 · The breakpoint dot's reveal quicker; a pointing hand over numbers (user)
+- **What (Chris):** the hover dot (D-242) reveals in about 0.75 of the time, and the cursor over it is a pointing hand. The dot now fades over 0.09 s (`DOT_FADE`, three quarters of the fold markers' 0.12 s, which stay as they were); the cursor is a pointing hand over any line's number (not below the last line), as over a gutter icon.
+- **Verified:** the editor test (half shown after 0.045 s; the constant 0.09 s); fmt, clippy, all tests, the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

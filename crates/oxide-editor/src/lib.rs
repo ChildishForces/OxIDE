@@ -205,8 +205,11 @@ const BREAKPOINT_DOT: f32 = 12.0;
 const LINE_NUMBER_CURRENT: Color = Color::hex(0xa1a3ab);
 /// Line numbers are this much smaller than the text (D-242).
 const NUMBER_SMALLER: f32 = 2.0;
-/// How long the hover dot and the fold markers take to fade (D-242).
+/// How long the fold markers take to fade (D-242).
 const GUTTER_FADE: f32 = 0.12;
+/// How long a number's breakpoint dot takes to show or go: three quarters
+/// of the markers' (D-243).
+const DOT_FADE: f32 = GUTTER_FADE * 0.75;
 
 /// At most this many sticky headers (RustRover's default).
 const MAX_STICKY: usize = 5;
@@ -1078,8 +1081,8 @@ impl EditorView {
     /// A frame of the gutter's fades (D-242): the hover dots and the fold
     /// markers, each repainting its cells. Whether any's still moving.
     fn step_gutter_fades(&mut self, cx: &mut EventCx, dt: f32) -> bool {
-        let step = dt / GUTTER_FADE;
-        let toward = |v: f32, target: f32| {
+        let toward = |v: f32, target: f32, over: f32| {
+            let step = dt / over;
             if v < target {
                 (v + step).min(target)
             } else {
@@ -1092,7 +1095,7 @@ impl EditorView {
         for f in &mut fades {
             let target = if Some(f.0) == hover { 1.0 } else { 0.0 };
             if f.1 != target {
-                f.1 = toward(f.1, target);
+                f.1 = toward(f.1, target, DOT_FADE);
                 moving |= f.1 != target;
                 cx.set_needs_display_in(self.number_rect(f.0));
             }
@@ -1101,7 +1104,7 @@ impl EditorView {
         self.dot_fades = fades;
         let target = if self.gutter_hover { 1.0 } else { 0.0 };
         if self.fold_shown != target {
-            self.fold_shown = toward(self.fold_shown, target);
+            self.fold_shown = toward(self.fold_shown, target, GUTTER_FADE);
             moving |= self.fold_shown != target;
             let lines = self.visible_lines();
             for (a, _) in self.blocks_in(lines.clone()) {
@@ -1469,7 +1472,8 @@ impl EditorView {
 
     /// The mouse cursor for what's under `pos`, as IntelliJ's: an I-beam
     /// over text, an arrow over the gutter, scrollbar and sticky headers, a
-    /// pointing hand over a gutter icon or a ⌘-hovered link.
+    /// pointing hand over a gutter icon, a line number (its breakpoint dot,
+    /// D-243) or a ⌘-hovered link.
     fn update_cursor(&self, cx: &mut EventCx, pos: (f32, f32)) {
         use winit::window::CursorIcon;
         let icon = if self.sticky_at(pos).is_some() {
@@ -1479,6 +1483,7 @@ impl EditorView {
             .iter()
             .any(|(l, _)| contains(&self.marker_rect(*l), pos))
             || self.change_at(pos).is_some()
+            || self.number_line(pos).is_some()
         {
             CursorIcon::Pointer
         } else if contains(&self.text_rect(), pos) {
@@ -2028,6 +2033,15 @@ impl EditorView {
             && pos.0 < b.x + g - self.fold_w() - NUMBER_RIGHT + 2.0
             && pos.1 >= b.y
             && pos.1 < b.y + b.h
+    }
+
+    /// The line whose number is under `pos`, if any (D-242, D-243).
+    fn number_line(&self, pos: (f32, f32)) -> Option<usize> {
+        if !self.in_numbers(pos) {
+            return None;
+        }
+        let row = ((pos.1 - self.bounds.y + self.scroll_y) / self.line_h).max(0.0) as usize;
+        Some(self.line_of_row(row)).filter(|&l| l < self.buffer.line_count())
     }
 
     /// The annotated lines clicked since the last call.
@@ -4666,12 +4680,7 @@ impl Widget for EditorView {
                     && pos.0 < self.bounds.x + self.gutter_width();
                 self.set_gutter_hover(cx, in_gutter);
                 // Over a number: its breakpoint dot fades in (D-242).
-                let over = (self.in_numbers(*pos)).then(|| {
-                    self.line_of_row(
-                        ((pos.1 - self.bounds.y + self.scroll_y) / self.line_h) as usize,
-                    )
-                });
-                let over = over.filter(|&l| l < self.buffer.line_count());
+                let over = self.number_line(*pos);
                 self.set_number_hover(cx, over);
                 // Near the bottom of the text: the horizontal bar shows
                 // (it hides 2 s after the mouse leaves, D-192).
@@ -5348,8 +5357,12 @@ mod tests {
             e.dot_fades.iter().find(|f| f.0 == 1).map_or(0.0, |f| f.1)
         };
         tree.mouse_moved((cell.x + cell.w - 4.0, cell.y + cell.h / 2.0));
-        tree.update(GUTTER_FADE / 2.0);
+        tree.update(DOT_FADE / 2.0);
         assert!((fade(&mut tree) - 0.5).abs() < 1e-3, "half-way");
+        assert!(
+            (DOT_FADE - 0.09).abs() < 1e-6,
+            "0.75 of the markers' 0.12 s"
+        );
         while tree.update(1.0 / 120.0) {}
         assert_eq!(fade(&mut tree), 1.0);
         // Into the text: it fades out, and the fold markers' hover too.
