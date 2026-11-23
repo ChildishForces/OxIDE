@@ -134,6 +134,9 @@ struct Shared {
     preserve_case: bool,
     pinned: bool,
     hits: Vec<Hit>,
+    /// Bumped whenever `hits` is replaced (not just added to): the list
+    /// shapes its rows again.
+    generation: u64,
     selected: usize,
     /// The list should bring the selected row into view.
     reveal: bool,
@@ -154,6 +157,14 @@ impl Shared {
             mask: (self.mask_on && !self.mask.trim().is_empty()).then(|| self.mask.clone()),
             scope,
         }
+    }
+
+    /// A new search's matches, in place of the list.
+    fn replace(&mut self, hits: Vec<Hit>) {
+        self.hits = hits;
+        self.selected = 0;
+        self.reveal = true;
+        self.generation += 1;
     }
 
     fn select(&mut self, i: usize) {
@@ -339,7 +350,8 @@ struct ResultList {
     bounds: Rect,
     /// Shaped rows by index, at a scale (cleared when the hits change).
     shaped: HashMap<usize, (ShapedLine, ShapedLine)>,
-    shaped_for: (f32, usize),
+    /// The scale, hits' generation and count they were shaped for.
+    shaped_for: (f32, u64, usize),
 }
 
 impl ResultList {
@@ -379,13 +391,14 @@ impl Widget for ResultList {
         let s = cx.scale;
         let mut sh = self.shared.borrow_mut();
         let n = sh.hits.len();
-        if self.shaped_for != (s, n) {
+        let key = (s, sh.generation, n);
+        if self.shaped_for != key {
             // New hits only add rows: keep the shaped ones unless the
-            // scale changed or the list was replaced (fewer rows).
-            if self.shaped_for.0 != s || n < self.shaped_for.1 {
+            // scale changed or the list was replaced.
+            if (self.shaped_for.0, self.shaped_for.1) != (key.0, key.1) {
                 self.shaped.clear();
             }
-            self.shaped_for = (s, n);
+            self.shaped_for = key;
         }
         if sh.reveal {
             sh.reveal = false;
@@ -603,6 +616,9 @@ pub struct FindInFiles {
     job: Option<Job>,
     /// The search being (or last) run.
     searched: Option<Search>,
+    /// The running search's first matches replace the list (until then,
+    /// the last search's stay).
+    fresh: bool,
     status: String,
     history: Vec<String>,
 }
@@ -838,7 +854,7 @@ impl FindInFiles {
                 bars: Scrollbars::new(false, true),
                 bounds: Rect::default(),
                 shaped: HashMap::new(),
-                shaped_for: (0.0, 0),
+                shaped_for: (0.0, 0, 0),
             },
         );
 
@@ -1016,16 +1032,12 @@ impl FindInFiles {
         if let Some(j) = self.job.take() {
             j.cancel.store(true, Ordering::Relaxed);
         }
-        {
-            let mut s = self.shared.borrow_mut();
-            s.hits.clear();
-            s.selected = 0;
-            s.reveal = true;
-        }
-        self.status = String::new();
         if query.text.is_empty() {
+            self.shared.borrow_mut().replace(Vec::new());
+            self.status = String::new();
             return;
         }
+        // A bad pattern keeps what was found (the field turns red).
         let re = match query.regex() {
             Ok(re) => re,
             Err(e) => {
@@ -1033,6 +1045,9 @@ impl FindInFiles {
                 return;
             }
         };
+        // The last search's matches stay until this one's first arrive
+        // (or it finds none), so the list doesn't blink empty as you type.
+        self.fresh = true;
         let (tx, rx) = channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let stop = cancel.clone();
@@ -1136,7 +1151,7 @@ impl FindInFiles {
                     if let Some(j) = self.job.take() {
                         j.cancel.store(true, Ordering::Relaxed);
                     }
-                    self.shared.borrow_mut().hits.clear();
+                    self.shared.borrow_mut().replace(Vec::new());
                     self.status = why;
                     // Try again once the files are listed.
                     if self.status != "Indexing…" {
@@ -1145,42 +1160,7 @@ impl FindInFiles {
                 }
             }
         }
-        if let Some(job) = &self.job {
-            while let Ok(b) = job.rx.try_recv() {
-                match b {
-                    Batch::Found(f) => self.shared.borrow_mut().hits.extend(f),
-                    Batch::Done { files } => {
-                        // Files were read in parallel: in order now, the
-                        // selected match kept.
-                        {
-                            let mut sh = self.shared.borrow_mut();
-                            let chosen = sh.hits.get(sh.selected).cloned();
-                            sh.hits.sort_by(|a, b| {
-                                (&a.path, a.line, a.start).cmp(&(&b.path, b.line, b.start))
-                            });
-                            if let Some(c) = chosen
-                                && let Some(i) = sh.hits.iter().position(|h| *h == c)
-                            {
-                                sh.selected = i;
-                            }
-                        }
-                        let n = self.shared.borrow().hits.len();
-                        self.status = if n == 0 {
-                            String::new()
-                        } else {
-                            let more = if n >= MAX_MATCHES { "+" } else { "" };
-                            format!(
-                                "{n}{more} match{} in {files} file{}",
-                                if n == 1 { "" } else { "es" },
-                                if files == 1 { "" } else { "s" }
-                            )
-                        };
-                        self.job = None;
-                        break;
-                    }
-                }
-            }
-        }
+        self.collect();
         let Some(ui) = &mut self.ui else {
             return Outcome::None;
         };
@@ -1344,6 +1324,56 @@ impl FindInFiles {
             }
         }
         Outcome::None
+    }
+
+    /// Take the running search's batches: the first matches replace the
+    /// list, later ones add to it; when it's done, sort and count.
+    fn collect(&mut self) {
+        if let Some(job) = &self.job {
+            while let Ok(b) = job.rx.try_recv() {
+                match b {
+                    Batch::Found(f) if self.fresh => {
+                        if !f.is_empty() {
+                            self.fresh = false;
+                            self.shared.borrow_mut().replace(f);
+                        }
+                    }
+                    Batch::Found(f) => self.shared.borrow_mut().hits.extend(f),
+                    Batch::Done { files } => {
+                        if std::mem::take(&mut self.fresh) {
+                            self.shared.borrow_mut().replace(Vec::new());
+                        }
+                        // Files were read in parallel: in order now, the
+                        // selected match kept.
+                        {
+                            let mut sh = self.shared.borrow_mut();
+                            let chosen = sh.hits.get(sh.selected).cloned();
+                            sh.hits.sort_by(|a, b| {
+                                (&a.path, a.line, a.start).cmp(&(&b.path, b.line, b.start))
+                            });
+                            if let Some(c) = chosen
+                                && let Some(i) = sh.hits.iter().position(|h| *h == c)
+                            {
+                                sh.selected = i;
+                            }
+                        }
+                        let n = self.shared.borrow().hits.len();
+                        self.status = if n == 0 {
+                            String::new()
+                        } else {
+                            let more = if n >= MAX_MATCHES { "+" } else { "" };
+                            format!(
+                                "{n}{more} match{} in {files} file{}",
+                                if n == 1 { "" } else { "es" },
+                                if files == 1 { "" } else { "s" }
+                            )
+                        };
+                        self.job = None;
+                        break;
+                    }
+                }
+            }
+        }
     }
 
     fn selected(&self) -> Option<Hit> {
@@ -1743,6 +1773,68 @@ mod tests {
             ],
             "the open (unsaved) text of b.txt, UTF-16 columns"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A new search's matches replace the last's only once they come, so
+    /// the list doesn't blink empty while you type.
+    #[test]
+    fn the_last_matches_stay_until_new_ones_come() {
+        let dir = temp("hold");
+        std::fs::write(dir.join("a.txt"), "alpha\nbeta\n").unwrap();
+        let files = vec![dir.join("a.txt")];
+        let search = |f: &mut FindInFiles, text: &str| {
+            f.start(
+                Query {
+                    text: text.into(),
+                    ..Default::default()
+                },
+                files.clone(),
+                HashMap::new(),
+                None,
+                Arc::new(|| {}),
+            );
+        };
+        let wait = |f: &mut FindInFiles| {
+            while f.job.is_some() {
+                f.collect();
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        };
+        let mut f = FindInFiles::default();
+        search(&mut f, "alpha");
+        wait(&mut f);
+        assert_eq!(f.hits().len(), 1);
+        let generation = f.shared.borrow().generation;
+        // A new search: until its matches come, the old ones show.
+        search(&mut f, "beta");
+        assert_eq!(f.hits()[0].line, 0, "alpha's match, still");
+        wait(&mut f);
+        assert_eq!(f.hits()[0].line, 1, "replaced by beta's");
+        assert!(
+            f.shared.borrow().generation > generation,
+            "the list shapes again"
+        );
+        // Nothing found: the list empties when the search ends.
+        search(&mut f, "gamma");
+        assert_eq!(f.hits().len(), 1);
+        wait(&mut f);
+        assert!(f.hits().is_empty());
+        // A bad pattern keeps what's there.
+        search(&mut f, "beta");
+        wait(&mut f);
+        f.start(
+            Query {
+                text: "(".into(),
+                regex: true,
+                ..Default::default()
+            },
+            files.clone(),
+            HashMap::new(),
+            None,
+            Arc::new(|| {}),
+        );
+        assert_eq!(f.hits().len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -2473,6 +2473,12 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - A snapshot of Find in Files: "fetch", ⌘A (the field selected and highlighted), then typing "store" replaced it.
   - fmt, clippy, all tests and the three verifiers.
 
+### D-195 · Find in Files keeps its matches until new ones come (user)
+- **What (Chris):** the list shouldn't empty as soon as the query changes, only once results update.
+- **Now:** a new search leaves the last one's matches listed. Its first batch of matches replaces them, or, if it finds nothing, the list empties when it ends. A query cleared to nothing empties the list at once. An invalid pattern keeps the list (the field turns red).
+- **Shaping:** the result list kept its shaped rows unless the row count fell, which would show stale rows after a swap to a list as long or longer. A generation number, bumped on each replacement, now resets them.
+- **Verified:** a unit test (old matches shown until the new ones come; a search finding nothing empties the list when it ends; a bad pattern keeps it); fmt, clippy, all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
