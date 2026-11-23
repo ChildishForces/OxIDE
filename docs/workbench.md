@@ -118,7 +118,7 @@ The Project tool window shows IntelliJ's New UI icons. Languages and profiles co
 
 ## Title bar (D-111)
 
-On macOS the app asks the host for a transparent title bar (`HostOptions::transparent_titlebar`): the content runs under it, the title text is hidden, and an empty toolbar in the compact unified style insets the traffic lights. The workbench keeps a title row at the top of the shell, IntelliJ's header height (40 px, compact 32; `CustomHeader.kt`) or the system title bar's if taller, with the project's name centred (13 px, compact 12). In compact mode the host drops the toolbar, so the system title bar fits in 32 px (`platform::set_title_bar`, D-188). The system's title bar stays on top, so dragging the window and double-click to zoom are AppKit's own.
+On macOS the app asks the host for a transparent title bar (`HostOptions::transparent_titlebar`): the content runs under it and the title text is hidden. The title bar is as tall as IntelliJ's header and its traffic lights are laid out as the JetBrains Runtime does, with layout constraints: centred vertically, the first half the bar's height from the left, then every 20 px (`platform::set_title_bar`; AppKit's own layout in full screen; D-190). The workbench keeps a title row at the top of the shell, IntelliJ's header height (40 px, compact 32; `CustomHeader.kt`) or the system title bar's if taller, with the project's name centred (13 px, compact 12). The host remakes the title bar when the density changes (D-188, D-190). The system's title bar stays on top, so dragging the window and double-click to zoom are AppKit's own.
 
 ## Shell and islands (D-108)
 

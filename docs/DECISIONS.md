@@ -2369,6 +2369,17 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **What (Chris):** make all panel titles bold. Every tool window's header title (Project, Commit, Problems, Run, Debug, Terminal, Cargo…) is one label in the workbench's header, so all of them change; it's now 13 px at weight 600, the weight the declarative `label(..).bold()` uses. The kit `Label` gains `.bold()`.
 - **Verified:** a headless snapshot (the Project title bold); fmt, clippy, all tests.
 
+### D-190 · Traffic lights laid out as RustRover's (user)
+- **What (Chris):** RustRover's traffic lights sit tighter. They did: OxIDE used an empty unified-compact `NSToolbar` for a 40 px title bar (D-111), and with a toolbar macOS insets and spaces the buttons wider.
+- **Now as the JetBrains Runtime does** (`AWTWindow.m`, `setUpCustomTitleBar`):
+  - no toolbar;
+  - the title bar's container is pinned to the window's top at IntelliJ's header height (40, compact 32);
+  - each button is centred vertically, the first `height / 2` from the left and each next one 20 px on, with JBR's constraints keeping them round.
+  - Full screen restores AppKit's layout, as JBR does, and the host re-applies it when the density or full screen changes.
+  - Supersedes D-188's toolbar switch for compact mode.
+- **Measured live** (a window on a fixture copy, `screencapture`): button centres at x 20, 40, 60, y 20 (default), and at 16, 36, 56, y 16 (compact). Those are exactly JBR's positions.
+- **Not verified:** this terminal has no Accessibility permission, so I couldn't click or drag in the title bar. Clicks reaching the run widget, dragging the window and double-click to zoom need a check by hand, and so do entering and leaving full screen.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

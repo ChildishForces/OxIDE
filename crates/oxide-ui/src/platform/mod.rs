@@ -29,7 +29,7 @@ mod other {
     pub fn configure_window(_window: &winit::window::Window) -> f32 {
         0.0
     }
-    pub fn set_title_bar(_window: &winit::window::Window, _compact: bool) -> f32 {
+    pub fn set_title_bar(_window: &winit::window::Window, _height: f32) -> f32 {
         0.0
     }
     pub fn set_presents_with_transaction(_surface: &wgpu::Surface<'_>, _on: bool) {}

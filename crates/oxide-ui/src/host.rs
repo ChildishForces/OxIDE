@@ -232,20 +232,27 @@ struct Gfx {
     present_pending: bool,
 }
 
-/// The title bar follows the density (D-188): after a paint that changed
-/// it, remake it; the view sees its new height next frame.
-fn sync_title_bar(options: &HostOptions, compact_title: &mut bool, cx: &mut Cx) {
-    if options.transparent_titlebar && crate::theme::compact() != *compact_title {
-        *compact_title = crate::theme::compact();
-        cx.titlebar_height = crate::platform::set_title_bar(&cx.window, *compact_title);
+/// The title bar is IntelliJ's header's height, which follows the density
+/// (D-188), and AppKit's own in full screen (D-190): after a paint or a
+/// resize that changed which, remake it; the view sees its new height next
+/// frame.
+fn sync_title_bar(options: &HostOptions, title_bar: &mut f32, cx: &mut Cx) {
+    let want = if cx.window.fullscreen().is_some() {
+        0.0
+    } else {
+        crate::theme::metrics().header
+    };
+    if options.transparent_titlebar && want != *title_bar {
+        *title_bar = want;
+        cx.titlebar_height = crate::platform::set_title_bar(&cx.window, want);
         cx.window.request_redraw();
     }
 }
 
 struct Host<V: View> {
     view: V,
-    /// The title bar was last made for compact mode (D-188).
-    compact_title: bool,
+    /// The title bar's height as last made (D-188, D-190).
+    title_bar: f32,
     options: HostOptions,
     proxy: EventLoopProxy<UiEvent>,
     gfx: Option<Gfx>,
@@ -287,7 +294,7 @@ pub fn run<V: View>(view: V, options: HostOptions) {
     event_loop.set_control_flow(ControlFlow::Wait);
     let mut host = Host {
         view,
-        compact_title: false,
+        title_bar: crate::theme::metrics().header,
         options,
         proxy: event_loop.create_proxy(),
         gfx: None,
@@ -509,7 +516,7 @@ impl<V: View> Host<V> {
                     blits: Vec::new(),
                 };
                 self.view.paint(&mut pcx, cx);
-                sync_title_bar(&self.options, &mut self.compact_title, cx);
+                sync_title_bar(&self.options, &mut self.title_bar, cx);
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
         }
@@ -589,7 +596,7 @@ impl<V: View> Host<V> {
         };
         self.view.paint(&mut pcx, cx);
         self.redraw_at = pcx.redraw_at;
-        sync_title_bar(&self.options, &mut self.compact_title, cx);
+        sync_title_bar(&self.options, &mut self.title_bar, cx);
         let blits = std::mem::take(&mut pcx.blits);
         let damage = if retained && self.backbuffer_valid {
             pcx.damage.take()
@@ -893,6 +900,7 @@ impl<V: View> Host<V> {
         match &event {
             WindowEvent::CloseRequested => cx.exit = true,
             WindowEvent::Resized(size) => {
+                sync_title_bar(&self.options, &mut self.title_bar, cx);
                 gfx.config.width = size.width.max(1);
                 gfx.config.height = size.height.max(1);
                 gfx.surface.configure(&gfx.gpu.device, &gfx.config);
