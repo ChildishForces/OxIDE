@@ -1,6 +1,8 @@
 //! Split views (`NSSplitView`): two panes and a draggable divider,
 //! horizontal or vertical. One pane has a size (the divider moves it) and
 //! can slide shut and open again (a tool window); the other fills the rest.
+//! The other can be hidden too (D-220), and the sized pane then fills the
+//! split: two tool windows sharing a column, either alone or both.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -83,10 +85,28 @@ fn along(axis: Axis, main: Dimension, cross: Dimension) -> taffy::Size<Dimension
 struct SizedPane {
     axis: Axis,
     size: Rc<Cell<f32>>,
+    /// The other pane is hidden: this one fills the split.
+    fill: Rc<Cell<bool>>,
 }
 
 impl Widget for SizedPane {
     fn style(&self) -> Style {
+        if self.fill.get() {
+            return Style {
+                flex_direction: FlexDirection::Column,
+                flex_grow: 1.0,
+                min_size: taffy::Size {
+                    width: LengthPercentageAuto::length(0.0),
+                    height: LengthPercentageAuto::length(0.0),
+                },
+                size: along(self.axis, Dimension::auto(), Dimension::percent(1.0)),
+                overflow: taffy::Point {
+                    x: taffy::Overflow::Hidden,
+                    y: taffy::Overflow::Hidden,
+                },
+                ..Default::default()
+            };
+        }
         Style {
             flex_direction: FlexDirection::Column,
             flex_shrink: 0.0,
@@ -124,18 +144,20 @@ struct PaneContent {
     size: Rc<Cell<f32>>,
     /// The open size while sliding, else 0.
     sliding: Rc<Cell<f32>>,
+    fill: Rc<Cell<bool>>,
 }
 
 impl Widget for PaneContent {
     fn style(&self) -> Style {
+        let main = if self.fill.get() {
+            Dimension::percent(1.0)
+        } else {
+            Dimension::length(self.size.get().max(self.sliding.get()))
+        };
         Style {
             flex_direction: FlexDirection::Column,
             flex_shrink: 0.0,
-            size: along(
-                self.axis,
-                Dimension::length(self.size.get().max(self.sliding.get())),
-                Dimension::percent(1.0),
-            ),
+            size: along(self.axis, main, Dimension::percent(1.0)),
             ..Default::default()
         }
     }
@@ -148,11 +170,18 @@ impl Widget for PaneContent {
 /// The pane that takes the remaining space.
 struct FlexPane {
     axis: Axis,
+    /// Hidden (the sized pane fills the split).
+    fill: Rc<Cell<bool>>,
 }
 
 impl Widget for FlexPane {
     fn style(&self) -> Style {
         Style {
+            display: if self.fill.get() {
+                taffy::Display::None
+            } else {
+                taffy::Display::Flex
+            },
             flex_direction: FlexDirection::Column,
             flex_grow: 1.0,
             min_size: taffy::Size {
@@ -297,6 +326,10 @@ struct SplitContainer {
     /// together (D-108, D-110), so the gap closes with the pane rather
     /// than vanishing at the end; a reversal mid-way keeps its speed.
     slide: Option<Spring>,
+    /// The other pane is hidden and the sized pane fills the split (D-220).
+    fill: Rc<Cell<bool>>,
+    /// The slide ends filling the split (the other pane closing).
+    to_fill: bool,
 }
 
 impl SplitContainer {
@@ -366,6 +399,14 @@ impl Widget for SplitContainer {
             self.set_extent(v);
             cx.set_needs_layout();
         }
+        if done && self.to_fill {
+            // Filling now: the size is the one to go back to.
+            self.to_fill = false;
+            self.fill.set(true);
+            self.thick.set(0.0);
+            self.size.set(self.open_size);
+            cx.set_needs_layout();
+        }
         !done
     }
 
@@ -399,6 +440,7 @@ pub fn split(
     let full = options.gap.unwrap_or(DIVIDER);
     let thick = Rc::new(Cell::new(if options.size > 0.0 { full } else { 0.0 }));
     let sliding: Rc<Cell<f32>> = Rc::default();
+    let fill: Rc<Cell<bool>> = Rc::default();
     let container = tree.add_child(
         parent,
         SplitContainer {
@@ -409,6 +451,8 @@ pub fn split(
             open_size: options.size,
             sliding: sliding.clone(),
             slide: None,
+            fill: fill.clone(),
+            to_fill: false,
         },
     );
     // The sized pane, and its content holder (what children go into).
@@ -418,6 +462,7 @@ pub fn split(
             SizedPane {
                 axis: options.axis,
                 size: shared.clone(),
+                fill: fill.clone(),
             },
         );
         t.add_child(
@@ -426,10 +471,19 @@ pub fn split(
                 axis: options.axis,
                 size: shared.clone(),
                 sliding: sliding.clone(),
+                fill: fill.clone(),
             },
         )
     };
-    let flex_pane = |t: &mut WidgetTree| t.add_child(container, FlexPane { axis: options.axis });
+    let flex_pane = |t: &mut WidgetTree| {
+        t.add_child(
+            container,
+            FlexPane {
+                axis: options.axis,
+                fill: fill.clone(),
+            },
+        )
+    };
     let divider = Divider {
         axis: options.axis,
         sized: options.sized,
@@ -481,6 +535,12 @@ pub fn set_pane_visible(tree: &mut WidgetTree, split: WidgetId, visible: bool, a
     let Some(c) = tree.get_mut_quiet::<SplitContainer>(split) else {
         return;
     };
+    // The other pane comes back (the workbench hides the whole split
+    // rather than a pane that fills it).
+    c.to_fill = false;
+    if c.fill.replace(false) {
+        c.thick.set(if c.size.get() > 0.0 { c.full } else { 0.0 });
+    }
     let now = c.size.get();
     if now > 0.0 && c.slide.is_none() {
         c.open_size = now;
@@ -534,6 +594,76 @@ pub fn set_pane_size(tree: &mut WidgetTree, split: WidgetId, size: f32) {
 pub fn is_pane_visible(tree: &mut WidgetTree, split: WidgetId) -> bool {
     tree.get_mut_quiet::<SplitContainer>(split)
         .is_some_and(|c| c.target_visible())
+}
+
+/// Show or hide a split's other pane, the one that takes the rest (D-220):
+/// hidden, the sized pane fills the split. Animated unless `animated` is
+/// false: the sized pane grows to fill, or shrinks back to its size, as
+/// the other closes or opens. Hide it only while the sized pane shows.
+pub fn set_flex_visible(tree: &mut WidgetTree, split: WidgetId, visible: bool, animated: bool) {
+    let frame = tree.frame(split);
+    let Some(c) = tree.get_mut_quiet::<SplitContainer>(split) else {
+        return;
+    };
+    let len = match c.axis {
+        Axis::Horizontal => frame.w,
+        Axis::Vertical => frame.h,
+    };
+    if visible == !(c.fill.get() || c.to_fill) {
+        return;
+    }
+    let animated = animated && len > c.full && c.size.get() > 0.0;
+    if !visible {
+        let now = c.size.get();
+        if c.slide.is_none() {
+            c.open_size = now;
+        }
+        if animated {
+            c.to_fill = true;
+            c.sliding.set(len.max(c.open_size));
+            let mut sp = c
+                .slide
+                .unwrap_or_else(|| Spring::new(c.extent(), STIFFNESS));
+            sp.target = len;
+            c.slide = Some(sp);
+            tree.start_animation(split);
+        } else {
+            c.slide = None;
+            c.sliding.set(0.0);
+            c.fill.set(true);
+            c.thick.set(0.0);
+            c.size.set(c.open_size.max(now));
+            tree.set_needs_layout();
+        }
+        return;
+    }
+    if c.to_fill {
+        // Still growing: turn back to the size.
+        c.to_fill = false;
+        if let Some(sp) = &mut c.slide {
+            sp.target = c.open_size + c.full;
+        }
+        return;
+    }
+    c.fill.set(false);
+    if animated {
+        // From the whole split, back to the size.
+        c.set_extent(len);
+        c.sliding.set(len);
+        let mut sp = Spring::new(len, STIFFNESS);
+        sp.target = c.open_size + c.full;
+        c.slide = Some(sp);
+        tree.start_animation(split);
+    } else {
+        c.thick.set(if c.size.get() > 0.0 { c.full } else { 0.0 });
+    }
+    tree.set_needs_layout();
+}
+
+/// Whether the other pane (the one taking the rest) shows, or will.
+pub fn is_flex_visible(tree: &mut WidgetTree, split: WidgetId) -> bool {
+    tree.get_mut_quiet::<SplitContainer>(split)
+        .is_some_and(|c| !c.fill.get() && !c.to_fill)
 }
 
 /// [`set_pane_visible`] for `split_view`'s leading pane.
@@ -717,6 +847,70 @@ mod tests {
         set_leading_visible(&mut tree, split, true, false);
         layout(&mut tree);
         assert_eq!(tree.frame(b).x, 201.0, "restores the width it had");
+    }
+
+    /// Two tool windows sharing a column (D-220): the top one closes and
+    /// the bottom one grows to fill, smoothly; it opens again and the
+    /// bottom one goes back to its size.
+    #[test]
+    fn the_other_pane_hides_and_the_sized_one_fills() {
+        let mut tree = WidgetTree::new();
+        let root = tree.add(fill());
+        tree.set_root(root);
+        let top = tree.add(fill());
+        let bottom = tree.add(fill());
+        let split = split(
+            &mut tree,
+            root,
+            top,
+            bottom,
+            SplitOptions {
+                gap: Some(6.0),
+                ..SplitOptions::new(Axis::Vertical, Side::Trailing, 200.0)
+            },
+        );
+        let mut text = oxide_render::TextSystem::new();
+        let mut layout = |t: &mut WidgetTree| t.layout((800.0, 600.0), 2.0, &mut text);
+        layout(&mut tree);
+        assert_eq!(tree.frame(bottom).y, 400.0);
+        set_flex_visible(&mut tree, split, false, true);
+        assert!(!is_flex_visible(&mut tree, split), "the target at once");
+        let mut ys = vec![tree.frame(bottom).y];
+        while tree.update(1.0 / 120.0) {
+            layout(&mut tree);
+            let pane = tree.frame(tree.parent(tree.parent(bottom).unwrap()).unwrap());
+            ys.push(pane.y);
+        }
+        layout(&mut tree);
+        assert!(ys.len() > 5, "it animated");
+        assert!(ys.windows(2).all(|w| w[1] <= w[0]), "upwards: {ys:?}");
+        assert_eq!(tree.frame(bottom).y, 0.0);
+        assert_eq!(tree.frame(bottom).h, 600.0, "fills it");
+        assert!(is_pane_visible(&mut tree, split));
+        assert_eq!(pane_size(&mut tree, split), Some(200.0), "its size kept");
+        set_flex_visible(&mut tree, split, true, true);
+        let mut frames = 0;
+        while tree.update(1.0 / 120.0) {
+            layout(&mut tree);
+            frames += 1;
+        }
+        layout(&mut tree);
+        assert!(frames > 5, "it animated back");
+        assert_eq!(tree.frame(bottom).y, 400.0);
+        assert_eq!(tree.frame(bottom).h, 200.0);
+        assert_eq!(
+            tree.frame(top).h,
+            394.0,
+            "the top one back, the gap between"
+        );
+        // Without animation.
+        set_flex_visible(&mut tree, split, false, false);
+        layout(&mut tree);
+        assert_eq!(tree.frame(bottom).h, 600.0);
+        set_flex_visible(&mut tree, split, true, false);
+        layout(&mut tree);
+        assert_eq!(tree.frame(bottom).h, 200.0);
+        assert_eq!(tree.frame(top).h, 394.0);
     }
 
     #[test]

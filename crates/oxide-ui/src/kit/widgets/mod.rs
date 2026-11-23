@@ -35,8 +35,9 @@ pub use search_popup::{
     SearchEvent, SearchItem, SearchOutbox, SearchPopup, SearchScope, SearchSection,
 };
 pub use split::{
-    Axis, Side, SplitOptions, is_leading_visible, is_pane_visible, pane_size, set_leading_visible,
-    set_pane_size, set_pane_visible, set_split_gap, split, split_view,
+    Axis, Side, SplitOptions, is_flex_visible, is_leading_visible, is_pane_visible, pane_size,
+    set_flex_visible, set_leading_visible, set_pane_size, set_pane_visible, set_split_gap, split,
+    split_view,
 };
 pub use tabs::{TAB_BAR_HEIGHT, TabBar, TabCallback, TabItem};
 pub use text_field::TextField;

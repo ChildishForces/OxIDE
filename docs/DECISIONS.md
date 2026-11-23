@@ -2764,6 +2764,14 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Local time:** `oxide_ui::local_utc_offset()` (macOS: `NSTimeZone`); elsewhere UTC for now. `oxide_git::when` (the Git log's "Today 14:02") is now a free function so history uses it too.
 - **Verified:** a test of the store (the same text kept once, newest first, reopened, an old revision and its text dropped, in memory); snapshots in a temporary copy with its own state folder: typing and saving twice gives Opened, Saved, Saved; Show History on the oldest opens the diff (`Local History: Today 18:14` against the file); Revert to Revision on it restores the text with a notice; fmt, clippy, all tests, the three verifiers.
 
+### D-220 · Left split tool windows: two groups sharing the left column (user)
+- **What (Chris):** IntelliJ's left stripe has two groups of buttons, a divider between (Project, Commit… then Structure, Bookmarks…); a tool window from the second group shows in the same column as the first, as a second panel under it. "I don't expect the other icons + panels to be created now, just that split behaviour", with the animations kept.
+- **How:** a fourth docking area, `Anchor::LeftSplit` (Structure moves there). The left column is a vertical split: the left area over the left split one, the lower one sized (320 px at first, draggable, remembered as the area's size). The split widget gained hiding its *other* pane (`set_flex_visible`): the sized one then fills the split, growing to it on the same spring (and shrinking back when the other returns), its size kept. So: the column (the horizontal split) slides in when the first of its two opens and out when the last closes, already holding what it'll show; while it shows, the second slides in under the first, or the first over the second, and either closing lets the other grow to fill. Hide All Tool Windows slides the column out with both in it.
+- **Stripe:** the left split buttons follow the left ones after a 1 px line (`theme::BORDER`, 9 px in from each side, 4 px above and below).
+- **State:** the remembered layout has four areas (an older file's fourth is empty).
+- **Not done:** moving a tool window between groups (IntelliJ's drag or Move To), the right side's split group, Bookmarks and the other tool windows of the second group.
+- **Verified:** a split test (the other pane hides: the sized one grows upward smoothly to fill, keeps its size, comes back to it with the gap; without animation too); a workbench test (Structure under Project; Project closes and Structure fills the column; Project back over it at 320 px; both closed: the column goes; Structure alone slides in filling it; Hide All); snapshots of both, Structure alone, and the stripe's divider; fmt, clippy, all tests, the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

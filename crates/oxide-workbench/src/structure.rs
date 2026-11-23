@@ -153,7 +153,7 @@ impl Structure {
         ToolWindow {
             id: "structure".into(),
             title: "Structure".into(),
-            anchor: Anchor::Left,
+            anchor: Anchor::LeftSplit,
             icon: Some(oxide_ui::icons::tool_window_structure().clone()),
             stripe_label: "S".into(),
             keys: Some("cmd+7".into()),

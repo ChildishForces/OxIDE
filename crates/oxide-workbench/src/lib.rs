@@ -134,6 +134,10 @@ pub enum Anchor {
     Left,
     Bottom,
     Right,
+    /// In the left column under the `Left` one (IntelliJ's second group
+    /// of left stripe buttons, D-220): either fills the column alone, or
+    /// both share it.
+    LeftSplit,
 }
 
 impl Anchor {
@@ -142,6 +146,7 @@ impl Anchor {
             Anchor::Left => 0,
             Anchor::Bottom => 1,
             Anchor::Right => 2,
+            Anchor::LeftSplit => 3,
         }
     }
 }
@@ -239,7 +244,7 @@ pub struct Workbench {
     /// The view each file is registered under with the language servers
     /// and the syntax layer; other views of it are aliases.
     primaries: std::collections::HashMap<PathBuf, WidgetId>,
-    areas: [Area; 3],
+    areas: [Area; 4],
     status_left: WidgetId,
     /// The navigation bar in the status bar (D-143), and clicks on it.
     crumbs: WidgetId,
@@ -551,7 +556,7 @@ impl Workbench {
         });
 
         // left | (center: editor / bottom) | right
-        let decks: Vec<WidgetId> = (0..3)
+        let decks: Vec<WidgetId> = (0..4)
             .map(|_| {
                 tree.add(
                     Panel::new(column(true))
@@ -586,10 +591,23 @@ impl Workbench {
         );
         // `split` attached each to `main`; re-parent them as they nest.
         tree.detach(inner);
+        // The left column: the left tool windows over the left split ones
+        // (D-220), either alone filling it.
+        let left_column = tree.add(Panel::new(column(true)));
+        let left_split = split(
+            tree,
+            left_column,
+            decks[0],
+            decks[3],
+            SplitOptions {
+                gap: Some(theme::metrics().island_gap),
+                ..SplitOptions::new(Axis::Vertical, Side::Trailing, 320.0)
+            },
+        );
         let outer = split(
             tree,
             main,
-            decks[0],
+            left_column,
             inner,
             SplitOptions {
                 gap: Some(theme::metrics().island_gap),
@@ -612,7 +630,7 @@ impl Workbench {
             main,
             Panel::new(stripe_style(true, 0.0)).background(theme::SHELL),
         );
-        let splits = [outer, bottom, inner];
+        let splits = [outer, bottom, inner, left_split];
 
         // Status bar.
         let status = tree.add_child(
@@ -654,7 +672,7 @@ impl Workbench {
         let status_clicks: Rc<RefCell<Vec<status::Button>>> = Rc::default();
         let status_right = tree.add_child(status, status::Segments::new(status_clicks.clone()));
 
-        let mut areas: [Area; 3] = [0, 1, 2].map(|i| Area {
+        let mut areas: [Area; 4] = [0, 1, 2, 3].map(|i| Area {
             split: splits[i],
             deck: decks[i],
             windows: Vec::new(),
@@ -696,6 +714,7 @@ impl Workbench {
         let mut registered = Vec::new();
         let stripe_clicked: Rc<std::cell::Cell<bool>> = Rc::default();
         let mut bottom_buttons = Vec::new();
+        let mut split_buttons = Vec::new();
         let mut to_open = Vec::new();
         for tw in tool_windows {
             let action = tw.action();
@@ -713,6 +732,10 @@ impl Workbench {
             let button = if tw.anchor == Anchor::Bottom {
                 let b = tree.add(button);
                 bottom_buttons.push(b);
+                b
+            } else if tw.anchor == Anchor::LeftSplit {
+                let b = tree.add(button);
+                split_buttons.push(b);
                 b
             } else {
                 tree.add_child(stripe_parent, button)
@@ -783,6 +806,31 @@ impl Workbench {
             registered.push((action.clone(), tw.title.clone(), tw.keys.clone()));
             if tw.open {
                 to_open.push(action);
+            }
+        }
+        // The left split ones after a divider, as IntelliJ's second group.
+        if !split_buttons.is_empty() {
+            tree.add_child(
+                left_stripe,
+                Panel::new(Style {
+                    flex_shrink: 0.0,
+                    size: oxide_ui::kit::taffy::Size {
+                        width: Dimension::auto(),
+                        height: Dimension::length(1.0),
+                    },
+                    margin: oxide_ui::kit::taffy::Rect {
+                        left: LengthPercentageAuto::length(9.0),
+                        right: LengthPercentageAuto::length(9.0),
+                        top: LengthPercentageAuto::length(4.0),
+                        bottom: LengthPercentageAuto::length(4.0),
+                    },
+                    ..Default::default()
+                })
+                .background(theme::BORDER)
+                .labeled("Separator"),
+            );
+            for b in split_buttons {
+                tree.append(left_stripe, b);
             }
         }
         tree.add_child(left_stripe, spacer);
@@ -1692,7 +1740,7 @@ impl Workbench {
         self.debug.start(plan, spec, &waker);
         let tw = Action::new("toolwindow.debug");
         if let Some((a, w)) = self.find_tool_window(&tw)
-            && !(self.areas[a].shown == Some(w) && is_pane_visible(tree, self.areas[a].split))
+            && !(self.areas[a].shown == Some(w) && self.area_visible(tree, a))
         {
             self.show_tool_window(tree, &tw, false);
         }
@@ -2356,7 +2404,7 @@ impl Workbench {
         if out.show {
             let tw = Action(format!("toolwindow.{}", "run").into());
             if let Some((a, w)) = self.find_tool_window(&tw)
-                && !(self.areas[a].shown == Some(w) && is_pane_visible(tree, self.areas[a].split))
+                && !(self.areas[a].shown == Some(w) && self.area_visible(tree, a))
             {
                 self.show_tool_window(tree, &tw, false);
             }
@@ -2999,7 +3047,7 @@ impl Workbench {
         for (a, area) in self.areas.iter().enumerate() {
             ws.shown[a] = area
                 .shown
-                .filter(|_| is_pane_visible(tree, area.split))
+                .filter(|_| self.area_visible(tree, a))
                 .and_then(|w| area.windows[w].0.as_str().strip_prefix("toolwindow."))
                 .map(str::to_string);
             ws.sizes[a] = oxide_ui::kit::widgets::pane_size(tree, area.split);
@@ -3110,7 +3158,7 @@ impl Workbench {
         }) {
             self.editors.select(tree, i);
         }
-        for a in 0..3 {
+        for a in 0..4 {
             if let Some(size) = ws.sizes[a] {
                 oxide_ui::kit::widgets::set_pane_size(tree, self.areas[a].split, size);
             }
@@ -3127,7 +3175,7 @@ impl Workbench {
                         if let Some(w) = area.shown.take() {
                             Self::set_button_selected(tree, area.windows[w].2, false);
                         }
-                        set_pane_visible(tree, area.split, false, false);
+                        self.set_area_visible(tree, a, false, false);
                     }
                 }
             }
@@ -3322,7 +3370,7 @@ impl Workbench {
         let Some((a, w)) = self.find_tool_window(&action) else {
             return;
         };
-        let shown = self.areas[a].shown == Some(w) && is_pane_visible(tree, self.areas[a].split);
+        let shown = self.areas[a].shown == Some(w) && self.area_visible(tree, a);
         let root = self.root_dir.clone();
         let out = self.terminal.sync(tree, shown, &root, self.waker.as_ref());
         if out.hide && self.areas[a].shown == Some(w) {
@@ -3706,14 +3754,12 @@ impl Workbench {
             Self::set_button_selected(tree, *button, i == w);
         }
         area.shown = Some(w);
-        if !is_pane_visible(tree, area.split) {
-            set_pane_visible(tree, area.split, true, true);
+        let content = area.windows[w].1;
+        if !self.area_visible(tree, a) {
+            self.set_area_visible(tree, a, true, true);
         }
-        if focus {
-            let content = area.windows[w].1;
-            if let Some(f) = Self::first_focusable(tree, content) {
-                tree.set_focus(Some(f));
-            }
+        if focus && let Some(f) = Self::first_focusable(tree, content) {
+            tree.set_focus(Some(f));
         }
     }
 
@@ -3722,8 +3768,77 @@ impl Workbench {
         if let Some(w) = area.shown.take() {
             Self::set_button_selected(tree, area.windows[w].2, false);
         }
-        set_pane_visible(tree, area.split, false, true);
+        self.set_area_visible(tree, a, false, true);
         self.focus_editor(tree);
+    }
+
+    /// Whether an area shows (or is sliding in). The left column's two
+    /// (D-220) show when the column does and their pane in it does.
+    fn area_visible(&self, tree: &mut WidgetTree, a: usize) -> bool {
+        let column = self.areas[0].split;
+        let left = self.areas[3].split;
+        match a {
+            0 => {
+                is_pane_visible(tree, column) && oxide_ui::kit::widgets::is_flex_visible(tree, left)
+            }
+            3 => is_pane_visible(tree, column) && is_pane_visible(tree, left),
+            _ => is_pane_visible(tree, self.areas[a].split),
+        }
+    }
+
+    /// Show or hide an area. The left column (D-220) slides in or out
+    /// when the first of its two opens or the last closes; while it shows,
+    /// the other one slides in under or over it, or out (the one left
+    /// growing to fill the column).
+    fn set_area_visible(&mut self, tree: &mut WidgetTree, a: usize, visible: bool, animated: bool) {
+        use oxide_ui::kit::widgets::{is_flex_visible, set_flex_visible};
+        if a != 0 && a != 3 {
+            set_pane_visible(tree, self.areas[a].split, visible, animated);
+            return;
+        }
+        let column = self.areas[0].split;
+        let left = self.areas[3].split;
+        let mut want = [self.area_visible(tree, 0), self.area_visible(tree, 3)];
+        want[usize::from(a == 3)] = visible;
+        let [top, bottom] = want;
+        if !top && !bottom {
+            set_pane_visible(tree, column, false, animated);
+            return;
+        }
+        if !is_pane_visible(tree, column) {
+            // The column slides in already holding what it'll show.
+            if bottom {
+                set_pane_visible(tree, left, true, false);
+                set_flex_visible(tree, left, top, false);
+            } else {
+                set_flex_visible(tree, left, true, false);
+                set_pane_visible(tree, left, false, false);
+            }
+            set_pane_visible(tree, column, true, animated);
+            return;
+        }
+        match (top, bottom) {
+            (true, false) => {
+                if !is_flex_visible(tree, left) {
+                    set_flex_visible(tree, left, true, false);
+                }
+                set_pane_visible(tree, left, false, animated);
+            }
+            (false, true) => {
+                if !is_pane_visible(tree, left) {
+                    set_pane_visible(tree, left, true, false);
+                }
+                set_flex_visible(tree, left, false, animated);
+            }
+            _ => {
+                if !is_flex_visible(tree, left) {
+                    set_flex_visible(tree, left, true, animated);
+                }
+                if !is_pane_visible(tree, left) {
+                    set_pane_visible(tree, left, true, animated);
+                }
+            }
+        }
     }
 
     fn focus_editor(&self, tree: &mut WidgetTree) {
@@ -3741,9 +3856,8 @@ impl Workbench {
         let Some((a, w)) = self.find_tool_window(action) else {
             return;
         };
-        let area = &self.areas[a];
-        let content = area.windows[w].1;
-        let showing = area.shown == Some(w) && is_pane_visible(tree, area.split);
+        let content = self.areas[a].windows[w].1;
+        let showing = self.areas[a].shown == Some(w) && self.area_visible(tree, a);
         let focused_inside = tree
             .focused()
             .is_some_and(|f| tree.is_descendant_or_self(f, content));
@@ -5083,11 +5197,28 @@ impl Workbench {
         } else if *action == PREVIOUS_TAB {
             self.editors.cycle(tree, false);
         } else if *action == HIDE_ALL_TOOL_WINDOWS {
-            for a in 0..3 {
-                if self.areas[a].shown.is_some() {
-                    self.hide_area(tree, a);
+            // The left column slides out as it is, both its areas in it.
+            let both = self.areas[0].shown.is_some() && self.areas[3].shown.is_some();
+            for a in [1, 2, 0, 3] {
+                if self.areas[a].shown.is_none() {
+                    continue;
                 }
+                if a == 3 && both {
+                    if let Some(w) = self.areas[3].shown.take() {
+                        Self::set_button_selected(tree, self.areas[3].windows[w].2, false);
+                    }
+                    set_pane_visible(tree, self.areas[0].split, false, true);
+                    continue;
+                }
+                if a == 0 && both {
+                    if let Some(w) = self.areas[0].shown.take() {
+                        Self::set_button_selected(tree, self.areas[0].windows[w].2, false);
+                    }
+                    continue;
+                }
+                self.hide_area(tree, a);
             }
+            self.focus_editor(tree);
         } else if *action == actions::SAVE_ALL {
             self.save_all(tree);
         } else if *action == actions::PARAMETER_INFO {
@@ -6161,6 +6292,74 @@ mod tests {
         let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
         assert_eq!(e.buffer.char_to_line_col(e.buffer.caret()), (2, 1));
         assert_eq!(tree.focused(), Some(editor));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The left column's two groups (D-220): Project over Structure, either
+    /// alone filling the column, sliding as they come and go.
+    #[test]
+    fn left_split_tool_windows_share_the_column() {
+        let (mut tree, mut wb, dir) = bench();
+        let mut text = oxide_render::TextSystem::new();
+        let mut settle = |tree: &mut WidgetTree| {
+            let mut frames = 0;
+            while tree.update(1.0 / 120.0) {
+                tree.layout((1200.0, 800.0), 1.0, &mut text);
+                frames += 1;
+            }
+            tree.layout((1200.0, 800.0), 1.0, &mut text);
+            frames
+        };
+        let project = Action::new("toolwindow.project");
+        let structure = Action::new("toolwindow.structure");
+        let (top, bottom) = (wb.areas[0].deck, wb.areas[3].deck);
+        let column = tree.frame(top);
+        assert!(wb.area_visible(&mut tree, 0) && !wb.area_visible(&mut tree, 3));
+        // Structure opens under Project.
+        wb.stripe_clicked.set(true);
+        perform(&mut wb, &mut tree, &structure);
+        assert!(settle(&mut tree) > 5, "slid in");
+        assert!(wb.area_visible(&mut tree, 0) && wb.area_visible(&mut tree, 3));
+        let (t, b) = (tree.frame(top), tree.frame(bottom));
+        assert_eq!((t.x, t.y, t.w), (column.x, column.y, column.w));
+        assert_eq!(b.h, 320.0);
+        assert!(b.y > t.y + t.h, "under it, a gap between");
+        assert_eq!(b.y + b.h, column.y + column.h);
+        // Project closes: Structure grows to fill the column.
+        wb.stripe_clicked.set(true);
+        perform(&mut wb, &mut tree, &project);
+        assert!(!wb.area_visible(&mut tree, 0) && wb.area_visible(&mut tree, 3));
+        assert!(settle(&mut tree) > 5, "grew");
+        let b = tree.frame(bottom);
+        assert_eq!((b.y, b.h, b.w), (column.y, column.h, column.w), "fills it");
+        // Project again: back over Structure at its height.
+        wb.stripe_clicked.set(true);
+        perform(&mut wb, &mut tree, &project);
+        assert!(settle(&mut tree) > 5, "shrank back");
+        assert_eq!(tree.frame(bottom).h, 320.0);
+        assert_eq!(tree.frame(top).y, column.y);
+        // Project and Structure close: the column goes.
+        for a in [&project, &structure] {
+            wb.stripe_clicked.set(true);
+            perform(&mut wb, &mut tree, a);
+        }
+        settle(&mut tree);
+        assert!(!is_pane_visible(&mut tree, wb.areas[0].split));
+        // Structure alone: the column slides in with it filling it.
+        wb.stripe_clicked.set(true);
+        perform(&mut wb, &mut tree, &structure);
+        assert!(settle(&mut tree) > 5);
+        let b = tree.frame(bottom);
+        assert_eq!((b.y, b.h, b.w), (column.y, column.h, column.w));
+        assert!(!wb.area_visible(&mut tree, 0));
+        // Hide All: both go with the column.
+        wb.stripe_clicked.set(true);
+        perform(&mut wb, &mut tree, &project);
+        settle(&mut tree);
+        perform(&mut wb, &mut tree, &HIDE_ALL_TOOL_WINDOWS);
+        settle(&mut tree);
+        assert!(!wb.area_visible(&mut tree, 0) && !wb.area_visible(&mut tree, 3));
+        assert!(wb.areas[0].shown.is_none() && wb.areas[3].shown.is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
