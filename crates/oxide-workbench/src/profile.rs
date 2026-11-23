@@ -122,8 +122,24 @@ pub struct DebugPlan {
 /// A debug plan's `launch` arguments from its build's standard output.
 pub type DebugLaunch = Box<dyn FnOnce(&str) -> Result<serde_json::Value, String> + Send>;
 
-/// Finds a file's run markers from its path and text.
-pub type RunMarkers = Box<dyn Fn(&Path, &str) -> Vec<RunMarker>>;
+/// Makes runnables markers (see [`RunMarkers`]).
+pub type MarkRunnables = Box<dyn Fn(&Path, Vec<crate::language::Runnable>) -> Vec<RunMarker>>;
+
+/// Finds a file's run markers from its path and text, in two steps so
+/// the slow one can run on a worker (D-205).
+pub struct RunMarkers {
+    /// The runnables in the text: on any thread.
+    pub find: crate::language::FindRunnables,
+    /// Those a runner can run, as markers: on the UI thread.
+    pub mark: MarkRunnables,
+}
+
+impl RunMarkers {
+    /// Both steps, here.
+    pub fn markers(&self, file: &Path, text: &str) -> Vec<RunMarker> {
+        (self.mark)(file, (self.find)(file, text))
+    }
+}
 
 /// A long-running task, as the background tasks indicator shows it
 /// (D-118).

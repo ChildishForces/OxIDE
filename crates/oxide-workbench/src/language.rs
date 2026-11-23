@@ -157,7 +157,8 @@ pub enum RunnableKind {
 }
 
 /// Finds a file's runnables from its path and text.
-pub type FindRunnables = Box<dyn Fn(&Path, &str) -> Vec<Runnable>>;
+/// Plain text in, so it may run on a worker thread (D-205).
+pub type FindRunnables = std::sync::Arc<dyn Fn(&Path, &str) -> Vec<Runnable> + Send + Sync>;
 
 pub struct RunnablesContribution {
     /// The language's id, matched with configuration types' runnables.
@@ -316,10 +317,9 @@ pub fn run_markers(
             {
                 return None;
             }
-            let find = r.find;
             let types = types.clone();
-            let markers: RunMarkers = Box::new(move |file, text| {
-                find(file, text)
+            let mark = Box::new(move |file: &Path, found: Vec<Runnable>| {
+                found
                     .into_iter()
                     .filter_map(|run| {
                         let (t, (name, values)) = types.iter().find_map(|t| {
@@ -339,7 +339,7 @@ pub fn run_markers(
                     })
                     .collect()
             });
-            Some((r.extensions, markers))
+            Some((r.extensions, RunMarkers { find: r.find, mark }))
         })
         .collect()
 }
@@ -376,7 +376,7 @@ mod tests {
     #[test]
     fn runnables_become_markers_only_through_a_runner() {
         let find = || -> FindRunnables {
-            Box::new(|_, _| {
+            std::sync::Arc::new(|_, _| {
                 vec![
                     Runnable {
                         line: 0,
@@ -413,7 +413,7 @@ mod tests {
         t.runnables = Some(("lang", tests_only));
         let m = run_markers(runnables(), Rc::new(vec![t]));
         assert_eq!(m[0].0, ["x"]);
-        let found = (m[0].1)(Path::new("a.x"), "");
+        let found = m[0].1.markers(Path::new("a.x"), "");
         assert_eq!(found.len(), 1);
         assert_eq!(
             (

@@ -76,7 +76,7 @@ impl Language for Rust {
             runnables: vec![RunnablesContribution {
                 language: "rust",
                 extensions: vec!["rs"],
-                find: Box::new(runnables::find),
+                find: std::sync::Arc::new(runnables::find),
             }],
             symbol_icons: vec![SymbolIcons {
                 grammar: "Rust",

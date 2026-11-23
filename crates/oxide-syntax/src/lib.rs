@@ -12,6 +12,28 @@
 mod inject;
 mod service;
 
+/// Drop `value` on a background thread: for syntax trees, whose freeing
+/// walks every node (D-205). Their subtrees' reference counts are atomic.
+pub fn drop_elsewhere<T: Send + 'static>(value: T) {
+    type Garbage = Box<dyn Send>;
+    static BIN: std::sync::OnceLock<std::sync::Mutex<std::sync::mpsc::Sender<Garbage>>> =
+        std::sync::OnceLock::new();
+    let bin = BIN.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<Garbage>();
+        // Without the thread the receiver's gone: sends fail, and values
+        // drop here instead.
+        let _ = std::thread::Builder::new()
+            .name("oxide-syntax-drop".into())
+            .spawn(move || rx.into_iter().for_each(drop));
+        std::sync::Mutex::new(tx)
+    });
+    let value: Garbage = Box::new(value);
+    if let Ok(tx) = bin.lock() {
+        // On failure the value comes back in the error and drops here.
+        let _ = tx.send(value);
+    }
+}
+
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;

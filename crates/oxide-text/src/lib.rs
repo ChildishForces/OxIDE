@@ -104,6 +104,56 @@ pub struct TextChange {
     pub old_end_point: (usize, usize),
 }
 
+/// Each line's length in chars (without its line ending), and how many
+/// lines have each length: the longest is the last key.
+struct LineWidths {
+    lens: Vec<u32>,
+    counts: std::collections::BTreeMap<u32, u32>,
+}
+
+impl LineWidths {
+    fn new(rope: &Rope) -> Self {
+        let mut w = Self {
+            lens: Vec::new(),
+            counts: Default::default(),
+        };
+        w.replace(rope, 0..0, 0..rope.len_lines());
+        w
+    }
+
+    /// Lines `old` (before an edit) are now lines `new` of `rope`.
+    fn replace(&mut self, rope: &Rope, old: Range<usize>, new: Range<usize>) {
+        let old = old.start.min(self.lens.len())..old.end.min(self.lens.len());
+        for &len in &self.lens[old.clone()] {
+            if let std::collections::btree_map::Entry::Occupied(mut e) = self.counts.entry(len) {
+                *e.get_mut() -= 1;
+                if *e.get() == 0 {
+                    e.remove();
+                }
+            }
+        }
+        let lens: Vec<u32> = new.map(|l| line_chars(rope, l) as u32).collect();
+        for &len in &lens {
+            *self.counts.entry(len).or_default() += 1;
+        }
+        self.lens.splice(old, lens);
+    }
+
+    fn longest(&self) -> usize {
+        self.counts.keys().next_back().map_or(0, |&l| l as usize)
+    }
+}
+
+/// Length of `line` in chars, without its line ending.
+fn line_chars(rope: &Rope, line: usize) -> usize {
+    let slice = rope.line(line);
+    let mut n = slice.len_chars();
+    while n > 0 && matches!(slice.char(n - 1), '\n' | '\r') {
+        n -= 1;
+    }
+    n
+}
+
 /// The text a document's views share (D-106): the rope, undo history,
 /// version, the change log for language servers and parsers, markers, and
 /// a log of edits so each view can map its selection through edits made
@@ -118,8 +168,9 @@ struct Text {
     version: u64,
     /// The last change was typing or deleting a character at the caret.
     typed: bool,
-    /// `(version, chars)` of the longest line, computed lazily.
-    longest: std::cell::Cell<(u64, usize)>,
+    /// Every line's length, once asked for the longest (kept through
+    /// edits after that).
+    widths: Option<LineWidths>,
     read_only: bool,
     /// The version last saved (or loaded): every view of the text agrees
     /// whether it's modified.
@@ -223,7 +274,7 @@ impl Buffer {
                 redo: Vec::new(),
                 version: 0,
                 typed: false,
-                longest: std::cell::Cell::new((u64::MAX, 0)),
+                widths: None,
                 read_only: false,
                 saved: 0,
                 saved_hash: None,
@@ -448,8 +499,18 @@ impl Buffer {
                     changes.push(change);
                 }
             }
+            let lines = d.widths.is_some().then(|| {
+                (
+                    d.rope.char_to_line(range.start),
+                    d.rope.char_to_line(range.end),
+                )
+            });
             d.rope.remove(range.clone());
             d.rope.insert(range.start, text);
+            if let (Some(w), Some((first, last))) = (&mut d.widths, lines) {
+                let new_last = d.rope.char_to_line(range.start + n);
+                w.replace(&d.rope, first..last + 1, first..new_last + 1);
+            }
             d.typed = false;
             for m in d.markers.iter_mut().flatten() {
                 *m = follow(m.clone(), range.clone(), n);
@@ -561,29 +622,17 @@ impl Buffer {
 
     /// Length of a line in chars, excluding the line ending.
     pub fn line_len(&self, line: usize) -> usize {
-        let rope = self.rope();
-        let slice = rope.line(line);
-        let mut n = slice.len_chars();
-        while n > 0 && matches!(slice.char(n - 1), '\n' | '\r') {
-            n -= 1;
-        }
-        n
+        line_chars(&self.rope(), line)
     }
 
-    /// Length in chars of the longest line. O(lines) after an edit, cached
-    /// until the next one; only called when horizontal extent matters.
+    /// Length in chars of the longest line. O(lines) the first time; then
+    /// kept up to date by each edit, for the lines it touched (D-205).
     pub fn longest_line_chars(&self) -> usize {
-        let version = self.version();
-        let (cached, chars) = self.doc.borrow().longest.get();
-        if cached == version {
-            return chars;
-        }
-        let chars = (0..self.line_count())
-            .map(|l| self.line_len(l))
-            .max()
-            .unwrap_or(0);
-        self.doc.borrow().longest.set((version, chars));
-        chars
+        let mut d = self.doc.borrow_mut();
+        let d = &mut *d;
+        d.widths
+            .get_or_insert_with(|| LineWidths::new(&d.rope))
+            .longest()
     }
 
     pub fn char_to_line_col(&self, at: usize) -> (usize, usize) {
@@ -1366,6 +1415,42 @@ mod tests {
         b.undo();
         b.undo();
         assert_eq!(b.text(), "a\nb\nc");
+    }
+
+    #[test]
+    fn longest_line_follows_every_kind_of_edit() {
+        // Against a full rescan after each of many edits: inserting and
+        // removing lines, joining them, CRLF, at the start and the end.
+        let mut b = buf("ab\r\nabcd\n\nxyz", 0);
+        let scan = |b: &Buffer| {
+            (0..b.line_count())
+                .map(|l| b.line_len(l))
+                .max()
+                .unwrap_or(0)
+        };
+        assert_eq!(b.longest_line_chars(), scan(&b));
+        let mut seed = 7u64;
+        for i in 0..400 {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let len = b.len_chars();
+            let a = (seed >> 33) as usize % (len + 1);
+            let e = (a + (seed >> 20) as usize % 6).min(len);
+            let text = ["", "x", "\n", "yyyyyyyyy", "\r\n", "q\nqq\n"][(seed >> 40) as usize % 6];
+            b.set_caret(a, false);
+            b.set_caret(e, true);
+            b.insert(text);
+            if i % 7 == 0 {
+                b.undo();
+            }
+            assert_eq!(
+                b.longest_line_chars(),
+                scan(&b),
+                "after edit {i}: {:?}",
+                b.text()
+            );
+        }
     }
 
     #[test]

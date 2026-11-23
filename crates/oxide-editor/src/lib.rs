@@ -58,6 +58,9 @@ const MINIMAP_W: f32 = 110.0;
 const MINI_LINE: f32 = 2.0;
 const MINI_CHAR: f32 = 1.0;
 const MINI_INSET: f32 = 6.0;
+/// Minimap lines whose styles changed, pulled again per frame (D-205).
+const MINI_RESTYLE_ROWS: usize = 48;
+const MINI_RESTYLE_EVERY: Duration = Duration::from_millis(8);
 const MINI_SLIDER: Color = Color::rgba(1.0, 1.0, 1.0, 0.06);
 const MINI_SLIDER_HOVER: Color = Color::rgba(1.0, 1.0, 1.0, 0.1);
 
@@ -194,8 +197,11 @@ pub struct EditorView {
     /// Show the minimap (D-147).
     minimap: bool,
     /// Its blocks per line text (hashed with nothing else: a line's
-    /// colours follow its text, until the styles change).
-    mini_runs: HashMap<u64, MiniRuns>,
+    /// colours follow its text, until the styles change), with the styles
+    /// generation they were pulled in; older ones are shown until pulled
+    /// again, `MINI_RESTYLE_ROWS` a frame (D-205).
+    mini_runs: HashMap<u64, (u64, MiniRuns)>,
+    mini_generation: u64,
     /// Dragging the minimap's slider: where in it it was grabbed.
     mini_grab: Option<f32>,
     mini_hover: bool,
@@ -596,6 +602,7 @@ impl EditorView {
             styles: None,
             minimap: false,
             mini_runs: HashMap::new(),
+            mini_generation: 0,
             mini_grab: None,
             mini_hover: false,
             scopes: None,
@@ -1280,7 +1287,7 @@ impl EditorView {
     /// The styles changed (a parse or semantic tokens landed): the
     /// minimap's colours are pulled again. Returns its rect to repaint.
     pub fn styles_changed(&mut self) -> Option<Rect> {
-        self.mini_runs.clear();
+        self.mini_generation += 1;
         self.minimap.then(|| self.minimap_rect())
     }
 
@@ -1382,14 +1389,36 @@ impl EditorView {
                 (l, t, h)
             })
             .collect();
+        // New lines now; lines whose styles changed a few at a time, so a
+        // parse landing doesn't re-highlight the whole minimap in one frame
+        // (2-7 ms for 240 lines of a big file).
+        let generation = self.mini_generation;
+        let mut budget = MINI_RESTYLE_ROWS;
+        let mut stale_left = false;
+        let want: Vec<bool> = texts
+            .iter()
+            .map(|(_, _, h)| match self.mini_runs.get(h) {
+                None => true,
+                Some((g, _)) if *g != generation => {
+                    let now = budget > 0;
+                    budget = budget.saturating_sub(1);
+                    stale_left |= !now;
+                    now
+                }
+                Some(_) => false,
+            })
+            .collect();
+        if stale_left {
+            cx.set_needs_display_in_at(m, Instant::now() + MINI_RESTYLE_EVERY);
+        }
         let mut i = 0;
         while i < texts.len() {
-            if self.mini_runs.contains_key(&texts[i].2) {
+            if !want[i] {
                 i += 1;
                 continue;
             }
             let mut j = i;
-            while j < texts.len() && !self.mini_runs.contains_key(&texts[j].2) {
+            while j < texts.len() && want[j] {
                 j += 1;
             }
             let (a, b) = (texts[i].0, texts[j - 1].0 + 1);
@@ -1406,7 +1435,8 @@ impl EditorView {
             };
             for (k, spans) in styles.into_iter().enumerate() {
                 let (_, t, h) = &texts[i + k];
-                self.mini_runs.insert(*h, Self::mini_runs_of(t, &spans));
+                self.mini_runs
+                    .insert(*h, (generation, Self::mini_runs_of(t, &spans)));
             }
             i = j;
         }
@@ -1418,7 +1448,7 @@ impl EditorView {
         let block_h = (MINI_LINE * s - 1.0).max(1.0) / s;
         for (l, _, h) in &texts {
             let y = m.y + *l as f32 * MINI_LINE - scroll;
-            let Some(runs) = self.mini_runs.get(h) else {
+            let Some((_, runs)) = self.mini_runs.get(h) else {
                 continue;
             };
             for &(col, n, color) in runs.iter() {

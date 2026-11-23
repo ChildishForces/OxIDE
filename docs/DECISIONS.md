@@ -2612,6 +2612,26 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Not reproduced:** the lag Chris sees. With Chris's workspace state, the same file, compact mode and rust-analyzer finished, my benches held 120 Hz at 1× both before and after this fix. Untested: a real trackpad's event stream, and a full-size window on the Retina display. The dropped frames in the big window (46 before, 272 after, at low CPU) are waits for the next frame to present, not CPU time.
 - **Verified:** a unit test (a row's hints follow an edit); fmt, clippy, all tests; the three `--verify-partial` verifiers (0 differing pixels).
 
+### D-205 · Typing in a 200,000-line file: 60 ms a frame to under 1 ms
+- **Chris:** "absolutely blazing performance". Measured with `OXIDE_BENCH_ACTIONS=insertNewline,deleteBackward` in a 203,875-line Rust file (the workbench's `lib.rs` 35 times, no language server) and `sample` profiles.
+- **Five fixes, in the order found:**
+  1. **The longest line** was recomputed over the whole file after every edit (the keystroke's 36 ms). `oxide-text` now keeps each line's length and a count per length (`LineWidths`, built on first use) and updates only the lines an edit touched. A test checks it against a full rescan after 400 random edits, including CRLF, joins and undo.
+  2. **Run markers (▶)** were found by scanning the whole text on the UI thread after every edit (22 ms). Files under 2,000 lines still scan there; bigger ones scan on a worker with a rope snapshot, and the result is used only if it's for the text on screen. `RunMarkers` is split into `find` (plain text in, `Send`) and `mark` (the UI side's configuration types).
+  3. **Freeing the old syntax tree** when a parse landed cost 10–80 ms (`ts_tree_delete`). Old trees and layers are now dropped on a background thread (`oxide_syntax::drop_elsewhere`).
+  4. **Edits made during a parse** were all replayed by the UI onto every injected layer (17,150 here) when it landed: up to 20 ms. The syntax thread now applies the edits queued meanwhile to the tree it sends, so the UI replays at most the newest few.
+  5. **A real bug: the tree was a step ahead of its text.** A document registered with the syntax layer on the same frame as an edit was opened with the current text, then the frame's changes were applied again. The tree's later re-parses then went wrong: here the root went from 4,550 children to 196,869, so every highlight query walked about 200,000 siblings (0.7–1 ms a call, about 1 ms per minimap refresh), and colours could be wrong. It lasted until the file was reopened. Fixed by skipping the changes of documents opened that frame, as the language server side already did (`sent_version`).
+- **Also:** the minimap keeps its old blocks when styles change and pulls them again 48 lines a frame, instead of re-highlighting about 240 lines at once on every parse.
+- **Measured** (same file, 20 s):
+
+  | | CPU per frame (mean / p99) | Keystroke | `will_draw` | Dropped frames |
+  |---|---|---|---|---|
+  | Before | 59.8 / 75.9 ms | 35.7 ms | 22.2 ms | 159 of 159 |
+  | After | 0.87 / 1.02 ms | 0.04 ms | 0.14 ms | 4 of 2,401 |
+
+- **Left:** applying the runnables of a file with about 2,000 tests (`mark` plus the gutter) takes about 8 ms when typing pauses. The first frame (46 ms) and the first parse landing (11 ms) still have startup costs.
+- **No unit test for fix 5:** the workbench's `Syntax::sync` needs a host `Waker`, which tests can't make. Verified in the app: the tree stays at 4,550 root children, and each parse starts from the length before its change.
+- **Verified:** unit tests (line widths), fmt, clippy, all tests, the three `--verify-partial` verifiers (0 differing pixels).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

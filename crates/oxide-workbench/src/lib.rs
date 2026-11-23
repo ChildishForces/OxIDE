@@ -364,6 +364,14 @@ pub struct Workbench {
     run_detect_started: bool,
     run_detected: Vec<run_configs::RunConfiguration>,
     markers: std::collections::HashMap<WidgetId, (u64, Vec<profile::RunMarker>)>,
+    /// Big files' runnables, found on a worker (D-205): the latest for
+    /// each editor with the text version it's for; the scans running.
+    runnables: std::collections::HashMap<WidgetId, (u64, Vec<language::Runnable>)>,
+    runnable_scans: std::collections::HashSet<WidgetId>,
+    runnables_found: (
+        std::sync::mpsc::Sender<FoundRunnables>,
+        std::sync::mpsc::Receiver<FoundRunnables>,
+    ),
     /// The find bar (D-115).
     find: find::Find,
     /// Find in Files (D-116).
@@ -849,6 +857,9 @@ impl Workbench {
             run_detect_started: false,
             run_detected: Vec::new(),
             markers: std::collections::HashMap::new(),
+            runnables: std::collections::HashMap::new(),
+            runnable_scans: std::collections::HashSet::new(),
+            runnables_found: std::sync::mpsc::channel(),
             find: find::Find::default(),
             find_in_files: find_in_files::FindInFiles::default(),
             index: None,
@@ -2059,6 +2070,12 @@ impl Workbench {
         if !self.run_markers.is_empty() {
             let docs = self.all_docs();
             self.markers.retain(|e, _| docs.iter().any(|(d, _)| d == e));
+            while let Ok((editor, version, found)) = self.runnables_found.1.try_recv() {
+                self.runnable_scans.remove(&editor);
+                self.runnables.insert(editor, (version, found));
+            }
+            self.runnables
+                .retain(|e, _| docs.iter().any(|(d, _)| d == e));
             for (editor, path) in &docs {
                 let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
                 let Some((_, find)) = self
@@ -2076,7 +2093,31 @@ impl Workbench {
                 if self.markers.get(editor).is_some_and(|(v, _)| *v == version) {
                     continue;
                 }
-                let found = find(path, &e.buffer.text());
+                // Small files here; big ones on a worker, shown once
+                // found for the text on screen (D-205).
+                let found = if e.buffer.line_count() < RUNNABLES_HERE_LINES {
+                    find.markers(path, &e.buffer.text())
+                } else {
+                    let text = e.buffer.version();
+                    match self.runnables.get(editor) {
+                        Some((v, found)) if *v == text => (find.mark)(path, found.clone()),
+                        _ => {
+                            if self.runnable_scans.insert(*editor)
+                                && let Some(waker) = self.waker.clone()
+                            {
+                                let rope = e.buffer.rope().clone();
+                                let (scan, path) = (find.find.clone(), path.clone());
+                                let (tx, editor) = (self.runnables_found.0.clone(), *editor);
+                                std::thread::spawn(move || {
+                                    let found = scan(&path, &rope.to_string());
+                                    let _ = tx.send((editor, text, found));
+                                    waker.wake();
+                                });
+                            }
+                            continue;
+                        }
+                    }
+                };
                 let results = &results;
                 let icon = |m: &profile::RunMarker| -> oxide_render::Icon {
                     // A test's latest result, or its module's tests' (D-185).
@@ -2282,7 +2323,8 @@ impl Workbench {
                 else {
                     continue;
                 };
-                if let Some(m) = find(&p, &text)
+                if let Some(m) = find
+                    .markers(&p, &text)
                     .into_iter()
                     .find(|m| m.test.as_deref() == Some(name))
                 {
@@ -5218,6 +5260,13 @@ fn expression_at(text: &str, at: usize) -> Option<std::ops::Range<usize>> {
     .then_some(start..end)
 }
 
+/// A worker's runnables: for which editor and text version.
+type FoundRunnables = (WidgetId, u64, Vec<language::Runnable>);
+
+/// Files with fewer lines find their runnables on the UI thread, on the
+/// frame after an edit (about 0.2 ms); bigger ones on a worker (D-205).
+const RUNNABLES_HERE_LINES: usize = 2_000;
+
 /// Times the steps of a frame's work for `OXIDE_TRACE_STALLS`: a step
 /// over 2 ms is reported by name.
 struct Step(Option<std::time::Instant>);
@@ -5560,7 +5609,13 @@ mod tests {
             test: None,
         };
         let m = marker.clone();
-        wb.set_run_markers(vec![(vec!["txt"], Box::new(move |_, _| vec![m.clone()]))]);
+        wb.set_run_markers(vec![(
+            vec!["txt"],
+            profile::RunMarkers {
+                find: std::sync::Arc::new(|_, _| Vec::new()),
+                mark: Box::new(move |_, _| vec![m.clone()]),
+            },
+        )]);
         wb.open(&mut tree, &dir.join("a.txt")).unwrap();
         wb.run_runs(&mut tree);
         let editor = wb.editors.docs[0].editor;

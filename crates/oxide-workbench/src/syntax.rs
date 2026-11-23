@@ -179,6 +179,7 @@ impl Syntax {
             }
             keep
         });
+        let mut opened = Vec::new();
         for (id, path) in open_docs {
             if self.docs.contains_key(id) {
                 continue;
@@ -219,10 +220,16 @@ impl Syntax {
                 let r = tree.frame(*id);
                 tree.invalidate(r);
             }
-            // Opened with the current text: this frame's changes are in it.
+            // Opened with the current text: this frame's changes are in it,
+            // and applied again they'd put the tree a step ahead of its
+            // text, which garbles every re-parse after (D-205).
             self.docs.insert(*id, Doc { parse, semantic });
+            opened.push(*id);
         }
         for (id, doc) in &self.docs {
+            if opened.contains(id) {
+                continue;
+            }
             let Some(c) = changes.get(id) else { continue };
             semantic::edited(&mut doc.semantic.borrow_mut(), c);
             let (Some(service), Some((doc_id, syntax))) = (&self.service, &doc.parse) else {

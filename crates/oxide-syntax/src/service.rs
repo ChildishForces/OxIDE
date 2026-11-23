@@ -49,6 +49,33 @@ enum Job {
     },
 }
 
+/// Visit the changes of `doc`'s edits in `jobs`, in order, up to anything
+/// else for it (opening or closing it again); the version after the last
+/// one visited (`version` if none).
+fn later_edits(jobs: &[Job], doc: DocId, version: u64, mut visit: impl FnMut(&TextChange)) -> u64 {
+    let mut latest = version;
+    for job in jobs {
+        match job {
+            Job::Edit {
+                doc: d,
+                version,
+                changes,
+                ..
+            } if *d == doc => {
+                changes.iter().for_each(&mut visit);
+                latest = *version;
+            }
+            Job::Open { doc: d, .. } | Job::Adopt { doc: d, .. } | Job::Close { doc: d }
+                if *d == doc =>
+            {
+                break;
+            }
+            _ => {}
+        }
+    }
+    latest
+}
+
 /// A finished parse.
 pub struct Parsed {
     pub doc: DocId,
@@ -76,10 +103,18 @@ impl SyntaxService {
             .name("syntax".into())
             .spawn(move || {
                 let mut docs: HashMap<DocId, SyntaxDoc> = HashMap::new();
-                while let Ok(first) = job_rx.recv() {
+                // Jobs that came in during the last parses, still to do.
+                let mut carry: Vec<Job> = Vec::new();
+                loop {
                     // Coalesce: take everything queued, merging each
                     // document's edits into one parse.
-                    let mut batch = vec![first];
+                    let mut batch = std::mem::take(&mut carry);
+                    if batch.is_empty() {
+                        match job_rx.recv() {
+                            Ok(first) => batch.push(first),
+                            Err(_) => break,
+                        }
+                    }
                     batch.extend(job_rx.try_iter());
                     let mut pending: HashMap<DocId, (u64, Vec<TextChange>, Rope)> = HashMap::new();
                     for job in batch {
@@ -146,13 +181,26 @@ impl SyntaxService {
                         };
                         let t = std::time::Instant::now();
                         let rows = d.edit(&changes, &rope);
-                        if let Some(tree) = d.tree.clone() {
+                        if let Some(mut tree) = d.tree.clone() {
+                            let mut injections = d.injections.clone();
+                            // Edits made during the parse: applied to what's
+                            // sent here, so the UI thread doesn't replay them
+                            // all onto thousands of layers (D-205). They're
+                            // parsed in the next round.
+                            carry.extend(job_rx.try_iter());
+                            let version = later_edits(&carry, doc, version, |c| {
+                                let e = crate::input_edit(c);
+                                tree.edit(&e);
+                                for i in &mut injections {
+                                    i.edit(&e);
+                                }
+                            });
                             let ms = t.elapsed().as_secs_f32() * 1000.0;
                             let _ = done.send(Parsed {
                                 doc,
                                 version,
                                 tree,
-                                injections: d.injections.clone(),
+                                injections,
                                 rows,
                                 ms,
                             });
@@ -312,8 +360,12 @@ impl DocSyntax {
                 }
             }
         }
-        self.tree = Some(tree);
-        self.injections = injections;
+        // Freeing a big file's old tree walks all of it (10-80 ms for
+        // 200,000 lines): not on the UI thread (D-205).
+        crate::drop_elsewhere((
+            self.tree.replace(tree),
+            std::mem::replace(&mut self.injections, injections),
+        ));
         self.tree_version = version;
         true
     }
