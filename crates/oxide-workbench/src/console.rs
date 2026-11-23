@@ -204,7 +204,8 @@ pub enum Kind {
     System,
 }
 
-pub const RED: Color = Color::hex(0xf75464);
+/// Standard error: a light red, sampled from Chris's reference (D-183).
+pub const RED: Color = Color::hex(0xf1888e);
 pub const GREY: Color = Color::hex(0x8c8f96);
 pub const GREEN: Color = Color::hex(0x5fb865);
 const LINK: Color = Color::hex(0x548af7);

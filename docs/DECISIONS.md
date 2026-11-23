@@ -2278,6 +2278,10 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **What (Chris):** no overscroll in the run log. The editor scrolls code until its last line reaches the middle of the view; a log shouldn't. `EditorView::no_scroll_past_end()` stops it with the last line at the bottom (and not at all when everything fits). The Run window's console and the Debug window's Console use it; the Debug Console also became read-only (it never meant to take typing).
 - **Verified:** a unit test (a log's view ends with its last line at the bottom, code's still goes on to the middle, a short log doesn't scroll); all tests, clippy and the three verifiers. Wheel scrolling can't be driven in a headless snapshot, so the stop itself is checked by the test, not by eye.
 
+### D-183 · A lighter red for standard error (user)
+- **What (Chris):** standard error in a lighter red, as in his reference screenshot. `#F1888E`, the solid glyph colour sampled from it (its other reds are anti-aliased edges), replaces `#F75464` in the run console.
+- **Verified:** all tests, clippy and the three verifiers; a headless run on a fixture copy with cargo's messages in the new red.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
