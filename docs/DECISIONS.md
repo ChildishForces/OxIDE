@@ -2867,6 +2867,13 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Bug (Chris: "I go from a MD file to Rust and until I scroll the Rust does not get highlighted"):** a preview editor is drawn with interim colours, and its file's parse arrives later from a worker (D-208). `set_line_styles` forgot the rows' kept styles and `restyle` only repainted rows it had kept styles for, so after new styles it repainted nothing, and the rows on screen kept the interim colours until something else repainted them (a scroll). It showed when the preview had drawn before its parse finished. Now `set_line_styles` marks every visible row for the next `restyle`. This fixes Find in Files' preview too (same path), and any editor given new styles after drawing.
 - **Verified:** an editor test (drawn, then new styles: `restyle` repaints the three lines and the empty last one, then nothing more); a snapshot of the Find window's header and its hairline; fmt, clippy, all tests, the three verifiers.
 
+### D-236 · The Find window's divider a SHELL hairline; Rerun (user)
+- **Divider (Chris):** the line between the results and the preview was `theme::BORDER`; now a `theme::SHELL` hairline, grabbed 10 px wide (4.5 px either side of the line; splits grab 6 by default). `SplitOptions` has `line` (its colour) and `grab` for this.
+- **Rerun (Chris: "missing the refresh button"):** the toolbar's first button (IntelliJ's refresh icon), greyed on a tab that can't run again. Each tab remembers how (`usages::Rerun`):
+  - Find Usages: the symbol's name, file and position where it was asked. Rerun opens the file there and asks the language server again (so it moves the editor to the symbol, unlike IntelliJ, whose rerun doesn't navigate; asking needs an editor's caret).
+  - Find in Files: its `Search` (query, context, mask, scope; `Outcome::FindWindow` now carries it). Rerun lists the scope's files again (`find_in_files::files_for`, shared with the popup) and searches them on a worker (`rerun_search`: open editors' text over the disk's, the search context through the syntax classifier, at most 5,000 matches), then the results replace the tab.
+- **Verified:** tests (`rerun_search`: two matches, an open editor's text over the disk's, a comment excluded; Rerun greyed until a tab can run again, handed over once when clicked); snapshots of the Find window with the Rerun button and the hairline, and after clicking Rerun (the same nine results, the tab replaced); fmt, clippy, all tests, the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

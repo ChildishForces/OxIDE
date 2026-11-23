@@ -183,6 +183,13 @@ impl ToolWindow {
     }
 }
 
+/// A Find in Files search running again for the Find window (D-236).
+type FindRerun = (
+    String,
+    find_in_files::Search,
+    std::sync::mpsc::Receiver<Vec<usages::Usage>>,
+);
+
 /// An open tab menu (D-231): its overlay, the row chosen, its tab's file,
 /// and what each row id does.
 type OpenTabMenu = (
@@ -413,6 +420,9 @@ pub struct Workbench {
     fold_seen: std::collections::HashMap<WidgetId, u64>,
     /// Find in Files' preview, being parsed on a worker: its file (D-208).
     preview_parse: Option<(PathBuf, std::sync::mpsc::Receiver<oxide_syntax::SyntaxDoc>)>,
+    /// A Find window search running again (D-236): its query's text, the
+    /// search, and its results when the worker's done.
+    find_rerun: Option<FindRerun>,
     runnables_found: (
         std::sync::mpsc::Sender<FoundRunnables>,
         std::sync::mpsc::Receiver<FoundRunnables>,
@@ -1031,6 +1041,7 @@ impl Workbench {
             runnables: std::collections::HashMap::new(),
             runnable_scans: std::collections::HashSet::new(),
             preview_parse: None,
+            find_rerun: None,
             fold_memory: std::collections::HashMap::new(),
             fold_seen: std::collections::HashMap::new(),
             runnables_found: std::sync::mpsc::channel(),
@@ -1489,7 +1500,7 @@ impl Workbench {
             find_in_files::Outcome::Navigate(path, line, col) => {
                 self.jump(tree, &path, Some((line, col)));
             }
-            find_in_files::Outcome::FindWindow(name, results, new_tab) => {
+            find_in_files::Outcome::FindWindow(name, results, new_tab, search) => {
                 let text_of = |p: &Path| match texts.get(p) {
                     Some(t) => Some(t.to_string()),
                     None => oxide_text::read_text(p).ok().map(|(t, _)| t),
@@ -1505,6 +1516,8 @@ impl Workbench {
                     &text_of,
                     new_tab,
                 );
+                self.usages
+                    .set_rerun(tree, usages::Rerun::Occurrences(search));
                 self.show_tool_window(tree, &usages::Usages::action(), true);
                 if let Some(list) = self.usages.list() {
                     tree.set_focus(Some(list));
@@ -1559,6 +1572,92 @@ impl Workbench {
     /// Files'), and without results it's unavailable: its stripe button
     /// hidden, and hidden if it was showing.
     fn run_find_window(&mut self, tree: &mut WidgetTree) {
+        // Rerun (D-236): usages from where they were asked, or the search
+        // again on a worker; either replaces the current tab.
+        match self.usages.take_rerun() {
+            Some(usages::Rerun::Usages {
+                name,
+                path,
+                line,
+                col,
+            }) => {
+                self.jump(tree, &path, Some((line, col)));
+                if let Some(d) = self.editors.active() {
+                    self.usages_for = Some(name);
+                    self.pending_goto = Some((oxide_lsp::Goto::References, d.editor));
+                }
+            }
+            Some(usages::Rerun::Occurrences(search)) => {
+                let docs = self.all_docs();
+                let open: std::collections::HashMap<PathBuf, ropey::Rope> = docs
+                    .iter()
+                    .filter_map(|(e, p)| {
+                        tree.get_mut_quiet::<EditorView>(*e)
+                            .map(|v| (p.clone(), v.buffer.rope().clone()))
+                    })
+                    .collect();
+                let paths: Vec<PathBuf> = open.keys().cloned().collect();
+                let current = self.editors.active().map(|d| d.path.clone());
+                let index = &self.search;
+                match find_in_files::files_for(
+                    &search,
+                    &self.root_dir,
+                    &|| index.files(),
+                    &paths,
+                    current,
+                ) {
+                    Err(e) => self.notice = Some(e),
+                    Ok(files) => {
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        let classify = self.syntax.classifier();
+                        let waker = self.waker.clone();
+                        let s = search.clone();
+                        let _ = std::thread::Builder::new().name("find-rerun".into()).spawn(
+                            move || {
+                                let found =
+                                    find_in_files::rerun_search(&s, &files, &open, Some(&classify));
+                                let _ = tx.send(found);
+                                if let Some(w) = waker {
+                                    w.wake();
+                                }
+                            },
+                        );
+                        self.find_rerun = Some((search.query.text.clone(), search, rx));
+                    }
+                }
+            }
+            None => {}
+        }
+        if let Some((_, _, rx)) = &self.find_rerun
+            && let Ok(found) = rx.try_recv()
+            && let Some((name, search, _)) = self.find_rerun.take()
+        {
+            let docs = self.all_docs();
+            let texts: Vec<(PathBuf, String)> = docs
+                .iter()
+                .filter_map(|(e, p)| {
+                    tree.get_mut_quiet::<EditorView>(*e)
+                        .map(|v| (p.clone(), v.buffer.text()))
+                })
+                .collect();
+            let text_of = |p: &Path| match texts.iter().find(|(q, _)| q == p) {
+                Some((_, t)) => Some(t.clone()),
+                None => oxide_text::read_text(p).ok().map(|(t, _)| t),
+            };
+            let root = self.root_dir.clone();
+            self.set_usage_looks();
+            self.usages.show_titled(
+                tree,
+                usages::Kind::Occurrences,
+                &name,
+                found,
+                &root,
+                &text_of,
+                false,
+            );
+            self.usages
+                .set_rerun(tree, usages::Rerun::Occurrences(search));
+        }
         if let Some(u) = self.usages.sync_preview(tree) {
             let text = self
                 .all_docs()
@@ -3145,6 +3244,19 @@ impl Workbench {
         let root = self.root_dir.clone();
         self.set_usage_looks();
         self.usages.show(tree, name, found, &root, &text_of);
+        // Rerun asks again from where it was asked (D-236).
+        if let Some(path) = self.path_of(editor)
+            && let Some(e) = tree.get_mut_quiet::<EditorView>(editor)
+        {
+            let (line, col) = e.buffer.utf16_position(e.buffer.caret());
+            let rerun = usages::Rerun::Usages {
+                name: name.to_string(),
+                path,
+                line,
+                col,
+            };
+            self.usages.set_rerun(tree, rerun);
+        }
         self.show_tool_window(tree, &usages::Usages::action(), true);
         if let Some(list) = self.usages.list() {
             tree.set_focus(Some(list));

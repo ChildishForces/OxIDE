@@ -53,6 +53,10 @@ pub struct SplitOptions {
     /// Between the panes: `None` a 1 px line, `Some(px)` an empty gap
     /// that shows what's behind (islands, D-108).
     pub gap: Option<f32>,
+    /// The 1 px line's colour (without a gap; D-236).
+    pub line: oxide_render::Color,
+    /// How wide a strip grabs the divider (the line is 1 px; D-236).
+    pub grab: f32,
 }
 
 impl SplitOptions {
@@ -64,6 +68,8 @@ impl SplitOptions {
             min: 80.0,
             max_fraction: 0.8,
             gap: None,
+            line: theme::BORDER,
+            grab: GRAB,
         }
     }
 }
@@ -206,6 +212,8 @@ struct Divider {
     max_fraction: f32,
     drag_from: Option<(f32, f32)>,
     gap: Option<f32>,
+    line: oxide_render::Color,
+    grab: f32,
     /// Its thickness now: the gap (or line), shrinking to 0 over the last
     /// stretch of a collapse (the container sets it).
     thick: Rc<Cell<f32>>,
@@ -240,13 +248,13 @@ impl Widget for Divider {
 
     fn draw(&mut self, cx: &mut DrawCx) {
         if self.gap.is_none() {
-            cx.scene.quad(Quad::fill(cx.bounds(), theme::BORDER));
+            cx.scene.quad(Quad::fill(cx.bounds(), self.line));
         }
     }
 
     fn hit_slop(&self) -> f32 {
         // Grabbable over a wider strip than the 1 px line.
-        GRAB / 2.0
+        self.grab / 2.0
     }
 
     fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
@@ -492,6 +500,8 @@ pub fn split(
         max_fraction: options.max_fraction,
         drag_from: None,
         gap: options.gap,
+        line: options.line,
+        grab: options.grab,
         thick,
     };
     let first = match options.sized {

@@ -748,7 +748,9 @@ pub enum Outcome {
     Navigate(PathBuf, u32, u32),
     /// Show these in the Find tool window, titled; in a new tab or the
     /// current one.
-    FindWindow(String, Vec<Usage>, bool),
+    /// The query's text, the matches, a new tab, and the search (to run
+    /// again from the Find window, D-236).
+    FindWindow(String, Vec<Usage>, bool, Search),
     /// Apply this edit (replacing), then search again.
     Edit(oxide_lsp::WorkspaceEdit),
 }
@@ -1145,15 +1147,31 @@ impl FindInFiles {
 
     /// The files `search` looks in.
     fn files(search: &Search, ctx: &Ctx) -> Result<Vec<PathBuf>, String> {
+        let open: Vec<PathBuf> = ctx.open.keys().cloned().collect();
+        files_for(search, ctx.root, ctx.files, &open, ctx.current.clone())
+    }
+}
+
+/// The files `search` looks in: the project's (`project`, `None` while
+/// they're being listed), the open ones, the current one, or a folder's;
+/// then its mask.
+pub fn files_for(
+    search: &Search,
+    root: &Path,
+    project: &dyn Fn() -> Option<Vec<PathBuf>>,
+    open: &[PathBuf],
+    current: Option<PathBuf>,
+) -> Result<Vec<PathBuf>, String> {
+    {
         let open = || {
-            let mut v: Vec<PathBuf> = ctx.open.keys().cloned().collect();
+            let mut v = open.to_vec();
             v.sort();
             v
         };
         let files = match &search.scope {
-            Scope::Project => (ctx.files)().ok_or("Indexing…")?,
+            Scope::Project => project().ok_or("Indexing…")?,
             Scope::OpenFiles => open(),
-            Scope::CurrentFile => ctx.current.iter().cloned().collect(),
+            Scope::CurrentFile => current.iter().cloned().collect(),
             Scope::Directory(dir) => {
                 let dir = dir.trim();
                 if dir.is_empty() {
@@ -1163,18 +1181,18 @@ impl FindInFiles {
                 let dir = if dir.is_absolute() {
                     dir.to_path_buf()
                 } else {
-                    ctx.root.join(dir)
+                    root.join(dir)
                 };
                 if !dir.is_dir() {
                     return Err("No such directory".into());
                 }
-                let mut v: Vec<PathBuf> = (ctx.files)()
+                let mut v: Vec<PathBuf> = project()
                     .ok_or("Indexing…")?
                     .into_iter()
                     .filter(|p| p.starts_with(&dir))
                     .collect();
                 // A folder outside the project: walk it.
-                if !dir.starts_with(ctx.root) {
+                if !dir.starts_with(root) {
                     v = walk(&dir);
                 }
                 v
@@ -1194,7 +1212,50 @@ impl FindInFiles {
             None => files,
         })
     }
+}
 
+/// Search `files` for `search`'s query in its context, all at once (the
+/// Find window's Rerun, D-236, on a worker): open editors' text where
+/// `open` has it, the disk's otherwise; at most `MAX_MATCHES`.
+pub fn rerun_search(
+    search: &Search,
+    files: &[PathBuf],
+    open: &HashMap<PathBuf, ropey::Rope>,
+    classify: Option<&Classifier>,
+) -> Vec<Usage> {
+    let Ok(re) = search.query.regex() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for path in files {
+        let Some(text) = text_of(path, open) else {
+            continue;
+        };
+        let mut regions: Option<Regions> = None;
+        for (n, line) in text.lines().enumerate() {
+            for m in re.find_iter(line).filter(|m| !m.is_empty()) {
+                if search.context != Context::Anywhere {
+                    let r = regions
+                        .get_or_insert_with(|| classify.map_or_else(Vec::new, |c| c(path, &text)));
+                    let region = r
+                        .get(n)
+                        .and_then(|spans| spans.iter().find(|(rg, _)| rg.contains(&m.start())))
+                        .map_or(Region::Code, |(_, k)| *k);
+                    if !search.context.allows(region) {
+                        continue;
+                    }
+                }
+                out.push(hit(path, n as u32, line, m.range()).usage());
+                if out.len() >= MAX_MATCHES {
+                    return out;
+                }
+            }
+        }
+    }
+    out
+}
+
+impl FindInFiles {
     /// Start searching `files` for `query` (`open` holds open editors'
     /// text). With an index, only the files it says can match are read
     /// (ADR 0012); open editors' text is always searched. Files are read
@@ -1512,15 +1573,16 @@ impl FindInFiles {
                     return (Outcome::Navigate(hit.path, hit.line, hit.start), !pinned);
                 }
                 Request::FindWindow => {
-                    let (title, usages, new_tab) = {
+                    let (title, usages, new_tab, search) = {
                         let s = self.shared.borrow();
                         (
                             s.search.query.text.clone(),
                             s.hits.iter().map(Hit::usage).collect(),
                             s.new_tab,
+                            s.search.clone(),
                         )
                     };
-                    return (Outcome::FindWindow(title, usages, new_tab), true);
+                    return (Outcome::FindWindow(title, usages, new_tab, search), true);
                 }
                 Request::Replace | Request::ReplaceAll => {
                     let only = if r == Request::Replace {
@@ -2233,6 +2295,44 @@ mod tests {
         let h = hit(Path::new("a.rs"), 0, &long, 500..506);
         assert!(h.text.starts_with('…'));
         assert_eq!(&h.text[h.in_text.clone()], "needle");
+    }
+
+    /// The Find window's Rerun (D-236): the search again over its files,
+    /// open editors' text over the disk's, in its context.
+    #[test]
+    fn a_search_runs_again() {
+        let dir = std::env::temp_dir().join(format!("oxide-rerun-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("a.rs"), dir.join("b.rs"));
+        std::fs::write(&a, "fn update() {}\n// update\n").unwrap();
+        std::fs::write(&b, "nothing\n").unwrap();
+        let mut search = Search {
+            query: Query {
+                text: "update".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let files = vec![a.clone(), b.clone()];
+        let mut open = HashMap::new();
+        let found = rerun_search(&search, &files, &open, None);
+        let at: Vec<(u32, u32)> = found.iter().map(|u| (u.line, u.start)).collect();
+        assert_eq!(at, [(0, 3), (1, 3)]);
+        // An open editor's text, not the disk's.
+        open.insert(b.clone(), ropey::Rope::from_str("x update\n"));
+        assert_eq!(rerun_search(&search, &files, &open, None).len(), 3);
+        // Except comments: the classifier says line 1 of a.rs is one.
+        search.context = Context::ExceptComments;
+        let classify: Classifier = Arc::new(|p: &Path, _: &str| {
+            if p.ends_with("a.rs") {
+                vec![Vec::new(), vec![(0..9, Region::Comment)]]
+            } else {
+                Vec::new()
+            }
+        });
+        let found = rerun_search(&search, &files, &open, Some(&classify));
+        assert_eq!(found.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

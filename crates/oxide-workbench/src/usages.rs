@@ -52,6 +52,20 @@ pub enum Kind {
 
 type Spans = Vec<(Range<usize>, SpanStyle)>;
 
+/// How to run a tab's search again (Rerun, D-236): a symbol's usages from
+/// where it was asked (its name, file, line and UTF-16 column), or Find in
+/// Files' search.
+#[derive(Clone, Debug)]
+pub enum Rerun {
+    Usages {
+        name: String,
+        path: PathBuf,
+        line: u32,
+        col: u32,
+    },
+    Occurrences(crate::find_in_files::Search),
+}
+
 /// A file type's icon, by its name.
 pub type FileIconFor = Rc<dyn Fn(&str) -> Icon>;
 
@@ -60,6 +74,8 @@ pub type FileIconFor = Rc<dyn Fn(&str) -> Icon>;
 #[derive(Clone)]
 struct Tab {
     title: String,
+    /// How to run it again, if it can be.
+    rerun: Option<Rerun>,
     tree: FileTree,
     usages: Vec<Option<Usage>>,
     icons: Vec<Option<Icon>>,
@@ -86,11 +102,12 @@ enum TabRequest {
 }
 
 /// The toolbar's buttons, top to bottom.
-const PREV: usize = 0;
-const NEXT: usize = 1;
-const EXPAND: usize = 2;
-const COLLAPSE: usize = 3;
-const PREVIEW: usize = 4;
+const RERUN: usize = 0;
+const PREV: usize = 1;
+const NEXT: usize = 2;
+const EXPAND: usize = 3;
+const COLLAPSE: usize = 4;
+const PREVIEW: usize = 5;
 
 #[derive(Default)]
 pub struct Usages {
@@ -116,6 +133,8 @@ pub struct Usages {
     preview: RefCell<Option<(WidgetId, PathBuf)>>,
     previewed: RefCell<Option<Usage>>,
     preview_off: Cell<bool>,
+    /// Rerun was clicked: the current tab's search, for the workbench.
+    rerun: RefCell<Option<Rerun>>,
 }
 
 fn fill_column() -> Style {
@@ -249,6 +268,7 @@ impl Usages {
                 );
                 let t = tools.clone();
                 let mut bar = IconBar::new(vec![
+                    (oxide_ui::icons::refresh().clone(), "Rerun".into()),
                     (
                         oxide_ui::icons::general_move_up().clone(),
                         "Previous Occurrence  ⌥⌘↑".into(),
@@ -268,7 +288,7 @@ impl Usages {
                     (oxide_ui::icons::preview().clone(), "Preview Source".into()),
                 ])
                 .vertical()
-                .groups(&[2, 2, 1])
+                .groups(&[1, 2, 2, 1])
                 .on_click(move |_, i| t.borrow_mut().push(i));
                 bar.set_on(PREVIEW, true);
                 toolbar_cell.set(Some(tree.add_child(side, bar)));
@@ -309,6 +329,9 @@ impl Usages {
                     preview_box,
                     SplitOptions {
                         min: 160.0,
+                        // A hairline, grabbed a little either side (D-236).
+                        line: theme::SHELL,
+                        grab: 10.0,
                         ..SplitOptions::new(Axis::Horizontal, Side::Trailing, 560.0)
                     },
                 );
@@ -323,6 +346,35 @@ impl Usages {
     pub fn set_looks(&self, styler: CodeStyler, file_icon: FileIconFor) {
         self.styler.replace(Some(styler));
         self.file_icon.replace(Some(file_icon));
+    }
+
+    /// The current tab's search, to run again (D-236).
+    pub fn set_rerun(&self, tree: &mut WidgetTree, rerun: Rerun) {
+        {
+            let mut t = self.tabs.borrow_mut();
+            let i = t.current;
+            if let Some(tab) = t.tabs.get_mut(i) {
+                tab.rerun = Some(rerun);
+            }
+        }
+        self.refresh_rerun(tree);
+    }
+
+    /// Rerun clicked: the search to run again (its results replace the
+    /// current tab).
+    pub fn take_rerun(&self) -> Option<Rerun> {
+        self.rerun.take()
+    }
+
+    /// Rerun is enabled for a tab that can run again.
+    fn refresh_rerun(&self, tree: &mut WidgetTree) {
+        let can = self.tabs.borrow().tab().is_some_and(|t| t.rerun.is_some());
+        if let Some(bar) = self.toolbar.get()
+            && let Some(b) = tree.get_mut_quiet::<IconBar>(bar)
+            && let Some(r) = b.set_enabled(RERUN, can)
+        {
+            tree.invalidate(r);
+        }
     }
 
     /// Show `usages` of `name` (sorted as they should appear). `text_of`
@@ -395,6 +447,7 @@ impl Usages {
         {
             let tab = tab.unwrap_or_else(|| Tab {
                 title: String::new(),
+                rerun: None,
                 tree: empty_tree(),
                 usages: vec![None],
                 icons: vec![None],
@@ -419,6 +472,7 @@ impl Usages {
             let r = b.set_tabs(items, selected);
             tree.invalidate(r);
         }
+        self.refresh_rerun(tree);
     }
 
     /// Each frame: switch or close tabs, and the toolbar's buttons.
@@ -452,6 +506,10 @@ impl Usages {
     fn tool(&self, tree: &mut WidgetTree, button: usize) {
         let Some(id) = self.view.get() else { return };
         match button {
+            RERUN => {
+                let r = self.tabs.borrow().tab().and_then(|t| t.rerun.clone());
+                self.rerun.replace(r);
+            }
             PREV | NEXT => self.step(tree, button == NEXT),
             EXPAND | COLLAPSE => {
                 if let Some(v) = tree.get_mut_quiet::<TreeView>(id) {
@@ -622,6 +680,7 @@ fn build(
     file_icon: Option<&FileIconFor>,
 ) -> Tab {
     let mut tab = Tab {
+        rerun: None,
         title: match kind {
             Kind::Usages => format!("Usages of '{name}'"),
             Kind::Occurrences => format!("Occurrences of '{name}'"),
@@ -914,6 +973,46 @@ mod tests {
         assert_eq!(spans[0].0, 0..3);
         assert!(spans.iter().any(|(r, st)| *r == (3..4) && st.bold));
         assert_eq!(tab.usages[usage], Some(u("/r/src/a.rs", 0)));
+    }
+
+    /// Rerun (D-236): greyed for a tab that can't run again; clicked, it
+    /// hands the current tab's search to the workbench once.
+    #[test]
+    fn rerun_hands_the_tab_search_over() {
+        let usages = Usages::default();
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Panel::new(Style::default()));
+        tree.set_root(root);
+        let content = (usages.tool_window().content)(&mut tree, &WorkbenchHandle::default());
+        tree.append(root, content);
+        let text = |_: &Path| Some("x".to_string());
+        let u = Usage {
+            path: PathBuf::from("/r/a.rs"),
+            line: 0,
+            start: 0,
+            end: 1,
+        };
+        usages.show(&mut tree, "x", vec![u], Path::new("/r"), &text);
+        let enabled = |tree: &mut WidgetTree| {
+            let bar = usages.toolbar.get().unwrap();
+            tree.get_mut_quiet::<IconBar>(bar)
+                .unwrap()
+                .set_enabled(RERUN, true)
+                .is_none()
+        };
+        assert!(!enabled(&mut tree), "nothing to rerun yet");
+        let rerun = Rerun::Usages {
+            name: "x".into(),
+            path: PathBuf::from("/r/a.rs"),
+            line: 0,
+            col: 0,
+        };
+        usages.set_rerun(&mut tree, rerun);
+        assert!(enabled(&mut tree));
+        usages.tools.borrow_mut().push(RERUN);
+        usages.sync(&mut tree);
+        assert!(matches!(usages.take_rerun(), Some(Rerun::Usages { name, .. }) if name == "x"));
+        assert!(usages.take_rerun().is_none(), "once");
     }
 
     /// The usage's syntax colours are cut around it.
