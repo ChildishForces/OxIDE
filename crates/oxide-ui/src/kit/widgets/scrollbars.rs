@@ -4,8 +4,13 @@
 //! track pages towards it. Each widget can turn either off
 //! (`Scrollbars::show`), and the Appearance setting turns them all off
 //! (`set_shown`); both default to shown.
+//!
+//! The horizontal bar hides itself (D-192): it shows while the view
+//! scrolls sideways or the mouse is near it (`wake_h`), and for
+//! `H_LINGER` after, or while its thumb is held.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use oxide_render::{Color, Quad, Rect, Scene};
 
@@ -16,6 +21,8 @@ const PAD: f32 = 2.0;
 const MIN_THUMB: f32 = 24.0;
 const THUMB: Color = Color::rgba(1.0, 1.0, 1.0, 0.18);
 const THUMB_ACTIVE: Color = Color::rgba(1.0, 1.0, 1.0, 0.32);
+/// How long the horizontal bar stays after it was last wanted.
+pub const H_LINGER: Duration = Duration::from_secs(2);
 
 static SHOWN: AtomicBool = AtomicBool::new(true);
 
@@ -41,6 +48,8 @@ pub struct Scrollbars {
     pub show: (bool, bool),
     /// The dragged thumb's axis and where it was grabbed (from its start).
     grab: Option<(Axis, f32)>,
+    /// The horizontal bar shows until then.
+    h_until: Option<Instant>,
 }
 
 impl Default for Scrollbars {
@@ -48,6 +57,7 @@ impl Default for Scrollbars {
         Self {
             show: (true, true),
             grab: None,
+            h_until: None,
         }
     }
 }
@@ -76,7 +86,23 @@ impl Scrollbars {
         Self {
             show: (x, y),
             grab: None,
+            h_until: None,
         }
+    }
+
+    /// Show the horizontal bar (the view scrolled sideways, or the mouse
+    /// came near it) for `H_LINGER` from now.
+    pub fn wake_h(&mut self) {
+        self.h_until = Some(Instant::now() + H_LINGER);
+    }
+
+    /// When the horizontal bar will hide, while it's showing: the owner
+    /// asks for a repaint of its row then.
+    pub fn h_hides_at(&self, g: &Geometry) -> Option<Instant> {
+        if self.grab.is_some_and(|(a, _)| a == Axis::X) {
+            return None;
+        }
+        self.h_track(g).and(self.h_until)
     }
 
     /// The bars showing: vertical when taller, horizontal when wider (and
@@ -84,7 +110,10 @@ impl Scrollbars {
     pub fn visible(&self, g: &Geometry) -> (bool, bool) {
         let on = shown();
         (
-            on && self.show.0 && g.content.0 > g.view.w + 0.5,
+            on && self.show.0
+                && g.content.0 > g.view.w + 0.5
+                && (self.grab.is_some_and(|(a, _)| a == Axis::X)
+                    || self.h_until.is_some_and(|t| Instant::now() < t)),
             on && self.show.1 && g.content.1 > g.view.h + 0.5,
         )
     }
@@ -226,7 +255,13 @@ mod tests {
 
     #[test]
     fn bars_show_for_the_axis_that_overflows_and_can_be_turned_off() {
-        let s = Scrollbars::default();
+        let mut s = Scrollbars::default();
+        assert_eq!(
+            s.visible(&geo((500.0, 100.0), (0.0, 0.0))),
+            (false, false),
+            "the horizontal bar hides until it's wanted"
+        );
+        s.wake_h();
         assert_eq!(s.visible(&geo((200.0, 100.0), (0.0, 0.0))), (false, false));
         assert_eq!(s.visible(&geo((200.0, 400.0), (0.0, 0.0))), (false, true));
         assert_eq!(s.visible(&geo((500.0, 100.0), (0.0, 0.0))), (true, false));
@@ -235,13 +270,15 @@ mod tests {
         // Each stops short of the other's corner.
         assert_eq!(s.v_track(&both).unwrap().h, 90.0);
         assert_eq!(s.h_track(&both).unwrap().w, 190.0);
-        let off = Scrollbars::new(false, true);
+        let mut off = Scrollbars::new(false, true);
+        off.wake_h();
         assert_eq!(off.visible(&both), (false, true), "the widget turned X off");
     }
 
     #[test]
     fn a_thumb_drags_and_the_track_pages() {
         let mut s = Scrollbars::default();
+        s.wake_h();
         let g = geo((200.0, 400.0), (0.0, 0.0));
         let track = s.v_track(&g).unwrap();
         let thumb = Scrollbars::thumb(track, Axis::Y, &g);

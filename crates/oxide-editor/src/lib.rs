@@ -1683,7 +1683,7 @@ impl EditorView {
     /// (`scrollRect:by:`). Vertical scroll moves gutter and text together;
     /// horizontal scroll moves only the text. The track's thumb moved, so
     /// the track repaints.
-    fn scroll_damage(&self, cx: &mut EventCx, before: (f32, f32)) {
+    fn scroll_damage(&mut self, cx: &mut EventCx, before: (f32, f32)) {
         let (dsx, dsy) = (self.scroll_x - before.0, self.scroll_y - before.1);
         // Sticky headers are fixed (D-141): repaint them as they were and
         // will be, and wherever the blit lays their old pixels. Sideways
@@ -1721,6 +1721,11 @@ impl EditorView {
         }
         if dsx != 0.0 {
             cx.scroll_rect(self.above_h_bar(self.text_rect()), -dsx, 0.0);
+        }
+        // Sideways: the horizontal bar shows for a while (D-192), once
+        // the blits above (made as it was) are done.
+        if dsx != 0.0 {
+            self.bars.wake_h();
         }
         if dsx != 0.0 || dsy != 0.0 {
             cx.set_needs_display_in(self.track_rect());
@@ -2741,8 +2746,13 @@ impl Widget for EditorView {
         self.draw_sticky(cx);
 
         // The horizontal scrollbar, over the bottom of the text (D-187).
-        if self.h_bar_row().is_some() {
-            self.bars.draw(cx.scene, &self.h_geometry());
+        if let Some(row) = self.h_bar_row() {
+            let g = self.h_geometry();
+            self.bars.draw(cx.scene, &g);
+            // Repaint its row when it hides (D-192).
+            if let Some(at) = self.bars.h_hides_at(&g) {
+                cx.set_needs_display_in_at(row, at);
+            }
         }
 
         // Right edge: its own column with error stripe + scrollbar.
@@ -3062,6 +3072,19 @@ impl Widget for EditorView {
             }
             Event::MouseMoved { pos } => {
                 self.mouse = Some(*pos);
+                // Near the bottom of the text: the horizontal bar shows
+                // (it hides 2 s after the mouse leaves, D-192).
+                let t = self.text_rect();
+                if self.max_scroll_x() > 0.0
+                    && contains(&t, *pos)
+                    && pos.1 >= t.y + t.h - 2.0 * scrollbars::BAR
+                {
+                    let shown = self.h_bar_row().is_some();
+                    self.bars.wake_h();
+                    if !shown && let Some(row) = self.h_bar_row() {
+                        cx.set_needs_display_in(row);
+                    }
+                }
                 if self.minimap {
                     let (top, h) = self.mini_slider();
                     let over =

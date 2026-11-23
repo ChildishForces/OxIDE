@@ -2055,6 +2055,23 @@ mod verify {
                 t.mouse_up(at, MouseButton::Left);
             }),
         ));
+        // It hides 2 s after it was last wanted (D-192), and comes back
+        // when the mouse nears the bottom.
+        steps.push((
+            "  2 s later: the bar hides",
+            Box::new(move |t: &mut WidgetTree| {
+                std::thread::sleep(oxide_ui::kit::widgets::scrollbars::H_LINGER);
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                // As a frame does: due timed repaints become damage.
+                t.update(0.0);
+            }),
+        ));
+        steps.push((
+            "  the mouse near the bottom: it shows",
+            Box::new(move |t: &mut WidgetTree| {
+                t.mouse_moved((ef.x + 400.0, ef.y + ef.h - 6.0));
+            }),
+        ));
         let sx = syntax.clone();
         steps.push((
             "  a line typed above (rows move under the bar)",

@@ -138,6 +138,11 @@ impl ScrollView {
         self.offset = new;
         cx.content_scrolled(dx, dy);
         cx.scroll_rect(content, -dx, -dy);
+        // Sideways: the horizontal bar shows for a while (D-192); its row
+        // repaints below either way.
+        if dx != 0.0 {
+            self.bars.wake_h();
+        }
         for r in self.bar_rects() {
             cx.set_needs_display_in(r);
         }
@@ -169,6 +174,10 @@ impl Widget for ScrollView {
         self.bounds = cx.bounds();
         let g = self.geometry();
         self.bars.draw(cx.scene, &g);
+        // Repaint its row when the horizontal bar hides (D-192).
+        if let Some(at) = self.bars.h_hides_at(&g) {
+            cx.set_needs_display_in_at(self.bar_rects()[1], at);
+        }
     }
 
     fn claims(&self, pos: (f32, f32)) -> bool {
@@ -437,9 +446,15 @@ mod tests {
         let mut scene = oxide_render::Scene::new(1.0);
         tree.paint(&mut scene, &mut text);
         let view = tree.get_mut_quiet::<ScrollView>(scroll).unwrap();
-        assert_eq!(view.bars.visible(&view.geometry()), (true, false));
+        assert_eq!(
+            view.bars.visible(&view.geometry()),
+            (false, false),
+            "the horizontal bar hides until the view scrolls sideways"
+        );
         assert!(tree.scroll((100.0, 20.0), 100.0, 0.0, true));
         assert_eq!(tree.frame(wide).x, -100.0);
+        let view = tree.get_mut_quiet::<ScrollView>(scroll).unwrap();
+        assert_eq!(view.bars.visible(&view.geometry()), (true, false));
     }
 
     #[test]

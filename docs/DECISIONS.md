@@ -2419,6 +2419,22 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - **Results:** showing the replacement in the rows or the preview.
   - **Redraw:** the result list repaints in full on each change (it's about eight rows).
 
+### D-192 · The horizontal scrollbar hides after 2 s (user)
+- **What (Chris):** the horizontal scrollbar should hide itself after 2 s.
+- **How:**
+  - The shared `Scrollbars` shows its horizontal bar only within `H_LINGER` (2 s) of the last `wake_h`, or while its thumb is held. It's hidden until first wanted.
+  - **Kit `ScrollView`:** wakes it when the view scrolls sideways.
+  - **Editor:** wakes it when the text scrolls sideways (typing past the edge, the trackpad, the bar itself) and when the mouse is within two bar-heights of the bottom of the text.
+  - **Hiding:** each owner asks for a repaint of the bar's row when it hides (`h_hides_at`, a timed repaint).
+  - **Clicks:** a hidden bar takes none (they go to the content).
+  - **Blits:** they keep the bar's row out only while it shows, and the row repaints whenever it changes.
+- **Not changed:** the vertical bars, which stay while there's overflow.
+- **Not done:** kit scroll views don't show the bar on hover. They only receive mouse moves over their content when a bar claims them, and claiming a hidden bar's row would steal clicks from the content.
+- **Verified:**
+  - Unit tests: hidden until woken, then shown; a scroll view's bar appears after a sideways scroll.
+  - Two new editor-spike verifier steps: 2 s later the bar hides (a frame's timers fire); the mouse near the bottom brings it back. Both have 0 differing pixels.
+  - fmt, clippy, all tests and the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
