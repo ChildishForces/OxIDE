@@ -277,6 +277,18 @@ impl EventCx<'_> {
         self.tree.show_overlay(widget, anchor, options)
     }
 
+    /// Open an overlay owned by another (a submenu by its menu, D-231): a
+    /// click in it doesn't dismiss the owner; closing the owner closes it.
+    pub fn show_overlay_from<W: Widget>(
+        &mut self,
+        owner: WidgetId,
+        widget: W,
+        anchor: Rect,
+        options: OverlayOptions,
+    ) -> WidgetId {
+        self.tree.show_overlay_from(owner, widget, anchor, options)
+    }
+
     /// Add a child to a widget made from this event (an overlay's content).
     pub fn add_child<W: Widget>(&mut self, parent: WidgetId, widget: W) -> WidgetId {
         self.tree.add_child(parent, widget)

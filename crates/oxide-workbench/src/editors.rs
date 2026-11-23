@@ -29,43 +29,33 @@ pub enum TabRequest {
     Menu(usize, (f32, f32)),
 }
 
-/// What an editor tab's context menu does (D-230), to a tab's file.
+/// What an editor tab's context menu does (D-230, D-231), to a tab's file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TabMenu {
     Close,
     CloseOthers,
     CloseAll,
+    CloseUnmodified,
     CloseLeft,
     CloseRight,
+    CopyAbsolutePath,
+    CopyProjectPath,
+    CopyFileName,
     SplitRight,
+    SplitMoveRight,
     SplitDown,
-    CopyPath,
-    CopyRelativePath,
+    SplitMoveDown,
     Reveal,
-}
-
-impl TabMenu {
-    /// The menu, IntelliJ's tab menu's order: title, keys.
-    pub const ALL: [(TabMenu, &'static str, &'static str); 10] = [
-        (TabMenu::Close, "Close", "⌘W"),
-        (TabMenu::CloseOthers, "Close Other Tabs", ""),
-        (TabMenu::CloseAll, "Close All Tabs", ""),
-        (TabMenu::CloseLeft, "Close Tabs to the Left", ""),
-        (TabMenu::CloseRight, "Close Tabs to the Right", ""),
-        (TabMenu::SplitRight, "Split Right", ""),
-        (TabMenu::SplitDown, "Split Down", ""),
-        (TabMenu::CopyPath, "Copy Absolute Path", ""),
-        (TabMenu::CopyRelativePath, "Copy Path From Project Root", ""),
-        (TabMenu::Reveal, REVEAL, ""),
-    ];
+    LocalHistory,
+    LocalHistoryRevert,
 }
 
 #[cfg(target_os = "macos")]
-const REVEAL: &str = "Reveal in Finder";
+pub const FILE_MANAGER: &str = "Finder";
 #[cfg(target_os = "windows")]
-const REVEAL: &str = "Show in Explorer";
+pub const FILE_MANAGER: &str = "Explorer";
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-const REVEAL: &str = "Open Containing Folder";
+pub const FILE_MANAGER: &str = "File Manager";
 
 /// A path for showing: the home folder as `~` (a tab's tooltip, D-230).
 pub fn shown_path(path: &Path) -> String {

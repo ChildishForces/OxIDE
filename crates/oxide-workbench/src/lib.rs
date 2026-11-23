@@ -183,6 +183,15 @@ impl ToolWindow {
     }
 }
 
+/// An open tab menu (D-231): its overlay, the row chosen, its tab's file,
+/// and what each row id does.
+type OpenTabMenu = (
+    WidgetId,
+    Rc<std::cell::Cell<Option<usize>>>,
+    PathBuf,
+    Vec<TabMenu>,
+);
+
 /// A file and a position in it (line, UTF-16 column).
 type Goto = (PathBuf, (u32, u32));
 
@@ -328,8 +337,9 @@ pub struct Workbench {
     history: history::History,
     history_seen: std::collections::HashMap<WidgetId, u64>,
     history_choices: status::Choices<(history::Revision, bool)>,
-    /// An editor tab's context menu (D-230): the choice and its tab's file.
-    tab_menu: status::Choices<(TabMenu, PathBuf)>,
+    /// An editor tab's context menu open (D-230, D-231): its overlay, the
+    /// row chosen, its tab's file, and what each row id does.
+    tab_menu: Option<OpenTabMenu>,
     /// The left split's share of the column (D-222; half at first,
     /// D-221), and the height it last set with the height it had to
     /// share: a drag sets a new share, a column resize keeps it.
@@ -983,7 +993,7 @@ impl Workbench {
             history: history::History::default(),
             history_seen: std::collections::HashMap::new(),
             history_choices: status::Choices::default(),
-            tab_menu: status::Choices::default(),
+            tab_menu: None,
             left_split_fraction: 0.5,
             left_split_set: None,
             panel_edges,
@@ -1524,32 +1534,69 @@ impl Workbench {
         self.preview_parse = None;
     }
 
-    /// An editor tab's context menu (D-230), at the right-click.
+    /// An editor tab's context menu (D-230, D-231), at the right-click:
+    /// IntelliJ's, with the rows OxIDE does.
     fn show_tab_menu(&mut self, tree: &mut WidgetTree, i: usize, pos: (f32, f32)) {
+        use oxide_ui::kit::widgets::{ContextMenu, MenuEntry, MenuRow};
         let Some(path) = self.editors.docs.get(i).map(|d| d.path.clone()) else {
             return;
         };
+        if let Some((menu, ..)) = self.tab_menu.take() {
+            tree.close_overlay(menu);
+        }
         let n = self.editors.docs.len();
-        let rows = TabMenu::ALL
-            .iter()
-            .filter(|(m, ..)| match m {
-                TabMenu::CloseOthers | TabMenu::CloseAll => n > 1 || *m == TabMenu::CloseAll,
-                TabMenu::CloseLeft => i > 0,
-                TabMenu::CloseRight => i + 1 < n,
-                _ => true,
-            })
-            .map(|&(m, title, keys)| {
-                let item = oxide_ui::kit::widgets::PopupItem {
-                    label: title.into(),
-                    detail: keys.into(),
-                    ..Default::default()
-                };
-                (item, (m, path.clone()))
-            })
-            .collect();
-        let anchor = oxide_render::Rect::new(pos.0, pos.1, 1.0, 1.0);
-        self.tab_menu
-            .show_items(tree, anchor, rows, None, oxide_ui::kit::Placement::Below);
+        let unmodified = self.editors.docs.iter().any(|d| {
+            tree.get_mut_quiet::<EditorView>(d.editor)
+                .is_some_and(|e| !e.buffer.is_modified())
+        });
+        let mut actions: Vec<TabMenu> = Vec::new();
+        let mut row = |title: &str, m: TabMenu| {
+            actions.push(m);
+            MenuRow::new(title, actions.len() - 1)
+        };
+        let mut entries: Vec<MenuEntry> = vec![
+            row("Close", TabMenu::Close).keys("⌘W").into(),
+            row("Close Other Tabs", TabMenu::CloseOthers)
+                .enabled(n > 1)
+                .into(),
+            row("Close All Tabs", TabMenu::CloseAll).into(),
+            row("Close Unmodified Tabs", TabMenu::CloseUnmodified)
+                .enabled(unmodified)
+                .into(),
+        ];
+        if i > 0 {
+            entries.push(row("Close Tabs to the Left", TabMenu::CloseLeft).into());
+        }
+        if i + 1 < n {
+            entries.push(row("Close Tabs to the Right", TabMenu::CloseRight).into());
+        }
+        let copy = vec![
+            row("Absolute Path", TabMenu::CopyAbsolutePath).into(),
+            row("Path From Project Root", TabMenu::CopyProjectPath).into(),
+            row("File Name", TabMenu::CopyFileName).into(),
+        ];
+        let split = [
+            row("Split Right", TabMenu::SplitRight).icon(oxide_ui::icons::split_right()),
+            row("Split and Move Right", TabMenu::SplitMoveRight),
+            row("Split Down", TabMenu::SplitDown).icon(oxide_ui::icons::split_down()),
+            row("Split and Move Down", TabMenu::SplitMoveDown),
+        ];
+        let open_in = vec![row(editors::FILE_MANAGER, TabMenu::Reveal).into()];
+        let history = vec![
+            row("Show History", TabMenu::LocalHistory).into(),
+            row("Revert to Revision…", TabMenu::LocalHistoryRevert).into(),
+        ];
+        entries.push(MenuEntry::Separator);
+        entries.push(MenuRow::submenu("Copy Path/Reference…", copy).into());
+        entries.push(MenuEntry::Separator);
+        entries.extend(split.into_iter().map(MenuEntry::from));
+        entries.push(MenuEntry::Separator);
+        entries.push(MenuRow::submenu("Open In", open_in).into());
+        entries.push(MenuEntry::Separator);
+        entries.push(MenuRow::submenu("Local History", history).into());
+        let chosen: Rc<std::cell::Cell<Option<usize>>> = Rc::default();
+        let menu = ContextMenu::show(tree, entries, pos, chosen.clone());
+        self.tab_menu = Some((menu, chosen, path, actions));
     }
 
     /// Do what was chosen in a tab's menu, to that tab's file in the
@@ -1564,6 +1611,12 @@ impl Workbench {
             TabMenu::Close => vec![i],
             TabMenu::CloseOthers => (0..n).filter(|&j| j != i).collect(),
             TabMenu::CloseAll => (0..n).collect(),
+            TabMenu::CloseUnmodified => (0..n)
+                .filter(|&j| {
+                    tree.get_mut_quiet::<EditorView>(self.editors.docs[j].editor)
+                        .is_some_and(|e| !e.buffer.is_modified())
+                })
+                .collect(),
             TabMenu::CloseLeft => (0..i).collect(),
             TabMenu::CloseRight => (i + 1..n).collect(),
             _ => Vec::new(),
@@ -1578,22 +1631,58 @@ impl Workbench {
             return;
         }
         match choice {
-            TabMenu::SplitRight | TabMenu::SplitDown => {
+            TabMenu::SplitRight
+            | TabMenu::SplitDown
+            | TabMenu::SplitMoveRight
+            | TabMenu::SplitMoveDown => {
                 self.editors.select(tree, i);
-                let action = if choice == TabMenu::SplitRight {
-                    actions::SPLIT_RIGHT
+                let right = matches!(choice, TabMenu::SplitRight | TabMenu::SplitMoveRight);
+                let direction = if right {
+                    FlexDirection::Row
                 } else {
-                    actions::SPLIT_DOWN
+                    FlexDirection::Column
                 };
-                self.perform_action_without_cx(tree, &action);
+                if !self.split_editor(tree, direction) {
+                    return;
+                }
+                // And Move: out of the group it was in (now the last of the
+                // others), which goes if that was its last tab.
+                if matches!(choice, TabMenu::SplitMoveRight | TabMenu::SplitMoveDown)
+                    && let Some(old) = self.other_groups.last_mut()
+                    && let Some(j) = old.position(path)
+                {
+                    old.close(tree, j);
+                    if old.docs.is_empty()
+                        && let Some(old) = self.other_groups.pop()
+                    {
+                        tree.remove(old.container);
+                        tree.set_needs_layout();
+                        let f = tree.frame(self.groups_box);
+                        tree.invalidate(f);
+                    }
+                }
             }
-            TabMenu::CopyPath => oxide_ui::clipboard::set(&path.display().to_string()),
-            TabMenu::CopyRelativePath => {
+            TabMenu::CopyAbsolutePath => oxide_ui::clipboard::set(&path.display().to_string()),
+            TabMenu::CopyProjectPath => {
                 let rel = path.strip_prefix(&self.root_dir).unwrap_or(path);
                 oxide_ui::clipboard::set(&rel.display().to_string());
             }
+            TabMenu::CopyFileName => {
+                if let Some(name) = path.file_name() {
+                    oxide_ui::clipboard::set(&name.to_string_lossy());
+                }
+            }
             TabMenu::Reveal => {
                 oxide_ui::reveal_in_file_manager(path);
+            }
+            TabMenu::LocalHistory | TabMenu::LocalHistoryRevert => {
+                self.editors.select(tree, i);
+                let action = if choice == TabMenu::LocalHistory {
+                    LOCAL_HISTORY
+                } else {
+                    LOCAL_HISTORY_REVERT
+                };
+                self.perform_action_without_cx(tree, &action);
             }
             _ => {}
         }
@@ -5706,8 +5795,19 @@ impl WindowDelegate for Workbench {
             }
             break;
         }
-        if let Some((choice, path)) = self.tab_menu.chosen(tree) {
-            self.run_tab_menu(tree, choice, &path);
+        if let Some((menu, chosen, path, actions)) = self.tab_menu.take() {
+            match chosen.get() {
+                Some(id) => {
+                    tree.close_overlay(menu);
+                    if let Some(&choice) = actions.get(id) {
+                        self.run_tab_menu(tree, choice, &path);
+                    }
+                }
+                None if tree.is_overlay(menu) => {
+                    self.tab_menu = Some((menu, chosen, path, actions));
+                }
+                None => {}
+            }
         }
         // `OXIDE_TRACE_STALLS`: name any step that's slow.
         let mut step = Step::new();

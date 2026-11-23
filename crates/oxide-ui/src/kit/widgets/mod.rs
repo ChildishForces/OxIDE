@@ -1,6 +1,7 @@
 //! Standard widgets.
 
 mod basic;
+pub mod context_menu;
 mod dialog;
 pub mod doc_popup;
 pub mod expansion;
@@ -21,6 +22,7 @@ mod toggle;
 
 mod tooltip;
 pub use basic::{Button, Callback, Label, Panel, ui_style};
+pub use context_menu::{ContextMenu, MenuEntry, MenuRow};
 pub use dialog::Dialog;
 pub use doc_popup::{CodeStyler, DocPopup, DocRow, DocRowKind, render_rows};
 pub use expansion::{Expansion, ExpansionView};

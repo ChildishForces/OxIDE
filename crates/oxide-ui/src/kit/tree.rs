@@ -35,6 +35,9 @@ struct Overlay {
     /// Internal layout node the overlay widget sits in, so leaf overlays
     /// get their intrinsic size (taffy lays out a childless *root* at 0×0).
     host: taffy::NodeId,
+    /// The overlay that opened it (a submenu's menu, D-231): a click in it
+    /// doesn't dismiss the owner, and closing the owner closes it.
+    owner: Option<WidgetId>,
 }
 
 struct Slot {
@@ -536,9 +539,26 @@ impl WidgetTree {
             anchor,
             options,
             host,
+            owner: None,
         });
         self.needs_layout = true;
         self.a11y_dirty = true;
+        id
+    }
+
+    /// An overlay opened by another (a submenu, D-231): clicking in it
+    /// doesn't dismiss `owner`, and closing `owner` closes it.
+    pub fn show_overlay_from(
+        &mut self,
+        owner: WidgetId,
+        widget: impl Widget,
+        anchor: Rect,
+        options: OverlayOptions,
+    ) -> WidgetId {
+        let id = self.show_overlay(widget, anchor, options);
+        if let Some(o) = self.overlays.iter_mut().find(|o| o.id == id) {
+            o.owner = Some(owner);
+        }
         id
     }
 
@@ -553,6 +573,16 @@ impl WidgetTree {
     }
 
     pub fn close_overlay(&mut self, id: WidgetId) {
+        // Its submenus first (D-231).
+        let owned: Vec<WidgetId> = self
+            .overlays
+            .iter()
+            .filter(|o| o.owner == Some(id))
+            .map(|o| o.id)
+            .collect();
+        for o in owned {
+            self.close_overlay(o);
+        }
         if self.is_overlay(id) {
             self.remove(id);
         }
@@ -1198,10 +1228,22 @@ impl WidgetTree {
         // Clicking outside a dismissable overlay closes it (and the click
         // still goes to whatever is underneath, as in IntelliJ).
         let hit_overlay = self.hit_test(pos).and_then(|h| self.overlay_of(h));
+        // The overlay clicked and the ones that opened it (a submenu's
+        // menus, D-231) stay.
+        let mut keep = Vec::new();
+        let mut cur = hit_overlay;
+        while let Some(id) = cur {
+            keep.push(id);
+            cur = self
+                .overlays
+                .iter()
+                .find(|o| o.id == id)
+                .and_then(|o| o.owner);
+        }
         let dismiss: Vec<WidgetId> = self
             .overlays
             .iter()
-            .filter(|o| o.options.dismiss_on_outside_click && Some(o.id) != hit_overlay)
+            .filter(|o| o.options.dismiss_on_outside_click && !keep.contains(&o.id))
             .map(|o| o.id)
             .collect();
         for id in dismiss {

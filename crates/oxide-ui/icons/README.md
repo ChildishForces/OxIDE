@@ -34,3 +34,5 @@ filled Rerun and Stop buttons while a configuration runs.
 `docRead.svg` and `docEdit.svg` (lines of text and a pencil, the gutter's toggle for rendered doc comments, D-215) are OxIDE's own, drawn in the same style; not from IntelliJ.
 
 `toolWindowStructure.svg` (the Structure tool window's stripe icon, D-218) is OxIDE's own too.
+
+`splitRight.svg` and `splitDown.svg` (a box split by a line, the tab menu's Split Right and Split Down, D-231) are OxIDE's own, in the same style.
