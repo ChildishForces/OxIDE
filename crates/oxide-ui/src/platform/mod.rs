@@ -41,6 +41,20 @@ pub fn reveal_in_file_manager(path: &std::path::Path) -> bool {
     r.is_ok()
 }
 
+/// Move a file or folder to the Trash (D-244); false if it couldn't be
+/// (or this platform's isn't supported yet: nothing is deleted outright).
+pub fn move_to_trash(path: &std::path::Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        macos::trash(path)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        false
+    }
+}
+
 /// The local time zone's offset from UTC now, in seconds (for showing
 /// times, D-219). UTC where the platform isn't asked yet.
 pub fn local_utc_offset() -> i32 {

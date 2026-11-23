@@ -110,6 +110,8 @@ pub struct Terminal {
     was_shown: bool,
     /// Asked for (⌘T, a click on +).
     new_requested: bool,
+    /// The next new session's folder (Open in Terminal, D-244).
+    new_in: Option<std::path::PathBuf>,
     /// Opens files (the terminal's file links), once the tool window's
     /// content is built.
     handle: Rc<RefCell<Option<crate::WorkbenchHandle>>>,
@@ -221,6 +223,13 @@ impl Terminal {
             .is_some_and(|(_, deck)| tree.is_descendant_or_self(id, deck))
     }
 
+    /// A new session in `dir` on the next `sync` (Open in Terminal,
+    /// D-244).
+    pub fn request_new_in(&mut self, dir: std::path::PathBuf) {
+        self.new_requested = true;
+        self.new_in = Some(dir);
+    }
+
     /// ⌘T: a new session on the next `sync`.
     pub fn request_new(&mut self) {
         self.new_requested = true;
@@ -256,7 +265,8 @@ impl Terminal {
             && (std::mem::take(&mut self.new_requested) || (opened && self.sessions.is_empty()))
         {
             let w = w.clone();
-            match Session::spawn(cwd, Arc::new(move || w.wake())) {
+            let dir = self.new_in.take();
+            match Session::spawn(dir.as_deref().unwrap_or(cwd), Arc::new(move || w.wake())) {
                 Ok(s) => {
                     // File links open in the editor (1-based positions).
                     let h = self.handle.borrow().clone();

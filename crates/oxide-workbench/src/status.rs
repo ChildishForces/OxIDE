@@ -403,6 +403,24 @@ impl GoToLine {
         self.open = Some((popup, field, done));
     }
 
+    /// [`show_titled`](Self::show_titled) with `text` already in the
+    /// field (a file's name to rename, D-244).
+    pub fn show_titled_with(
+        &mut self,
+        tree: &mut WidgetTree,
+        anchor: Rect,
+        title: &str,
+        hint: &str,
+        text: &str,
+    ) {
+        self.show_titled(tree, anchor, title, hint);
+        if let Some((_, field, _)) = &self.open
+            && let Some(f) = tree.get_mut::<TextField>(*field)
+        {
+            f.set_text(text);
+        }
+    }
+
     #[cfg(test)]
     pub fn is_open(&self) -> bool {
         self.open.is_some()

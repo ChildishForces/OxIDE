@@ -234,6 +234,14 @@ pub fn set_presents_with_transaction(surface: &wgpu::Surface<'_>, on: bool) {
 }
 
 /// The local time zone's offset from UTC now, in seconds.
+/// Move `path` to the Trash (D-244), as Finder would.
+pub(super) fn trash(path: &std::path::Path) -> bool {
+    use objc2_foundation::{NSFileManager, NSString, NSURL};
+    let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+    let fm = NSFileManager::defaultManager();
+    fm.trashItemAtURL_resultingItemURL_error(&url, None).is_ok()
+}
+
 pub(super) fn utc_offset() -> i32 {
     objc2_foundation::NSTimeZone::localTimeZone().secondsFromGMT() as i32
 }

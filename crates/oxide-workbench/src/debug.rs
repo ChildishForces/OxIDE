@@ -1063,8 +1063,7 @@ pub enum EmptyLink {
 }
 
 /// The empty state's lines and links (D-239), as IntelliJ's: how to start
-/// debugging. (IntelliJ's "Select "Debug…" in the editor context menu" is
-/// left out until the editor has one.)
+/// debugging (the editor's context menu since D-244).
 fn empty_state(tree: &mut WidgetTree, links: &Rc<RefCell<Vec<EmptyLink>>>) -> WidgetId {
     use oxide_ui::kit::widgets::{Label, Link};
     let muted = theme::UI_TEXT_SECONDARY;
@@ -1093,6 +1092,10 @@ fn empty_state(tree: &mut WidgetTree, links: &Rc<RefCell<Vec<EmptyLink>>>) -> Wi
     tree.add_child(
         column,
         Label::new("— Click the Run icon in the editor gutter").color(muted),
+    );
+    tree.add_child(
+        column,
+        Label::new("— Select \"Debug\" in the editor context menu").color(muted),
     );
     let launch = row(tree);
     tree.add_child(launch, Label::new("— Launch a ").color(muted));

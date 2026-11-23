@@ -45,6 +45,11 @@ fn project_tool_window(
         controls: oxide_workbench::Controls {
             custom: vec![
                 oxide_workbench::ToolControl {
+                    icon: oxide_ui::icons::general_add().clone(),
+                    title: "New…".into(),
+                    action: oxide_workbench::workbench_actions::PROJECT_NEW,
+                },
+                oxide_workbench::ToolControl {
                     icon: oxide_ui::icons::locate().clone(),
                     title: "Select Opened File".into(),
                     action: oxide_workbench::workbench_actions::SELECT_OPENED_FILE,
@@ -75,6 +80,7 @@ fn project_tool_window(
             let files = FileTree::scan_with(&root, &excluded)
                 .unwrap_or_else(|_| FileTree::scan(&root).expect("scan"));
             let handle = wb.clone();
+            let menus = wb.clone();
             // Profiles' file icons first (D-112), then the generic ones.
             tree.add(
                 TreeView::new(files)
@@ -84,7 +90,8 @@ fn project_tool_window(
                             .then(|| language::file_icon(&icons, name))
                             .flatten()
                     })
-                    .on_open(move |_, path| handle.open(path)),
+                    .on_open(move |_, path| handle.open(path))
+                    .on_menu(move |_, path, at| menus.project_menu(path, at)),
             )
         }),
     }

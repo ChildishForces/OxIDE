@@ -276,6 +276,9 @@ pub struct EditorView {
     /// yet taken by the owner.
     markers: Vec<(usize, oxide_render::Icon)>,
     marker_clicks: Vec<usize>,
+    /// A right-click in the text, for the owner's context menu (D-244):
+    /// where (window px).
+    context_menu: Option<(f32, f32)>,
     /// Lines changed against version control (D-152), and the ones
     /// clicked (by index) for the owner.
     changes: Vec<ChangeMarker>,
@@ -1547,6 +1550,7 @@ impl EditorView {
             scopes: None,
             markers: Vec::new(),
             marker_clicks: Vec::new(),
+            context_menu: None,
             changes: Vec::new(),
             change_clicks: Vec::new(),
             line_bgs: Vec::new(),
@@ -2042,6 +2046,12 @@ impl EditorView {
         }
         let row = ((pos.1 - self.bounds.y + self.scroll_y) / self.line_h).max(0.0) as usize;
         Some(self.line_of_row(row)).filter(|&l| l < self.buffer.line_count())
+    }
+
+    /// A right-click in the text since the last call: where (window px),
+    /// for the context menu (D-244).
+    pub fn take_context_menu(&mut self) -> Option<(f32, f32)> {
+        self.context_menu.take()
     }
 
     /// The annotated lines clicked since the last call.
@@ -4594,6 +4604,24 @@ impl Widget for EditorView {
                 self.scroll_y = self.snap(to.clamp(0.0, self.max_scroll_y()));
                 true
             }
+            // A right-click in the text: the caret there (unless it's in
+            // the selection, which the menu then acts on), and the
+            // owner's context menu (D-244).
+            Event::MouseDown {
+                pos,
+                button: winit::event::MouseButton::Right,
+                ..
+            } if contains(&self.text_rect(), *pos) => {
+                let at = self.hit(pos.0, pos.1, cx.scale());
+                let sel = self.buffer.selected_range();
+                if !(sel.start < sel.end && sel.contains(&at)) {
+                    self.buffer.set_caret(at, false);
+                }
+                self.dragging = false;
+                self.context_menu = Some(*pos);
+                self.invalidate_changes(cx, &before, edited_line);
+                true
+            }
             Event::MouseDown {
                 pos, click_count, ..
             } => {
@@ -5371,6 +5399,39 @@ mod tests {
         assert_eq!(fade(&mut tree), 0.0);
         let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
         assert!(e.dot_fades.is_empty(), "forgotten once gone");
+    }
+
+    /// A right-click in the text (D-244): the caret moves there, unless
+    /// it's inside the selection (which the menu then acts on); the owner
+    /// gets where, once.
+    #[test]
+    fn a_right_click_asks_for_the_context_menu() {
+        let (mut tree, id) = in_tree("hello world\nsecond line\n");
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((800.0, 600.0), 1.0, &mut text);
+        let mut scene = oxide_render::Scene::new(1.0);
+        tree.paint(&mut scene, &mut text);
+        let at = |tree: &mut oxide_ui::kit::WidgetTree, line: usize, col: usize| {
+            let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+            let r = e.char_rect(e.buffer.line_col_to_char(line, col));
+            (r.x + 1.0, r.y + r.h / 2.0)
+        };
+        let p = at(&mut tree, 1, 3);
+        tree.mouse_down(p, winit::event::MouseButton::Right, 1);
+        tree.mouse_up(p, winit::event::MouseButton::Right);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(e.buffer.char_to_line_col(e.buffer.caret()), (1, 3));
+        assert_eq!(e.take_context_menu(), Some(p));
+        assert_eq!(e.take_context_menu(), None, "once");
+        // Inside a selection: it stays.
+        e.buffer.set_caret(0, false);
+        e.buffer.set_caret(5, true);
+        let p = at(&mut tree, 0, 2);
+        tree.mouse_down(p, winit::event::MouseButton::Right, 1);
+        tree.mouse_up(p, winit::event::MouseButton::Right);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(e.buffer.selected_range(), 0..5);
+        assert!(e.take_context_menu().is_some());
     }
 
     /// Every row red: styles standing in for a finished parse.

@@ -281,6 +281,8 @@ pub struct TreeView {
     /// Open any node by its id instead (a symbol tree, D-218): Enter or a
     /// double-click opens nodes with children too.
     on_open_node: Option<OpenNodeCallback>,
+    /// A right-click on a row: its menu (D-244).
+    on_menu: Option<MenuCallback>,
     /// An icon per node, before `icon_for` (symbols by kind).
     node_icons: Vec<Option<oxide_render::Icon>>,
     /// Icons by name (Language Profiles add theirs); folders and generic
@@ -352,6 +354,10 @@ pub type OpenCallback = Box<dyn FnMut(&mut EventCx, PathBuf)>;
 /// Called with the node opened (a symbol tree, D-218).
 pub type OpenNodeCallback = Box<dyn FnMut(&mut EventCx, u32)>;
 
+/// Called on a right-click with the row's file (absolute) and where
+/// (window px; D-244).
+pub type MenuCallback = Box<dyn FnMut(&mut EventCx, PathBuf, (f32, f32))>;
+
 /// What the view looked like, to work out what an event changed.
 #[derive(Clone, PartialEq)]
 struct ViewState {
@@ -396,6 +402,7 @@ impl TreeView {
             on_open: None,
             pending_open: None,
             on_open_node: None,
+            on_menu: None,
             node_icons: Vec::new(),
             icon_for: None,
             root_path: String::new(),
@@ -464,6 +471,13 @@ impl TreeView {
     /// Open files with Enter or a double-click: `f` gets the absolute path.
     pub fn on_open(mut self, f: impl FnMut(&mut EventCx, PathBuf) + 'static) -> Self {
         self.on_open = Some(Box::new(f));
+        self
+    }
+
+    /// A right-click on a row selects it and calls `f` with its file and
+    /// where (D-244): its context menu.
+    pub fn on_menu(mut self, f: impl FnMut(&mut EventCx, PathBuf, (f32, f32)) + 'static) -> Self {
+        self.on_menu = Some(Box::new(f));
         self
     }
 
@@ -1533,6 +1547,22 @@ impl Widget for TreeView {
                 }
                 true
             }
+            // A right-click: the row selected, its menu (D-244).
+            Event::MouseDown {
+                pos,
+                button: winit::event::MouseButton::Right,
+                ..
+            } if self.on_menu.is_some() => {
+                let Some(row) = self.row_at(pos.0, pos.1) else {
+                    return true;
+                };
+                self.select(row);
+                let path = self.tree.root.join(self.tree.path(self.rows[row]));
+                if let Some(f) = &mut self.on_menu {
+                    f(cx, path, *pos);
+                }
+                true
+            }
             Event::MouseDown {
                 pos, click_count, ..
             } => {
@@ -2099,6 +2129,30 @@ mod tests {
         }
         assert_eq!(t.find(&t.root.join("nope")), None);
         assert_eq!(t.find(Path::new("/elsewhere/x")), None);
+    }
+
+    /// A right-click selects the row and asks for its menu with its file
+    /// (D-244).
+    #[test]
+    fn a_right_click_asks_for_the_rows_menu() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let a = asked.clone();
+        let view = sample().on_menu(move |_, path, at| a.borrow_mut().push((path, at)));
+        let root = view.tree.root.clone();
+        let want = root.join(view.tree.path(view.rows[2]));
+        let mut tree = crate::kit::WidgetTree::new();
+        let id = tree.add(view);
+        tree.set_root(id);
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((300.0, 300.0), 1.0, &mut text);
+        let mut scene = oxide_render::Scene::new(1.0);
+        tree.paint(&mut scene, &mut text);
+        let p = (40.0, 2.5 * row_height());
+        tree.mouse_down(p, winit::event::MouseButton::Right, 1);
+        assert_eq!(*asked.borrow(), [(want, p)]);
+        assert_eq!(tree.get_mut_quiet::<TreeView>(id).unwrap().selected, 2);
     }
 
     #[test]

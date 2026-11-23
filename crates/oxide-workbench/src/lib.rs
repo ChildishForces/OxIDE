@@ -105,6 +105,9 @@ pub mod workbench_actions {
     pub const HIDE_ACTIVE_TOOL_WINDOW: Action = Action::new("toolwindow.hideActive");
     /// The Project tree: select the active editor's file (D-241).
     pub const SELECT_OPENED_FILE: Action = Action::new("project.selectOpenedFile");
+    /// The Project header's New (+): a file or folder in the selected
+    /// folder (D-244).
+    pub const PROJECT_NEW: Action = Action::new("project.new");
     /// View ▸ Minimap: show or hide the editors' minimap (D-147).
     pub const TOGGLE_MINIMAP: Action = Action::new("editor.toggleMinimap");
     /// View › Appearance › Compact Mode (D-188).
@@ -310,6 +313,38 @@ type FindRerun = (
     std::sync::mpsc::Receiver<Vec<usages::Usage>>,
 );
 
+/// What a context menu's row does (D-244): an action (the editor's menu,
+/// through the focused editor then the workbench), or a file operation.
+#[derive(Clone, Debug, PartialEq)]
+enum CtxAct {
+    Action(Action),
+    NewFile(PathBuf),
+    NewDir(PathBuf),
+    Rename(PathBuf),
+    Delete(PathBuf),
+    CopyAbsolute(PathBuf),
+    CopyRelative(PathBuf),
+    CopyName(PathBuf),
+    Reveal(PathBuf),
+    Terminal(PathBuf),
+}
+
+/// A name being asked for (D-244): a new file or folder in a folder, or
+/// a file's new name.
+#[derive(Clone, Debug, PartialEq)]
+enum FilePrompt {
+    NewFile(PathBuf),
+    NewDir(PathBuf),
+    Rename(PathBuf),
+}
+
+/// An open context menu: its overlay, the row chosen, what each row does.
+type OpenCtxMenu = (WidgetId, Rc<std::cell::Cell<Option<usize>>>, Vec<CtxAct>);
+/// Delete's confirmation (D-244): its dialog, the button chosen, the file.
+type DeleteConfirm = (WidgetId, Rc<std::cell::Cell<Option<usize>>>, PathBuf);
+/// Right-clicks in the project tree (D-244): the file and where.
+type MenuQueue = Rc<RefCell<Vec<(PathBuf, (f32, f32))>>>;
+
 /// What a tool window's Options menu does (D-241).
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum ToolMenuAct {
@@ -343,11 +378,19 @@ type Goto = (PathBuf, (u32, u32));
 #[derive(Clone, Default)]
 pub struct WorkbenchHandle {
     open_queue: Rc<RefCell<Vec<PathBuf>>>,
+    /// Right-clicks on the project tree's files: their menus (D-244).
+    menu_queue: MenuQueue,
     /// Files to open at a position, navigating.
     goto_queue: Rc<RefCell<Vec<Goto>>>,
 }
 
 impl WorkbenchHandle {
+    /// A file's (or folder's) context menu at `at` (window px), as the
+    /// project tree's right-click (D-244).
+    pub fn project_menu(&self, path: PathBuf, at: (f32, f32)) {
+        self.menu_queue.borrow_mut().push((path, at));
+    }
+
     /// Open a file in the editor area (on the next frame).
     pub fn open(&self, path: PathBuf) {
         self.open_queue.borrow_mut().push(path);
@@ -501,6 +544,13 @@ pub struct Workbench {
     stripe_spacer: WidgetId,
     /// Tool windows moved from where they start, by id (remembered).
     moved: std::collections::BTreeMap<String, Anchor>,
+    /// The project tree's and the editor's context menus (D-244), the name
+    /// being asked for, and a deletion being confirmed (its dialog, the
+    /// choice, the file).
+    ctx_menu: Option<OpenCtxMenu>,
+    file_prompt: status::GoToLine,
+    file_prompt_for: Option<FilePrompt>,
+    delete_confirm: Option<DeleteConfirm>,
     /// Tool windows whose header lies over their tree (D-223): the header
     /// and the tree; blurred edges or a hairline (the setting, D-227).
     panel_edges: Vec<(WidgetId, WidgetId)>,
@@ -1212,6 +1262,10 @@ impl Workbench {
             stripe_separator,
             stripe_spacer,
             moved: std::collections::BTreeMap::new(),
+            ctx_menu: None,
+            file_prompt: status::GoToLine::default(),
+            file_prompt_for: None,
+            delete_confirm: None,
             terminal,
             run,
             git,
@@ -1966,6 +2020,473 @@ impl Workbench {
             let f = tree.frame(id);
             tree.invalidate(f);
         }
+    }
+
+    /// Context menus (D-244): the project tree's right-clicks (through
+    /// the handle) and the editors' open theirs; a row chosen is done; a
+    /// name asked for or a deletion confirmed is acted on.
+    fn run_context_menus(&mut self, tree: &mut WidgetTree) {
+        let requests: Vec<(PathBuf, (f32, f32))> =
+            self.handle.menu_queue.borrow_mut().drain(..).collect();
+        if let Some((path, at)) = requests.into_iter().last() {
+            self.show_project_menu(tree, &path, at);
+        }
+        for (editor, path) in self.all_docs() {
+            let at = tree
+                .get_mut_quiet::<EditorView>(editor)
+                .and_then(|e| e.take_context_menu());
+            if let Some(at) = at {
+                self.show_editor_menu(tree, &path, at);
+            }
+        }
+        if let Some((menu, chosen, acts)) = self.ctx_menu.take() {
+            match chosen.get() {
+                Some(id) => {
+                    tree.close_overlay(menu);
+                    if let Some(act) = acts.get(id).cloned() {
+                        self.run_ctx_act(tree, act);
+                    }
+                }
+                None if tree.is_overlay(menu) => self.ctx_menu = Some((menu, chosen, acts)),
+                None => {}
+            }
+        }
+        if let Some(name) = self.file_prompt.take_text(tree)
+            && let Some(what) = self.file_prompt_for.take()
+        {
+            self.run_file_prompt(tree, what, name.trim());
+        }
+        if let Some((dialog, choice, path)) = self.delete_confirm.take() {
+            match choice.get() {
+                Some(c) => {
+                    tree.close_overlay(dialog);
+                    if c == 0 {
+                        self.delete_path(tree, &path);
+                    }
+                }
+                None if tree.is_overlay(dialog) => {
+                    self.delete_confirm = Some((dialog, choice, path));
+                }
+                None => {}
+            }
+        }
+    }
+
+    /// Show a context menu at `at`, rows doing `acts` (by their ids).
+    fn show_ctx_menu(
+        &mut self,
+        tree: &mut WidgetTree,
+        entries: Vec<oxide_ui::kit::widgets::MenuEntry>,
+        acts: Vec<CtxAct>,
+        at: (f32, f32),
+    ) {
+        if let Some((m, ..)) = self.ctx_menu.take() {
+            tree.close_overlay(m);
+        }
+        let chosen: Rc<std::cell::Cell<Option<usize>>> = Rc::default();
+        let menu = oxide_ui::kit::widgets::ContextMenu::show(tree, entries, at, chosen.clone());
+        self.ctx_menu = Some((menu, chosen, acts));
+    }
+
+    /// Copy Path/Reference ▸ for a file (as the tab menu's, D-231).
+    fn copy_path_rows(path: &Path, acts: &mut Vec<CtxAct>) -> oxide_ui::kit::widgets::MenuEntry {
+        use oxide_ui::kit::widgets::MenuRow;
+        let mut row = |title: &str, act: CtxAct| {
+            acts.push(act);
+            MenuRow::new(title, acts.len() - 1)
+        };
+        let rows = vec![
+            row("Absolute Path", CtxAct::CopyAbsolute(path.to_path_buf())).into(),
+            row(
+                "Path From Project Root",
+                CtxAct::CopyRelative(path.to_path_buf()),
+            )
+            .into(),
+            row("File Name", CtxAct::CopyName(path.to_path_buf())).into(),
+        ];
+        MenuRow::submenu("Copy Path/Reference…", rows).into()
+    }
+
+    /// Open In ▸ Finder and Terminal, for a file or folder.
+    fn open_in_rows(path: &Path, acts: &mut Vec<CtxAct>) -> oxide_ui::kit::widgets::MenuEntry {
+        use oxide_ui::kit::widgets::MenuRow;
+        let dir = if path.is_dir() {
+            path.to_path_buf()
+        } else {
+            path.parent()
+                .map_or_else(|| path.to_path_buf(), Path::to_path_buf)
+        };
+        let mut row = |title: &str, act: CtxAct| {
+            acts.push(act);
+            MenuRow::new(title, acts.len() - 1)
+        };
+        let rows = vec![
+            row(editors::FILE_MANAGER, CtxAct::Reveal(path.to_path_buf())).into(),
+            row("Terminal", CtxAct::Terminal(dir)).into(),
+        ];
+        MenuRow::submenu("Open In", rows).into()
+    }
+
+    /// The project tree's menu for a file or folder (D-244), IntelliJ's
+    /// with what OxIDE does: New ▸, Copy Path/Reference…, Rename…,
+    /// Delete…, Open In ▸.
+    fn show_project_menu(&mut self, tree: &mut WidgetTree, path: &Path, at: (f32, f32)) {
+        use oxide_ui::kit::widgets::{MenuEntry, MenuRow};
+        let dir = if path.is_dir() {
+            path.to_path_buf()
+        } else {
+            path.parent()
+                .map_or_else(|| self.root_dir.clone(), Path::to_path_buf)
+        };
+        let is_root = path == self.root_dir;
+        let mut acts: Vec<CtxAct> = Vec::new();
+        let mut entries: Vec<MenuEntry> = Vec::new();
+        {
+            let mut row = |title: &str, act: CtxAct| {
+                acts.push(act);
+                MenuRow::new(title, acts.len() - 1)
+            };
+            let new = vec![
+                row("File", CtxAct::NewFile(dir.clone())).into(),
+                row("Directory", CtxAct::NewDir(dir.clone())).into(),
+            ];
+            entries.push(MenuRow::submenu("New", new).into());
+        }
+        entries.push(MenuEntry::Separator);
+        entries.push(Self::copy_path_rows(path, &mut acts));
+        if !is_root {
+            entries.push(MenuEntry::Separator);
+            acts.push(CtxAct::Rename(path.to_path_buf()));
+            entries.push(MenuRow::new("Rename…", acts.len() - 1).keys("⇧F6").into());
+            acts.push(CtxAct::Delete(path.to_path_buf()));
+            entries.push(MenuRow::new("Delete…", acts.len() - 1).keys("⌫").into());
+        }
+        entries.push(MenuEntry::Separator);
+        entries.push(Self::open_in_rows(path, &mut acts));
+        self.show_ctx_menu(tree, entries, acts, at);
+    }
+
+    /// The Project header's New (+, D-244): a file or folder in the
+    /// selected folder (or the selected file's), under the header.
+    fn show_project_new(&mut self, tree: &mut WidgetTree) -> bool {
+        use oxide_ui::kit::widgets::MenuRow;
+        let mut dir = self.root_dir.clone();
+        let mut stack: Vec<WidgetId> = self
+            .areas
+            .iter()
+            .flat_map(|a| a.windows.iter().map(|w| w.1))
+            .collect();
+        let mut at = (0.0, 0.0);
+        while let Some(id) = stack.pop() {
+            if let Some(v) = tree.get_mut_quiet::<oxide_ui::tree::TreeView>(id)
+                && v.tree.root == self.root_dir
+            {
+                let p = v.tree.root.join(v.tree.path(v.selected_node()));
+                dir = if p.is_dir() {
+                    p
+                } else {
+                    p.parent().map_or(dir, Path::to_path_buf)
+                };
+                let f = tree.frame(id);
+                at = (f.x + 8.0, f.y);
+                break;
+            }
+            stack.extend(tree.children(id).iter().copied());
+        }
+        let acts = vec![CtxAct::NewFile(dir.clone()), CtxAct::NewDir(dir)];
+        let entries = vec![
+            MenuRow::new("File", 0).into(),
+            MenuRow::new("Directory", 1).into(),
+        ];
+        self.show_ctx_menu(tree, entries, acts, at);
+        true
+    }
+
+    /// The editor's menu (D-244), IntelliJ's with what OxIDE does; rows
+    /// greyed when their action doesn't apply here.
+    fn show_editor_menu(&mut self, tree: &mut WidgetTree, path: &Path, at: (f32, f32)) {
+        use oxide_ui::kit::actions as a;
+        use oxide_ui::kit::widgets::{MenuEntry, MenuRow};
+        let mut acts: Vec<CtxAct> = Vec::new();
+        let enabled = |tree: &WidgetTree, wb: &Self, act: &Action| {
+            tree.validate_action(act).is_some()
+                || oxide_ui::kit::WindowDelegate::validate_action(wb, act)
+        };
+        let mut row = |tree: &WidgetTree, wb: &Self, title: &str, keys: &str, act: Action| {
+            let on = enabled(tree, wb, &act);
+            acts.push(CtxAct::Action(act));
+            MenuRow::new(title, acts.len() - 1).keys(keys).enabled(on)
+        };
+        let (tr, wb) = (&*tree, &*self);
+        let mut entries: Vec<MenuEntry> = vec![
+            row(
+                tr,
+                wb,
+                "Show Context Actions",
+                "⌥⏎",
+                a::SHOW_INTENTION_ACTIONS,
+            )
+            .into(),
+            MenuEntry::Separator,
+            row(tr, wb, "Cut", "⌘X", a::CUT).into(),
+            row(tr, wb, "Copy", "⌘C", a::COPY).into(),
+            row(tr, wb, "Paste", "⌘V", a::PASTE).into(),
+            MenuEntry::Separator,
+            row(tr, wb, "Find Usages", "⌥F7", a::FIND_USAGES).into(),
+        ];
+        let refactor = vec![row(tr, wb, "Rename…", "⇧F6", a::RENAME).into()];
+        entries.push(MenuRow::submenu("Refactor", refactor).into());
+        let folding = vec![
+            row(tr, wb, "Expand", "⌘+", a::EXPAND_REGION).into(),
+            row(tr, wb, "Collapse", "⌘-", a::COLLAPSE_REGION).into(),
+            row(tr, wb, "Expand All", "⇧⌘+", a::EXPAND_ALL_REGIONS).into(),
+            row(tr, wb, "Collapse All", "⇧⌘-", a::COLLAPSE_ALL_REGIONS).into(),
+        ];
+        entries.push(MenuRow::submenu("Folding", folding).into());
+        let goto = vec![
+            row(tr, wb, "Declaration or Usages", "⌘B", a::GOTO_DECLARATION).into(),
+            row(tr, wb, "Implementation(s)", "⌥⌘B", a::GOTO_IMPLEMENTATION).into(),
+            row(tr, wb, "Type Declaration", "⇧⌘B", a::GOTO_TYPE_DECLARATION).into(),
+        ];
+        entries.push(MenuRow::submenu("Go To", goto).into());
+        let marker = self.context_marker(tree);
+        let tr = &*tree;
+        if let Some(m) = marker {
+            let name = &m.name;
+            entries.push(MenuEntry::Separator);
+            entries.push(row(tr, wb, &format!("Run '{name}'"), "⌃⇧R", run::RUN_CONTEXT).into());
+            // Only kinds a debugger runs, as in the gutter's menu.
+            if self
+                .run_configs
+                .kind(&m.kind)
+                .is_some_and(|t| t.debug.is_some())
+            {
+                entries.push(
+                    row(
+                        tr,
+                        wb,
+                        &format!("Debug '{name}'"),
+                        "⌃⇧D",
+                        debug::DEBUG_CONTEXT,
+                    )
+                    .into(),
+                );
+            }
+        }
+        entries.push(MenuEntry::Separator);
+        entries.push(row(tr, wb, "Reformat Code", "⌥⌘L", a::REFORMAT_CODE).into());
+        entries.push(MenuEntry::Separator);
+        let history = vec![
+            row(tr, wb, "Show History", "", LOCAL_HISTORY).into(),
+            row(tr, wb, "Revert to Revision…", "", LOCAL_HISTORY_REVERT).into(),
+        ];
+        let git = vec![row(tr, wb, "Annotate with Git Blame", "", GIT_ANNOTATE).into()];
+        entries.push(Self::copy_path_rows(path, &mut acts));
+        entries.push(Self::open_in_rows(path, &mut acts));
+        entries.push(MenuEntry::Separator);
+        entries.push(MenuRow::submenu("Local History", history).into());
+        entries.push(MenuRow::submenu("Git", git).into());
+        self.show_ctx_menu(tree, entries, acts, at);
+    }
+
+    /// Do a context menu row (D-244).
+    fn run_ctx_act(&mut self, tree: &mut WidgetTree, act: CtxAct) {
+        let anchor = || {
+            let f = tree.frame(self.editors.container);
+            oxide_render::Rect::new(f.x + f.w / 2.0 - 130.0, f.y + 8.0, 1.0, 1.0)
+        };
+        match act {
+            CtxAct::Action(a) => {
+                if tree.perform_action(&a).is_none() {
+                    self.perform_action_without_cx(tree, &a);
+                }
+            }
+            CtxAct::NewFile(dir) => {
+                let at = anchor();
+                self.file_prompt
+                    .show_titled(tree, at, "New File", "Name (a/b.rs for folders too)");
+                self.file_prompt_for = Some(FilePrompt::NewFile(dir));
+            }
+            CtxAct::NewDir(dir) => {
+                let at = anchor();
+                self.file_prompt
+                    .show_titled(tree, at, "New Directory", "Name (a/b for nested)");
+                self.file_prompt_for = Some(FilePrompt::NewDir(dir));
+            }
+            CtxAct::Rename(path) => {
+                let at = anchor();
+                let name = path
+                    .file_name()
+                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                let title = if path.is_dir() {
+                    "Rename Directory"
+                } else {
+                    "Rename File"
+                };
+                self.file_prompt
+                    .show_titled_with(tree, at, title, "New name", &name);
+                self.file_prompt_for = Some(FilePrompt::Rename(path));
+            }
+            CtxAct::Delete(path) => {
+                let name = path
+                    .file_name()
+                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                let what = if path.is_dir() {
+                    format!("Move the folder \"{name}\" and everything in it to the Trash?")
+                } else {
+                    format!("Move \"{name}\" to the Trash?")
+                };
+                let (dialog, choice) = oxide_ui::kit::widgets::Dialog::show(
+                    tree,
+                    "Delete",
+                    &[what.as_str()],
+                    &["Delete", "Cancel"],
+                    0,
+                    1,
+                );
+                self.delete_confirm = Some((dialog, choice, path));
+            }
+            CtxAct::CopyAbsolute(p) => oxide_ui::clipboard::set(&p.display().to_string()),
+            CtxAct::CopyRelative(p) => {
+                let rel = p.strip_prefix(&self.root_dir).unwrap_or(&p);
+                oxide_ui::clipboard::set(&rel.display().to_string());
+            }
+            CtxAct::CopyName(p) => {
+                if let Some(n) = p.file_name() {
+                    oxide_ui::clipboard::set(&n.to_string_lossy());
+                }
+            }
+            CtxAct::Reveal(p) => {
+                oxide_ui::reveal_in_file_manager(&p);
+            }
+            CtxAct::Terminal(dir) => {
+                self.terminal.request_new_in(dir);
+                let tw = Action(format!("toolwindow.{}", "terminal").into());
+                self.show_tool_window(tree, &tw, true);
+            }
+        }
+    }
+
+    /// The name asked for, done (D-244): a file created (and opened), a
+    /// folder made, or a file renamed (its open tabs following it).
+    fn run_file_prompt(&mut self, tree: &mut WidgetTree, what: FilePrompt, name: &str) {
+        if name.is_empty() {
+            return;
+        }
+        match what {
+            FilePrompt::NewFile(dir) => {
+                let path = dir.join(name);
+                if path.exists() {
+                    self.notice = Some(format!("{name} already exists"));
+                    return;
+                }
+                let made = path
+                    .parent()
+                    .map_or(Ok(()), std::fs::create_dir_all)
+                    .and_then(|_| std::fs::write(&path, ""));
+                match made {
+                    Ok(()) => {
+                        if let Err(e) = self.open(tree, &path) {
+                            self.notice = Some(format!("Can't open {name}: {e}"));
+                        } else if let Some(d) = self.editors.active() {
+                            tree.set_focus(Some(d.editor));
+                        }
+                    }
+                    Err(e) => self.notice = Some(format!("Can't create {name}: {e}")),
+                }
+            }
+            FilePrompt::NewDir(dir) => {
+                if let Err(e) = std::fs::create_dir_all(dir.join(name)) {
+                    self.notice = Some(format!("Can't create {name}: {e}"));
+                }
+            }
+            FilePrompt::Rename(path) => {
+                let Some(parent) = path.parent() else {
+                    return;
+                };
+                let to = parent.join(name);
+                if to == path {
+                    return;
+                }
+                if to.exists() {
+                    self.notice = Some(format!("{name} already exists"));
+                    return;
+                }
+                // Its open files close (saved) and open again from there.
+                let closed = self.close_docs_under(tree, &path);
+                match std::fs::rename(&path, &to) {
+                    Ok(()) => {
+                        for p in closed {
+                            let moved = match p.strip_prefix(&path) {
+                                Ok(rest) if !rest.as_os_str().is_empty() => to.join(rest),
+                                _ => to.clone(),
+                            };
+                            if let Err(e) = self.open(tree, &moved) {
+                                self.notice = Some(format!("Can't open {}: {e}", moved.display()));
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        self.notice = Some(format!("Can't rename: {e}"));
+                        for p in closed {
+                            let _ = self.open(tree, &p);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Delete (D-244): its open files closed (saved), then it goes to the
+    /// Trash; never deleted outright.
+    fn delete_path(&mut self, tree: &mut WidgetTree, path: &Path) {
+        self.close_docs_under(tree, path);
+        if !oxide_ui::move_to_trash(path) {
+            self.notice = Some(format!(
+                "Couldn't move {} to the Trash",
+                path.file_name()
+                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+            ));
+        }
+    }
+
+    /// Close (saving) every tab, in every group, of a file at or under
+    /// `path`; a group left empty goes. Their paths.
+    fn close_docs_under(&mut self, tree: &mut WidgetTree, path: &Path) -> Vec<PathBuf> {
+        let mut closed = Vec::new();
+        for g in std::iter::once(&mut self.editors).chain(self.other_groups.iter_mut()) {
+            for i in (0..g.docs.len()).rev() {
+                if g.docs[i].path.starts_with(path) {
+                    if !closed.contains(&g.docs[i].path) {
+                        closed.push(g.docs[i].path.clone());
+                    }
+                    g.close(tree, i);
+                }
+            }
+        }
+        // Empty groups go (the current one last: another becomes current).
+        let mut i = 0;
+        while i < self.other_groups.len() {
+            if self.other_groups[i].docs.is_empty() {
+                let g = self.other_groups.remove(i);
+                tree.remove(g.container);
+                tree.set_needs_layout();
+            } else {
+                i += 1;
+            }
+        }
+        if self.editors.docs.is_empty() {
+            self.remove_current_group(tree);
+        }
+        closed
+    }
+
+    /// The project tree's selected file, while the tree has the focus
+    /// (D-244).
+    fn project_tree_selection(&self, tree: &mut WidgetTree) -> Option<PathBuf> {
+        let f = tree.focused()?;
+        let v = tree.get_mut_quiet::<oxide_ui::tree::TreeView>(f)?;
+        (v.tree.root == self.root_dir).then(|| v.tree.root.join(v.tree.path(v.selected_node())))
     }
 
     /// Select Opened File (D-241): the active editor's file in the project
@@ -4498,6 +5019,7 @@ impl Workbench {
             (GIT_INIT, "Create Git Repository…"),
             (LOCAL_HISTORY, "Show History"),
             (SELECT_OPENED_FILE, "Select Opened File"),
+            (PROJECT_NEW, "New…"),
             (LOCAL_HISTORY_REVERT, "Revert to Revision…"),
         ] {
             if registry.title(&action).is_none() {
@@ -6203,6 +6725,8 @@ impl Workbench {
             return self.hide_active_tool_window(tree);
         } else if *action == SELECT_OPENED_FILE {
             return self.select_opened_file(tree);
+        } else if *action == PROJECT_NEW {
+            return self.show_project_new(tree);
         } else if *action == HIDE_ALL_TOOL_WINDOWS {
             // The left column slides out as it is, both its areas in it.
             let both = self.areas[0].shown.is_some() && self.areas[3].shown.is_some();
@@ -6233,6 +6757,20 @@ impl Workbench {
                 return false;
             };
             self.params.show_for(d.editor);
+        } else if (*action == actions::RENAME || *action == actions::DELETE_BACKWARD)
+            && let Some(path) = self.project_tree_selection(tree)
+        {
+            // In the project tree: the selected file's Rename… or Delete…
+            // (⇧F6, ⌫; D-244), not the editor's.
+            if path != self.root_dir {
+                let act = if *action == actions::RENAME {
+                    CtxAct::Rename(path)
+                } else {
+                    CtxAct::Delete(path)
+                };
+                self.run_ctx_act(tree, act);
+            }
+            return true;
         } else if *action == actions::RENAME {
             let Some(d) = self.editors.active() else {
                 return false;
@@ -6401,6 +6939,7 @@ impl WindowDelegate for Workbench {
             || (self.find_tool_window(action).is_some() && self.tool_window_available(action))
             || (*action == actions::FILE_STRUCTURE && self.editors.active().is_some())
             || (*action == SELECT_OPENED_FILE && self.editors.active().is_some())
+            || *action == PROJECT_NEW
             || *action == HIDE_ACTIVE_TOOL_WINDOW
             || ((*action == LOCAL_HISTORY || *action == LOCAL_HISTORY_REVERT)
                 && self.editors.active().is_some())
@@ -6554,6 +7093,7 @@ impl WindowDelegate for Workbench {
         self.run_history(tree);
         self.sync_left_split(tree);
         self.run_tool_controls(tree);
+        self.run_context_menus(tree);
         // File structure (D-218): the tool window follows the active file;
         // a symbol chosen in the popup is gone to.
         {
@@ -7552,6 +8092,68 @@ mod tests {
         wb.run_find_window(&mut tree);
         assert!(!tree.is_hidden(button(&wb)));
         assert!(oxide_ui::kit::WindowDelegate::validate_action(&wb, &find));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The project tree's menu and file operations (D-244): the menu's
+    /// rows (no Rename or Delete for the project itself); New File makes
+    /// and opens a file (folders made on the way), New Directory makes
+    /// one; Rename moves a file and its open tab follows; the editor's
+    /// menu lists its actions.
+    #[test]
+    fn file_menus_make_rename_and_list() {
+        let (mut tree, mut wb, dir) = bench();
+        let titles = |wb: &Workbench| -> Vec<CtxAct> {
+            wb.ctx_menu
+                .as_ref()
+                .map(|m| m.2.clone())
+                .unwrap_or_default()
+        };
+        wb.show_project_menu(&mut tree, &dir.clone(), (10.0, 10.0));
+        assert!(
+            !titles(&wb)
+                .iter()
+                .any(|a| matches!(a, CtxAct::Rename(_) | CtxAct::Delete(_)))
+        );
+        let a = dir.join("a.txt");
+        wb.show_project_menu(&mut tree, &a, (10.0, 10.0));
+        assert!(titles(&wb).contains(&CtxAct::Rename(a.clone())));
+        assert!(titles(&wb).contains(&CtxAct::Delete(a.clone())));
+        assert!(
+            titles(&wb).contains(&CtxAct::NewFile(dir.clone())),
+            "beside the file"
+        );
+        // New File (with a folder on the way), New Directory.
+        wb.run_file_prompt(&mut tree, FilePrompt::NewFile(dir.clone()), "src/new.rs");
+        assert!(dir.join("src/new.rs").is_file());
+        assert_eq!(
+            wb.editors.active().unwrap().path,
+            dir.join("src/new.rs"),
+            "opened"
+        );
+        wb.run_file_prompt(&mut tree, FilePrompt::NewDir(dir.clone()), "empty/inner");
+        assert!(dir.join("empty/inner").is_dir());
+        // Rename an open file: its tab follows it.
+        wb.open(&mut tree, &a).unwrap();
+        wb.run_file_prompt(&mut tree, FilePrompt::Rename(a.clone()), "renamed.txt");
+        assert!(!a.exists() && dir.join("renamed.txt").is_file());
+        let open: Vec<PathBuf> = wb.editors.docs.iter().map(|d| d.path.clone()).collect();
+        assert!(
+            open.contains(&dir.join("renamed.txt")) && !open.contains(&a),
+            "{open:?} {:?}",
+            wb.notice
+        );
+        // The editor's menu.
+        wb.show_editor_menu(&mut tree, &dir.join("renamed.txt"), (10.0, 10.0));
+        let acts = titles(&wb);
+        for act in [
+            actions::COPY,
+            actions::FIND_USAGES,
+            actions::RENAME,
+            actions::REFORMAT_CODE,
+        ] {
+            assert!(acts.contains(&CtxAct::Action(act.clone())), "{act}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
