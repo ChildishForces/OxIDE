@@ -60,6 +60,26 @@ impl Server {
     }
 }
 
+/// `path` if it's a file, else every file under it (D-248).
+fn files_under(path: &Path) -> Vec<PathBuf> {
+    if !path.is_dir() {
+        return vec![path.to_path_buf()];
+    }
+    let mut out = Vec::new();
+    let mut stack = vec![path.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
 /// Lookup rows from a server's items for `prefix` (typed over `typed`,
 /// chars): matched fuzzily, prefix matches first, then the server's own
 /// order; at most 200. Returns them and the row to select (the server's
@@ -362,6 +382,11 @@ pub struct Analysis {
     renaming: Option<(usize, RequestId, WidgetId, u64)>,
     /// Its edits, if nothing changed meanwhile.
     pub rename_edit: Option<oxide_lsp::WorkspaceEdit>,
+    /// Answers to [`Self::will_rename`] (D-248): server, request, the
+    /// edits to make before the files move (`None`: none, or it failed).
+    pub will_rename_results: Vec<(usize, RequestId, Option<oxide_lsp::WorkspaceEdit>)>,
+    /// Requests from [`Self::will_rename`] still unanswered.
+    will_rename_pending: Vec<(usize, RequestId)>,
     /// Why a rename couldn't start or finish (the server's words).
     pub rename_error: Option<String>,
     /// A reformat in flight (D-124): server, id, editor, version, and
@@ -428,6 +453,8 @@ impl Analysis {
             rename_target: None,
             renaming: None,
             rename_edit: None,
+            will_rename_results: Vec::new(),
+            will_rename_pending: Vec::new(),
             rename_error: None,
             formatting: None,
             format_result: None,
@@ -495,12 +522,17 @@ impl Analysis {
         if self.waker.is_none() {
             self.waker = Some(waker.clone());
         }
-        // Closed documents.
+        // Closed documents, and renamed ones (D-248): closed at their old
+        // URI, opened again below at the new one.
         let gone: Vec<WidgetId> = self
             .docs
-            .keys()
-            .filter(|id| !open_docs.iter().any(|(d, _)| d == *id))
-            .copied()
+            .iter()
+            .filter(|(id, doc)| {
+                !open_docs
+                    .iter()
+                    .any(|(d, p)| d == *id && path_to_uri(p) == doc.uri)
+            })
+            .map(|(id, _)| *id)
             .collect();
         for id in gone {
             let doc = self.docs.remove(&id).unwrap();
@@ -943,6 +975,60 @@ impl Analysis {
         };
         let id = c.rename(&doc.uri, at, name);
         self.renaming = Some((doc.server, id, editor, e.buffer.version()));
+    }
+
+    /// Files or folders about to move, (from, to) (D-248): every running
+    /// server that wants to hear about it (and whose project holds them) is
+    /// asked for its edits, which land in `will_rename_results`. The
+    /// requests sent.
+    pub fn will_rename(&mut self, moves: &[(PathBuf, PathBuf)]) -> Vec<(usize, RequestId)> {
+        let mut sent = Vec::new();
+        for (i, server) in self.servers.iter().enumerate() {
+            let Some(c) = &server.client else { continue };
+            let files: Vec<(String, String)> = moves
+                .iter()
+                .filter(|(from, _)| from.starts_with(&server.root))
+                .map(|(from, to)| (path_to_uri(from), path_to_uri(to)))
+                .collect();
+            if files.is_empty() || !c.handles_will_rename() {
+                continue;
+            }
+            sent.push((i, c.will_rename_files(&files)));
+        }
+        self.will_rename_pending.extend(sent.iter().copied());
+        sent
+    }
+
+    /// Files or folders moved, (from, to) (D-248): told to every running
+    /// server whose project held them.
+    /// Also the files themselves, created where they went and deleted
+    /// where they were (a folder's, each), so a server that watches files
+    /// itself has them before the edits naming them reach it.
+    pub fn did_rename(&self, moves: &[(PathBuf, PathBuf)]) {
+        for server in &self.servers {
+            let Some(c) = &server.client else { continue };
+            let ours: Vec<&(PathBuf, PathBuf)> = moves
+                .iter()
+                .filter(|(from, _)| from.starts_with(&server.root))
+                .collect();
+            if ours.is_empty() {
+                continue;
+            }
+            let files: Vec<(String, String)> = ours
+                .iter()
+                .map(|(from, to)| (path_to_uri(from), path_to_uri(to)))
+                .collect();
+            c.did_rename_files(&files);
+            let (mut created, mut deleted) = (Vec::new(), Vec::new());
+            for (from, to) in ours {
+                for file in files_under(to) {
+                    let rest = file.strip_prefix(to).unwrap_or(Path::new(""));
+                    deleted.push(path_to_uri(&from.join(rest)));
+                    created.push(path_to_uri(&file));
+                }
+            }
+            c.did_change_watched_files(&created, &deleted);
+        }
     }
 
     /// Reformat Code (D-124): the selection if there is one, else the
@@ -1626,6 +1712,12 @@ impl Analysis {
                 }
                 self.format_result = Some((editor, edits));
             }
+            LspEvent::WillRenameFiles { id, edit } => {
+                if let Some(i) = self.will_rename_pending.iter().position(|&p| p == (s, id)) {
+                    self.will_rename_pending.remove(i);
+                    self.will_rename_results.push((s, id, edit));
+                }
+            }
             LspEvent::Renamed { id, edit } => {
                 let Some((server, want, editor, version)) = self.renaming else {
                     return;
@@ -1657,6 +1749,11 @@ impl Analysis {
                 }
             }
             LspEvent::RequestFailed { id, message } => {
+                // A file rename's edits (D-248): none, then.
+                if let Some(i) = self.will_rename_pending.iter().position(|&p| p == (s, id)) {
+                    self.will_rename_pending.remove(i);
+                    self.will_rename_results.push((s, id, None));
+                }
                 // Rename refused: say why (e.g. "No references found at
                 // position", an invalid name).
                 let ours = |p: Option<(usize, RequestId)>| p == Some((s, id));

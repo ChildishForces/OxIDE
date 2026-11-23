@@ -347,6 +347,36 @@ impl EditorArea {
         }
     }
 
+    /// Files moved (D-248): each tab whose file `moved` gives a new path
+    /// for shows it from there, its editor saving there; the tabs' titles
+    /// follow. Its text, caret and undo stay.
+    pub fn retarget(&mut self, tree: &mut WidgetTree, moved: &dyn Fn(&Path) -> Option<PathBuf>) {
+        let mut changed = false;
+        for d in &mut self.docs {
+            if let Some(to) = moved(&d.path) {
+                if let Some(e) = tree.get_mut_quiet::<EditorView>(d.editor) {
+                    e.path = Some(to.clone());
+                }
+                d.path = to;
+                changed = true;
+            }
+        }
+        if changed {
+            self.refresh_tabs(tree);
+        }
+    }
+
+    /// Save the modified documents at or under `path`.
+    pub fn save_under(&mut self, tree: &mut WidgetTree, path: &Path) {
+        for d in self.docs.iter().filter(|d| d.path.starts_with(path)) {
+            if let Some(e) = tree.get_mut_quiet::<EditorView>(d.editor)
+                && e.is_dirty()
+            {
+                e.save();
+            }
+        }
+    }
+
     /// Save every modified document (⌘S, Save All).
     pub fn save_all(&mut self, tree: &mut WidgetTree) {
         for d in &self.docs {

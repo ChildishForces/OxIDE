@@ -194,7 +194,8 @@ fn main() {
         root.display()
     );
 
-    let mut view = TreeView::new(file_tree);
+    // Rows drag onto folders (D-248); dropping does nothing here.
+    let mut view = TreeView::new(file_tree).on_drop(|_, _, _| {});
     view.bounds = Rect::new(0.0, 0.0, 340.0, 876.0);
     if expand_all {
         view.expand_all();
@@ -403,6 +404,33 @@ mod verify {
         };
         let steps: Vec<(&str, Step)> = vec![
             ("select row 5", click(pf.x + 120.0, row_y(5.0), 1)),
+            // Dragging a row (D-248): the folder under it outlined, moving
+            // one row at a time, then dropped.
+            (
+                "drag: press row 5, move 2 px",
+                Box::new(move |t: &mut WidgetTree| {
+                    t.mouse_down((pf.x + 120.0, row_y(5.0)), MouseButton::Left, 1);
+                    t.mouse_moved((pf.x + 122.0, row_y(5.0)));
+                }),
+            ),
+            (
+                "drag: over row 2",
+                Box::new(move |t: &mut WidgetTree| {
+                    t.mouse_moved((pf.x + 120.0, row_y(2.0)));
+                }),
+            ),
+            (
+                "drag: over row 3",
+                Box::new(move |t: &mut WidgetTree| {
+                    t.mouse_moved((pf.x + 120.0, row_y(3.0)));
+                }),
+            ),
+            (
+                "drag: dropped on row 3",
+                Box::new(move |t: &mut WidgetTree| {
+                    t.mouse_up((pf.x + 120.0, row_y(3.0)), MouseButton::Left);
+                }),
+            ),
             ("expand row 3 (arrow)", click(arrow_x(1.0), row_y(3.0), 1)),
             ("select row 9", click(pf.x + 160.0, row_y(9.0), 1)),
             (
@@ -459,13 +487,22 @@ mod verify {
 
         let mut ok = true;
         println!("== ui-spike partial-redraw verification ==");
-        for (name, step) in steps {
+        for (step_no, (name, step)) in steps.into_iter().enumerate() {
             step(&mut tree);
             let (damage, blits) = off.paint_into(&mut tree, logical, &inc, &inc_view, &scratch);
             tree.invalidate_all();
             off.paint_into(&mut tree, logical, &reference, &ref_view, &scratch);
             let a = off.renderer.read_texture(&off.gpu, &inc);
             let b = off.renderer.read_texture(&off.gpu, &reference);
+            if let Ok(dir) = std::env::var("OXIDE_VERIFY_PNG_DIR") {
+                // Debug: save each step's incremental frame.
+                let path = format!("{dir}/ui-{step_no:02}.png");
+                let file = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
+                let mut enc = png::Encoder::new(file, px.0, px.1);
+                enc.set_color(png::ColorType::Rgba);
+                enc.set_depth(png::BitDepth::Eight);
+                enc.write_header().unwrap().write_image_data(&a).unwrap();
+            }
             let differing = a
                 .as_chunks::<4>()
                 .0

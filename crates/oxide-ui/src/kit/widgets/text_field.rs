@@ -79,6 +79,23 @@ impl TextField {
         }
     }
 
+    /// Select `range` (bytes, clamped to char boundaries in the text),
+    /// the caret at its end: e.g. a file's name without its extension.
+    /// Through `tree.get_mut` the field is repainted.
+    pub fn select(&mut self, range: std::ops::Range<usize>) {
+        let t = &self.input.text;
+        let fit = |mut i: usize| {
+            i = i.min(t.len());
+            while !t.is_char_boundary(i) {
+                i -= 1;
+            }
+            i
+        };
+        let (a, b) = (fit(range.start), fit(range.end));
+        self.input.anchor = (a != b).then_some(a);
+        self.input.caret = b;
+    }
+
     fn text_origin(&self, b: Rect) -> (f32, f32) {
         (b.x + PAD, b.y)
     }

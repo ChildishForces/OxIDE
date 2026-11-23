@@ -548,6 +548,12 @@ pub enum LspEvent {
         id: RequestId,
         edit: Option<WorkspaceEdit>,
     },
+    /// The result of [`LspClient::will_rename_files`]: edits to make
+    /// before the files move (`None`: none).
+    WillRenameFiles {
+        id: RequestId,
+        edit: Option<WorkspaceEdit>,
+    },
     /// The result of [`LspClient::formatting`]: edits to the document
     /// (none if it's formatted already).
     Formatted {
@@ -585,6 +591,7 @@ enum Pending {
     ResolveCodeAction,
     PrepareRename,
     Rename,
+    WillRenameFiles,
     Formatting,
     /// Inlay hints for `uri` at `version`, lines `lines`.
     InlayHints {
@@ -605,6 +612,9 @@ struct Shared {
     /// URIs of pulled documents (`Pending` stays `Copy`).
     uris: Mutex<Vec<String>>,
     next_id: AtomicI64,
+    /// The server asks to hear about file renames before they happen
+    /// (`workspace.fileOperations.willRename`, D-248).
+    will_rename: std::sync::atomic::AtomicBool,
 }
 
 pub struct LspClient {
@@ -613,6 +623,16 @@ pub struct LspClient {
     shared: Arc<Shared>,
     child: Child,
     root: PathBuf,
+}
+
+/// `FileRename`s: `oldUri`, `newUri`.
+fn rename_files_json(files: &[(String, String)]) -> Value {
+    Value::Array(
+        files
+            .iter()
+            .map(|(a, b)| json!({ "oldUri": a, "newUri": b }))
+            .collect(),
+    )
 }
 
 /// The path of a `file://` URI (undoing percent-encoding); `None` for
@@ -807,6 +827,7 @@ impl LspClient {
             pending: Mutex::new(HashMap::new()),
             uris: Mutex::new(Vec::new()),
             next_id: AtomicI64::new(1),
+            will_rename: std::sync::atomic::AtomicBool::new(false),
         });
 
         // Writer: owns stdin, so callers never block on the pipe.
@@ -882,6 +903,9 @@ impl LspClient {
                         "inlayHint": { "refreshSupport": true },
                         // Code actions' edits: versioned, across files,
                         // creating files; all or nothing.
+                        // Renamed and moved files (D-248): the server's
+                        // edits first (a module's `mod` line), then told.
+                        "fileOperations": { "willRename": true, "didRename": true },
                         "workspaceEdit": {
                             "documentChanges": true,
                             "resourceOperations": ["create"],
@@ -1178,6 +1202,45 @@ impl LspClient {
         id
     }
 
+    /// Whether the server wants [`Self::will_rename_files`] (D-248).
+    pub fn handles_will_rename(&self) -> bool {
+        self.shared.will_rename.load(Ordering::Relaxed)
+    }
+
+    /// Files (or folders) about to move, as (old, new) URIs: the server
+    /// answers with edits to make first ([`LspEvent::WillRenameFiles`]).
+    pub fn will_rename_files(&self, files: &[(String, String)]) -> RequestId {
+        let id = self.next_id(Pending::WillRenameFiles);
+        self.send(json!({
+            "jsonrpc": "2.0", "id": id, "method": "workspace/willRenameFiles",
+            "params": { "files": rename_files_json(files) },
+        }));
+        id
+    }
+
+    /// Files (or folders) moved, as (old, new) URIs.
+    pub fn did_rename_files(&self, files: &[(String, String)]) {
+        self.notify(
+            "workspace/didRenameFiles",
+            json!({ "files": rename_files_json(files) }),
+        );
+    }
+
+    /// Files created and deleted on disk, by URI (D-248): a move's, so
+    /// the server sees the new files before the edits that name them.
+    pub fn did_change_watched_files(&self, created: &[String], deleted: &[String]) {
+        let change = |uri: &String, kind: u8| json!({ "uri": uri, "type": kind });
+        let changes: Vec<Value> = created
+            .iter()
+            .map(|u| change(u, 1))
+            .chain(deleted.iter().map(|u| change(u, 3)))
+            .collect();
+        self.notify(
+            "workspace/didChangeWatchedFiles",
+            json!({ "changes": changes }),
+        );
+    }
+
     /// Reformat the document, or just `range` (lines and UTF-16 columns)
     /// if given. Answered as [`LspEvent::Formatted`].
     pub fn formatting(&self, uri: &str, range: Option<((u32, u32), (u32, u32))>) -> RequestId {
@@ -1399,6 +1462,11 @@ fn handle(
                                 .collect()
                         })
                     };
+                    shared.will_rename.store(
+                        result["capabilities"]["workspace"]["fileOperations"]["willRename"]
+                            .is_object(),
+                        Ordering::Relaxed,
+                    );
                     let semantic_legend = legend.is_object().then(|| SemanticLegend {
                         types: names(&legend["tokenTypes"]),
                         modifiers: names(&legend["tokenModifiers"]),
@@ -1527,6 +1595,10 @@ fn handle(
                     }),
                 }),
                 Pending::Rename => Some(LspEvent::Renamed {
+                    id,
+                    edit: result.is_object().then(|| workspace_edit(result)),
+                }),
+                Pending::WillRenameFiles => Some(LspEvent::WillRenameFiles {
                     id,
                     edit: result.is_object().then(|| workspace_edit(result)),
                 }),

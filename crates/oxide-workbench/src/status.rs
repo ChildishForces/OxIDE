@@ -404,7 +404,8 @@ impl GoToLine {
     }
 
     /// [`show_titled`](Self::show_titled) with `text` already in the
-    /// field (a file's name to rename, D-244).
+    /// field (a file's name to rename, D-244), `selected` (bytes) selected
+    /// (the name without its extension, D-248).
     pub fn show_titled_with(
         &mut self,
         tree: &mut WidgetTree,
@@ -412,12 +413,14 @@ impl GoToLine {
         title: &str,
         hint: &str,
         text: &str,
+        selected: std::ops::Range<usize>,
     ) {
         self.show_titled(tree, anchor, title, hint);
         if let Some((_, field, _)) = &self.open
             && let Some(f) = tree.get_mut::<TextField>(*field)
         {
             f.set_text(text);
+            f.select(selected);
         }
     }
 

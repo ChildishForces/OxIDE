@@ -52,6 +52,11 @@ const MARK_W: f32 = 14.0;
 /// The selection: a rounded highlight inset from the edges.
 const SELECTION_FOCUSED: oxide_render::Color = oxide_render::Color::hex(0x2e436e);
 const SELECTION_UNFOCUSED: oxide_render::Color = oxide_render::Color::hex(0x43454a);
+/// A folder a dragged row would go into (D-248): IntelliJ's accent.
+const DROP_EDGE: oxide_render::Color = oxide_render::Color::hex(0x3574f0);
+const DROP_FILL: oxide_render::Color = oxide_render::Color::rgba(0.208, 0.455, 0.941, 0.16);
+/// How far the mouse moves with the button down before a row drags.
+const DRAG_START: f32 = 4.0;
 
 /// A row's icon: given its name and whether it's a folder.
 pub type IconFor = Box<dyn Fn(&str, bool) -> Option<oxide_render::Icon>>;
@@ -283,6 +288,10 @@ pub struct TreeView {
     on_open_node: Option<OpenNodeCallback>,
     /// A right-click on a row: its menu (D-244).
     on_menu: Option<MenuCallback>,
+    /// A row dropped on a folder (D-248): the row's file, the folder.
+    on_drop: Option<DropCallback>,
+    /// A row pressed, maybe being dragged.
+    drag: Option<Drag>,
     /// An icon per node, before `icon_for` (symbols by kind).
     node_icons: Vec<Option<oxide_render::Icon>>,
     /// Icons by name (Language Profiles add theirs); folders and generic
@@ -357,6 +366,16 @@ pub type OpenNodeCallback = Box<dyn FnMut(&mut EventCx, u32)>;
 /// Called on a right-click with the row's file (absolute) and where
 /// (window px; D-244).
 pub type MenuCallback = Box<dyn FnMut(&mut EventCx, PathBuf, (f32, f32))>;
+pub type DropCallback = Box<dyn FnMut(&mut EventCx, PathBuf, PathBuf)>;
+
+/// A row pressed (D-248): which node, where; dragging once the mouse has
+/// moved [`DRAG_START`]; the folder it would go into.
+struct Drag {
+    node: u32,
+    start: (f32, f32),
+    active: bool,
+    target: Option<u32>,
+}
 
 /// What the view looked like, to work out what an event changed.
 #[derive(Clone, PartialEq)]
@@ -403,6 +422,8 @@ impl TreeView {
             pending_open: None,
             on_open_node: None,
             on_menu: None,
+            on_drop: None,
+            drag: None,
             node_icons: Vec::new(),
             icon_for: None,
             root_path: String::new(),
@@ -479,6 +500,47 @@ impl TreeView {
     pub fn on_menu(mut self, f: impl FnMut(&mut EventCx, PathBuf, (f32, f32)) + 'static) -> Self {
         self.on_menu = Some(Box::new(f));
         self
+    }
+
+    /// Rows can be dragged onto folders (D-248): `f` gets the row's file
+    /// and the folder it was dropped in (a file's own folder when dropped on
+    /// a file). Not the root, not into itself or where it already is.
+    pub fn on_drop(mut self, f: impl FnMut(&mut EventCx, PathBuf, PathBuf) + 'static) -> Self {
+        self.on_drop = Some(Box::new(f));
+        self
+    }
+
+    /// The folder a row dragged from `from` would go into at `pos`, if it
+    /// can go there (D-248).
+    fn drop_target_at(&self, pos: (f32, f32), from: u32) -> Option<u32> {
+        let row = self.row_at(pos.0, pos.1)?;
+        let node = self.rows[row];
+        let dir = if self.tree.nodes[node as usize].is_dir {
+            node
+        } else {
+            self.tree.nodes[node as usize].parent
+        };
+        if dir == self.tree.nodes[from as usize].parent {
+            return None;
+        }
+        // Not into itself or anything inside it.
+        let mut n = dir;
+        loop {
+            if n == from {
+                return None;
+            }
+            if n == 0 {
+                return Some(dir);
+            }
+            n = self.tree.nodes[n as usize].parent;
+        }
+    }
+
+    /// Repaint the row showing `node`, if it's in view.
+    fn repaint_node(&self, cx: &mut EventCx, node: Option<u32>) {
+        if let Some(row) = node.and_then(|n| self.rows.iter().position(|&r| r == n)) {
+            cx.set_needs_display_in(self.row_rect(row));
+        }
     }
 
     /// Open nodes by id (any node, with children or not), not by path.
@@ -1415,6 +1477,19 @@ impl Widget for TreeView {
                     .rounded(4.0),
                 );
             }
+            // The folder a dragged row would go into (D-248).
+            if self.drag.as_ref().is_some_and(|d| d.target == Some(id)) {
+                let left = bounds.x + 4.0 - self.scroll_x;
+                let right = (lx + line.width / s + 8.0).max(bounds.x + bounds.w - 4.0);
+                cx.scene.quad(
+                    Quad::fill(
+                        Rect::new(left, y + 1.0, right - left, row_height() - 2.0),
+                        DROP_FILL,
+                    )
+                    .rounded(4.0)
+                    .border(1.0, DROP_EDGE),
+                );
+            }
             if let Some(ranges) = query.as_deref().and_then(|q| match_ranges(&node.name, q)) {
                 for r in ranges {
                     let x0 = lx + line.x_for_byte(r.start) / s;
@@ -1582,8 +1657,47 @@ impl Widget for TreeView {
                     changed_from = Some(row);
                 } else if (!is_dir || self.on_open_node.is_some()) && *click_count == 2 {
                     self.pending_open = Some(node);
+                } else if self.on_drop.is_some() && node != 0 && *click_count == 1 {
+                    self.drag = Some(Drag {
+                        node,
+                        start: *pos,
+                        active: false,
+                        target: None,
+                    });
                 }
                 self.select(row);
+                true
+            }
+            // Dragging a row (D-248): the folder it would go into shows.
+            Event::MouseDragged { pos } if self.drag.is_some() => {
+                let (node, start, active, was) = {
+                    let d = self.drag.as_ref().unwrap();
+                    (d.node, d.start, d.active, d.target)
+                };
+                let moved = (pos.0 - start.0).hypot(pos.1 - start.1) >= DRAG_START;
+                if active || moved {
+                    let target = self.drop_target_at(*pos, node);
+                    if let Some(d) = &mut self.drag {
+                        d.active = true;
+                        d.target = target;
+                    }
+                    if target != was {
+                        self.repaint_node(cx, was);
+                        self.repaint_node(cx, target);
+                    }
+                }
+                true
+            }
+            Event::MouseUp { .. } if self.drag.is_some() => {
+                let d = self.drag.take().unwrap();
+                if let Some(dir) = d.target {
+                    self.repaint_node(cx, Some(dir));
+                    let from = self.tree.root.join(self.tree.path(d.node));
+                    let to = self.tree.root.join(self.tree.path(dir));
+                    if let Some(f) = &mut self.on_drop {
+                        f(cx, from, to);
+                    }
+                }
                 true
             }
             Event::MouseUp { .. } | Event::MouseDragged { .. } => true,
@@ -2153,6 +2267,71 @@ mod tests {
         tree.mouse_down(p, winit::event::MouseButton::Right, 1);
         assert_eq!(*asked.borrow(), [(want, p)]);
         assert_eq!(tree.get_mut_quiet::<TreeView>(id).unwrap().selected, 2);
+    }
+
+    /// Dragging a row onto a folder (D-248): nothing until the mouse has
+    /// moved a little; a file's row stands for its folder; not into
+    /// itself, nor where it already is; the drop reports file and folder.
+    #[test]
+    fn a_row_dragged_onto_a_folder_is_dropped_there() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let dropped = Rc::new(RefCell::new(Vec::new()));
+        let d = dropped.clone();
+        let mut view = sample().on_drop(move |_, from, to| d.borrow_mut().push((from, to)));
+        // `a` open: rows root, a, a/x.rs, a/y.rs, b, f.rs.
+        let a = view.rows.iter().position(|&n| n == 1).unwrap();
+        view.set_expanded(a, true);
+        let row_of = |v: &TreeView, node: u32| v.rows.iter().position(|&n| n == node).unwrap();
+        let (a, x, b, f) = (
+            row_of(&view, 1),
+            row_of(&view, 4),
+            row_of(&view, 2),
+            row_of(&view, 3),
+        );
+        let mut tree = crate::kit::WidgetTree::new();
+        let id = tree.add(view);
+        tree.set_root(id);
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((300.0, 600.0), 1.0, &mut text);
+        let mut scene = oxide_render::Scene::new(1.0);
+        tree.paint(&mut scene, &mut text);
+        let drag = |tree: &mut crate::kit::WidgetTree, from: usize, to: usize, by: f32| {
+            let (fy, ty) = (tree_row_y(tree, id, from), tree_row_y(tree, id, to));
+            tree.mouse_down((40.0, fy), winit::event::MouseButton::Left, 1);
+            let end = if from == to {
+                (40.0 + by, fy)
+            } else {
+                (40.0, ty)
+            };
+            tree.mouse_moved(end);
+            tree.mouse_up(end, winit::event::MouseButton::Left);
+        };
+        drag(&mut tree, f, f, 2.0);
+        assert!(dropped.borrow().is_empty(), "too small a move");
+        // f.rs onto b; then onto a's file x.rs: into a.
+        drag(&mut tree, f, b, 0.0);
+        drag(&mut tree, f, x, 0.0);
+        let root = PathBuf::from("root");
+        assert_eq!(
+            *dropped.borrow(),
+            [
+                (root.join("f.rs"), root.join("b")),
+                (root.join("f.rs"), root.join("a")),
+            ]
+        );
+        dropped.borrow_mut().clear();
+        // a onto its own file: not into itself; x.rs onto a: already there.
+        drag(&mut tree, a, x, 0.0);
+        drag(&mut tree, x, a, 0.0);
+        assert!(dropped.borrow().is_empty());
+    }
+
+    /// The vertical centre of `row` in window px.
+    fn tree_row_y(tree: &mut crate::kit::WidgetTree, id: crate::kit::WidgetId, row: usize) -> f32 {
+        let v = tree.get_mut_quiet::<TreeView>(id).unwrap();
+        let r = v.row_rect(row);
+        r.y + r.h / 2.0
     }
 
     #[test]

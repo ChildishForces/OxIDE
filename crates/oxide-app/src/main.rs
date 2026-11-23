@@ -81,6 +81,7 @@ fn project_tool_window(
                 .unwrap_or_else(|_| FileTree::scan(&root).expect("scan"));
             let handle = wb.clone();
             let menus = wb.clone();
+            let drops = wb.clone();
             // Profiles' file icons first (D-112), then the generic ones.
             tree.add(
                 TreeView::new(files)
@@ -91,7 +92,8 @@ fn project_tool_window(
                             .flatten()
                     })
                     .on_open(move |_, path| handle.open(path))
-                    .on_menu(move |_, path, at| menus.project_menu(path, at)),
+                    .on_menu(move |_, path, at| menus.project_menu(path, at))
+                    .on_drop(move |_, path, dir| drops.project_drop(path, dir)),
             )
         }),
     }

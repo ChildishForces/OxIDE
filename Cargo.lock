@@ -6581,6 +6581,7 @@ dependencies = [
  "accesskit",
  "oxide-render",
  "oxide-ui",
+ "png",
  "pollster",
  "wgpu",
  "winit",

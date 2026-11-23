@@ -322,6 +322,11 @@ enum CtxAct {
     NewDir(PathBuf),
     Rename(PathBuf),
     Delete(PathBuf),
+    /// Cut, Copy, Paste of files in the project tree (D-248): the file,
+    /// and the folder to paste into.
+    CutFile(PathBuf),
+    CopyFile(PathBuf),
+    PasteInto(PathBuf),
     CopyAbsolute(PathBuf),
     CopyRelative(PathBuf),
     CopyName(PathBuf),
@@ -336,7 +341,66 @@ enum FilePrompt {
     NewFile(PathBuf),
     NewDir(PathBuf),
     Rename(PathBuf),
+    /// A copy's name, where its own is taken (D-248): the file, the folder.
+    CopyAs(PathBuf, PathBuf),
 }
+
+/// A move under way (D-248): files or folders (from, to), waiting for the
+/// language servers' edits (a module's `mod` line) until `deadline`.
+struct FileMove {
+    moves: Vec<(PathBuf, PathBuf)>,
+    waiting: Vec<(usize, oxide_lsp::RequestId)>,
+    edits: Vec<oxide_lsp::WorkspaceEdit>,
+    deadline: std::time::Instant,
+}
+
+/// The length of a file name without its extension (all of it for
+/// `.gitignore` and names without one): what Rename selects (D-248).
+fn stem_len(name: &str) -> usize {
+    match name.rfind('.') {
+        Some(i) if i > 0 => i,
+        _ => name.len(),
+    }
+}
+
+/// A name like `name` that's free in `dir`: `main_copy.rs`, then
+/// `main_copy2.rs`… (D-248).
+fn free_name(dir: &Path, name: &str) -> String {
+    let (stem, ext) = name.split_at(stem_len(name));
+    (1..)
+        .map(|i| {
+            let n = if i == 1 { String::new() } else { i.to_string() };
+            format!("{stem}_copy{n}{ext}")
+        })
+        .find(|n| !dir.join(n).exists())
+        .unwrap()
+}
+
+/// A cut or copied file's path on the system clipboard, as IntelliJ's;
+/// not from tests (they'd overwrite the real one).
+fn path_to_clipboard(path: &Path) {
+    #[cfg(not(test))]
+    oxide_ui::clipboard::set(&path.display().to_string());
+    #[cfg(test)]
+    let _ = path;
+}
+
+/// Copy a file, or a folder and everything in it (D-248).
+fn copy_recursively(from: &Path, to: &Path) -> std::io::Result<()> {
+    if from.is_dir() {
+        std::fs::create_dir_all(to)?;
+        for entry in std::fs::read_dir(from)? {
+            let entry = entry?;
+            copy_recursively(&entry.path(), &to.join(entry.file_name()))?;
+        }
+        Ok(())
+    } else {
+        std::fs::copy(from, to).map(|_| ())
+    }
+}
+
+/// How long a move waits for the servers' edits before going without.
+const MOVE_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
 
 /// An open context menu: its overlay, the row chosen, what each row does.
 type OpenCtxMenu = (WidgetId, Rc<std::cell::Cell<Option<usize>>>, Vec<CtxAct>);
@@ -344,6 +408,8 @@ type OpenCtxMenu = (WidgetId, Rc<std::cell::Cell<Option<usize>>>, Vec<CtxAct>);
 type DeleteConfirm = (WidgetId, Rc<std::cell::Cell<Option<usize>>>, PathBuf);
 /// Right-clicks in the project tree (D-244): the file and where.
 type MenuQueue = Rc<RefCell<Vec<(PathBuf, (f32, f32))>>>;
+/// Rows dropped on folders in the project tree (D-248): file, folder.
+type DropQueue = Rc<RefCell<Vec<(PathBuf, PathBuf)>>>;
 
 /// What a tool window's Options menu does (D-241).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -380,6 +446,8 @@ pub struct WorkbenchHandle {
     open_queue: Rc<RefCell<Vec<PathBuf>>>,
     /// Right-clicks on the project tree's files: their menus (D-244).
     menu_queue: MenuQueue,
+    /// Rows dragged onto folders in the project tree (D-248).
+    drop_queue: DropQueue,
     /// Files to open at a position, navigating.
     goto_queue: Rc<RefCell<Vec<Goto>>>,
 }
@@ -389,6 +457,12 @@ impl WorkbenchHandle {
     /// project tree's right-click (D-244).
     pub fn project_menu(&self, path: PathBuf, at: (f32, f32)) {
         self.menu_queue.borrow_mut().push((path, at));
+    }
+
+    /// A file or folder dropped on a folder in the project tree: moved
+    /// there (D-248).
+    pub fn project_drop(&self, path: PathBuf, dir: PathBuf) {
+        self.drop_queue.borrow_mut().push((path, dir));
     }
 
     /// Open a file in the editor area (on the next frame).
@@ -551,6 +625,10 @@ pub struct Workbench {
     file_prompt: status::GoToLine,
     file_prompt_for: Option<FilePrompt>,
     delete_confirm: Option<DeleteConfirm>,
+    /// The project tree's cut or copied file (D-248), and whether it's cut.
+    file_clipboard: Option<(PathBuf, bool)>,
+    /// A rename or move waiting for the language servers (D-248).
+    file_move: Option<FileMove>,
     /// Tool windows whose header lies over their tree (D-223): the header
     /// and the tree; blurred edges or a hairline (the setting, D-227).
     panel_edges: Vec<(WidgetId, WidgetId)>,
@@ -1266,6 +1344,8 @@ impl Workbench {
             file_prompt: status::GoToLine::default(),
             file_prompt_for: None,
             delete_confirm: None,
+            file_clipboard: None,
+            file_move: None,
             terminal,
             run,
             git,
@@ -1696,6 +1776,7 @@ impl Workbench {
             self.last_probe = probe.map(|at| (editor, at));
         }
         self.analysis.poll(tree);
+        self.poll_move(tree);
         self.apply_semantic(tree);
         self.run_navigation(tree);
         self.run_intentions(tree);
@@ -2031,6 +2112,14 @@ impl Workbench {
         if let Some((path, at)) = requests.into_iter().last() {
             self.show_project_menu(tree, &path, at);
         }
+        let drops: Vec<(PathBuf, PathBuf)> =
+            self.handle.drop_queue.borrow_mut().drain(..).collect();
+        for (path, dir) in drops {
+            if let Some(name) = path.file_name() {
+                let to = dir.join(name);
+                self.start_move(tree, vec![(path, to)]);
+            }
+        }
         for (editor, path) in self.all_docs() {
             let at = tree
                 .get_mut_quiet::<EditorView>(editor)
@@ -2153,7 +2242,29 @@ impl Workbench {
             entries.push(MenuRow::submenu("New", new).into());
         }
         entries.push(MenuEntry::Separator);
+        // Cut, Copy, Copy Path/Reference…, Paste (D-248), as IntelliJ's.
+        acts.push(CtxAct::CutFile(path.to_path_buf()));
+        entries.push(
+            MenuRow::new("Cut", acts.len() - 1)
+                .keys("⌘X")
+                .enabled(!is_root)
+                .into(),
+        );
+        acts.push(CtxAct::CopyFile(path.to_path_buf()));
+        entries.push(
+            MenuRow::new("Copy", acts.len() - 1)
+                .keys("⌘C")
+                .enabled(!is_root)
+                .into(),
+        );
         entries.push(Self::copy_path_rows(path, &mut acts));
+        acts.push(CtxAct::PasteInto(dir.clone()));
+        entries.push(
+            MenuRow::new("Paste", acts.len() - 1)
+                .keys("⌘V")
+                .enabled(self.file_clipboard.is_some())
+                .into(),
+        );
         if !is_root {
             entries.push(MenuEntry::Separator);
             acts.push(CtxAct::Rename(path.to_path_buf()));
@@ -2323,8 +2434,14 @@ impl Workbench {
                 } else {
                     "Rename File"
                 };
+                // The name without its extension selected, as IntelliJ's.
+                let stem = if path.is_dir() {
+                    name.len()
+                } else {
+                    stem_len(&name)
+                };
                 self.file_prompt
-                    .show_titled_with(tree, at, title, "New name", &name);
+                    .show_titled_with(tree, at, title, "New name", &name, 0..stem);
                 self.file_prompt_for = Some(FilePrompt::Rename(path));
             }
             CtxAct::Delete(path) => {
@@ -2346,6 +2463,16 @@ impl Workbench {
                 );
                 self.delete_confirm = Some((dialog, choice, path));
             }
+            // The path goes on the clipboard too, as IntelliJ's.
+            CtxAct::CutFile(p) => {
+                path_to_clipboard(&p);
+                self.file_clipboard = Some((p, true));
+            }
+            CtxAct::CopyFile(p) => {
+                path_to_clipboard(&p);
+                self.file_clipboard = Some((p, false));
+            }
+            CtxAct::PasteInto(dir) => self.paste_file(tree, &dir),
             CtxAct::CopyAbsolute(p) => oxide_ui::clipboard::set(&p.display().to_string()),
             CtxAct::CopyRelative(p) => {
                 let rel = p.strip_prefix(&self.root_dir).unwrap_or(&p);
@@ -2405,35 +2532,252 @@ impl Workbench {
                     return;
                 };
                 let to = parent.join(name);
-                if to == path {
-                    return;
-                }
+                self.start_move(tree, vec![(path, to)]);
+            }
+            FilePrompt::CopyAs(from, dir) => {
+                let to = dir.join(name);
                 if to.exists() {
                     self.notice = Some(format!("{name} already exists"));
                     return;
                 }
-                // Its open files close (saved) and open again from there.
-                let closed = self.close_docs_under(tree, &path);
-                match std::fs::rename(&path, &to) {
-                    Ok(()) => {
-                        for p in closed {
-                            let moved = match p.strip_prefix(&path) {
-                                Ok(rest) if !rest.as_os_str().is_empty() => to.join(rest),
-                                _ => to.clone(),
-                            };
-                            if let Err(e) = self.open(tree, &moved) {
-                                self.notice = Some(format!("Can't open {}: {e}", moved.display()));
-                            }
+                if let Err(e) = copy_recursively(&from, &to) {
+                    self.notice = Some(format!("Can't copy: {e}"));
+                }
+            }
+        }
+    }
+
+    /// Paste the project tree's cut or copied file into `dir` (D-248): a
+    /// cut one moves there (as Rename does), a copied one is copied (its
+    /// name asked for where it's taken).
+    fn paste_file(&mut self, tree: &mut WidgetTree, dir: &Path) {
+        let Some((from, cut)) = self.file_clipboard.clone() else {
+            return;
+        };
+        let Some(name) = from.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+            return;
+        };
+        if !from.exists() {
+            self.file_clipboard = None;
+            self.notice = Some(format!("{name} isn't there any more"));
+            return;
+        }
+        if dir.starts_with(&from) {
+            self.notice = Some(format!("Can't put {name} inside itself"));
+            return;
+        }
+        let to = dir.join(&name);
+        if cut {
+            self.file_clipboard = None;
+            if to != from {
+                self.start_move(tree, vec![(from, to)]);
+            }
+            return;
+        }
+        if to.exists() {
+            let free = free_name(dir, &name);
+            let f = tree.frame(self.editors.container);
+            let at = oxide_render::Rect::new(f.x + f.w / 2.0 - 130.0, f.y + 8.0, 1.0, 1.0);
+            let stem = if from.is_dir() {
+                free.len()
+            } else {
+                stem_len(&free)
+            };
+            self.file_prompt
+                .show_titled_with(tree, at, "Copy", "New name", &free, 0..stem);
+            self.file_prompt_for = Some(FilePrompt::CopyAs(from, dir.to_path_buf()));
+            return;
+        }
+        if let Err(e) = copy_recursively(&from, &to) {
+            self.notice = Some(format!("Can't copy: {e}"));
+        }
+    }
+
+    /// Move files or folders, (from, to) (D-248): Rename, Paste after Cut,
+    /// a drop in the project tree. Their open files are saved, then the
+    /// language servers are asked for the edits a move needs (a module's
+    /// `mod` line); the move happens when they've answered, or after
+    /// [`MOVE_WAIT`] without.
+    fn start_move(&mut self, tree: &mut WidgetTree, moves: Vec<(PathBuf, PathBuf)>) {
+        if self.file_move.is_some() {
+            self.notice = Some("Another move is under way".into());
+            return;
+        }
+        let moves: Vec<(PathBuf, PathBuf)> = moves.into_iter().filter(|(a, b)| a != b).collect();
+        for (from, to) in &moves {
+            let name = to
+                .file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            if to.starts_with(from) {
+                self.notice = Some(format!("Can't put {name} inside itself"));
+                return;
+            }
+            if to.exists() {
+                self.notice = Some(format!("{name} already exists"));
+                return;
+            }
+        }
+        if moves.is_empty() {
+            return;
+        }
+        // Saved first: the move takes what's on screen with it.
+        for (from, _) in &moves {
+            self.editors.save_under(tree, from);
+            for g in &mut self.other_groups {
+                g.save_under(tree, from);
+            }
+        }
+        let waiting = self.analysis.will_rename(&moves);
+        if waiting.is_empty() {
+            self.finish_move(tree, moves, Vec::new());
+            return;
+        }
+        let deadline = std::time::Instant::now() + MOVE_WAIT;
+        // Woken then, if no answer comes.
+        tree.invalidate_at(oxide_render::Rect::new(0.0, 0.0, 1.0, 1.0), deadline);
+        self.file_move = Some(FileMove {
+            moves,
+            waiting,
+            edits: Vec::new(),
+            deadline,
+        });
+    }
+
+    /// The servers' answers for the move under way; done when all have
+    /// answered or the wait is over.
+    fn poll_move(&mut self, tree: &mut WidgetTree) {
+        let Some(m) = &mut self.file_move else {
+            return;
+        };
+        for (s, id, edit) in std::mem::take(&mut self.analysis.will_rename_results) {
+            if let Some(i) = m.waiting.iter().position(|&w| w == (s, id)) {
+                m.waiting.remove(i);
+                m.edits.extend(edit);
+            }
+        }
+        if m.waiting.is_empty() || std::time::Instant::now() >= m.deadline {
+            let m = self.file_move.take().unwrap();
+            self.finish_move(tree, m.moves, m.edits);
+        }
+    }
+
+    /// Make the servers' edits, then the moves (D-248). An open file
+    /// stays open, following its file (its text, caret and undo kept),
+    /// unless its extension changes (its language may): then it's opened
+    /// again from there.
+    fn finish_move(
+        &mut self,
+        tree: &mut WidgetTree,
+        moves: Vec<(PathBuf, PathBuf)>,
+        edits: Vec<oxide_lsp::WorkspaceEdit>,
+    ) {
+        let mut edited = Vec::new();
+        for edit in &edits {
+            let open: Vec<(PathBuf, WidgetId)> =
+                self.all_docs().into_iter().map(|(e, p)| (p, e)).collect();
+            let open_editor = |p: &Path| open.iter().find(|(q, _)| q == p).map(|(_, e)| *e);
+            match workspace_edit::apply(tree, &self.analysis, &self.root_dir, &open_editor, edit) {
+                Ok((_, editors)) => {
+                    for e in editors {
+                        self.analysis.completion.edited_for_user(tree, e);
+                        self.params.edited_for_user(tree, e);
+                        edited.push(e);
+                    }
+                }
+                Err(e) => self.notice = Some(format!("References not updated: {e}")),
+            }
+        }
+        // The edits to the moving files saved with them (else the file
+        // watcher would see the moved file differ from its editor).
+        if !edits.is_empty() {
+            for (from, _) in &moves {
+                self.editors.save_under(tree, from);
+                for g in &mut self.other_groups {
+                    g.save_under(tree, from);
+                }
+            }
+        }
+        let mut done = Vec::new();
+        for (from, to) in moves {
+            let in_place = from.is_dir() || from.extension() == to.extension();
+            let closed = if in_place {
+                Vec::new()
+            } else {
+                self.close_docs_under(tree, &from)
+            };
+            match std::fs::rename(&from, &to) {
+                Ok(()) => {
+                    let moved = |p: &Path| -> Option<PathBuf> {
+                        let rest = p.strip_prefix(&from).ok()?;
+                        Some(if rest.as_os_str().is_empty() {
+                            to.clone()
+                        } else {
+                            to.join(rest)
+                        })
+                    };
+                    if in_place {
+                        self.retarget(tree, &moved);
+                    }
+                    for p in closed {
+                        let p = moved(&p).unwrap_or(p);
+                        if let Err(e) = self.open(tree, &p) {
+                            self.notice = Some(format!("Can't open {}: {e}", p.display()));
                         }
                     }
-                    Err(e) => {
-                        self.notice = Some(format!("Can't rename: {e}"));
-                        for p in closed {
-                            let _ = self.open(tree, &p);
-                        }
+                    done.push((from, to));
+                }
+                Err(e) => {
+                    self.notice = Some(format!("Can't move: {e}"));
+                    for p in closed {
+                        let _ = self.open(tree, &p);
                     }
                 }
             }
+        }
+        if !done.is_empty() {
+            self.analysis.did_rename(&done);
+        }
+        // The edits saved too: the files on disk agree again (a build run
+        // now, as rust-analyzer's check on save, sees `mod` lines that
+        // name the moved files).
+        for e in edited {
+            if let Some(e) = tree.get_mut_quiet::<EditorView>(e)
+                && e.is_dirty()
+            {
+                e.save();
+            }
+        }
+    }
+
+    /// Everything that follows files by path, after a move (D-248): tabs
+    /// in every group, which view is a document's primary, remembered
+    /// folds, breakpoints; Git blame is asked again.
+    fn retarget(&mut self, tree: &mut WidgetTree, moved: &dyn Fn(&Path) -> Option<PathBuf>) {
+        self.editors.retarget(tree, moved);
+        for g in &mut self.other_groups {
+            g.retarget(tree, moved);
+        }
+        let rekey = |p: PathBuf| moved(&p).unwrap_or(p);
+        self.primaries = std::mem::take(&mut self.primaries)
+            .into_iter()
+            .map(|(p, e)| (rekey(p), e))
+            .collect();
+        self.fold_memory = std::mem::take(&mut self.fold_memory)
+            .into_iter()
+            .map(|(p, f)| (rekey(p), f))
+            .collect();
+        self.blames.retain(|p, _| moved(p).is_none());
+        let mut changed = Vec::new();
+        for b in &mut self.debug.breakpoints.list {
+            if let Some(to) = moved(&b.path) {
+                b.path = to.clone();
+                if !changed.contains(&to) {
+                    changed.push(to);
+                }
+            }
+        }
+        for p in changed {
+            self.debug.breakpoints_changed(&p);
         }
     }
 
@@ -6757,17 +7101,39 @@ impl Workbench {
                 return false;
             };
             self.params.show_for(d.editor);
-        } else if (*action == actions::RENAME || *action == actions::DELETE_BACKWARD)
+        } else if [
+            actions::RENAME,
+            actions::DELETE_BACKWARD,
+            actions::CUT,
+            actions::COPY,
+            actions::PASTE,
+        ]
+        .contains(action)
             && let Some(path) = self.project_tree_selection(tree)
         {
             // In the project tree: the selected file's Rename… or Delete…
-            // (⇧F6, ⌫; D-244), not the editor's.
-            if path != self.root_dir {
-                let act = if *action == actions::RENAME {
-                    CtxAct::Rename(path)
+            // (⇧F6, ⌫; D-244), Cut, Copy, Paste (D-248), not the editor's.
+            let root = path == self.root_dir;
+            let act = if *action == actions::PASTE {
+                let dir = if path.is_dir() {
+                    path
                 } else {
-                    CtxAct::Delete(path)
+                    path.parent()
+                        .map_or_else(|| self.root_dir.clone(), Path::to_path_buf)
                 };
+                Some(CtxAct::PasteInto(dir))
+            } else if root {
+                None
+            } else if *action == actions::RENAME {
+                Some(CtxAct::Rename(path))
+            } else if *action == actions::DELETE_BACKWARD {
+                Some(CtxAct::Delete(path))
+            } else if *action == actions::CUT {
+                Some(CtxAct::CutFile(path))
+            } else {
+                Some(CtxAct::CopyFile(path))
+            };
+            if let Some(act) = act {
                 self.run_ctx_act(tree, act);
             }
             return true;
@@ -7207,6 +7573,7 @@ impl WindowDelegate for Workbench {
         self.apply_preview_parse(tree);
         step.done("wake: terminal, runs, debug, watch");
         self.analysis.poll(tree);
+        self.poll_move(tree);
         step.done("wake: analysis.poll");
         self.apply_semantic(tree);
         step.done("wake: apply_semantic");
@@ -8092,6 +8459,113 @@ mod tests {
         wb.run_find_window(&mut tree);
         assert!(!tree.is_hidden(button(&wb)));
         assert!(oxide_ui::kit::WindowDelegate::validate_action(&wb, &find));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Moving files (D-248): Rename keeps the tab (its editor, unsaved
+    /// edit, undo) and moves its breakpoints; a new extension opens it
+    /// again; a drop moves into a folder; renaming a folder moves the tabs
+    /// inside; Cut then Paste moves.
+    #[test]
+    fn moves_keep_tabs_and_follow_folders() {
+        let (mut tree, mut wb, dir) = bench();
+        let a = dir.join("a.txt");
+        wb.open(&mut tree, &a).unwrap();
+        let editor = wb.editors.active().unwrap().editor;
+        tree.get_mut_quiet::<EditorView>(editor)
+            .unwrap()
+            .buffer
+            .paste("edit ");
+        wb.debug.breakpoints.toggle(&a, 0);
+        wb.run_file_prompt(&mut tree, FilePrompt::Rename(a.clone()), "renamed.txt");
+        let to = dir.join("renamed.txt");
+        assert!(!a.exists());
+        assert_eq!(
+            std::fs::read_to_string(&to).unwrap(),
+            "edit alpha\n",
+            "saved, then moved"
+        );
+        let d = wb.editors.active().unwrap();
+        assert_eq!(
+            (d.editor, &d.path),
+            (editor, &to),
+            "the same editor, at the new path"
+        );
+        let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
+        assert_eq!(e.path.as_deref(), Some(to.as_path()));
+        assert!(e.buffer.can_undo(), "undo kept");
+        assert_eq!(wb.debug.breakpoints.list[0].path, to);
+        // A new extension: opened again from there.
+        wb.run_file_prompt(&mut tree, FilePrompt::Rename(to.clone()), "renamed.md");
+        let d = wb.editors.active().unwrap();
+        assert_eq!(d.path, dir.join("renamed.md"));
+        assert_ne!(d.editor, editor);
+        // A drop on a folder, then the folder renamed: the tab follows.
+        let b = dir.join("b.txt");
+        std::fs::create_dir_all(dir.join("dest")).unwrap();
+        wb.open(&mut tree, &b).unwrap();
+        wb.handle().project_drop(b.clone(), dir.join("dest"));
+        wb.run_context_menus(&mut tree);
+        assert!(dir.join("dest/b.txt").is_file() && !b.exists());
+        wb.run_file_prompt(&mut tree, FilePrompt::Rename(dir.join("dest")), "moved");
+        assert_eq!(wb.editors.active().unwrap().path, dir.join("moved/b.txt"));
+        // Not into itself.
+        wb.start_move(&mut tree, vec![(dir.join("moved"), dir.join("moved/in"))]);
+        assert!(dir.join("moved").is_dir() && wb.notice.take().is_some());
+        // Cut, then Paste: moved, and the clipboard's empty again.
+        wb.run_ctx_act(&mut tree, CtxAct::CutFile(dir.join("c.txt")));
+        wb.run_ctx_act(&mut tree, CtxAct::PasteInto(dir.join("moved")));
+        assert!(dir.join("moved/c.txt").is_file() && !dir.join("c.txt").exists());
+        assert_eq!(wb.file_clipboard, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Copy then Paste (D-248): copied where the name's free; where it's
+    /// taken, a free name is offered (`c_copy.txt`); folders copy whole,
+    /// but not into themselves.
+    #[test]
+    fn copies_paste_with_free_names() {
+        let (mut tree, mut wb, dir) = bench();
+        let c = dir.join("c.txt");
+        std::fs::create_dir_all(dir.join("sub/deep")).unwrap();
+        std::fs::write(dir.join("sub/deep/x.txt"), "x").unwrap();
+        wb.run_ctx_act(&mut tree, CtxAct::CopyFile(c.clone()));
+        wb.run_ctx_act(&mut tree, CtxAct::PasteInto(dir.join("sub")));
+        assert!(
+            dir.join("sub/c.txt").is_file() && c.is_file(),
+            "copied, still there"
+        );
+        wb.run_ctx_act(&mut tree, CtxAct::PasteInto(dir.clone()));
+        assert_eq!(
+            wb.file_prompt_for,
+            Some(FilePrompt::CopyAs(c.clone(), dir.clone())),
+            "its name's taken: asked"
+        );
+        assert_eq!(free_name(&dir, "c.txt"), "c_copy.txt");
+        wb.run_file_prompt(
+            &mut tree,
+            FilePrompt::CopyAs(c.clone(), dir.clone()),
+            "c_copy.txt",
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("c_copy.txt")).unwrap(),
+            "gamma\n"
+        );
+        assert_eq!(free_name(&dir, "c.txt"), "c_copy2.txt");
+        // A folder, whole; not into itself.
+        wb.run_ctx_act(&mut tree, CtxAct::CopyFile(dir.join("sub")));
+        wb.run_ctx_act(&mut tree, CtxAct::PasteInto(dir.join("sub/deep")));
+        assert!(
+            wb.notice
+                .take()
+                .is_some_and(|n| n.contains("inside itself"))
+        );
+        std::fs::create_dir_all(dir.join("other")).unwrap();
+        wb.run_ctx_act(&mut tree, CtxAct::PasteInto(dir.join("other")));
+        assert!(dir.join("other/sub/deep/x.txt").is_file());
+        assert_eq!(stem_len("main.rs"), 4);
+        assert_eq!(stem_len(".gitignore"), 10);
+        assert_eq!(stem_len("Makefile"), 8);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
