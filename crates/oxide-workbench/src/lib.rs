@@ -368,6 +368,10 @@ pub struct Workbench {
     /// each editor with the text version it's for; the scans running.
     runnables: std::collections::HashMap<WidgetId, (u64, Vec<language::Runnable>)>,
     runnable_scans: std::collections::HashSet<WidgetId>,
+    /// Collapsed folds per file, remembered (D-214), and each open
+    /// editor's fold generation as last seen.
+    fold_memory: std::collections::HashMap<PathBuf, Vec<(usize, usize)>>,
+    fold_seen: std::collections::HashMap<WidgetId, u64>,
     /// Find in Files' preview, being parsed on a worker: its file (D-208).
     preview_parse: Option<(PathBuf, std::sync::mpsc::Receiver<oxide_syntax::SyntaxDoc>)>,
     runnables_found: (
@@ -862,6 +866,8 @@ impl Workbench {
             runnables: std::collections::HashMap::new(),
             runnable_scans: std::collections::HashSet::new(),
             preview_parse: None,
+            fold_memory: std::collections::HashMap::new(),
+            fold_seen: std::collections::HashMap::new(),
             runnables_found: std::sync::mpsc::channel(),
             find: find::Find::default(),
             find_in_files: find_in_files::FindInFiles::default(),
@@ -1335,6 +1341,32 @@ impl Workbench {
             }
         }
         self.preview_parse = None;
+    }
+
+    /// Folds per file (D-214): a newly opened editor gets its file's
+    /// remembered folds; any editor's fold change is remembered.
+    fn remember_folds(&mut self, tree: &mut WidgetTree) {
+        let docs = self.all_docs();
+        self.fold_seen
+            .retain(|e, _| docs.iter().any(|(d, _)| d == e));
+        for (editor, path) in docs {
+            let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+                continue;
+            };
+            match self.fold_seen.get(&editor) {
+                None => {
+                    if let Some(f) = self.fold_memory.get(&path) {
+                        e.restore_folds(f.clone());
+                    }
+                    self.fold_seen.insert(editor, e.fold_generation());
+                }
+                Some(&g) if g != e.fold_generation() => {
+                    self.fold_memory.insert(path, e.collapsed_lines());
+                    self.fold_seen.insert(editor, e.fold_generation());
+                }
+                Some(_) => {}
+            }
+        }
     }
 
     /// Keep the Problems view on the active file's diagnostics.
@@ -2893,6 +2925,14 @@ impl Workbench {
             "breakpoints": self.debug.breakpoints.to_json(&self.root_dir),
             "watches": self.debug.watches,
         });
+        // Folds, per file still there (D-214); the most recent 300.
+        ws.folds = self
+            .fold_memory
+            .iter()
+            .filter(|(p, f)| !f.is_empty() && p.is_file())
+            .map(|(p, f)| (p.clone(), f.clone()))
+            .take(300)
+            .collect();
         // Where Find in Files' window was (ADR 0013).
         if let Some(f) = self.find_in_files.frame() {
             ws.windows = serde_json::json!({ "find_in_files": [f.x, f.y, f.w, f.h] });
@@ -2929,6 +2969,7 @@ impl Workbench {
                 .then(|| oxide_render::Rect::new(n[0], n[1], n[2], n[3]))
         });
         self.find_in_files.set_frame(frame);
+        self.fold_memory = ws.folds.clone().into_iter().collect();
         self.load_run_configs(&ws.run);
         // Breakpoints and watches (D-180).
         self.debug
@@ -5164,6 +5205,7 @@ impl WindowDelegate for Workbench {
         for g in &mut self.other_groups {
             g.sync_modified(tree);
         }
+        self.remember_folds(tree);
         // The selected tab is blue in the group with the focus (D-131).
         let focus = tree.focused();
         let bars: Vec<(WidgetId, WidgetId)> = std::iter::once(&self.editors)

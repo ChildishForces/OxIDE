@@ -257,6 +257,12 @@ pub struct EditorView {
     /// for the text version and folds they were worked out for.
     folds: Vec<usize>,
     fold_generation: u64,
+    /// The language server's folding ranges (D-214), by first line.
+    fold_ranges: Vec<(usize, usize)>,
+    /// Remembered folds waiting for the text's blocks, and how many draws
+    /// they've waited.
+    pending_folds: Vec<(usize, usize)>,
+    pending_tries: u32,
     /// The mouse is over the gutter: blocks show their fold markers.
     gutter_hover: bool,
     /// Rows whose fold marker was drawn (repainted when the mouse leaves).
@@ -418,12 +424,75 @@ impl EditorView {
         Rect::new(x, y, self.fold_w(), self.line_h)
     }
 
-    /// The blocks that can fold, starting on `lines`.
+    /// The blocks that can fold, starting on `lines`: the syntax tree's,
+    /// plus the language server's folding ranges starting elsewhere (D-214).
     fn blocks_in(&self, lines: Range<usize>) -> Vec<(usize, usize)> {
-        match &self.scopes {
-            Some(sc) => sc.blocks_in(&self.buffer.rope(), lines),
+        let mut out = match &self.scopes {
+            Some(sc) => sc.blocks_in(&self.buffer.rope(), lines.clone()),
             None => Vec::new(),
+        };
+        let n = self.buffer.line_count();
+        let from = self.fold_ranges.partition_point(|r| r.0 < lines.start);
+        for &(a, b) in self.fold_ranges[from..]
+            .iter()
+            .take_while(|r| r.0 < lines.end)
+        {
+            if b < n && !out.iter().any(|o| o.0 == a) {
+                out.push((a, b));
+            }
         }
+        out.sort_unstable();
+        out
+    }
+
+    /// Bumped whenever the folds change (for remembering them).
+    pub fn fold_generation(&self) -> u64 {
+        self.fold_generation
+    }
+
+    /// The collapsed folds' lines, (first, last), in order.
+    pub fn collapsed_lines(&self) -> Vec<(usize, usize)> {
+        self.collapsed().iter().map(|f| (f.1, f.2)).collect()
+    }
+
+    /// Folds remembered for this file (D-214): collapsed once the text's
+    /// blocks are known, those that still match one.
+    pub fn restore_folds(&mut self, folds: Vec<(usize, usize)>) {
+        self.pending_folds = folds;
+        self.pending_tries = 0;
+    }
+
+    /// Apply remembered folds once blocks are known (a parse may still be
+    /// coming). True if any collapsed.
+    fn apply_pending_folds(&mut self) -> bool {
+        if self.pending_folds.is_empty() {
+            return false;
+        }
+        let lo = self.pending_folds.iter().map(|f| f.0).min().unwrap_or(0);
+        let hi = self.pending_folds.iter().map(|f| f.0).max().unwrap_or(0);
+        let blocks = self.blocks_in(lo..hi + 1);
+        self.pending_tries += 1;
+        if blocks.is_empty() {
+            // Not parsed yet: try again later, for a while.
+            if self.pending_tries > 600 {
+                self.pending_folds.clear();
+            }
+            return false;
+        }
+        let folds = std::mem::take(&mut self.pending_folds);
+        let before = self.fold_generation;
+        for (a, b) in folds {
+            if blocks.contains(&(a, b)) {
+                self.collapse(a, b);
+            }
+        }
+        self.open_folds_at_carets();
+        self.fold_generation != before
+    }
+
+    /// The language server's folding ranges, by first line (D-214).
+    pub fn set_fold_ranges(&mut self, ranges: Vec<(usize, usize)>) {
+        self.fold_ranges = ranges;
     }
 
     /// The collapsed folds that are still there: (marker, first line, last
@@ -631,8 +700,26 @@ impl EditorView {
             };
             let chain = scopes.scopes_at(&self.buffer.rope(), caret_line);
             let folded: Vec<usize> = self.collapsed().iter().map(|f| f.1).collect();
-            // The innermost block not yet collapsed.
-            let Some(&(first, last)) = chain.iter().rev().find(|(a, _)| !folded.contains(a)) else {
+            // What can fold around the caret: the blocks it's in (from
+            // their bodies; also on a signature's lines), and comment runs
+            // or imports holding it (D-214).
+            let lo = chain
+                .first()
+                .map_or(caret_line, |c| c.0)
+                .min(caret_line.saturating_sub(500));
+            let blocks = self.blocks_in(lo..caret_line + 1);
+            let mut candidates: Vec<(usize, usize)> = blocks
+                .iter()
+                .copied()
+                .filter(|&(a, b)| a <= caret_line && caret_line <= b)
+                .collect();
+            for &(a, b) in &chain {
+                if let Some(&f) = blocks.iter().find(|f| f.1 == b && f.0 >= a) {
+                    candidates.push(f);
+                }
+            }
+            candidates.sort_by_key(|&(a, b)| b - a);
+            let Some(&(first, last)) = candidates.iter().find(|(a, _)| !folded.contains(a)) else {
                 return false;
             };
             self.collapse(first, last);
@@ -965,6 +1052,9 @@ impl EditorView {
             column_block: None,
             folds: Vec::new(),
             fold_generation: 0,
+            fold_ranges: Vec::new(),
+            pending_folds: Vec::new(),
+            pending_tries: 0,
             gutter_hover: false,
             fold_markers_drawn: Vec::new(),
             folded_cache: std::cell::RefCell::new(((u64::MAX, 0), oxide_text::Folded::default())),
@@ -2893,8 +2983,15 @@ impl Widget for EditorView {
         }
         // A caret put inside a fold from outside (a go-to, a search):
         // open it, and repaint everything next frame (rows moved).
-        if self.open_folds_at_carets() {
+        if self.open_folds_at_carets() | self.apply_pending_folds() {
             cx.set_needs_display_in_at(bounds, Instant::now());
+        }
+        // Still waiting for a parse to restore folds: look again shortly.
+        if !self.pending_folds.is_empty() {
+            cx.set_needs_display_in_at(
+                Rect::new(bounds.x, bounds.y, 1.0, 1.0),
+                Instant::now() + Duration::from_millis(50),
+            );
         }
         let s = cx.scale;
         let gutter = self.gutter_width();
@@ -3222,7 +3319,9 @@ impl Widget for EditorView {
                 cx.text.paint_line(cx.scene, &dots, (x0 + 4.0, y));
                 let close = self.buffer.line(last);
                 let close = close.trim();
-                if !close.is_empty() {
+                // A closing delimiter (`}`, `*/`), not a folded run's last
+                // comment or import (D-214).
+                if !close.is_empty() && !close.chars().any(char::is_alphanumeric) {
                     let spans = (self.highlight)(close);
                     let t = cx
                         .text
@@ -4498,6 +4597,19 @@ mod tests {
         tree.perform_action(&EXPAND_REGION);
         let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
         assert_eq!(e.row_count(), 9, "fn a open, its inner block still folded");
+    }
+
+    #[test]
+    fn remembered_folds_apply_where_blocks_still_match() {
+        let (mut tree, id) = folding_tree();
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        // fn b is (6, 8); (2, 5) is no block any more.
+        e.restore_folds(vec![(6, 8), (2, 5)]);
+        assert!(e.apply_pending_folds());
+        assert_eq!(e.collapsed_lines(), [(6, 8)]);
+        // Language server ranges add folds the tree doesn't have.
+        e.set_fold_ranges(vec![(1, 4), (6, 8)]);
+        assert_eq!(e.blocks_in(0..12), [(0, 5), (1, 4), (2, 4), (6, 8)]);
     }
 
     #[test]

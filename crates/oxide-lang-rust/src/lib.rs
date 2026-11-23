@@ -268,6 +268,7 @@ fn rust_grammar() -> Result<oxide_syntax::Grammar, String> {
         oxide_syntax::Grammar::new("Rust", tree_sitter_rust::LANGUAGE.into(), RUST_HIGHLIGHTS)?
             .with_injections(RUST_INJECTIONS)?
             .with_scopes(RUST_SCOPES)
+            .with_folds(&["block_comment"], &["use_declaration", "line_comment"])
             .with_symbols(RUST_SYMBOLS),
     )
 }

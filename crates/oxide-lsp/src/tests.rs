@@ -680,3 +680,17 @@ fn rust_analyzer_diagnostics_and_completion() {
         .is_none()
     );
 }
+
+#[test]
+fn folding_ranges_decode_to_lines() {
+    let v = serde_json::json!([
+        { "startLine": 4, "endLine": 9, "kind": "region" },
+        { "startLine": 0, "endLine": 2, "kind": "imports" },
+        { "startLine": 5, "endLine": 5 },
+    ]);
+    assert_eq!(
+        folding_ranges(&v),
+        [(0, 2), (4, 9)],
+        "one-line ranges left out"
+    );
+}

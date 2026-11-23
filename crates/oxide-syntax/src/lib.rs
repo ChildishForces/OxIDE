@@ -55,6 +55,11 @@ pub struct Grammar {
     /// Node kinds that open a block worth a sticky header (D-141): a
     /// function, an impl, an `if`… Contributed by the profile.
     scope_kinds: Vec<&'static str>,
+    /// More that fold (D-214): kinds that fold on their own (a block
+    /// comment), and kinds whose runs on consecutive lines fold together
+    /// (line comments, imports).
+    fold_kinds: Vec<&'static str>,
+    fold_runs: Vec<&'static str>,
     /// Node kinds that are symbols for breadcrumbs (D-143), each with a
     /// suffix for its label (e.g. `()` after a function's name).
     symbol_kinds: Vec<(&'static str, &'static str)>,
@@ -71,6 +76,8 @@ impl Grammar {
             highlights,
             injections: None,
             scope_kinds: Vec::new(),
+            fold_kinds: Vec::new(),
+            fold_runs: Vec::new(),
             symbol_kinds: Vec::new(),
         })
     }
@@ -79,6 +86,14 @@ impl Grammar {
     /// suffix for each label.
     pub fn with_symbols(mut self, kinds: &[(&'static str, &'static str)]) -> Self {
         self.symbol_kinds = kinds.to_vec();
+        self
+    }
+
+    /// What else folds besides the scope kinds' blocks (D-214): `kinds`
+    /// on their own, `runs` when one follows another on the next line.
+    pub fn with_folds(mut self, kinds: &[&'static str], runs: &[&'static str]) -> Self {
+        self.fold_kinds = kinds.to_vec();
+        self.fold_runs = runs.to_vec();
         self
     }
 
@@ -244,7 +259,10 @@ pub(crate) fn blocks_in(
     lines: Range<usize>,
 ) -> Vec<(usize, usize)> {
     let n = rope.len_lines();
-    if grammar.scope_kinds.is_empty() || lines.start >= n {
+    let any = !grammar.scope_kinds.is_empty()
+        || !grammar.fold_kinds.is_empty()
+        || !grammar.fold_runs.is_empty();
+    if !any || lines.start >= n {
         return Vec::new();
     }
     let start = rope.line_to_byte(lines.start);
@@ -254,14 +272,55 @@ pub(crate) fn blocks_in(
         rope.line_to_byte(lines.end)
     };
     let mut out = Vec::new();
+    let mut push = |a: usize, b: usize| {
+        if b > a && lines.contains(&a) {
+            out.push((a, b));
+        }
+    };
     let mut cursor = tree.walk();
     loop {
         let node = cursor.node();
         let overlaps = node.end_byte() >= start && node.start_byte() < end.max(start + 1);
         if overlaps {
+            let kind = node.kind();
             let (a, b) = (node.start_position().row, node.end_position().row);
-            if b > a && lines.contains(&a) && grammar.scope_kinds.contains(&node.kind()) {
-                out.push((a, b));
+            if grammar.scope_kinds.contains(&kind) {
+                // From its body (the `{`), so a signature over several
+                // lines stays in view (D-214).
+                match node.child_by_field_name("body") {
+                    Some(body) if body.end_position().row > body.start_position().row => {
+                        push(body.start_position().row, body.end_position().row)
+                    }
+                    _ => push(a, b),
+                }
+            } else if grammar.fold_kinds.contains(&kind) {
+                push(a, b);
+            } else if grammar.fold_runs.contains(&kind) {
+                // The first of a run: through the last that follows it on
+                // the next line.
+                // The last row with its text (a line comment's node ends
+                // at the start of the next line, after its newline).
+                let text_end = |n: Node| {
+                    let e = n.end_position();
+                    if e.column == 0 && e.row > n.start_position().row {
+                        e.row - 1
+                    } else {
+                        e.row
+                    }
+                };
+                let follows = |prev: Option<Node>, at: usize| {
+                    prev.is_some_and(|p| p.kind() == kind && text_end(p) + 1 >= at)
+                };
+                if !follows(node.prev_sibling(), a) {
+                    let mut last = node;
+                    while let Some(next) = last.next_sibling() {
+                        if !follows(Some(last), next.start_position().row) || next.kind() != kind {
+                            break;
+                        }
+                        last = next;
+                    }
+                    push(a, text_end(last));
+                }
             }
             if cursor.goto_first_child() {
                 continue;

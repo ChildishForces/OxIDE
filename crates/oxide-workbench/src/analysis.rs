@@ -176,6 +176,10 @@ struct Doc {
     hints: Option<RequestId>,
     /// The hints shown: for which document version and lines.
     hints_for: Option<(i64, (u32, u32))>,
+    /// A folding ranges request in flight, and the version the editor has
+    /// them for (D-214).
+    folds: Option<RequestId>,
+    folds_for: Option<i64>,
 }
 
 impl Doc {
@@ -539,6 +543,8 @@ impl Analysis {
                 saved: editor.buffer.saved_hash(),
                 hints: None,
                 hints_for: None,
+                folds: None,
+                folds_for: None,
             };
             doc.request_tokens(&self.servers[server]);
             self.docs.insert(*id, doc);
@@ -568,6 +574,7 @@ impl Analysis {
             doc.request_tokens(&self.servers[doc.server]);
         }
         self.request_hints(tree, active);
+        self.request_folds(active);
         self.send_saves(tree);
         // Accepted items whose imports come with resolve.
         let queued: Vec<_> = self.completion.to_resolve.borrow_mut().drain(..).collect();
@@ -1088,6 +1095,24 @@ impl Analysis {
     /// Inlay hints for the active editor's visible lines (and 100 either
     /// side), when what's shown is for older text or other lines. One
     /// request at a time per document.
+    /// Ask the active editor's server what folds (D-214): once per
+    /// document version, one request at a time, once it's ready.
+    fn request_folds(&mut self, active: Option<WidgetId>) {
+        let Some(editor) = active else { return };
+        let key = self.primary(editor);
+        let Some(doc) = self.docs.get_mut(&key) else {
+            return;
+        };
+        let server = &self.servers[doc.server];
+        let Some(c) = server.client.as_ref().filter(|_| server.quiescent) else {
+            return;
+        };
+        if doc.folds.is_some() || doc.folds_for == Some(doc.doc_version) {
+            return;
+        }
+        doc.folds = Some(c.folding_ranges(&doc.uri, doc.doc_version));
+    }
+
     fn request_hints(&mut self, tree: &mut WidgetTree, active: Option<WidgetId>) {
         if !self.inlay_hints {
             return;
@@ -1198,6 +1223,42 @@ impl Analysis {
             }
             LspEvent::DiagnosticsRefresh => self.pull_all(s),
             LspEvent::SemanticTokensRefresh => self.tokens_all(s),
+            LspEvent::FoldingRanges {
+                uri,
+                version,
+                ranges,
+            } => {
+                let Some((&id, doc)) = self
+                    .docs
+                    .iter_mut()
+                    .find(|(_, d)| d.server == s && d.uri == uri)
+                else {
+                    return;
+                };
+                doc.folds = None;
+                // For the text on screen only (else asked again).
+                if version != doc.doc_version {
+                    return;
+                }
+                doc.folds_for = Some(version);
+                let ranges: Vec<(usize, usize)> = ranges
+                    .into_iter()
+                    .map(|(a, b)| (a as usize, b as usize))
+                    .collect();
+                let views: Vec<WidgetId> = std::iter::once(id)
+                    .chain(
+                        self.aliases
+                            .iter()
+                            .filter(|(_, p)| **p == id)
+                            .map(|(v, _)| *v),
+                    )
+                    .collect();
+                for v in views {
+                    if let Some(e) = tree.get_mut_quiet::<EditorView>(v) {
+                        e.set_fold_ranges(ranges.clone());
+                    }
+                }
+            }
             LspEvent::InlayHintsRefresh => {
                 for doc in self.docs.values_mut().filter(|d| d.server == s) {
                     doc.hints_for = None;

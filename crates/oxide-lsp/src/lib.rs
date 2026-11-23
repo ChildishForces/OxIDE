@@ -107,6 +107,23 @@ pub struct InlayHint {
     pub padding_right: bool,
 }
 
+/// Decode a `textDocument/foldingRange` result: (start line, end line),
+/// sorted, those spanning lines only.
+pub fn folding_ranges(v: &Value) -> Vec<(u32, u32)> {
+    let mut out: Vec<(u32, u32)> = v.as_array().map_or_else(Vec::new, |a| {
+        a.iter()
+            .filter_map(|r| {
+                let a = r["startLine"].as_u64()? as u32;
+                let b = r["endLine"].as_u64()? as u32;
+                (b > a).then_some((a, b))
+            })
+            .collect()
+    });
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
 /// Decode a `textDocument/inlayHint` result.
 pub fn inlay_hints(v: &Value) -> Vec<InlayHint> {
     v.as_array().map_or_else(Vec::new, |a| {
@@ -507,6 +524,14 @@ pub enum LspEvent {
         lines: (u32, u32),
         hints: Vec<InlayHint>,
     },
+    /// What folds in `uri` at document `version`, as (first line, last
+    /// line), by first line (the result of [`LspClient::folding_ranges`],
+    /// D-214).
+    FoldingRanges {
+        uri: String,
+        version: i64,
+        ranges: Vec<(u32, u32)>,
+    },
     /// The server asked us to fetch inlay hints again
     /// (`workspace/inlayHint/refresh`, e.g. after indexing).
     InlayHintsRefresh,
@@ -566,6 +591,11 @@ enum Pending {
         uri_index: usize,
         version: i64,
         lines: (u32, u32),
+    },
+    /// Folding ranges for `uri` at `version`.
+    FoldingRanges {
+        uri_index: usize,
+        version: i64,
     },
     Ignore,
 }
@@ -907,6 +937,7 @@ impl LspClient {
                         "formatting": { "dynamicRegistration": false },
                         "rangeFormatting": { "dynamicRegistration": false },
                         "inlayHint": { "dynamicRegistration": false },
+                        "foldingRange": { "dynamicRegistration": false, "lineFoldingOnly": true },
                         "implementation": { "linkSupport": true },
                         "typeDefinition": { "linkSupport": true },
                         // Whole-document tokens, layered over tree-sitter
@@ -1053,6 +1084,18 @@ impl LspClient {
                 "textDocument": { "uri": uri },
                 "range": { "start": position_json(start), "end": position_json(end) },
             },
+        }));
+        id
+    }
+
+    /// What folds in `uri` (`textDocument/foldingRange`), answered as
+    /// [`LspEvent::FoldingRanges`] for `version`.
+    pub fn folding_ranges(&self, uri: &str, version: i64) -> RequestId {
+        let uri_index = self.uri_index(uri);
+        let id = self.next_id(Pending::FoldingRanges { uri_index, version });
+        self.send(json!({
+            "jsonrpc": "2.0", "id": id, "method": "textDocument/foldingRange",
+            "params": { "textDocument": { "uri": uri } },
         }));
         id
     }
@@ -1445,6 +1488,20 @@ fn handle(
                         version,
                         lines,
                         hints: inlay_hints(result),
+                    })
+                }
+                Pending::FoldingRanges { uri_index, version } => {
+                    let uri = shared
+                        .uris
+                        .lock()
+                        .unwrap()
+                        .get(uri_index)
+                        .cloned()
+                        .unwrap_or_default();
+                    Some(LspEvent::FoldingRanges {
+                        uri,
+                        version,
+                        ranges: folding_ranges(result),
                     })
                 }
                 Pending::PrepareRename => Some(LspEvent::PrepareRename {

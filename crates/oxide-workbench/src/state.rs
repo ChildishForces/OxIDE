@@ -114,6 +114,8 @@ pub struct Workspace {
     /// Secondary windows' frames by name (`[x, y, w, h]`, screen logical
     /// px; ADR 0013): where the user last put them.
     pub windows: Value,
+    /// Collapsed folds per file (D-214), (first line, last line).
+    pub folds: std::collections::BTreeMap<PathBuf, Vec<(usize, usize)>>,
 }
 
 impl Workspace {
@@ -136,6 +138,9 @@ impl Workspace {
             "run": self.run,
             "debug": self.debug,
             "windows": self.windows,
+            "folds": self.folds.iter().map(|(p, f)| {
+                (p.to_string_lossy().into_owned(), json!(f))
+            }).collect::<serde_json::Map<_, _>>(),
         })
     }
 
@@ -173,6 +178,18 @@ impl Workspace {
                 .unwrap_or_default(),
             run: v["run"].clone(),
             windows: v["windows"].clone(),
+            folds: v["folds"]
+                .as_object()
+                .map(|m| {
+                    m.iter()
+                        .filter_map(|(p, f)| {
+                            let folds: Vec<(usize, usize)> =
+                                serde_json::from_value(f.clone()).ok()?;
+                            Some((PathBuf::from(p), folds))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
             debug: v["debug"].clone(),
         })
     }
@@ -247,6 +264,7 @@ mod tests {
             run: json!({ "selected": "Test adds", "configurations": [] }),
             debug: json!({ "breakpoints": [], "watches": ["count"] }),
             windows: json!({ "find_in_files": [300.0, 200.0, 680.0, 560.0] }),
+            folds: [(PathBuf::from("/p/app/src/lib.rs"), vec![(3, 9), (20, 41)])].into(),
         };
         let v = ws.to_json(root);
         assert_eq!(Workspace::from_json(&v, root), Some(ws));

@@ -612,3 +612,23 @@ fn blocks_that_fold_start_on_the_lines_asked() {
     assert_eq!(blocks_in(doc.grammar(), tree, &rope, 1..2), [(1, 3)]);
     assert_eq!(blocks_in(doc.grammar(), tree, &rope, 4..6), []);
 }
+
+#[test]
+fn folds_from_bodies_and_runs_of_comments_and_imports() {
+    let g = Arc::new(
+        Arc::try_unwrap(rust())
+            .ok()
+            .unwrap()
+            .with_scopes(&["function_item"])
+            .with_folds(&["block_comment"], &["use_declaration", "line_comment"]),
+    );
+    let src = "use a::b;\nuse c::d;\n\n// one\n// two\n\n// alone\n/* x\n   y */\nfn f(\n    a: u8,\n) {\n    1;\n}\n";
+    let rope = Rope::from_str(src);
+    let doc = SyntaxDoc::new(g, &Languages::none(), &rope);
+    let tree = doc.tree.as_ref().unwrap();
+    assert_eq!(
+        blocks_in(doc.grammar(), tree, &rope, 0..rope.len_lines()),
+        [(0, 1), (3, 4), (7, 8), (11, 13)],
+        "the imports, two comments (not the one alone after a blank line), the block comment, fn f from its `{{`"
+    );
+}
