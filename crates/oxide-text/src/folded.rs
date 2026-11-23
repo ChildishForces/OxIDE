@@ -1,106 +1,164 @@
-//! Lines hidden by collapsed folds (D-212), and the map between a text's
-//! lines and the rows they show on: rows are lines with the hidden ones
-//! left out. Lookups are binary searches, so thousands of folds (Collapse
-//! All in a big file) stay cheap per drawn row.
+//! The map between a text's lines and the rows they show on (D-212,
+//! D-215). A collapsed fold keeps its first line and hides the lines
+//! after it; a rendered doc comment hides its lines too and shows its
+//! rendering instead, on as many rows as that takes. Both are an entry: a
+//! line that takes `1 + extra` rows and hides the `hide` lines after it.
+//! Lookups are binary searches, so thousands of entries (Collapse All in
+//! a big file) stay cheap per drawn row.
 
-/// The hidden lines: disjoint inclusive ranges, in order, each after a
-/// visible line (the fold's first, which shows its placeholder).
+/// A line shown on `1 + extra` rows that hides the `hide` lines after it.
+/// `opaque`: its lines aren't text to edit (a rendered doc comment), so
+/// carets go round it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Region {
+    pub line: usize,
+    pub hide: usize,
+    pub extra: usize,
+    pub opaque: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Folded {
-    ranges: Vec<(usize, usize)>,
-    /// Lines hidden before each range.
-    before: Vec<usize>,
+    /// In order, none inside another.
+    regions: Vec<Region>,
+    /// Rows minus lines, before each region (`extra - hide` summed).
+    before: Vec<isize>,
 }
 
 impl Folded {
-    /// From hidden line ranges (inclusive) in any order; overlapping or
-    /// touching ones merge (nested folds), empty or line-0 ones are left
-    /// out (a fold's first line always shows).
-    pub fn new(mut ranges: Vec<(usize, usize)>) -> Self {
-        ranges.retain(|&(a, b)| a >= 1 && a <= b);
-        ranges.sort_unstable();
-        let mut merged: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
-        for (a, b) in ranges {
+    /// From hidden line ranges (inclusive), each after a visible line (a
+    /// fold's first, which shows its placeholder): folds.
+    pub fn new(ranges: Vec<(usize, usize)>) -> Self {
+        Self::from_regions(
+            ranges
+                .into_iter()
+                .filter(|&(a, b)| a >= 1 && a <= b)
+                .map(|(a, b)| Region {
+                    line: a - 1,
+                    hide: b - a + 1,
+                    extra: 0,
+                    opaque: false,
+                })
+                .collect(),
+        )
+    }
+
+    /// From regions in any order. One that starts inside another (a fold
+    /// in a fold, or one starting on the line another ends on) merges into
+    /// it, hiding through the later end.
+    pub fn from_regions(mut regions: Vec<Region>) -> Self {
+        regions.sort_by_key(|r| (r.line, std::cmp::Reverse(r.hide)));
+        let mut merged: Vec<Region> = Vec::with_capacity(regions.len());
+        for r in regions {
             match merged.last_mut() {
-                Some(last) if a <= last.1 + 1 => last.1 = last.1.max(b),
-                _ => merged.push((a, b)),
+                Some(last) if r.line <= last.line + last.hide => {
+                    last.hide = last.hide.max(r.line + r.hide - last.line);
+                }
+                _ => merged.push(r),
             }
         }
         let mut before = Vec::with_capacity(merged.len());
-        let mut n = 0;
-        for &(a, b) in &merged {
-            before.push(n);
-            n += b - a + 1;
+        let mut d = 0isize;
+        for r in &merged {
+            before.push(d);
+            d += r.extra as isize - r.hide as isize;
         }
         Self {
-            ranges: merged,
+            regions: merged,
             before,
         }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.ranges.is_empty()
+        self.regions.is_empty()
     }
 
-    /// The hidden ranges, in order.
-    pub fn ranges(&self) -> &[(usize, usize)] {
-        &self.ranges
+    /// The hidden line ranges (inclusive), in order.
+    pub fn ranges(&self) -> Vec<(usize, usize)> {
+        self.regions
+            .iter()
+            .filter(|r| r.hide > 0)
+            .map(|r| (r.line + 1, r.line + r.hide))
+            .collect()
     }
 
-    /// How many lines are hidden.
-    pub fn hidden_count(&self) -> usize {
-        self.ranges
-            .last()
-            .map_or(0, |&(a, b)| self.before[self.before.len() - 1] + b - a + 1)
+    /// The last region starting at or before `line`.
+    fn at(&self, line: usize) -> Option<usize> {
+        self.regions
+            .partition_point(|r| r.line <= line)
+            .checked_sub(1)
+    }
+
+    fn total(&self) -> isize {
+        match self.regions.last() {
+            Some(r) => self.before[self.before.len() - 1] + r.extra as isize - r.hide as isize,
+            None => 0,
+        }
     }
 
     /// The hidden range `line` is in, if it's hidden.
     pub fn hidden(&self, line: usize) -> Option<(usize, usize)> {
-        let i = self.ranges.partition_point(|&(a, _)| a <= line);
-        let r = *self.ranges.get(i.checked_sub(1)?)?;
-        (line <= r.1).then_some(r)
+        let r = self.regions[self.at(line)?];
+        (line > r.line && line <= r.line + r.hide).then_some((r.line + 1, r.line + r.hide))
     }
 
-    /// The row `line` shows on; a hidden line, its fold's first line's.
+    /// The lines of the opaque region `line` is in (its first through its
+    /// last hidden), if it is.
+    pub fn opaque(&self, line: usize) -> Option<(usize, usize)> {
+        let r = self.regions[self.at(line)?];
+        (r.opaque && line <= r.line + r.hide).then_some((r.line, r.line + r.hide))
+    }
+
+    /// The row `line` shows on (its first, for a region's line); a hidden
+    /// line, its region's.
     pub fn row(&self, line: usize) -> usize {
-        let i = self.ranges.partition_point(|&(a, _)| a <= line);
-        let Some(k) = i.checked_sub(1) else {
+        let Some(k) = self.at(line) else {
             return line;
         };
-        let (a, b) = self.ranges[k];
-        if line <= b {
-            a - 1 - self.before[k]
+        let r = self.regions[k];
+        let d = self.before[k];
+        let row = if line <= r.line + r.hide {
+            r.line as isize + d
         } else {
-            line - self.before[k] - (b - a + 1)
-        }
+            line as isize + d + r.extra as isize - r.hide as isize
+        };
+        row.max(0) as usize
     }
 
-    /// The line shown on `row` (past the last, counting on).
-    pub fn line(&self, row: usize) -> usize {
-        // The ranges whose first hidden line comes after this row's line:
-        // a range starting at line `a` follows row `a - 1 - before`.
-        let (mut lo, mut hi) = (0, self.ranges.len());
+    /// The line shown on `row`, and which of its rows it is (past the
+    /// last, counting on).
+    pub fn locate(&self, row: usize) -> (usize, usize) {
+        let start = |k: usize| self.regions[k].line as isize + self.before[k];
+        let (mut lo, mut hi) = (0, self.regions.len());
         while lo < hi {
             let mid = (lo + hi) / 2;
-            if self.ranges[mid].0 - self.before[mid] <= row {
+            if start(mid) <= row as isize {
                 lo = mid + 1;
             } else {
                 hi = mid;
             }
         }
-        let i = lo;
-        match i.checked_sub(1) {
-            None => row,
-            Some(k) => {
-                let (a, b) = self.ranges[k];
-                row + self.before[k] + (b - a + 1)
-            }
+        let Some(k) = lo.checked_sub(1) else {
+            return (row, 0);
+        };
+        let r = self.regions[k];
+        let sub = row as isize - start(k);
+        if sub <= r.extra as isize {
+            (r.line, sub as usize)
+        } else {
+            let line = row as isize - (self.before[k] + r.extra as isize - r.hide as isize);
+            (line.max(0) as usize, 0)
         }
+    }
+
+    /// The line shown on `row`.
+    pub fn line(&self, row: usize) -> usize {
+        self.locate(row).0
     }
 
     /// Rows for a text of `lines` lines.
     pub fn rows(&self, lines: usize) -> usize {
-        lines.saturating_sub(self.hidden_count())
+        (lines as isize + self.total()).max(0) as usize
     }
 }
 
@@ -128,5 +186,45 @@ mod tests {
         assert_eq!(f.line(2), 13);
         assert!(Folded::new(vec![]).is_empty());
         assert_eq!(Folded::default().row(7), 7);
+    }
+
+    #[test]
+    fn a_rendered_region_takes_its_own_rows() {
+        // Lines 2-5 (a doc comment) shown as 2 rendered rows; a fold
+        // hiding 9-10 after line 8.
+        let f = Folded::from_regions(vec![
+            Region {
+                line: 2,
+                hide: 3,
+                extra: 1,
+                opaque: true,
+            },
+            Region {
+                line: 8,
+                hide: 2,
+                extra: 0,
+                opaque: false,
+            },
+        ]);
+        let rows: Vec<usize> = (0..12).map(|l| f.row(l)).collect();
+        assert_eq!(rows, [0, 1, 2, 2, 2, 2, 4, 5, 6, 6, 6, 7]);
+        let at: Vec<(usize, usize)> = (0..8).map(|r| f.locate(r)).collect();
+        assert_eq!(
+            at,
+            [
+                (0, 0),
+                (1, 0),
+                (2, 0),
+                (2, 1),
+                (6, 0),
+                (7, 0),
+                (8, 0),
+                (11, 0)
+            ]
+        );
+        assert_eq!(f.rows(12), 8);
+        assert_eq!(f.opaque(4), Some((2, 5)));
+        assert_eq!(f.opaque(8), None, "a fold isn't opaque");
+        assert_eq!(f.hidden(2), None, "its first line is shown (rendered)");
     }
 }

@@ -30,3 +30,5 @@ is the dark variant). Contents are unchanged, except `runRun.svg`: `gutter/run`'
 path moved to the middle of a 16×16 box, for the title bar's Run button. `runRerunOnFill.svg` and
 `runStopOnFill.svg` are `run/rerun` and `run/stop` in white, for the title bar's
 filled Rerun and Stop buttons while a configuration runs.
+
+`docRead.svg` and `docEdit.svg` (a book and a pencil, the gutter's toggle for rendered doc comments, D-215) are OxIDE's own, drawn in the same style; not from IntelliJ.

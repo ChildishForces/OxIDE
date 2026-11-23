@@ -314,6 +314,11 @@ impl DocSyntax {
         }
     }
 
+    /// The doc comments touching `lines`, with their Markdown (D-215).
+    pub fn doc_blocks_in(&self, rope: &Rope, lines: Range<usize>) -> Vec<(usize, usize, String)> {
+        self.grammar.doc_blocks_in(rope, lines)
+    }
+
     /// The blocks that can fold, starting on `lines` (D-212).
     pub fn blocks_in(&self, rope: &Rope, lines: Range<usize>) -> Vec<(usize, usize)> {
         match &self.tree {

@@ -86,6 +86,14 @@ IntelliJ's folding (Code ▸ Folding): ⌘- collapses the innermost block at the
 - **Moving:** Up, Down and the page keys go by the rows shown, over folds; Left and Right jump across one. A caret that ends up inside a fold some other way (a search, a go-to, an edit) opens it. Folds move with edits (a marker over the hidden text) and go when their lines merge.
 - **How:** rows are lines with the folded ones left out (`oxide_text::Folded`: binary searches over the hidden ranges, so thousands of folds stay cheap). Every line-to-pixel conversion in the editor goes through it (`row_of`, `line_of_row`, `row_count`): drawing, hit-testing, scrolling, sticky headers, the minimap, the error stripe and the gutter's marks; the buffer's moves use the same map.
 
+## Rendered doc comments (D-215)
+
+IntelliJ's rendered view of doc comments: a doc comment's Markdown shown formatted in place of its lines (View ▸ Toggle Rendered View, ⌃⌥Q; View ▸ Render All Doc Comments for the file, again to show them all as text).
+- **Which:** runs of lines with the language's doc comment prefixes (`Grammar::with_doc_comments`; Rust: `///` and `//!`, not `////`), through `Scopes::doc_blocks_in`, with the prefixes and one space taken off.
+- **How it looks:** prose in the UI font, wrapped to the editor's width at the comment's own indent (list items hang under their text), bold, italics, inline code, links; code blocks on a darker background, coloured by the language (`set_doc_styler`); rules; a blank row between blocks. No line numbers on its rows; a pencil in the gutter on its first row shows it as text again. Raw doc comments get a book there while the mouse is over the gutter, to render them.
+- **Carets** don't go into it: Up and Down go over it, Left and Right across; ⌃⌥Q on the item's line below it (or in a raw one) toggles it; a caret that ends up inside it some other way shows it as text. A click on it follows a link (web links open in the browser), nothing else.
+- **How:** a rendered doc comment is an opaque region of the row map (`oxide_text::Region`: its lines shown as its rendering's rows), so drawing, hit-testing, scrolling and the minimap follow; `oxide_ui::kit::widgets::render_rows` turns Markdown into rows (the hover popup's parser).
+
 ## Code navigation (D-082)
 
 - **Go to Declaration / Implementation / Type Declaration** ask the active editor's language server (`textDocument/definition`, `implementation`, `typeDefinition`). The request is queued by the action and sent after the frame's `didChange`, so the server has the text on screen. The answer is used only if the caret and text haven't changed since.

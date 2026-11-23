@@ -22,6 +22,9 @@ icon!(folder, "folder.svg");
 icon!(module, "module.svg");
 icon!(chevron_right, "chevronRight.svg");
 icon!(chevron_down, "chevronDown.svg");
+// OxIDE's own (D-215): render / edit a doc comment.
+icon!(doc_read, "docRead.svg");
+icon!(doc_edit, "docEdit.svg");
 icon!(text, "text.svg");
 icon!(unknown, "unknown.svg");
 icon!(json, "json.svg");

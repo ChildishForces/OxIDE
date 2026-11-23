@@ -105,6 +105,9 @@ pub mod actions {
     pub const COLLAPSE_REGION: Action = Action::new("editor.collapseRegion");
     pub const EXPAND_ALL_REGIONS: Action = Action::new("editor.expandAllRegions");
     pub const COLLAPSE_ALL_REGIONS: Action = Action::new("editor.collapseAllRegions");
+    // Rendered doc comments (D-215), IntelliJ's ToggleRenderedDocPresentation.
+    pub const TOGGLE_RENDERED_DOC: Action = Action::new("editor.toggleRenderedDoc");
+    pub const TOGGLE_ALL_RENDERED_DOCS: Action = Action::new("editor.toggleRenderedDocs");
     pub const EXPAND_ALL: Action = Action::new("tree.expandAll");
     pub const COLLAPSE_ALL: Action = Action::new("tree.collapseAll");
     pub const FLASH_REPAINTS: Action = Action::new("debug.flashRepaints");
@@ -440,6 +443,7 @@ impl Keymap {
             ("ctrl+cmd+g", SELECT_ALL_OCCURRENCES),
             ("alt+shift+g", CARETS_TO_LINE_ENDS),
             ("cmd+shift+8", COLUMN_MODE), // EditorToggleColumnMode
+            ("ctrl+alt+q", TOGGLE_RENDERED_DOC), // ToggleRenderedDocPresentation
             ("cmd+backspace", DELETE_LINE),
             // The editor's folding first; in a tree they aren't handled,
             // so the tree's Expand All / Collapse All take the keys.
@@ -569,6 +573,8 @@ impl ActionRegistry {
             (COLLAPSE_REGION, "Collapse"),
             (EXPAND_ALL_REGIONS, "Expand All"),
             (COLLAPSE_ALL_REGIONS, "Collapse All"),
+            (TOGGLE_RENDERED_DOC, "Toggle Rendered View"),
+            (TOGGLE_ALL_RENDERED_DOCS, "Render All Doc Comments"),
             (SELECT_ALL, "Select All"),
             (COPY, "Copy"),
             (CUT, "Cut"),

@@ -107,6 +107,10 @@ impl Scopes for DocScopes {
     fn blocks_in(&self, rope: &Rope, lines: Range<usize>) -> Vec<(usize, usize)> {
         self.0.borrow().blocks_in(rope, lines)
     }
+
+    fn doc_blocks_in(&self, rope: &Rope, lines: Range<usize>) -> Vec<(usize, usize, String)> {
+        self.0.borrow().doc_blocks_in(rope, lines)
+    }
 }
 
 struct Doc {
@@ -251,6 +255,8 @@ impl Syntax {
             }));
             if let Some((_, s)) = &parse {
                 editor.set_scopes(Rc::new(DocScopes(s.clone())));
+                // Code blocks in rendered doc comments (D-215).
+                editor.set_doc_styler(self.code_styler());
             }
             if parse.is_some() {
                 let r = tree.frame(*id);

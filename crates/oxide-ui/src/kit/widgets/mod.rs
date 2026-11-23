@@ -21,7 +21,7 @@ mod toggle;
 mod tooltip;
 pub use basic::{Button, Callback, Label, Panel, ui_style};
 pub use dialog::Dialog;
-pub use doc_popup::{CodeStyler, DocPopup};
+pub use doc_popup::{CodeStyler, DocPopup, DocRow, DocRowKind, render_rows};
 pub use find_action::{FindAction, FindActionEntry};
 pub use icon_bar::IconBar;
 pub use inline_edit::InlineEdit;

@@ -18,7 +18,7 @@ use ropey::Rope;
 
 mod folded;
 mod format;
-pub use folded::Folded;
+pub use folded::{Folded, Region};
 pub use format::{
     DecodeError, Encoding, FileFormat, Indent, LineEnding, decode, detect_indent, detected_indent,
     encode, read_text,
@@ -1247,7 +1247,18 @@ impl Buffer {
             if target > last {
                 return this.len_chars();
             }
-            let line = this.folded.line(target as usize);
+            let mut line = this.folded.line(target as usize);
+            // Past a rendered doc comment, the way it was going (D-215).
+            if let Some((a, b)) = this.folded.opaque(line) {
+                let down = target > row;
+                line = if down && b + 1 < this.line_count() {
+                    b + 1
+                } else if !down && a > 0 {
+                    this.folded.line(this.folded.row(a - 1))
+                } else {
+                    return head;
+                };
+            }
             this.line_col_to_char(line, goal)
         };
         let new = match motion {
@@ -1307,6 +1318,18 @@ impl Buffer {
             Some((a, _)) if new < head => self.rope().line_to_char(a - 1) + self.line_len(a - 1),
             Some((_, b)) if b + 1 < self.line_count() => self.rope().line_to_char(b + 1),
             Some(_) => self.len_chars(),
+            None => new,
+        };
+        // A rendered doc comment: across all of it (D-215).
+        let new_line = self.rope().char_to_line(new.min(self.len_chars()));
+        let new = match self.folded.opaque(new_line) {
+            Some((a, _)) if new < head && a > 0 => {
+                self.rope().line_to_char(a - 1) + self.line_len(a - 1)
+            }
+            Some((_, b)) if new >= head && b + 1 < self.line_count() => {
+                self.rope().line_to_char(b + 1)
+            }
+            Some(_) => head,
             None => new,
         };
         let keep_goal = matches!(
@@ -1906,6 +1929,27 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn moves_go_round_rendered_doc_comments() {
+        // Lines 1-2 a rendered doc comment (two rows), then `fn`.
+        let mut b = buf("x\n/// a\n/// b\nfn f\n", 0);
+        b.folded = Folded::from_regions(vec![Region {
+            line: 1,
+            hide: 1,
+            extra: 1,
+            opaque: true,
+        }]);
+        b.move_caret(Motion::Down, false);
+        assert_eq!(b.char_to_line_col(b.caret()).0, 3, "down: past it");
+        b.move_caret(Motion::Up, false);
+        assert_eq!(b.char_to_line_col(b.caret()).0, 0, "up: back over it");
+        b.move_caret(Motion::LineEnd, false);
+        b.move_caret(Motion::Right, false);
+        assert_eq!(b.char_to_line_col(b.caret()), (3, 0), "right: across it");
+        b.move_caret(Motion::Left, false);
+        assert_eq!(b.char_to_line_col(b.caret()), (0, 1), "left: back across");
     }
 
     #[test]

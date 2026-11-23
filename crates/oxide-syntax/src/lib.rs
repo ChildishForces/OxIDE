@@ -60,6 +60,8 @@ pub struct Grammar {
     /// (line comments, imports).
     fold_kinds: Vec<&'static str>,
     fold_runs: Vec<&'static str>,
+    /// Line prefixes of doc comments (`///`), rendered in place (D-215).
+    doc_prefixes: Vec<&'static str>,
     /// Node kinds that are symbols for breadcrumbs (D-143), each with a
     /// suffix for its label (e.g. `()` after a function's name).
     symbol_kinds: Vec<(&'static str, &'static str)>,
@@ -78,6 +80,7 @@ impl Grammar {
             scope_kinds: Vec::new(),
             fold_kinds: Vec::new(),
             fold_runs: Vec::new(),
+            doc_prefixes: Vec::new(),
             symbol_kinds: Vec::new(),
         })
     }
@@ -95,6 +98,62 @@ impl Grammar {
         self.fold_kinds = kinds.to_vec();
         self.fold_runs = runs.to_vec();
         self
+    }
+
+    /// The line prefixes of doc comments, whose Markdown can be rendered
+    /// in place (D-215). A prefix followed by its own last character
+    /// (`////`) isn't one.
+    pub fn with_doc_comments(mut self, prefixes: &[&'static str]) -> Self {
+        self.doc_prefixes = prefixes.to_vec();
+        self
+    }
+
+    /// A line's doc comment text (after its prefix and one space), if it's
+    /// a doc comment line.
+    fn doc_line<'a>(&self, line: &'a str) -> Option<&'a str> {
+        let t = line.trim_start();
+        self.doc_prefixes.iter().find_map(|p| {
+            let rest = t.strip_prefix(p)?;
+            if rest.starts_with(p.chars().last()?) {
+                return None;
+            }
+            let rest = rest.trim_end_matches(['\n', '\r']);
+            Some(rest.strip_prefix(' ').unwrap_or(rest))
+        })
+    }
+
+    /// The doc comments touching `lines` (whole, reaching outside them),
+    /// as (first line, last line, their Markdown), in order (D-215).
+    pub fn doc_blocks_in(&self, rope: &Rope, lines: Range<usize>) -> Vec<(usize, usize, String)> {
+        let n = rope.len_lines();
+        if self.doc_prefixes.is_empty() || lines.start >= n {
+            return Vec::new();
+        }
+        let is_doc = |l: usize| l < n && self.doc_line(&rope.line(l).to_string()).is_some();
+        let mut out = Vec::new();
+        let mut l = lines.start;
+        // A comment that started above the range.
+        while l > 0 && is_doc(l) && is_doc(l - 1) && lines.start - l < 2000 {
+            l -= 1;
+        }
+        while l < lines.end.min(n) {
+            if !is_doc(l) {
+                l += 1;
+                continue;
+            }
+            let first = l;
+            let mut md = String::new();
+            while let Some(text) = (l < n)
+                .then(|| rope.line(l).to_string())
+                .and_then(|t| self.doc_line(&t).map(str::to_string))
+            {
+                md.push_str(&text);
+                md.push('\n');
+                l += 1;
+            }
+            out.push((first, l - 1, md));
+        }
+        out
     }
 
     /// The node kinds that open blocks for sticky headers (D-141).
@@ -507,6 +566,11 @@ impl SyntaxDoc {
             Some(t) => blocks_in(&self.grammar, t, rope, lines),
             None => Vec::new(),
         }
+    }
+
+    /// The doc comments touching `lines`, with their Markdown (D-215).
+    pub fn doc_blocks_in(&self, rope: &Rope, lines: Range<usize>) -> Vec<(usize, usize, String)> {
+        self.grammar.doc_blocks_in(rope, lines)
     }
 
     pub fn new(grammar: Arc<Grammar>, languages: &Languages, rope: &Rope) -> Self {

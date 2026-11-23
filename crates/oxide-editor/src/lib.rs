@@ -33,6 +33,7 @@ use oxide_render::{Color, Quad, Rect, ShapedLine, TextStyle};
 use oxide_text::{Buffer, Motion, Selection};
 use oxide_ui::anim::Momentum;
 use oxide_ui::kit::widgets::scrollbars::{self, Geometry, Scrollbars};
+use oxide_ui::kit::widgets::{DocRow, DocRowKind};
 use oxide_ui::kit::{AccessCx, Action, DrawCx, Event, EventCx, MeasureCx, Widget};
 use oxide_ui::text_input::Preedit;
 use oxide_ui::theme;
@@ -151,6 +152,17 @@ fn contains(r: &Rect, p: (f32, f32)) -> bool {
 pub trait Scopes {
     fn scopes_at(&self, rope: &ropey::Rope, line: usize) -> Vec<(usize, usize)>;
 
+    /// The doc comments touching `lines` (whole), as (first line, last
+    /// line, their Markdown), in order: what can render in place (D-215).
+    fn doc_blocks_in(
+        &self,
+        rope: &ropey::Rope,
+        lines: Range<usize>,
+    ) -> Vec<(usize, usize, String)> {
+        let _ = (rope, lines);
+        Vec::new()
+    }
+
     /// The blocks starting on `lines`, as (first line, last line), in
     /// order: what can fold (D-212).
     fn blocks_in(&self, rope: &ropey::Rope, lines: Range<usize>) -> Vec<(usize, usize)> {
@@ -162,6 +174,24 @@ pub trait Scopes {
 /// The gutter after the line numbers: room for an icon (a run marker,
 /// D-142) 4 px clear of the number, as IntelliJ's icon column.
 const NUMBER_RIGHT: f32 = 22.0;
+/// Rendered doc comments' text and code blocks' background (IntelliJ's
+/// rendered docs: the popup's text colour; D-215).
+const DOC_TEXT: Color = Color::hex(0xbcbec4);
+const DOC_CODE_BG: Color = Color::hex(0x2b2d30);
+
+/// Renders of doc comments' Markdown by (its hash, columns).
+type DocRenders = HashMap<(u64, usize), std::rc::Rc<Vec<DocRow>>>;
+
+/// A doc comment shown rendered (D-215).
+struct RenderedDoc {
+    marker: usize,
+    first: usize,
+    last: usize,
+    /// The comment's own indent (columns): its rendering starts there.
+    indent: usize,
+    rows: std::rc::Rc<Vec<DocRow>>,
+}
+
 /// The fold markers' column, the gutter's last before the code (D-212).
 const FOLD_W: f32 = 14.0;
 /// The breakpoints' column, left of the line numbers (D-168).
@@ -259,6 +289,15 @@ pub struct EditorView {
     fold_generation: u64,
     /// The language server's folding ranges (D-214), by first line.
     fold_ranges: Vec<(usize, usize)>,
+    /// Doc comments shown rendered (D-215): markers over their lines; the
+    /// renders of their Markdown by (its hash, columns); what colours code
+    /// blocks in them; links clicked in them, for the owner.
+    rendered: Vec<usize>,
+    doc_renders: std::cell::RefCell<DocRenders>,
+    doc_styler: Option<oxide_ui::kit::widgets::CodeStyler>,
+    doc_link_clicks: Vec<String>,
+    /// Where links were drawn in rendered doc comments (for clicks).
+    doc_link_boxes: Vec<(Rect, String)>,
     /// Remembered folds waiting for the text's blocks, and how many draws
     /// they've waited.
     pending_folds: Vec<(usize, usize)>,
@@ -267,7 +306,7 @@ pub struct EditorView {
     gutter_hover: bool,
     /// Rows whose fold marker was drawn (repainted when the mouse leaves).
     fold_markers_drawn: Vec<Rect>,
-    folded_cache: std::cell::RefCell<((u64, u64), oxide_text::Folded)>,
+    folded_cache: std::cell::RefCell<((u64, u64, usize), oxide_text::Folded)>,
     /// Each line's height (logical px; settings, D-160).
     line_h: f32,
     /// Debugging (D-167): breakpoints, clicks on line numbers (line, a
@@ -389,19 +428,34 @@ impl EditorView {
     /// Lines hidden in collapsed folds (D-212), worked out again when the
     /// text or the folds change.
     fn folded(&self) -> std::cell::Ref<'_, oxide_text::Folded> {
-        let key = (self.buffer.version(), self.fold_generation);
+        let key = (self.buffer.version(), self.fold_generation, self.doc_cols());
         if self.folded_cache.borrow().0 != key {
-            let ranges = self
+            let mut regions: Vec<oxide_text::Region> = self
                 .folds
                 .iter()
                 .filter_map(|&m| {
                     let r = self.buffer.marker(m)?;
                     let first = self.buffer.char_to_line_col(r.start).0;
                     let last = self.buffer.char_to_line_col(r.end).0;
-                    (last > first).then_some((first + 1, last))
+                    (last > first).then_some(oxide_text::Region {
+                        line: first,
+                        hide: last - first,
+                        extra: 0,
+                        opaque: false,
+                    })
                 })
                 .collect();
-            *self.folded_cache.borrow_mut() = (key, oxide_text::Folded::new(ranges));
+            // Rendered doc comments: their lines become their rendering's
+            // rows (D-215).
+            for d in self.rendered_docs() {
+                regions.push(oxide_text::Region {
+                    line: d.first,
+                    hide: d.last - d.first,
+                    extra: d.rows.len().saturating_sub(1),
+                    opaque: true,
+                });
+            }
+            *self.folded_cache.borrow_mut() = (key, oxide_text::Folded::from_regions(regions));
         }
         std::cell::Ref::map(self.folded_cache.borrow(), |(_, f)| f)
     }
@@ -550,6 +604,18 @@ impl EditorView {
 
     /// Forget folds whose text went (their lines merged into one).
     fn prune_folds(&mut self) {
+        if !self.rendered.is_empty() {
+            let live: Vec<usize> = self.rendered_docs().iter().map(|d| d.marker).collect();
+            let dead: Vec<usize> = self
+                .rendered
+                .iter()
+                .copied()
+                .filter(|m| !live.contains(m))
+                .collect();
+            for m in dead {
+                self.unrender_doc(m);
+            }
+        }
         let live: Vec<usize> = self.collapsed().iter().map(|f| f.0).collect();
         let dead: Vec<usize> = self
             .folds
@@ -565,7 +631,7 @@ impl EditorView {
     /// Expand any fold a caret is inside (a search, a go-to, an edit put
     /// it there). True if one opened.
     fn open_folds_at_carets(&mut self) -> bool {
-        if self.folds.is_empty() {
+        if self.folds.is_empty() && self.rendered.is_empty() {
             return false;
         }
         let lines: Vec<usize> = self
@@ -587,7 +653,218 @@ impl EditorView {
         for m in &inside {
             self.drop_fold(*m);
         }
-        !inside.is_empty()
+        // A rendered doc comment a caret went into shows as text (D-215).
+        let docs: Vec<usize> = self
+            .rendered_docs()
+            .into_iter()
+            .filter(|d| lines.iter().any(|&l| (d.first..=d.last).contains(&l)))
+            .map(|d| d.marker)
+            .collect();
+        for m in &docs {
+            self.unrender_doc(*m);
+        }
+        !inside.is_empty() || !docs.is_empty()
+    }
+
+    // ── Rendered doc comments (D-215) ────────────────────────────────
+
+    /// Columns a rendered doc comment wraps to: the text's width.
+    fn doc_cols(&self) -> usize {
+        if self.char_w <= 0.0 {
+            return 80;
+        }
+        ((self.text_viewport_width() / self.char_w) as usize).max(20)
+    }
+
+    /// Colour code blocks in rendered doc comments (the syntax layer
+    /// knows the languages).
+    pub fn set_doc_styler(&mut self, styler: oxide_ui::kit::widgets::CodeStyler) {
+        self.doc_styler = Some(styler);
+    }
+
+    /// Links clicked in rendered doc comments since the last call.
+    pub fn take_doc_link_clicks(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.doc_link_clicks)
+    }
+
+    /// The doc comments touching `lines`: (first, last, Markdown).
+    fn doc_blocks_in(&self, lines: Range<usize>) -> Vec<(usize, usize, String)> {
+        match &self.scopes {
+            Some(sc) => sc.doc_blocks_in(&self.buffer.rope(), lines),
+            None => Vec::new(),
+        }
+    }
+
+    /// The rendered doc comments still there, in order.
+    fn rendered_docs(&self) -> Vec<RenderedDoc> {
+        let cols = self.doc_cols();
+        let mut out: Vec<RenderedDoc> = self
+            .rendered
+            .iter()
+            .filter_map(|&m| {
+                let r = self.buffer.marker(m)?;
+                let first = self.buffer.char_to_line_col(r.start).0;
+                let (a, b, md) = self
+                    .doc_blocks_in(first..first + 1)
+                    .into_iter()
+                    .find(|d| d.0 == first)?;
+                let indent = self
+                    .buffer
+                    .line(a)
+                    .chars()
+                    .take_while(|c| c.is_whitespace())
+                    .count();
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                md.hash(&mut h);
+                let key = (h.finish(), cols.saturating_sub(indent));
+                let rows = self
+                    .doc_renders
+                    .borrow_mut()
+                    .entry(key)
+                    .or_insert_with(|| {
+                        std::rc::Rc::new(oxide_ui::kit::widgets::render_rows(
+                            &md,
+                            self.doc_styler.as_ref(),
+                            key.1,
+                        ))
+                    })
+                    .clone();
+                Some(RenderedDoc {
+                    marker: m,
+                    first: a,
+                    last: b,
+                    indent,
+                    rows,
+                })
+            })
+            .collect();
+        out.sort_by_key(|d| d.first);
+        out
+    }
+
+    /// Show the doc comment on `first..=last` rendered; carets on it go to
+    /// the line after (or before) it.
+    fn render_doc(&mut self, first: usize, last: usize) {
+        if self.rendered_docs().iter().any(|d| d.first == first) {
+            return;
+        }
+        let start = self.buffer.line_col_to_char(first, 0);
+        let end = self
+            .buffer
+            .line_col_to_char(last, self.buffer.line_len(last));
+        let m = self.buffer.add_marker(start..end);
+        self.rendered.push(m);
+        self.fold_generation += 1;
+        let caret = self.buffer.char_to_line_col(self.buffer.caret()).0;
+        if (first..=last).contains(&caret) {
+            let to = if last + 1 < self.buffer.line_count() {
+                let indent = self
+                    .buffer
+                    .line(last + 1)
+                    .chars()
+                    .take_while(|c| c.is_whitespace())
+                    .count();
+                self.buffer.line_col_to_char(last + 1, indent)
+            } else {
+                start.saturating_sub(1)
+            };
+            self.buffer.set_caret(to, false);
+        }
+    }
+
+    fn unrender_doc(&mut self, m: usize) {
+        self.rendered.retain(|&r| r != m);
+        self.buffer.remove_marker(m);
+        self.fold_generation += 1;
+    }
+
+    /// Toggle Rendered View (⌃⌥Q): the doc comment the caret is in, or the
+    /// rendered one just above the caret's line (its item's).
+    fn toggle_rendered_doc(&mut self) -> bool {
+        let line = self.buffer.char_to_line_col(self.buffer.caret()).0;
+        if let Some(d) = self
+            .rendered_docs()
+            .into_iter()
+            .find(|d| d.last + 1 == line || (d.first..=d.last).contains(&line))
+        {
+            self.unrender_doc(d.marker);
+            return true;
+        }
+        match self
+            .doc_blocks_in(line..line + 1)
+            .into_iter()
+            .find(|d| (d.0..=d.1).contains(&line))
+        {
+            Some((a, b, _)) => {
+                self.render_doc(a, b);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Render every doc comment in the file, or, if any is rendered, show
+    /// them all as text again.
+    fn toggle_all_rendered_docs(&mut self) -> bool {
+        if !self.rendered.is_empty() {
+            for m in self.rendered.clone() {
+                self.unrender_doc(m);
+            }
+            return true;
+        }
+        let n = self.buffer.line_count();
+        let blocks = self.doc_blocks_in(0..n);
+        if blocks.is_empty() {
+            return false;
+        }
+        for (a, b, _) in blocks {
+            self.render_doc(a, b);
+        }
+        true
+    }
+
+    /// A press on a doc comment's gutter icon (render it, or show it as
+    /// text), or on a rendered one: a link opens (through the owner),
+    /// anything else does nothing; no caret goes there (D-215).
+    fn doc_click(&mut self, pos: (f32, f32)) -> bool {
+        if self.scopes.is_none() || !self.gutter && self.rendered.is_empty() {
+            return false;
+        }
+        if !contains(&self.content_rect(), pos) {
+            return false;
+        }
+        let row = ((pos.1 - self.bounds.y + self.scroll_y) / self.line_h).max(0.0) as usize;
+        if row >= self.row_count() {
+            return false;
+        }
+        let (line, sub) = self.folded().locate(row);
+        let m = self.marker_rect(line);
+        let on_icon = self.gutter && pos.0 >= m.x - 2.0 && pos.0 < m.x + m.w + 2.0;
+        if let Some(d) = self.rendered_docs().into_iter().find(|d| d.first == line) {
+            if on_icon && sub == 0 {
+                self.unrender_doc(d.marker);
+            } else if let Some((_, url)) = self
+                .doc_link_boxes
+                .iter()
+                .find(|(r, _)| contains(r, pos))
+                .cloned()
+            {
+                self.doc_link_clicks.push(url);
+            }
+            return true;
+        }
+        if on_icon
+            && !self.markers.iter().any(|(l, _)| *l == line)
+            && let Some((a, b, _)) = self
+                .doc_blocks_in(line..line + 1)
+                .into_iter()
+                .find(|d| d.0 == line)
+        {
+            self.render_doc(a, b);
+            return true;
+        }
+        false
     }
 
     /// A press on a fold marker or a placeholder: fold or unfold there.
@@ -630,14 +907,19 @@ impl EditorView {
     /// The mouse went over the gutter or left it: blocks' fold markers
     /// show or hide (each marker's cell repainted, not the column).
     fn set_gutter_hover(&mut self, cx: &mut EventCx, over: bool) {
-        if over == self.gutter_hover || self.fold_w() == 0.0 {
+        if over == self.gutter_hover || self.scopes.is_none() || !self.gutter {
             return;
         }
         self.gutter_hover = over;
         if over {
             let lines = self.visible_lines();
-            for (a, _) in self.blocks_in(lines) {
+            for (a, _) in self.blocks_in(lines.clone()) {
                 cx.set_needs_display_in(self.fold_rect(a));
+            }
+            // Doc comments' book icons (D-215).
+            for (a, ..) in self.doc_blocks_in(lines) {
+                let m = self.marker_rect(a);
+                cx.set_needs_display_in(m);
             }
         } else {
             for r in std::mem::take(&mut self.fold_markers_drawn) {
@@ -731,6 +1013,12 @@ impl EditorView {
                 self.buffer.set_caret(end, false);
             }
             return true;
+        }
+        if *action == TOGGLE_RENDERED_DOC {
+            return self.toggle_rendered_doc();
+        }
+        if *action == TOGGLE_ALL_RENDERED_DOCS {
+            return self.toggle_all_rendered_docs();
         }
         if *action == EXPAND_ALL_REGIONS {
             if self.folds.is_empty() {
@@ -1055,9 +1343,17 @@ impl EditorView {
             fold_ranges: Vec::new(),
             pending_folds: Vec::new(),
             pending_tries: 0,
+            rendered: Vec::new(),
+            doc_renders: Default::default(),
+            doc_styler: None,
+            doc_link_clicks: Vec::new(),
+            doc_link_boxes: Vec::new(),
             gutter_hover: false,
             fold_markers_drawn: Vec::new(),
-            folded_cache: std::cell::RefCell::new(((u64::MAX, 0), oxide_text::Folded::default())),
+            folded_cache: std::cell::RefCell::new((
+                (u64::MAX, 0, 0),
+                oxide_text::Folded::default(),
+            )),
             line_h: LINE_HEIGHT,
             breakpoints: Vec::new(),
             gutter_clicks: Vec::new(),
@@ -1815,6 +2111,46 @@ impl EditorView {
     }
 
     /// Paint the minimap: each line's blocks, then the slider.
+    /// One row of a rendered doc comment (D-215) at `x`, `y`: prose in the
+    /// UI font, code on its background, a rule; its links' boxes kept for
+    /// clicks.
+    fn draw_doc_row(&mut self, cx: &mut DrawCx, r: &DocRow, x: f32, y: f32, clip: Rect) {
+        let s = cx.scale;
+        let x = x + r.indent as f32 * self.char_w;
+        cx.scene.push_clip(clip);
+        match r.kind {
+            DocRowKind::Blank => {}
+            DocRowKind::Rule => {
+                let w = (clip.x + clip.w - x - 16.0)
+                    .max(0.0)
+                    .min(60.0 * self.char_w);
+                cx.scene.quad(Quad::fill(
+                    Rect::new(x, ((y + self.line_h / 2.0) * s).round() / s, w, 1.0),
+                    theme::BORDER,
+                ));
+            }
+            DocRowKind::Text | DocRowKind::Code => {
+                let shaped = cx
+                    .text
+                    .shape_line_styled(&r.text, &r.spans, DOC_TEXT, &self.style, s);
+                if r.kind == DocRowKind::Code {
+                    cx.scene.quad(Quad::fill(
+                        Rect::new(x - 4.0, y, shaped.width / s + 8.0, self.line_h),
+                        DOC_CODE_BG,
+                    ));
+                }
+                cx.text.paint_line(cx.scene, &shaped, (x, y));
+                for (range, url) in &r.links {
+                    let x0 = x + shaped.x_for_byte(range.start) / s;
+                    let x1 = x + shaped.x_for_byte(range.end) / s;
+                    self.doc_link_boxes
+                        .push((Rect::new(x0, y, x1 - x0, self.line_h), url.clone()));
+                }
+            }
+        }
+        cx.scene.pop_clip();
+    }
+
     fn draw_minimap(&mut self, cx: &mut DrawCx) {
         let m = self.minimap_rect();
         cx.scene.quad(Quad::fill(m, theme::BG));
@@ -3027,8 +3363,11 @@ impl Widget for EditorView {
         // The rows in view and the lines on them (folds skip lines, D-212).
         let first = (self.scroll_y / self.line_h) as usize;
         let last = (((self.scroll_y + bounds.h) / self.line_h) as usize + 1).min(self.row_count());
-        let shown: Vec<(usize, usize)> = (first..last.max(first))
-            .map(|row| (row, self.line_of_row(row)))
+        let shown: Vec<(usize, usize, usize)> = (first..last.max(first))
+            .map(|row| {
+                let (line, sub) = self.folded().locate(row);
+                (row, line, sub)
+            })
             .collect();
         // Pull styles for exactly the lines being drawn, a run of
         // consecutive lines at a time.
@@ -3067,9 +3406,52 @@ impl Widget for EditorView {
             _ => Default::default(),
         };
         self.fold_markers_drawn.clear();
+        // Rendered doc comments (D-215) by first line; raw ones in view get
+        // a book in the gutter while the mouse is over it.
+        let docs: HashMap<usize, RenderedDoc> = self
+            .rendered_docs()
+            .into_iter()
+            .map(|d| (d.first, d))
+            .collect();
+        let raw_docs: std::collections::HashSet<usize> = match (shown.first(), shown.last()) {
+            (Some(a), Some(b)) if self.gutter && self.gutter_hover => self
+                .doc_blocks_in(a.1..b.1 + 1)
+                .into_iter()
+                .map(|d| d.0)
+                .filter(|l| !docs.contains_key(l))
+                .collect(),
+            _ => Default::default(),
+        };
+        self.doc_link_boxes.clear();
 
-        for &(row, line) in &shown {
+        for &(row, line, sub) in &shown {
             let y = bounds.y + row as f32 * self.line_h - self.scroll_y;
+            if let Some(d) = docs.get(&line) {
+                if let Some(r) = d.rows.get(sub) {
+                    let x = text_x + d.indent as f32 * self.char_w;
+                    self.draw_doc_row(cx, r, x, y, text_clip);
+                }
+                if sub == 0 && self.gutter {
+                    let m = self.marker_rect(line);
+                    let at = (
+                        (m.x * s).round() / s,
+                        ((y + (self.line_h - 14.0) / 2.0) * s).round() / s,
+                    );
+                    cx.text
+                        .paint_icon(cx.scene, oxide_ui::icons::doc_edit(), at, 14.0, 1.0);
+                }
+                continue;
+            }
+            if raw_docs.contains(&line) && !self.markers.iter().any(|(l, _)| *l == line) {
+                let m = self.marker_rect(line);
+                self.fold_markers_drawn.push(m);
+                let at = (
+                    (m.x * s).round() / s,
+                    ((y + (self.line_h - 14.0) / 2.0) * s).round() / s,
+                );
+                cx.text
+                    .paint_icon(cx.scene, oxide_ui::icons::doc_read(), at, 14.0, 1.0);
+            }
             // The line execution stopped on (D-167).
             if self.execution_line == Some(line) {
                 cx.scene.quad(Quad::fill(
@@ -3642,8 +4024,10 @@ impl Widget for EditorView {
                 }
                 true
             }
-            // A fold marker or a placeholder (D-212).
+            // A fold marker or a placeholder (D-212); a doc comment's icon
+            // or a rendered one (D-215).
             Event::MouseDown { pos, .. } if self.fold_click(*pos) => true,
+            Event::MouseDown { pos, .. } if self.doc_click(*pos) => true,
             // The minimap: grab the slider where pressed, or centre it on
             // the press, then follow the mouse (D-147).
             Event::MouseDown { pos, .. }
@@ -4024,6 +4408,9 @@ impl Widget for EditorView {
         }
         if *action == COLUMN_MODE {
             return true;
+        }
+        if *action == TOGGLE_RENDERED_DOC || *action == TOGGLE_ALL_RENDERED_DOCS {
+            return self.scopes.is_some();
         }
         if *action == INSERT_BACKTAB {
             return self.snippet.is_some();
@@ -4543,6 +4930,84 @@ mod tests {
                 .filter(|(a, _)| lines.contains(a))
                 .collect()
         }
+
+        fn doc_blocks_in(
+            &self,
+            rope: &ropey::Rope,
+            lines: Range<usize>,
+        ) -> Vec<(usize, usize, String)> {
+            let doc = |l: usize| {
+                (l < rope.len_lines())
+                    .then(|| rope.line(l).to_string())
+                    .and_then(|t| {
+                        let t = t.trim_start().strip_prefix("///")?;
+                        Some(t.strip_prefix(' ').unwrap_or(t).to_string())
+                    })
+            };
+            let mut out = Vec::new();
+            let mut l = lines.start;
+            while l > 0 && doc(l).is_some() && doc(l - 1).is_some() {
+                l -= 1;
+            }
+            while l < lines.end {
+                let Some(_) = doc(l) else {
+                    l += 1;
+                    continue;
+                };
+                let first = l;
+                let mut md = String::new();
+                while let Some(t) = doc(l) {
+                    md.push_str(&t);
+                    l += 1;
+                }
+                out.push((first, l - 1, md));
+            }
+            out
+        }
+    }
+
+    const DOCS: &str =
+        "fn x() {}\n/// Adds **two** numbers.\n///\n/// Really.\nfn add() {\n    1;\n}\n";
+
+    #[test]
+    fn a_doc_comment_renders_in_place_and_carets_go_round_it() {
+        use oxide_ui::kit::actions::*;
+        let (mut tree, id) = in_tree(DOCS);
+        let e = tree.get_mut::<EditorView>(id).unwrap();
+        e.set_scopes(std::rc::Rc::new(Braces));
+        e.buffer.set_caret(e.buffer.line_col_to_char(2, 0), false);
+        tree.layout((800.0, 600.0), 1.0, &mut oxide_render::TextSystem::new());
+        tree.perform_action(&TOGGLE_RENDERED_DOC);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        let docs = e.rendered_docs();
+        assert_eq!((docs[0].first, docs[0].last), (1, 3));
+        let rows: Vec<&str> = docs[0].rows.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(rows, ["Adds two numbers.", "", "Really."]);
+        assert_eq!(
+            caret_line(&mut tree, id),
+            4,
+            "the caret left it, for its item"
+        );
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(e.row_count(), 8, "three lines, three rendered rows");
+        assert_eq!(e.folded().locate(2), (1, 1));
+        // Up goes over it.
+        tree.perform_action(&MOVE_UP);
+        assert_eq!(caret_line(&mut tree, id), 0);
+        tree.perform_action(&MOVE_DOWN);
+        assert_eq!(caret_line(&mut tree, id), 4);
+        // On its item's line, ⌃⌥Q shows it as text again.
+        tree.perform_action(&TOGGLE_RENDERED_DOC);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert!(e.rendered_docs().is_empty());
+        // All of them; a caret put inside one shows it as text.
+        tree.perform_action(&TOGGLE_ALL_RENDERED_DOCS);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(e.rendered_docs().len(), 1);
+        e.buffer.set_caret(e.buffer.line_col_to_char(3, 2), false);
+        tree.perform_action(&CANCEL);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert!(e.rendered_docs().is_empty());
     }
 
     const FOLDING: &str =

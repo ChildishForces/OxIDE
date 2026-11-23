@@ -913,6 +913,14 @@ mod verify {
         fn blocks_in(&self, rope: &Rope, lines: std::ops::Range<usize>) -> Vec<(usize, usize)> {
             self.0.borrow().blocks_in(rope, lines)
         }
+
+        fn doc_blocks_in(
+            &self,
+            rope: &Rope,
+            lines: std::ops::Range<usize>,
+        ) -> Vec<(usize, usize, String)> {
+            self.0.borrow().doc_blocks_in(rope, lines)
+        }
     }
 
     impl LineStyles for Colors {
@@ -2194,6 +2202,63 @@ mod verify {
                         for action in &actions {
                             t.perform_action(action);
                         }
+                    }),
+                ));
+            }
+        }
+
+        // Rendered doc comments (D-215): one rendered and moved past,
+        // the book icons with the mouse over the gutter, all rendered and
+        // shown as text again.
+        {
+            use oxide_ui::kit::actions as a;
+            steps.push((
+                "docs: down to a doc comment",
+                Box::new(move |t: &mut WidgetTree| {
+                    t.perform_action(&a::MOVE_TO_BEGINNING_OF_DOCUMENT);
+                    for _ in 0..400 {
+                        t.perform_action(&a::MOVE_DOWN);
+                        let e = t.get_mut_quiet::<EditorView>(editor).unwrap();
+                        let line = e.buffer.char_to_line_col(e.buffer.caret()).0;
+                        if e.buffer.line(line).trim_start().starts_with("/// ") {
+                            break;
+                        }
+                    }
+                }),
+            ));
+            for (name, action) in [
+                ("docs: render it", a::TOGGLE_RENDERED_DOC),
+                ("docs: up over it", a::MOVE_UP),
+                ("docs: back down to its item", a::MOVE_DOWN),
+            ] {
+                steps.push((
+                    name,
+                    Box::new(move |t: &mut WidgetTree| {
+                        t.perform_action(&action);
+                    }),
+                ));
+            }
+            steps.push((
+                "docs: mouse over the gutter",
+                Box::new(move |t: &mut WidgetTree| {
+                    t.mouse_moved((ef.x + 30.0, line_y(3.0)));
+                }),
+            ));
+            steps.push((
+                "docs: mouse away",
+                Box::new(move |t: &mut WidgetTree| {
+                    t.mouse_moved((ef.x + 300.0, line_y(3.0)));
+                }),
+            ));
+            for (name, action) in [
+                ("docs: as text again", a::TOGGLE_RENDERED_DOC),
+                ("docs: render all", a::TOGGLE_ALL_RENDERED_DOCS),
+                ("docs: all as text", a::TOGGLE_ALL_RENDERED_DOCS),
+            ] {
+                steps.push((
+                    name,
+                    Box::new(move |t: &mut WidgetTree| {
+                        t.perform_action(&action);
                     }),
                 ));
             }

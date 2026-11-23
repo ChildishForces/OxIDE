@@ -320,6 +320,184 @@ fn parse(markdown: &str, styler: Option<&CodeStyler>) -> Vec<Block> {
     blocks
 }
 
+/// What a rendered row of Markdown is (D-215).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DocRowKind {
+    Text,
+    /// A line of a code block (drawn on its background).
+    Code,
+    Rule,
+    Blank,
+}
+
+/// One row of Markdown rendered for an editor's fixed-height rows (a doc
+/// comment shown in place, D-215): its text, styled spans (bytes) and
+/// links, indented `indent` columns.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DocRow {
+    pub kind: DocRowKind,
+    pub text: String,
+    pub spans: Vec<(Range<usize>, SpanStyle)>,
+    pub links: Vec<(Range<usize>, String)>,
+    pub indent: usize,
+}
+
+/// Markdown as rows of at most `cols` characters: paragraphs, headings
+/// and list items wrapped at spaces, code blocks a row per line (not
+/// wrapped), rules; a blank row between blocks (not between a list's
+/// items). Prose spans are in the UI font (narrower than the columns,
+/// so it fits), code in the editor's.
+pub fn render_rows(markdown: &str, styler: Option<&CodeStyler>, cols: usize) -> Vec<DocRow> {
+    let cols = cols.max(8);
+    let mut rows: Vec<DocRow> = Vec::new();
+    let mut last_list = false;
+    for block in parse(markdown, styler) {
+        let in_list = matches!(&block, Block::Text { indent, .. } if *indent > 0.0);
+        if !rows.is_empty() && !(in_list && last_list) {
+            rows.push(DocRow {
+                kind: DocRowKind::Blank,
+                text: String::new(),
+                spans: Vec::new(),
+                links: Vec::new(),
+                indent: 0,
+            });
+        }
+        last_list = in_list;
+        match block {
+            Block::Text {
+                text,
+                spans,
+                indent,
+                links,
+                ..
+            } => {
+                let indent = (indent / 7.0).round() as usize;
+                // A list item's later rows hang under its text, not its
+                // bullet ("• ", "12. ").
+                let hang = if text.starts_with("• ") {
+                    2
+                } else {
+                    let digits = text.chars().take_while(char::is_ascii_digit).count();
+                    if digits > 0 && text[digits..].starts_with(". ") {
+                        digits + 2
+                    } else {
+                        0
+                    }
+                };
+                let width = cols.saturating_sub(indent + hang).max(4);
+                for (k, (a, b)) in wrap(&text, width).into_iter().enumerate() {
+                    let indent = if k > 0 { indent + hang } else { indent };
+                    let clip = |r: &Range<usize>| {
+                        let (s, e) = (r.start.max(a), r.end.min(b));
+                        (s < e).then(|| s - a..e - a)
+                    };
+                    let mut row_spans: Vec<(Range<usize>, SpanStyle)> = spans
+                        .iter()
+                        .filter_map(|(r, st)| {
+                            let mut st = *st;
+                            if st.family.is_none() {
+                                st.family = Some(theme::UI_FONT);
+                            }
+                            Some((clip(r)?, st))
+                        })
+                        .collect();
+                    // Gaps (the space a line break became) in the prose
+                    // font too, or they'd take the editor's wider one.
+                    let prose = SpanStyle {
+                        color: Color::hex(0xbcbec4),
+                        family: Some(theme::UI_FONT),
+                        ..SpanStyle::default()
+                    };
+                    row_spans.sort_by_key(|(r, _)| r.start);
+                    let mut gaps = Vec::new();
+                    let mut at = 0;
+                    for (r, _) in &row_spans {
+                        if r.start > at {
+                            gaps.push((at..r.start, prose));
+                        }
+                        at = at.max(r.end);
+                    }
+                    if at < b - a {
+                        gaps.push((at..b - a, prose));
+                    }
+                    row_spans.extend(gaps);
+                    row_spans.sort_by_key(|(r, _)| r.start);
+                    rows.push(DocRow {
+                        kind: DocRowKind::Text,
+                        text: text[a..b].to_string(),
+                        spans: row_spans,
+                        links: links
+                            .iter()
+                            .filter_map(|(r, u)| Some((clip(r)?, u.clone())))
+                            .collect(),
+                        indent,
+                    });
+                }
+            }
+            Block::Code { lines, styles } => {
+                for (i, line) in lines.into_iter().enumerate() {
+                    rows.push(DocRow {
+                        kind: DocRowKind::Code,
+                        spans: styles.get(i).cloned().unwrap_or_default(),
+                        text: line,
+                        links: Vec::new(),
+                        indent: 1,
+                    });
+                }
+            }
+            Block::Rule => rows.push(DocRow {
+                kind: DocRowKind::Rule,
+                text: String::new(),
+                spans: Vec::new(),
+                links: Vec::new(),
+                indent: 0,
+            }),
+        }
+    }
+    if rows.is_empty() {
+        rows.push(DocRow {
+            kind: DocRowKind::Blank,
+            text: String::new(),
+            spans: Vec::new(),
+            links: Vec::new(),
+            indent: 0,
+        });
+    }
+    rows
+}
+
+/// Byte ranges of `text` wrapped at spaces to `width` characters (a word
+/// longer than that is split); hard breaks (`\n`) end a row.
+fn wrap(text: &str, width: usize) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut base = 0;
+    for part in text.split('\n') {
+        let chars: Vec<(usize, char)> = part.char_indices().collect();
+        let mut start = 0; // char index
+        while start < chars.len() {
+            let end = (start + width).min(chars.len());
+            let mut cut = end;
+            if end < chars.len() {
+                // Back to the last space, if there is one in the row.
+                if let Some(sp) = (start + 1..end).rev().find(|&i| chars[i].1 == ' ') {
+                    cut = sp;
+                }
+            }
+            let byte = |i: usize| chars.get(i).map_or(part.len(), |c| c.0);
+            out.push((base + byte(start), base + byte(cut)));
+            start = cut;
+            while start < chars.len() && chars[start].1 == ' ' {
+                start += 1;
+            }
+        }
+        if chars.is_empty() {
+            out.push((base, base));
+        }
+        base += part.len() + 1;
+    }
+    out
+}
+
 /// A block laid out: its top (content y) and what to draw.
 enum Laid {
     Text {
@@ -1016,6 +1194,36 @@ mod tests {
     use super::*;
 
     const HOVER: &str = "```rust\naxum_service::models\n```\n\n```rust\npub struct Todo {\n    pub id: Uuid,\n}\n```\n\n---\n\nA **todo** item, see [`Uuid`](https://docs.rs) and `code`.\n\n- one\n- two *items*\n\n1. first\n2. second";
+
+    #[test]
+    fn markdown_renders_to_wrapped_rows() {
+        let rows = render_rows(
+            "Adds **two** numbers, `a` and `b`, which is quite useful indeed.\n\n- one\n- two\n\n```\nlet x = 1;\n```",
+            None,
+            30,
+        );
+        let texts: Vec<(&str, DocRowKind)> =
+            rows.iter().map(|r| (r.text.as_str(), r.kind)).collect();
+        assert_eq!(
+            texts,
+            [
+                ("Adds two numbers, a and b,", DocRowKind::Text),
+                ("which is quite useful indeed.", DocRowKind::Text),
+                ("", DocRowKind::Blank),
+                ("• one", DocRowKind::Text),
+                ("• two", DocRowKind::Text),
+                ("", DocRowKind::Blank),
+                ("let x = 1;", DocRowKind::Code),
+            ]
+        );
+        assert!(
+            rows[0]
+                .spans
+                .iter()
+                .any(|(r, s)| &rows[0].text[r.clone()] == "two" && s.bold)
+        );
+        assert!(rows.iter().all(|r| r.text.chars().count() <= 30));
+    }
 
     #[test]
     fn parses_rust_analyzer_hovers() {

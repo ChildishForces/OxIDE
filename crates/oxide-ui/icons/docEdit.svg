@@ -1,0 +1,5 @@
+<!-- OxIDE's own (D-215): a pencil, to edit a rendered doc comment. -->
+<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+<path d="M10.5 3L13 5.5L6 12.5L3 13L3.5 10L10.5 3Z" stroke="#CED0D6" stroke-linejoin="round"/>
+<path d="M9 4.5L11.5 7" stroke="#CED0D6"/>
+</svg>

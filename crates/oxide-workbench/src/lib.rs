@@ -5206,6 +5206,19 @@ impl WindowDelegate for Workbench {
             g.sync_modified(tree);
         }
         self.remember_folds(tree);
+        // Links clicked in rendered doc comments (D-215): web ones open.
+        for (editor, _) in self.all_docs() {
+            let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+                continue;
+            };
+            for url in e.take_doc_link_clicks() {
+                if url.starts_with("http://") || url.starts_with("https://") {
+                    oxide_ui::open_url(&url);
+                } else {
+                    self.notice = Some(format!("Can't follow {url}"));
+                }
+            }
+        }
         // The selected tab is blue in the group with the focus (D-131).
         let focus = tree.focused();
         let bars: Vec<(WidgetId, WidgetId)> = std::iter::once(&self.editors)
