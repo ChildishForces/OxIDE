@@ -55,6 +55,7 @@ const SELECTION_UNFOCUSED: oxide_render::Color = oxide_render::Color::hex(0x4345
 pub type IconFor = Box<dyn Fn(&str, bool) -> Option<oxide_render::Icon>>;
 const SEARCH_HEIGHT: f32 = 26.0;
 
+#[derive(Clone)]
 pub struct Node {
     pub name: Box<str>,
     pub parent: u32,
@@ -63,6 +64,7 @@ pub struct Node {
     pub depth: u16,
 }
 
+#[derive(Clone)]
 pub struct FileTree {
     pub root: PathBuf,
     /// `nodes[0]` is the root.
@@ -253,6 +255,11 @@ pub struct TreeView {
     on_open: Option<OpenCallback>,
     /// A file to open, set by `command` (which has no `EventCx`).
     pending_open: Option<u32>,
+    /// Open any node by its id instead (a symbol tree, D-218): Enter or a
+    /// double-click opens nodes with children too.
+    on_open_node: Option<OpenNodeCallback>,
+    /// An icon per node, before `icon_for` (symbols by kind).
+    node_icons: Vec<Option<oxide_render::Icon>>,
     /// Icons by name (Language Profiles add theirs); folders and generic
     /// file types when it gives none.
     icon_for: Option<IconFor>,
@@ -274,6 +281,8 @@ fn shown_path(path: &Path) -> String {
 
 /// Called with a file's absolute path when the user opens it.
 pub type OpenCallback = Box<dyn FnMut(&mut EventCx, PathBuf)>;
+/// Called with the node opened (a symbol tree, D-218).
+pub type OpenNodeCallback = Box<dyn FnMut(&mut EventCx, u32)>;
 
 /// What the view looked like, to work out what an event changed.
 #[derive(Clone, PartialEq)]
@@ -316,6 +325,8 @@ impl TreeView {
             label: "Project".into(),
             on_open: None,
             pending_open: None,
+            on_open_node: None,
+            node_icons: Vec::new(),
             icon_for: None,
             root_path: String::new(),
             colors: HashMap::new(),
@@ -333,7 +344,10 @@ impl TreeView {
         self
     }
 
-    fn icon(&self, node: &Node) -> oxide_render::Icon {
+    fn icon(&self, id: u32, node: &Node) -> oxide_render::Icon {
+        if let Some(Some(i)) = self.node_icons.get(id as usize) {
+            return i.clone();
+        }
         if let Some(i) = self
             .icon_for
             .as_ref()
@@ -365,8 +379,60 @@ impl TreeView {
         self
     }
 
+    /// Open nodes by id (any node, with children or not), not by path.
+    pub fn on_open_node(mut self, f: impl FnMut(&mut EventCx, u32) + 'static) -> Self {
+        self.on_open_node = Some(Box::new(f));
+        self
+    }
+
+    /// An icon for each node (by id), over the name-based ones.
+    pub fn set_node_icons(&mut self, icons: Vec<Option<oxide_render::Icon>>) {
+        self.node_icons = icons;
+        self.labels.clear();
+    }
+
+    /// What follows the root's name (its path by default).
+    pub fn set_root_detail(&mut self, detail: String) {
+        self.root_path = detail;
+        self.labels.remove(&0);
+    }
+
+    /// Select node `node`, expanding its ancestors, and scroll it into
+    /// view. Repaint the view afterwards.
+    pub fn select_node(&mut self, node: u32) {
+        if node as usize >= self.tree.nodes.len() {
+            return;
+        }
+        let mut p = self.tree.nodes[node as usize].parent;
+        let mut changed = false;
+        while p != node && (p as usize) < self.expanded.len() {
+            if !self.expanded[p as usize] {
+                self.expanded[p as usize] = true;
+                changed = true;
+            }
+            if p == 0 {
+                break;
+            }
+            p = self.tree.nodes[p as usize].parent;
+        }
+        if changed {
+            self.rows = self.visible_descendants(0);
+            self.rows.insert(0, 0);
+        }
+        if let Some(row) = self.rows.iter().position(|&r| r == node) {
+            self.select(row);
+        }
+    }
+
     /// Hand a pending open to the callback.
     fn flush_open(&mut self, cx: &mut EventCx) {
+        if let Some(node) = self.pending_open
+            && let Some(f) = &mut self.on_open_node
+        {
+            self.pending_open = None;
+            f(cx, node);
+            return;
+        }
         if let Some(node) = self.pending_open.take() {
             let path = self.tree.root.join(self.tree.path(node));
             if let Some(f) = &mut self.on_open {
@@ -745,7 +811,7 @@ impl TreeView {
         } else if *a == INSERT_NEWLINE {
             let row = self.selected;
             let node = self.rows.get(row).copied().unwrap_or(0);
-            if self.tree.nodes[node as usize].is_dir {
+            if self.tree.nodes[node as usize].is_dir && self.on_open_node.is_none() {
                 let expanded = self.is_expanded(row);
                 self.set_expanded(row, !expanded);
                 changed_from = Some(row);
@@ -892,7 +958,7 @@ impl Widget for TreeView {
                 };
                 cx.text.paint_icon(cx.scene, chevron, (x, iy), ICON, 1.0);
             }
-            let icon = self.icon(node);
+            let icon = self.icon(id, node);
             cx.text
                 .paint_icon(cx.scene, &icon, (x + ICON_X, iy), ICON, 1.0);
             let style = &self.style;
@@ -1013,7 +1079,7 @@ impl Widget for TreeView {
                     let expanded = self.is_expanded(row);
                     self.set_expanded(row, !expanded);
                     changed_from = Some(row);
-                } else if !is_dir && *click_count == 2 {
+                } else if (!is_dir || self.on_open_node.is_some()) && *click_count == 2 {
                     self.pending_open = Some(node);
                 }
                 self.select(row);
@@ -1197,6 +1263,46 @@ impl Widget for TreeView {
 #[allow(clippy::single_range_in_vec_init)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_symbol_tree_opens_any_node_and_selects_through_ancestors() {
+        use crate::kit::{WidgetTree, actions};
+        let node = |name: &str, parent: u32, children: Vec<u32>, depth: u16| Node {
+            name: name.into(),
+            parent,
+            children,
+            is_dir: true,
+            depth,
+        };
+        let tree = FileTree {
+            root: PathBuf::from("/x/a.rs"),
+            nodes: vec![
+                node("a.rs", 0, vec![1], 0),
+                node("impl A", 0, vec![2], 1),
+                Node {
+                    is_dir: false,
+                    ..node("f()", 1, vec![], 2)
+                },
+            ],
+        };
+        let opened: std::rc::Rc<std::cell::RefCell<Vec<u32>>> = Default::default();
+        let o = opened.clone();
+        let mut view = TreeView::new(tree).on_open_node(move |_, n| o.borrow_mut().push(n));
+        // Collapsed: `f()` isn't a row until it's selected.
+        assert_eq!(view.row_count(), 2);
+        view.select_node(2);
+        assert_eq!(view.row_count(), 3, "its parent expanded");
+        assert_eq!(view.selected_node(), 2);
+        // Enter opens even a node with children (`impl A`).
+        let mut t = WidgetTree::new();
+        let id = t.add(view);
+        t.set_root(id);
+        t.layout((300.0, 300.0), 1.0, &mut oxide_render::TextSystem::new());
+        t.set_focus(Some(id));
+        t.perform_action(&actions::MOVE_UP);
+        t.perform_action(&actions::INSERT_NEWLINE);
+        assert_eq!(*opened.borrow(), [1]);
+    }
 
     /// root/{a/{x, y}, b/{z}, f}
     fn sample() -> TreeView {

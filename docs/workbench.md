@@ -101,6 +101,13 @@ View ▸ Soft-Wrap (IntelliJ's EditorToggleUseSoftWraps) wraps long lines at the
 - **Rows:** a wrapped line is a region of the row map (its later rows as `extra`), so drawing, scrolling, the minimap, hit-testing and folds work by rows. Line numbers on a line's first row only. Up and Down go by rows, keeping the column within the row; the caret draws on the row its column is in.
 - **Cost:** the breaks (`oxide_text::WrapMap`) are kept per line: worked out in full for a new width (only lines longer than it are read, from the lengths the buffer keeps), then only for the lines edits touched (`Buffer::take_wrap_dirty`). Turning it on and typing in a 200,000-line file stays under the stall threshold.
 
+## File structure (D-218)
+
+The active file's symbols as a tree, from its syntax tree (the symbols breadcrumbs use, with their languages' icons): constants, types with their fields, functions, impls with their methods, modules, nested.
+- **File Structure** (Navigate ▸ File Structure, ⌘F12): a popup near the top, the tree expanded with the symbol around the caret selected, focused for speed search; Enter or a double-click goes to a symbol, Escape or a click outside closes.
+- **The Structure tool window** (left, ⌘7): the same tree, rebuilt when the text changes (at most every 250 ms, only while it shows), following the caret.
+- **How:** `structure::outline` walks `Syntax::symbol_children` breadth first (8 deep, 5,000 symbols at most); the project tree's `TreeView` shows it, with icons per node (`set_node_icons`), opening any node by id (`on_open_node`) and `select_node` expanding the ancestors.
+
 ## Code navigation (D-082)
 
 - **Go to Declaration / Implementation / Type Declaration** ask the active editor's language server (`textDocument/definition`, `implementation`, `typeDefinition`). The request is queued by the action and sent after the frame's `didChange`, so the server has the text on screen. The answer is used only if the caret and text haven't changed since.

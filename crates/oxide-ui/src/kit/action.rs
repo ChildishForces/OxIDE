@@ -119,6 +119,9 @@ pub mod actions {
     pub const GOTO_FILE: Action = Action::new("ide.gotoFile");
     pub const GOTO_CLASS: Action = Action::new("ide.gotoClass");
     pub const GOTO_SYMBOL: Action = Action::new("ide.gotoSymbol");
+    /// The active file's structure in a popup (D-218), IntelliJ's
+    /// FileStructurePopup.
+    pub const FILE_STRUCTURE: Action = Action::new("ide.fileStructure");
     /// Code navigation (D-082); handled by whoever knows the language.
     pub const GOTO_DECLARATION: Action = Action::new("editor.gotoDeclaration");
     pub const GOTO_IMPLEMENTATION: Action = Action::new("editor.gotoImplementation");
@@ -460,6 +463,7 @@ impl Keymap {
             ("cmd+shift+o", GOTO_FILE),             // GotoFile
             ("cmd+o", GOTO_CLASS),                  // GotoClass
             ("cmd+alt+o", GOTO_SYMBOL),             // GotoSymbol
+            ("cmd+f12", FILE_STRUCTURE),            // FileStructurePopup
             ("cmd+b", GOTO_DECLARATION),            // GotoDeclaration
             ("cmd+alt+b", GOTO_IMPLEMENTATION),     // GotoImplementation
             ("cmd+shift+b", GOTO_TYPE_DECLARATION), // GotoTypeDeclaration
@@ -592,6 +596,7 @@ impl ActionRegistry {
             (GOTO_FILE, "File…"),
             (GOTO_CLASS, "Class…"),
             (GOTO_SYMBOL, "Symbol…"),
+            (FILE_STRUCTURE, "File Structure"),
             (GOTO_DECLARATION, "Declaration or Usages"),
             (GOTO_IMPLEMENTATION, "Implementation(s)"),
             (GOTO_TYPE_DECLARATION, "Type Declaration"),

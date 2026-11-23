@@ -2749,6 +2749,14 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Measured:** turning it on and typing in a 203,875-line file: no step over the stall thresholds (only the first frame).
 - **Verified:** tests (breaks at spaces, indents, mid-word; the map's rows; the editor: a 300-column line over several rows, Down through its rows then the next line, the caret's rect a row down, typing adding rows, off again); 12 editor-spike verifier steps (on, a row and a character at a time through a wrapped line, typing that adds a row, undo, off), 0 differing pixels; fmt, clippy, all tests, the three verifiers.
 
+### D-218 · File Structure popup and Structure tool window (user)
+- **What (Chris: "do 1-3"):** IntelliJ's File Structure popup (⌘F12, FileStructurePopup) and Structure tool window (left, ⌘7).
+- **Symbols from the syntax tree,** not the language server: the same ones breadcrumbs use (`Syntax::symbol_children`, nested; the languages' symbol icons), so it's instant, works before the server's ready and for files it doesn't serve. Capped at 8 deep and 5,000 symbols. The server's document symbols (types, detail) could be merged in later.
+- **The tree:** the project tree's `TreeView` with four additions: an icon per node, opening any node by id (Enter on a node with children goes to it rather than expanding; the chevron still expands), the root's detail text, and `select_node` (expanding its ancestors). The popup is an overlay (`Popup`, 520 × 440, centred near the top), its tree focused for speed search; Escape (through the workbench) and a click outside close it, Enter goes to the symbol and closes it. The tool window rebuilds when the active file or its text changes (at most every 250 ms, only while it's shown) and selects the symbol around the caret.
+- **Icon:** the tool window's stripe icon (`toolWindowStructure.svg`) is OxIDE's own.
+- **Not yet:** filtering the popup's tree as you type (speed search jumps to matches, as the project tree's does); sorting and the tool window's toolbar (sort alphabetically, show fields, autoscroll options); inherited members.
+- **Verified:** a `TreeView` test (selecting a node expands its parent; Enter opens a node with children through `on_open_node`); snapshots of the popup and the tool window on `oxide-index/src/index.rs`, and of navigating with the popup (three rows down, Enter: the caret at `const DEAD`, the popup closed); fmt, clippy, all tests, the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

@@ -52,6 +52,7 @@ mod settings_dialog;
 pub mod state;
 mod status;
 mod stripe;
+mod structure;
 mod syntax;
 pub mod syntax_theme;
 mod terminal;
@@ -310,6 +311,8 @@ pub struct Workbench {
     usages_for: Option<String>,
     /// The Problems tool window (D-104).
     problems: problems::Problems,
+    /// The Structure tool window and File Structure popup (D-218).
+    structure: structure::Structure,
     /// The Terminal tool window's sessions (D-129).
     terminal: terminal::Terminal,
     /// The Run tool window, and profiles' run markers with each editor's
@@ -653,6 +656,8 @@ impl Workbench {
         let problems = problems::Problems::default();
         let mut tool_windows = tool_windows;
         tool_windows.push(problems.tool_window());
+        let structure = structure::Structure::default();
+        tool_windows.push(structure.tool_window());
         tool_windows.push(usages.tool_window());
         let terminal = terminal::Terminal::default();
         tool_windows.push(terminal.tool_window());
@@ -833,6 +838,7 @@ impl Workbench {
             usages,
             usages_for: None,
             problems,
+            structure,
             terminal,
             run,
             git,
@@ -4741,6 +4747,42 @@ impl Workbench {
                 .open(tree, group, seed, *action == actions::REPLACE);
             return true;
         }
+        // File Structure (⌘F12, D-218): the active file's symbols.
+        if *action == actions::FILE_STRUCTURE {
+            let Some(d) = self.editors.active() else {
+                return false;
+            };
+            let (editor, path) = (d.editor, d.path.clone());
+            let primary = self.primaries.get(&path).copied().unwrap_or(editor);
+            let width = tree.root().map_or(1200.0, |r| tree.frame(r).w);
+            let grammar = self.syntax.grammar_name(primary).unwrap_or("");
+            let icons = &self.symbol_icons;
+            let icon = |kind: &str, parent: Option<&str>| {
+                language::symbol_icon(icons, grammar, kind, parent)
+            };
+            let name = path
+                .file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            let file_icon = language::file_icon(&self.file_icons.borrow(), &name)
+                .unwrap_or_else(|| oxide_ui::icons::for_file(&name).clone());
+            self.structure.open_popup(
+                tree,
+                &self.syntax,
+                (editor, primary, &path),
+                width,
+                &icon,
+                &file_icon,
+            );
+            return true;
+        }
+        // Escape closes it, back to the editor.
+        if *action == actions::CANCEL && self.structure.popup_open() {
+            self.structure.close_popup(tree);
+            if let Some(d) = self.editors.active() {
+                tree.set_focus(Some(d.editor));
+            }
+            return true;
+        }
         if *action == actions::SHOW_LANGUAGE_SERVICES {
             self.services.toggle();
             return true;
@@ -5081,6 +5123,8 @@ impl WindowDelegate for Workbench {
                     .as_ref()
                     .is_some_and(|s| s.phase == debug::Phase::Running))
             || self.find_tool_window(action).is_some()
+            || (*action == actions::FILE_STRUCTURE && self.editors.active().is_some())
+            || (*action == actions::CANCEL && self.structure.popup_open())
             || self.profile_actions.iter().any(|(a, _, _)| a == action)
             || [
                 HIDE_ALL_TOOL_WINDOWS,
@@ -5211,6 +5255,32 @@ impl WindowDelegate for Workbench {
             g.sync_modified(tree);
         }
         self.remember_folds(tree);
+        // File structure (D-218): the tool window follows the active file;
+        // a symbol chosen in the popup is gone to.
+        {
+            let active = self.editors.active().map(|d| {
+                let primary = self.primaries.get(&d.path).copied().unwrap_or(d.editor);
+                (d.editor, primary, d.path.clone())
+            });
+            let grammar = active
+                .as_ref()
+                .and_then(|a| self.syntax.grammar_name(a.1))
+                .unwrap_or("");
+            let icons = &self.symbol_icons;
+            let icon = |kind: &str, parent: Option<&str>| {
+                language::symbol_icon(icons, grammar, kind, parent)
+            };
+            let file_icons = self.file_icons.borrow().clone();
+            let file_icon = |name: &str| {
+                language::file_icon(&file_icons, name)
+                    .unwrap_or_else(|| oxide_ui::icons::for_file(name).clone())
+            };
+            self.structure
+                .sync(tree, &self.syntax, active, &icon, &file_icon);
+            if let Some((path, at)) = self.structure.take_chosen(tree) {
+                self.jump(tree, &path, Some(at));
+            }
+        }
         // Links clicked in rendered doc comments (D-215): web ones open.
         for (editor, _) in self.all_docs() {
             let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {

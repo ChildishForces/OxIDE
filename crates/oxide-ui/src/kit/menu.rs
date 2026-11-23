@@ -179,6 +179,7 @@ impl MenuBar {
                         A(GOTO_CLASS),
                         A(GOTO_FILE),
                         A(GOTO_SYMBOL),
+                        A(FILE_STRUCTURE),
                         Sep,
                         A(GOTO_DECLARATION),
                         A(GOTO_IMPLEMENTATION),
