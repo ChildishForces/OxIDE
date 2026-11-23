@@ -1203,7 +1203,10 @@ impl Debug {
                     },
                 );
                 let console_box = tree.add_child(col, Panel::new(fill(1.0, FlexDirection::Column)));
-                let mut console = EditorView::new("", None, Box::new(|_| Vec::new())).plain("");
+                let mut console = EditorView::new("", None, Box::new(|_| Vec::new()))
+                    .plain("")
+                    .read_only()
+                    .no_scroll_past_end();
                 console.set_minimap(false);
                 let console_view = tree.add_child(console_box, console);
                 tree.set_hidden(console_box, true);

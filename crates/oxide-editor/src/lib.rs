@@ -231,6 +231,9 @@ pub struct EditorView {
     /// Read-only (`read_only`), plain clicks for the owner, and whether the
     /// press being dragged has moved (D-181).
     read_only: bool,
+    /// The last line may scroll up to the middle of the view (code); off,
+    /// it stops at the bottom (a log, D-182).
+    scroll_past_end: bool,
     clicks: Vec<usize>,
     drag_moved: bool,
     execution_line: Option<usize>,
@@ -599,6 +602,7 @@ impl EditorView {
             breakpoints: Vec::new(),
             gutter_clicks: Vec::new(),
             read_only: false,
+            scroll_past_end: true,
             clicks: Vec::new(),
             drag_moved: false,
             execution_line: None,
@@ -892,6 +896,12 @@ impl EditorView {
         self
     }
 
+    /// No scrolling past the last line (a log's view, D-182).
+    pub fn no_scroll_past_end(mut self) -> Self {
+        self.scroll_past_end = false;
+        self
+    }
+
     /// Plain clicks on the text since the last call: where the caret went.
     pub fn take_clicks(&mut self) -> Vec<usize> {
         std::mem::take(&mut self.clicks)
@@ -1044,8 +1054,14 @@ impl EditorView {
 
     /// How far it scrolls (the last line can rise to the middle).
     pub fn max_scroll_y(&self) -> f32 {
-        // Allow scrolling the last line up to the middle of the view.
-        (self.buffer.line_count() as f32 * self.line_h - self.bounds.h / 2.0).max(0.0)
+        // Allow scrolling the last line up to the middle of the view
+        // (unless it's turned off: then it stops at the bottom, D-182).
+        let past = if self.scroll_past_end {
+            self.bounds.h / 2.0
+        } else {
+            self.bounds.h
+        };
+        (self.buffer.line_count() as f32 * self.line_h - past).max(0.0)
     }
 
     /// Width available to text, logical px (excludes gutter and scrollbar).
@@ -3249,6 +3265,32 @@ mod tests {
             (y + h - (track.y + track.h - SCROLLBAR_PAD)).abs() < 0.01,
             "ends with the track, padded"
         );
+    }
+
+    /// A log's view stops with its last line at the bottom (D-182); code
+    /// scrolls on until the last line is in the middle.
+    #[test]
+    fn without_scroll_past_end_the_last_line_stops_at_the_bottom() {
+        let text: String = (0..100).map(|i| format!("{i}\n")).collect();
+        let mut code = editor(&text);
+        let mut log = editor(&text).no_scroll_past_end();
+        log.bounds = code.bounds;
+        for e in [&mut code, &mut log] {
+            e.scroll_by(0.0, 1e9);
+        }
+        let all = 101.0 * code.line_h;
+        assert_eq!(
+            log.scroll_y,
+            all - log.bounds.h,
+            "the last line at the bottom"
+        );
+        assert_eq!(
+            code.scroll_y,
+            all - code.bounds.h / 2.0,
+            "code goes past it"
+        );
+        let few = editor("a\nb\n").no_scroll_past_end();
+        assert_eq!(few.max_scroll_y(), 0.0, "nothing to scroll when it fits");
     }
 
     /// The scrollbar drags (D-146): grabbed thumbs follow the mouse,

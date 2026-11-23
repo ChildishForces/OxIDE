@@ -482,7 +482,8 @@ impl Run {
                 let view = tree.add_child(deck, view);
                 let mut e = EditorView::new("", None, Box::new(|_| Vec::new()))
                     .plain("")
-                    .read_only();
+                    .read_only()
+                    .no_scroll_past_end();
                 e.set_minimap(false);
                 e.set_line_styles(styles.clone());
                 let editor = tree.add_child(view, e);

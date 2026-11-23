@@ -2274,6 +2274,10 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **A correction to D-178:** the stray `axum-service` that showed "runs outlive the IDE" was very likely **Chris's own**, started from RustRover (its parent was RustRover when the same check found one again here); I killed it then, and again here (PID 95685) before checking its parent. The fix in D-178 still stands on its own (the later run's server, which started and listened, was gone after quitting), but the process checks were wrong: from now on a check kills nothing whose parent isn't the snapshot's own process. The fixture's server can't be run while RustRover's holds port 3000.
 - **Verified:** unit tests (styles by stream and ANSI, an escape split across chunks, carriage returns; typing, Backspace and the typed line; the line cap; links only to files that exist, resolved against the run's folder; a program's output, error and exit code through the pipes); all tests, clippy and the three verifiers; headless runs on a fixture copy: the test's run followed to its end in the editor-styled console (the scrollbar, pixel scrolling), and the server's panic in red with its `src/main.rs:29:62` link underlined.
 
+### D-182 · No scrolling past the end in the run log (user)
+- **What (Chris):** no overscroll in the run log. The editor scrolls code until its last line reaches the middle of the view; a log shouldn't. `EditorView::no_scroll_past_end()` stops it with the last line at the bottom (and not at all when everything fits). The Run window's console and the Debug window's Console use it; the Debug Console also became read-only (it never meant to take typing).
+- **Verified:** a unit test (a log's view ends with its last line at the bottom, code's still goes on to the middle, a short log doesn't scroll); all tests, clippy and the three verifiers. Wheel scrolling can't be driven in a headless snapshot, so the stop itself is checked by the test, not by eye.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
