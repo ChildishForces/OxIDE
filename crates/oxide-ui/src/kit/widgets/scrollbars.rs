@@ -1,0 +1,265 @@
+//! Scrollbars for any scrolling widget (D-187): a vertical one when the
+//! content is taller than the view, a horizontal one when it's wider;
+//! overlay thumbs (macOS style) that can be dragged, and a click on the
+//! track pages towards it. Each widget can turn either off
+//! (`Scrollbars::show`), and the Appearance setting turns them all off
+//! (`set_shown`); both default to shown.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use oxide_render::{Color, Quad, Rect, Scene};
+
+/// The bars' thickness (their column and row are kept out of blits).
+pub const BAR: f32 = 10.0;
+/// The thumb's inset from its track's ends and sides.
+const PAD: f32 = 2.0;
+const MIN_THUMB: f32 = 24.0;
+const THUMB: Color = Color::rgba(1.0, 1.0, 1.0, 0.18);
+const THUMB_ACTIVE: Color = Color::rgba(1.0, 1.0, 1.0, 0.32);
+
+static SHOWN: AtomicBool = AtomicBool::new(true);
+
+/// Show (or hide) every widget's scrollbars: the Appearance setting.
+pub fn set_shown(shown: bool) {
+    SHOWN.store(shown, Ordering::Relaxed);
+}
+
+pub fn shown() -> bool {
+    SHOWN.load(Ordering::Relaxed)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Axis {
+    X,
+    Y,
+}
+
+/// A widget's scrollbars: which it shows, and a thumb being dragged.
+#[derive(Clone, Debug)]
+pub struct Scrollbars {
+    /// Show the horizontal and vertical bars (when there's overflow).
+    pub show: (bool, bool),
+    /// The dragged thumb's axis and where it was grabbed (from its start).
+    grab: Option<(Axis, f32)>,
+}
+
+impl Default for Scrollbars {
+    fn default() -> Self {
+        Self {
+            show: (true, true),
+            grab: None,
+        }
+    }
+}
+
+/// A view onto content: where the view is, how big the content is, how
+/// far it's scrolled.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Geometry {
+    pub view: Rect,
+    pub content: (f32, f32),
+    pub offset: (f32, f32),
+}
+
+impl Geometry {
+    fn max(&self) -> (f32, f32) {
+        (
+            (self.content.0 - self.view.w).max(0.0),
+            (self.content.1 - self.view.h).max(0.0),
+        )
+    }
+}
+
+impl Scrollbars {
+    /// Bars for the axes allowed (horizontal, vertical).
+    pub fn new(x: bool, y: bool) -> Self {
+        Self {
+            show: (x, y),
+            grab: None,
+        }
+    }
+
+    /// The bars showing: vertical when taller, horizontal when wider (and
+    /// each allowed).
+    pub fn visible(&self, g: &Geometry) -> (bool, bool) {
+        let on = shown();
+        (
+            on && self.show.0 && g.content.0 > g.view.w + 0.5,
+            on && self.show.1 && g.content.1 > g.view.h + 0.5,
+        )
+    }
+
+    /// The vertical bar's column (right edge), if it shows.
+    pub fn v_track(&self, g: &Geometry) -> Option<Rect> {
+        let (h, v) = self.visible(g);
+        let b = g.view;
+        // Clear of the horizontal bar's corner.
+        let bottom = if h { BAR } else { 0.0 };
+        v.then(|| Rect::new(b.x + b.w - BAR, b.y, BAR, (b.h - bottom).max(0.0)))
+    }
+
+    /// The horizontal bar's row (bottom edge), if it shows.
+    pub fn h_track(&self, g: &Geometry) -> Option<Rect> {
+        let (h, v) = self.visible(g);
+        let b = g.view;
+        let right = if v { BAR } else { 0.0 };
+        h.then(|| Rect::new(b.x, b.y + b.h - BAR, (b.w - right).max(0.0), BAR))
+    }
+
+    /// A thumb in its track: the view's share of the content, at the
+    /// offset's place.
+    fn thumb(track: Rect, axis: Axis, g: &Geometry) -> Rect {
+        let (len, view, content, offset, max) = match axis {
+            Axis::Y => (track.h, g.view.h, g.content.1, g.offset.1, g.max().1),
+            Axis::X => (track.w, g.view.w, g.content.0, g.offset.0, g.max().0),
+        };
+        let inner = (len - 2.0 * PAD).max(0.0);
+        let size = (view / content.max(1.0) * inner).clamp(MIN_THUMB.min(inner), inner);
+        let at = if max > 0.0 {
+            offset.clamp(0.0, max) / max
+        } else {
+            0.0
+        };
+        let start = PAD + at * (inner - size);
+        match axis {
+            Axis::Y => Rect::new(track.x + PAD, track.y + start, BAR - 2.0 * PAD, size),
+            Axis::X => Rect::new(track.x + start, track.y + PAD, size, BAR - 2.0 * PAD),
+        }
+    }
+
+    /// Draw the bars that show (over the content).
+    pub fn draw(&self, scene: &mut Scene, g: &Geometry) {
+        for (track, axis) in [(self.v_track(g), Axis::Y), (self.h_track(g), Axis::X)] {
+            if let Some(t) = track {
+                let thumb = Self::thumb(t, axis, g);
+                let color = if self.grab.is_some_and(|(a, _)| a == axis) {
+                    THUMB_ACTIVE
+                } else {
+                    THUMB
+                };
+                scene.quad(Quad::fill(thumb, color).rounded((BAR - 2.0 * PAD) / 2.0));
+            }
+        }
+    }
+
+    /// Whether `pos` is on a bar (it takes the press, not the content).
+    pub fn hit(&self, g: &Geometry, pos: (f32, f32)) -> bool {
+        let inside =
+            |r: Rect| pos.0 >= r.x && pos.0 < r.x + r.w && pos.1 >= r.y && pos.1 < r.y + r.h;
+        self.v_track(g).is_some_and(inside) || self.h_track(g).is_some_and(inside)
+    }
+
+    /// A press on a bar: on its thumb it's grabbed; elsewhere on the track
+    /// the view pages towards it. Returns the new offset, if it moves.
+    pub fn press(&mut self, g: &Geometry, pos: (f32, f32)) -> Option<(f32, f32)> {
+        let inside =
+            |r: Rect| pos.0 >= r.x && pos.0 < r.x + r.w && pos.1 >= r.y && pos.1 < r.y + r.h;
+        for (track, axis) in [(self.v_track(g), Axis::Y), (self.h_track(g), Axis::X)] {
+            let Some(t) = track.filter(|t| inside(*t)) else {
+                continue;
+            };
+            let thumb = Self::thumb(t, axis, g);
+            let (p, start, end) = match axis {
+                Axis::Y => (pos.1, thumb.y, thumb.y + thumb.h),
+                Axis::X => (pos.0, thumb.x, thumb.x + thumb.w),
+            };
+            if p >= start && p < end {
+                self.grab = Some((axis, p - start));
+                return None;
+            }
+            // A page towards the press.
+            let (mut x, mut y) = g.offset;
+            let page = |v: f32, view: f32, before: bool| if before { v - view } else { v + view };
+            match axis {
+                Axis::Y => y = page(y, g.view.h * 0.9, p < start),
+                Axis::X => x = page(x, g.view.w * 0.9, p < start),
+            }
+            let (mx, my) = g.max();
+            return Some((x.clamp(0.0, mx), y.clamp(0.0, my)));
+        }
+        None
+    }
+
+    /// The mouse dragged while a thumb is held: the offset putting the
+    /// thumb under it.
+    pub fn drag(&self, g: &Geometry, pos: (f32, f32)) -> Option<(f32, f32)> {
+        let (axis, grab) = self.grab?;
+        let track = match axis {
+            Axis::Y => self.v_track(g)?,
+            Axis::X => self.h_track(g)?,
+        };
+        let thumb = Self::thumb(track, axis, g);
+        let (mx, my) = g.max();
+        let (p, track_start, len, size) = match axis {
+            Axis::Y => (pos.1, track.y, track.h, thumb.h),
+            Axis::X => (pos.0, track.x, track.w, thumb.w),
+        };
+        let room = (len - 2.0 * PAD - size).max(1.0);
+        let at = ((p - grab - track_start - PAD) / room).clamp(0.0, 1.0);
+        Some(match axis {
+            Axis::Y => (g.offset.0, at * my),
+            Axis::X => (at * mx, g.offset.1),
+        })
+    }
+
+    pub fn dragging(&self) -> bool {
+        self.grab.is_some()
+    }
+
+    /// The press ended.
+    pub fn release(&mut self) -> bool {
+        self.grab.take().is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn geo(content: (f32, f32), offset: (f32, f32)) -> Geometry {
+        Geometry {
+            view: Rect::new(0.0, 0.0, 200.0, 100.0),
+            content,
+            offset,
+        }
+    }
+
+    #[test]
+    fn bars_show_for_the_axis_that_overflows_and_can_be_turned_off() {
+        let s = Scrollbars::default();
+        assert_eq!(s.visible(&geo((200.0, 100.0), (0.0, 0.0))), (false, false));
+        assert_eq!(s.visible(&geo((200.0, 400.0), (0.0, 0.0))), (false, true));
+        assert_eq!(s.visible(&geo((500.0, 100.0), (0.0, 0.0))), (true, false));
+        let both = geo((500.0, 400.0), (0.0, 0.0));
+        assert_eq!(s.visible(&both), (true, true));
+        // Each stops short of the other's corner.
+        assert_eq!(s.v_track(&both).unwrap().h, 90.0);
+        assert_eq!(s.h_track(&both).unwrap().w, 190.0);
+        let off = Scrollbars::new(false, true);
+        assert_eq!(off.visible(&both), (false, true), "the widget turned X off");
+    }
+
+    #[test]
+    fn a_thumb_drags_and_the_track_pages() {
+        let mut s = Scrollbars::default();
+        let g = geo((200.0, 400.0), (0.0, 0.0));
+        let track = s.v_track(&g).unwrap();
+        let thumb = Scrollbars::thumb(track, Axis::Y, &g);
+        assert_eq!(
+            (thumb.y, thumb.h),
+            (2.0, 24.0),
+            "a quarter of 96, at least 24"
+        );
+        // Grab the thumb and drag it to the end.
+        assert_eq!(s.press(&g, (195.0, 10.0)), None);
+        assert!(s.dragging());
+        assert_eq!(s.drag(&g, (195.0, 1000.0)), Some((0.0, 300.0)));
+        assert_eq!(s.drag(&g, (195.0, -50.0)), Some((0.0, 0.0)));
+        assert!(s.release());
+        // A press below the thumb pages down.
+        assert_eq!(s.press(&g, (195.0, 80.0)), Some((0.0, 90.0)));
+        // The horizontal bar too.
+        let w = geo((800.0, 100.0), (0.0, 0.0));
+        assert_eq!(s.press(&w, (150.0, 95.0)), Some((180.0, 0.0)));
+    }
+}

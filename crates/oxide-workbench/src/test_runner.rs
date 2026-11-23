@@ -454,8 +454,25 @@ impl Widget for TestTreeView {
         }
     }
 
-    fn measure(&mut self, _cx: &mut MeasureCx, _w: Option<f32>) -> (f32, f32) {
-        (100.0, self.rows.len().max(1) as f32 * ROW)
+    /// The widest row's width, so the tree scrolls sideways (D-187).
+    fn measure(&mut self, cx: &mut MeasureCx, _w: Option<f32>) -> (f32, f32) {
+        let tree = self.tree.borrow();
+        let widest = self
+            .rows
+            .iter()
+            .map(|&(i, depth)| {
+                let n = &tree.nodes[i];
+                let time = n.secs.map(duration).unwrap_or_default();
+                let text = format!("{}  {time}", n.label);
+                let w = cx
+                    .text
+                    .shape_line(&text, &[], theme::UI_TEXT, &ui_style(13.0), cx.scale)
+                    .width
+                    / cx.scale;
+                6.0 + depth as f32 * 16.0 + 16.0 + 22.0 + w
+            })
+            .fold(0.0, f32::max);
+        (widest + 10.0, self.rows.len().max(1) as f32 * ROW)
     }
 
     fn accepts_focus(&self) -> bool {

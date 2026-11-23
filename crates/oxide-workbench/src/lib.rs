@@ -987,6 +987,12 @@ impl Workbench {
         let s = &self.settings;
         self.minimap = s.bool("editor.minimap");
         self.show_crumbs = s.bool("appearance.breadcrumbs");
+        // Every view's scrollbars (D-187).
+        let bars = s.bool("appearance.scrollbars");
+        if bars != oxide_ui::kit::widgets::scrollbars::shown() {
+            oxide_ui::kit::widgets::scrollbars::set_shown(bars);
+            tree.invalidate_all();
+        }
         let hints = s.bool("editor.inlay_hints");
         if self.analysis.inlay_hints && !hints {
             for (editor, _) in self.all_docs() {

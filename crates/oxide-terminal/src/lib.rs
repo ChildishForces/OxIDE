@@ -27,6 +27,7 @@ use alacritty_terminal::term::{Config, Term, TermDamage, TermMode};
 use alacritty_terminal::tty;
 use alacritty_terminal::vte::ansi::{Color as AnsiColor, CursorShape, NamedColor, Rgb};
 use oxide_render::{Color, Quad, Rect, ShapedLine, SpanStyle, TextStyle};
+use oxide_ui::kit::widgets::scrollbars::{BAR, Geometry, Scrollbars};
 use oxide_ui::kit::{AccessCx, Action, DrawCx, Event, EventCx, Widget, actions};
 use oxide_ui::theme;
 use winit::event::Ime;
@@ -566,6 +567,10 @@ pub struct TerminalView {
     reporting: Option<u8>,
     /// The last mouse position (wheel reports need one).
     mouse: (f32, f32),
+    /// The scrollback's scrollbar (D-187), and the history size and
+    /// display offset it was last drawn for.
+    pub bars: Scrollbars,
+    bar_drawn: (usize, usize),
 }
 
 /// Opens a file a link points at: its path and 1-based line and column.
@@ -601,6 +606,8 @@ impl TerminalView {
             blink_epoch: std::time::Instant::now(),
             reporting: None,
             mouse: (0.0, 0.0),
+            bars: Scrollbars::new(false, true),
+            bar_drawn: (0, 0),
         }
     }
 
@@ -675,6 +682,31 @@ impl TerminalView {
         )
     }
 
+    /// The view onto the scrollback, for the scrollbar: the history above
+    /// the screen, scrolled up `display_offset` lines from the bottom.
+    fn geometry(&self) -> Geometry {
+        let term = self.session.term.lock();
+        let grid = term.grid();
+        let history = grid.history_size() as f32 * self.line_h;
+        let up = grid.display_offset() as f32 * self.line_h;
+        Geometry {
+            view: self.bounds,
+            content: (self.bounds.w, self.bounds.h + history),
+            offset: (0.0, history - up),
+        }
+    }
+
+    /// Scroll so the view's top is `y` into the scrollback (whole lines).
+    fn scroll_to(&mut self, y: f32) {
+        let mut term = self.session.term.lock();
+        let history = term.grid().history_size() as i32;
+        let want = history - (y / self.line_h).round() as i32;
+        let now = term.grid().display_offset() as i32;
+        if want != now {
+            term.scroll_display(Scroll::Delta(want - now));
+        }
+    }
+
     fn row_rect(&self, row: usize) -> Rect {
         let b = self.bounds;
         Rect::new(b.x, b.y + PAD + row as f32 * self.line_h, b.w, self.line_h)
@@ -744,7 +776,23 @@ impl TerminalView {
                     .collect()
             }
         };
+        // Output scrolled into the history (no rows change while scrolled
+        // up): the thumb moved or shrank.
+        let grid = term.grid();
+        let bar = (grid.history_size(), grid.display_offset());
         term.reset_damage();
+        drop(term);
+        let mut rects = rects;
+        if bar != self.bar_drawn {
+            self.bar_drawn = bar;
+            let b = self.bounds;
+            rects.push(Rect::new(
+                b.x + (b.w - BAR).max(0.0),
+                b.y,
+                BAR.min(b.w),
+                b.h,
+            ));
+        }
         rects
     }
 
@@ -1056,6 +1104,7 @@ impl Widget for TerminalView {
                 }
             }
         }
+        self.bars.draw(cx.scene, &self.geometry());
     }
 
     fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
@@ -1169,6 +1218,26 @@ impl Widget for TerminalView {
                     }
                     cx.set_needs_display();
                 }
+                true
+            }
+            // The scrollbar: grab its thumb, or page (D-187).
+            Event::MouseDown { pos, .. } if self.bars.hit(&self.geometry(), *pos) => {
+                let g = self.geometry();
+                if let Some((_, y)) = self.bars.press(&g, *pos) {
+                    self.scroll_to(y);
+                }
+                cx.set_needs_display();
+                true
+            }
+            Event::MouseDragged { pos } if self.bars.dragging() => {
+                if let Some((_, y)) = self.bars.drag(&self.geometry(), *pos) {
+                    self.scroll_to(y);
+                    cx.set_needs_display();
+                }
+                true
+            }
+            Event::MouseUp { .. } if self.bars.release() => {
+                cx.set_needs_display();
                 true
             }
             Event::MouseDown {
@@ -1310,6 +1379,10 @@ impl Widget for TerminalView {
 
     fn accepts_focus(&self) -> bool {
         true
+    }
+
+    fn claims(&self, pos: (f32, f32)) -> bool {
+        self.bars.hit(&self.geometry(), pos)
     }
 
     fn accepts_text_input(&self) -> bool {

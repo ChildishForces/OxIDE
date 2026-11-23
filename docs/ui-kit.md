@@ -176,7 +176,10 @@ Every widget becomes an AccessKit node, with bounds and children filled in autom
 
 - **Content offset.** `Widget::content_offset()` returns the scroll position. The tree subtracts it when it places children, in layout and in `place_subtree`, so frames, hit testing and accessibility bounds are all in window coordinates.
 - **Scrolling doesn't re-run layout.** `scroll_to` calls `cx.content_scrolled(dx, dy)`, which shifts the descendants' frames, then `cx.scroll_rect(content_rect, -dx, -dy)` to blit the pixels. Only the exposed strip and the scrollbar column are repainted.
-- **The scrollbar column** (10 px on the right) is excluded from the blit and repainted on its own, so it never merges with content repaints.
+- **Scrollbars** (D-187) are `widgets::scrollbars::Scrollbars`, shared with the editor, the project tree and the terminal: a vertical bar when the document is taller than the view, a horizontal one when it's wider, each draggable, and a press on the track pages. `ScrollView::bars(x, y)` turns an axis off; `scrollbars::set_shown(false)` (the Appearance setting) hides every widget's bars.
+- **The scrollbar column** (10 px on the right), and the bottom row while the horizontal bar shows, are excluded from the blit and repainted on their own, so they never merge with content repaints.
+- **Wide content.** The document is at least the view's width and as wide as its content, so a child whose `measure` is wider than the view (e.g. a list reporting its widest row) scrolls sideways.
+- **`Widget::claims(pos)`** lets a widget take a press before its children are hit-tested: the bars work over the content.
 - **`Widget::draw_over`** draws after the children: the overlay thumb sits above the content.
 - **Document size.** `DrawCx::child_frames()` gives the document's frame from layout, so the thumb is right from the very first frame, not only after an event.
 - **Reveal on focus.** On `FocusGained` the tree calls `scroll_to_reveal(rect)` on each ancestor (`WidgetTree::reveal`), so Tab into an off-screen field scrolls it into view, as `NSScrollView` does.
@@ -226,7 +229,6 @@ Views so far: `label`, `button`, `toggle`, `text_field`, `vstack!`/`hstack!` (le
 
 ## 8. Not yet
 
-- **Horizontal scrollbar thumb** and dragging the thumb (wheel/trackpad and reveal work on both axes).
 - **The SwiftUI-style declarative layer.**
 - **Context menus.**
 - **Declarative:** keyed `ForEach`, list/scroll/split wrappers, environment values, animated state changes.

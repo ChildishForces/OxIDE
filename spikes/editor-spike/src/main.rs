@@ -2020,6 +2020,62 @@ mod verify {
                 }
             }),
         ));
+        // The horizontal scrollbar (D-187): it shows once a line is wider
+        // than the view, stays put while rows move under it, and goes
+        // when the line does.
+        let sx = syntax.clone();
+        steps.push((
+            "a long line: the horizontal bar shows",
+            Box::new(move |t: &mut WidgetTree| {
+                t.perform_action(&oxide_ui::kit::actions::MOVE_TO_END_OF_LINE);
+                t.key_event(&Event::Ime(Ime::Commit("w".repeat(400))));
+                let doc = sx.borrow().clone().unwrap();
+                reparse(t, editor, &doc);
+            }),
+        ));
+        for (name, dx, dy) in [
+            ("  scroll left 1 px", -1.0, 0.0),
+            ("  scroll right 1 px", 1.0, 0.0),
+            ("  scroll left 1 row of text", -40.0, 0.0),
+            ("  scroll down 1 px", 0.0, 1.0),
+            ("  scroll up 1 row", 0.0, -20.0),
+        ] {
+            steps.push((
+                name,
+                Box::new(move |t: &mut WidgetTree| {
+                    t.scroll((ef.x + 300.0, ef.y + 200.0), dx, dy, true);
+                }),
+            ));
+        }
+        steps.push((
+            "  a press on the bar pages left",
+            Box::new(move |t: &mut WidgetTree| {
+                let at = (ef.x + 90.0, ef.y + ef.h - 5.0);
+                t.mouse_down(at, MouseButton::Left, 1);
+                t.mouse_up(at, MouseButton::Left);
+            }),
+        ));
+        let sx = syntax.clone();
+        steps.push((
+            "  a line typed above (rows move under the bar)",
+            Box::new(move |t: &mut WidgetTree| {
+                t.perform_action(&oxide_ui::kit::actions::MOVE_TO_BEGINNING_OF_LINE);
+                t.key_event(&Event::Ime(Ime::Commit("\n".into())));
+                let doc = sx.borrow().clone().unwrap();
+                reparse(t, editor, &doc);
+            }),
+        ));
+        for name in ["  undo the line", "  undo the long line: the bar goes"] {
+            let sx = syntax.clone();
+            steps.push((
+                name,
+                Box::new(move |t: &mut WidgetTree| {
+                    t.perform_action(&oxide_ui::kit::actions::UNDO);
+                    let doc = sx.borrow().clone().unwrap();
+                    reparse(t, editor, &doc);
+                }),
+            ));
+        }
 
         let mut ok = true;
         println!("== editor-spike partial-redraw verification ==");
@@ -2029,6 +2085,9 @@ mod verify {
             scene.clear(scale);
             let damage = tree.paint(&mut scene, &mut text);
             let blits = tree.take_blits();
+            if std::env::var_os("OXIDE_VERIFY_DAMAGE").is_some() {
+                println!("    damage {damage:?}; blits {blits:?}");
+            }
             if damage.is_some() {
                 for b in &blits {
                     let r = b.rect;

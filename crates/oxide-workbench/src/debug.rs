@@ -538,6 +538,17 @@ struct Vars {
 
 /// A frame as IntelliJ shows it: the function's own name (with its line,
 /// if it has source), then the file.
+/// A variable's row text: `name = value  type`; a scope (Globals,
+/// Registers) is just its name.
+fn var_text(v: &Variable) -> String {
+    if v.value.is_empty() && v.ty.is_none() {
+        v.name.clone()
+    } else {
+        let ty = v.ty.as_ref().map(|t| format!("  {t}")).unwrap_or_default();
+        format!("{} = {}{ty}", v.name, v.value)
+    }
+}
+
 fn frame_label(f: &StackFrame) -> (String, String) {
     // The path before any generics or argument list, then its last
     // segment (two for a closure, `{closure#0}`).
@@ -579,8 +590,22 @@ impl Widget for Frames {
         }
     }
 
-    fn measure(&mut self, _cx: &mut MeasureCx, _w: Option<f32>) -> (f32, f32) {
-        (100.0, self.frames.len().max(1) as f32 * ROW)
+    /// The widest frame's width, so the pane scrolls sideways (D-187).
+    fn measure(&mut self, cx: &mut MeasureCx, _w: Option<f32>) -> (f32, f32) {
+        let style = ui_style(12.0);
+        let widest = self
+            .frames
+            .iter()
+            .map(|f| {
+                let (name, place) = frame_label(f);
+                let text = format!("{name}{place}");
+                cx.text
+                    .shape_line(&text, &[], theme::UI_TEXT, &style, cx.scale)
+                    .width
+                    / cx.scale
+            })
+            .fold(0.0, f32::max);
+        (widest + 20.0, self.frames.len().max(1) as f32 * ROW)
     }
 
     fn accepts_focus(&self) -> bool {
@@ -703,8 +728,24 @@ impl Widget for Vars {
         }
     }
 
-    fn measure(&mut self, _cx: &mut MeasureCx, _w: Option<f32>) -> (f32, f32) {
-        (100.0, self.rows.len().max(1) as f32 * ROW)
+    /// The widest row's width, so the pane scrolls sideways (D-187). Only
+    /// the first rows are shaped: past them a huge expansion stays cheap.
+    fn measure(&mut self, cx: &mut MeasureCx, _w: Option<f32>) -> (f32, f32) {
+        let style = ui_style(12.0);
+        let widest = self
+            .rows
+            .iter()
+            .take(2000)
+            .map(|r| {
+                let w = cx
+                    .text
+                    .shape_line(&var_text(&r.var), &[], theme::UI_TEXT, &style, cx.scale)
+                    .width
+                    / cx.scale;
+                8.0 + r.depth as f32 * 16.0 + 18.0 + w
+            })
+            .fold(0.0, f32::max);
+        (widest + 10.0, self.rows.len().max(1) as f32 * ROW)
     }
 
     fn accepts_focus(&self) -> bool {
@@ -756,12 +797,7 @@ impl Widget for Vars {
                 .clone()
                 .map(|t| format!("  {t}"))
                 .unwrap_or_default();
-            // A scope (Globals, Registers) is just its name.
-            let text = if r.var.value.is_empty() && r.var.ty.is_none() {
-                name.clone()
-            } else {
-                format!("{name} = {}{ty}", r.var.value)
-            };
+            let text = var_text(&r.var);
             let value_at = (name.len() + 3).min(text.len());
             let ty_at = text.len() - ty.len().min(text.len() - value_at);
             let l = cx.text.shape_line_styled(

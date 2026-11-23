@@ -5,18 +5,16 @@
 //! without re-running layout (`content_scrolled`), moves the drawn pixels
 //! (`scroll_rect`) and repaints only the exposed strip plus the scrollbar
 //! column (D-056). Focusing a widget scrolled out of view reveals it
-//! (`scroll_to_reveal`).
+//! (`scroll_to_reveal`). Its scrollbars (`Scrollbars`, D-187) show for
+//! each axis that overflows: the document may be wider than the view (it's
+//! at least as wide), and taller.
 
-use oxide_render::{Color, Quad, Rect};
+use oxide_render::Rect;
 use taffy::{Dimension, LengthPercentageAuto, Overflow, Style};
 
+use super::scrollbars::{BAR, Geometry, Scrollbars};
 use crate::anim::Momentum;
 use crate::kit::{AccessCx, DrawCx, Event, EventCx, Widget, WidgetId, WidgetTree};
-
-/// The overlay scrollbar column (excluded from blits, so its repaints
-/// never merge with content repaints).
-const BAR: f32 = 10.0;
-const THUMB: Color = Color::rgba(1.0, 1.0, 1.0, 0.18);
 
 pub struct ScrollView {
     offset: (f32, f32),
@@ -28,6 +26,8 @@ pub struct ScrollView {
     bounds: Rect,
     scale: f32,
     pub style: Style,
+    /// Its scrollbars (both shown by default where there's overflow).
+    pub bars: Scrollbars,
 }
 
 impl Default for ScrollView {
@@ -45,10 +45,14 @@ impl ScrollView {
             wheel_rest: Default::default(),
             bounds: Rect::default(),
             scale: 1.0,
+            bars: Scrollbars::default(),
             style: Style {
                 // Column: the document's height is the main axis, where it
                 // keeps its natural size (a row would stretch it to fit).
                 flex_direction: taffy::FlexDirection::Column,
+                // The document keeps its own width (at least the view's),
+                // so it can be wider and scroll sideways.
+                align_items: taffy::AlignItems::FLEX_START,
                 flex_grow: 1.0,
                 min_size: taffy::Size {
                     width: LengthPercentageAuto::length(0.0),
@@ -79,16 +83,40 @@ impl ScrollView {
         )
     }
 
-    /// The part of the viewport content moves in (everything but the
-    /// scrollbar column).
-    fn content_rect(&self) -> Rect {
-        let b = self.bounds;
-        Rect::new(b.x, b.y, (b.w - BAR).max(0.0), b.h)
+    /// Without one or other scrollbar (`ScrollView::new().bars(x, y)`).
+    pub fn bars(mut self, x: bool, y: bool) -> Self {
+        self.bars.show = (x, y);
+        self
     }
 
-    fn bar_rect(&self) -> Rect {
+    fn geometry(&self) -> Geometry {
+        Geometry {
+            view: self.bounds,
+            content: self.content,
+            offset: self.offset,
+        }
+    }
+
+    /// The part of the viewport content moves in: everything but the
+    /// scrollbar column (always) and, while it shows, the horizontal bar's
+    /// row; the bars aren't blitted with the content.
+    fn content_rect(&self) -> Rect {
         let b = self.bounds;
-        Rect::new(b.x + b.w - BAR, b.y, BAR, b.h)
+        let bottom = if self.bars.h_track(&self.geometry()).is_some() {
+            BAR
+        } else {
+            0.0
+        };
+        Rect::new(b.x, b.y, (b.w - BAR).max(0.0), (b.h - bottom).max(0.0))
+    }
+
+    /// The bars' column and row, to repaint when the offset moves.
+    fn bar_rects(&self) -> [Rect; 2] {
+        let b = self.bounds;
+        [
+            Rect::new(b.x + b.w - BAR, b.y, BAR, b.h),
+            Rect::new(b.x, b.y + b.h - BAR, b.w, BAR),
+        ]
     }
 
     fn sync(&mut self, cx: &EventCx) {
@@ -106,10 +134,13 @@ impl ScrollView {
         if dx == 0.0 && dy == 0.0 {
             return;
         }
+        let content = self.content_rect();
         self.offset = new;
         cx.content_scrolled(dx, dy);
-        cx.scroll_rect(self.content_rect(), -dx, -dy);
-        cx.set_needs_display_in(self.bar_rect());
+        cx.scroll_rect(content, -dx, -dy);
+        for r in self.bar_rects() {
+            cx.set_needs_display_in(r);
+        }
         cx.accessibility_changed();
     }
 }
@@ -134,19 +165,14 @@ impl Widget for ScrollView {
     }
 
     fn draw_over(&mut self, cx: &mut DrawCx) {
-        // macOS-style overlay scrollbar, only when there's something to
-        // scroll.
-        let b = cx.bounds();
-        if self.content.1 > b.h + 0.5 {
-            let track = self.bar_rect();
-            let h = (b.h / self.content.1 * b.h).max(24.0);
-            let max = self.max_offset().1.max(1.0);
-            let y = track.y + 2.0 + (self.offset.1 / max) * (track.h - h - 4.0);
-            cx.scene.quad(
-                Quad::fill(Rect::new(track.x + 2.0, y, BAR - 4.0, h), THUMB)
-                    .rounded((BAR - 4.0) / 2.0),
-            );
-        }
+        // Overlay scrollbars (D-187), for the axes that overflow.
+        self.bounds = cx.bounds();
+        let g = self.geometry();
+        self.bars.draw(cx.scene, &g);
+    }
+
+    fn claims(&self, pos: (f32, f32)) -> bool {
+        self.bars.hit(&self.geometry(), pos)
     }
 
     fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
@@ -157,6 +183,29 @@ impl Widget for ScrollView {
             self.content = (f.w, f.h);
         }
         match event {
+            // The scrollbars: a thumb drags, the track pages.
+            Event::MouseDown { pos, .. } if self.bars.hit(&self.geometry(), *pos) => {
+                if let Some((x, y)) = self.bars.press(&self.geometry(), *pos) {
+                    self.scroll_to(cx, x, y);
+                }
+                for r in self.bar_rects() {
+                    cx.set_needs_display_in(r);
+                }
+                true
+            }
+            Event::MouseDragged { pos } if self.bars.dragging() => {
+                if let Some((x, y)) = self.bars.drag(&self.geometry(), *pos) {
+                    self.scroll_to(cx, x, y);
+                }
+                true
+            }
+            Event::MouseUp { .. } if self.bars.dragging() => {
+                self.bars.release();
+                for r in self.bar_rects() {
+                    cx.set_needs_display_in(r);
+                }
+                true
+            }
             Event::Scroll { dx, dy, precise } => {
                 let (mx, my) = self.max_offset();
                 if mx == 0.0 && my == 0.0 {
@@ -268,9 +317,14 @@ pub fn scroll_view(
     let style = Style {
         flex_direction: taffy::FlexDirection::Column,
         flex_shrink: 0.0,
+        // At least the view's width; wider when its content is (D-187).
         size: taffy::Size {
-            width: Dimension::percent(1.0),
+            width: Dimension::auto(),
             height: Dimension::auto(),
+        },
+        min_size: taffy::Size {
+            width: LengthPercentageAuto::percent(1.0),
+            height: LengthPercentageAuto::auto(),
         },
         ..document_style
     };
@@ -341,6 +395,51 @@ mod tests {
             last.y + last.h <= 300.0 + 0.5,
             "bottom reached, not past it"
         );
+    }
+
+    /// A full-width list whose rows are wider than the view (as the
+    /// debugger's variables).
+    struct Wide;
+
+    impl crate::kit::Widget for Wide {
+        fn style(&self) -> Style {
+            Style {
+                size: taffy::Size {
+                    width: Dimension::percent(1.0),
+                    height: Dimension::auto(),
+                },
+                ..Default::default()
+            }
+        }
+
+        fn measure(&mut self, _cx: &mut crate::kit::MeasureCx, _w: Option<f32>) -> (f32, f32) {
+            (900.0, 40.0)
+        }
+
+        fn draw(&mut self, _cx: &mut crate::kit::DrawCx) {}
+
+        crate::impl_as_any!();
+    }
+
+    #[test]
+    fn content_wider_than_the_view_scrolls_sideways() {
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Panel::new(Style {
+            flex_direction: taffy::FlexDirection::Column,
+            ..Default::default()
+        }));
+        tree.set_root(root);
+        let (scroll, doc) = scroll_view(&mut tree, root, Style::default());
+        let wide = tree.add_child(doc, Wide);
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((400.0, 300.0), 1.0, &mut text);
+        assert_eq!(tree.frame(wide).w, 900.0, "as wide as it measures");
+        let mut scene = oxide_render::Scene::new(1.0);
+        tree.paint(&mut scene, &mut text);
+        let view = tree.get_mut_quiet::<ScrollView>(scroll).unwrap();
+        assert_eq!(view.bars.visible(&view.geometry()), (true, false));
+        assert!(tree.scroll((100.0, 20.0), 100.0, 0.0, true));
+        assert_eq!(tree.frame(wide).x, -100.0);
     }
 
     #[test]

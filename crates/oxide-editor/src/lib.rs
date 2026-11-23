@@ -32,6 +32,7 @@ const SNIPPET_STOP: Color = Color::hex(0x5a5d63);
 use oxide_render::{Color, Quad, Rect, ShapedLine, TextStyle};
 use oxide_text::{Buffer, Motion};
 use oxide_ui::anim::Momentum;
+use oxide_ui::kit::widgets::scrollbars::{self, Geometry, Scrollbars};
 use oxide_ui::kit::{AccessCx, Action, DrawCx, Event, EventCx, MeasureCx, Widget};
 use oxide_ui::text_input::Preedit;
 use oxide_ui::theme;
@@ -174,6 +175,8 @@ struct ViewState {
     link: Option<(usize, Range<usize>)>,
     /// Snippet tab stops (chars) and the current one.
     stops: Option<(Vec<Range<usize>>, usize)>,
+    /// The horizontal scrollbar's row, if it shows (D-187).
+    h_bar: Option<Rect>,
 }
 
 pub struct EditorView {
@@ -234,6 +237,8 @@ pub struct EditorView {
     /// The last line may scroll up to the middle of the view (code); off,
     /// it stops at the bottom (a log, D-182).
     scroll_past_end: bool,
+    /// The horizontal scrollbar (D-187); the vertical one is the track's.
+    bars: Scrollbars,
     clicks: Vec<usize>,
     drag_moved: bool,
     execution_line: Option<usize>,
@@ -603,6 +608,7 @@ impl EditorView {
             gutter_clicks: Vec::new(),
             read_only: false,
             scroll_past_end: true,
+            bars: Scrollbars::new(true, false),
             clicks: Vec::new(),
             drag_moved: false,
             execution_line: None,
@@ -902,6 +908,13 @@ impl EditorView {
         self
     }
 
+    /// Show a horizontal scrollbar when lines are wider than the view
+    /// (the default; the Appearance setting can still hide it, D-187).
+    pub fn horizontal_scrollbar(mut self, show: bool) -> Self {
+        self.bars.show.0 = show;
+        self
+    }
+
     /// Plain clicks on the text since the last call: where the caret went.
     pub fn take_clicks(&mut self) -> Vec<usize> {
         std::mem::take(&mut self.clicks)
@@ -1177,6 +1190,34 @@ impl EditorView {
         TRACK + if self.minimap { MINIMAP_W } else { 0.0 }
     }
 
+    /// The text area as the horizontal scrollbar sees it: the lines' width
+    /// (to where scrolling stops) against the text's own (D-187).
+    fn h_geometry(&self) -> Geometry {
+        let view = self.text_rect();
+        Geometry {
+            view,
+            content: (view.w + self.max_scroll_x(), view.h),
+            offset: (self.scroll_x, 0.0),
+        }
+    }
+
+    /// The horizontal scrollbar's row across the gutter and text, if it
+    /// shows. It's kept out of blits: the bar is fixed while rows move
+    /// under it, so the row repaints instead (D-187).
+    fn h_bar_row(&self) -> Option<Rect> {
+        let t = self.bars.h_track(&self.h_geometry())?;
+        let c = self.content_rect();
+        Some(Rect::new(c.x, t.y, c.w, t.h))
+    }
+
+    /// `r` without the horizontal scrollbar's row: what may be blitted.
+    fn above_h_bar(&self, r: Rect) -> Rect {
+        match self.h_bar_row() {
+            Some(bar) => Rect::new(r.x, r.y, r.w, (r.h.min(bar.y - r.y)).max(0.0)),
+            None => r,
+        }
+    }
+
     /// Sticky lines at most (0 turns them off) and caret blinking, from
     /// settings (D-160). Returns whether anything changed (repaint the
     /// editor then).
@@ -1412,6 +1453,7 @@ impl EditorView {
             hover: self.hover,
             link: self.link.clone(),
             stops: self.snippet_stops(),
+            h_bar: self.h_bar_row(),
         }
     }
 
@@ -1644,8 +1686,23 @@ impl EditorView {
     fn scroll_damage(&self, cx: &mut EventCx, before: (f32, f32)) {
         let (dsx, dsy) = (self.scroll_x - before.0, self.scroll_y - before.1);
         // Sticky headers are fixed (D-141): repaint them as they were and
-        // will be, and wherever the blit lays their old pixels.
-        if dsx != 0.0 || dsy != 0.0 {
+        // will be, and wherever the blit lays their old pixels. Sideways
+        // they scroll with the text, so only their shadow's blurred end
+        // repaints (the whole area would merge with the full-height strip
+        // the blit uncovers: everything repainted, D-187).
+        if dsy == 0.0 && dsx != 0.0 {
+            let t = self.text_rect();
+            for a in [
+                self.sticky_area(&self.sticky_drawn),
+                self.sticky_area(&self.sticky()),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                let end = 12.0f32.min(a.w);
+                cx.set_needs_display_in(Rect::new(t.x + t.w - end, a.y, end, a.h));
+            }
+        } else if dsx != 0.0 || dsy != 0.0 {
             let c = self.content_rect();
             let now = self.sticky();
             for a in [self.sticky_area(&self.sticky_drawn), self.sticky_area(&now)]
@@ -1660,13 +1717,16 @@ impl EditorView {
             }
         }
         if dsy != 0.0 {
-            cx.scroll_rect(self.content_rect(), 0.0, -dsy);
+            cx.scroll_rect(self.above_h_bar(self.content_rect()), 0.0, -dsy);
         }
         if dsx != 0.0 {
-            cx.scroll_rect(self.text_rect(), -dsx, 0.0);
+            cx.scroll_rect(self.above_h_bar(self.text_rect()), -dsx, 0.0);
         }
         if dsx != 0.0 || dsy != 0.0 {
             cx.set_needs_display_in(self.track_rect());
+            if let Some(bar) = self.h_bar_row() {
+                cx.set_needs_display_in(bar);
+            }
         }
         if dsy != 0.0 && self.minimap {
             cx.set_needs_display_in(self.minimap_rect());
@@ -1675,6 +1735,12 @@ impl EditorView {
 
     /// Invalidate exactly what changed between `before` and now.
     fn invalidate_changes(&mut self, cx: &mut EventCx, before: &ViewState, edited_line: usize) {
+        // The widest line got narrower (an undo, a deletion): scrolling
+        // stops sooner, so it moves back now, where its damage is worked
+        // out, not when it's next drawn.
+        if self.scroll_x > self.max_scroll_x() {
+            self.scroll_x = self.snap(self.max_scroll_x());
+        }
         let after = self.state();
         if after == before.clone() {
             return;
@@ -1752,7 +1818,10 @@ impl EditorView {
                 // One line inserted or removed: move the text below it
                 // (not the gutter: line numbers stay put).
                 let below = self.rows_from(first_shift).intersect(&self.text_rect());
-                cx.scroll_rect(below, 0.0, delta as f32 * self.line_h);
+                cx.scroll_rect(self.above_h_bar(below), 0.0, delta as f32 * self.line_h);
+                if let Some(bar) = self.h_bar_row() {
+                    cx.set_needs_display_in(bar);
+                }
                 // Numbers appear or disappear at the end of the file.
                 let last = before.line_count.min(after.line_count).saturating_sub(1);
                 let g = self.gutter_width();
@@ -1767,10 +1836,30 @@ impl EditorView {
         if after.scroll != before.scroll {
             self.scroll_damage(cx, before.scroll);
         }
+        // The horizontal bar came, went or changed its thumb (lines grew
+        // wider or narrower).
+        if after.h_bar != before.h_bar {
+            for bar in [before.h_bar, after.h_bar].into_iter().flatten() {
+                cx.set_needs_display_in(bar);
+            }
+        }
         if after.version != before.version && self.minimap {
             cx.set_needs_display_in(self.minimap_rect());
         }
-        let mut rows: Vec<usize> = vec![before.caret_line, after.caret_line];
+        // Scrolled sideways and nothing else: the blit moved the rows, and
+        // repainting the caret's would merge with the full-height strip
+        // the blit uncovers (everything repainted, D-187).
+        let sideways = after.scroll.1 == before.scroll.1
+            && ViewState {
+                scroll: before.scroll,
+                h_bar: before.h_bar,
+                ..after.clone()
+            } == *before;
+        let mut rows: Vec<usize> = if sideways {
+            Vec::new()
+        } else {
+            vec![before.caret_line, after.caret_line]
+        };
         if after.version != before.version {
             rows.push(edited_line);
             // Same line count: just the changed lines (all of them, after
@@ -2651,6 +2740,11 @@ impl Widget for EditorView {
 
         self.draw_sticky(cx);
 
+        // The horizontal scrollbar, over the bottom of the text (D-187).
+        if self.h_bar_row().is_some() {
+            self.bars.draw(cx.scene, &self.h_geometry());
+        }
+
         // Right edge: its own column with error stripe + scrollbar.
         let track = self.track_rect();
         if self.minimap {
@@ -2664,10 +2758,12 @@ impl Widget for EditorView {
                 ERROR_STRIPE,
             ));
         }
-        let (thumb_y, thumb_h) = self.thumb(track);
-        cx.scene.quad(
-            Quad::fill(Rect::new(track.x + 3.0, thumb_y, 7.0, thumb_h), SCROLLBAR).rounded(3.5),
-        );
+        if scrollbars::shown() {
+            let (thumb_y, thumb_h) = self.thumb(track);
+            cx.scene.quad(
+                Quad::fill(Rect::new(track.x + 3.0, thumb_y, 7.0, thumb_h), SCROLLBAR).rounded(3.5),
+            );
+        }
 
         // Hover tooltip for a diagnostic, on its own layer.
         self.hover = self.mouse.and_then(|(mx, my)| {
@@ -2794,6 +2890,20 @@ impl Widget for EditorView {
             }
             Event::MouseDragged { pos } if self.mini_grab.is_some() => {
                 self.drag_mini(pos.1);
+                true
+            }
+            // The horizontal scrollbar: grab its thumb, or page (D-187).
+            Event::MouseDown { pos, .. } if self.bars.hit(&self.h_geometry(), *pos) => {
+                if let Some((x, _)) = self.bars.press(&self.h_geometry(), *pos) {
+                    self.scroll_x = self.snap(x);
+                }
+                cx.set_needs_display_in(self.h_bar_row().unwrap_or_default());
+                true
+            }
+            Event::MouseDragged { pos } if self.bars.dragging() => {
+                if let Some((x, _)) = self.bars.drag(&self.h_geometry(), *pos) {
+                    self.scroll_x = self.snap(x);
+                }
                 true
             }
             // The scrollbar: grab the thumb where pressed, or centre it on
@@ -2940,6 +3050,11 @@ impl Widget for EditorView {
                 }
                 self.dragging = false;
                 self.thumb_grab = None;
+                if self.bars.release()
+                    && let Some(bar) = self.h_bar_row()
+                {
+                    cx.set_needs_display_in(bar);
+                }
                 if self.mini_grab.take().is_some() {
                     cx.set_needs_display_in(self.minimap_rect());
                 }

@@ -2300,6 +2300,30 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **The header (Chris):** a hairline under the Terminal window's title row, as the Run window has (D-177).
 - **Verified:** a unit test (a printed tab stays `\t` in the grid and reads as spaces in the view); all tests, clippy and the three verifiers; a headless run of `git status` in the Terminal on a fixture copy (its tab-indented lines blank before the path, the hairline under the header).
 
+### D-187 · Scrollbars: one component, both axes, shown on overflow, a setting to hide them (user)
+- **The question (Chris):** were all panels using the same scroll view? No. The kit `ScrollView` served the Debug panes, the test tree, dialogs, Log, Commit and the Cargo tool window. The editor (and so the Run console), the project tree and the terminal each scrolled on their own: the editor had a vertical bar of its own; the tree and the terminal had none. None showed a horizontal bar.
+- **Decided (Chris):** a horizontal bar where content is wider than its view and a vertical one where it's taller, everywhere; each can be turned off, and both default to shown.
+- **One component:** `kit::widgets::scrollbars::Scrollbars` (geometry → visible bars, tracks, thumbs, drawing, press to grab or page by 90% of the view, drag, release). Each bar stops short of the other's corner. Widgets turn an axis off with `show`; the Appearance setting **Show scrollbars** (`appearance.scrollbars`, default on) hides them all (`scrollbars::set_shown`, then a full repaint).
+- **`Widget::claims(pos)`:** a widget can take a press at a point before its children are hit-tested, so a scroll view's bar works over its content.
+- **Kit `ScrollView`:** both axes. The document is at least the view's width and as wide as its content (`width: auto`, `min-width: 100%`), so wide content scrolls sideways. The bottom row is kept out of blits while the horizontal bar shows, as the column already was. Debug Frames/Variables and the test tree now report their widest row's width (variables: the first 2,000 rows) instead of a fixed 100 px.
+- **Editor:** a horizontal bar over the bottom of the text when the widest line overflows (`EditorView::horizontal_scrollbar(false)` turns it off). Its row is kept out of every blit and repaints when rows scroll, when one is inserted or removed, and when the bar comes, goes or changes (it's in the view-state snapshot). The vertical thumb follows the setting; the error stripe stays.
+- **Project tree:** a vertical bar (rows don't scroll sideways, so no horizontal one yet). Its column is kept out of blits. Row repaints are split at the column, or a row and the full-height column would merge into a whole-view repaint.
+- **Terminal:** a vertical bar over the scrollback (history size and display offset), dragged or paged by whole lines; it repaints when output grows the history.
+- **Two existing editor damage problems, found by the new verifier steps:**
+  - An edit that made the widest line narrower (an undo) clamped `scroll_x` only at draw time, so nothing repainted for the move. It's now clamped where the damage is worked out.
+  - A sideways scroll repainted the whole editor: the full-height strip a horizontal blit uncovers merged with the caret's row and the sticky headers. A sideways-only scroll now skips the caret row (the blit moved it) and repaints only the sticky shadow's blurred end. A 1 px sideways scroll went from 77% repainted to 1.9%.
+- **Verified:**
+  - New steps in editor-spike's verifier: a long line, then 1 px, 1 row and 40 px sideways and 1 px vertical scrolls, a press on the bar, a line typed, and undo until the bar goes.
+  - New steps in ui-spike's verifier: a 1 px tree scroll, paging on the bar, and dragging the thumb.
+  - All three verifiers: 0 differing pixels.
+  - Unit tests: the bars' geometry, grabbing and paging; a `width: 100%` child that measures wider makes the document scroll sideways.
+  - A headless snapshot of a fixture copy with a long first line shows the editor's horizontal bar.
+  - `editor-spike --verify-partial` prints each step's damage with `OXIDE_VERIFY_DAMAGE=1`.
+- **Not done:**
+  - The project tree's horizontal scrolling. It would need the tree to lay out and scroll its rows sideways.
+  - The terminal has no horizontal bar. Its lines wrap to the width, so there's nothing to scroll.
+  - Not tried in a live window: dragging the bars with a real mouse, and toggling the setting.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

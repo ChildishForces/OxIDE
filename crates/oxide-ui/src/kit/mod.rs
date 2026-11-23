@@ -516,6 +516,13 @@ pub trait Widget: Any {
         0.0
     }
 
+    /// Whether this widget takes a point over its children (window px): a
+    /// scroll view's scrollbars, drawn over its content (D-187).
+    fn claims(&self, pos: (f32, f32)) -> bool {
+        let _ = pos;
+        false
+    }
+
     /// How far this widget's children are scrolled (`NSClipView`
     /// bounds origin): children are placed at their layout position minus
     /// this offset. Only scroll containers return non-zero.

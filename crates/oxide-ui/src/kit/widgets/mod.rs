@@ -10,6 +10,7 @@ mod list;
 mod popup;
 pub mod popup_button;
 mod scroll;
+pub mod scrollbars;
 pub mod search_popup;
 mod split;
 mod tabs;
@@ -27,6 +28,7 @@ pub use list::{ListView, ROW_HEIGHT, StyledRow};
 pub use popup::{OnAccept, POPUP_ROW, Popup, PopupItem, PopupList};
 pub use popup_button::PopUpButton;
 pub use scroll::{Document, ScrollView, scroll_view};
+pub use scrollbars::Scrollbars;
 pub use search_popup::{
     SearchEvent, SearchItem, SearchOutbox, SearchPopup, SearchScope, SearchSection,
 };

@@ -27,6 +27,7 @@ use oxide_render::{Quad, Rect, ShapedLine, TextStyle};
 use winit::event::WindowEvent;
 
 use crate::anim::Momentum;
+use crate::kit::widgets::scrollbars::{BAR, Geometry, Scrollbars};
 use crate::kit::{AccessCx, Action, DrawCx, Event, EventCx, Widget};
 use crate::text_input::{InputResult, TextInput};
 use crate::theme;
@@ -224,6 +225,8 @@ pub struct TreeView {
     pub selected: usize,
     /// Logical px from the top of the rows.
     pub scroll: f32,
+    /// Its scrollbar (vertical only: rows don't scroll sideways, D-187).
+    pub bars: Scrollbars,
     momentum: Momentum,
     /// What pixel snapping dropped from the wheel's last steps (D-140).
     wheel_rest: crate::anim::SubpixelRest,
@@ -287,6 +290,7 @@ impl TreeView {
             expanded,
             selected: 0,
             scroll: 0.0,
+            bars: Scrollbars::new(false, true),
             momentum: Momentum { velocity: 0.0 },
             wheel_rest: Default::default(),
             labels: HashMap::new(),
@@ -570,6 +574,39 @@ impl TreeView {
         Rect::new(b.x, top, b.w, (b.y + b.h - top).max(0.0))
     }
 
+    fn geometry(&self) -> Geometry {
+        let r = self.rows_rect();
+        Geometry {
+            view: r,
+            content: (r.w, self.rows.len() as f32 * ROW_HEIGHT),
+            offset: (0.0, self.scroll),
+        }
+    }
+
+    /// The scrollbar's column. It's always kept out of blits (the thumb
+    /// is fixed while rows move) and repainted when the rows scroll or
+    /// change in number (D-187).
+    fn bar_column(&self) -> Rect {
+        let r = self.rows_rect();
+        Rect::new(r.x + (r.w - BAR).max(0.0), r.y, BAR.min(r.w), r.h)
+    }
+
+    /// Repaint `r` (rows), split at the scrollbar's column: whole, a row
+    /// would merge with the column's full-height repaint into everything.
+    fn damage(&self, cx: &mut EventCx, r: Rect) {
+        let col = self.bar_column();
+        let left = Rect::new(r.x, r.y, (col.x - r.x).clamp(0.0, r.w), r.h);
+        cx.set_needs_display_in(left);
+        cx.set_needs_display_in(r.intersect(&col));
+    }
+
+    /// Scroll the rows' pixels, not the scrollbar's.
+    fn scroll_rows(&self, cx: &mut EventCx, dy: f32) {
+        let r = self.rows_rect();
+        cx.scroll_rect(Rect::new(r.x, r.y, (r.w - BAR).max(0.0), r.h), 0.0, dy);
+        cx.set_needs_display_in(self.bar_column());
+    }
+
     fn row_rect(&self, row: usize) -> Rect {
         let r = self.rows_rect();
         Rect::new(
@@ -617,16 +654,18 @@ impl TreeView {
             return;
         }
         if let Some(row) = changed_from {
-            cx.set_needs_display_in(self.rows_from(row));
+            self.damage(cx, self.rows_from(row));
         }
         if after.scroll != before.scroll {
-            cx.scroll_rect(self.rows_rect(), 0.0, before.scroll - after.scroll);
+            self.scroll_rows(cx, before.scroll - after.scroll);
+        } else if after.rows != before.rows {
+            cx.set_needs_display_in(self.bar_column());
         }
         if after.selected != before.selected || changed_from.is_some() {
             // The old highlight is where the old row now sits (rows below a
             // toggle moved; those are repainted above anyway).
-            cx.set_needs_display_in(self.row_rect(before.selected));
-            cx.set_needs_display_in(self.row_rect(after.selected));
+            self.damage(cx, self.row_rect(before.selected));
+            self.damage(cx, self.row_rect(after.selected));
         }
     }
 
@@ -905,6 +944,7 @@ impl Widget for TreeView {
             cx.text.paint_line(cx.scene, line, (lx, ly));
         }
         cx.scene.pop_clip();
+        self.bars.draw(cx.scene, &self.geometry());
 
         // Keep the label cache near the viewport.
         if self.labels.len() > 4 * count + 256 {
@@ -929,6 +969,24 @@ impl Widget for TreeView {
                     self.momentum.wheel(*dy);
                     cx.request_animation();
                 }
+                true
+            }
+            // The scrollbar: grab its thumb, or page (D-187).
+            Event::MouseDown { pos, .. } if self.bars.hit(&self.geometry(), *pos) => {
+                if let Some((_, y)) = self.bars.press(&self.geometry(), *pos) {
+                    self.scroll = self.snap(y);
+                }
+                cx.set_needs_display_in(self.bar_column());
+                true
+            }
+            Event::MouseDragged { pos } if self.bars.dragging() => {
+                if let Some((_, y)) = self.bars.drag(&self.geometry(), *pos) {
+                    self.scroll = self.snap(y);
+                }
+                true
+            }
+            Event::MouseUp { .. } if self.bars.release() => {
+                cx.set_needs_display_in(self.bar_column());
                 true
             }
             Event::MouseDown {
@@ -1015,7 +1073,7 @@ impl Widget for TreeView {
             self.scroll_by(d);
             self.wheel_rest.keep(d, self.scroll - before);
             if self.scroll != before {
-                cx.scroll_rect(self.rows_rect(), 0.0, before - self.scroll);
+                self.scroll_rows(cx, before - self.scroll);
             }
         }
         self.momentum.velocity != 0.0
@@ -1023,6 +1081,10 @@ impl Widget for TreeView {
 
     fn accepts_focus(&self) -> bool {
         true
+    }
+
+    fn claims(&self, pos: (f32, f32)) -> bool {
+        self.bars.hit(&self.geometry(), pos)
     }
 
     /// Typing starts speed search, so IME is on while the tree has focus.

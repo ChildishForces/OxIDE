@@ -1027,6 +1027,10 @@ impl WidgetTree {
             return None;
         }
         let children = node.children.clone();
+        // A widget may take points over its children (its scrollbars).
+        if contains(&frame, pos) && node.widget.as_ref().is_some_and(|w| w.claims(pos)) {
+            return Some(id);
+        }
         // Widgets with hit slop (dividers) win within their slop.
         for &c in children.iter().rev() {
             let Some(n) = self.node(c) else { continue };

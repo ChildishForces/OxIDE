@@ -486,6 +486,13 @@ pub fn platform() -> Vec<SettingDef> {
             "Appearance & Behavior/Appearance",
             true,
         ),
+        SettingDef::bool(
+            "appearance.scrollbars",
+            "Show scrollbars",
+            "Appearance & Behavior/Appearance",
+            true,
+        )
+        .help("A vertical bar where content is taller than its view, a horizontal one where it's wider."),
         // Editor.
         SettingDef::int("editor.font.size", "Font size", "Editor/Font", 13, 8, 32),
         SettingDef::int(

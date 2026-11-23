@@ -418,6 +418,28 @@ mod verify {
                 }),
             ),
             (
+                "scroll down 1 px",
+                Box::new(move |t: &mut WidgetTree| {
+                    t.scroll((pf.x + 100.0, row_y(10.0)), 0.0, 1.0, true);
+                }),
+            ),
+            // The scrollbar (D-187): a press below the thumb pages down,
+            // then the thumb is dragged back up a little.
+            (
+                "a press on the scrollbar pages",
+                click(pf.x + pf.w - 5.0, pf.y + pf.h - 20.0, 1),
+            ),
+            (
+                "drag the scrollbar's thumb",
+                Box::new(move |t: &mut WidgetTree| {
+                    // After paging to the end, the thumb sits at the bottom.
+                    let x = pf.x + pf.w - 5.0;
+                    t.mouse_down((x, pf.y + pf.h - 10.0), MouseButton::Left, 1);
+                    t.mouse_moved((x, pf.y + pf.h - 31.0));
+                    t.mouse_up((x, pf.y + pf.h - 31.0), MouseButton::Left);
+                }),
+            ),
+            (
                 "collapse via double-click",
                 click(pf.x + 160.0, row_y(1.0), 2),
             ),
