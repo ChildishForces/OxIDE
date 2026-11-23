@@ -2506,6 +2506,20 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - **Other platforms:** Windows and Linux (no decorations, `drag_window`): resizing there needs `drag_resize_window` at the edges, not done.
 - **Next on the same mechanism:** Search Everywhere and the Evaluate dialog, which IntelliJ also lets you move.
 
+### D-198 · The Find window looks like an in-window popup: no system corners or shadow (user)
+- **What (Chris):** the native window's shadow and rounded corners differed from the in-window popup's; prevent that.
+- **Now:**
+  - **The window:** popup windows are borderless and transparent, with no system shadow (`with_has_shadow(false)` on macOS). The surface uses a compositing alpha mode (premultiplied, else post-multiplied; the renderer's output is premultiplied).
+  - **The look:** the view draws the popup's own: `draw_popup`, the shadow, 6 px corners and 1 px border that `Popup` draws, now shared. It sits inside a transparent margin the size of the shadow (`SHADOW_MARGIN`, 18 px); the window's frame is the popup's plus that margin all round, so the popup is where an in-window one would be.
+  - **Resizing:** borderless windows lose macOS's resize edges, so `WindowFrame`, the window's root, resizes from a band around the popup's edges (6 px out, 4 px in), with resize cursors, moving and sizing the native window as the mouse drags.
+  - **Redraws:** a secondary window's frames are always whole now, cleared to transparent. Partial repaints would blend over the see-through shadow and darken it, and the window is small. The host's damage and blit handling for them went.
+  - **Snapshots:** they blend secondary windows over the main image (premultiplied), so the margin shows the IDE.
+- **Verified:**
+  - A live window (`OXIDE_START_ACTIONS=ide.findInPath`): a 716 × 596 window for the 680 × 560 popup, and a screen capture shows the popup's small corners and its own shadow, with the editor visible through the margin.
+  - A snapshot of "fetch"; a unit test of the resize band (edges, corners, cursors); fmt, clippy, all tests and the three verifiers.
+- **Not verified:** resizing by hand (no Accessibility permission here to drag), and how clicks on the shadow's faint pixels behave: macOS may give the window clicks where its pixels aren't fully transparent.
+- **Supersedes** D-197's titled window with a hidden title bar.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

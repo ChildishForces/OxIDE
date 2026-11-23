@@ -156,9 +156,9 @@ fn ns_window(
     view.window()
 }
 
-/// A secondary window (ADR 0013): its title bar's buttons hidden (it's
-/// closed by Escape or a click back in the IDE, and dragged by its
-/// header).
+/// A secondary window (ADR 0013): no title bar buttons (it has no
+/// system frame; it's closed by Escape or a click back in the IDE, and
+/// dragged by its header).
 pub fn configure_popup(window: &winit::window::Window) {
     use objc2_app_kit::NSWindowButton;
     let Some(w) = ns_window(window) else { return };

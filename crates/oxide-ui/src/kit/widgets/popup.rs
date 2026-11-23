@@ -12,7 +12,29 @@ use crate::theme;
 
 const SHADOW: f32 = 14.0;
 const RADIUS: f32 = 6.0;
+/// Room a popup's shadow needs around it: a popup in a window of its own
+/// (ADR 0013) is inset by this.
+pub const SHADOW_MARGIN: f32 = SHADOW + 4.0;
 pub const POPUP_ROW: f32 = 22.0;
+
+/// A popup's look at `b`: its soft shadow (reaching `SHADOW_MARGIN`
+/// beyond), rounded background and border. For widgets that are a popup
+/// themselves (one in a window of its own, ADR 0013).
+pub fn draw_popup(scene: &mut oxide_render::Scene, b: Rect) {
+    scene.quad(
+        Quad::fill(
+            Rect::new(b.x, b.y + 3.0, b.w, b.h),
+            Color::rgba(0.0, 0.0, 0.0, 0.45),
+        )
+        .rounded(RADIUS)
+        .blur(SHADOW * 0.7),
+    );
+    scene.quad(
+        Quad::fill(b, theme::POPUP)
+            .rounded(RADIUS)
+            .border(1.0, theme::BORDER),
+    );
+}
 
 /// A rounded, bordered panel with a soft shadow, sized to its content.
 pub struct Popup {
@@ -41,20 +63,7 @@ impl Widget for Popup {
     }
 
     fn draw(&mut self, cx: &mut DrawCx) {
-        let b = cx.bounds();
-        cx.scene.quad(
-            Quad::fill(
-                Rect::new(b.x, b.y + 3.0, b.w, b.h),
-                Color::rgba(0.0, 0.0, 0.0, 0.45),
-            )
-            .rounded(RADIUS)
-            .blur(SHADOW * 0.7),
-        );
-        cx.scene.quad(
-            Quad::fill(b, theme::POPUP)
-                .rounded(RADIUS)
-                .border(1.0, theme::BORDER),
-        );
+        draw_popup(cx.scene, cx.bounds());
     }
 
     /// The shadow draws outside the frame.

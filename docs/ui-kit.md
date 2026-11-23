@@ -238,6 +238,7 @@ Views so far: `label`, `button`, `toggle`, `text_field`, `vstack!`/`hstack!` (le
 
 - **Routing:** `KitWindow` routes each window's mouse, keys and IME to its tree. A keystroke the keymap knows goes to that tree's responder chain, then its window's own (Tab between fields), then the delegate, **never the main window's widgets**: ⌘A in the popup doesn't select all in the editor. Menu choices go to the window with focus (`View::key_window`).
 - **Moving it:** a widget moves its window by calling `cx.window().drag_window()` on a mouse-down (a header).
+- **Looking like an in-window popup (D-198):** make the root a `WindowFrame::new(SHADOW_MARGIN, min)`. It's transparent, insets its content by the shadow's room, and resizes the window from a band around the content's edges, with resize cursors. The content draws the popup's look with `draw_popup` (shadow, corners, border), and the window's frame is the popup's plus `SHADOW_MARGIN` all round.
 - **The app's per-frame work:** it runs on the main window's frames, so input in a secondary window asks for a main frame too.
 
 ## 10. Not yet

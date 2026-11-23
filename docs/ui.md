@@ -64,7 +64,7 @@ EventLoop<UiEvent>
 Besides the main window, the host runs **secondary windows** for popups the user can move anywhere (Find and Replace in Files). They share the main window's GPU device, renderer and text system; each has its own surface, retained back buffer, scene and AccessKit adapter.
 
 - **Requests:** the view asks for windows (`View::take_window_requests`, checked after every callback), and the host makes and drops the native windows.
-- **Look:** on macOS a window is titled, with its title bar and buttons hidden (`platform::configure_popup`), so the system draws its corners and shadow and resizes it; elsewhere it has no decorations.
+- **Look:** no system frame, corners or shadow (D-198): a borderless, transparent window (no shadow on macOS), with a compositing alpha mode, so the view draws a popup exactly as in-window ones look. Its frames are always drawn whole, cleared to transparent: partial repaints would blend over the see-through shadow and darken it.
 - **Stacking:** each is ordered just above the IDE's window when it opens, and again whenever the IDE's window comes forward (`platform::order_above`): above it, without moving with it.
 - **Events and drawing:** a secondary window's events go to `View::window_event`, and its frames to `View::window_paint` (damage and blits as the main window's). Its timed redraws join the loop's scheduling. When one closes, the IDE's window takes focus back.
 - **Snapshots:** no native windows headless. A window the view opens gets focus (typed text goes to it, clicks inside its rect go to it in its own coordinates), and at the end each is drawn to `<name>-window-<id>.png` and onto the main image where it sits.

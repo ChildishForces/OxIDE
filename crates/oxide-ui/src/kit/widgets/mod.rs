@@ -26,7 +26,7 @@ pub use find_action::{FindAction, FindActionEntry};
 pub use icon_bar::IconBar;
 pub use inline_edit::InlineEdit;
 pub use list::{ListView, ROW_HEIGHT, StyledRow};
-pub use popup::{OnAccept, POPUP_ROW, Popup, PopupItem, PopupList};
+pub use popup::{OnAccept, POPUP_ROW, Popup, PopupItem, PopupList, SHADOW_MARGIN, draw_popup};
 pub use popup_button::PopUpButton;
 pub use scroll::{Document, ScrollView, scroll_view};
 pub use scrollbars::Scrollbars;

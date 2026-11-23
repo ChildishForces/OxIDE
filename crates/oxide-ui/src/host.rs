@@ -317,7 +317,6 @@ struct Secondary {
     scene: Scene,
     adapter: accesskit_winit::Adapter,
     backbuffer: Option<(wgpu::Texture, wgpu::TextureView)>,
-    scratch: Option<wgpu::Texture>,
     backbuffer_valid: bool,
     /// Timed redraw it asked for.
     redraw_at: Option<Instant>,
@@ -724,7 +723,7 @@ impl<V: View> Host<V> {
                 &scene,
                 &mut gfx.text,
                 wsize,
-                self.options.background,
+                Color::rgba(0.0, 0.0, 0.0, 0.0),
             );
             let wpath = path.with_file_name(format!(
                 "{}-window-{id}.png",
@@ -750,7 +749,13 @@ impl<V: View> Host<V> {
                         ((y * wsize.0 as i64 + x) * 4) as usize,
                         ((ty * size.0 as i64 + tx) * 4) as usize,
                     );
-                    rgba[ti..ti + 4].copy_from_slice(&img[si..si + 4]);
+                    // Premultiplied over: the window's margin is
+                    // see-through.
+                    let a = img[si + 3] as u32;
+                    for c in 0..4 {
+                        let d = rgba[ti + c] as u32;
+                        rgba[ti + c] = (img[si + c] as u32 + d * (255 - a) / 255).min(255) as u8;
+                    }
                 }
             }
         }
@@ -1025,19 +1030,16 @@ impl<V: View> Host<V> {
                 spec.frame.y as f64,
             ))
             .with_visible(false);
-        // macOS: a titled window with its title bar and buttons hidden
-        // (native corners, shadow and resizing); elsewhere, no
-        // decorations. Moved by the view's header (`drag_window`).
+        // No system frame, corners or shadow: the view draws them (it
+        // looks as its in-window popups do), on a transparent window. It's
+        // moved by the view's header (`drag_window`) and resized by its
+        // edges (`WindowFrame`).
+        let attrs = attrs.with_decorations(false).with_transparent(true);
         #[cfg(target_os = "macos")]
         let attrs = {
             use winit::platform::macos::WindowAttributesExtMacOS;
-            attrs
-                .with_titlebar_transparent(true)
-                .with_fullsize_content_view(true)
-                .with_title_hidden(true)
+            attrs.with_has_shadow(false)
         };
-        #[cfg(not(target_os = "macos"))]
-        let attrs = attrs.with_decorations(false);
         let Ok(window) = event_loop.create_window(attrs) else {
             eprintln!("can't open window {}", spec.title);
             return;
@@ -1057,6 +1059,16 @@ impl<V: View> Host<V> {
         let mut config = gfx.config.clone();
         config.width = size.width.max(1);
         config.height = size.height.max(1);
+        // Its corners and shadow are see-through: a compositing alpha mode
+        // (the renderer's output is premultiplied).
+        let modes = surface.get_capabilities(&gfx.gpu.adapter).alpha_modes;
+        config.alpha_mode = [
+            wgpu::CompositeAlphaMode::PreMultiplied,
+            wgpu::CompositeAlphaMode::PostMultiplied,
+        ]
+        .into_iter()
+        .find(|m| modes.contains(m))
+        .unwrap_or(config.alpha_mode);
         surface.configure(&gfx.gpu.device, &config);
         crate::platform::configure_layer(&surface);
         let scale = window.scale_factor() as f32;
@@ -1075,14 +1087,13 @@ impl<V: View> Host<V> {
             scene: Scene::new(scale),
             adapter,
             backbuffer: None,
-            scratch: None,
             backbuffer_valid: false,
             redraw_at: None,
         });
     }
 
-    /// Draw secondary window `i` (retained: only its damage, then the
-    /// back buffer to the screen).
+    /// Draw secondary window `i`: whole each time (see above), into its
+    /// back buffer, then to the screen.
     fn frame_window(&mut self, i: usize) {
         let (Some(cx), Some(gfx)) = (self.cx.as_mut(), self.gfx.as_mut()) else {
             return;
@@ -1095,64 +1106,26 @@ impl<V: View> Host<V> {
             .is_none_or(|(t, _)| (t.width(), t.height()) != size)
         {
             w.backbuffer = Some(gfx.renderer.create_target(&gfx.gpu, size));
-            w.scratch = Some(gfx.renderer.create_target(&gfx.gpu, size).0);
             w.backbuffer_valid = false;
         }
         w.scene.clear(scale);
+        // Always whole: partial repaints would blend over its see-through
+        // shadow and darken it (and the window is small).
         let mut pcx = PaintCx {
             scene: &mut w.scene,
             text: &mut gfx.text,
             size: (size.0 as f32 / scale, size.1 as f32 / scale),
             scale,
             redraw_at: None,
-            full: !w.backbuffer_valid,
+            full: true,
             damage: None,
             blits: Vec::new(),
         };
         self.view.window_paint(w.id, &mut pcx, cx);
         w.redraw_at = pcx.redraw_at;
-        let blits = std::mem::take(&mut pcx.blits);
-        let damage = if w.backbuffer_valid {
-            pcx.damage.take()
-        } else {
-            None
-        };
-        let scissors: Option<Vec<[u32; 4]>> = damage.as_ref().map(|rects| {
-            rects
-                .iter()
-                .map(|r| {
-                    let x0 = (r.x * scale).floor().max(0.0) as u32;
-                    let y0 = (r.y * scale).floor().max(0.0) as u32;
-                    let x1 = ((r.x + r.w) * scale).ceil().max(0.0) as u32;
-                    let y1 = ((r.y + r.h) * scale).ceil().max(0.0) as u32;
-                    [x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0)]
-                })
-                .filter(|[_, _, w, h]| *w > 0 && *h > 0)
-                .collect()
-        });
-        if scissors.as_ref().is_some_and(|v| v.is_empty()) {
-            return; // nothing changed
-        }
-        let (Some((target, back)), Some(scratch)) = (&w.backbuffer, &w.scratch) else {
+        let Some((target, back)) = &w.backbuffer else {
             return;
         };
-        if damage.is_some() {
-            for b in &blits {
-                let r = b.rect;
-                let x0 = (r.x * scale).round().max(0.0) as u32;
-                let y0 = (r.y * scale).round().max(0.0) as u32;
-                let x1 = ((r.x + r.w) * scale).round().max(0.0) as u32;
-                let y1 = ((r.y + r.h) * scale).round().max(0.0) as u32;
-                gfx.renderer.blit(
-                    &gfx.gpu,
-                    target,
-                    scratch,
-                    [x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0)],
-                    (b.dx * scale).round() as i32,
-                    (b.dy * scale).round() as i32,
-                );
-            }
-        }
         let stats = gfx.renderer.render_region(
             &gfx.gpu,
             &w.scene,
@@ -1160,8 +1133,8 @@ impl<V: View> Host<V> {
             back,
             Some(target),
             size,
-            damage.is_none().then_some(self.options.background),
-            scissors.as_deref(),
+            Some(Color::rgba(0.0, 0.0, 0.0, 0.0)),
+            None,
         );
         if stats.needs_redraw {
             w.window.request_redraw();

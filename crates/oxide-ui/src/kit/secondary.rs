@@ -116,3 +116,230 @@ pub enum WindowRequest {
     Open(WinId, WindowSpec),
     Close(WinId),
 }
+
+/// Which edges a resize moves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+struct Edges {
+    left: bool,
+    right: bool,
+    top: bool,
+    bottom: bool,
+}
+
+impl Edges {
+    fn any(self) -> bool {
+        self.left || self.right || self.top || self.bottom
+    }
+
+    fn cursor(self) -> winit::window::CursorIcon {
+        use winit::window::CursorIcon as C;
+        match (self.left, self.right, self.top, self.bottom) {
+            (true, _, true, _) | (_, true, _, true) => C::NwseResize,
+            (true, _, _, true) | (_, true, true, _) => C::NeswResize,
+            (true, _, _, _) | (_, true, _, _) => C::EwResize,
+            _ => C::NsResize,
+        }
+    }
+}
+
+/// A secondary window's root that looks like an in-window popup (ADR
+/// 0013): no system frame or shadow; its content (the popup, which draws
+/// its own border and shadow) is inset by `margin` of transparent room,
+/// and a band around the content's edges resizes the window.
+pub struct WindowFrame {
+    margin: f32,
+    min: (f32, f32),
+    bounds: Rect,
+    /// Resizing: the edges, where the press was on screen, and the
+    /// window's frame then (logical px).
+    grab: Option<(Edges, (f32, f32), Rect)>,
+    hover: Edges,
+}
+
+/// How far into and out of the content's edge the resize band reaches.
+const BAND_IN: f32 = 4.0;
+const BAND_OUT: f32 = 6.0;
+
+impl WindowFrame {
+    pub fn new(margin: f32, min: (f32, f32)) -> Self {
+        Self {
+            margin,
+            min,
+            bounds: Rect::default(),
+            grab: None,
+            hover: Edges::default(),
+        }
+    }
+
+    /// The edges of the content near `pos` (window px).
+    fn edges_at(&self, pos: (f32, f32)) -> Edges {
+        let b = self.bounds;
+        let c = Rect::new(
+            b.x + self.margin,
+            b.y + self.margin,
+            b.w - 2.0 * self.margin,
+            b.h - 2.0 * self.margin,
+        );
+        let near = |v: f32, edge: f32| v > edge - BAND_OUT && v < edge + BAND_IN;
+        let near_end = |v: f32, edge: f32| v > edge - BAND_IN && v < edge + BAND_OUT;
+        let within_x = pos.0 > c.x - BAND_OUT && pos.0 < c.x + c.w + BAND_OUT;
+        let within_y = pos.1 > c.y - BAND_OUT && pos.1 < c.y + c.h + BAND_OUT;
+        Edges {
+            left: within_y && near(pos.0, c.x),
+            right: within_y && near_end(pos.0, c.x + c.w),
+            top: within_x && near(pos.1, c.y),
+            bottom: within_x && near_end(pos.1, c.y + c.h),
+        }
+    }
+}
+
+/// The window's content origin and size on screen (logical px).
+fn screen_frame(w: &winit::window::Window) -> Option<Rect> {
+    let s = w.scale_factor();
+    let p = w.inner_position().ok()?.to_logical::<f32>(s);
+    let size = w.inner_size().to_logical::<f32>(s);
+    Some(Rect::new(p.x, p.y, size.width, size.height))
+}
+
+impl super::Widget for WindowFrame {
+    fn style(&self) -> taffy::Style {
+        let m = taffy::LengthPercentage::length(self.margin);
+        taffy::Style {
+            flex_direction: taffy::FlexDirection::Column,
+            size: taffy::Size {
+                width: taffy::Dimension::percent(1.0),
+                height: taffy::Dimension::percent(1.0),
+            },
+            padding: taffy::Rect {
+                left: m,
+                right: m,
+                top: m,
+                bottom: m,
+            },
+            ..Default::default()
+        }
+    }
+
+    /// Transparent: the content draws itself.
+    fn draw(&mut self, cx: &mut super::DrawCx) {
+        self.bounds = cx.bounds();
+    }
+
+    /// The resize band takes presses before the content under it.
+    fn claims(&self, pos: (f32, f32)) -> bool {
+        self.edges_at(pos).any()
+    }
+
+    fn event(&mut self, cx: &mut super::EventCx, event: &super::Event) -> bool {
+        use super::Event;
+        self.bounds = cx.bounds();
+        match event {
+            Event::MouseMoved { pos } if self.grab.is_none() => {
+                let e = self.edges_at(*pos);
+                if e != self.hover {
+                    self.hover = e;
+                    if let Some(w) = cx.window() {
+                        w.set_cursor(if e.any() {
+                            e.cursor()
+                        } else {
+                            winit::window::CursorIcon::Default
+                        });
+                    }
+                }
+                true
+            }
+            Event::MouseExited if self.grab.is_none() => {
+                if self.hover.any()
+                    && let Some(w) = cx.window()
+                {
+                    w.set_cursor(winit::window::CursorIcon::Default);
+                }
+                self.hover = Edges::default();
+                true
+            }
+            Event::MouseDown { pos, .. } => {
+                let e = self.edges_at(*pos);
+                let Some(frame) = cx.window().and_then(screen_frame) else {
+                    return false;
+                };
+                if !e.any() {
+                    return false;
+                }
+                self.grab = Some((e, (frame.x + pos.0, frame.y + pos.1), frame));
+                true
+            }
+            Event::MouseDragged { pos } => {
+                let (Some((e, start, from)), Some(w)) = (self.grab, cx.window()) else {
+                    return false;
+                };
+                let Some(now) = screen_frame(w) else {
+                    return true;
+                };
+                // Where the mouse is on screen, from where it was pressed.
+                let (dx, dy) = (now.x + pos.0 - start.0, now.y + pos.1 - start.1);
+                let mut f = from;
+                if e.right {
+                    f.w = (from.w + dx).max(self.min.0);
+                }
+                if e.bottom {
+                    f.h = (from.h + dy).max(self.min.1);
+                }
+                if e.left {
+                    f.w = (from.w - dx).max(self.min.0);
+                    f.x = from.x + from.w - f.w;
+                }
+                if e.top {
+                    f.h = (from.h - dy).max(self.min.1);
+                    f.y = from.y + from.h - f.h;
+                }
+                if (f.x, f.y) != (now.x, now.y) {
+                    w.set_outer_position(winit::dpi::LogicalPosition::new(f.x as f64, f.y as f64));
+                }
+                if (f.w, f.h) != (now.w, now.h) {
+                    let _ =
+                        w.request_inner_size(winit::dpi::LogicalSize::new(f.w as f64, f.h as f64));
+                }
+                true
+            }
+            Event::MouseUp { .. } => self.grab.take().is_some(),
+            _ => false,
+        }
+    }
+
+    fn accessibility(&mut self, cx: &mut super::AccessCx) {
+        cx.node.set_role(accesskit::Role::Window);
+    }
+
+    crate::impl_as_any!();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_band_round_the_content_resizes() {
+        let mut f = WindowFrame::new(18.0, (100.0, 100.0));
+        f.bounds = Rect::new(0.0, 0.0, 436.0, 336.0);
+        // The content is 18..418 × 18..318.
+        assert_eq!(
+            f.edges_at((200.0, 200.0)),
+            Edges::default(),
+            "inside: the content's"
+        );
+        assert_eq!(
+            f.edges_at((5.0, 200.0)),
+            Edges::default(),
+            "the shadow, far out"
+        );
+        let left = f.edges_at((17.0, 200.0));
+        assert!(left.left && !left.top && !left.right && !left.bottom);
+        let corner = f.edges_at((419.0, 319.0));
+        assert!(corner.right && corner.bottom);
+        assert_eq!(corner.cursor(), winit::window::CursorIcon::NwseResize);
+        assert_eq!(
+            f.edges_at((200.0, 20.0)).cursor(),
+            winit::window::CursorIcon::NsResize
+        );
+    }
+}

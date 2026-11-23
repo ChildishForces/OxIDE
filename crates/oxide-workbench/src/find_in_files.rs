@@ -31,12 +31,12 @@ use oxide_ui::kit::taffy::{
     AlignItems, Dimension, FlexDirection, LengthPercentage, LengthPercentageAuto, Style,
 };
 use oxide_ui::kit::widgets::{
-    Button, IconBar, Label, Panel, PopUpButton, Popup, PopupItem, PopupList, Scrollbars,
-    SearchField, TextField, Toggle, scrollbars, ui_style,
+    Button, IconBar, Label, Panel, PopUpButton, Popup, PopupItem, PopupList, SHADOW_MARGIN,
+    Scrollbars, SearchField, TextField, Toggle, draw_popup, scrollbars, ui_style,
 };
 use oxide_ui::kit::{
     AccessCx, Action, DrawCx, Event, EventCx, OverlayOptions, Placement, Widget, WidgetId,
-    WidgetTree, WinId, WindowSpec, actions,
+    WidgetTree, WinId, WindowFrame, WindowSpec, actions,
 };
 use oxide_ui::theme;
 
@@ -186,17 +186,30 @@ impl Widget for FifBox {
     fn style(&self) -> Style {
         Style {
             flex_direction: FlexDirection::Column,
-            size: oxide_ui::kit::taffy::Size {
-                width: Dimension::percent(1.0),
-                height: Dimension::percent(1.0),
+            flex_grow: 1.0,
+            // Inside its 1 px border.
+            padding: oxide_ui::kit::taffy::Rect {
+                left: LengthPercentage::length(1.0),
+                right: LengthPercentage::length(1.0),
+                top: LengthPercentage::length(1.0),
+                bottom: LengthPercentage::length(1.0),
             },
             ..Default::default()
         }
     }
 
-    /// The window's background (the system draws its frame and shadow).
+    /// The in-window popup's look: its shadow, corners and border.
     fn draw(&mut self, cx: &mut DrawCx) {
-        cx.scene.quad(Quad::fill(cx.bounds(), theme::POPUP));
+        draw_popup(cx.scene, cx.bounds());
+    }
+
+    fn clips_to_bounds(&self) -> bool {
+        false
+    }
+
+    /// Its shadow.
+    fn overdraw(&self) -> f32 {
+        SHADOW_MARGIN
     }
 
     fn perform(&mut self, cx: &mut EventCx, action: &Action) -> bool {
@@ -707,30 +720,43 @@ impl FindInFiles {
             s.replacing = replacing;
             s.requests.clear();
         }
+        // The window is the popup plus room for its shadow all round, so
+        // the popup itself sits where an in-window one would.
+        let m = SHADOW_MARGIN;
         let frame = self.frame.unwrap_or_else(|| {
             let w = WIDTH.min(window.0 - 40.0).max(360.0);
             let h = HEIGHT.min(window.1 - 120.0).max(320.0);
             let top = ((window.1 - h) / 2.0 - 40.0).max(48.0);
             let (ox, oy) = main.screen_origin();
-            Rect::new(ox + ((window.0 - w) / 2.0).max(0.0), oy + top, w, h)
+            Rect::new(
+                ox + ((window.0 - w) / 2.0).max(0.0) - m,
+                oy + top - m,
+                w + 2.0 * m,
+                h + 2.0 * m,
+            )
         });
         let title = if replacing {
             "Replace in Files"
         } else {
             "Find in Files"
         };
+        let min = (420.0 + 2.0 * m, 320.0 + 2.0 * m);
         let win = main.open_window(
             WindowSpec {
                 title: title.into(),
                 frame,
-                min_size: (420.0, 320.0),
+                min_size: min,
             },
+            WindowFrame::new(m, min),
+        );
+        let tree = main.window_tree(win).expect("just opened");
+        let root = tree.root().expect("its root");
+        let body = tree.add_child(
+            root,
             FifBox {
                 shared: self.shared.clone(),
             },
         );
-        let tree = main.window_tree(win).expect("just opened");
-        let body = tree.root().expect("its root");
         let sh = self.shared.clone();
         let row = |gap: f32, pad: (f32, f32), height: Option<f32>| Style {
             flex_direction: FlexDirection::Row,
