@@ -23,9 +23,8 @@ const SELECTION: Color = Color::hex(0x214283);
 pub type DoneCallback = Box<dyn FnMut(&mut EventCx, Option<&str>)>;
 
 pub struct InlineEdit {
+    /// It opens with everything selected (D-194).
     input: TextInput,
-    /// The whole text is selected (typing replaces it), as when it opens.
-    all: bool,
     style: TextStyle,
     height: f32,
     min_w: f32,
@@ -42,9 +41,9 @@ impl InlineEdit {
             input: TextInput {
                 text: text.to_string(),
                 caret: text.len(),
+                anchor: Some(0),
                 ..Default::default()
             },
-            all: !text.is_empty(),
             style: TextStyle {
                 family: family.into(),
                 size,
@@ -94,6 +93,18 @@ impl InlineEdit {
     }
 }
 
+impl InlineEdit {
+    /// The text's byte under `x` (logical px).
+    fn byte_at(&self, b: Rect, x: f32) -> usize {
+        match &self.shaped {
+            Some((scale, line)) => line
+                .byte_for_x((x - b.x - PAD) * scale)
+                .min(self.input.text.len()),
+            None => self.input.text.len(),
+        }
+    }
+}
+
 impl Widget for InlineEdit {
     fn measure(&mut self, cx: &mut MeasureCx, _width: Option<f32>) -> (f32, f32) {
         let (display, ..) = self.input.display();
@@ -115,10 +126,13 @@ impl Widget for InlineEdit {
             .shape_line(&display, &[], theme::TEXT, &self.style, s);
         let ox = b.x + PAD;
         let y = b.y + (b.h - line.height / s) / 2.0;
-        if self.all && preedit.is_none() {
-            let w = line.width / s;
+        if preedit.is_none()
+            && let Some(r) = self.input.selection()
+        {
+            let x0 = ox + line.x_for_byte(r.start) / s;
+            let x1 = ox + line.x_for_byte(r.end) / s;
             cx.scene.quad(Quad::fill(
-                Rect::new(ox, b.y + 2.0, w, b.h - 4.0),
+                Rect::new(x0, b.y + 2.0, x1 - x0, b.h - 4.0),
                 SELECTION,
             ));
         }
@@ -147,21 +161,6 @@ impl Widget for InlineEdit {
     fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
         match event {
             Event::KeyDown(_) | Event::Ime(_) => {
-                // Typing over the selection replaces it.
-                let types = match event {
-                    Event::KeyDown(k) => {
-                        let m = cx.modifiers();
-                        !m.super_key()
-                            && !m.control_key()
-                            && k.text.as_deref().is_some_and(|t| {
-                                !t.is_empty() && t.chars().all(|c| !c.is_control())
-                            })
-                    }
-                    Event::Ime(winit::event::Ime::Commit(_) | winit::event::Ime::Preedit(..)) => {
-                        true
-                    }
-                    _ => false,
-                };
                 let we = match event {
                     Event::KeyDown(k) => winit::event::WindowEvent::KeyboardInput {
                         device_id: winit::event::DeviceId::dummy(),
@@ -171,30 +170,35 @@ impl Widget for InlineEdit {
                     Event::Ime(i) => winit::event::WindowEvent::Ime(i.clone()),
                     _ => unreachable!(),
                 };
-                let mut cleared = false;
-                if types && self.all {
-                    self.input.clear();
-                    self.all = false;
-                    cleared = true;
-                }
-                let result = self.input.handle(&we);
-                if result == InputResult::Ignored && !cleared {
+                // Typing replaces the selection (`TextInput` does that).
+                if self.input.handle(&we) == InputResult::Ignored {
                     return false;
                 }
                 self.edited(cx);
                 true
             }
-            Event::MouseDown { pos, .. } => {
-                if let Some((scale, line)) = &self.shaped {
-                    let x = (pos.0 - cx.bounds().x - PAD) * scale;
-                    self.input.caret = line.byte_for_x(x).min(self.input.text.len());
+            // A click places the caret (⇧ extends), a drag selects, a
+            // double-click selects a word.
+            Event::MouseDown {
+                pos, click_count, ..
+            } => {
+                let at = self.byte_at(cx.bounds(), pos.0);
+                match click_count {
+                    2 => self.input.select_word_at(at),
+                    3.. => self.input.select_all(),
+                    _ => self.input.move_to(at, cx.modifiers().shift_key()),
                 }
-                self.all = false;
                 self.blink_epoch = Instant::now();
                 cx.set_needs_display();
                 true
             }
-            Event::MouseUp { .. } | Event::MouseDragged { .. } => true,
+            Event::MouseDragged { pos } => {
+                let at = self.byte_at(cx.bounds(), pos.0);
+                self.input.move_to(at, true);
+                cx.set_needs_display();
+                true
+            }
+            Event::MouseUp { .. } => true,
             Event::FocusGained => {
                 self.blink_epoch = Instant::now();
                 cx.set_needs_display();
@@ -216,27 +220,6 @@ impl Widget for InlineEdit {
         if *action == actions::CANCEL {
             self.done(cx, false);
             return true;
-        }
-        if self.all {
-            let a = action;
-            if *a == actions::DELETE_BACKWARD || *a == actions::DELETE_FORWARD {
-                self.input.clear();
-                self.all = false;
-                self.edited(cx);
-                return true;
-            }
-            if *a == actions::MOVE_LEFT || *a == actions::MOVE_TO_BEGINNING_OF_LINE {
-                self.input.caret = 0;
-                self.all = false;
-                self.edited(cx);
-                return true;
-            }
-            if *a == actions::MOVE_RIGHT || *a == actions::MOVE_TO_END_OF_LINE {
-                self.input.caret = self.input.text.len();
-                self.all = false;
-                self.edited(cx);
-                return true;
-            }
         }
         match self.input.perform(action) {
             InputResult::Ignored => false,

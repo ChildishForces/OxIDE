@@ -11,6 +11,7 @@
 //! the real `oxide-ui` needs.
 
 pub mod anim;
+pub mod clipboard;
 pub mod fuzzy;
 pub mod host;
 pub mod icons;

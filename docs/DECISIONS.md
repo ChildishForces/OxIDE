@@ -2459,6 +2459,20 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - fmt, clippy, all tests and the three verifiers.
 - **Not verified:** a first build from a cold disk (the measurements had the files in the OS cache), and how a project of a few hundred thousand files behaves.
 
+### D-194 · Text fields select: ⌘A, ⇧ and ⌥ moves, the mouse, copy and paste (user)
+- **The bug (Chris):** ⌘A did nothing in text fields. `TextInput`, which every one-line field shares, had no selection: just text and a caret. Nor did it take ⌘C, ⌘X or ⌘V, so those went up the responder chain to whatever took them next (the editor, possibly).
+- **Now:**
+  - **The selection:** `TextInput` has one (`anchor` to `caret`). It handles Select All, ⇧ with the caret moves (character, word with ⌥, line start and end), ⌥← and ⌥→ by word, and ⌥⌫ for the word before.
+  - **Replacing it:** typing, deleting, an input method's text and paste replace the selection.
+  - **Copy, cut and paste:** they use the system clipboard (`oxide_ui::clipboard`, `arboard` as the editor already does; tests use a stand-in). Pasted line breaks become spaces, since fields are one line. ⌘C with nothing selected is still the field's, so the editor behind it doesn't copy instead.
+  - **The mouse:** `TextField`, `SearchField` and `InlineEdit` place the caret on a click, extend on ⇧-click, select by dragging, and select a word on a double-click and everything on a triple-click.
+  - **Drawing:** the selection shows in blue, dimmer when the field isn't focused. Find Action, Search Everywhere and tree speed search draw it through `TextInput::paint`.
+  - **`InlineEdit`:** in-place rename's own "everything selected" flag is now that same selection.
+- **Verified:**
+  - Unit tests: select all then type or delete; ⇧ and word moves extending, and plain moves collapsing to the selection's edge; a word selected; copy, cut, one-line paste; ⌘C without a selection.
+  - A snapshot of Find in Files: "fetch", ⌘A (the field selected and highlighted), then typing "store" replaced it.
+  - fmt, clippy, all tests and the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

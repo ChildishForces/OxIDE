@@ -50,6 +50,8 @@ pub struct SearchField {
     on_toggle: Option<ToggleCallback>,
     on_leading: Option<LeadingCallback>,
     hover: Option<Part>,
+    /// A press on the text: dragging selects.
+    selecting: bool,
     shaped: Option<(f32, ShapedLine)>,
     blink_epoch: Instant,
     caret_rect: Option<Rect>,
@@ -68,6 +70,7 @@ impl SearchField {
             on_toggle: None,
             on_leading: None,
             hover: None,
+            selecting: false,
             shaped: None,
             blink_epoch: Instant::now(),
             caret_rect: None,
@@ -108,6 +111,7 @@ impl SearchField {
         if text != self.input.text {
             self.input.text = text;
             self.input.caret = self.input.text.len();
+            self.input.anchor = None;
             self.input.preedit = None;
             self.shaped = None;
         }
@@ -158,6 +162,17 @@ impl SearchField {
             .fold(b.x + b.w - 8.0, f32::min)
             - 4.0;
         Rect::new(left, b.y, (right - left).max(0.0), b.h)
+    }
+
+    /// The text's byte under `x` (logical px).
+    fn byte_at(&self, x: f32) -> usize {
+        let t = self.text_rect(self.bounds);
+        match &self.shaped {
+            Some((scale, line)) => line
+                .byte_for_x((x - t.x) * scale)
+                .min(self.input.text.len()),
+            None => self.input.text.len(),
+        }
     }
 
     fn part_at(&self, pos: (f32, f32)) -> Option<Part> {
@@ -249,6 +264,21 @@ impl Widget for SearchField {
         } else {
             let l = cx.text.shape_line(&display, &[], theme::UI_TEXT, &style, s);
             let y = snap(b.y + (b.h - l.height / s) / 2.0);
+            // The selection (D-194), behind the text.
+            if preedit.is_none()
+                && let Some(r) = self.input.selection()
+            {
+                let color = if focused {
+                    theme::SELECTION
+                } else {
+                    theme::SELECTION_INACTIVE
+                };
+                let h = l.height / s;
+                cx.scene.quad(Quad::fill(
+                    crate::text_input::selection_rect(&l, s, (t.x, y), h, r),
+                    color,
+                ));
+            }
             cx.text.paint_line(cx.scene, &l, (t.x, y));
             if let Some(r) = preedit {
                 let x0 = t.x + l.x_for_byte(r.start) / s;
@@ -319,20 +349,31 @@ impl Widget for SearchField {
                             f(cx, i, on);
                         }
                     }
-                    None => {
-                        if *click_count >= 2 {
-                            self.input.caret = self.input.text.len();
-                        } else if let Some((scale, line)) = &self.shaped {
-                            let t = self.text_rect(self.bounds);
-                            let byte = line.byte_for_x((pos.0 - t.x) * scale);
-                            if self.input.preedit.is_none() {
-                                self.input.caret = byte.min(self.input.text.len());
-                            }
+                    // The text: a click places the caret (⇧ extends), a
+                    // double-click selects a word, a triple-click all.
+                    None if self.input.preedit.is_none() => {
+                        let at = self.byte_at(pos.0);
+                        match click_count {
+                            2 => self.input.select_word_at(at),
+                            3.. => self.input.select_all(),
+                            _ => self.input.move_to(at, cx.modifiers().shift_key()),
                         }
+                        self.selecting = true;
                     }
+                    None => {}
                 }
                 self.blink_epoch = Instant::now();
                 cx.set_needs_display();
+                true
+            }
+            Event::MouseDragged { pos } if self.selecting => {
+                let at = self.byte_at(pos.0);
+                self.input.move_to(at, true);
+                cx.set_needs_display();
+                true
+            }
+            Event::MouseUp { .. } => {
+                self.selecting = false;
                 true
             }
             Event::KeyDown(_) | Event::Ime(_) => {

@@ -12,6 +12,8 @@ wgpu.workspace = true
 winit.workspace = true
 pollster.workspace = true
 accesskit.workspace = true
+# Text fields' copy, cut and paste (D-194).
+arboard.workspace = true
 accesskit_winit.workspace = true
 png.workspace = true
 taffy.workspace = true

@@ -73,6 +73,7 @@ impl TextField {
         if text != self.input.text {
             self.input.text = text;
             self.input.caret = self.input.text.len();
+            self.input.anchor = None;
             self.input.preedit = None;
             self.shaped = None;
         }
@@ -80,6 +81,15 @@ impl TextField {
 
     fn text_origin(&self, b: Rect) -> (f32, f32) {
         (b.x + PAD, b.y)
+    }
+
+    /// The text's byte under `x` (logical px).
+    fn byte_at(&self, b: Rect, x: f32) -> usize {
+        let (ox, _) = self.text_origin(b);
+        match &self.shaped {
+            Some((scale, line)) => line.byte_for_x((x - ox) * scale).min(self.input.text.len()),
+            None => self.input.text.len(),
+        }
     }
 }
 
@@ -123,6 +133,21 @@ impl Widget for TextField {
         } else {
             let l = cx.text.shape_line(&display, &[], theme::TEXT, &style, s);
             let y = b.y + (b.h - l.height / s) / 2.0;
+            // The selection (D-194), behind the text.
+            if preedit.is_none()
+                && let Some(r) = self.input.selection()
+            {
+                let color = if focused {
+                    theme::SELECTION
+                } else {
+                    theme::SELECTION_INACTIVE
+                };
+                let h = l.height / s;
+                cx.scene.quad(Quad::fill(
+                    crate::text_input::selection_rect(&l, s, (ox, y), h, r),
+                    color,
+                ));
+            }
             cx.text.paint_line(cx.scene, &l, (ox, y));
             if let Some(r) = preedit {
                 let x0 = ox + l.x_for_byte(r.start) / s;
@@ -154,20 +179,30 @@ impl Widget for TextField {
 
     fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
         match event {
+            // A click places the caret (⇧ extends the selection), a drag
+            // selects, a double-click selects a word, a triple-click all
+            // (D-194).
             Event::MouseDown {
                 pos, click_count, ..
             } => {
-                if *click_count >= 2 {
-                    self.input.caret = self.input.text.len();
-                } else if let Some((scale, line)) = &self.shaped {
-                    let (ox, _) = self.text_origin(cx.bounds());
-                    let byte = line.byte_for_x((pos.0 - ox) * scale);
-                    if self.input.preedit.is_none() {
-                        self.input.caret = byte.min(self.input.text.len());
+                if self.input.preedit.is_none() {
+                    let at = self.byte_at(cx.bounds(), pos.0);
+                    match click_count {
+                        2 => self.input.select_word_at(at),
+                        3.. => self.input.select_all(),
+                        _ => self.input.move_to(at, cx.modifiers().shift_key()),
                     }
                 }
                 self.blink_epoch = Instant::now();
                 cx.set_needs_display();
+                true
+            }
+            Event::MouseDragged { pos } => {
+                if self.input.preedit.is_none() {
+                    let at = self.byte_at(cx.bounds(), pos.0);
+                    self.input.move_to(at, true);
+                    cx.set_needs_display();
+                }
                 true
             }
             Event::KeyDown(_) | Event::Ime(_) => {
