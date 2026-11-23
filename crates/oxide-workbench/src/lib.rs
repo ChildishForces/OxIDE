@@ -23,6 +23,7 @@ mod breadcrumbs;
 mod commit;
 mod completion;
 pub mod debug;
+mod debug_breakpoints;
 mod diff;
 mod editors;
 mod find;
@@ -340,6 +341,14 @@ pub struct Workbench {
     run_clicks: Rc<RefCell<Vec<run_widget::Click>>>,
     run_menu: status::Choices<run_widget::Choice>,
     run_dialog: run_configs_dialog::RunConfigsDialog,
+    /// The debugger's hover asked about (editor, word, its rect), and the
+    /// stopped file's inline values with what they were computed from
+    /// (D-179).
+    debug_hover: Option<(WidgetId, std::ops::Range<usize>, oxide_render::Rect)>,
+    /// The breakpoint popup and the Breakpoints dialog (D-180).
+    bp_ui: debug_breakpoints::BreakpointsUi,
+    inline_key: Option<(WidgetId, u64, u64)>,
+    inline_values: Vec<(usize, String)>,
     /// Detecting the project's configurations (D-175): the worker's answer,
     /// whether it has run since the project opened, and what it found last
     /// (to tell an edited one).
@@ -809,6 +818,10 @@ impl Workbench {
             run_clicks,
             run_menu: status::Choices::default(),
             run_dialog: run_configs_dialog::RunConfigsDialog::default(),
+            debug_hover: None,
+            bp_ui: debug_breakpoints::BreakpointsUi::default(),
+            inline_key: None,
+            inline_values: Vec::new(),
             run_detect: None,
             run_detect_started: false,
             run_detected: Vec::new(),
@@ -1718,16 +1731,50 @@ impl Workbench {
     fn run_debug(&mut self, tree: &mut WidgetTree) {
         let docs = self.all_docs();
         for (editor, path) in &docs {
+            let f = tree.frame(*editor);
             let Some(e) = tree.get_mut_quiet::<EditorView>(*editor) else {
                 continue;
             };
-            let clicks = e.take_gutter_clicks();
+            let clicks: Vec<(usize, bool, oxide_render::Rect)> = e
+                .take_gutter_clicks()
+                .into_iter()
+                .map(|(line, right)| {
+                    // The line's row in the gutter, for the popup.
+                    let r = e.char_rect(e.buffer.line_col_to_char(line, 0));
+                    (
+                        line,
+                        right,
+                        oxide_render::Rect::new(f.x + 8.0, r.y, 40.0, r.h),
+                    )
+                })
+                .collect();
+            let Some(e) = tree.get_mut_quiet::<EditorView>(*editor) else {
+                continue;
+            };
             let marks = e.breakpoints().to_vec();
             if self.debug.breakpoints.follow(path, &marks) {
                 self.debug.breakpoints_changed(path);
             }
-            for (line, _right) in clicks {
-                self.toggle_breakpoint(path, line);
+            for (line, right, rect) in clicks {
+                if right {
+                    // Right-click: its popup (D-180), adding one first.
+                    if self.debug.breakpoints.at(path, line).is_none() {
+                        self.toggle_breakpoint(path, line);
+                    }
+                    if let Some(b) = self.debug.breakpoints.at(path, line).cloned() {
+                        self.bp_ui.show_popup(tree, rect, &b);
+                    }
+                } else {
+                    self.toggle_breakpoint(path, line);
+                }
+            }
+        }
+        // The breakpoint popup's and dialog's edits.
+        let root = self.root_dir.clone();
+        for ask in self.bp_ui.poll(tree, &mut self.debug.breakpoints, &root) {
+            match ask {
+                debug_breakpoints::Ask::Changed(p) => self.debug.breakpoints_changed(&p),
+                debug_breakpoints::Ask::GoTo(p, l) => self.jump(tree, &p, Some((l as u32, 0))),
             }
         }
         let requests = self.debug.take_requests();
@@ -1751,21 +1798,119 @@ impl Workbench {
                 debug::Effect::Resumed => here = None,
                 debug::Effect::Notice(n) => self.notice = Some(n),
                 debug::Effect::Ended => {}
+                debug::Effect::RunToCursor => self.run_to_cursor(tree),
+                debug::Effect::ShowEvaluate => self.show_evaluate(tree),
+                debug::Effect::ShowBreakpoints => self.show_breakpoints(tree),
+                debug::Effect::HoverValue => {
+                    if let Some((editor, word, anchor)) = self.debug_hover.take() {
+                        self.debug.show_hover(tree, anchor, editor, word);
+                    }
+                }
+                debug::Effect::Stopped => self.debug.stopped_anywhere(),
             }
         }
-        // Breakpoints and the execution line in every editor showing a file.
+        // Breakpoints, the execution line and inline values (D-179) in
+        // every editor showing a file.
         for (editor, path) in self.all_docs() {
             let marks = self.debug.breakpoints.marks(&path);
             let line = here.as_ref().filter(|(p, _)| *p == path).map(|(_, l)| *l);
-            if let Some(e) = tree.get_mut_quiet::<EditorView>(editor) {
-                let mut rects = e.set_breakpoints(marks);
-                rects.extend(e.set_execution_line(line));
-                for r in rects {
-                    tree.invalidate(r);
+            let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+                continue;
+            };
+            let values = if line.is_some() {
+                // Recomputed only when the text or the values change.
+                let key = (editor, e.buffer.version(), self.debug.values_version());
+                if self.inline_key != Some(key) {
+                    self.inline_key = Some(key);
+                    self.inline_values = self.debug.inline_values(&path, &e.buffer.text());
                 }
+                self.inline_values.clone()
+            } else {
+                Vec::new()
+            };
+            let mut rects = e.set_breakpoints(marks);
+            rects.extend(e.set_execution_line(line));
+            rects.extend(e.set_debug_values(values));
+            for r in rects {
+                tree.invalidate(r);
+            }
+        }
+        if here.is_none() {
+            self.inline_key = None;
+        }
+        // The value under the mouse closes when it moves to another word.
+        if let Some((editor, word, overlay)) = self.debug.hover_shown() {
+            let over_popup = tree
+                .hovered()
+                .is_some_and(|h| tree.is_descendant_or_self(h, overlay));
+            let moved = tree
+                .get_mut_quiet::<EditorView>(editor)
+                .is_none_or(|e| e.hovered_word() != Some(word.clone()));
+            if (moved && !over_popup) || !self.debug.stopped() {
+                self.debug.close_hover(tree);
             }
         }
         self.debug.sync_ui(tree);
+    }
+
+    /// Evaluate Expression (⌥F8): the selection, else the expression at
+    /// the caret, evaluated in a popup below the caret.
+    fn show_evaluate(&mut self, tree: &mut WidgetTree) {
+        if !self.debug.stopped() {
+            self.notice = Some("Evaluate needs the program stopped".into());
+            return;
+        }
+        let (expr, anchor) = match self.editors.active().map(|d| d.editor) {
+            Some(editor) => match tree.get_mut_quiet::<EditorView>(editor) {
+                Some(e) => {
+                    let sel = e.buffer.selected_text();
+                    let at = e.buffer.caret();
+                    let expr = if sel.trim().is_empty() {
+                        let text = e.buffer.rope().to_string();
+                        let ci = text.char_indices().nth(at).map_or(text.len(), |(i, _)| i);
+                        expression_at(&text, ci)
+                            .map(|r| text[r].to_string())
+                            .unwrap_or_default()
+                    } else {
+                        sel
+                    };
+                    (expr, e.char_rect(at))
+                }
+                None => (String::new(), tree.frame(self.main)),
+            },
+            None => (String::new(), tree.frame(self.main)),
+        };
+        self.debug.show_evaluate(tree, anchor, &expr);
+    }
+
+    /// View Breakpoints (⇧⌘F8): every breakpoint, the caret line's (if
+    /// any) selected.
+    fn show_breakpoints(&mut self, tree: &mut WidgetTree) {
+        let at = self.editors.active().and_then(|d| {
+            let e = tree.get_mut_quiet::<EditorView>(d.editor)?;
+            let line = e.buffer.char_to_line_col(e.buffer.caret()).0;
+            self.debug.breakpoints.at(&d.path, line).map(|b| b.id)
+        });
+        self.bp_ui.show_dialog(tree, at);
+    }
+
+    /// Run to Cursor (⌥F9): on to the caret's line, then stop there.
+    fn run_to_cursor(&mut self, tree: &mut WidgetTree) {
+        let Some(d) = self.editors.active() else {
+            return;
+        };
+        let (editor, path) = (d.editor, d.path.clone());
+        let Some(line) = tree
+            .get_mut_quiet::<EditorView>(editor)
+            .map(|e| e.buffer.char_to_line_col(e.buffer.caret()).0)
+        else {
+            return;
+        };
+        if !self.debug.stopped() {
+            self.notice = Some("Run to Cursor needs the program stopped".into());
+            return;
+        }
+        self.debug.run_to(&path, line);
     }
 
     /// Run markers in open editors (recomputed when their text changes),
@@ -1934,6 +2079,27 @@ impl Workbench {
     /// this frame's edits have just been sent to the servers.
     fn run_hover(&mut self, tree: &mut WidgetTree, synced: bool) {
         let active = self.editors.active().map(|d| d.editor);
+        // While stopped, resting on an expression shows its value instead
+        // of documentation (D-179).
+        if self.debug.stopped()
+            && let Some(editor) = active
+            && let Some(e) = tree.get_mut_quiet::<EditorView>(editor)
+            && let Some(at) = e.hover_request(std::time::Instant::now())
+        {
+            let text = e.buffer.rope().to_string();
+            let ci = text.char_indices().nth(at).map_or(text.len(), |(i, _)| i);
+            if let Some(r) = expression_at(&text, ci) {
+                let expr = text[r.clone()].to_string();
+                let chars = |b: usize| text[..b].chars().count();
+                let (start, end) = (chars(r.start), chars(r.end));
+                let anchor = e.char_rect(start);
+                if let Some(word) = e.hovered_word() {
+                    self.debug_hover = Some((editor, word, anchor));
+                    let _ = end;
+                    self.debug.hover(&expr);
+                }
+            }
+        }
         let styler = self.syntax.code_styler();
         self.analysis.completion.sync_docs(tree, &styler);
         if let Some(editor) = self.analysis.completion.take_accepted_call() {
@@ -2341,6 +2507,10 @@ impl Workbench {
         }
         ws.settings = self.settings.project_values();
         ws.run = self.run_configs.local_json();
+        ws.debug = serde_json::json!({
+            "breakpoints": self.debug.breakpoints.to_json(&self.root_dir),
+            "watches": self.debug.watches,
+        });
         ws
     }
 
@@ -2364,6 +2534,18 @@ impl Workbench {
         };
         self.settings.set_project_values(ws.settings.clone());
         self.load_run_configs(&ws.run);
+        // Breakpoints and watches (D-180).
+        self.debug
+            .breakpoints
+            .load(&ws.debug["breakpoints"], &self.root_dir);
+        self.debug.watches = ws.debug["watches"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|w| w.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
         // The minimap used to be remembered per project (D-147): a hidden
         // one carries over as the global setting, once.
         if ws.minimap == Some(false)
@@ -2728,6 +2910,9 @@ impl Workbench {
             ("f7", debug::STEP_INTO, "Step Into"),
             ("shift+f8", debug::STEP_OUT, "Step Out"),
             ("cmd+f8", debug::TOGGLE_BREAKPOINT, "Toggle Line Breakpoint"),
+            ("alt+f8", debug::EVALUATE, "Evaluate Expression…"),
+            ("alt+f9", debug::RUN_TO_CURSOR, "Run to Cursor"),
+            ("cmd+shift+f8", debug::VIEW_BREAKPOINTS, "View Breakpoints…"),
             ("cmd+l", GOTO_LINE, "Line/Column…"),
             ("cmd+,", SETTINGS, "Settings…"),
             ("cmd+shift+k", GIT_PUSH, "Push…"),
@@ -2803,7 +2988,11 @@ impl Workbench {
                             MenuItem::Action(debug::RESUME),
                             MenuItem::Action(debug::PAUSE),
                             MenuItem::Separator,
+                            MenuItem::Action(debug::RUN_TO_CURSOR),
+                            MenuItem::Action(debug::EVALUATE),
+                            MenuItem::Separator,
                             MenuItem::Action(debug::TOGGLE_BREAKPOINT),
+                            MenuItem::Action(debug::VIEW_BREAKPOINTS),
                         ],
                     ),
                 );
@@ -4183,9 +4372,15 @@ impl Workbench {
         ]
         .iter()
         .find(|(a, _)| a == action)
-        .map(|(_, r)| *r)
+        .map(|(_, r)| r.clone())
         {
             self.debug.push_request(r);
+        } else if *action == debug::EVALUATE {
+            self.show_evaluate(tree);
+        } else if *action == debug::RUN_TO_CURSOR {
+            self.run_to_cursor(tree);
+        } else if *action == debug::VIEW_BREAKPOINTS {
+            self.show_breakpoints(tree);
         } else if *action == debug::TOGGLE_BREAKPOINT {
             if let Some(doc) = self.editors.active() {
                 let (editor, path) = (doc.editor, doc.path.clone());
@@ -4368,6 +4563,8 @@ impl WindowDelegate for Workbench {
                 && self.editors.active().is_some())
             || (*action == run::STOP && (self.run.running() || self.debug.running()))
             || [debug::DEBUG, debug::DEBUG_CONTEXT].contains(action)
+            || *action == debug::VIEW_BREAKPOINTS
+            || ([debug::EVALUATE, debug::RUN_TO_CURSOR].contains(action) && self.debug.stopped())
             || (*action == debug::TOGGLE_BREAKPOINT
                 && self
                     .editors
@@ -4611,9 +4808,58 @@ fn goto_kind(action: &Action) -> Option<oxide_lsp::Goto> {
     })
 }
 
+/// The expression around byte `at` of `text` for the debugger: the word
+/// there with the dotted path before it (`todo.tags` from `tags`), as
+/// IntelliJ evaluates a hovered field. Byte range; `None` off a word.
+fn expression_at(text: &str, at: usize) -> Option<std::ops::Range<usize>> {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let at = at.min(text.len());
+    let mut end = at;
+    for (i, c) in text[at..].char_indices() {
+        if !is_word(c) {
+            end = at + i;
+            break;
+        }
+        end = at + i + c.len_utf8();
+    }
+    let mut start = at;
+    for (i, c) in text[..at].char_indices().rev() {
+        if is_word(c) || (c == '.' && text[..i].chars().next_back().is_some_and(is_word)) {
+            start = i;
+        } else {
+            break;
+        }
+    }
+    (start < end
+        && text[start..end]
+            .chars()
+            .next()
+            .is_some_and(|c| !c.is_ascii_digit()))
+    .then_some(start..end)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The debugger evaluates the hovered word with the dotted path before
+    /// it (D-179).
+    #[test]
+    fn the_expression_at_a_word_takes_its_path() {
+        let text = "let n = todo.tags.len(); x1 + 2";
+        let at = |w: &str| text.find(w).unwrap() + 1;
+        let expr = |w: &str| expression_at(text, at(w)).map(|r| &text[r]);
+        assert_eq!(expr("tags"), Some("todo.tags"));
+        assert_eq!(expr("todo"), Some("todo"));
+        assert_eq!(expr("len"), Some("todo.tags.len"));
+        assert_eq!(expr("x1"), Some("x1"));
+        assert_eq!(
+            expression_at(text, text.find('2').unwrap()),
+            None,
+            "a number isn't"
+        );
+        assert_eq!(expression_at(text, text.find('=').unwrap()), None);
+    }
     use oxide_ui::kit::actions::PROJECT_TOOL_WINDOW;
 
     fn files() -> PathBuf {

@@ -101,6 +101,8 @@ pub struct Workspace {
     /// Run configurations not shared with the project, the temporary ones
     /// and the selection (ADR 0010).
     pub run: Value,
+    /// Breakpoints and watches (D-180).
+    pub debug: Value,
 }
 
 impl Workspace {
@@ -121,6 +123,7 @@ impl Workspace {
             },
             "settings": self.settings,
             "run": self.run,
+            "debug": self.debug,
         })
     }
 
@@ -157,6 +160,7 @@ impl Workspace {
                 .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
                 .unwrap_or_default(),
             run: v["run"].clone(),
+            debug: v["debug"].clone(),
         })
     }
 
@@ -228,6 +232,7 @@ mod tests {
             minimap: None,
             settings: [("editor.indent.size".to_string(), Value::from(2))].into(),
             run: json!({ "selected": "Test adds", "configurations": [] }),
+            debug: json!({ "breakpoints": [], "watches": ["count"] }),
         };
         let v = ws.to_json(root);
         assert_eq!(Workspace::from_json(&v, root), Some(ws));

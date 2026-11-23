@@ -25,9 +25,13 @@ use oxide_editor::{BreakpointKind, BreakpointMark, EditorView};
 use oxide_render::{Color, Icon, Quad, Rect, SpanStyle};
 use oxide_ui::Waker;
 use oxide_ui::kit::taffy::{Dimension, FlexDirection, LengthPercentageAuto, Style};
-use oxide_ui::kit::widgets::{Panel, TabBar, TabItem, scroll_view, ui_style};
+use oxide_ui::kit::widgets::{
+    Button, IconBar, Label, Panel, PopUpButton, Popup, TabBar, TabItem, TextField, scroll_view,
+    ui_style,
+};
 use oxide_ui::kit::{
-    AccessCx, Action, DrawCx, Event, EventCx, MeasureCx, Widget, WidgetId, WidgetTree, actions,
+    AccessCx, Action, DrawCx, Event, EventCx, MeasureCx, OverlayOptions, Placement, Widget,
+    WidgetId, WidgetTree, actions,
 };
 use oxide_ui::theme;
 use serde_json::{Value, json};
@@ -48,6 +52,11 @@ pub const STEP_INTO: Action = Action::new("debug.stepInto");
 pub const STEP_OUT: Action = Action::new("debug.stepOut");
 /// Run ▸ Toggle Line Breakpoint (⌘F8).
 pub const TOGGLE_BREAKPOINT: Action = Action::new("debug.toggleBreakpoint");
+/// Run ▸ Evaluate Expression… (⌥F8), Run to Cursor (⌥F9), View
+/// Breakpoints… (⇧⌘F8) (D-179, D-180).
+pub const EVALUATE: Action = Action::new("debug.evaluate");
+pub const RUN_TO_CURSOR: Action = Action::new("debug.runToCursor");
+pub const VIEW_BREAKPOINTS: Action = Action::new("debug.viewBreakpoints");
 
 // ── Breakpoints ─────────────────────────────────────────────────────────
 
@@ -63,6 +72,8 @@ pub struct Breakpoint {
     pub enabled: bool,
     /// What the adapter said: placed in code or not (`None`: not asked).
     pub verified: Option<bool>,
+    /// Run to Cursor's: unseen, gone at the next stop (D-179).
+    pub temporary: bool,
 }
 
 impl Breakpoint {
@@ -99,6 +110,12 @@ impl Breakpoints {
             self.list.remove(i);
             return false;
         }
+        self.add(path, line, false);
+        true
+    }
+
+    /// A new breakpoint at `line` of `path`; its id.
+    pub fn add(&mut self, path: &Path, line: usize, temporary: bool) -> u64 {
         self.next += 1;
         self.list.push(Breakpoint {
             id: self.next,
@@ -109,15 +126,76 @@ impl Breakpoints {
             log: None,
             enabled: true,
             verified: None,
+            temporary,
         });
-        true
+        self.next
+    }
+
+    pub fn get_mut(&mut self, id: u64) -> Option<&mut Breakpoint> {
+        self.list.iter_mut().find(|b| b.id == id)
+    }
+
+    pub fn at(&self, path: &Path, line: usize) -> Option<&Breakpoint> {
+        self.list
+            .iter()
+            .find(|b| b.path == path && b.line == line && !b.temporary)
+    }
+
+    /// Drop the temporary ones; the files they were in.
+    pub fn drop_temporary(&mut self) -> Vec<PathBuf> {
+        let files: Vec<PathBuf> = self
+            .list
+            .iter()
+            .filter(|b| b.temporary)
+            .map(|b| b.path.clone())
+            .collect();
+        self.list.retain(|b| !b.temporary);
+        files
+    }
+
+    /// For the workspace state: paths relative to `root` when inside it.
+    pub fn to_json(&self, root: &Path) -> Value {
+        Value::Array(
+            self.list
+                .iter()
+                .filter(|b| !b.temporary)
+                .map(|b| {
+                    json!({
+                        "path": b.path.strip_prefix(root).unwrap_or(&b.path).to_string_lossy(),
+                        "line": b.line,
+                        "condition": b.condition,
+                        "hit": b.hit,
+                        "log": b.log,
+                        "enabled": b.enabled,
+                    })
+                })
+                .collect(),
+        )
+    }
+
+    /// From the workspace state (replacing these).
+    pub fn load(&mut self, v: &Value, root: &Path) {
+        self.list.clear();
+        for b in v.as_array().into_iter().flatten() {
+            let (Some(path), Some(line)) = (b["path"].as_str(), b["line"].as_u64()) else {
+                continue;
+            };
+            let id = self.add(&root.join(path), line as usize, false);
+            let text = |k: &str| b[k].as_str().map(str::to_string);
+            if let Some(n) = self.get_mut(id) {
+                n.condition = text("condition");
+                n.hit = text("hit");
+                n.log = text("log");
+                n.enabled = b["enabled"].as_bool().unwrap_or(true);
+            }
+        }
     }
 
     /// The editor's marks for `path`.
     pub fn marks(&self, path: &Path) -> Vec<BreakpointMark> {
         self.list
             .iter()
-            .filter(|b| b.path == path)
+            .filter(|b| b.path == path && !b.temporary)
             .map(|b| BreakpointMark {
                 id: b.id,
                 line: b.line,
@@ -195,18 +273,45 @@ enum Pending {
     ConfigurationDone,
     Threads,
     StackTrace,
-    Scopes,
-    /// Children for the row with this reference (`None`: the top level).
-    Variables(Option<i64>),
+    /// The frame's scopes (for this refresh of it).
+    Scopes(u64),
+    /// Children for a tree's row with this reference (`None`: the frame's
+    /// locals, for this refresh).
+    Variables(VarTree, Option<i64>, u64),
+    /// A watch's value: its row, for this refresh.
+    Watch(usize, u64),
+    /// Evaluate Expression's answer.
+    Evaluate,
+    /// A hovered expression's value (the expression).
+    Hover(String),
     Other,
 }
 
-/// A row of the variables tree.
+/// Which variables tree: the frame's (watches, locals, scopes), Evaluate
+/// Expression's result, or a hovered expression's value (D-179).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VarTree {
+    Frame,
+    Eval,
+    Hover,
+}
+
+/// A row of a variables tree.
 #[derive(Clone, Debug, PartialEq)]
 pub struct VarRow {
     pub depth: usize,
     pub var: Variable,
     pub expanded: bool,
+}
+
+impl VarRow {
+    fn top(var: Variable) -> Self {
+        Self {
+            depth: 0,
+            var,
+            expanded: false,
+        }
+    }
 }
 
 /// The adapter to start: its executable, `adapterID`, and the language's
@@ -228,9 +333,20 @@ pub struct Session {
     pending: HashMap<u64, Pending>,
     launch_args: Option<Value>,
     pub thread: Option<i64>,
+    /// The program's threads (the Frames' picker).
+    pub threads: Vec<protocol::Thread>,
     pub frames: Vec<StackFrame>,
     pub frame: usize,
+    /// The frame's tree: the watches first (`watch_count` rows), then the
+    /// locals, then other scopes.
     pub vars: Vec<VarRow>,
+    pub watch_count: usize,
+    /// Evaluate Expression's result, and a hovered expression's value.
+    pub eval: Vec<VarRow>,
+    pub hover: Vec<VarRow>,
+    /// Counts refreshes of the frame's tree, so late answers for an older
+    /// one are dropped.
+    refresh: u64,
     /// The frames or variables changed: the window redraws them.
     pub changed: bool,
 }
@@ -242,6 +358,14 @@ pub enum Effect {
     Show(PathBuf, usize),
     /// Execution moved on: no current line.
     Resumed,
+    /// The toolbar asked for these; the workbench does them.
+    RunToCursor,
+    ShowEvaluate,
+    ShowBreakpoints,
+    /// A hovered expression's value arrived: show it.
+    HoverValue,
+    /// The program stopped (a temporary breakpoint's work is done).
+    Stopped,
     Notice(String),
     /// The session ended.
     Ended,
@@ -259,11 +383,77 @@ impl Session {
             pending: HashMap::new(),
             launch_args: None,
             thread: None,
+            threads: Vec::new(),
             frames: Vec::new(),
             frame: 0,
             vars: Vec::new(),
+            watch_count: 0,
+            eval: Vec::new(),
+            hover: Vec::new(),
+            refresh: 0,
             changed: true,
         }
+    }
+
+    fn rows(&mut self, tree: VarTree) -> &mut Vec<VarRow> {
+        match tree {
+            VarTree::Frame => &mut self.vars,
+            VarTree::Eval => &mut self.eval,
+            VarTree::Hover => &mut self.hover,
+        }
+    }
+
+    /// The selected frame's id.
+    fn frame_id(&self) -> Option<i64> {
+        self.frames.get(self.frame).map(|f| f.id)
+    }
+
+    /// Fill the frame's tree afresh: the watches (evaluated), then its
+    /// scopes and locals as they arrive.
+    fn refresh_frame(&mut self, watches: &[String]) {
+        self.refresh += 1;
+        let r = self.refresh;
+        self.vars = watches
+            .iter()
+            .map(|w| {
+                VarRow::top(Variable {
+                    name: w.clone(),
+                    value: "…".into(),
+                    ty: None,
+                    variables_reference: 0,
+                })
+            })
+            .collect();
+        self.watch_count = watches.len();
+        self.changed = true;
+        let Some(id) = self.frame_id() else { return };
+        self.send("scopes", json!({ "frameId": id }), Pending::Scopes(r));
+        for (i, w) in watches.iter().enumerate() {
+            self.send(
+                "evaluate",
+                protocol::evaluate(w, Some(id), protocol::EvalContext::Watch),
+                Pending::Watch(i, r),
+            );
+        }
+    }
+
+    /// Execution moved on: nothing to show until it stops again.
+    fn resumed(&mut self) {
+        self.frames.clear();
+        self.vars.clear();
+        self.watch_count = 0;
+        self.hover.clear();
+        self.refresh += 1;
+        self.changed = true;
+    }
+
+    /// The locals (no watches, no scopes): what inline values show.
+    pub fn locals(&self) -> impl Iterator<Item = &Variable> {
+        self.vars
+            .iter()
+            .skip(self.watch_count)
+            .filter(|r| r.depth == 0 && !(r.var.value.is_empty() && r.var.ty.is_none()))
+            .map(|r| &r.var)
     }
 
     fn send(&mut self, command: &str, args: Value, what: Pending) {
@@ -297,8 +487,8 @@ impl Session {
 
 const ROW: f32 = 22.0;
 
-/// What the window's controls ask for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What the window's controls (and the workbench's actions) ask for.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
     Resume,
     Pause,
@@ -307,98 +497,22 @@ pub enum Request {
     StepInto,
     StepOut,
     Frame(usize),
-    /// Expand or collapse a variables row.
-    Toggle(usize),
+    /// Expand or collapse a row of a tree.
+    Toggle(VarTree, usize),
+    /// Show this thread's stack (its index in the picker).
+    Thread(usize),
+    AddWatch(String),
+    RemoveWatch(usize),
+    /// Evaluate Expression: evaluate this in the selected frame.
+    Evaluate(String),
+    /// The toolbar's Run to Cursor, Evaluate and View Breakpoints: the
+    /// workbench does them (it knows the caret).
+    RunToCursor,
+    ShowEvaluate,
+    ShowBreakpoints,
 }
 
 type Requests = Rc<RefCell<Vec<Request>>>;
-
-/// The toolbar: icon buttons with tooltips.
-struct Toolbar {
-    buttons: Vec<(Icon, Request, &'static str)>,
-    hover: Option<usize>,
-    left: f32,
-    requests: Requests,
-}
-
-const BTN: f32 = 26.0;
-
-impl Widget for Toolbar {
-    fn style(&self) -> Style {
-        Style {
-            flex_shrink: 0.0,
-            size: oxide_ui::kit::taffy::Size {
-                width: Dimension::percent(1.0),
-                height: Dimension::length(BTN + 4.0),
-            },
-            ..Default::default()
-        }
-    }
-
-    fn tooltip(&self, pos: (f32, f32)) -> Option<String> {
-        let i = ((pos.0 - self.left - 6.0) / BTN).floor();
-        (i >= 0.0)
-            .then(|| self.buttons.get(i as usize).map(|b| b.2.to_string()))
-            .flatten()
-    }
-
-    fn draw(&mut self, cx: &mut DrawCx) {
-        let b = cx.bounds();
-        self.left = b.x;
-        for (i, (icon, _, _)) in self.buttons.iter().enumerate() {
-            let r = Rect::new(b.x + 6.0 + i as f32 * BTN, b.y + 2.0, BTN - 2.0, BTN - 2.0);
-            if self.hover == Some(i) {
-                cx.scene
-                    .quad(Quad::fill(r, Color::hex(0x393b40)).rounded(4.0));
-            }
-            cx.text.paint_icon(
-                cx.scene,
-                icon,
-                (r.x + (r.w - 16.0) / 2.0, r.y + (r.h - 16.0) / 2.0),
-                16.0,
-                1.0,
-            );
-        }
-    }
-
-    fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
-        let b = cx.bounds();
-        let at = |x: f32| {
-            let i = ((x - b.x - 6.0) / BTN).floor();
-            (i >= 0.0 && (i as usize) < self.buttons.len()).then_some(i as usize)
-        };
-        match event {
-            Event::MouseMoved { pos } => {
-                let h = at(pos.0);
-                if h != self.hover {
-                    self.hover = h;
-                    cx.set_needs_display();
-                }
-                true
-            }
-            Event::MouseExited => {
-                if self.hover.take().is_some() {
-                    cx.set_needs_display();
-                }
-                true
-            }
-            Event::MouseDown { pos, .. } => {
-                if let Some(i) = at(pos.0) {
-                    self.requests.borrow_mut().push(self.buttons[i].1);
-                }
-                true
-            }
-            _ => false,
-        }
-    }
-
-    fn accessibility(&mut self, cx: &mut AccessCx) {
-        cx.node.set_role(accesskit::Role::Toolbar);
-        cx.node.set_label("Debug");
-    }
-
-    oxide_ui::impl_as_any!();
-}
 
 /// The stack: a frame per row, its function and place.
 struct Frames {
@@ -409,8 +523,13 @@ struct Frames {
     requests: Requests,
 }
 
-/// The variables: a tree of name = value, expandable rows chevroned.
+/// A variables tree: name = value, expandable rows chevroned. The frame's
+/// starts with the watches (their names in the watch colour; Delete
+/// removes one).
 struct Vars {
+    tree: VarTree,
+    /// How many of the rows are watches.
+    watches: usize,
     rows: Vec<VarRow>,
     selected: Option<usize>,
     message: String,
@@ -626,6 +745,11 @@ impl Widget for Vars {
                     .paint_icon(cx.scene, icon, (x, y + (ROW - 16.0) / 2.0), 16.0, 1.0);
             }
             let name = r.var.name.clone();
+            let name_color = if i < self.watches {
+                Color::hex(0xd5a35d)
+            } else {
+                Color::hex(0xc77dbb)
+            };
             let ty = r
                 .var
                 .ty
@@ -646,7 +770,7 @@ impl Widget for Vars {
                     (
                         0..name.len(),
                         SpanStyle {
-                            color: Color::hex(0xc77dbb),
+                            color: name_color,
                             ..Default::default()
                         },
                     ),
@@ -689,7 +813,9 @@ impl Widget for Vars {
                     self.selected = Some(i);
                     let chevron_x = cx.bounds().x + 8.0 + self.rows[i].depth as f32 * 16.0 + 18.0;
                     if pos.0 < chevron_x || *click_count == 2 {
-                        self.requests.borrow_mut().push(Request::Toggle(i));
+                        self.requests
+                            .borrow_mut()
+                            .push(Request::Toggle(self.tree, i));
                     }
                     cx.set_needs_display();
                 }
@@ -713,8 +839,14 @@ impl Widget for Vars {
         } else if *action == actions::MOVE_RIGHT || *action == actions::MOVE_LEFT {
             let open = self.rows[i].expanded;
             if (*action == actions::MOVE_RIGHT) != open {
-                self.requests.borrow_mut().push(Request::Toggle(i));
+                self.requests
+                    .borrow_mut()
+                    .push(Request::Toggle(self.tree, i));
             }
+        } else if (*action == actions::DELETE_BACKWARD || *action == actions::DELETE_FORWARD)
+            && i < self.watches
+        {
+            self.requests.borrow_mut().push(Request::RemoveWatch(i));
         } else {
             return false;
         }
@@ -730,6 +862,8 @@ impl Widget for Vars {
             actions::MOVE_RIGHT,
         ]
         .contains(action)
+            || ((*action == actions::DELETE_BACKWARD || *action == actions::DELETE_FORWARD)
+                && self.selected.is_some_and(|i| i < self.watches))
     }
 
     fn accessibility(&mut self, cx: &mut AccessCx) {
@@ -740,13 +874,116 @@ impl Widget for Vars {
     oxide_ui::impl_as_any!();
 }
 
+/// A text field's keys, as requests: Enter and Escape (the watch field,
+/// Evaluate Expression's).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BoxKey {
+    WatchEnter,
+    EvalEnter,
+    EvalEscape,
+}
+
+/// Turns Enter and Escape in the field inside it into `BoxKey`s.
+struct Keys {
+    enter: BoxKey,
+    escape: Option<BoxKey>,
+    keys: Rc<RefCell<Vec<BoxKey>>>,
+    style: Style,
+}
+
+impl Widget for Keys {
+    fn style(&self) -> Style {
+        self.style.clone()
+    }
+
+    fn draw(&mut self, _cx: &mut DrawCx) {}
+
+    fn perform(&mut self, _cx: &mut EventCx, action: &Action) -> bool {
+        let k = if *action == actions::INSERT_NEWLINE {
+            Some(self.enter)
+        } else if *action == actions::CANCEL {
+            self.escape
+        } else {
+            None
+        };
+        match k {
+            Some(k) => {
+                self.keys.borrow_mut().push(k);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn validate(&self, action: &Action) -> bool {
+        *action == actions::INSERT_NEWLINE || (*action == actions::CANCEL && self.escape.is_some())
+    }
+
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::Group);
+    }
+
+    oxide_ui::impl_as_any!();
+}
+
+/// The toolbar's buttons, in IntelliJ's groups (D-179).
+const TOOLBAR: [(Request, &str); 9] = [
+    (Request::Resume, "Resume Program  ⌥⌘R"),
+    (Request::Pause, "Pause Program"),
+    (Request::Stop, "Stop  ⌘F2"),
+    (Request::StepOver, "Step Over  F8"),
+    (Request::StepInto, "Step Into  F7"),
+    (Request::StepOut, "Step Out  ⇧F8"),
+    (Request::RunToCursor, "Run to Cursor  ⌥F9"),
+    (Request::ShowEvaluate, "Evaluate Expression…  ⌥F8"),
+    (Request::ShowBreakpoints, "View Breakpoints…  ⇧⌘F8"),
+];
+const TOOLBAR_GROUPS: [usize; 3] = [3, 4, 2];
+
+fn toolbar_icons() -> Vec<Icon> {
+    use oxide_ui::icons as i;
+    [
+        i::run_resume(),
+        i::run_pause(),
+        i::run_stop(),
+        i::run_step_over(),
+        i::run_step_into(),
+        i::run_step_out(),
+        i::run_to_cursor(),
+        i::run_evaluate(),
+        i::run_view_breakpoints(),
+    ]
+    .into_iter()
+    .cloned()
+    .collect()
+}
+
 #[derive(Clone, Copy)]
 struct Ids {
     bar: WidgetId,
+    toolbar: WidgetId,
+    threads: WidgetId,
     frames: WidgetId,
     vars: WidgetId,
+    watch: WidgetId,
     console: WidgetId,
     debugger: WidgetId,
+}
+
+/// Evaluate Expression's popup: its overlay, field and result tree.
+struct EvalPopup {
+    overlay: WidgetId,
+    field: WidgetId,
+    vars: WidgetId,
+}
+
+/// A hovered expression's value: its overlay and tree, and the editor and
+/// word it's for.
+struct HoverPopup {
+    overlay: WidgetId,
+    vars: WidgetId,
+    pub editor: WidgetId,
+    pub word: std::ops::Range<usize>,
 }
 
 /// The debugger: breakpoints, the session, the Debug window.
@@ -754,7 +991,10 @@ struct Ids {
 pub struct Debug {
     pub breakpoints: Breakpoints,
     pub session: Option<Session>,
+    /// Watched expressions (kept across sessions).
+    pub watches: Vec<String>,
     requests: Requests,
+    keys: Rc<RefCell<Vec<BoxKey>>>,
     ids: Rc<RefCell<Option<Ids>>>,
     /// The Debug window's tab: 0 the debugger, 1 the Console.
     tab: Rc<RefCell<usize>>,
@@ -765,12 +1005,18 @@ pub struct Debug {
     console_end: bool,
     /// The last session's name, for its tab.
     shown_name: String,
+    /// The toolbar's buttons as last enabled, and the threads shown.
+    shown_tools: Vec<bool>,
+    shown_threads: Vec<String>,
+    eval: Option<EvalPopup>,
+    hover: Option<HoverPopup>,
 }
 
 impl Debug {
     /// The Debug tool window (bottom, ⌘5).
     pub fn tool_window(&self) -> ToolWindow {
         let (requests, ids, tab) = (self.requests.clone(), self.ids.clone(), self.tab.clone());
+        let keys = self.keys.clone();
         let bar_cell: Rc<RefCell<Option<WidgetId>>> = Rc::default();
         let bar_for_content = bar_cell.clone();
         let tab_for_bar = tab.clone();
@@ -833,48 +1079,81 @@ impl Debug {
                     ..Default::default()
                 }));
                 let r = requests.clone();
-                tree.add_child(
+                let hairline = |tree: &mut WidgetTree, parent: WidgetId, vertical: bool| {
+                    let (w, h) = if vertical {
+                        (Dimension::length(1.0), Dimension::auto())
+                    } else {
+                        (Dimension::percent(1.0), Dimension::length(1.0))
+                    };
+                    tree.add_child(
+                        parent,
+                        Panel::new(Style {
+                            flex_shrink: 0.0,
+                            size: oxide_ui::kit::taffy::Size {
+                                width: w,
+                                height: h,
+                            },
+                            ..Default::default()
+                        })
+                        .background(theme::SHELL),
+                    );
+                };
+                // The toolbar (D-179), between hairlines as the Run window's.
+                hairline(tree, col, false);
+                let pad = |v: f32| oxide_ui::kit::taffy::LengthPercentage::length(v);
+                let bar_row = tree.add_child(
                     col,
-                    Toolbar {
-                        buttons: vec![
-                            (
-                                oxide_ui::icons::run_resume().clone(),
-                                Request::Resume,
-                                "Resume Program  ⌥⌘R",
-                            ),
-                            (
-                                oxide_ui::icons::run_pause().clone(),
-                                Request::Pause,
-                                "Pause Program",
-                            ),
-                            (
-                                oxide_ui::icons::run_stop().clone(),
-                                Request::Stop,
-                                "Stop  ⌘F2",
-                            ),
-                            (
-                                oxide_ui::icons::run_step_over().clone(),
-                                Request::StepOver,
-                                "Step Over  F8",
-                            ),
-                            (
-                                oxide_ui::icons::run_step_into().clone(),
-                                Request::StepInto,
-                                "Step Into  F7",
-                            ),
-                            (
-                                oxide_ui::icons::run_step_out().clone(),
-                                Request::StepOut,
-                                "Step Out  ⇧F8",
-                            ),
-                        ],
-                        hover: None,
-                        left: 0.0,
-                        requests: r.clone(),
-                    },
+                    Panel::new(Style {
+                        flex_shrink: 0.0,
+                        padding: oxide_ui::kit::taffy::Rect {
+                            left: pad(6.0),
+                            right: pad(6.0),
+                            top: pad(2.0),
+                            bottom: pad(2.0),
+                        },
+                        ..Default::default()
+                    }),
                 );
+                let rt = r.clone();
+                let toolbar = tree.add_child(
+                    bar_row,
+                    IconBar::new(
+                        toolbar_icons()
+                            .into_iter()
+                            .zip(TOOLBAR.iter().map(|(_, t)| t.to_string()))
+                            .collect(),
+                    )
+                    .groups(&TOOLBAR_GROUPS)
+                    .on_click(move |_, i| {
+                        if let Some((req, _)) = TOOLBAR.get(i) {
+                            rt.borrow_mut().push(req.clone());
+                        }
+                    }),
+                );
+                hairline(tree, col, false);
                 let debugger = tree.add_child(col, Panel::new(fill(1.0, FlexDirection::Row)));
+                // Frames, under the thread picker.
                 let left = tree.add_child(debugger, Panel::new(fill(1.0, FlexDirection::Column)));
+                let picker_row = tree.add_child(
+                    left,
+                    Panel::new(Style {
+                        flex_shrink: 0.0,
+                        flex_direction: FlexDirection::Column,
+                        padding: oxide_ui::kit::taffy::Rect {
+                            left: pad(6.0),
+                            right: pad(6.0),
+                            top: pad(4.0),
+                            bottom: pad(4.0),
+                        },
+                        ..Default::default()
+                    }),
+                );
+                let rp = r.clone();
+                let threads = tree.add_child(
+                    picker_row,
+                    PopUpButton::new(vec!["No threads".into()], 0)
+                        .on_change(move |_, i| rp.borrow_mut().push(Request::Thread(i))),
+                );
                 let (_, doc) = scroll_view(tree, left, Style::default());
                 let frames = tree.add_child(
                     doc,
@@ -885,11 +1164,38 @@ impl Debug {
                         requests: r.clone(),
                     },
                 );
+                hairline(tree, debugger, true);
+                // Variables, under the watch field.
                 let right = tree.add_child(debugger, Panel::new(fill(2.0, FlexDirection::Column)));
+                let watch_row = tree.add_child(
+                    right,
+                    Keys {
+                        enter: BoxKey::WatchEnter,
+                        escape: None,
+                        keys: keys.clone(),
+                        style: Style {
+                            flex_shrink: 0.0,
+                            flex_direction: FlexDirection::Column,
+                            padding: oxide_ui::kit::taffy::Rect {
+                                left: pad(6.0),
+                                right: pad(6.0),
+                                top: pad(4.0),
+                                bottom: pad(4.0),
+                            },
+                            ..Default::default()
+                        },
+                    },
+                );
+                let watch = tree.add_child(
+                    watch_row,
+                    TextField::new("Add a watch: an expression, then Enter"),
+                );
                 let (_, doc) = scroll_view(tree, right, Style::default());
                 let vars = tree.add_child(
                     doc,
                     Vars {
+                        tree: VarTree::Frame,
+                        watches: 0,
                         rows: Vec::new(),
                         selected: None,
                         message: "Variables appear here when the program stops".into(),
@@ -904,8 +1210,11 @@ impl Debug {
                 let bar = bar_for_content.borrow().unwrap_or(console_box);
                 *ids.borrow_mut() = Some(Ids {
                     bar,
+                    toolbar,
+                    threads,
                     frames,
                     vars,
+                    watch,
                     console: console_view,
                     debugger,
                 });
@@ -1036,9 +1345,7 @@ impl Debug {
                 };
                 s.send(cmd, protocol::thread_args(t), Pending::Other);
                 s.phase = Phase::Running;
-                s.frames.clear();
-                s.vars.clear();
-                s.changed = true;
+                s.resumed();
                 out.push(Effect::Resumed);
             }
             Request::Pause if s.phase == Phase::Running => {
@@ -1051,38 +1358,98 @@ impl Debug {
             }
             Request::Frame(i) if i < s.frames.len() => {
                 s.frame = i;
-                s.vars.clear();
-                s.changed = true;
-                let id = s.frames[i].id;
-                s.send("scopes", json!({ "frameId": id }), Pending::Scopes);
+                s.refresh_frame(&self.watches);
                 if let Some((p, l)) = s.place() {
                     out.push(Effect::Show(p, l));
                 }
             }
-            Request::Toggle(i) if i < s.vars.len() => {
-                let row = s.vars[i].clone();
+            Request::Thread(i) if s.phase == Phase::Stopped && i < s.threads.len() => {
+                let id = s.threads[i].id;
+                if s.thread != Some(id) {
+                    s.thread = Some(id);
+                    s.resumed();
+                    s.send("stackTrace", protocol::stack_trace(id), Pending::StackTrace);
+                }
+            }
+            Request::Toggle(tree, i) => {
+                let refresh = s.refresh;
+                let rows = s.rows(tree);
+                let Some(row) = rows.get(i).cloned() else {
+                    return out;
+                };
                 if row.expanded {
                     // Collapse: drop its descendants.
-                    let end = (i + 1..s.vars.len())
-                        .find(|&j| s.vars[j].depth <= row.depth)
-                        .unwrap_or(s.vars.len());
-                    s.vars.drain(i + 1..end);
-                    s.vars[i].expanded = false;
+                    let end = (i + 1..rows.len())
+                        .find(|&j| rows[j].depth <= row.depth)
+                        .unwrap_or(rows.len());
+                    rows.drain(i + 1..end);
+                    rows[i].expanded = false;
                     s.changed = true;
                 } else if row.var.variables_reference != 0 {
-                    s.vars[i].expanded = true;
+                    rows[i].expanded = true;
                     let r = row.var.variables_reference;
                     s.send(
                         "variables",
                         json!({ "variablesReference": r }),
-                        Pending::Variables(Some(r)),
+                        Pending::Variables(tree, Some(r), refresh),
                     );
                 }
             }
+            Request::AddWatch(w) => {
+                let w = w.trim().to_string();
+                if !w.is_empty() && !self.watches.contains(&w) {
+                    self.watches.push(w);
+                    if s.phase == Phase::Stopped {
+                        s.refresh_frame(&self.watches);
+                    }
+                }
+            }
+            Request::RemoveWatch(i) if i < self.watches.len() => {
+                self.watches.remove(i);
+                if s.phase == Phase::Stopped {
+                    s.refresh_frame(&self.watches);
+                }
+            }
+            Request::Evaluate(e) if s.phase == Phase::Stopped && !e.trim().is_empty() => {
+                let frame = s.frame_id();
+                s.eval = vec![VarRow::top(Variable {
+                    name: e.trim().to_string(),
+                    value: "…".into(),
+                    ty: None,
+                    variables_reference: 0,
+                })];
+                s.changed = true;
+                s.send(
+                    "evaluate",
+                    // The watch context: the value as the tree shows it (the REPL's
+                    // is lldb's console text, `(type) $0 = …`).
+                    protocol::evaluate(e.trim(), frame, protocol::EvalContext::Watch),
+                    Pending::Evaluate,
+                );
+            }
+            Request::RunToCursor => out.push(Effect::RunToCursor),
+            Request::ShowEvaluate => out.push(Effect::ShowEvaluate),
+            Request::ShowBreakpoints => out.push(Effect::ShowBreakpoints),
             _ => {}
         }
         let _ = files;
         out
+    }
+
+    /// Ask for a hovered expression's value (the editor's hover while
+    /// stopped); it shows when it comes.
+    pub fn hover(&mut self, expr: &str) {
+        if let Some(s) = &mut self.session
+            && s.phase == Phase::Stopped
+        {
+            let frame = s.frame_id();
+            s.hover.clear();
+            s.send(
+                "evaluate",
+                protocol::evaluate(expr, frame, protocol::EvalContext::Hover),
+                Pending::Hover(expr.to_string()),
+            );
+        }
     }
 
     /// Send `path`'s breakpoints again (one was added, removed or moved).
@@ -1186,6 +1553,39 @@ impl Debug {
                     command,
                 } => {
                     let what = s.pending.remove(&seq).unwrap_or(Pending::Other);
+                    // An expression that can't be evaluated says why, as
+                    // its value.
+                    if !success {
+                        let why = message.clone().unwrap_or_else(|| "can't evaluate".into());
+                        let err = |name: String| {
+                            VarRow::top(Variable {
+                                name,
+                                value: format!("error: {why}"),
+                                ty: None,
+                                variables_reference: 0,
+                            })
+                        };
+                        match what {
+                            Pending::Watch(i, r) if r == s.refresh && i < s.vars.len() => {
+                                let name = s.vars[i].var.name.clone();
+                                s.vars[i] = err(name);
+                                s.changed = true;
+                                continue;
+                            }
+                            Pending::Evaluate => {
+                                let name = s
+                                    .eval
+                                    .first()
+                                    .map(|r| r.var.name.clone())
+                                    .unwrap_or_default();
+                                s.eval = vec![err(name)];
+                                s.changed = true;
+                                continue;
+                            }
+                            Pending::Hover(_) => continue,
+                            _ => {}
+                        }
+                    }
                     if !success {
                         if !matches!(what, Pending::Other) {
                             s.say(&format!(
@@ -1214,78 +1614,76 @@ impl Debug {
                             }
                         }
                         Pending::Threads => {
+                            s.threads = protocol::threads(&body);
+                            s.changed = true;
                             if s.thread.is_none() {
-                                s.thread = protocol::threads(&body).first().map(|t| t.id);
-                            }
-                            if let Some(t) = s.thread {
-                                s.send("stackTrace", protocol::stack_trace(t), Pending::StackTrace);
+                                s.thread = s.threads.first().map(|t| t.id);
+                                if let Some(t) = s.thread {
+                                    s.send(
+                                        "stackTrace",
+                                        protocol::stack_trace(t),
+                                        Pending::StackTrace,
+                                    );
+                                }
                             }
                         }
                         Pending::StackTrace => {
                             s.frames = protocol::stack_frames(&body);
                             // The first frame with source (not a library's).
                             s.frame = s.frames.iter().position(|f| f.path.is_some()).unwrap_or(0);
-                            s.changed = true;
-                            if let Some(f) = s.frames.get(s.frame) {
-                                let id = f.id;
-                                s.send("scopes", json!({ "frameId": id }), Pending::Scopes);
-                            }
+                            s.refresh_frame(&self.watches);
                             if let Some((p, l)) = s.place() {
                                 out.push(Effect::Show(p, l));
                             }
                         }
-                        Pending::Scopes => {
+                        Pending::Scopes(r) if r == s.refresh => {
                             let scopes = protocol::scopes(&body);
-                            // Locals at the top level; other scopes as rows to
-                            // open.
+                            // Locals at the top level (after the watches);
+                            // other scopes as rows to open, last.
                             let locals = scopes
                                 .iter()
                                 .position(|sc| sc.name.to_lowercase().contains("local"))
                                 .unwrap_or(0);
-                            s.vars = scopes
-                                .iter()
-                                .enumerate()
-                                .filter(|(i, _)| *i != locals)
-                                .map(|(_, sc)| VarRow {
-                                    depth: 0,
-                                    var: Variable {
-                                        name: sc.name.clone(),
-                                        value: String::new(),
-                                        ty: None,
-                                        variables_reference: sc.variables_reference,
+                            s.vars.extend(
+                                scopes.iter().enumerate().filter(|(i, _)| *i != locals).map(
+                                    |(_, sc)| {
+                                        VarRow::top(Variable {
+                                            name: sc.name.clone(),
+                                            value: String::new(),
+                                            ty: None,
+                                            variables_reference: sc.variables_reference,
+                                        })
                                     },
-                                    expanded: false,
-                                })
-                                .collect();
+                                ),
+                            );
                             s.changed = true;
                             if let Some(sc) = scopes.get(locals) {
                                 s.send(
                                     "variables",
                                     json!({ "variablesReference": sc.variables_reference }),
-                                    Pending::Variables(None),
+                                    Pending::Variables(VarTree::Frame, None, r),
                                 );
                             }
                         }
-                        Pending::Variables(parent) => {
+                        Pending::Variables(tree, parent, r)
+                            if tree != VarTree::Frame || r == s.refresh =>
+                        {
                             let vars = protocol::variables(&body);
+                            let at = s.watch_count;
+                            let rows = s.rows(tree);
                             match parent {
                                 None => {
-                                    let rows: Vec<VarRow> = vars
-                                        .into_iter()
-                                        .map(|v| VarRow {
-                                            depth: 0,
-                                            var: v,
-                                            expanded: false,
-                                        })
-                                        .collect();
-                                    s.vars.splice(0..0, rows);
+                                    let new: Vec<VarRow> =
+                                        vars.into_iter().map(VarRow::top).collect();
+                                    let at = at.min(rows.len());
+                                    rows.splice(at..at, new);
                                 }
-                                Some(r) => {
-                                    if let Some(i) = s.vars.iter().position(|row| {
-                                        row.var.variables_reference == r && row.expanded
+                                Some(reference) => {
+                                    if let Some(i) = rows.iter().position(|row| {
+                                        row.var.variables_reference == reference && row.expanded
                                     }) {
-                                        let depth = s.vars[i].depth + 1;
-                                        let rows: Vec<VarRow> = vars
+                                        let depth = rows[i].depth + 1;
+                                        let new: Vec<VarRow> = vars
                                             .into_iter()
                                             .map(|v| VarRow {
                                                 depth,
@@ -1293,12 +1691,36 @@ impl Debug {
                                                 expanded: false,
                                             })
                                             .collect();
-                                        s.vars.splice(i + 1..i + 1, rows);
+                                        rows.splice(i + 1..i + 1, new);
                                     }
                                 }
                             }
                             s.changed = true;
                         }
+                        Pending::Watch(i, r) if r == s.refresh && i < s.watch_count => {
+                            let mut v = protocol::evaluated(&body);
+                            v.name = s.vars[i].var.name.clone();
+                            s.vars[i] = VarRow::top(v);
+                            s.changed = true;
+                        }
+                        Pending::Evaluate => {
+                            let mut v = protocol::evaluated(&body);
+                            v.name = s
+                                .eval
+                                .first()
+                                .map(|r| r.var.name.clone())
+                                .unwrap_or_default();
+                            s.eval = vec![VarRow::top(v)];
+                            s.changed = true;
+                        }
+                        Pending::Hover(expr) => {
+                            let mut v = protocol::evaluated(&body);
+                            v.name = expr;
+                            s.hover = vec![VarRow::top(v)];
+                            s.changed = true;
+                            out.push(Effect::HoverValue);
+                        }
+                        Pending::Scopes(_) | Pending::Variables(..) | Pending::Watch(..) => {}
                         Pending::Launch | Pending::ConfigurationDone | Pending::Other => {}
                     }
                 }
@@ -1318,20 +1740,17 @@ impl Debug {
                         let st = protocol::stopped(&body);
                         s.phase = Phase::Stopped;
                         s.thread = st.thread.or(s.thread);
-                        s.frames.clear();
-                        s.vars.clear();
-                        s.changed = true;
+                        s.resumed();
+                        // The threads for the picker; the stopped one's stack.
+                        s.send("threads", json!({}), Pending::Threads);
                         if let Some(t) = s.thread {
                             s.send("stackTrace", protocol::stack_trace(t), Pending::StackTrace);
-                        } else {
-                            s.send("threads", json!({}), Pending::Threads);
                         }
+                        out.push(Effect::Stopped);
                     }
                     "continued" => {
                         s.phase = Phase::Running;
-                        s.frames.clear();
-                        s.vars.clear();
-                        s.changed = true;
+                        s.resumed();
                         out.push(Effect::Resumed);
                     }
                     "output" => {
@@ -1353,9 +1772,7 @@ impl Debug {
                         s.phase = Phase::Ended;
                         s.send("disconnect", json!({}), Pending::Other);
                         s.client = None;
-                        s.frames.clear();
-                        s.vars.clear();
-                        s.changed = true;
+                        s.resumed();
                         out.push(Effect::Resumed);
                         out.push(Effect::Ended);
                     }
@@ -1420,6 +1837,70 @@ impl Debug {
                 tree.invalidate(r);
             }
         }
+        // The fields' Enter and Escape.
+        let keys: Vec<BoxKey> = self.keys.borrow_mut().drain(..).collect();
+        for k in keys {
+            match k {
+                BoxKey::WatchEnter => {
+                    let text = tree
+                        .get_mut_quiet::<TextField>(ids.watch)
+                        .map(|f| f.text().to_string())
+                        .unwrap_or_default();
+                    if !text.trim().is_empty() {
+                        self.requests.borrow_mut().push(Request::AddWatch(text));
+                        if let Some(f) = tree.get_mut::<TextField>(ids.watch) {
+                            f.set_text("");
+                        }
+                    }
+                }
+                BoxKey::EvalEnter => {
+                    if let Some(e) = &self.eval {
+                        let text = tree
+                            .get_mut_quiet::<TextField>(e.field)
+                            .map(|f| f.text().to_string())
+                            .unwrap_or_default();
+                        self.requests.borrow_mut().push(Request::Evaluate(text));
+                    }
+                }
+                BoxKey::EvalEscape => self.close_evaluate(tree),
+            }
+        }
+        if let Some(e) = &self.eval
+            && !tree.is_overlay(e.overlay)
+        {
+            self.eval = None;
+        }
+        if let Some(h) = &self.hover
+            && !tree.is_overlay(h.overlay)
+        {
+            self.hover = None;
+        }
+        // The toolbar: what applies now.
+        let phase = self.session.as_ref().map(|s| s.phase);
+        let stopped = phase == Some(Phase::Stopped);
+        let alive = phase.is_some_and(|p| p != Phase::Ended);
+        let enabled: Vec<bool> = TOOLBAR
+            .iter()
+            .map(|(r, _)| match r {
+                Request::Pause => phase == Some(Phase::Running),
+                Request::Stop => alive,
+                Request::ShowBreakpoints => true,
+                _ => stopped,
+            })
+            .collect();
+        if enabled != self.shown_tools {
+            self.shown_tools = enabled.clone();
+            if let Some(b) = tree.get_mut_quiet::<IconBar>(ids.toolbar) {
+                let rects: Vec<_> = enabled
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, on)| b.set_enabled(i, *on))
+                    .collect();
+                for r in rects {
+                    tree.invalidate(r);
+                }
+            }
+        }
         let Some(s) = &mut self.session else { return };
         if s.name != self.shown_name {
             self.shown_name = s.name.clone();
@@ -1456,10 +1937,294 @@ impl Debug {
         };
         if let Some(v) = tree.get_mut::<Vars>(ids.vars) {
             v.rows = s.vars.clone();
+            v.watches = s.watch_count;
             v.message = message.into();
             v.selected = v.selected.filter(|&i| i < v.rows.len());
         }
+        // The thread picker: the threads, the shown one chosen.
+        let names: Vec<String> = s
+            .threads
+            .iter()
+            .map(|t| {
+                if t.name.is_empty() {
+                    format!("Thread {}", t.id)
+                } else {
+                    t.name.clone()
+                }
+            })
+            .collect();
+        let at = s
+            .thread
+            .and_then(|id| s.threads.iter().position(|t| t.id == id))
+            .unwrap_or(0);
+        if let Some(p) = tree.get_mut_quiet::<PopUpButton>(ids.threads)
+            && (names != self.shown_threads || p.selected() != at)
+        {
+            self.shown_threads = names.clone();
+            if let Some(p) = tree.get_mut::<PopUpButton>(ids.threads) {
+                p.set_options(if names.is_empty() {
+                    vec!["No threads".into()]
+                } else {
+                    names
+                });
+                p.set_selected(at);
+            }
+        }
+        // The popups' trees, and their heights (up to ten rows).
+        let fit = |tree: &mut WidgetTree, vars: WidgetId, rows: &[VarRow]| {
+            if let Some(v) = tree.get_mut::<Vars>(vars) {
+                v.rows = rows.to_vec();
+                v.selected = v.selected.filter(|&i| i < v.rows.len());
+            }
+            if let Some(boxed) = tree
+                .parent(vars)
+                .and_then(|doc| tree.parent(doc))
+                .and_then(|scroll| tree.parent(scroll))
+                && let Some(p) = tree.get_mut::<Panel>(boxed)
+            {
+                p.style.size.height = Dimension::length(rows.len().clamp(1, 10) as f32 * ROW + 4.0);
+            }
+        };
+        if let Some(e) = &self.eval {
+            fit(tree, e.vars, &s.eval);
+        }
+        if let Some(h) = &self.hover {
+            fit(tree, h.vars, &s.hover);
+        }
         tree.set_needs_layout();
+    }
+
+    /// A tree in a popup: a fixed-width box with a scrolling tree.
+    fn popup_tree(
+        &self,
+        tree: &mut WidgetTree,
+        parent: WidgetId,
+        kind: VarTree,
+        width: f32,
+    ) -> WidgetId {
+        let boxed = tree.add_child(
+            parent,
+            Panel::new(Style {
+                flex_direction: FlexDirection::Column,
+                flex_shrink: 0.0,
+                size: oxide_ui::kit::taffy::Size {
+                    width: Dimension::length(width),
+                    height: Dimension::length(ROW + 4.0),
+                },
+                ..Default::default()
+            }),
+        );
+        let (_, doc) = scroll_view(tree, boxed, Style::default());
+        tree.add_child(
+            doc,
+            Vars {
+                tree: kind,
+                watches: 0,
+                rows: Vec::new(),
+                selected: None,
+                message: "…".into(),
+                requests: self.requests.clone(),
+            },
+        )
+    }
+
+    /// Evaluate Expression (⌥F8): a field (with `expr`, evaluated at once
+    /// if any) and its result as a tree, below `anchor`.
+    pub fn show_evaluate(&mut self, tree: &mut WidgetTree, anchor: Rect, expr: &str) {
+        self.close_evaluate(tree);
+        let overlay = tree.show_overlay(
+            Popup::default(),
+            anchor,
+            OverlayOptions {
+                placement: Placement::Below,
+                gap: 2.0,
+                takes_keys_first: false,
+                dismiss_on_outside_click: true,
+            },
+        );
+        let column = tree.add_child(
+            overlay,
+            Keys {
+                enter: BoxKey::EvalEnter,
+                escape: Some(BoxKey::EvalEscape),
+                keys: self.keys.clone(),
+                style: Style {
+                    flex_direction: FlexDirection::Column,
+                    gap: oxide_ui::kit::taffy::Size {
+                        width: oxide_ui::kit::taffy::LengthPercentage::length(0.0),
+                        height: oxide_ui::kit::taffy::LengthPercentage::length(6.0),
+                    },
+                    padding: oxide_ui::kit::taffy::Rect {
+                        left: oxide_ui::kit::taffy::LengthPercentage::length(6.0),
+                        right: oxide_ui::kit::taffy::LengthPercentage::length(6.0),
+                        top: oxide_ui::kit::taffy::LengthPercentage::length(6.0),
+                        bottom: oxide_ui::kit::taffy::LengthPercentage::length(6.0),
+                    },
+                    ..Default::default()
+                },
+            },
+        );
+        tree.add_child(
+            column,
+            Label::new("Evaluate Expression  (Enter: evaluate, Esc: close)")
+                .color(theme::TEXT_MUTED)
+                .size(12.0),
+        );
+        let mut field = TextField::new("An expression").width(520.0);
+        field.set_text(expr.to_string());
+        let field = tree.add_child(column, field);
+        let vars = self.popup_tree(tree, column, VarTree::Eval, 520.0);
+        let footer = tree.add_child(
+            column,
+            Panel::new(Style {
+                flex_direction: FlexDirection::Row,
+                justify_content: oxide_ui::kit::taffy::JustifyContent::FLEX_END,
+                ..Default::default()
+            }),
+        );
+        let (r, f) = (self.requests.clone(), field);
+        let text = Rc::new(RefCell::new(String::new()));
+        let t = text.clone();
+        tree.add_child(
+            footer,
+            Button::new("Add to Watches").on_click(move |cx| {
+                let s = cx
+                    .widget_mut_quiet::<TextField>(f)
+                    .map(|x| x.text().to_string())
+                    .unwrap_or_else(|| t.borrow().clone());
+                r.borrow_mut().push(Request::AddWatch(s));
+            }),
+        );
+        tree.set_focus(Some(field));
+        if let Some(s) = &mut self.session {
+            s.eval.clear();
+        }
+        if !expr.trim().is_empty() {
+            self.requests
+                .borrow_mut()
+                .push(Request::Evaluate(expr.to_string()));
+        }
+        self.eval = Some(EvalPopup {
+            overlay,
+            field,
+            vars,
+        });
+    }
+
+    pub fn close_evaluate(&mut self, tree: &mut WidgetTree) {
+        if let Some(e) = self.eval.take() {
+            tree.close_overlay(e.overlay);
+        }
+    }
+
+    /// A hovered expression's value: a tree below `anchor` (the word),
+    /// until the mouse leaves it for another word.
+    pub fn show_hover(
+        &mut self,
+        tree: &mut WidgetTree,
+        anchor: Rect,
+        editor: WidgetId,
+        word: std::ops::Range<usize>,
+    ) {
+        self.close_hover(tree);
+        let overlay = tree.show_overlay(
+            Popup::default(),
+            anchor,
+            OverlayOptions {
+                placement: Placement::Below,
+                gap: 2.0,
+                takes_keys_first: false,
+                dismiss_on_outside_click: true,
+            },
+        );
+        let vars = self.popup_tree(tree, overlay, VarTree::Hover, 460.0);
+        self.hover = Some(HoverPopup {
+            overlay,
+            vars,
+            editor,
+            word,
+        });
+        if let Some(s) = &mut self.session {
+            s.changed = true;
+        }
+    }
+
+    pub fn close_hover(&mut self, tree: &mut WidgetTree) {
+        if let Some(h) = self.hover.take() {
+            tree.close_overlay(h.overlay);
+        }
+    }
+
+    /// The hover popup's editor and word, if one shows.
+    pub fn hover_shown(&self) -> Option<(WidgetId, std::ops::Range<usize>, WidgetId)> {
+        self.hover
+            .as_ref()
+            .map(|h| (h.editor, h.word.clone(), h.overlay))
+    }
+
+    /// Values at the ends of lines while stopped in `path` (D-179), as
+    /// IntelliJ's: each local's value on the first line of the stopped
+    /// function (from its name's line down to the execution line) that
+    /// mentions it, several on a line side by side.
+    pub fn inline_values(&self, path: &Path, text: &str) -> Vec<(usize, String)> {
+        let Some(s) = &self.session else {
+            return Vec::new();
+        };
+        if s.phase != Phase::Stopped {
+            return Vec::new();
+        }
+        let Some((frame_path, line)) = s.place() else {
+            return Vec::new();
+        };
+        if frame_path != path {
+            return Vec::new();
+        }
+        let function = s
+            .frames
+            .get(s.frame)
+            .map(|f| frame_label(f).0)
+            .and_then(|l| l.split(':').next().map(str::to_string))
+            .unwrap_or_default();
+        inline_values(text, line, &function, s.locals())
+    }
+
+    /// Run to Cursor: a temporary breakpoint at `line` of `path` (unless
+    /// one is there), then on.
+    pub fn run_to(&mut self, path: &Path, line: usize) {
+        if self.breakpoints.at(path, line).is_none() {
+            self.breakpoints.add(path, line, true);
+            self.breakpoints_changed(path);
+        }
+        self.requests.borrow_mut().push(Request::Resume);
+    }
+
+    /// Stopped (anywhere): Run to Cursor's breakpoint has done its work.
+    pub fn stopped_anywhere(&mut self) {
+        for path in self.breakpoints.drop_temporary() {
+            self.breakpoints_changed(&path);
+        }
+    }
+
+    /// Changes when the inline values could: the stop, the frame, the
+    /// locals' values.
+    pub fn values_version(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        if let Some(s) = &self.session {
+            (s.refresh, s.frame).hash(&mut h);
+            for v in s.locals() {
+                (&v.name, &v.value).hash(&mut h);
+            }
+        }
+        h.finish()
+    }
+
+    /// The selected frame's place, while stopped.
+    pub fn stopped_at(&self) -> Option<(PathBuf, usize)> {
+        self.session
+            .as_ref()
+            .filter(|s| s.phase == Phase::Stopped)
+            .and_then(|s| s.place())
     }
 
     /// Ask for something as the window's buttons do (menu items, keys).
@@ -1473,9 +2238,85 @@ impl Debug {
     }
 }
 
+/// Inline values for `locals` in `text` stopped at `line` in `function`
+/// (its last name segment): searched from the function's line (the
+/// nearest one above naming it, else 200 lines up) to `line`.
+fn inline_values<'a>(
+    text: &str,
+    line: usize,
+    function: &str,
+    locals: impl Iterator<Item = &'a Variable>,
+) -> Vec<(usize, String)> {
+    let lines: Vec<&str> = text.lines().collect();
+    if line >= lines.len() {
+        return Vec::new();
+    }
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let has_word = |l: &str, w: &str| {
+        l.match_indices(w).any(|(i, _)| {
+            let before = l[..i].chars().next_back();
+            let after = l[i + w.len()..].chars().next();
+            !before.is_some_and(is_word) && !after.is_some_and(is_word)
+        })
+    };
+    let short = function.rsplit("::").next().unwrap_or(function);
+    let short = short.split(['<', '{']).next().unwrap_or(short);
+    let start = (!short.is_empty())
+        .then(|| {
+            (0..=line)
+                .rev()
+                .take(400)
+                .find(|&i| has_word(lines[i], short))
+        })
+        .flatten()
+        .unwrap_or(line.saturating_sub(200));
+    let mut by_line: std::collections::BTreeMap<usize, Vec<String>> = Default::default();
+    for v in locals {
+        if v.name.is_empty() || !v.name.chars().all(is_word) {
+            continue;
+        }
+        let Some(at) = (start..=line).find(|&i| has_word(lines[i], &v.name)) else {
+            continue;
+        };
+        let mut value: String = v.value.chars().take(60).collect();
+        if v.value.chars().count() > 60 {
+            value.push('…');
+        }
+        by_line
+            .entry(at)
+            .or_default()
+            .push(format!("{}: {value}", v.name));
+    }
+    by_line
+        .into_iter()
+        .map(|(l, vs)| (l, vs.join("   ")))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inline_values_go_where_each_local_first_shows_in_the_function() {
+        let text = "fn other() {\n    let count = 9;\n}\n\nfn adds() {\n    let tags = vec![1];\n    let count = tags.len();\n    let counted = count;\n    assert_eq!(count, 1);\n}\n";
+        let var = |name: &str, value: &str| Variable {
+            name: name.into(),
+            value: value.into(),
+            ty: None,
+            variables_reference: 0,
+        };
+        let locals = [var("tags", "size=1"), var("count", "1"), var("unset", "?")];
+        let values = inline_values(text, 8, "app::tests::adds", locals.iter());
+        assert_eq!(
+            values,
+            [(5, "tags: size=1".to_string()), (6, "count: 1".to_string())],
+            "from the function's own line, not the other one's `count`; `counted` isn't `count`"
+        );
+        let long = [var("tags", &"x".repeat(80))];
+        let v = inline_values(text, 8, "adds", long.iter());
+        assert!(v[0].1.ends_with('…') && v[0].1.chars().count() < 70);
+    }
 
     #[test]
     fn frames_show_the_function_its_line_and_file() {

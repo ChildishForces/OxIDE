@@ -430,9 +430,10 @@ impl<V: View> Host<V> {
                             cx,
                             &WindowEvent::Ime(winit::event::Ime::Commit(t.to_string())),
                         ),
-                        // `click:x,y`: a left click at logical px; `move:x,y`
-                        // moves the mouse there (hover).
-                        Some((kind @ ("click" | "move"), xy)) => {
+                        // `click:x,y`: a left click at logical px, `rclick:x,y`
+                        // a right one; `move:x,y` moves the mouse there
+                        // (hover).
+                        Some((kind @ ("click" | "rclick" | "move"), xy)) => {
                             let mut it = xy.split(',').map(|v| v.trim().parse::<f32>());
                             if let (Some(Ok(x)), Some(Ok(y))) = (it.next(), it.next()) {
                                 cx.cursor = Some((x, y));
@@ -448,7 +449,12 @@ impl<V: View> Host<V> {
                                         position: at,
                                     },
                                 );
-                                let presses = if kind == "click" { 2 } else { 0 };
+                                let presses = if kind == "move" { 0 } else { 2 };
+                                let button = if kind == "rclick" {
+                                    winit::event::MouseButton::Right
+                                } else {
+                                    winit::event::MouseButton::Left
+                                };
                                 for state in [
                                     winit::event::ElementState::Pressed,
                                     winit::event::ElementState::Released,
@@ -461,7 +467,7 @@ impl<V: View> Host<V> {
                                         &WindowEvent::MouseInput {
                                             device_id,
                                             state,
-                                            button: winit::event::MouseButton::Left,
+                                            button,
                                         },
                                     );
                                 }

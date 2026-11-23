@@ -1,0 +1,886 @@
+//! Editing breakpoints (ADR 0009, D-180), IntelliJ's: right-clicking a
+//! line number opens a small popup for its breakpoint (Enabled, Condition,
+//! Hit count, Log message instead of stopping; More… and Done); View
+//! Breakpoints (⇧⌘F8) opens a dialog listing them all (a checkbox each,
+//! Remove, Go to Source) beside the same form. Both edit a draft that's
+//! applied as it changes, as IntelliJ does.
+
+use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use oxide_render::{Color, Quad, Rect, ShapedLine};
+use oxide_ui::kit::taffy::{
+    AlignItems, Dimension, FlexDirection, JustifyContent, LengthPercentage, LengthPercentageAuto,
+    Style,
+};
+use oxide_ui::kit::view::{
+    self, AnyView, Component, Hosted, State, ViewCx, ViewExt, label, text_field, toggle,
+};
+use oxide_ui::kit::widgets::{Button, Label, Panel, Popup, scroll_view, ui_style};
+use oxide_ui::kit::{
+    AccessCx, Action, DrawCx, Event, EventCx, MeasureCx, OverlayOptions, Placement, Widget,
+    WidgetId, WidgetTree, actions,
+};
+use oxide_ui::theme;
+
+use crate::debug::{Breakpoint, Breakpoints};
+use crate::settings_dialog::{Outcome, Scrim};
+
+/// The breakpoint being edited (a copy; applied when it differs).
+#[derive(Clone, Default)]
+struct Draft(Rc<RefCell<Option<Breakpoint>>>);
+
+impl PartialEq for Draft {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+const LABEL_W: f32 = 110.0;
+const FIELD_W: f32 = 300.0;
+
+/// Enabled, Condition, Hit count, and Log message (instead of stopping).
+#[derive(Clone, PartialEq)]
+struct Form {
+    draft: Draft,
+    /// Which breakpoint (the form is rebuilt for another).
+    id: u64,
+}
+
+fn row(title: &str, control: AnyView) -> AnyView {
+    oxide_ui::hstack![label(title.to_string()).width(LABEL_W), control]
+        .spacing(10.0)
+        .alignment(view::Alignment::Center)
+        .boxed()
+}
+
+impl Component for Form {
+    fn body(&self, cx: &mut ViewCx) -> impl view::View {
+        let b = self.draft.0.borrow().clone().unwrap_or(Breakpoint {
+            id: 0,
+            path: PathBuf::new(),
+            line: 0,
+            condition: None,
+            hit: None,
+            log: None,
+            enabled: true,
+            verified: None,
+            temporary: false,
+        });
+        let enabled: State<bool> = cx.state(|| b.enabled);
+        let condition: State<String> = cx.state(|| b.condition.clone().unwrap_or_default());
+        let hit: State<String> = cx.state(|| b.hit.clone().unwrap_or_default());
+        let logs: State<bool> = cx.state(|| b.log.is_some());
+        let log: State<String> = cx.state(|| b.log.clone().unwrap_or_default());
+        // Into the draft as they change.
+        if let Some(d) = self.draft.0.borrow_mut().as_mut() {
+            let some = |s: String| (!s.trim().is_empty()).then(|| s.trim().to_string());
+            d.enabled = enabled.get();
+            d.condition = some(condition.get());
+            d.hit = some(hit.get());
+            d.log = logs.get().then(|| log.get());
+        }
+        oxide_ui::vstack![
+            toggle("Enabled", enabled),
+            row(
+                "Condition",
+                text_field("An expression, e.g. count > 3", condition)
+                    .width(FIELD_W)
+                    .boxed()
+            ),
+            row(
+                "Hit count",
+                text_field("Stop on these hits, e.g. 3 or >= 5", hit)
+                    .width(FIELD_W)
+                    .boxed()
+            ),
+            toggle("Log a message instead of stopping", logs),
+            logs.get().then(|| row(
+                "Message",
+                text_field("Text; {expressions} are evaluated", log)
+                    .width(FIELD_W)
+                    .boxed()
+            )),
+        ]
+        .spacing(10.0)
+    }
+}
+
+/// What the popup and dialog ask the workbench.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Ask {
+    /// Send this file's breakpoints again (one changed or went).
+    Changed(PathBuf),
+    /// Show this place (Go to Source).
+    GoTo(PathBuf, usize),
+}
+
+// ── The dialog's list ───────────────────────────────────────────────────
+
+const ROW: f32 = 24.0;
+const CHECK: f32 = 14.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ListEvent {
+    Select(u64),
+    Toggle(u64),
+    Open(u64),
+    Remove(u64),
+}
+
+/// The breakpoints: a checkbox, the file and line, the folder muted.
+struct List {
+    /// (id, enabled, label, detail).
+    rows: Vec<(u64, bool, String, String)>,
+    selected: Option<u64>,
+    events: Rc<RefCell<Vec<ListEvent>>>,
+    shaped: Vec<Option<(f32, ShapedLine)>>,
+}
+
+impl List {
+    fn set_rows(&mut self, rows: Vec<(u64, bool, String, String)>) {
+        self.shaped = vec![None; rows.len()];
+        self.rows = rows;
+    }
+
+    fn index(&self) -> Option<usize> {
+        self.rows.iter().position(|r| Some(r.0) == self.selected)
+    }
+}
+
+impl Widget for List {
+    fn style(&self) -> Style {
+        Style {
+            size: oxide_ui::kit::taffy::Size {
+                width: Dimension::percent(1.0),
+                height: Dimension::auto(),
+            },
+            ..Default::default()
+        }
+    }
+
+    fn measure(&mut self, _cx: &mut MeasureCx, _w: Option<f32>) -> (f32, f32) {
+        (100.0, self.rows.len().max(1) as f32 * ROW)
+    }
+
+    fn accepts_focus(&self) -> bool {
+        true
+    }
+
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        let s = cx.scale;
+        let focused = cx.is_focused();
+        if self.rows.is_empty() {
+            let l = cx.text.shape_line(
+                "No breakpoints: click a line number to add one",
+                &[],
+                theme::TEXT_MUTED,
+                &ui_style(12.0),
+                s,
+            );
+            cx.text.paint_line(cx.scene, &l, (b.x + 8.0, b.y + 6.0));
+            return;
+        }
+        for (i, (id, on, text, detail)) in self.rows.iter().enumerate() {
+            let y = b.y + i as f32 * ROW;
+            if Some(*id) == self.selected {
+                let c = if focused {
+                    theme::SELECTION
+                } else {
+                    Color::hex(0x393b40)
+                };
+                cx.scene.quad(
+                    Quad::fill(Rect::new(b.x + 4.0, y + 1.0, b.w - 8.0, ROW - 2.0), c).rounded(4.0),
+                );
+            }
+            // The checkbox.
+            let c = Rect::new(b.x + 10.0, y + (ROW - CHECK) / 2.0, CHECK, CHECK);
+            if *on {
+                cx.scene
+                    .quad(Quad::fill(c, Color::hex(0x3574f0)).rounded(3.0));
+                let tick = cx
+                    .text
+                    .shape_line("✓", &[], Color::hex(0xffffff), &ui_style(11.0), s);
+                cx.text.paint_line(
+                    cx.scene,
+                    &tick,
+                    (
+                        c.x + (CHECK - tick.width / s) / 2.0,
+                        c.y + (CHECK - tick.height / s) / 2.0,
+                    ),
+                );
+            } else {
+                cx.scene.quad(
+                    Quad::fill(c, Color::hex(0x2b2d30))
+                        .rounded(3.0)
+                        .border(1.0, Color::hex(0x6f737a)),
+                );
+            }
+            // The red dot, then the file and line, the folder muted.
+            let dot = Rect::new(c.x + CHECK + 8.0, y + (ROW - 10.0) / 2.0, 10.0, 10.0);
+            let dot_color = if *on {
+                Color::hex(0xdb5c5c)
+            } else {
+                Color::hex(0x6f737a)
+            };
+            cx.scene.quad(Quad::fill(dot, dot_color).rounded(5.0));
+            let line = match &self.shaped[i] {
+                Some((sc, l)) if *sc == s => l.clone(),
+                _ => {
+                    let full = format!("{text}  {detail}");
+                    let l = cx.text.shape_line_styled(
+                        &full,
+                        &[(
+                            text.len()..full.len(),
+                            oxide_render::SpanStyle {
+                                color: theme::TEXT_MUTED,
+                                ..Default::default()
+                            },
+                        )],
+                        theme::UI_TEXT,
+                        &ui_style(13.0),
+                        s,
+                    );
+                    self.shaped[i] = Some((s, l.clone()));
+                    l
+                }
+            };
+            cx.scene.push_clip(Rect::new(b.x, y, b.w - 6.0, ROW));
+            cx.text.paint_line(
+                cx.scene,
+                &line,
+                (dot.x + 18.0, y + (ROW - line.height / s) / 2.0),
+            );
+            cx.scene.pop_clip();
+        }
+    }
+
+    fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
+        match event {
+            Event::MouseDown {
+                pos, click_count, ..
+            } => {
+                let me = cx.id();
+                cx.focus(me);
+                let b = cx.bounds();
+                let i = ((pos.1 - b.y) / ROW).floor();
+                if i >= 0.0
+                    && let Some(&(id, ..)) = self.rows.get(i as usize)
+                {
+                    let mut e = self.events.borrow_mut();
+                    if pos.0 < b.x + 10.0 + CHECK + 4.0 {
+                        e.push(ListEvent::Toggle(id));
+                    } else if *click_count == 2 {
+                        e.push(ListEvent::Open(id));
+                    }
+                    self.selected = Some(id);
+                    e.push(ListEvent::Select(id));
+                }
+                cx.set_needs_display();
+                true
+            }
+            Event::MouseUp { .. } | Event::MouseDragged { .. } => true,
+            Event::FocusGained | Event::FocusLost => {
+                cx.set_needs_display();
+                false
+            }
+            _ => false,
+        }
+    }
+
+    fn perform(&mut self, cx: &mut EventCx, action: &Action) -> bool {
+        let n = self.rows.len();
+        if n == 0 {
+            return false;
+        }
+        let i = self.index();
+        let e = if *action == actions::MOVE_DOWN {
+            let to = i.map_or(0, |i| (i + 1).min(n - 1));
+            ListEvent::Select(self.rows[to].0)
+        } else if *action == actions::MOVE_UP {
+            let to = i.map_or(0, |i| i.saturating_sub(1));
+            ListEvent::Select(self.rows[to].0)
+        } else if *action == actions::DELETE_BACKWARD || *action == actions::DELETE_FORWARD {
+            match self.selected {
+                Some(id) => ListEvent::Remove(id),
+                None => return false,
+            }
+        } else {
+            return false;
+        };
+        if let ListEvent::Select(id) = e {
+            self.selected = Some(id);
+        }
+        self.events.borrow_mut().push(e);
+        cx.set_needs_display();
+        true
+    }
+
+    fn validate(&self, action: &Action) -> bool {
+        [
+            actions::MOVE_DOWN,
+            actions::MOVE_UP,
+            actions::DELETE_BACKWARD,
+            actions::DELETE_FORWARD,
+        ]
+        .contains(action)
+    }
+
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::List);
+        cx.node.set_label("Breakpoints");
+    }
+
+    oxide_ui::impl_as_any!();
+}
+
+/// A breakpoint's row: its file and line, the folder it's in (relative to
+/// the project).
+fn row_of(b: &Breakpoint, root: &Path) -> (u64, bool, String, String) {
+    let file = b
+        .path
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let dir = b
+        .path
+        .parent()
+        .map(|d| {
+            d.strip_prefix(root)
+                .unwrap_or(d)
+                .to_string_lossy()
+                .into_owned()
+        })
+        .unwrap_or_default();
+    (b.id, b.enabled, format!("{file}:{}", b.line + 1), dir)
+}
+
+/// The rows, by file then line.
+fn rows(list: &[Breakpoint], root: &Path) -> Vec<(u64, bool, String, String)> {
+    let mut v: Vec<&Breakpoint> = list.iter().filter(|b| !b.temporary).collect();
+    v.sort_by(|a, b| a.path.cmp(&b.path).then(a.line.cmp(&b.line)));
+    v.into_iter().map(|b| row_of(b, root)).collect()
+}
+
+// ── Popup and dialog ────────────────────────────────────────────────────
+
+struct PopupOpen {
+    overlay: WidgetId,
+    form: Hosted<Form>,
+}
+
+struct DialogOpen {
+    overlay: WidgetId,
+    list: WidgetId,
+    doc: WidgetId,
+    title: WidgetId,
+    form: Option<Hosted<Form>>,
+    shown: Option<u64>,
+    rows: Vec<(u64, bool, String, String)>,
+    outcome: Rc<Cell<Option<Outcome>>>,
+}
+
+/// The dialog's buttons.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Button_ {
+    Remove,
+    GoTo,
+    Done,
+    More,
+}
+
+#[derive(Default)]
+pub struct BreakpointsUi {
+    draft: Draft,
+    popup: Option<PopupOpen>,
+    dialog: Option<DialogOpen>,
+    events: Rc<RefCell<Vec<ListEvent>>>,
+    buttons: Rc<RefCell<Vec<Button_>>>,
+}
+
+impl BreakpointsUi {
+    /// The popup for breakpoint `id`, below `anchor` (its line).
+    pub fn show_popup(&mut self, tree: &mut WidgetTree, anchor: Rect, b: &Breakpoint) {
+        self.close_popup(tree);
+        *self.draft.0.borrow_mut() = Some(b.clone());
+        let overlay = tree.show_overlay(
+            Popup::default(),
+            anchor,
+            OverlayOptions {
+                placement: Placement::Below,
+                gap: 2.0,
+                takes_keys_first: false,
+                dismiss_on_outside_click: true,
+            },
+        );
+        let pad = LengthPercentage::length(10.0);
+        let column = tree.add_child(
+            overlay,
+            Panel::new(Style {
+                flex_direction: FlexDirection::Column,
+                gap: oxide_ui::kit::taffy::Size {
+                    width: pad,
+                    height: pad,
+                },
+                padding: oxide_ui::kit::taffy::Rect {
+                    left: pad,
+                    right: pad,
+                    top: pad,
+                    bottom: pad,
+                },
+                ..Default::default()
+            }),
+        );
+        let file = b
+            .path
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        tree.add_child(
+            column,
+            Label::new(format!("Line {} in {file}", b.line + 1))
+                .color(theme::UI_TEXT)
+                .text_style(oxide_render::TextStyle {
+                    weight: 600.0,
+                    ..ui_style(13.0)
+                }),
+        );
+        let host = tree.add_child(column, Panel::new(Style::default()));
+        let form = view::host(
+            tree,
+            host,
+            Form {
+                draft: self.draft.clone(),
+                id: b.id,
+            },
+        );
+        let footer = tree.add_child(
+            column,
+            Panel::new(Style {
+                flex_direction: FlexDirection::Row,
+                justify_content: JustifyContent::SPACE_BETWEEN,
+                align_items: AlignItems::CENTER,
+                ..Default::default()
+            }),
+        );
+        let (m, d) = (self.buttons.clone(), self.buttons.clone());
+        tree.add_child(
+            footer,
+            Button::new("More (⇧⌘F8)").on_click(move |_| m.borrow_mut().push(Button_::More)),
+        );
+        tree.add_child(
+            footer,
+            Button::new("Done")
+                .default_button()
+                .on_click(move |_| d.borrow_mut().push(Button_::Done)),
+        );
+        self.popup = Some(PopupOpen { overlay, form });
+    }
+
+    fn close_popup(&mut self, tree: &mut WidgetTree) {
+        if let Some(p) = self.popup.take() {
+            p.form.remove(tree);
+            tree.close_overlay(p.overlay);
+        }
+    }
+
+    /// View Breakpoints (⇧⌘F8): every breakpoint, `selected` first shown.
+    pub fn show_dialog(&mut self, tree: &mut WidgetTree, selected: Option<u64>) {
+        self.close_popup(tree);
+        self.close_dialog(tree);
+        let outcome: Rc<Cell<Option<Outcome>>> = Rc::default();
+        let overlay = tree.show_overlay(
+            Scrim {
+                outcome: outcome.clone(),
+                label: "Breakpoints",
+            },
+            Rect::default(),
+            OverlayOptions {
+                placement: Placement::Fill,
+                gap: 0.0,
+                takes_keys_first: false,
+                dismiss_on_outside_click: false,
+            },
+        );
+        let boxed = tree.add_child(overlay, Popup { padding: 0.0 });
+        let frame = tree.add_child(
+            boxed,
+            Panel::new(Style {
+                flex_direction: FlexDirection::Column,
+                size: oxide_ui::kit::taffy::Size {
+                    width: Dimension::length(820.0),
+                    height: Dimension::length(480.0),
+                },
+                ..Default::default()
+            }),
+        );
+        let fill = |dir: FlexDirection| Style {
+            flex_direction: dir,
+            flex_grow: 1.0,
+            min_size: oxide_ui::kit::taffy::Size {
+                width: LengthPercentageAuto::length(0.0),
+                height: LengthPercentageAuto::length(0.0),
+            },
+            ..Default::default()
+        };
+        let hairline = |tree: &mut WidgetTree, parent: WidgetId, vertical: bool| {
+            let (w, h) = if vertical {
+                (Dimension::length(1.0), Dimension::percent(1.0))
+            } else {
+                (Dimension::percent(1.0), Dimension::length(1.0))
+            };
+            tree.add_child(
+                parent,
+                Panel::new(Style {
+                    flex_shrink: 0.0,
+                    size: oxide_ui::kit::taffy::Size {
+                        width: w,
+                        height: h,
+                    },
+                    ..Default::default()
+                })
+                .background(Color::hex(0x393b40)),
+            );
+        };
+        let title_row = tree.add_child(
+            frame,
+            Panel::new(Style {
+                flex_shrink: 0.0,
+                justify_content: JustifyContent::CENTER,
+                align_items: AlignItems::CENTER,
+                size: oxide_ui::kit::taffy::Size {
+                    width: Dimension::percent(1.0),
+                    height: Dimension::length(36.0),
+                },
+                ..Default::default()
+            }),
+        );
+        tree.add_child(
+            title_row,
+            Label::new("Breakpoints")
+                .color(theme::UI_TEXT)
+                .text_style(oxide_render::TextStyle {
+                    weight: 600.0,
+                    ..ui_style(13.0)
+                }),
+        );
+        hairline(tree, frame, false);
+        let body = tree.add_child(frame, Panel::new(fill(FlexDirection::Row)));
+        let left = tree.add_child(
+            body,
+            Panel::new(Style {
+                flex_direction: FlexDirection::Column,
+                flex_shrink: 0.0,
+                size: oxide_ui::kit::taffy::Size {
+                    width: Dimension::length(320.0),
+                    height: Dimension::percent(1.0),
+                },
+                padding: oxide_ui::kit::taffy::Rect {
+                    left: LengthPercentage::length(4.0),
+                    right: LengthPercentage::length(4.0),
+                    top: LengthPercentage::length(6.0),
+                    bottom: LengthPercentage::length(6.0),
+                },
+                ..Default::default()
+            }),
+        );
+        let (_, list_doc) = scroll_view(tree, left, fill(FlexDirection::Column));
+        let list = tree.add_child(
+            list_doc,
+            List {
+                rows: Vec::new(),
+                selected,
+                events: self.events.clone(),
+                shaped: Vec::new(),
+            },
+        );
+        hairline(tree, body, true);
+        let right = tree.add_child(
+            body,
+            Panel::new(Style {
+                padding: oxide_ui::kit::taffy::Rect {
+                    left: LengthPercentage::length(20.0),
+                    right: LengthPercentage::length(20.0),
+                    top: LengthPercentage::length(16.0),
+                    bottom: LengthPercentage::length(16.0),
+                },
+                gap: oxide_ui::kit::taffy::Size {
+                    width: LengthPercentage::length(0.0),
+                    height: LengthPercentage::length(14.0),
+                },
+                ..fill(FlexDirection::Column)
+            }),
+        );
+        let title = tree.add_child(
+            right,
+            Label::new("")
+                .color(theme::UI_TEXT)
+                .text_style(oxide_render::TextStyle {
+                    weight: 600.0,
+                    ..ui_style(13.0)
+                }),
+        );
+        let doc = tree.add_child(right, Panel::new(Style::default()));
+        hairline(tree, frame, false);
+        let pad = LengthPercentage::length(12.0);
+        let footer = tree.add_child(
+            frame,
+            Panel::new(Style {
+                flex_direction: FlexDirection::Row,
+                flex_shrink: 0.0,
+                align_items: AlignItems::CENTER,
+                gap: oxide_ui::kit::taffy::Size {
+                    width: LengthPercentage::length(8.0),
+                    height: pad,
+                },
+                padding: oxide_ui::kit::taffy::Rect {
+                    left: pad,
+                    right: pad,
+                    top: pad,
+                    bottom: pad,
+                },
+                ..Default::default()
+            }),
+        );
+        for (title, which) in [("Remove", Button_::Remove), ("Go to Source", Button_::GoTo)] {
+            let b = self.buttons.clone();
+            tree.add_child(
+                footer,
+                Button::new(title).on_click(move |_| b.borrow_mut().push(which)),
+            );
+        }
+        tree.add_child(
+            footer,
+            Panel::new(Style {
+                flex_grow: 1.0,
+                ..Default::default()
+            }),
+        );
+        let b = self.buttons.clone();
+        tree.add_child(
+            footer,
+            Button::new("Done")
+                .default_button()
+                .on_click(move |_| b.borrow_mut().push(Button_::Done)),
+        );
+        tree.set_focus(Some(list));
+        self.dialog = Some(DialogOpen {
+            overlay,
+            list,
+            doc,
+            title,
+            form: None,
+            shown: None,
+            rows: Vec::new(),
+            outcome,
+        });
+    }
+
+    fn close_dialog(&mut self, tree: &mut WidgetTree) {
+        if let Some(d) = self.dialog.take() {
+            if let Some(f) = d.form {
+                f.remove(tree);
+            }
+            tree.close_overlay(d.overlay);
+        }
+    }
+
+    #[cfg(test)]
+    fn is_open(&self) -> bool {
+        self.popup.is_some() || self.dialog.is_some()
+    }
+
+    /// Each frame: apply the draft, the list's and buttons' requests, keep
+    /// the dialog's list and form current. Returns what the workbench
+    /// should do.
+    pub fn poll(&mut self, tree: &mut WidgetTree, bps: &mut Breakpoints, root: &Path) -> Vec<Ask> {
+        let mut out = Vec::new();
+        if let Some(p) = &self.popup
+            && !tree.is_overlay(p.overlay)
+        {
+            let p = self.popup.take().expect("open");
+            p.form.remove(tree);
+        }
+        // The draft, applied as it changes.
+        if let Some(d) = self.draft.0.borrow().clone()
+            && let Some(b) = bps.get_mut(d.id)
+            && (b.enabled, &b.condition, &b.hit, &b.log)
+                != (d.enabled, &d.condition, &d.hit, &d.log)
+        {
+            b.enabled = d.enabled;
+            b.condition = d.condition.clone();
+            b.hit = d.hit.clone();
+            b.log = d.log.clone();
+            // The adapter re-checks it.
+            b.verified = None;
+            out.push(Ask::Changed(b.path.clone()));
+        }
+        let selected = self
+            .dialog
+            .as_ref()
+            .and_then(|d| tree.get_mut_quiet::<List>(d.list).and_then(|l| l.selected));
+        let buttons: Vec<Button_> = self.buttons.borrow_mut().drain(..).collect();
+        let events: Vec<ListEvent> = self.events.borrow_mut().drain(..).collect();
+        let mut remove = Vec::new();
+        let mut goto = None;
+        for b in buttons {
+            match b {
+                Button_::Done => {
+                    self.close_popup(tree);
+                    self.close_dialog(tree);
+                }
+                Button_::More => {
+                    let id = self.draft.0.borrow().as_ref().map(|d| d.id);
+                    self.show_dialog(tree, id);
+                }
+                Button_::Remove => remove.extend(selected),
+                Button_::GoTo => goto = selected,
+            }
+        }
+        for e in events {
+            match e {
+                ListEvent::Toggle(id) => {
+                    if let Some(b) = bps.get_mut(id) {
+                        b.enabled = !b.enabled;
+                        b.verified = None;
+                        out.push(Ask::Changed(b.path.clone()));
+                        // The form shows it too.
+                        if let Some(d) = self.draft.0.borrow_mut().as_mut()
+                            && d.id == id
+                        {
+                            d.enabled = b.enabled;
+                        }
+                        if let Some(d) = &mut self.dialog {
+                            d.shown = None;
+                        }
+                    }
+                }
+                ListEvent::Remove(id) => remove.push(id),
+                ListEvent::Open(id) => goto = Some(id),
+                ListEvent::Select(_) => {}
+            }
+        }
+        for id in remove {
+            if let Some(i) = bps.list.iter().position(|b| b.id == id) {
+                let b = bps.list.remove(i);
+                out.push(Ask::Changed(b.path));
+            }
+        }
+        if let Some(b) = goto.and_then(|id| bps.list.iter().find(|b| b.id == id)) {
+            out.push(Ask::GoTo(b.path.clone(), b.line));
+            self.close_dialog(tree);
+        }
+        // Escape or Enter in the dialog: done.
+        if let Some(d) = &self.dialog
+            && d.outcome.take().is_some()
+        {
+            self.close_dialog(tree);
+        }
+        if let Some(d) = &mut self.dialog {
+            let now = rows(&bps.list, root);
+            if now != d.rows {
+                d.rows = now.clone();
+                if let Some(l) = tree.get_mut::<List>(d.list) {
+                    if l.selected.is_none_or(|s| !now.iter().any(|r| r.0 == s)) {
+                        l.selected = now.first().map(|r| r.0);
+                    }
+                    l.set_rows(now);
+                }
+                tree.set_needs_layout();
+            }
+            let selected = tree.get_mut_quiet::<List>(d.list).and_then(|l| l.selected);
+            if selected != d.shown {
+                d.shown = selected;
+                if let Some(f) = d.form.take() {
+                    f.remove(tree);
+                }
+                let b = selected.and_then(|id| bps.list.iter().find(|b| b.id == id));
+                let heading = b.map_or_else(
+                    || "No breakpoint selected".to_string(),
+                    |b| {
+                        let r = row_of(b, root);
+                        format!("{}  {}", r.2, r.3)
+                    },
+                );
+                if let Some(l) = tree.get_mut::<Label>(d.title) {
+                    l.set_text(heading);
+                }
+                *self.draft.0.borrow_mut() = b.cloned();
+                if let Some(b) = b {
+                    d.form = Some(view::host(
+                        tree,
+                        d.doc,
+                        Form {
+                            draft: self.draft.clone(),
+                            id: b.id,
+                        },
+                    ));
+                }
+                tree.set_needs_layout();
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_popups_form_edits_the_breakpoint_and_the_dialog_lists_toggles_and_removes() {
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Panel::new(Style::default()));
+        tree.set_root(root);
+        let mut text = oxide_render::TextSystem::new();
+        let dir = Path::new("/p");
+        let mut bps = Breakpoints::default();
+        let a = bps.add(&dir.join("src/b.rs"), 9, false);
+        let b = bps.add(&dir.join("src/a.rs"), 4, false);
+        bps.add(&dir.join("src/a.rs"), 6, true);
+        let mut ui = BreakpointsUi::default();
+        let bp = bps.list[0].clone();
+        ui.show_popup(&mut tree, Rect::new(10.0, 10.0, 10.0, 10.0), &bp);
+        tree.layout((1200.0, 800.0), 1.0, &mut text);
+        view::flush(&mut tree);
+        assert!(
+            ui.poll(&mut tree, &mut bps, dir).is_empty(),
+            "nothing changed yet"
+        );
+        // An edit in the form's draft is applied and resent.
+        if let Some(d) = ui.draft.0.borrow_mut().as_mut() {
+            d.condition = Some("count > 3".into());
+        }
+        assert_eq!(
+            ui.poll(&mut tree, &mut bps, dir),
+            [Ask::Changed(dir.join("src/b.rs"))]
+        );
+        assert_eq!(
+            bps.get_mut(a).unwrap().condition.as_deref(),
+            Some("count > 3")
+        );
+        // More: the dialog, by file then line, temporary ones left out.
+        ui.buttons.borrow_mut().push(Button_::More);
+        ui.poll(&mut tree, &mut bps, dir);
+        let d = ui.dialog.as_ref().unwrap();
+        let labels: Vec<&str> = d.rows.iter().map(|r| r.2.as_str()).collect();
+        assert_eq!(labels, ["a.rs:5", "b.rs:10"]);
+        assert!(ui.popup.is_none(), "the popup gave way");
+        // Its checkbox disables; Remove removes.
+        ui.events.borrow_mut().push(ListEvent::Toggle(b));
+        assert_eq!(
+            ui.poll(&mut tree, &mut bps, dir),
+            [Ask::Changed(dir.join("src/a.rs"))]
+        );
+        assert!(!bps.get_mut(b).unwrap().enabled);
+        ui.events.borrow_mut().push(ListEvent::Remove(b));
+        ui.poll(&mut tree, &mut bps, dir);
+        assert!(bps.get_mut(b).is_none());
+        ui.events.borrow_mut().push(ListEvent::Open(a));
+        assert_eq!(
+            ui.poll(&mut tree, &mut bps, dir),
+            [Ask::GoTo(dir.join("src/b.rs"), 9)]
+        );
+        assert!(!ui.is_open(), "Go to Source closes it");
+    }
+}
