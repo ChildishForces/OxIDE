@@ -1246,6 +1246,22 @@ impl Workbench {
             theme::set_compact(compact);
             self.apply_density(tree);
         }
+        // Indent guides in tool windows' trees (D-229).
+        let guides = self.settings.bool("appearance.tree_indent_guides");
+        let bodies: Vec<WidgetId> = self
+            .areas
+            .iter()
+            .flat_map(|a| a.windows.iter().map(|w| w.1))
+            .flat_map(|content| tree.children(content).to_vec())
+            .collect();
+        for body in bodies {
+            if let Some(view) = tree.get_mut_quiet::<oxide_ui::tree::TreeView>(body)
+                && view.set_indent_guides(guides)
+            {
+                let f = tree.frame(body);
+                tree.invalidate(f);
+            }
+        }
         // Tool windows' edges: blurred, or a hairline (D-227).
         let blur = self.settings.bool("appearance.blur_panel_edges");
         if blur != self.panel_edges_blur {

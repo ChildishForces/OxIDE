@@ -2629,6 +2629,27 @@ mod verify {
                 Box::new(move |t: &mut WidgetTree| scroll_project(t, 0.0, dy)),
             ));
         }
+        // Indent guides (D-229): on, then scrolled a pixel and sideways.
+        steps.push((
+            "project: indent guides on",
+            Box::new(move |t: &mut WidgetTree| {
+                let v = t
+                    .get_mut_quiet::<oxide_ui::tree::TreeView>(project)
+                    .unwrap();
+                v.set_indent_guides(true);
+                let f = t.frame(project);
+                t.invalidate(f);
+            }),
+        ));
+        for (name, dx, dy) in [
+            ("project: guides: 1 px down", 0.0, 1.0),
+            ("project: guides: 5 px sideways", 5.0, 0.0),
+        ] {
+            steps.push((
+                name,
+                Box::new(move |t: &mut WidgetTree| scroll_project(t, dx, dy)),
+            ));
+        }
         steps.push((
             "project: Up to the header",
             Box::new(move |t: &mut WidgetTree| {

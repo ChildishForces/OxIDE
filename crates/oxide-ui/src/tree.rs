@@ -287,7 +287,12 @@ pub struct TreeView {
     /// The header over the inset is opaque (D-227): a hairline under it
     /// while the rows are scrolled, and blits leave the inset alone.
     hairline: bool,
+    /// Vertical lines down each level of the hierarchy (D-229).
+    indent_guides: bool,
 }
+
+/// Indent guides (D-229): faint, a little above the panel.
+const INDENT_GUIDE: oxide_render::Color = oxide_render::Color::hex(0x313337);
 
 /// A tree's foot blur: its height and look.
 #[derive(Clone, Copy, Debug)]
@@ -364,6 +369,7 @@ impl TreeView {
             inset_bottom: 0.0,
             foot: None,
             hairline: false,
+            indent_guides: false,
         };
         view.root_path = shown_path(&view.tree.root);
         view.rows = view.visible_descendants(0);
@@ -626,6 +632,15 @@ impl TreeView {
     /// An opaque header over the inset instead of a blurred one (D-227):
     /// a hairline (`theme::SHELL`, as the editor's gutter's) under it while the rows are scrolled
     /// down, and scrolls leave the inset and the hairline's row alone.
+    /// Draw indent guides (D-229): a vertical line under each expanded
+    /// node's chevron, down through its children. Returns whether it
+    /// changed (the caller repaints).
+    pub fn set_indent_guides(&mut self, on: bool) -> bool {
+        let changed = self.indent_guides != on;
+        self.indent_guides = on;
+        changed
+    }
+
     pub fn set_top_hairline(&mut self, on: bool) {
         self.hairline = on;
     }
@@ -1177,6 +1192,18 @@ impl Widget for TreeView {
             let id = self.rows[row];
             let node = &self.tree.nodes[id as usize];
             let y = top + row as f32 * row_height() - self.scroll;
+            // Indent guides (D-229): one per ancestor, through the row,
+            // under the chevron that opened it; under the selection.
+            if self.indent_guides {
+                for level in 0..node.depth {
+                    let gx = bounds.x + LEFT + level as f32 * INDENT + ICON / 2.0 - self.scroll_x;
+                    let gx = (gx * s).round() / s;
+                    cx.scene.quad(Quad::fill(
+                        Rect::new(gx, y, 1.0, row_height()),
+                        INDENT_GUIDE,
+                    ));
+                }
+            }
             if row == self.selected {
                 let color = if focused {
                     SELECTION_FOCUSED
@@ -1742,6 +1769,43 @@ mod tests {
         frame(&mut tree, 50.0);
         frame(&mut tree, 1000.0);
         assert_eq!(tree.get_mut_quiet::<TreeView>(id).unwrap().scroll_x, 0.0);
+    }
+
+    /// Indent guides (D-229): off by default; switching reports a change
+    /// once; a row draws one line per ancestor.
+    #[test]
+    fn indent_guides_draw_a_line_per_ancestor() {
+        let mut v = sample();
+        v.set_expanded(1, true);
+        v.set_expanded(4, true);
+        assert!(!v.indent_guides);
+        assert!(v.set_indent_guides(true));
+        assert!(!v.set_indent_guides(true), "no change the second time");
+        let mut tree = crate::kit::WidgetTree::new();
+        let id = tree.add(v);
+        tree.set_root(id);
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((300.0, 400.0), 1.0, &mut text);
+        let count = |tree: &mut crate::kit::WidgetTree, text: &mut oxide_render::TextSystem| {
+            let mut scene = oxide_render::Scene::new(1.0);
+            tree.invalidate_all();
+            tree.paint(&mut scene, text);
+            scene.quad_count()
+        };
+        let with = count(&mut tree, &mut text);
+        tree.get_mut_quiet::<TreeView>(id)
+            .unwrap()
+            .set_indent_guides(false);
+        let without = count(&mut tree, &mut text);
+        // Depths of the seven rows: 0, 1, 2, 2, 1, 2, 1 → 9 lines.
+        let depths: usize = {
+            let v = tree.get_mut_quiet::<TreeView>(id).unwrap();
+            v.rows
+                .iter()
+                .map(|&r| v.tree.nodes[r as usize].depth as usize)
+                .sum()
+        };
+        assert_eq!(with - without, depths);
     }
 
     #[test]

@@ -501,6 +501,13 @@ pub fn platform() -> Vec<SettingDef> {
         )
         .help("Content scrolls under a blurred title, and blurs at the bottom while there's more below. Off: a hairline under the title once scrolled."),
         SettingDef::bool(
+            "appearance.tree_indent_guides",
+            "Show indent guides in trees",
+            "Appearance & Behavior/Appearance",
+            false,
+        )
+        .help("A faint vertical line down each level of the Project, Structure and other tool window trees."),
+        SettingDef::bool(
             "appearance.scrollbars",
             "Show scrollbars",
             "Appearance & Behavior/Appearance",

@@ -2823,6 +2823,11 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **What (Chris):** "Can we have the hairline be much more faint please. Same colour as the gutter divider in editor." The tree's hairline under an opaque header (D-227) is now `theme::SHELL` (#26282b), the editor's gutter hairline (D-163), instead of `theme::BORDER` (#515658).
 - **Verified:** a snapshot of the Project tree scrolled; fmt, clippy, all tests, the three verifiers.
 
+### D-229 · Indent guides in trees, as a setting (user)
+- **What (Chris):** "For tree views can we also get an option in settings to enable indent (vertical) lines." Settings ▸ Appearance ▸ "Show indent guides in trees" (`appearance.tree_indent_guides`), off by default (IntelliJ's trees have none by default), applied live to every tool window's `TreeView` (Project, Structure).
+- **How:** `TreeView::set_indent_guides`: each row draws a 1 px line per ancestor, centred under that ancestor's chevron (whole device px), so the lines run down through each level's children. Drawn before the selection highlight, so it covers them; they scroll with the rows (sideways too), so blits carry them correctly. Colour `#313337`, a little above the panel's `#1b1c1e`, as faint as the hairlines (D-228). The File Structure popup's tree doesn't take the setting yet.
+- **Verified:** a tree test (off by default; a change reported once; one line per ancestor: 9 for the sample's rows); editor-spike steps (guides on, 1 px down, 5 px sideways), 0 differing pixels; a snapshot of the Project tree expanded with them on (from a settings file in a temporary state folder); fmt, clippy, all tests, the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
