@@ -621,7 +621,7 @@ impl TerminalView {
         (0..grid.columns())
             .map(|c| {
                 let cell = &grid[line][Column(c)];
-                if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                if cell.flags.contains(Flags::WIDE_CHAR_SPACER) || cell.c == '\t' {
                     ' '
                 } else {
                     cell.c
@@ -902,7 +902,9 @@ impl Widget for TerminalView {
             if selection.is_some_and(|r| r.contains(cell.point)) {
                 bg = Some(theme::SELECTION);
             }
-            let c = if cell.flags.contains(Flags::HIDDEN) {
+            // A tab's first cell holds `\t` (so copying keeps the tab,
+            // alacritty's way): it draws as space, not a missing glyph.
+            let c = if cell.flags.contains(Flags::HIDDEN) || cell.c == '\t' {
                 ' '
             } else {
                 cell.c
@@ -1512,6 +1514,36 @@ mod tests {
     /// A run configuration's command (D-142): it runs, exits with its code,
     /// and a notice can be printed after it.
     #[cfg(unix)]
+    /// `git status` indents with tabs: alacritty keeps a `\t` in the tab's
+    /// first cell, which once drew as a missing glyph (D-186).
+    #[test]
+    fn a_tab_reads_and_draws_as_spaces() {
+        let mut s = Session::spawn_program(
+            &std::env::temp_dir(),
+            "/bin/sh",
+            &["-c".into(), "printf 'a\\tb\\n'".into()],
+            &[],
+            "test",
+            None,
+            Arc::new(|| {}),
+        )
+        .expect("spawn");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !s.exited && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            s.drain();
+        }
+        let raw: String = {
+            let term = s.term.lock();
+            let row = &term.grid()[Line(0)];
+            (0..9).map(|c| row[Column(c)].c).collect()
+        };
+        assert_eq!(raw, "a\t      b", "the grid keeps the tab for copying");
+        let view = TerminalView::new(s);
+        let row: String = view.row_chars(0).into_iter().take(9).collect();
+        assert_eq!(row, "a       b", "what's drawn and linked: spaces");
+    }
+
     #[test]
     fn a_program_runs_and_reports_its_exit_code() {
         let mut s = Session::spawn_program(

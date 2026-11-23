@@ -2295,6 +2295,11 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Verified:** unit tests (the tree built from events, statuses rolled up, failures opening their way, unfinished tests terminated, the summary's wording, hidden passed and ignored rows, collapse all; libtest JSON and plain lines read into events, non-test lines left as output; Cargo test runs given the JSON flags and `RUSTC_BOOTSTRAP`, a plain run not; the values for just some tests; a ▶'s test name from its module path); all tests, clippy and the three verifiers; `cargo test` on this machine's stable 1.98 printing the JSON events with the flags; headless runs on a fixture copy with a passing, a printing, a failing and an ignored test: the tree and status ("Tests failed: 1, passed: 2 of 4 tests"), the red strip, the failing test's own output with its `src/models.rs:59:9` link, the gutter's tick and cross (the ignored test's plain ▶), Rerun Failed Tests running just `counts_wrong` in the same tab, the right-click menu, Go to Source, and Debug from the menu stopping at a breakpoint in the failing test.
 - **Not checked by eye:** the spinner while a test runs (the fixture's tests finish within a frame). Times show as "0 ms" for tests that take microseconds, as IntelliJ shows them.
 
+### D-186 · Terminal: tabs drew as missing glyphs; a hairline under its header (user)
+- **The bug (Chris):** `git status` in the Terminal showed a box (a missing glyph) before each tab-indented file. alacritty_terminal keeps a `\t` in a tab's first cell, so copying the text keeps the tab; the view drew that character. It now draws (and reads, for links) as a space, and the grid still holds the tab for copying.
+- **The header (Chris):** a hairline under the Terminal window's title row, as the Run window has (D-177).
+- **Verified:** a unit test (a printed tab stays `\t` in the grid and reads as spaces in the view); all tests, clippy and the three verifiers; a headless run of `git status` in the Terminal on a fixture copy (its tab-indented lines blank before the path, the hairline under the header).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

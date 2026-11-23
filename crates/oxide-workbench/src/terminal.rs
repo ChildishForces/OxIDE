@@ -167,19 +167,48 @@ impl Terminal {
             })),
             content: Box::new(move |tree: &mut WidgetTree, wb| {
                 *handle.borrow_mut() = Some(wb.clone());
-                let deck = tree.add(Panel::new(Style {
+                // A hairline under the title, as the Run window's (D-186).
+                let column = tree.add(Panel::new(Style {
                     flex_direction: FlexDirection::Column,
                     flex_grow: 1.0,
                     min_size: oxide_ui::kit::taffy::Size {
                         width: LengthPercentageAuto::length(0.0),
                         height: LengthPercentageAuto::length(0.0),
                     },
+                    size: oxide_ui::kit::taffy::Size {
+                        width: oxide_ui::kit::taffy::Dimension::percent(1.0),
+                        height: oxide_ui::kit::taffy::Dimension::auto(),
+                    },
                     ..Default::default()
                 }));
+                tree.add_child(
+                    column,
+                    Panel::new(Style {
+                        flex_shrink: 0.0,
+                        size: oxide_ui::kit::taffy::Size {
+                            width: oxide_ui::kit::taffy::Dimension::percent(1.0),
+                            height: oxide_ui::kit::taffy::Dimension::length(1.0),
+                        },
+                        ..Default::default()
+                    })
+                    .background(oxide_ui::theme::SHELL),
+                );
+                let deck = tree.add_child(
+                    column,
+                    Panel::new(Style {
+                        flex_direction: FlexDirection::Column,
+                        flex_grow: 1.0,
+                        min_size: oxide_ui::kit::taffy::Size {
+                            width: LengthPercentageAuto::length(0.0),
+                            height: LengthPercentageAuto::length(0.0),
+                        },
+                        ..Default::default()
+                    }),
+                );
                 if let Some(bar) = bar_for_content.get() {
                     ids.set(Some((bar, deck)));
                 }
-                deck
+                column
             }),
         }
     }
