@@ -102,6 +102,7 @@ impl LanguageProfile for RustProfile {
                 },
             ],
             tool_windows: vec![ToolWindow {
+                controls: oxide_workbench::Controls::default(),
                 id: "cargo".into(),
                 title: "Cargo".into(),
                 anchor: Anchor::Right,

@@ -132,6 +132,21 @@ impl FileTree {
         })
     }
 
+    /// The node at `path` (absolute, under the root), if the tree has it
+    /// (D-241: Select Opened File).
+    pub fn find(&self, path: &Path) -> Option<u32> {
+        let rel = path.strip_prefix(&self.root).ok()?;
+        let mut id = 0u32;
+        for part in rel.components() {
+            let name = part.as_os_str().to_string_lossy();
+            id = *self.nodes[id as usize]
+                .children
+                .iter()
+                .find(|&&c| *self.nodes[c as usize].name == *name)?;
+        }
+        Some(id)
+    }
+
     /// Path of `id` relative to the root, `/`-separated.
     pub fn path(&self, mut id: u32) -> String {
         let mut parts = Vec::new();
@@ -2071,6 +2086,19 @@ mod tests {
                 .expansion(at)
                 .is_none()
         );
+    }
+
+    /// A node by its path (D-241: Select Opened File).
+    #[test]
+    fn a_node_is_found_by_its_path() {
+        let v = sample();
+        let t = &v.tree;
+        for id in 1..t.nodes.len() as u32 {
+            let path = t.root.join(t.path(id));
+            assert_eq!(t.find(&path), Some(id), "{path:?}");
+        }
+        assert_eq!(t.find(&t.root.join("nope")), None);
+        assert_eq!(t.find(Path::new("/elsewhere/x")), None);
     }
 
     #[test]

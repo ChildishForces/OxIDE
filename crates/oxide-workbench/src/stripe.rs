@@ -37,6 +37,11 @@ impl StripeButton {
     }
 
     /// In the right stripe.
+    /// On the right stripe or not (moved there, D-241); repaint after.
+    pub fn set_right(&mut self, right: bool) {
+        self.right = right;
+    }
+
     pub fn right(mut self, right: bool) -> Self {
         self.right = right;
         self

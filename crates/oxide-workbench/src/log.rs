@@ -607,6 +607,7 @@ impl Log {
     pub fn tool_window(&self, root: PathBuf, icon_for: Rc<dyn Fn(&str) -> Icon>) -> ToolWindow {
         let (requests, ids) = (self.requests.clone(), self.ids.clone());
         ToolWindow {
+            controls: crate::Controls::default(),
             id: "git".into(),
             title: "Git".into(),
             anchor: Anchor::Bottom,

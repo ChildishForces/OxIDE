@@ -1127,6 +1127,7 @@ impl Debug {
         let (empty_cell, empty_links) = (self.empty.clone(), self.empty_links.clone());
         let tab_for_bar = tab.clone();
         ToolWindow {
+            controls: crate::Controls::default(),
             id: "debug".into(),
             title: "Debug".into(),
             anchor: Anchor::Bottom,

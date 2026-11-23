@@ -123,6 +123,7 @@ impl Terminal {
         let handle = self.handle.clone();
         let bar_for_content = bar_cell.clone();
         ToolWindow {
+            controls: crate::Controls::default(),
             id: "terminal".into(),
             title: "Terminal".into(),
             anchor: Anchor::Bottom,

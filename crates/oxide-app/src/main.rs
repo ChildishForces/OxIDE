@@ -40,6 +40,28 @@ fn project_tool_window(
     icons: Vec<language::FileIcon>,
 ) -> ToolWindow {
     ToolWindow {
+        // IntelliJ's Project header (D-241): Select Opened File, Expand
+        // All, Collapse All, then Options and Hide.
+        controls: oxide_workbench::Controls {
+            custom: vec![
+                oxide_workbench::ToolControl {
+                    icon: oxide_ui::icons::locate().clone(),
+                    title: "Select Opened File".into(),
+                    action: oxide_workbench::workbench_actions::SELECT_OPENED_FILE,
+                },
+                oxide_workbench::ToolControl {
+                    icon: oxide_ui::icons::general_expand_all().clone(),
+                    title: "Expand All  ⌘=".into(),
+                    action: oxide_ui::kit::actions::EXPAND_ALL,
+                },
+                oxide_workbench::ToolControl {
+                    icon: oxide_ui::icons::general_collapse_all().clone(),
+                    title: "Collapse All  ⌘-".into(),
+                    action: oxide_ui::kit::actions::COLLAPSE_ALL,
+                },
+            ],
+            ..Default::default()
+        },
         id: "project".into(),
         title: "Project".into(),
         anchor: Anchor::Left,

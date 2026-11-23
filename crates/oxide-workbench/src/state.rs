@@ -118,6 +118,9 @@ pub struct Workspace {
     pub windows: Value,
     /// Collapsed folds per file (D-214), (first line, last line).
     pub folds: std::collections::BTreeMap<PathBuf, Vec<(usize, usize)>>,
+    /// Tool windows moved from where they start (D-241): id → side
+    /// (`left`, `left_split`, `bottom`, `right`).
+    pub anchors: std::collections::BTreeMap<String, String>,
 }
 
 impl Workspace {
@@ -135,6 +138,7 @@ impl Workspace {
             "tool_windows": {
                 "shown": self.shown,
                 "sizes": self.sizes,
+                "anchors": self.anchors,
             },
             "settings": self.settings,
             "run": self.run,
@@ -193,6 +197,14 @@ impl Workspace {
                 })
                 .unwrap_or_default(),
             debug: v["debug"].clone(),
+            anchors: tw["anchors"]
+                .as_object()
+                .map(|m| {
+                    m.iter()
+                        .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
+                        .collect()
+                })
+                .unwrap_or_default(),
         })
     }
 
@@ -272,6 +284,7 @@ mod tests {
             debug: json!({ "breakpoints": [], "watches": ["count"] }),
             windows: json!({ "find_in_files": [300.0, 200.0, 680.0, 560.0] }),
             folds: [(PathBuf::from("/p/app/src/lib.rs"), vec![(3, 9), (20, 41)])].into(),
+            anchors: [("structure".to_string(), "right".to_string())].into(),
         };
         let v = ws.to_json(root);
         assert_eq!(Workspace::from_json(&v, root), Some(ws));

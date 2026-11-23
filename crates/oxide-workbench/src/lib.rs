@@ -100,6 +100,11 @@ pub mod workbench_actions {
     pub const PREVIOUS_TAB: Action = Action::new("editor.previousTab");
     /// IntelliJ `HideAllWindows` (⌘⇧F12).
     pub const HIDE_ALL_TOOL_WINDOWS: Action = Action::new("toolwindow.hideAll");
+    /// Hide the tool window with the focus (⇧⎋, IntelliJ's
+    /// HideActiveWindow; a header's — does it to its own, D-241).
+    pub const HIDE_ACTIVE_TOOL_WINDOW: Action = Action::new("toolwindow.hideActive");
+    /// The Project tree: select the active editor's file (D-241).
+    pub const SELECT_OPENED_FILE: Action = Action::new("project.selectOpenedFile");
     /// View ▸ Minimap: show or hide the editors' minimap (D-147).
     pub const TOGGLE_MINIMAP: Action = Action::new("editor.toggleMinimap");
     /// View › Appearance › Compact Mode (D-188).
@@ -151,6 +156,83 @@ impl Anchor {
     }
 }
 
+/// A tool window's own header control (D-241): its icon, its name (the
+/// tooltip, shortcut after two spaces) and the action it performs. `Expand
+/// All` and `Collapse All` act on the window's tree.
+#[derive(Clone)]
+pub struct ToolControl {
+    pub icon: oxide_render::Icon,
+    pub title: String,
+    pub action: Action,
+}
+
+/// A tool window's header controls (D-241), shown while it's hovered or
+/// focused, as IntelliJ's: its own, then the standard Options (⋮: Move To,
+/// Hide) and Hide (—), which a window can turn off.
+#[derive(Clone)]
+pub struct Controls {
+    pub custom: Vec<ToolControl>,
+    pub options: bool,
+    pub hide: bool,
+}
+
+impl Default for Controls {
+    fn default() -> Self {
+        Self {
+            custom: Vec::new(),
+            options: true,
+            hide: true,
+        }
+    }
+}
+
+/// What a header control does.
+#[derive(Clone, Debug, PartialEq)]
+enum ControlKind {
+    Custom(Action),
+    Options,
+    Hide,
+}
+
+impl Anchor {
+    /// Its name in saved state and menus (D-241).
+    fn key(self) -> &'static str {
+        match self {
+            Anchor::Left => "left",
+            Anchor::Bottom => "bottom",
+            Anchor::Right => "right",
+            Anchor::LeftSplit => "left_split",
+        }
+    }
+
+    fn from_key(k: &str) -> Option<Self> {
+        Some(match k {
+            "left" => Anchor::Left,
+            "bottom" => Anchor::Bottom,
+            "right" => Anchor::Right,
+            "left_split" => Anchor::LeftSplit,
+            _ => return None,
+        })
+    }
+
+    /// IntelliJ's names, in Options ▸ Move To.
+    fn title(self) -> &'static str {
+        match self {
+            Anchor::Left => "Left Top",
+            Anchor::LeftSplit => "Left Bottom",
+            Anchor::Bottom => "Bottom",
+            Anchor::Right => "Right",
+        }
+    }
+
+    const ALL: [Anchor; 4] = [
+        Anchor::Left,
+        Anchor::LeftSplit,
+        Anchor::Bottom,
+        Anchor::Right,
+    ];
+}
+
 /// Builds a tool window's content (an unparented widget), once.
 pub type ToolWindowContent = Box<dyn FnOnce(&mut WidgetTree, &WorkbenchHandle) -> WidgetId>;
 
@@ -175,6 +257,8 @@ pub struct ToolWindow {
     /// Terminal's session tabs, IntelliJ's tool window tabs and toolbars.
     /// It gets the header's height and the width left.
     pub title_accessory: Option<ToolWindowContent>,
+    /// Its header's controls (D-241).
+    pub controls: Controls,
 }
 
 impl ToolWindow {
@@ -224,6 +308,22 @@ type FindRerun = (
     String,
     find_in_files::Search,
     std::sync::mpsc::Receiver<Vec<usages::Usage>>,
+);
+
+/// What a tool window's Options menu does (D-241).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ToolMenuAct {
+    MoveTo(Anchor),
+    Hide,
+}
+
+/// An open tool window Options menu: its overlay, the row chosen, the
+/// window's toggle, and what each row id does.
+type OpenToolMenu = (
+    WidgetId,
+    Rc<std::cell::Cell<Option<usize>>>,
+    Action,
+    Vec<ToolMenuAct>,
 );
 
 /// An open tab menu (D-231): its overlay, the row chosen, its tab's file,
@@ -388,6 +488,19 @@ pub struct Workbench {
     /// share: a drag sets a new share, a column resize keeps it.
     left_split_fraction: f32,
     left_split_set: Option<(f32, f32)>,
+    /// Tool windows' header controls (D-241): the window's toggle, the
+    /// controls' box and what each does; their clicks (control box, button).
+    tool_controls: Vec<(Action, WidgetId, Vec<ControlKind>)>,
+    control_clicks: Rc<RefCell<Vec<(usize, usize)>>>,
+    /// A tool window's Options menu open: its overlay, the row chosen, the
+    /// window, and what each row does.
+    tool_menu: Option<OpenToolMenu>,
+    /// The left stripe's divider before its second group, and the spacer
+    /// before the bottom ones' buttons (where moved buttons go, D-241).
+    stripe_separator: WidgetId,
+    stripe_spacer: WidgetId,
+    /// Tool windows moved from where they start, by id (remembered).
+    moved: std::collections::BTreeMap<String, Anchor>,
     /// Tool windows whose header lies over their tree (D-223): the header
     /// and the tree; blurred edges or a hairline (the setting, D-227).
     panel_edges: Vec<(WidgetId, WidgetId)>,
@@ -835,6 +948,8 @@ impl Workbench {
         let mut bottom_buttons = Vec::new();
         let mut split_buttons = Vec::new();
         let mut panel_edges = Vec::new();
+        let mut tool_controls = Vec::new();
+        let control_clicks: Rc<RefCell<Vec<(usize, usize)>>> = Rc::default();
         let mut to_open = Vec::new();
         for tw in tool_windows {
             let action = tw.action();
@@ -919,6 +1034,49 @@ impl Workbench {
                 );
                 tree.append(holder, a);
             }
+            // Its controls, right in the header, shown on hover (D-241).
+            {
+                let mut kinds: Vec<ControlKind> = Vec::new();
+                let mut buttons: Vec<(oxide_render::Icon, String)> = Vec::new();
+                for c in &tw.controls.custom {
+                    kinds.push(ControlKind::Custom(c.action.clone()));
+                    buttons.push((c.icon.clone(), c.title.clone()));
+                }
+                if tw.controls.options {
+                    kinds.push(ControlKind::Options);
+                    buttons.push((oxide_ui::icons::more_vertical().clone(), "Options".into()));
+                }
+                if tw.controls.hide {
+                    kinds.push(ControlKind::Hide);
+                    buttons.push((oxide_ui::icons::hide().clone(), "Hide  ⇧⎋".into()));
+                }
+                if !kinds.is_empty() {
+                    let wrap = tree.add_child(
+                        header,
+                        Panel::new(Style {
+                            flex_shrink: 0.0,
+                            align_items: AlignItems::CENTER,
+                            margin: oxide_ui::kit::taffy::Rect {
+                                left: LengthPercentageAuto::auto(),
+                                right: LengthPercentageAuto::length(-6.0),
+                                top: LengthPercentageAuto::length(0.0),
+                                bottom: LengthPercentageAuto::length(0.0),
+                            },
+                            ..Default::default()
+                        })
+                        .labeled("Controls"),
+                    );
+                    let index = tool_controls.len();
+                    let q = control_clicks.clone();
+                    tree.add_child(
+                        wrap,
+                        oxide_ui::kit::widgets::IconBar::new(buttons)
+                            .on_click(move |_, i| q.borrow_mut().push((index, i))),
+                    );
+                    tree.set_hidden(wrap, true);
+                    tool_controls.push((action.clone(), wrap, kinds));
+                }
+            }
             let body = (tw.content)(tree, &handle);
             tree.append(content, body);
             // A tree scrolls under a blurred header, and blurs at its foot
@@ -947,9 +1105,11 @@ impl Workbench {
                 to_open.push(action);
             }
         }
-        // The left split ones after a divider, as IntelliJ's second group.
-        if !split_buttons.is_empty() {
-            tree.add_child(
+        // The left split ones after a divider, as IntelliJ's second group
+        // (always there, hidden without any: a window can be moved there,
+        // D-241).
+        let stripe_separator = {
+            let sep = tree.add_child(
                 left_stripe,
                 Panel::new(Style {
                     flex_shrink: 0.0,
@@ -968,11 +1128,13 @@ impl Workbench {
                 .background(theme::BORDER)
                 .labeled("Separator"),
             );
+            tree.set_hidden(sep, split_buttons.is_empty());
             for b in split_buttons {
                 tree.append(left_stripe, b);
             }
-        }
-        tree.add_child(left_stripe, spacer);
+            sep
+        };
+        let stripe_spacer = tree.add_child(left_stripe, spacer);
         // IntelliJ hides a stripe with no tool windows.
         if tree.children(right_stripe).is_empty() {
             tree.set_hidden(right_stripe, true);
@@ -1044,6 +1206,12 @@ impl Workbench {
             left_split_set: None,
             panel_edges,
             panel_edges_blur: false,
+            tool_controls,
+            control_clicks,
+            tool_menu: None,
+            stripe_separator,
+            stripe_spacer,
+            moved: std::collections::BTreeMap::new(),
             terminal,
             run,
             git,
@@ -1594,6 +1762,253 @@ impl Workbench {
             }
         }
         self.preview_parse = None;
+    }
+
+    /// Tool windows' header controls (D-241): shown while the window
+    /// shows and is hovered, holds the focus, or has its Options menu open.
+    fn sync_tool_controls(&mut self, tree: &mut WidgetTree) {
+        let hovered = tree.hovered();
+        let focused = tree.focused();
+        let menu_for = self.tool_menu.as_ref().map(|m| m.2.clone());
+        for i in 0..self.tool_controls.len() {
+            let (action, wrap) = (self.tool_controls[i].0.clone(), self.tool_controls[i].1);
+            let Some((a, w)) = self.find_tool_window(&action) else {
+                continue;
+            };
+            let content = self.areas[a].windows[w].1;
+            let shown = self.areas[a].shown == Some(w) && self.area_visible(tree, a);
+            let inside = |tree: &WidgetTree, id: Option<WidgetId>| {
+                id.is_some_and(|x| tree.is_descendant_or_self(x, content))
+            };
+            let active = shown
+                && (inside(tree, hovered)
+                    || inside(tree, focused)
+                    || menu_for.as_ref() == Some(&action));
+            if tree.is_hidden(wrap) == active {
+                tree.set_hidden(wrap, !active);
+            }
+        }
+    }
+
+    /// Header controls clicked, and the Options menu's choice (D-241).
+    fn run_tool_controls(&mut self, tree: &mut WidgetTree) {
+        let clicks: Vec<(usize, usize)> = self.control_clicks.borrow_mut().drain(..).collect();
+        for (i, b) in clicks {
+            let Some((action, wrap, kinds)) = self.tool_controls.get(i).cloned() else {
+                continue;
+            };
+            let (Some(kind), Some((a, w))) =
+                (kinds.get(b).cloned(), self.find_tool_window(&action))
+            else {
+                continue;
+            };
+            match kind {
+                ControlKind::Hide => self.hide_area(tree, a),
+                ControlKind::Options => {
+                    // Under its button (26 px wide, 2 px apart).
+                    let f = tree.frame(wrap);
+                    let x = f.x + b as f32 * 28.0;
+                    self.show_tool_options(tree, &action, (x, f.y + f.h + 2.0));
+                }
+                ControlKind::Custom(act) => {
+                    if act == actions::EXPAND_ALL || act == actions::COLLAPSE_ALL {
+                        // The window's tree.
+                        let mut stack = vec![self.areas[a].windows[w].1];
+                        while let Some(id) = stack.pop() {
+                            if let Some(v) = tree.get_mut_quiet::<oxide_ui::tree::TreeView>(id) {
+                                if act == actions::EXPAND_ALL {
+                                    v.expand_all();
+                                } else {
+                                    v.collapse_all();
+                                }
+                                let f = tree.frame(id);
+                                tree.invalidate(f);
+                            }
+                            stack.extend(tree.children(id).iter().copied());
+                        }
+                    } else {
+                        self.perform_action_without_cx(tree, &act);
+                    }
+                }
+            }
+        }
+        if let Some((menu, chosen, action, acts)) = self.tool_menu.take() {
+            match chosen.get() {
+                Some(id) => {
+                    tree.close_overlay(menu);
+                    match acts.get(id) {
+                        Some(ToolMenuAct::MoveTo(to)) => {
+                            self.move_tool_window(tree, &action, *to, true);
+                        }
+                        Some(ToolMenuAct::Hide) => {
+                            if let Some((a, _)) = self.find_tool_window(&action) {
+                                self.hide_area(tree, a);
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                None if tree.is_overlay(menu) => {
+                    self.tool_menu = Some((menu, chosen, action, acts));
+                }
+                None => {}
+            }
+        }
+        self.sync_tool_controls(tree);
+    }
+
+    /// A tool window's Options menu (D-241): Move To ▸ each side (not the
+    /// one it's on), and Hide.
+    fn show_tool_options(&mut self, tree: &mut WidgetTree, action: &Action, at: (f32, f32)) {
+        use oxide_ui::kit::widgets::{ContextMenu, MenuEntry, MenuRow};
+        let Some((a, _)) = self.find_tool_window(action) else {
+            return;
+        };
+        if let Some((m, ..)) = self.tool_menu.take() {
+            tree.close_overlay(m);
+        }
+        let mut acts: Vec<ToolMenuAct> = Vec::new();
+        let mut row = |title: &str, act: ToolMenuAct| {
+            acts.push(act);
+            MenuRow::new(title, acts.len() - 1)
+        };
+        let moves: Vec<MenuEntry> = Anchor::ALL
+            .iter()
+            .map(|&to| {
+                row(to.title(), ToolMenuAct::MoveTo(to))
+                    .enabled(to.index() != a)
+                    .into()
+            })
+            .collect();
+        let mut entries: Vec<MenuEntry> = vec![MenuRow::submenu("Move To", moves).into()];
+        let hide = self
+            .tool_controls
+            .iter()
+            .find(|c| &c.0 == action)
+            .is_none_or(|c| c.2.contains(&ControlKind::Hide));
+        if hide {
+            entries.push(MenuEntry::Separator);
+            entries.push(row("Hide", ToolMenuAct::Hide).keys("⇧⎋").into());
+        }
+        let chosen: Rc<std::cell::Cell<Option<usize>>> = Rc::default();
+        let menu = ContextMenu::show(tree, entries, at, chosen.clone());
+        self.tool_menu = Some((menu, chosen, action.clone(), acts));
+    }
+
+    /// Move a tool window to another side (D-241): its content to that
+    /// area, its button to that stripe's group; shown again there if it
+    /// was showing (and `show`). Remembered per project.
+    fn move_tool_window(&mut self, tree: &mut WidgetTree, action: &Action, to: Anchor, show: bool) {
+        let Some((a, w)) = self.find_tool_window(action) else {
+            return;
+        };
+        let b = to.index();
+        if a == b {
+            return;
+        }
+        let was_shown = self.areas[a].shown == Some(w) && self.area_visible(tree, a);
+        if self.areas[a].shown == Some(w) {
+            self.hide_area(tree, a);
+        } else if let Some(s) = self.areas[a].shown
+            && s > w
+        {
+            self.areas[a].shown = Some(s - 1);
+        }
+        let (act, content, button) = self.areas[a].windows.remove(w);
+        tree.detach(content);
+        tree.append(self.areas[b].deck, content);
+        tree.set_hidden(content, true);
+        self.place_button(tree, button, to);
+        self.areas[b].windows.push((act.clone(), content, button));
+        if let Some(id) = act.as_str().strip_prefix("toolwindow.") {
+            self.moved.insert(id.to_string(), to);
+        }
+        if was_shown && show {
+            self.show_tool_window(tree, &act, true);
+        }
+        tree.set_needs_layout();
+    }
+
+    /// A stripe button to `to`'s place (D-241): the left stripe's first or
+    /// second group or its foot, or the right stripe. The divider shows
+    /// with a second group; a stripe with no buttons hides.
+    fn place_button(&mut self, tree: &mut WidgetTree, button: WidgetId, to: Anchor) {
+        let [left, right] = self.stripes;
+        tree.detach(button);
+        if let Some(b) = tree.get_mut_quiet::<StripeButton>(button) {
+            b.set_right(to == Anchor::Right);
+        }
+        match to {
+            Anchor::Right => tree.append(right, button),
+            Anchor::Bottom => tree.append(left, button),
+            Anchor::Left | Anchor::LeftSplit => {
+                let before = if to == Anchor::Left {
+                    self.stripe_separator
+                } else {
+                    self.stripe_spacer
+                };
+                let at = tree
+                    .children(left)
+                    .iter()
+                    .position(|c| *c == before)
+                    .unwrap_or(0);
+                tree.insert_at(left, at, button);
+            }
+        }
+        let kids = tree.children(left).to_vec();
+        let pos = |id: WidgetId| kids.iter().position(|c| *c == id).unwrap_or(0);
+        let split_empty = pos(self.stripe_spacer) == pos(self.stripe_separator) + 1;
+        tree.set_hidden(self.stripe_separator, split_empty);
+        let right_empty = tree.children(right).is_empty();
+        tree.set_hidden(right, right_empty);
+        tree.set_needs_layout();
+        for id in [left, right] {
+            let f = tree.frame(id);
+            tree.invalidate(f);
+        }
+    }
+
+    /// Select Opened File (D-241): the active editor's file in the project
+    /// tree, its folders opened.
+    fn select_opened_file(&mut self, tree: &mut WidgetTree) -> bool {
+        let Some(path) = self.editors.active().map(|d| d.path.clone()) else {
+            return false;
+        };
+        let mut stack: Vec<WidgetId> = self
+            .areas
+            .iter()
+            .flat_map(|a| a.windows.iter().map(|w| w.1))
+            .collect();
+        while let Some(id) = stack.pop() {
+            if let Some(v) = tree.get_mut_quiet::<oxide_ui::tree::TreeView>(id)
+                && v.tree.root == self.root_dir
+                && let Some(n) = v.tree.find(&path)
+            {
+                v.select_node(n);
+                let f = tree.frame(id);
+                tree.invalidate(f);
+                return true;
+            }
+            stack.extend(tree.children(id).iter().copied());
+        }
+        false
+    }
+
+    /// Hide Active Tool Window (⇧⎋, D-241): the one holding the focus.
+    fn hide_active_tool_window(&mut self, tree: &mut WidgetTree) -> bool {
+        let Some(f) = tree.focused() else {
+            return false;
+        };
+        for a in 0..self.areas.len() {
+            if let Some(w) = self.areas[a].shown
+                && self.area_visible(tree, a)
+                && tree.is_descendant_or_self(f, self.areas[a].windows[w].1)
+            {
+                self.hide_area(tree, a);
+                return true;
+            }
+        }
+        false
     }
 
     /// How the Find window colours its results' code and shows files'
@@ -3584,6 +3999,12 @@ impl Workbench {
             }
         }
         ws.settings = self.settings.project_values();
+        // Tool windows moved (D-241).
+        ws.anchors = self
+            .moved
+            .iter()
+            .map(|(id, to)| (id.clone(), to.key().to_string()))
+            .collect();
         ws.run = self.run_configs.local_json();
         ws.debug = serde_json::json!({
             "breakpoints": self.debug.breakpoints.to_json(&self.root_dir),
@@ -3688,6 +4109,13 @@ impl Workbench {
             self.editors.position(path)
         }) {
             self.editors.select(tree, i);
+        }
+        // Tool windows where they were moved (D-241), before what shows.
+        for (id, k) in &ws.anchors {
+            if let Some(to) = Anchor::from_key(k) {
+                let action = Action(format!("toolwindow.{id}").into());
+                self.move_tool_window(tree, &action, to, false);
+            }
         }
         for a in 0..4 {
             // The left split's is a share of the column (D-222); a
@@ -4014,6 +4442,11 @@ impl Workbench {
             ("cmd+f2", run::STOP, "Stop"),
             ("ctrl+alt+r", run::CHOOSE_RUN, "Run…"),
             ("ctrl+alt+d", run::CHOOSE_DEBUG, "Debug…"),
+            (
+                "shift+escape",
+                HIDE_ACTIVE_TOOL_WINDOW,
+                "Hide Active Tool Window",
+            ),
             ("ctrl+d", debug::DEBUG, "Debug"),
             (
                 "ctrl+shift+d",
@@ -4064,6 +4497,7 @@ impl Workbench {
             (GIT_BRANCHES, "Branches…"),
             (GIT_INIT, "Create Git Repository…"),
             (LOCAL_HISTORY, "Show History"),
+            (SELECT_OPENED_FILE, "Select Opened File"),
             (LOCAL_HISTORY_REVERT, "Revert to Revision…"),
         ] {
             if registry.title(&action).is_none() {
@@ -5765,6 +6199,10 @@ impl Workbench {
             self.editors.cycle(tree, true);
         } else if *action == PREVIOUS_TAB {
             self.editors.cycle(tree, false);
+        } else if *action == HIDE_ACTIVE_TOOL_WINDOW {
+            return self.hide_active_tool_window(tree);
+        } else if *action == SELECT_OPENED_FILE {
+            return self.select_opened_file(tree);
         } else if *action == HIDE_ALL_TOOL_WINDOWS {
             // The left column slides out as it is, both its areas in it.
             let both = self.areas[0].shown.is_some() && self.areas[3].shown.is_some();
@@ -5866,6 +6304,11 @@ impl Workbench {
 }
 
 impl WindowDelegate for Workbench {
+    /// A tool window's controls show while it's hovered (D-241).
+    fn hover_changed(&mut self, tree: &mut WidgetTree) {
+        self.sync_tool_controls(tree);
+    }
+
     /// Keymap overrides from settings (D-162): the defaults with them
     /// applied, whenever they change; the actions for the Keymap page.
     fn keymap(&mut self, keymap: &mut Keymap, registry: &ActionRegistry) -> bool {
@@ -5957,6 +6400,8 @@ impl WindowDelegate for Workbench {
                     .is_some_and(|s| s.phase == debug::Phase::Running))
             || (self.find_tool_window(action).is_some() && self.tool_window_available(action))
             || (*action == actions::FILE_STRUCTURE && self.editors.active().is_some())
+            || (*action == SELECT_OPENED_FILE && self.editors.active().is_some())
+            || *action == HIDE_ACTIVE_TOOL_WINDOW
             || ((*action == LOCAL_HISTORY || *action == LOCAL_HISTORY_REVERT)
                 && self.editors.active().is_some())
             || (*action == actions::CANCEL && self.structure.popup_open())
@@ -6108,6 +6553,7 @@ impl WindowDelegate for Workbench {
         self.remember_folds(tree);
         self.run_history(tree);
         self.sync_left_split(tree);
+        self.run_tool_controls(tree);
         // File structure (D-218): the tool window follows the active file;
         // a symbol chosen in the popup is gone to.
         {
@@ -6371,6 +6817,7 @@ mod tests {
 
     fn tool(id: &str, anchor: Anchor, open: bool) -> ToolWindow {
         ToolWindow {
+            controls: crate::Controls::default(),
             id: id.into(),
             title: id.into(),
             anchor,
@@ -7105,6 +7552,55 @@ mod tests {
         wb.run_find_window(&mut tree);
         assert!(!tree.is_hidden(button(&wb)));
         assert!(oxide_ui::kit::WindowDelegate::validate_action(&wb, &find));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Tool window controls (D-241): shown while the window holds the
+    /// focus; Move To another side moves its content and stripe button
+    /// (the right stripe showing, then hiding when empty again) and is
+    /// remembered; the header's — hides it.
+    #[test]
+    fn tool_window_controls_show_move_and_hide() {
+        let (mut tree, mut wb, dir) = bench();
+        let project = Action::new("toolwindow.project");
+        let i = wb
+            .tool_controls
+            .iter()
+            .position(|c| c.0 == project)
+            .unwrap();
+        let wrap = wb.tool_controls[i].1;
+        assert_eq!(
+            wb.tool_controls[i].2,
+            [ControlKind::Options, ControlKind::Hide]
+        );
+        wb.sync_tool_controls(&mut tree);
+        assert!(tree.is_hidden(wrap), "not hovered or focused");
+        perform(&mut wb, &mut tree, &project);
+        wb.sync_tool_controls(&mut tree);
+        assert!(!tree.is_hidden(wrap), "focused inside");
+        assert!(tree.is_hidden(wb.stripes[1]), "no right stripe yet");
+        wb.move_tool_window(&mut tree, &project, Anchor::Right, true);
+        let (a, w) = wb.find_tool_window(&project).unwrap();
+        assert_eq!(a, Anchor::Right.index());
+        assert_eq!(tree.parent(wb.areas[a].windows[w].2), Some(wb.stripes[1]));
+        assert!(!tree.is_hidden(wb.stripes[1]));
+        assert!(wb.area_visible(&mut tree, a), "still showing, on the right");
+        let saved = wb.capture_state(&mut tree);
+        assert_eq!(
+            saved.anchors.get("project").map(String::as_str),
+            Some("right")
+        );
+        // Its — hides it.
+        wb.control_clicks.borrow_mut().push((i, 1));
+        wb.run_tool_controls(&mut tree);
+        assert!(!wb.area_visible(&mut tree, a));
+        // Back to the left: the right stripe hides again.
+        wb.move_tool_window(&mut tree, &project, Anchor::Left, false);
+        assert!(tree.is_hidden(wb.stripes[1]));
+        assert_eq!(
+            wb.find_tool_window(&project).unwrap().0,
+            Anchor::Left.index()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

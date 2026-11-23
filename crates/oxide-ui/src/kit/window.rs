@@ -48,6 +48,12 @@ pub trait WindowDelegate: 'static {
         false
     }
 
+    /// The widget under the mouse changed (D-241): e.g. a tool window's
+    /// header controls show while it's hovered.
+    fn hover_changed(&mut self, tree: &mut WidgetTree) {
+        let _ = tree;
+    }
+
     /// Called once per frame before drawing (e.g. refresh a status bar).
     fn will_draw(&mut self, tree: &mut WidgetTree, cx: &Cx) {
         let _ = (tree, cx);
@@ -602,10 +608,16 @@ impl<D: WindowDelegate> View for KitWindow<D> {
             }
             WindowEvent::CursorMoved { .. } => {
                 let Some(pos) = cx.cursor else { return };
-                self.tree.mouse_moved(pos)
+                let before = self.tree.hovered();
+                let handled = self.tree.mouse_moved(pos);
+                if self.tree.hovered() != before {
+                    self.delegate.hover_changed(&mut self.tree);
+                }
+                handled
             }
             WindowEvent::CursorLeft { .. } => {
                 self.tree.mouse_left_window();
+                self.delegate.hover_changed(&mut self.tree);
                 true
             }
             WindowEvent::MouseInput { state, button, .. } => {

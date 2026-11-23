@@ -381,6 +381,7 @@ impl Run {
         let bar_for_content = bar_cell.clone();
         let empty_cell = self.empty.clone();
         ToolWindow {
+            controls: crate::Controls::default(),
             id: "run".into(),
             title: "Run".into(),
             anchor: Anchor::Bottom,

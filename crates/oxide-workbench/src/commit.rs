@@ -534,6 +534,7 @@ impl Commit {
     pub fn tool_window(&self, root: PathBuf, icon_for: Rc<dyn Fn(&str) -> Icon>) -> ToolWindow {
         let (requests, ids) = (self.requests.clone(), self.ids.clone());
         ToolWindow {
+            controls: crate::Controls::default(),
             id: "commit".into(),
             title: "Commit".into(),
             anchor: Anchor::Left,

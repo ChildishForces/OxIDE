@@ -183,6 +183,7 @@ impl Usages {
         );
         let handle_cell = self.handle.clone();
         ToolWindow {
+            controls: crate::Controls::default(),
             id: ID.into(),
             title: "Find".into(),
             anchor: Anchor::Bottom,

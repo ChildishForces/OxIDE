@@ -47,6 +47,7 @@ impl Problems {
     pub fn tool_window(&self) -> ToolWindow {
         let (rows, list) = (self.rows.clone(), self.list.clone());
         ToolWindow {
+            controls: crate::Controls::default(),
             id: "problems".into(),
             title: "Problems".into(),
             anchor: Anchor::Bottom,

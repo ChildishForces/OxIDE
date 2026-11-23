@@ -168,6 +168,7 @@ impl Structure {
     pub fn tool_window(&self) -> ToolWindow {
         let (view, targets) = (self.view.clone(), self.targets.clone());
         ToolWindow {
+            controls: crate::Controls::default(),
             id: "structure".into(),
             title: "Structure".into(),
             anchor: Anchor::LeftSplit,
