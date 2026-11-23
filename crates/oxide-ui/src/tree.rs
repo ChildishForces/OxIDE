@@ -624,7 +624,7 @@ impl TreeView {
     }
 
     /// An opaque header over the inset instead of a blurred one (D-227):
-    /// a hairline (`theme::BORDER`) under it while the rows are scrolled
+    /// a hairline (`theme::SHELL`, as the editor's gutter's) under it while the rows are scrolled
     /// down, and scrolls leave the inset and the hairline's row alone.
     pub fn set_top_hairline(&mut self, on: bool) {
         self.hairline = on;
@@ -1264,7 +1264,8 @@ impl Widget for TreeView {
         }
         cx.scene.pop_clip();
         if let Some(line) = self.hairline_rect() {
-            cx.scene.quad(Quad::fill(line, theme::BORDER));
+            // As faint as the editor's gutter hairline (D-228).
+            cx.scene.quad(Quad::fill(line, theme::SHELL));
         }
         // The foot's blur, then the scrollbar sharp over it (D-224).
         let strength = self.foot_strength();

@@ -2819,6 +2819,10 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **The scrollbar column's trims, made exact:** a blurred strip repaints full width merged with either the band a blit carries it into (while `|dy|` is within its height) or the strip the move exposes beside it; the column now skips exactly what those cover, and the x bar's row. A jump larger than the strip (to the top) left the column unrepainted before (found by the verifier, which also showed the old rule skipped a few rows of column on big jumps under the foot).
 - **Verified:** a tree test (rows wider than a 60 px view: no bar on the first draw; a sideways scroll stops at the edge, whole px; the bar shows; a wider view brings it back to 0); 13 new editor-spike steps (narrower: the x bar shows; 7, 1, −3 px sideways; 1 px down and 24 px up with the x bar; the opaque header; 1, 7, −3 px, to the top, 1 px down, 5.3 rows, back to the top), all Project steps 0 differing pixels; app snapshots: the default (opaque header, hairline once scrolled) and the setting on (blurred) from a settings file in a temporary state folder; fmt, clippy, all tests, the three verifiers. Not seen live: the x bar during a real drag of the divider (the snapshot driver can't drag), covered by the resize step and test.
 
+### D-228 · A fainter hairline under tool window headers (user)
+- **What (Chris):** "Can we have the hairline be much more faint please. Same colour as the gutter divider in editor." The tree's hairline under an opaque header (D-227) is now `theme::SHELL` (#26282b), the editor's gutter hairline (D-163), instead of `theme::BORDER` (#515658).
+- **Verified:** a snapshot of the Project tree scrolled; fmt, clippy, all tests, the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
