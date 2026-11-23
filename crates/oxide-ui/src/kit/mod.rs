@@ -561,7 +561,10 @@ pub trait Widget: Any {
 
     /// The part of its frame it blurs (D-224): all of it when
     /// [`Widget::backdrop`], else none. A widget that blurs a strip of
-    /// itself (a tree's foot) returns that strip while it shows.
+    /// itself (a tree's foot) returns that strip while it shows. While its
+    /// own event or update runs it's borrowed out of the tree, so a blit
+    /// it makes then can't see its strip: it must repaint the strip and
+    /// the band the blit carries it into itself (D-225).
     fn backdrop_area(&self, frame: Rect) -> Option<Rect> {
         self.backdrop().then_some(frame)
     }

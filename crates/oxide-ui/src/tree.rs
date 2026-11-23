@@ -803,7 +803,21 @@ impl TreeView {
     /// Scroll the rows' pixels, not the scrollbar's.
     fn scroll_rows(&self, cx: &mut EventCx, dy: f32) {
         let r = self.rows_rect();
-        cx.scroll_rect(Rect::new(r.x, r.y, (r.w - BAR).max(0.0), r.h), 0.0, dy);
+        let blit = Rect::new(r.x, r.y, (r.w - BAR).max(0.0), r.h);
+        cx.scroll_rect(blit, 0.0, dy);
+        // The foot's blurred pixels the blit carries (D-225): the tree
+        // can't see this widget's own backdrop while it's handling an
+        // event or an update (it's borrowed out), so repaint them here.
+        if let (Some(f), Some(foot)) = (self.foot, self.foot_rect(self.bounds))
+            && (f.shown > 0.0 || f.target > 0.0)
+        {
+            let carried = Rect::new(foot.x, foot.y + dy, foot.w, foot.h).intersect(&blit);
+            for d in [foot, carried] {
+                if d.w > 0.0 && d.h > 0.0 {
+                    cx.set_needs_display_in(d);
+                }
+            }
+        }
         // Between the insets (D-223): a header or footer over them blurs
         // what's under it, so the blit repaints those strips whole anyway,
         // with the band it carries their blurred pixels into (`dy` past

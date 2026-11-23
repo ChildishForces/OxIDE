@@ -2531,6 +2531,41 @@ mod verify {
                 assert_eq!(v.foot_shown(), 1.0);
             }),
         ));
+        // A wheel's momentum, painted frame by frame as the app does, near
+        // the end so the foot fades out and in while the rows move (D-225).
+        steps.push((
+            "project: 40 px from the end",
+            Box::new(move |t: &mut WidgetTree| {
+                let pf = t.frame(project);
+                t.scroll((pf.x + 100.0, pf.y + 200.0), 0.0, -40.0, true);
+                while t.update(1.0 / 120.0) {}
+            }),
+        ));
+        for (dir, notch) in [("down", 40.0f32), ("up", -60.0)] {
+            steps.push((
+                if dir == "down" {
+                    "project: wheel down a notch"
+                } else {
+                    "project: wheel up a notch"
+                },
+                Box::new(move |t: &mut WidgetTree| {
+                    let pf = t.frame(project);
+                    t.scroll((pf.x + 100.0, pf.y + 200.0), 0.0, notch, false);
+                }),
+            ));
+            for i in 0..30 {
+                steps.push((
+                    if i % 10 == 0 {
+                        "project: a frame of momentum and fade"
+                    } else {
+                        "project: …"
+                    },
+                    Box::new(move |t: &mut WidgetTree| {
+                        t.update(1.0 / 120.0);
+                    }),
+                ));
+            }
+        }
         steps.push((
             "project: Up to the header",
             Box::new(move |t: &mut WidgetTree| {
