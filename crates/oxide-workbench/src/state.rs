@@ -100,7 +100,8 @@ pub struct Workspace {
     /// Per area (left, bottom, right, left split): the tool window shown,
     /// if any.
     pub shown: [Option<String>; 4],
-    /// Per area: the pane's size when open (logical px).
+    /// Per area: the pane's size when open (logical px); the left split's
+    /// is its share of the column (0 to 1, D-222).
     pub sizes: [Option<f32>; 4],
     /// The editors' minimap was hidden (D-147), from before it became a
     /// setting (D-160): read once to carry it over, no longer written.

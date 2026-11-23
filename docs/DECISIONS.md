@@ -2777,6 +2777,11 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **How:** the workbench keeps the left split's pane at half the column, less the gap (whole px; an odd height gives the top panel the spare pixel), set before it opens and each frame (so it follows the window's height), until the pane's size differs from what it set: the divider was dragged, and from then on that height is the user's, remembered as before. Half isn't saved, so a project opens at half again. A remembered 320 (D-220's default, saved for every project since) is read as half.
 - **Verified:** the workbench test (equal halves within a pixel, not saved; dragged to 200: kept and saved); a snapshot of Project over Structure in equal halves; fmt, clippy, all tests, the three verifiers.
 
+### D-222 · The left split keeps its share of the column (user)
+- **What (Chris):** "When a column resizes can you also make sure that the panels within it resize so they keep the same percentage?" Supersedes D-221's fixed height after a drag.
+- **How:** the workbench keeps the lower panel's share of the column (less the gap), half at first. Each frame (and before the column opens) it sets the pane to that share of the column's height, rounded to whole px; when the pane's size isn't what it last set, the divider was dragged, and the new share is that size over the height it had then (kept between 5% and 95%). The share only changes on a drag, so rounding never drifts. Remembered as the share (the area's saved size, 0 to 1); a saved height from D-220/D-221 (over 1) goes back to half.
+- **Verified:** the workbench test (half; dragged to a quarter: saved as its share; at window heights of 1000 and 600 px the lower panel stays a quarter, to the pixel's rounding, and the upper takes the rest); fmt, clippy, all tests, the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

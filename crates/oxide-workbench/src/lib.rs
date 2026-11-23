@@ -328,9 +328,11 @@ pub struct Workbench {
     history: history::History,
     history_seen: std::collections::HashMap<WidgetId, u64>,
     history_choices: status::Choices<(history::Revision, bool)>,
-    /// The left split's height while it's half the column (D-221): kept
-    /// at half until the divider's dragged (then it's the user's).
-    left_split_auto: Option<f32>,
+    /// The left split's share of the column (D-222; half at first,
+    /// D-221), and the height it last set with the height it had to
+    /// share: a drag sets a new share, a column resize keeps it.
+    left_split_fraction: f32,
+    left_split_set: Option<(f32, f32)>,
     /// The Terminal tool window's sessions (D-129).
     terminal: terminal::Terminal,
     /// The Run tool window, and profiles' run markers with each editor's
@@ -907,7 +909,8 @@ impl Workbench {
             history: history::History::default(),
             history_seen: std::collections::HashMap::new(),
             history_choices: status::Choices::default(),
-            left_split_auto: Some(LEFT_SPLIT_SIZE),
+            left_split_fraction: 0.5,
+            left_split_set: None,
             terminal,
             run,
             git,
@@ -3059,9 +3062,9 @@ impl Workbench {
                 .and_then(|w| area.windows[w].0.as_str().strip_prefix("toolwindow."))
                 .map(str::to_string);
             ws.sizes[a] = oxide_ui::kit::widgets::pane_size(tree, area.split);
-            // Half the column isn't a size to remember (D-221).
-            if a == 3 && self.left_split_auto.is_some() {
-                ws.sizes[a] = None;
+            // The left split's is its share of the column (D-222).
+            if a == 3 {
+                ws.sizes[a] = Some(self.left_split_fraction);
             }
         }
         ws.settings = self.settings.project_values();
@@ -3171,12 +3174,14 @@ impl Workbench {
             self.editors.select(tree, i);
         }
         for a in 0..4 {
-            // The left split's old fixed default (D-220) is half the
-            // column now (D-221).
-            if let Some(size) = ws.sizes[a].filter(|s| a != 3 || *s != LEFT_SPLIT_SIZE) {
-                if a == 3 {
-                    self.left_split_auto = None;
+            // The left split's is a share of the column (D-222); a
+            // height from before (D-220, D-221) goes back to half.
+            if a == 3 {
+                if let Some(f) = ws.sizes[a].filter(|f| *f > 0.0 && *f < 1.0) {
+                    self.left_split_fraction = f;
+                    self.left_split_set = None;
                 }
+            } else if let Some(size) = ws.sizes[a] {
                 oxide_ui::kit::widgets::set_pane_size(tree, self.areas[a].split, size);
             }
             match &ws.shown[a] {
@@ -3789,27 +3794,30 @@ impl Workbench {
         self.focus_editor(tree);
     }
 
-    /// Keep the left split at half the column (D-221), the two panels
-    /// equal, until its divider's dragged.
+    /// Keep the left split at its share of the column (D-221, D-222):
+    /// half at first; a drag of its divider sets a new share, and when
+    /// the column's height changes both panels keep theirs.
     fn sync_left_split(&mut self, tree: &mut WidgetTree) {
-        let Some(auto) = self.left_split_auto else {
-            return;
-        };
         let split = self.areas[3].split;
         let Some(now) = oxide_ui::kit::widgets::pane_size(tree, split) else {
             return;
         };
-        if now != auto {
-            // Dragged: the user's height from now on.
-            self.left_split_auto = None;
+        if let Some((set, avail)) = self.left_split_set
+            && now != set
+            && avail > 0.0
+        {
+            // Dragged: its share of the height it had then.
+            self.left_split_fraction = (now / avail).clamp(0.05, 0.95);
+        }
+        let avail = tree.frame(split).h - theme::metrics().island_gap;
+        if avail <= 0.0 {
             return;
         }
-        let h = tree.frame(split).h;
-        let half = ((h - theme::metrics().island_gap) / 2.0).floor();
-        if half > 0.0 && half != auto {
-            oxide_ui::kit::widgets::set_pane_size(tree, split, half);
-            self.left_split_auto = Some(half);
+        let target = (self.left_split_fraction * avail).round();
+        if target != now {
+            oxide_ui::kit::widgets::set_pane_size(tree, split, target);
         }
+        self.left_split_set = Some((target, avail));
     }
 
     /// Whether an area shows (or is sliding in). The left column's two
@@ -6381,17 +6389,30 @@ mod tests {
         assert!(settle(&mut tree) > 5, "shrank back");
         assert!((tree.frame(top).h - tree.frame(bottom).h).abs() <= 1.0);
         assert_eq!(tree.frame(top).y, column.y);
-        assert_eq!(
-            wb.capture_state(&mut tree).sizes[3],
-            None,
-            "half isn't saved"
-        );
-        // Dragged: that height stays, and is what's remembered.
-        oxide_ui::kit::widgets::set_pane_size(&mut tree, wb.areas[3].split, 200.0);
+        assert_eq!(wb.capture_state(&mut tree).sizes[3], Some(0.5));
+        // Dragged to a quarter: that share stays, and is what's remembered.
+        let avail = tree.frame(wb.areas[3].split).h - theme::metrics().island_gap;
+        let quarter = (avail / 4.0).round();
+        oxide_ui::kit::widgets::set_pane_size(&mut tree, wb.areas[3].split, quarter);
         wb.sync_left_split(&mut tree);
         tree.layout((1200.0, 800.0), 1.0, &mut text_after);
-        assert_eq!(tree.frame(bottom).h, 200.0);
-        assert_eq!(wb.capture_state(&mut tree).sizes[3], Some(200.0));
+        assert_eq!(tree.frame(bottom).h, quarter);
+        let share = wb.capture_state(&mut tree).sizes[3].unwrap();
+        assert_eq!(share, quarter / avail);
+        // A taller window: still a quarter (D-222), and the top the rest.
+        for height in [1000.0, 600.0] {
+            tree.layout((1200.0, height), 1.0, &mut text_after);
+            wb.sync_left_split(&mut tree);
+            tree.layout((1200.0, height), 1.0, &mut text_after);
+            let avail = tree.frame(wb.areas[3].split).h - theme::metrics().island_gap;
+            let b = (avail * share).round();
+            assert_eq!(tree.frame(bottom).h, b, "{height}");
+            assert_eq!(tree.frame(top).h, avail - b);
+            assert!((b / avail - 0.25).abs() < 0.002, "still a quarter");
+        }
+        tree.layout((1200.0, 800.0), 1.0, &mut text_after);
+        wb.sync_left_split(&mut tree);
+        tree.layout((1200.0, 800.0), 1.0, &mut text_after);
         // Project and Structure close: the column goes.
         for a in [&project, &structure] {
             wb.stripe_clicked.set(true);
