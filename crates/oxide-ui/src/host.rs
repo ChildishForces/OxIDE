@@ -214,6 +214,113 @@ pub trait View: 'static {
     /// The app is about to exit (window closed or Quit): last chance to
     /// save.
     fn will_exit(&mut self) {}
+
+    // ── Secondary windows (ADR 0013) ────────────────────────────────────
+
+    /// Windows to open or close (checked after every callback).
+    fn take_window_requests(&mut self) -> Vec<crate::kit::WindowRequest> {
+        Vec::new()
+    }
+
+    /// The host made the native window for `id`.
+    fn window_opened(&mut self, id: crate::kit::WinId, window: Arc<Window>) {
+        let _ = (id, window);
+    }
+
+    /// Input and other events for a secondary window.
+    fn window_event(&mut self, id: crate::kit::WinId, cx: &mut Cx, event: &WindowEvent) {
+        let _ = (id, cx, event);
+    }
+
+    /// Draw a secondary window (retained, as the main one).
+    fn window_paint(&mut self, id: crate::kit::WinId, cx: &mut PaintCx, ui: &Cx) {
+        let _ = (id, cx, ui);
+    }
+
+    /// The secondary window with keyboard focus, if one has it (menus and
+    /// snapshot input go there).
+    fn key_window(&self) -> Option<crate::kit::WinId> {
+        None
+    }
+
+    /// A secondary window has something to repaint.
+    fn window_dirty(&self, id: crate::kit::WinId) -> bool {
+        let _ = id;
+        false
+    }
+
+    /// A secondary window's accessibility tree.
+    fn window_accessibility(&mut self, id: crate::kit::WinId) -> Option<accesskit::TreeUpdate> {
+        let _ = id;
+        None
+    }
+
+    fn window_accessibility_action(
+        &mut self,
+        id: crate::kit::WinId,
+        cx: &mut Cx,
+        request: accesskit::ActionRequest,
+    ) {
+        let _ = (id, cx, request);
+    }
+}
+
+/// The main window's content origin on screen (logical px), which
+/// secondary windows' frames are relative to in snapshots.
+fn screen_origin(window: &Window) -> (f32, f32) {
+    let s = window.scale_factor();
+    window.inner_position().map_or((0.0, 0.0), |p| {
+        let p = p.to_logical::<f32>(s);
+        (p.x, p.y)
+    })
+}
+
+/// Headless (snapshots): note the windows the view opens and closes, and
+/// give a new one focus, as the OS would.
+fn take_snap_windows<V: View>(
+    view: &mut V,
+    cx: &mut Cx,
+    windows: &mut Vec<(crate::kit::WinId, oxide_render::Rect)>,
+) {
+    for r in view.take_window_requests() {
+        match r {
+            crate::kit::WindowRequest::Open(id, spec) => {
+                view.event(cx, &WindowEvent::Focused(false));
+                view.window_event(id, cx, &WindowEvent::Focused(true));
+                windows.push((id, spec.frame));
+            }
+            crate::kit::WindowRequest::Close(id) => {
+                windows.retain(|w| w.0 != id);
+                view.event(cx, &WindowEvent::Focused(true));
+            }
+        }
+    }
+}
+
+fn write_png(path: &std::path::Path, size: (u32, u32), rgba: &[u8]) {
+    let file = std::io::BufWriter::new(std::fs::File::create(path).expect("create png"));
+    let mut enc = png::Encoder::new(file, size.0, size.1);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.write_header()
+        .and_then(|mut w| w.write_image_data(rgba))
+        .expect("write png");
+    eprintln!("wrote {} ({}x{})", path.display(), size.0, size.1);
+}
+
+/// A secondary window's surface and buffers (ADR 0013).
+struct Secondary {
+    id: crate::kit::WinId,
+    window: Arc<Window>,
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+    scene: Scene,
+    adapter: accesskit_winit::Adapter,
+    backbuffer: Option<(wgpu::Texture, wgpu::TextureView)>,
+    scratch: Option<wgpu::Texture>,
+    backbuffer_valid: bool,
+    /// Timed redraw it asked for.
+    redraw_at: Option<Instant>,
 }
 
 struct Gfx {
@@ -251,6 +358,8 @@ fn sync_title_bar(options: &HostOptions, title_bar: &mut f32, cx: &mut Cx) {
 
 struct Host<V: View> {
     view: V,
+    /// Secondary windows (ADR 0013).
+    windows: Vec<Secondary>,
     /// The title bar's height as last made (D-188, D-190).
     title_bar: f32,
     options: HostOptions,
@@ -294,6 +403,7 @@ pub fn run<V: View>(view: V, options: HostOptions) {
     event_loop.set_control_flow(ControlFlow::Wait);
     let mut host = Host {
         view,
+        windows: Vec::new(),
         title_bar: crate::theme::metrics().header,
         options,
         proxy: event_loop.create_proxy(),
@@ -417,6 +527,9 @@ impl<V: View> Host<V> {
 
     fn snapshot(&mut self, path: &std::path::Path) {
         let (cx, gfx) = (self.cx.as_mut().unwrap(), self.gfx.as_mut().unwrap());
+        // Secondary windows the view opened (ADR 0013): no native windows
+        // headless; drawn into the snapshot where they'd be.
+        let mut snap_windows: Vec<(crate::kit::WinId, oxide_render::Rect)> = Vec::new();
         // Let the view settle its animations before capturing.
         for _ in 0..240 {
             if !self.view.update(cx, 1.0 / 60.0) {
@@ -446,16 +559,62 @@ impl<V: View> Host<V> {
                 {
                     match step.split_once(':') {
                         Some(("action", a)) => self.view.menu_item(cx, a),
-                        Some(("text", t)) => self.view.event(
-                            cx,
-                            &WindowEvent::Ime(winit::event::Ime::Commit(t.to_string())),
-                        ),
+                        // Typing goes to the window with focus (ADR 0013).
+                        Some(("text", t)) => {
+                            let e = WindowEvent::Ime(winit::event::Ime::Commit(t.to_string()));
+                            match self.view.key_window() {
+                                Some(id) => self.view.window_event(id, cx, &e),
+                                None => self.view.event(cx, &e),
+                            }
+                        }
                         // `click:x,y`: a left click at logical px, `rclick:x,y`
                         // a right one; `move:x,y` moves the mouse there
                         // (hover).
                         Some((kind @ ("click" | "rclick" | "move"), xy)) => {
                             let mut it = xy.split(',').map(|v| v.trim().parse::<f32>());
                             if let (Some(Ok(x)), Some(Ok(y))) = (it.next(), it.next()) {
+                                // In a secondary window: its own
+                                // coordinates (its scale is 1 headless).
+                                let origin = screen_origin(&cx.window);
+                                let inside = snap_windows.iter().rev().find(|(_, f)| {
+                                    let (rx, ry) = (f.x - origin.0, f.y - origin.1);
+                                    x >= rx && x < rx + f.w && y >= ry && y < ry + f.h
+                                });
+                                if let Some(&(id, f)) = inside {
+                                    let device_id = winit::event::DeviceId::dummy();
+                                    let (lx, ly) = (x - (f.x - origin.0), y - (f.y - origin.1));
+                                    self.view.window_event(
+                                        id,
+                                        cx,
+                                        &WindowEvent::CursorMoved {
+                                            device_id,
+                                            position: winit::dpi::PhysicalPosition::new(
+                                                lx as f64, ly as f64,
+                                            ),
+                                        },
+                                    );
+                                    if kind != "move" {
+                                        for state in [
+                                            winit::event::ElementState::Pressed,
+                                            winit::event::ElementState::Released,
+                                        ] {
+                                            self.view.window_event(
+                                                id,
+                                                cx,
+                                                &WindowEvent::MouseInput {
+                                                    device_id,
+                                                    state,
+                                                    button: if kind == "rclick" {
+                                                        winit::event::MouseButton::Right
+                                                    } else {
+                                                        winit::event::MouseButton::Left
+                                                    },
+                                                },
+                                            );
+                                        }
+                                    }
+                                    continue;
+                                }
                                 cx.cursor = Some((x, y));
                                 let device_id = winit::event::DeviceId::dummy();
                                 let at = winit::dpi::PhysicalPosition::new(
@@ -517,6 +676,7 @@ impl<V: View> Host<V> {
                 };
                 self.view.paint(&mut pcx, cx);
                 sync_title_bar(&self.options, &mut self.title_bar, cx);
+                take_snap_windows(&mut self.view, cx, &mut snap_windows);
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
         }
@@ -533,13 +693,67 @@ impl<V: View> Host<V> {
         };
         self.view.paint(&mut pcx, cx);
         let size = (gfx.config.width, gfx.config.height);
-        let rgba = gfx.renderer.snapshot(
+        let mut rgba = gfx.renderer.snapshot(
             &gfx.gpu,
             &gfx.scene,
             &mut gfx.text,
             size,
             self.options.background,
         );
+        // Secondary windows: each to its own image, and over the main one
+        // where it sits (ADR 0013).
+        take_snap_windows(&mut self.view, cx, &mut snap_windows);
+        let origin = screen_origin(&cx.window);
+        for &(id, f) in &snap_windows {
+            let s = cx.scale;
+            let mut scene = Scene::new(s);
+            let mut pcx = PaintCx {
+                scene: &mut scene,
+                text: &mut gfx.text,
+                size: (f.w, f.h),
+                scale: s,
+                redraw_at: None,
+                full: true,
+                damage: None,
+                blits: Vec::new(),
+            };
+            self.view.window_paint(id, &mut pcx, cx);
+            let wsize = ((f.w * s).round() as u32, (f.h * s).round() as u32);
+            let img = gfx.renderer.snapshot(
+                &gfx.gpu,
+                &scene,
+                &mut gfx.text,
+                wsize,
+                self.options.background,
+            );
+            let wpath = path.with_file_name(format!(
+                "{}-window-{id}.png",
+                path.file_stem()
+                    .map_or("snapshot".into(), |s| s.to_string_lossy())
+            ));
+            write_png(&wpath, wsize, &img);
+            let (ox, oy) = (
+                ((f.x - origin.0) * s).round() as i64,
+                ((f.y - origin.1) * s).round() as i64,
+            );
+            for y in 0..wsize.1 as i64 {
+                let ty = oy + y;
+                if ty < 0 || ty >= size.1 as i64 {
+                    continue;
+                }
+                for x in 0..wsize.0 as i64 {
+                    let tx = ox + x;
+                    if tx < 0 || tx >= size.0 as i64 {
+                        continue;
+                    }
+                    let (si, ti) = (
+                        ((y * wsize.0 as i64 + x) * 4) as usize,
+                        ((ty * size.0 as i64 + tx) * 4) as usize,
+                    );
+                    rgba[ti..ti + 4].copy_from_slice(&img[si..si + 4]);
+                }
+            }
+        }
         let file = std::io::BufWriter::new(std::fs::File::create(path).expect("create png"));
         let mut enc = png::Encoder::new(file, size.0, size.1);
         enc.set_color(png::ColorType::Rgba);
@@ -766,8 +980,257 @@ impl<V: View> Host<V> {
         }
     }
 
+    /// Open and close the secondary windows the view asked for, and ask
+    /// those with something to draw for a frame.
+    fn sync_windows(&mut self, event_loop: &ActiveEventLoop) {
+        for req in self.view.take_window_requests() {
+            match req {
+                crate::kit::WindowRequest::Open(id, spec) => self.open_window(event_loop, id, spec),
+                crate::kit::WindowRequest::Close(id) => {
+                    // Surface first, then the window; the IDE's window
+                    // takes focus back.
+                    let had = self.windows.len();
+                    self.windows.retain(|w| w.id != id);
+                    if self.windows.len() < had
+                        && let Some(cx) = self.cx.as_ref()
+                    {
+                        cx.window.focus_window();
+                    }
+                }
+            }
+        }
+        for w in &self.windows {
+            if self.view.window_dirty(w.id) || w.redraw_at.is_some_and(|t| Instant::now() >= t) {
+                w.window.request_redraw();
+            }
+        }
+    }
+
+    fn open_window(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        id: crate::kit::WinId,
+        spec: crate::kit::WindowSpec,
+    ) {
+        let Some(gfx) = self.gfx.as_ref() else { return };
+        let attrs = Window::default_attributes()
+            .with_title(spec.title.clone())
+            .with_inner_size(LogicalSize::new(spec.frame.w as f64, spec.frame.h as f64))
+            .with_min_inner_size(LogicalSize::new(
+                spec.min_size.0 as f64,
+                spec.min_size.1 as f64,
+            ))
+            .with_position(winit::dpi::LogicalPosition::new(
+                spec.frame.x as f64,
+                spec.frame.y as f64,
+            ))
+            .with_visible(false);
+        // macOS: a titled window with its title bar and buttons hidden
+        // (native corners, shadow and resizing); elsewhere, no
+        // decorations. Moved by the view's header (`drag_window`).
+        #[cfg(target_os = "macos")]
+        let attrs = {
+            use winit::platform::macos::WindowAttributesExtMacOS;
+            attrs
+                .with_titlebar_transparent(true)
+                .with_fullsize_content_view(true)
+                .with_title_hidden(true)
+        };
+        #[cfg(not(target_os = "macos"))]
+        let attrs = attrs.with_decorations(false);
+        let Ok(window) = event_loop.create_window(attrs) else {
+            eprintln!("can't open window {}", spec.title);
+            return;
+        };
+        let window = Arc::new(window);
+        crate::platform::configure_popup(&window);
+        let adapter = accesskit_winit::Adapter::with_event_loop_proxy(
+            event_loop,
+            &window,
+            self.proxy.clone(),
+        );
+        let Ok(surface) = gfx.gpu.instance.create_surface(window.clone()) else {
+            eprintln!("can't draw window {}", spec.title);
+            return;
+        };
+        let size = window.inner_size();
+        let mut config = gfx.config.clone();
+        config.width = size.width.max(1);
+        config.height = size.height.max(1);
+        surface.configure(&gfx.gpu.device, &config);
+        crate::platform::configure_layer(&surface);
+        let scale = window.scale_factor() as f32;
+        self.view.window_opened(id, window.clone());
+        if let Some(main) = self.cx.as_ref() {
+            crate::platform::order_above(&window, &main.window);
+        }
+        window.set_visible(true);
+        window.focus_window();
+        window.request_redraw();
+        self.windows.push(Secondary {
+            id,
+            window,
+            surface,
+            config,
+            scene: Scene::new(scale),
+            adapter,
+            backbuffer: None,
+            scratch: None,
+            backbuffer_valid: false,
+            redraw_at: None,
+        });
+    }
+
+    /// Draw secondary window `i` (retained: only its damage, then the
+    /// back buffer to the screen).
+    fn frame_window(&mut self, i: usize) {
+        let (Some(cx), Some(gfx)) = (self.cx.as_mut(), self.gfx.as_mut()) else {
+            return;
+        };
+        let w = &mut self.windows[i];
+        let scale = w.window.scale_factor() as f32;
+        let size = (w.config.width, w.config.height);
+        if w.backbuffer
+            .as_ref()
+            .is_none_or(|(t, _)| (t.width(), t.height()) != size)
+        {
+            w.backbuffer = Some(gfx.renderer.create_target(&gfx.gpu, size));
+            w.scratch = Some(gfx.renderer.create_target(&gfx.gpu, size).0);
+            w.backbuffer_valid = false;
+        }
+        w.scene.clear(scale);
+        let mut pcx = PaintCx {
+            scene: &mut w.scene,
+            text: &mut gfx.text,
+            size: (size.0 as f32 / scale, size.1 as f32 / scale),
+            scale,
+            redraw_at: None,
+            full: !w.backbuffer_valid,
+            damage: None,
+            blits: Vec::new(),
+        };
+        self.view.window_paint(w.id, &mut pcx, cx);
+        w.redraw_at = pcx.redraw_at;
+        let blits = std::mem::take(&mut pcx.blits);
+        let damage = if w.backbuffer_valid {
+            pcx.damage.take()
+        } else {
+            None
+        };
+        let scissors: Option<Vec<[u32; 4]>> = damage.as_ref().map(|rects| {
+            rects
+                .iter()
+                .map(|r| {
+                    let x0 = (r.x * scale).floor().max(0.0) as u32;
+                    let y0 = (r.y * scale).floor().max(0.0) as u32;
+                    let x1 = ((r.x + r.w) * scale).ceil().max(0.0) as u32;
+                    let y1 = ((r.y + r.h) * scale).ceil().max(0.0) as u32;
+                    [x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0)]
+                })
+                .filter(|[_, _, w, h]| *w > 0 && *h > 0)
+                .collect()
+        });
+        if scissors.as_ref().is_some_and(|v| v.is_empty()) {
+            return; // nothing changed
+        }
+        let (Some((target, back)), Some(scratch)) = (&w.backbuffer, &w.scratch) else {
+            return;
+        };
+        if damage.is_some() {
+            for b in &blits {
+                let r = b.rect;
+                let x0 = (r.x * scale).round().max(0.0) as u32;
+                let y0 = (r.y * scale).round().max(0.0) as u32;
+                let x1 = ((r.x + r.w) * scale).round().max(0.0) as u32;
+                let y1 = ((r.y + r.h) * scale).round().max(0.0) as u32;
+                gfx.renderer.blit(
+                    &gfx.gpu,
+                    target,
+                    scratch,
+                    [x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0)],
+                    (b.dx * scale).round() as i32,
+                    (b.dy * scale).round() as i32,
+                );
+            }
+        }
+        let stats = gfx.renderer.render_region(
+            &gfx.gpu,
+            &w.scene,
+            &mut gfx.text,
+            back,
+            Some(target),
+            size,
+            damage.is_none().then_some(self.options.background),
+            scissors.as_deref(),
+        );
+        if stats.needs_redraw {
+            w.window.request_redraw();
+        }
+        w.backbuffer_valid = true;
+        let texture = match w.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(t)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
+            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                w.surface.configure(&gfx.gpu.device, &w.config);
+                w.backbuffer_valid = false;
+                w.window.request_redraw();
+                return;
+            }
+            _ => return,
+        };
+        let mut encoder = gfx
+            .gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("present-copy"),
+            });
+        encoder.copy_texture_to_texture(
+            target.as_image_copy(),
+            texture.texture.as_image_copy(),
+            wgpu::Extent3d {
+                width: size.0,
+                height: size.1,
+                depth_or_array_layers: 1,
+            },
+        );
+        gfx.gpu.queue.submit([encoder.finish()]);
+        w.window.pre_present_notify();
+        gfx.gpu.queue.present(texture);
+        if cx.a11y_dirty
+            && let Some(update) = self.view.window_accessibility(w.id)
+        {
+            w.adapter.update_if_active(|| update);
+        }
+    }
+
+    /// An event for secondary window `i`.
+    fn window_event_secondary(&mut self, i: usize, event: WindowEvent) {
+        let Some(gfx) = self.gfx.as_ref() else { return };
+        let w = &mut self.windows[i];
+        w.adapter.process_event(&w.window, &event);
+        let id = w.id;
+        match &event {
+            WindowEvent::Resized(size) => {
+                w.config.width = size.width.max(1);
+                w.config.height = size.height.max(1);
+                w.surface.configure(&gfx.gpu.device, &w.config);
+                w.backbuffer_valid = false;
+                w.window.request_redraw();
+            }
+            WindowEvent::RedrawRequested => {
+                self.frame_window(i);
+                return;
+            }
+            _ => {}
+        }
+        if let Some(cx) = self.cx.as_mut() {
+            self.view.window_event(id, cx, &event);
+        }
+    }
+
     /// Apply requests the view made while handling an event.
     fn flush(&mut self, event_loop: &ActiveEventLoop) {
+        self.sync_windows(event_loop);
         let Some(cx) = self.cx.as_mut() else { return };
         if cx.exit {
             event_loop.exit();
@@ -892,6 +1355,12 @@ impl<V: View> Host<V> {
         _id: WindowId,
         event: WindowEvent,
     ) {
+        // A secondary window's (ADR 0013).
+        if let Some(i) = self.windows.iter().position(|w| w.window.id() == _id) {
+            self.window_event_secondary(i, event);
+            self.flush(event_loop);
+            return;
+        }
         let mut resized = false;
         let (Some(cx), Some(gfx)) = (self.cx.as_mut(), self.gfx.as_mut()) else {
             return;
@@ -931,6 +1400,13 @@ impl<V: View> Host<V> {
                 cx.cursor = Some((position.x as f32 / cx.scale, position.y as f32 / cx.scale));
             }
             WindowEvent::CursorLeft { .. } => cx.cursor = None,
+            // Owned windows stay above the IDE's (ADR 0013): a pinned popup
+            // doesn't drop behind it when it's clicked.
+            WindowEvent::Focused(true) => {
+                for w in &self.windows {
+                    crate::platform::order_above(&w.window, &cx.window);
+                }
+            }
             WindowEvent::RedrawRequested => {
                 self.frame();
                 if !self.animating
@@ -958,6 +1434,27 @@ impl<V: View> Host<V> {
         let (Some(cx), Some(gfx)) = (self.cx.as_mut(), self.gfx.as_mut()) else {
             return;
         };
+        if let UiEvent::Accessibility(e) = &event
+            && let Some(w) = self
+                .windows
+                .iter_mut()
+                .find(|w| w.window.id() == e.window_id)
+        {
+            match &e.window_event {
+                accesskit_winit::WindowEvent::InitialTreeRequested => {
+                    if let Some(update) = self.view.window_accessibility(w.id) {
+                        w.adapter.update_if_active(|| update);
+                    }
+                }
+                accesskit_winit::WindowEvent::ActionRequested(request) => {
+                    self.view
+                        .window_accessibility_action(w.id, cx, request.clone());
+                }
+                accesskit_winit::WindowEvent::AccessibilityDeactivated => {}
+            }
+            self.flush(event_loop);
+            return;
+        }
         match event {
             UiEvent::Accessibility(e) => match e.window_event {
                 accesskit_winit::WindowEvent::InitialTreeRequested => {
@@ -1017,20 +1514,35 @@ impl<V: View> Host<V> {
             }
         }
         // Timed redraws (caret blink): sleep until due, then draw once.
+        // Secondary windows' too (ADR 0013): those due redraw now, and the
+        // loop wakes for the next.
+        let now = Instant::now();
+        for w in &mut self.windows {
+            if w.redraw_at.is_some_and(|t| now >= t) {
+                w.redraw_at = None;
+                w.window.request_redraw();
+            }
+        }
+        let windows_next = self.windows.iter().filter_map(|w| w.redraw_at).min();
+        let wait = |at: Option<Instant>| match at {
+            Some(at) => ControlFlow::WaitUntil(at),
+            None => ControlFlow::Wait,
+        };
         match self.redraw_at {
             Some(at) if !self.animating => {
-                if Instant::now() >= at {
+                if now >= at {
                     trace(format_args!("timed redraw due"));
                     self.redraw_at = None;
                     if let Some(cx) = self.cx.as_mut() {
                         cx.redraw = true;
                     }
-                    event_loop.set_control_flow(ControlFlow::Wait);
+                    event_loop.set_control_flow(wait(windows_next));
                 } else {
-                    event_loop.set_control_flow(ControlFlow::WaitUntil(at));
+                    let next = windows_next.map_or(at, |w| w.min(at));
+                    event_loop.set_control_flow(ControlFlow::WaitUntil(next));
                 }
             }
-            _ => event_loop.set_control_flow(ControlFlow::Wait),
+            _ => event_loop.set_control_flow(wait(windows_next)),
         }
         // Redraw on demand: keep producing frames only while animating.
         // A frame that presented nothing didn't block on vsync, so wait a

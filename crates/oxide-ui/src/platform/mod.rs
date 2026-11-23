@@ -32,6 +32,8 @@ mod other {
     pub fn set_title_bar(_window: &winit::window::Window, _height: f32) -> f32 {
         0.0
     }
+    pub fn configure_popup(_window: &winit::window::Window) {}
+    pub fn order_above(_window: &winit::window::Window, _owner: &winit::window::Window) {}
     pub fn set_presents_with_transaction(_surface: &wgpu::Surface<'_>, _on: bool) {}
 }
 #[cfg(not(target_os = "macos"))]

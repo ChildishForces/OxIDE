@@ -141,6 +141,48 @@ fn title_bar(ns_window: &objc2_app_kit::NSWindow, height: f64) -> f32 {
     height as f32
 }
 
+/// The `NSWindow` behind a winit window.
+fn ns_window(
+    window: &winit::window::Window,
+) -> Option<objc2::rc::Retained<objc2_app_kit::NSWindow>> {
+    use objc2_app_kit::NSView;
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let handle = window.window_handle().ok()?;
+    let RawWindowHandle::AppKit(h) = handle.as_raw() else {
+        return None;
+    };
+    // SAFETY: winit's NSView for this window, alive while the window is.
+    let view: &NSView = unsafe { h.ns_view.cast().as_ref() };
+    view.window()
+}
+
+/// A secondary window (ADR 0013): its title bar's buttons hidden (it's
+/// closed by Escape or a click back in the IDE, and dragged by its
+/// header).
+pub fn configure_popup(window: &winit::window::Window) {
+    use objc2_app_kit::NSWindowButton;
+    let Some(w) = ns_window(window) else { return };
+    for b in [
+        NSWindowButton::CloseButton,
+        NSWindowButton::MiniaturizeButton,
+        NSWindowButton::ZoomButton,
+    ] {
+        if let Some(button) = w.standardWindowButton(b) {
+            button.setHidden(true);
+        }
+    }
+}
+
+/// Put `window` just above `owner` (an owned window: above the IDE's, as
+/// IntelliJ's popups are, without moving with it; ADR 0013).
+pub fn order_above(window: &winit::window::Window, owner: &winit::window::Window) {
+    use objc2_app_kit::NSWindowOrderingMode;
+    let (Some(w), Some(o)) = (ns_window(window), ns_window(owner)) else {
+        return;
+    };
+    w.orderWindow_relativeTo(NSWindowOrderingMode::Above, o.windowNumber());
+}
+
 /// Remake the title bar `height` tall (IntelliJ's header: it changes with
 /// the density), or AppKit's own with 0 (full screen). Returns its height.
 pub fn set_title_bar(window: &winit::window::Window, height: f32) -> f32 {

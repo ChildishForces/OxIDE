@@ -111,6 +111,9 @@ pub struct Workspace {
     pub run: Value,
     /// Breakpoints and watches (D-180).
     pub debug: Value,
+    /// Secondary windows' frames by name (`[x, y, w, h]`, screen logical
+    /// px; ADR 0013): where the user last put them.
+    pub windows: Value,
 }
 
 impl Workspace {
@@ -132,6 +135,7 @@ impl Workspace {
             "settings": self.settings,
             "run": self.run,
             "debug": self.debug,
+            "windows": self.windows,
         })
     }
 
@@ -168,6 +172,7 @@ impl Workspace {
                 .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
                 .unwrap_or_default(),
             run: v["run"].clone(),
+            windows: v["windows"].clone(),
             debug: v["debug"].clone(),
         })
     }
@@ -241,6 +246,7 @@ mod tests {
             settings: [("editor.indent.size".to_string(), Value::from(2))].into(),
             run: json!({ "selected": "Test adds", "configurations": [] }),
             debug: json!({ "breakpoints": [], "watches": ["count"] }),
+            windows: json!({ "find_in_files": [300.0, 200.0, 680.0, 560.0] }),
         };
         let v = ws.to_json(root);
         assert_eq!(Workspace::from_json(&v, root), Some(ws));

@@ -232,7 +232,15 @@ Views so far: `label`, `button`, `toggle`, `text_field`, `vstack!`/`hstack!` (le
 
 `theme::metrics()` gives the frame's sizes for the current density, IntelliJ's default or compact (`theme::set_compact`, the UI thread's; D-188): header height, stripe buttons, toolbar buttons and icons, the run widget, island gap and corners, tree rows. Size from it in `style`, `measure` and `draw`, not from constants, so a density change takes effect on the next layout. `widgets::set_split_gap` changes an island split's gap.
 
-## 9. Not yet
+## 9. Secondary windows (ADR 0013)
+
+`tree.open_window(WindowSpec { title, frame, min_size }, root)` opens a native window with a widget tree of its own (`frame` is on screen, logical px; `tree.screen_origin()` is where the main window's content starts). The main tree keeps them, so app code that has the main tree reaches theirs: `tree.window_tree(id)`, `tree.window(id)` (its `frame` as the user moved or resized it, and `was_focused`), `tree.close_window(id)`.
+
+- **Routing:** `KitWindow` routes each window's mouse, keys and IME to its tree. A keystroke the keymap knows goes to that tree's responder chain, then its window's own (Tab between fields), then the delegate, **never the main window's widgets**: ⌘A in the popup doesn't select all in the editor. Menu choices go to the window with focus (`View::key_window`).
+- **Moving it:** a widget moves its window by calling `cx.window().drag_window()` on a mouse-down (a header).
+- **The app's per-frame work:** it runs on the main window's frames, so input in a secondary window asks for a main frame too.
+
+## 10. Not yet
 
 - **The SwiftUI-style declarative layer.**
 - **Context menus.**

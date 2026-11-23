@@ -59,6 +59,16 @@ EventLoop<UiEvent>
 
 ---
 
+### 1.4 Secondary windows (ADR 0013)
+
+Besides the main window, the host runs **secondary windows** for popups the user can move anywhere (Find and Replace in Files). They share the main window's GPU device, renderer and text system; each has its own surface, retained back buffer, scene and AccessKit adapter.
+
+- **Requests:** the view asks for windows (`View::take_window_requests`, checked after every callback), and the host makes and drops the native windows.
+- **Look:** on macOS a window is titled, with its title bar and buttons hidden (`platform::configure_popup`), so the system draws its corners and shadow and resizes it; elsewhere it has no decorations.
+- **Stacking:** each is ordered just above the IDE's window when it opens, and again whenever the IDE's window comes forward (`platform::order_above`): above it, without moving with it.
+- **Events and drawing:** a secondary window's events go to `View::window_event`, and its frames to `View::window_paint` (damage and blits as the main window's). Its timed redraws join the loop's scheduling. When one closes, the IDE's window takes focus back.
+- **Snapshots:** no native windows headless. A window the view opens gets focus (typed text goes to it, clicks inside its rect go to it in its own coordinates), and at the end each is drawn to `<name>-window-<id>.png` and onto the main image where it sits.
+
 ## 2. Text input and IME (`text_input.rs`)
 
 `TextInput` is a single-line field: `text`, a `caret` (byte offset, always on a char boundary), an optional `Preedit`, and the last painted `caret_rect`.

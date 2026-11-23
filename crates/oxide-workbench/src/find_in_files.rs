@@ -36,7 +36,7 @@ use oxide_ui::kit::widgets::{
 };
 use oxide_ui::kit::{
     AccessCx, Action, DrawCx, Event, EventCx, OverlayOptions, Placement, Widget, WidgetId,
-    WidgetTree, actions,
+    WidgetTree, WinId, WindowSpec, actions,
 };
 use oxide_ui::theme;
 
@@ -180,7 +180,6 @@ impl Shared {
 /// the Find window, Escape closes.
 struct FifBox {
     shared: Rc<RefCell<Shared>>,
-    size: (f32, f32),
 }
 
 impl Widget for FifBox {
@@ -188,14 +187,17 @@ impl Widget for FifBox {
         Style {
             flex_direction: FlexDirection::Column,
             size: oxide_ui::kit::taffy::Size {
-                width: Dimension::length(self.size.0),
-                height: Dimension::length(self.size.1),
+                width: Dimension::percent(1.0),
+                height: Dimension::percent(1.0),
             },
             ..Default::default()
         }
     }
 
-    fn draw(&mut self, _cx: &mut DrawCx) {}
+    /// The window's background (the system draws its frame and shadow).
+    fn draw(&mut self, cx: &mut DrawCx) {
+        cx.scene.quad(Quad::fill(cx.bounds(), theme::POPUP));
+    }
 
     fn perform(&mut self, cx: &mut EventCx, action: &Action) -> bool {
         let mut s = self.shared.borrow_mut();
@@ -250,6 +252,39 @@ impl Widget for FifBox {
         } else {
             "Find in Files"
         });
+    }
+
+    oxide_ui::impl_as_any!();
+}
+
+/// A row that moves its window when dragged (IntelliJ's popup header):
+/// presses its controls don't take land here.
+struct DragArea {
+    style: Style,
+}
+
+impl Widget for DragArea {
+    fn style(&self) -> Style {
+        self.style.clone()
+    }
+
+    fn draw(&mut self, _cx: &mut DrawCx) {}
+
+    fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
+        match event {
+            Event::MouseDown { .. } => {
+                // The system moves the window until the button's up.
+                if let Some(w) = cx.window() {
+                    let _ = w.drag_window();
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::TitleBar);
     }
 
     oxide_ui::impl_as_any!();
@@ -561,7 +596,8 @@ type Chosen = Rc<std::cell::Cell<Option<usize>>>;
 
 /// The popup's widgets the owner updates.
 struct Ui {
-    popup: WidgetId,
+    /// Its window (ADR 0013).
+    window: WinId,
     status: WidgetId,
     field: WidgetId,
     list: WidgetId,
@@ -621,6 +657,9 @@ pub struct FindInFiles {
     fresh: bool,
     status: String,
     history: Vec<String>,
+    /// Where its window was last (screen, logical px), remembered per
+    /// project (ADR 0013).
+    frame: Option<Rect>,
 }
 
 /// What the workbench should do after a frame.
@@ -635,21 +674,31 @@ pub enum Outcome {
 }
 
 impl FindInFiles {
+    /// Where its window was last, to remember with the project.
+    pub fn frame(&self) -> Option<Rect> {
+        self.frame
+    }
+
+    pub fn set_frame(&mut self, frame: Option<Rect>) {
+        self.frame = frame;
+    }
+
     /// The popup is open or a search is running.
     pub fn busy(&self) -> bool {
         self.ui.is_some() || self.job.is_some()
     }
 
-    /// ⌘⇧F / ⌘⇧R: the popup, centred near the top of the window, seeded
-    /// with `seed` (the selection).
+    /// ⌘⇧F / ⌘⇧R: the popup, in a window of its own (ADR 0013) where it
+    /// was last, else centred near the top of the IDE's, seeded with
+    /// `seed` (the selection).
     pub fn open(
         &mut self,
-        tree: &mut WidgetTree,
+        main: &mut WidgetTree,
         window: (f32, f32),
         seed: Option<String>,
         replacing: bool,
     ) {
-        self.close(tree);
+        self.close(main);
         {
             let mut s = self.shared.borrow_mut();
             if let Some(seed) = seed.filter(|s| !s.is_empty() && !s.contains('\n')) {
@@ -658,29 +707,30 @@ impl FindInFiles {
             s.replacing = replacing;
             s.requests.clear();
         }
-        let w = WIDTH.min(window.0 - 40.0).max(360.0);
-        let h = HEIGHT.min(window.1 - 120.0).max(320.0);
-        let top = ((window.1 - h) / 2.0 - 40.0).max(48.0);
-        let anchor = Rect::new(((window.0 - w) / 2.0).max(0.0), top, w, 0.0);
-        // A pixel of padding: the preview's background stays inside the
-        // popup's border.
-        let popup = tree.show_overlay(
-            Popup { padding: 1.0 },
-            anchor,
-            OverlayOptions {
-                placement: Placement::Below,
-                gap: 0.0,
-                takes_keys_first: false,
-                dismiss_on_outside_click: true,
+        let frame = self.frame.unwrap_or_else(|| {
+            let w = WIDTH.min(window.0 - 40.0).max(360.0);
+            let h = HEIGHT.min(window.1 - 120.0).max(320.0);
+            let top = ((window.1 - h) / 2.0 - 40.0).max(48.0);
+            let (ox, oy) = main.screen_origin();
+            Rect::new(ox + ((window.0 - w) / 2.0).max(0.0), oy + top, w, h)
+        });
+        let title = if replacing {
+            "Replace in Files"
+        } else {
+            "Find in Files"
+        };
+        let win = main.open_window(
+            WindowSpec {
+                title: title.into(),
+                frame,
+                min_size: (420.0, 320.0),
             },
-        );
-        let body = tree.add_child(
-            popup,
             FifBox {
                 shared: self.shared.clone(),
-                size: (w, h),
             },
         );
+        let tree = main.window_tree(win).expect("just opened");
+        let body = tree.root().expect("its root");
         let sh = self.shared.clone();
         let row = |gap: f32, pad: (f32, f32), height: Option<f32>| Style {
             flex_direction: FlexDirection::Row,
@@ -710,7 +760,13 @@ impl FindInFiles {
         };
 
         // The header: title and count; file mask; pin.
-        let header = tree.add_child(body, Panel::new(row(8.0, (12.0, 0.0), Some(40.0))));
+        // The header moves the window (dragging anywhere not a control).
+        let header = tree.add_child(
+            body,
+            DragArea {
+                style: row(8.0, (12.0, 0.0), Some(40.0)),
+            },
+        );
         tree.add_child(
             header,
             Label::new(if replacing {
@@ -924,7 +980,7 @@ impl FindInFiles {
 
         tree.set_focus(Some(field));
         self.ui = Some(Ui {
-            popup,
+            window: win,
             status,
             field,
             list,
@@ -943,15 +999,14 @@ impl FindInFiles {
         self.searched = None;
     }
 
-    fn close(&mut self, tree: &mut WidgetTree) {
+    /// Close its window (the history popup and a confirmation go with
+    /// it), remembering where it was.
+    fn close(&mut self, main: &mut WidgetTree) {
         if let Some(ui) = self.ui.take() {
-            if let Some((h, _)) = ui.history {
-                tree.close_overlay(h);
+            if let Some(w) = main.window(ui.window) {
+                self.frame = Some(w.frame);
             }
-            if let Some((d, ..)) = ui.confirm {
-                tree.close_overlay(d);
-            }
-            tree.close_overlay(ui.popup);
+            main.close_window(ui.window);
         }
         let text = self.shared.borrow().search.query.text.clone();
         self.remember(text);
@@ -1129,12 +1184,24 @@ impl FindInFiles {
 
     /// Each frame: search when the search changed, collect matches, keep
     /// the preview on the selected one, and act on the popup's requests.
-    pub fn sync(&mut self, tree: &mut WidgetTree, ctx: &Ctx) -> Outcome {
-        if self.ui.is_some() && !tree.is_overlay(self.ui.as_ref().unwrap().popup) {
-            // Dismissed (a click outside).
-            self.ui = None;
-            let text = self.shared.borrow().search.query.text.clone();
-            self.remember(text);
+    pub fn sync(&mut self, main: &mut WidgetTree, ctx: &Ctx) -> Outcome {
+        // Its window (ADR 0013): gone (closed by the system), or left for
+        // the IDE (a click there closes it unless it's pinned, as
+        // IntelliJ's). Its frame is remembered either way.
+        if let Some(win) = self.ui.as_ref().map(|u| u.window) {
+            match main.window(win) {
+                None => {
+                    self.ui = None;
+                    let text = self.shared.borrow().search.query.text.clone();
+                    self.remember(text);
+                }
+                Some(w) => {
+                    self.frame = Some(w.frame);
+                    if w.was_focused && main.is_window_focused() && !self.shared.borrow().pinned {
+                        self.close(main);
+                    }
+                }
+            }
         }
         let search = self.shared.borrow().current();
         if self.ui.is_some() && self.searched.as_ref() != Some(&search) {
@@ -1163,8 +1230,25 @@ impl FindInFiles {
             }
         }
         self.collect();
-        let Some(ui) = &mut self.ui else {
+        let Some(win) = self.ui.as_ref().map(|u| u.window) else {
             return Outcome::None;
+        };
+        let (outcome, close) = match main.window_tree(win) {
+            Some(tree) => self.sync_ui(tree, &search, ctx),
+            None => (Outcome::None, false),
+        };
+        if close {
+            self.close(main);
+        }
+        outcome
+    }
+
+    /// The popup's widgets (on its window's tree): status, error, scope
+    /// fields, the list, the preview, recent searches, the confirmation,
+    /// and its requests. Returns what to do, and whether to close it.
+    fn sync_ui(&mut self, tree: &mut WidgetTree, search: &Search, ctx: &Ctx) -> (Outcome, bool) {
+        let Some(ui) = &mut self.ui else {
+            return (Outcome::None, false);
         };
         crate::set_label(tree, ui.status, self.status.clone());
         let bad = search.query.regex().is_err() && !search.query.text.is_empty();
@@ -1226,16 +1310,13 @@ impl FindInFiles {
                 && let Some(edit) = edit
             {
                 self.searched = None;
-                return Outcome::Edit(edit);
+                return (Outcome::Edit(edit), false);
             }
         }
         let requests: Vec<Request> = std::mem::take(&mut self.shared.borrow_mut().requests);
         for r in requests {
             match r {
-                Request::Close => {
-                    self.close(tree);
-                    return Outcome::None;
-                }
+                Request::Close => return (Outcome::None, true),
                 Request::History(at) => self.show_history(tree, at),
                 Request::Open => {
                     let Some(hit) = self.selected() else {
@@ -1243,10 +1324,8 @@ impl FindInFiles {
                     };
                     let text = self.shared.borrow().search.query.text.clone();
                     self.remember(text);
-                    if !self.shared.borrow().pinned {
-                        self.close(tree);
-                    }
-                    return Outcome::Navigate(hit.path, hit.line, hit.start);
+                    let pinned = self.shared.borrow().pinned;
+                    return (Outcome::Navigate(hit.path, hit.line, hit.start), !pinned);
                 }
                 Request::FindWindow => {
                     let (title, usages) = {
@@ -1256,8 +1335,7 @@ impl FindInFiles {
                             s.hits.iter().map(Hit::usage).collect(),
                         )
                     };
-                    self.close(tree);
-                    return Outcome::FindWindow(title, usages);
+                    return (Outcome::FindWindow(title, usages), true);
                 }
                 Request::Replace | Request::ReplaceAll => {
                     let only = if r == Request::Replace {
@@ -1291,7 +1369,7 @@ impl FindInFiles {
                     if r == Request::Replace {
                         // Search again once it's applied.
                         self.searched = None;
-                        return Outcome::Edit(edit);
+                        return (Outcome::Edit(edit), false);
                     }
                     // Files that aren't open change on disk, past undo:
                     // ask first, as IntelliJ does.
@@ -1325,7 +1403,7 @@ impl FindInFiles {
                 }
             }
         }
-        Outcome::None
+        (Outcome::None, false)
     }
 
     /// Take the running search's batches: the first matches replace the

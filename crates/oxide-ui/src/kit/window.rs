@@ -165,6 +165,10 @@ pub struct KitWindow<D: WindowDelegate = ()> {
     /// `OXIDE_BENCH_ACTIONS`: performs actions every frame and profiles.
     bench: Option<ActionBench>,
     double_shift: DoubleShift,
+    /// `OXIDE_START_ACTIONS=a,b`: actions performed once, shortly after
+    /// the window shows (live checks without clicking), and when.
+    start_actions: Vec<Action>,
+    started: Option<Instant>,
 }
 
 /// `OXIDE_BENCH_ACTIONS=moveRight,moveLeft OXIDE_BENCH_SECS=5`: perform
@@ -226,6 +230,15 @@ impl<D: WindowDelegate> KitWindow<D> {
             repaints: Vec::new(),
             bench: ActionBench::from_env(),
             double_shift: DoubleShift::default(),
+            start_actions: std::env::var("OXIDE_START_ACTIONS")
+                .map(|l| {
+                    l.split(',')
+                        .filter(|s| !s.is_empty())
+                        .map(|s| Action(s.trim().to_string().into()))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            started: None,
         }
     }
 
@@ -360,10 +373,26 @@ impl<D: WindowDelegate> View for KitWindow<D> {
             ));
             self.validate_menu();
         }
+        // `OXIDE_START_ACTIONS`: once, a second after the first frame.
+        if !self.start_actions.is_empty() {
+            let started = *self.started.get_or_insert_with(Instant::now);
+            if started.elapsed() >= Duration::from_secs(1) {
+                for a in std::mem::take(&mut self.start_actions) {
+                    self.perform_action(cx, &a);
+                }
+            } else {
+                cx.request_redraw();
+            }
+        }
         let driving = self.delegate.update(&mut self.tree, cx, dt);
         let benching = self.bench_step(cx);
-        let animating = self.tree.update(dt) || driving || benching;
+        let mut animating = self.tree.update(dt) || driving || benching;
         super::view::flush(&mut self.tree);
+        // Secondary windows' timers and animations (ADR 0013).
+        for w in &mut self.tree.windows {
+            animating |= w.tree.update(dt);
+            super::view::flush(&mut w.tree);
+        }
         self.sync_ime(cx);
         if self.tree.take_accessibility_dirty() {
             cx.accessibility_changed();
@@ -558,6 +587,18 @@ impl<D: WindowDelegate> View for KitWindow<D> {
         if self.log_actions {
             eprintln!("menu {id}");
         }
+        // A secondary window with focus takes it first (ADR 0013).
+        if let Some(win) = self.key_window()
+            && let Some(i) = self.tree.windows.iter().position(|w| w.id == win)
+        {
+            let handled = self.perform_in_window(i, cx, &action);
+            if let Some(w) = self.tree.window_mut(win) {
+                super::view::flush(&mut w.tree);
+            }
+            cx.request_redraw();
+            self.after_event(cx, handled);
+            return;
+        }
         let handled = self.perform_action(cx, &action);
         for action in self.tree.take_pending_actions() {
             self.perform_action(cx, &action);
@@ -584,9 +625,283 @@ impl<D: WindowDelegate> View for KitWindow<D> {
         }
         self.after_event(cx, false);
     }
+
+    // ── Secondary windows (ADR 0013) ────────────────────────────────────
+
+    fn take_window_requests(&mut self) -> Vec<super::WindowRequest> {
+        let mut out: Vec<super::WindowRequest> = std::mem::take(&mut self.tree.closed_windows)
+            .into_iter()
+            .map(super::WindowRequest::Close)
+            .collect();
+        for w in &mut self.tree.windows {
+            if !w.requested {
+                w.requested = true;
+                out.push(super::WindowRequest::Open(w.id, w.spec.clone()));
+            }
+        }
+        out
+    }
+
+    fn window_opened(&mut self, id: super::WinId, window: std::sync::Arc<winit::window::Window>) {
+        let Some(i) = self.tree.windows.iter().position(|w| w.id == id) else {
+            return;
+        };
+        let w = &mut self.tree.windows[i];
+        w.tree.window = Some(window.clone());
+        w.native = Some(window);
+        self.sync_window_frame(i);
+    }
+
+    fn window_event(&mut self, id: super::WinId, cx: &mut Cx, event: &WindowEvent) {
+        let Some(i) = self.tree.windows.iter().position(|w| w.id == id) else {
+            return;
+        };
+        let mut actions = Vec::new();
+        {
+            let w = &mut self.tree.windows[i];
+            match event {
+                WindowEvent::CloseRequested => {
+                    self.tree.close_window(id);
+                    cx.request_redraw();
+                    return;
+                }
+                WindowEvent::ModifiersChanged(m) => w.tree.modifiers = m.state(),
+                WindowEvent::Focused(focused) => {
+                    w.tree.window_focused = *focused;
+                    w.was_focused |= *focused;
+                    if let Some(f) = w.tree.focused() {
+                        let frame = w.tree.frame(f);
+                        w.tree.invalidate(frame);
+                    }
+                }
+                WindowEvent::CursorMoved { position, .. } => {
+                    let s = w.scale.max(0.5);
+                    let pos = (position.x as f32 / s, position.y as f32 / s);
+                    w.cursor = Some(pos);
+                    w.tree.mouse_moved(pos);
+                }
+                WindowEvent::CursorLeft { .. } => {
+                    w.cursor = None;
+                    w.tree.mouse_left_window();
+                }
+                WindowEvent::MouseInput { state, button, .. } => {
+                    let Some(pos) = w.cursor else { return };
+                    match state {
+                        ElementState::Pressed => {
+                            w.input.buttons_down += 1;
+                            let count = w.input.click(pos);
+                            w.tree.mouse_down(pos, *button, count);
+                        }
+                        ElementState::Released => {
+                            w.input.buttons_down = w.input.buttons_down.saturating_sub(1);
+                            w.tree.mouse_up(pos, *button);
+                        }
+                    }
+                }
+                WindowEvent::MouseWheel { delta, .. } => {
+                    let Some(pos) = w.cursor else { return };
+                    let s = w.scale.max(0.5);
+                    let (dx, dy, precise) = match delta {
+                        MouseScrollDelta::PixelDelta(p) => {
+                            (-(p.x as f32) / s, -(p.y as f32) / s, true)
+                        }
+                        MouseScrollDelta::LineDelta(x, y) => (-x * 40.0, -y * 40.0, false),
+                    };
+                    w.tree.scroll(pos, dx, dy, precise);
+                }
+                WindowEvent::KeyboardInput { event: key, .. }
+                    if key.state == ElementState::Pressed =>
+                {
+                    // Keystrokes the keymap knows are actions (below);
+                    // the rest are typing.
+                    let ks = Keystroke::from_event(key, w.tree.modifiers());
+                    let mapped: Vec<Action> = ks
+                        .map(|k| self.keymap.lookup(&k).to_vec())
+                        .unwrap_or_default();
+                    if mapped.is_empty() {
+                        w.tree.key_event(&Event::KeyDown(key.clone()));
+                    } else {
+                        actions.push((mapped, Some(key.clone())));
+                    }
+                }
+                WindowEvent::Ime(ime) => {
+                    w.tree.key_event(&Event::Ime(ime.clone()));
+                }
+                WindowEvent::Moved(_) | WindowEvent::Resized(_) => {}
+                WindowEvent::ScaleFactorChanged { .. } => w.tree.invalidate_all(),
+                _ => {}
+            }
+        }
+        if matches!(
+            event,
+            WindowEvent::Moved(_)
+                | WindowEvent::Resized(_)
+                | WindowEvent::ScaleFactorChanged { .. }
+        ) {
+            self.sync_window_frame(i);
+            if matches!(event, WindowEvent::Resized(_)) {
+                self.tree.windows[i].tree.invalidate_all();
+            }
+        }
+        // An action may close the window (or another): find it by id
+        // each time.
+        let at = |t: &WidgetTree| t.windows.iter().position(|w| w.id == id);
+        for (mapped, key) in actions {
+            let mut handled = false;
+            for a in mapped {
+                let Some(i) = at(&self.tree) else { break };
+                if self.perform_in_window(i, cx, &a) {
+                    handled = true;
+                    break;
+                }
+            }
+            if !handled
+                && let Some(key) = key
+                && let Some(i) = at(&self.tree)
+            {
+                self.tree.windows[i].tree.key_event(&Event::KeyDown(key));
+            }
+        }
+        // Actions its widgets asked for, through its chain.
+        if let Some(i) = at(&self.tree) {
+            let pending = self.tree.windows[i].tree.take_pending_actions();
+            for a in pending {
+                if let Some(i) = at(&self.tree) {
+                    self.perform_in_window(i, cx, &a);
+                }
+            }
+        }
+        if let Some(i) = at(&self.tree) {
+            let w = &mut self.tree.windows[i];
+            super::view::flush(&mut w.tree);
+            if w.tree.take_accessibility_dirty() {
+                cx.accessibility_changed();
+            }
+            self.sync_window_ime(i);
+        }
+        // The app's per-frame work (the delegate's `will_draw`) answers
+        // what changed here: a main frame (cheap when nothing in the main
+        // window changed).
+        cx.request_redraw();
+        self.validate_menu();
+    }
+
+    fn window_paint(&mut self, id: super::WinId, cx: &mut PaintCx, _ui: &Cx) {
+        let Some(w) = self.tree.window_mut(id) else {
+            return;
+        };
+        if cx.full {
+            w.tree.invalidate_all();
+        }
+        w.tree.layout(cx.size, cx.scale, cx.text);
+        let regions = w.tree.paint(cx.scene, cx.text);
+        cx.blits = w.tree.take_blits();
+        cx.damage = regions;
+        if let Some(at) = w.tree.next_timer() {
+            cx.redraw_at(at);
+        }
+    }
+
+    fn key_window(&self) -> Option<super::WinId> {
+        self.tree
+            .windows
+            .iter()
+            .rev()
+            .find(|w| w.tree.window_focused)
+            .map(|w| w.id)
+    }
+
+    fn window_dirty(&self, id: super::WinId) -> bool {
+        self.tree.window(id).is_some_and(|w| w.tree.has_damage())
+    }
+
+    fn window_accessibility(&mut self, id: super::WinId) -> Option<accesskit::TreeUpdate> {
+        let w = self.tree.window_mut(id)?;
+        let title = w.spec.title.clone();
+        Some(w.tree.accessibility(&title))
+    }
+
+    fn window_accessibility_action(
+        &mut self,
+        id: super::WinId,
+        cx: &mut Cx,
+        request: accesskit::ActionRequest,
+    ) {
+        if let Some(w) = self.tree.window_mut(id)
+            && w.tree.accessibility_action(&request)
+        {
+            cx.accessibility_changed();
+        }
+        cx.request_redraw();
+    }
 }
 
 impl<D: WindowDelegate> KitWindow<D> {
+    /// An action from secondary window `i` (ADR 0013): its tree's responder
+    /// chain, its window's own (Tab between fields), then the delegate,
+    /// never the main window's widgets.
+    fn perform_in_window(&mut self, i: usize, cx: &mut Cx, action: &Action) -> bool {
+        let tree = &mut self.tree.windows[i].tree;
+        let handled = tree.perform_action(action).is_some()
+            || match action.as_str() {
+                "insertTab" => {
+                    tree.focus_next(false);
+                    true
+                }
+                "insertBacktab" => {
+                    tree.focus_next(true);
+                    true
+                }
+                _ => false,
+            }
+            || self.delegate.perform_action(&mut self.tree, cx, action);
+        if self.log_actions {
+            eprintln!("action {action} (window) handled={handled}");
+        }
+        handled
+    }
+
+    /// Keep a secondary window's IME on its focused field.
+    fn sync_window_ime(&mut self, i: usize) {
+        let w = &mut self.tree.windows[i];
+        let Some(native) = w.native.clone() else {
+            return;
+        };
+        let allowed = w.tree.focus_accepts_text();
+        if allowed != w.input.ime_allowed {
+            w.input.ime_allowed = allowed;
+            native.set_ime_allowed(allowed);
+        }
+        let rect = w.tree.focus_ime_rect();
+        if rect != w.input.ime_rect {
+            w.input.ime_rect = rect;
+            if let Some(r) = rect {
+                native.set_ime_cursor_area(
+                    winit::dpi::LogicalPosition::new(r.x as f64, r.y as f64),
+                    winit::dpi::LogicalSize::new(r.w as f64, r.h as f64),
+                );
+            }
+        }
+    }
+
+    /// A secondary window's place and size on screen, from its native
+    /// window (logical px).
+    fn sync_window_frame(&mut self, i: usize) {
+        let w = &mut self.tree.windows[i];
+        let Some(native) = &w.native else { return };
+        let s = native.scale_factor();
+        w.scale = s as f32;
+        let size = native.inner_size().to_logical::<f32>(s);
+        let (x, y) = native
+            .inner_position()
+            .map(|p| {
+                let p = p.to_logical::<f32>(s);
+                (p.x, p.y)
+            })
+            .unwrap_or((w.frame.x, w.frame.y));
+        w.frame = Rect::new(x, y, size.width, size.height);
+    }
+
     /// One `OXIDE_BENCH_ACTIONS` step. Returns true while benching.
     fn bench_step(&mut self, cx: &mut Cx) -> bool {
         let Some(mut b) = self.bench.take() else {

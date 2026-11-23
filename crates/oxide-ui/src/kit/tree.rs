@@ -89,6 +89,11 @@ pub struct WidgetTree {
     pub(crate) window: Option<Arc<winit::window::Window>>,
     pub(crate) window_focused: bool,
     size: (f32, f32),
+    /// Secondary windows (ADR 0013): open ones, the next id, and ones
+    /// closed since the host last heard.
+    pub(crate) windows: Vec<super::SecondaryWindow>,
+    next_window: super::WinId,
+    pub(crate) closed_windows: Vec<super::WinId>,
 }
 
 impl Default for WidgetTree {
@@ -147,6 +152,9 @@ impl WidgetTree {
             tooltip_shown: None,
             tooltip_warm_until: None,
             pending_actions: Vec::new(),
+            windows: Vec::new(),
+            next_window: 1,
+            closed_windows: Vec::new(),
             animating: HashSet::new(),
             a11y_dirty: true,
             window: None,
@@ -432,6 +440,65 @@ impl WidgetTree {
             let all = self.damage.drain(..).reduce(union).unwrap();
             self.damage.push(all);
         }
+    }
+
+    // ── Secondary windows (ADR 0013) ────────────────────────────────────
+
+    /// Open a secondary window with `root` as its tree's root. The host
+    /// makes the native window before the next frame.
+    pub fn open_window(&mut self, spec: super::WindowSpec, root: impl Widget) -> super::WinId {
+        let id = self.next_window;
+        self.next_window += 1;
+        let mut w = super::SecondaryWindow::new(id, spec);
+        let r = w.tree.add(root);
+        w.tree.set_root(r);
+        self.windows.push(w);
+        id
+    }
+
+    /// Close a secondary window (its tree goes with it).
+    pub fn close_window(&mut self, id: super::WinId) {
+        if let Some(i) = self.windows.iter().position(|w| w.id == id) {
+            self.windows.remove(i);
+            self.closed_windows.push(id);
+        }
+    }
+
+    pub fn window(&self, id: super::WinId) -> Option<&super::SecondaryWindow> {
+        self.windows.iter().find(|w| w.id == id)
+    }
+
+    pub fn window_mut(&mut self, id: super::WinId) -> Option<&mut super::SecondaryWindow> {
+        self.windows.iter_mut().find(|w| w.id == id)
+    }
+
+    /// A secondary window's tree.
+    pub fn window_tree(&mut self, id: super::WinId) -> Option<&mut WidgetTree> {
+        self.window_mut(id).map(|w| &mut w.tree)
+    }
+
+    /// The open secondary windows' ids.
+    pub fn window_ids(&self) -> Vec<super::WinId> {
+        self.windows.iter().map(|w| w.id).collect()
+    }
+
+    /// Where this tree's window's content starts on screen (logical px),
+    /// to place secondary windows relative to it ((0, 0) without one).
+    pub fn screen_origin(&self) -> (f32, f32) {
+        let Some(w) = &self.window else {
+            return (0.0, 0.0);
+        };
+        let s = w.scale_factor();
+        w.inner_position().map_or((0.0, 0.0), |p| {
+            let p = p.to_logical::<f32>(s);
+            (p.x, p.y)
+        })
+    }
+
+    /// Whether this tree's window has keyboard focus (the OS's key
+    /// window).
+    pub fn is_window_focused(&self) -> bool {
+        self.window_focused
     }
 
     pub fn invalidate_all(&mut self) {

@@ -2487,6 +2487,25 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Also:** `Cargo.lock`'s line for `oxide-ui`'s `arboard` dependency (D-194), missed from that commit.
 - **Verified:** the unit test now checks that the sort bumps the generation. A snapshot of this repository, typing "update" a letter at a time, has every row's highlight on its match and the border unbroken beside the preview. fmt, clippy, all tests.
 
+### D-197 · Secondary windows; Find and Replace in Files in its own window (user)
+- **What (Chris):** IntelliJ's Find and Replace popup is a real window that can be dragged outside the IDE; OxIDE's should be too. ADR 0013 recorded the options. Chris chose real secondary windows, owned stacking (above the IDE's window, not moving with it), and position and size remembered per project.
+- **Built:**
+  - **Kit (`kit::secondary`):** the main `WidgetTree` keeps secondary windows, each with its own tree. `KitWindow` routes each window's mouse (click counts its own), keys, IME and accessibility to its tree.
+  - **Actions:** keymap actions go to that tree's chain, then its window's own, then the delegate, never the main window's widgets. Menu choices go to the window with focus.
+  - **Host:** secondary surfaces with their own retained back buffers, scenes and AccessKit adapters, sharing the GPU device, renderer and text system. Windows are made and dropped on request; timed redraws are scheduled per window. The IDE window takes focus back when one closes.
+  - **macOS:** a titled window with its title bar and buttons hidden (native corners, shadow and resize edges). It's ordered above the IDE's window when it opens and whenever the IDE's comes forward.
+  - **Find and Replace in Files:** the same content in such a window, which fills it and follows its size. The header is a drag area (`drag_window` on a mouse-down). A click back in the IDE closes it unless pinned. Its frame is saved as `windows.find_in_files` in the workspace state. Replace All's confirmation and the recent-searches list open inside it.
+  - **Snapshots:** they render secondary windows, each to its own PNG and over the main image. Typed text and clicks inside one go to it.
+  - **`OXIDE_START_ACTIONS`:** performs actions once in a live window, for checks without clicking.
+- **Verified:**
+  - A snapshot: ⌘⇧F, then "fetch" typed into the popup's own window (2 matches, preview).
+  - A live window: `OXIDE_START_ACTIONS=ide.findInPath`, then System Events listed two windows of the process. A screen capture showed the popup above the IDE: native corners and shadow, no traffic lights, the field focused.
+  - The workspace state round-trips the frame. fmt, clippy, all tests and the three verifiers.
+- **Not verified:** this terminal has no Accessibility permission, so it can't click, drag or move windows.
+  - **By hand:** dragging by the header and outside the IDE, resizing at the edges, typing and clicking in the window, a click in the IDE closing it, pinned stacking, the frame remembered after a restart, and VoiceOver in the popup.
+  - **Other platforms:** Windows and Linux (no decorations, `drag_window`): resizing there needs `drag_resize_window` at the edges, not done.
+- **Next on the same mechanism:** Search Everywhere and the Evaluate dialog, which IntelliJ also lets you move.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

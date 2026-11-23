@@ -2806,6 +2806,10 @@ impl Workbench {
             "breakpoints": self.debug.breakpoints.to_json(&self.root_dir),
             "watches": self.debug.watches,
         });
+        // Where Find in Files' window was (ADR 0013).
+        if let Some(f) = self.find_in_files.frame() {
+            ws.windows = serde_json::json!({ "find_in_files": [f.x, f.y, f.w, f.h] });
+        }
         ws
     }
 
@@ -2828,6 +2832,16 @@ impl Workbench {
             return;
         };
         self.settings.set_project_values(ws.settings.clone());
+        let frame = ws.windows["find_in_files"].as_array().and_then(|a| {
+            let n: Vec<f32> = a
+                .iter()
+                .filter_map(|v| v.as_f64())
+                .map(|v| v as f32)
+                .collect();
+            (n.len() == 4 && n[2] > 0.0 && n[3] > 0.0)
+                .then(|| oxide_render::Rect::new(n[0], n[1], n[2], n[3]))
+        });
+        self.find_in_files.set_frame(frame);
         self.load_run_configs(&ws.run);
         // Breakpoints and watches (D-180).
         self.debug
