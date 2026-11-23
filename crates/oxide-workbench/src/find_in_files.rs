@@ -1515,7 +1515,7 @@ impl FindInFiles {
                     let (title, usages, new_tab) = {
                         let s = self.shared.borrow();
                         (
-                            format!("'{}'", s.search.query.text),
+                            s.search.query.text.clone(),
                             s.hits.iter().map(Hit::usage).collect(),
                             s.new_tab,
                         )

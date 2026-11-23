@@ -291,6 +291,13 @@ pub struct TreeView {
     indent_guides: bool,
     /// Focused when last drawn (the selection's colour, for expansions).
     drawn_focused: bool,
+    /// The root isn't a row: its children are the top level (D-232).
+    hide_root: bool,
+    /// Nodes drawn without an icon (the label where it would be; D-232).
+    iconless: Vec<bool>,
+    /// Nodes' labels in styles of their own (a count muted, code coloured;
+    /// D-232), over the plain or root label.
+    node_spans: Vec<Option<NodeSpans>>,
 }
 
 /// Indent guides (D-229): faint, a little above the panel.
@@ -304,6 +311,9 @@ struct Foot {
     tint: oxide_render::Color,
     overlay: oxide_render::Color,
 }
+
+/// A node's label's own styles (D-232).
+pub type NodeSpans = Vec<(std::ops::Range<usize>, oxide_render::SpanStyle)>;
 
 /// `path` for display: the home folder as `~`.
 fn shown_path(path: &Path) -> String {
@@ -373,10 +383,12 @@ impl TreeView {
             hairline: false,
             indent_guides: false,
             drawn_focused: false,
+            hide_root: false,
+            iconless: Vec::new(),
+            node_spans: Vec::new(),
         };
         view.root_path = shown_path(&view.tree.root);
-        view.rows = view.visible_descendants(0);
-        view.rows.insert(0, 0);
+        view.reset_rows();
         view
     }
 
@@ -459,8 +471,7 @@ impl TreeView {
             p = self.tree.nodes[p as usize].parent;
         }
         if changed {
-            self.rows = self.visible_descendants(0);
-            self.rows.insert(0, 0);
+            self.reset_rows();
         }
         if let Some(row) = self.rows.iter().position(|&r| r == node) {
             self.select(row);
@@ -493,7 +504,52 @@ impl TreeView {
     }
 
     pub fn selected_node(&self) -> u32 {
-        self.rows[self.selected]
+        self.rows.get(self.selected).copied().unwrap_or(0)
+    }
+
+    /// The rows from the top: the root (unless hidden) and what's open.
+    fn reset_rows(&mut self) {
+        self.rows = self.visible_descendants(0);
+        if !self.hide_root {
+            self.rows.insert(0, 0);
+        }
+    }
+
+    /// Don't show the root as a row (D-232): its children are the top
+    /// level, at no indent.
+    pub fn set_hide_root(&mut self, hide: bool) {
+        self.hide_root = hide;
+        self.reset_rows();
+        self.selected = self.selected.min(self.rows.len().saturating_sub(1));
+        self.labels.clear();
+    }
+
+    /// Which nodes have no icon (by id; D-232): their labels start where
+    /// the icon would.
+    pub fn set_iconless(&mut self, iconless: Vec<bool>) {
+        self.iconless = iconless;
+        self.labels.clear();
+    }
+
+    /// Labels in styles of their own, by node id (D-232): spans over each
+    /// node's name.
+    pub fn set_node_spans(&mut self, spans: Vec<Option<NodeSpans>>) {
+        self.node_spans = spans;
+        self.labels.clear();
+    }
+
+    /// A node's indent level as drawn: one less with the root hidden.
+    fn level(&self, node: &Node) -> f32 {
+        node.depth.saturating_sub(u16::from(self.hide_root)) as f32
+    }
+
+    /// A node's label's left edge from its row's indent.
+    fn label_x(&self, id: u32) -> f32 {
+        if self.iconless.get(id as usize).copied().unwrap_or(false) {
+            ICON_X
+        } else {
+            LABEL_X
+        }
     }
 
     fn visible_descendants(&self, id: u32) -> Vec<u32> {
@@ -560,14 +616,13 @@ impl TreeView {
             .collect();
         self.tree = tree;
         self.labels.clear();
-        self.rows = self.visible_descendants(0);
-        self.rows.insert(0, 0);
+        self.reset_rows();
         let row = self
             .rows
             .iter()
             .position(|&r| self.tree.path(r) == selected)
             .unwrap_or(self.selected);
-        self.selected = row.min(self.rows.len() - 1);
+        self.selected = row.min(self.rows.len().saturating_sub(1));
         self.scroll = self.snap(self.scroll.clamp(0.0, self.max_scroll()));
         if self.search.is_some() {
             self.search_matched = self.find_match(self.selected, true, true).is_some();
@@ -579,16 +634,14 @@ impl TreeView {
         for (i, n) in self.tree.nodes.iter().enumerate() {
             self.expanded[i] = n.is_dir;
         }
-        self.rows = self.visible_descendants(0);
-        self.rows.insert(0, 0);
+        self.reset_rows();
         self.selected = self.rows.iter().position(|&r| r == selected).unwrap_or(0);
     }
 
     pub fn collapse_all(&mut self) {
         self.expanded.iter_mut().for_each(|e| *e = false);
         self.expanded[0] = true;
-        self.rows = self.visible_descendants(0);
-        self.rows.insert(0, 0);
+        self.reset_rows();
         self.selected = 0;
         self.scroll = 0.0;
     }
@@ -760,6 +813,10 @@ impl TreeView {
         // Clear of the inset at the top (a header over it).
         let top = self.selected as f32 * row_height();
         let vh = self.viewport_height();
+        // Not laid out yet: nothing to scroll into (D-232).
+        if vh <= 0.0 {
+            return;
+        }
         if top < self.scroll {
             self.scroll = top;
         } else if self.lead() + top + row_height() > self.scroll + vh - self.inset_bottom {
@@ -1199,8 +1256,10 @@ impl Widget for TreeView {
             // Indent guides (D-229): one per ancestor, through the row,
             // under the chevron that opened it; under the selection.
             if self.indent_guides {
-                for level in 0..node.depth {
-                    let gx = bounds.x + LEFT + level as f32 * INDENT + ICON / 2.0 - self.scroll_x;
+                let skip = u16::from(self.hide_root);
+                for level in skip..node.depth {
+                    let gx = bounds.x + LEFT + (level - skip) as f32 * INDENT + ICON / 2.0
+                        - self.scroll_x;
                     let gx = (gx * s).round() / s;
                     cx.scene.quad(Quad::fill(
                         Rect::new(gx, y, 1.0, row_height()),
@@ -1222,8 +1281,9 @@ impl Widget for TreeView {
                     .rounded(4.0),
                 );
             }
-            let indent = LEFT + node.depth as f32 * INDENT;
+            let indent = LEFT + self.level(node) * INDENT;
             let x = bounds.x + indent - self.scroll_x;
+            let label_x = self.label_x(id);
             let iy = y + (row_height() - ICON) / 2.0;
             if node.is_dir && !node.children.is_empty() {
                 let chevron = if self.expanded[id as usize] {
@@ -1233,13 +1293,19 @@ impl Widget for TreeView {
                 };
                 cx.text.paint_icon(cx.scene, chevron, (x, iy), ICON, 1.0);
             }
-            let icon = self.icon(id, node);
-            cx.text
-                .paint_icon(cx.scene, &icon, (x + ICON_X, iy), ICON, 1.0);
+            if label_x == LABEL_X {
+                let icon = self.icon(id, node);
+                cx.text
+                    .paint_icon(cx.scene, &icon, (x + ICON_X, iy), ICON, 1.0);
+            }
             let style = &self.style;
             let root_path = &self.root_path;
+            let own = self.node_spans.get(id as usize).and_then(|s| s.as_ref());
             let line = self.labels.entry(id).or_insert_with(|| {
-                if id == 0 {
+                if let Some(spans) = own {
+                    cx.text
+                        .shape_line_styled(&node.name, spans, theme::UI_TEXT, style, s)
+                } else if id == 0 {
                     // The project: its name in bold, then where it is.
                     let text = format!("{}  {root_path}", node.name);
                     let n = node.name.len();
@@ -1274,7 +1340,7 @@ impl Widget for TreeView {
                     cx.text.shape_line(&node.name, &[], color, style, s)
                 }
             });
-            let lx = x + LABEL_X;
+            let lx = x + label_x;
             let ly = y + (row_height() - line.height / s) / 2.0;
             if let Some(ranges) = query.as_deref().and_then(|q| match_ranges(&node.name, q)) {
                 for r in ranges {
@@ -1290,7 +1356,7 @@ impl Widget for TreeView {
                 }
             }
             cx.text.paint_line(cx.scene, line, (lx, ly));
-            let right = indent + LABEL_X + line.width / s + 8.0;
+            let right = indent + label_x + line.width / s + 8.0;
             self.content_w = self.content_w.max(right);
         }
         cx.scene.pop_clip();
@@ -1401,7 +1467,7 @@ impl Widget for TreeView {
                 let Some(row) = self.row_at(pos.0, pos.1) else {
                     return false;
                 };
-                let depth = self.tree.nodes[self.rows[row] as usize].depth as f32;
+                let depth = self.level(&self.tree.nodes[self.rows[row] as usize]);
                 let arrow_x = self.bounds.x + LEFT + depth * INDENT - self.scroll_x;
                 let node = self.rows[row];
                 let is_dir = self.tree.nodes[node as usize].is_dir;
@@ -1498,9 +1564,10 @@ impl Widget for TreeView {
             1.0
         };
         let b = self.bounds;
-        let indent = LEFT + node.depth as f32 * INDENT;
+        let indent = LEFT + self.level(node) * INDENT;
         let icon_x = b.x + indent + ICON_X - self.scroll_x;
-        let label_x = b.x + indent + LABEL_X - self.scroll_x;
+        let iconless = self.label_x(id) == ICON_X;
+        let label_x = b.x + indent + self.label_x(id) - self.scroll_x;
         let right = label_x + line.width / s + 8.0;
         if right <= b.x + b.w {
             return None;
@@ -1510,7 +1577,10 @@ impl Widget for TreeView {
         let r = self.rows_rect();
         let y = r.y + self.lead() + row as f32 * row_height() - self.scroll;
         let h = row_height();
-        let (text, spans, color) = if id == 0 {
+        let own = self.node_spans.get(id as usize).and_then(|s| s.clone());
+        let (text, spans, color) = if let Some(spans) = own {
+            (node.name.to_string(), spans, theme::UI_TEXT)
+        } else if id == 0 {
             let text = format!("{}  {}", node.name, self.root_path);
             let n = node.name.len();
             let spans = vec![
@@ -1548,10 +1618,12 @@ impl Widget for TreeView {
             } else {
                 theme::PANEL
             },
-            icon: Some((
-                self.icon(id, node),
-                Rect::new(icon_x - x0, (h - ICON) / 2.0, ICON, ICON),
-            )),
+            icon: (!iconless).then(|| {
+                (
+                    self.icon(id, node),
+                    Rect::new(icon_x - x0, (h - ICON) / 2.0, ICON, ICON),
+                )
+            }),
             text,
             spans,
             color,
@@ -1613,7 +1685,7 @@ impl Widget for TreeView {
             let node = &self.tree.nodes[id as usize];
             let mut item = accesskit::Node::new(Role::TreeItem);
             item.set_label(&*node.name);
-            item.set_level(node.depth as usize + 1);
+            item.set_level(self.level(node) as usize + 1);
             item.set_selected(row == self.selected);
             let top = self.rows_rect().y + self.lead();
             let y = top + row as f32 * row_height() - self.scroll;

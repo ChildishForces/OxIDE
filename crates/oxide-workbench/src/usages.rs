@@ -1,24 +1,34 @@
-//! Find Usages (⌥F7, D-099): the language server's references in the Find
-//! tool window, grouped by file like IntelliJ's: a title row, then each
-//! file with its count, then its usages (line number and the code, the
-//! usage in bold). Enter or a double-click opens one.
+//! Find Usages (⌥F7, D-099) and Find in Files' results (D-116) in the
+//! Find tool window, as IntelliJ's (D-232): a tree of Targets (what was
+//! searched) and the occurrences found, grouped as Unclassified (OxIDE
+//! doesn't tell reads from writes yet), then the module, then each folder
+//! (with a file level only where a folder has usages in several files);
+//! each usage its line number and the code, coloured, the usage in bold.
+//! A toolbar down the left (previous and next occurrence, expand and
+//! collapse all, preview) and a preview of the selected usage's file on
+//! the right. Enter or a double-click opens one.
 //!
 //! Each search's results are a tab in the window's header (D-199): a new
 //! one replaces the current tab, unless it asks for a tab of its own
-//! (Find in Files' "Open results in new tab"). Tabs close with their ×.
+//! (Find in Files' "Open results in new tab"). Tabs close with their ×;
+//! without any, the window is unavailable (its stripe button hidden).
 
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use oxide_render::{Color, SpanStyle};
+use oxide_editor::EditorView;
+use oxide_render::{Icon, SpanStyle};
 use oxide_ui::kit::taffy::{Dimension, FlexDirection, LengthPercentageAuto, Style};
-use oxide_ui::kit::widgets::{ListView, Panel, StyledRow, TabBar, TabItem};
+use oxide_ui::kit::widgets::{
+    Axis, CodeStyler, IconBar, Label, Panel, Side, SplitOptions, TabBar, TabItem,
+};
 use oxide_ui::kit::{Action, WidgetId, WidgetTree};
 use oxide_ui::theme;
+use oxide_ui::tree::{FileTree, Node, TreeView};
 
-use crate::{Anchor, ToolWindow};
+use crate::{Anchor, ToolWindow, WorkbenchHandle};
 
 /// The tool window's id (`toolwindow.find`).
 pub const ID: &str = "find";
@@ -33,35 +43,40 @@ pub struct Usage {
     pub end: u32,
 }
 
-#[derive(Clone, Debug)]
-enum Row {
-    Title {
-        /// "Usages of ", "Find in Files: "…
-        head: String,
-        name: String,
-        count: usize,
-    },
-    File {
-        rel: String,
-        count: usize,
-    },
-    Usage {
-        usage: Usage,
-        code: String,
-        hit: Range<usize>,
-    },
+/// What the results are: a symbol's usages, or a text's occurrences.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Usages,
+    Occurrences,
 }
 
-/// The results' tabs: each a title and its rows, and the one shown.
+type Spans = Vec<(Range<usize>, SpanStyle)>;
+
+/// A file type's icon, by its name.
+pub type FileIconFor = Rc<dyn Fn(&str) -> Icon>;
+
+/// One tab of results: its title, its tree, and per node: the usage it is
+/// (a leaf), its icon, whether it has none, and its label's styles.
+#[derive(Clone)]
+struct Tab {
+    title: String,
+    tree: FileTree,
+    usages: Vec<Option<Usage>>,
+    icons: Vec<Option<Icon>>,
+    iconless: Vec<bool>,
+    spans: Vec<Option<Spans>>,
+}
+
+/// The results' tabs, and the one shown.
 #[derive(Default)]
 struct Tabs {
-    tabs: Vec<(String, Vec<Row>)>,
+    tabs: Vec<Tab>,
     current: usize,
 }
 
 impl Tabs {
-    fn rows(&self) -> &[Row] {
-        self.tabs.get(self.current).map_or(&[], |t| &t.1)
+    fn tab(&self) -> Option<&Tab> {
+        self.tabs.get(self.current)
     }
 }
 
@@ -70,13 +85,66 @@ enum TabRequest {
     Close(usize),
 }
 
+/// The toolbar's buttons, top to bottom.
+const PREV: usize = 0;
+const NEXT: usize = 1;
+const EXPAND: usize = 2;
+const COLLAPSE: usize = 3;
+const PREVIEW: usize = 4;
+
 #[derive(Default)]
 pub struct Usages {
     tabs: Rc<RefCell<Tabs>>,
-    list: Rc<Cell<Option<WidgetId>>>,
+    /// The results' tree.
+    view: Rc<Cell<Option<WidgetId>>>,
     /// The header's tab bar, and its clicks.
     bar: Rc<Cell<Option<WidgetId>>>,
     requests: Rc<RefCell<Vec<TabRequest>>>,
+    /// The toolbar, and its clicks.
+    toolbar: Rc<Cell<Option<WidgetId>>>,
+    tools: Rc<RefCell<Vec<usize>>>,
+    /// The split between the tree and the preview, the preview's box and
+    /// its placeholder.
+    split: Rc<Cell<Option<WidgetId>>>,
+    preview_box: Rc<Cell<Option<WidgetId>>>,
+    placeholder: Rc<Cell<Option<WidgetId>>>,
+    handle: Rc<RefCell<Option<WorkbenchHandle>>>,
+    /// Colours code by language (the usages' lines).
+    styler: RefCell<Option<CodeStyler>>,
+    file_icon: RefCell<Option<FileIconFor>>,
+    /// The preview's editor and its file, and the usage it shows.
+    preview: RefCell<Option<(WidgetId, PathBuf)>>,
+    previewed: RefCell<Option<Usage>>,
+    preview_off: Cell<bool>,
+}
+
+fn fill_column() -> Style {
+    Style {
+        flex_direction: FlexDirection::Column,
+        flex_grow: 1.0,
+        min_size: oxide_ui::kit::taffy::Size {
+            width: LengthPercentageAuto::length(0.0),
+            height: LengthPercentageAuto::length(0.0),
+        },
+        size: oxide_ui::kit::taffy::Size {
+            width: Dimension::percent(1.0),
+            height: Dimension::percent(1.0),
+        },
+        ..Default::default()
+    }
+}
+
+fn empty_tree() -> FileTree {
+    FileTree {
+        root: PathBuf::new(),
+        nodes: vec![Node {
+            name: "".into(),
+            parent: 0,
+            children: Vec::new(),
+            is_dir: true,
+            depth: 0,
+        }],
+    }
 }
 
 impl Usages {
@@ -86,8 +154,15 @@ impl Usages {
 
     /// The Find tool window (bottom, ⌘3 as in IntelliJ).
     pub fn tool_window(&self) -> ToolWindow {
-        let (rows, list) = (self.tabs.clone(), self.list.clone());
+        let (tabs, view_cell) = (self.tabs.clone(), self.view.clone());
         let (bar_cell, requests) = (self.bar.clone(), self.requests.clone());
+        let (toolbar_cell, tools) = (self.toolbar.clone(), self.tools.clone());
+        let (split_cell, box_cell, placeholder_cell) = (
+            self.split.clone(),
+            self.preview_box.clone(),
+            self.placeholder.clone(),
+        );
+        let handle_cell = self.handle.clone();
         ToolWindow {
             id: ID.into(),
             title: "Find".into(),
@@ -124,20 +199,103 @@ impl Usages {
                 bar_cell.set(Some(bar));
                 row
             })),
+            // The toolbar | the tree | the preview.
             content: Box::new(move |tree: &mut WidgetTree, wb| {
-                let (r, a, handle) = (rows.clone(), rows.clone(), wb.clone());
-                let view = ListView::styled(0, move |i| style(r.borrow().rows().get(i)))
-                    .on_activate(move |_, i| {
-                        if let Some(Row::Usage { usage, .. }) = a.borrow().rows().get(i) {
-                            handle.open_at(usage.path.clone(), (usage.line, usage.start));
-                        }
-                    })
-                    .labeled("Usages");
-                let id = tree.add(view);
-                list.set(Some(id));
-                id
+                handle_cell.replace(Some(wb.clone()));
+                let row = tree.add(Panel::new(Style {
+                    flex_direction: FlexDirection::Row,
+                    ..fill_column()
+                }));
+                let side = tree.add_child(
+                    row,
+                    Panel::new(Style {
+                        flex_direction: FlexDirection::Column,
+                        flex_shrink: 0.0,
+                        padding: oxide_ui::kit::taffy::Rect {
+                            left: oxide_ui::kit::taffy::LengthPercentage::length(6.0),
+                            right: oxide_ui::kit::taffy::LengthPercentage::length(2.0),
+                            top: oxide_ui::kit::taffy::LengthPercentage::length(2.0),
+                            bottom: oxide_ui::kit::taffy::LengthPercentage::length(0.0),
+                        },
+                        ..Default::default()
+                    }),
+                );
+                let t = tools.clone();
+                let mut bar = IconBar::new(vec![
+                    (
+                        oxide_ui::icons::general_move_up().clone(),
+                        "Previous Occurrence  ⌥⌘↑".into(),
+                    ),
+                    (
+                        oxide_ui::icons::general_move_down().clone(),
+                        "Next Occurrence  ⌥⌘↓".into(),
+                    ),
+                    (
+                        oxide_ui::icons::general_expand_all().clone(),
+                        "Expand All  ⌘=".into(),
+                    ),
+                    (
+                        oxide_ui::icons::general_collapse_all().clone(),
+                        "Collapse All  ⌘-".into(),
+                    ),
+                    (oxide_ui::icons::preview().clone(), "Preview Source".into()),
+                ])
+                .vertical()
+                .groups(&[2, 2, 1])
+                .on_click(move |_, i| t.borrow_mut().push(i));
+                bar.set_on(PREVIEW, true);
+                toolbar_cell.set(Some(tree.add_child(side, bar)));
+                // The tree.
+                let list_box = tree.add(Panel::new(fill_column()));
+                let (opening, handle) = (tabs.clone(), wb.clone());
+                let mut view = TreeView::new(empty_tree()).on_open_node(move |_, node| {
+                    let t = opening.borrow();
+                    if let Some(Some(u)) = t.tab().and_then(|t| t.usages.get(node as usize)) {
+                        handle.open_at(u.path.clone(), (u.line, u.start));
+                    }
+                });
+                view.set_hide_root(true);
+                view_cell.set(Some(tree.add_child(list_box, view)));
+                // The preview: the selected usage's file, or a hint.
+                let preview_box =
+                    tree.add(Panel::new(fill_column()).background(theme::BG).clipping());
+                let hint = tree.add_child(
+                    preview_box,
+                    Label::new("Select item to preview")
+                        .color(theme::TEXT_MUTED)
+                        .with_style(Style {
+                            margin: oxide_ui::kit::taffy::Rect {
+                                left: LengthPercentageAuto::auto(),
+                                right: LengthPercentageAuto::auto(),
+                                top: LengthPercentageAuto::auto(),
+                                bottom: LengthPercentageAuto::auto(),
+                            },
+                            ..Default::default()
+                        }),
+                );
+                placeholder_cell.set(Some(hint));
+                box_cell.set(Some(preview_box));
+                let split = oxide_ui::kit::widgets::split(
+                    tree,
+                    row,
+                    list_box,
+                    preview_box,
+                    SplitOptions {
+                        min: 160.0,
+                        ..SplitOptions::new(Axis::Horizontal, Side::Trailing, 560.0)
+                    },
+                );
+                split_cell.set(Some(split));
+                row
             }),
         }
+    }
+
+    /// How usages' code is coloured (by language) and files' icons, for
+    /// the next results.
+    pub fn set_looks(&self, styler: CodeStyler, file_icon: FileIconFor) {
+        self.styler.replace(Some(styler));
+        self.file_icon.replace(Some(file_icon));
     }
 
     /// Show `usages` of `name` (sorted as they should appear). `text_of`
@@ -150,92 +308,82 @@ impl Usages {
         root: &Path,
         text_of: &dyn Fn(&Path) -> Option<String>,
     ) {
-        self.show_titled(tree, "Usages of ", name, usages, root, text_of, false);
+        self.show_titled(tree, Kind::Usages, name, usages, root, text_of, false);
     }
 
-    /// [`show`](Self::show) under another title (`head` then `name`): Find
-    /// in Files' results (D-116), in a new tab if `new_tab`.
+    /// [`show`](Self::show) for either kind: Find in Files' results
+    /// (D-116) are occurrences, in a new tab if `new_tab`.
     #[allow(clippy::too_many_arguments)]
     pub fn show_titled(
         &self,
         tree: &mut WidgetTree,
-        head: &str,
+        kind: Kind,
         name: &str,
         usages: Vec<Usage>,
         root: &Path,
         text_of: &dyn Fn(&Path) -> Option<String>,
         new_tab: bool,
     ) {
-        let mut rows = vec![Row::Title {
-            head: head.to_string(),
-            name: name.to_string(),
-            count: usages.len(),
-        }];
-        let mut i = 0;
-        while i < usages.len() {
-            let path = usages[i].path.clone();
-            let n = usages[i..].iter().take_while(|u| u.path == path).count();
-            let rel = path
-                .strip_prefix(root)
-                .unwrap_or(&path)
-                .display()
-                .to_string();
-            rows.push(Row::File { rel, count: n });
-            let text = text_of(&path).unwrap_or_default();
-            for u in &usages[i..i + n] {
-                let line = text.lines().nth(u.line as usize).unwrap_or("");
-                let (code, hit) = trimmed(line, u.start, u.end);
-                rows.push(Row::Usage {
-                    usage: u.clone(),
-                    code,
-                    hit,
-                });
-            }
-            i += n;
-        }
-        // A tab of its own, or in place of the current one.
-        let title = format!(
-            "{}{name}",
-            head.trim_end_matches([':', ' ']).to_string() + " "
+        let styler = self.styler.borrow().clone();
+        let file_icon = self.file_icon.borrow().clone();
+        let tab = build(
+            kind,
+            name,
+            &usages,
+            root,
+            text_of,
+            styler.as_ref(),
+            file_icon.as_ref(),
         );
         {
             let mut t = self.tabs.borrow_mut();
             if new_tab || t.tabs.is_empty() {
-                t.tabs.push((title, rows));
+                t.tabs.push(tab);
                 t.current = t.tabs.len() - 1;
             } else {
                 let i = t.current;
-                t.tabs[i] = (title, rows);
+                t.tabs[i] = tab;
             }
         }
         self.refresh(tree);
     }
 
-    /// Show the current tab's rows (the first usage selected) and the tabs.
+    /// Show the current tab's tree (all open, the first usage selected)
+    /// and the tabs.
     fn refresh(&self, tree: &mut WidgetTree) {
-        let (n, first_usage, items, current) = {
+        let (tab, items, current) = {
             let t = self.tabs.borrow();
-            let rows = t.rows();
             let items: Vec<TabItem> = t
                 .tabs
                 .iter()
-                .map(|(title, _)| TabItem {
-                    title: title.clone(),
+                .map(|tab| TabItem {
+                    title: tab.title.clone(),
                     ..Default::default()
                 })
                 .collect();
-            (
-                rows.len(),
-                rows.iter().position(|r| matches!(r, Row::Usage { .. })),
-                items,
-                t.current,
-            )
+            (t.tab().cloned(), items, t.current)
         };
-        if let Some(id) = self.list.get()
-            && let Some(list) = tree.get_mut::<ListView>(id)
+        if let Some(id) = self.view.get()
+            && let Some(view) = tree.get_mut_quiet::<TreeView>(id)
         {
-            list.set_rows(n);
-            list.selected = first_usage;
+            let tab = tab.unwrap_or_else(|| Tab {
+                title: String::new(),
+                tree: empty_tree(),
+                usages: vec![None],
+                icons: vec![None],
+                iconless: vec![true],
+                spans: vec![None],
+            });
+            view.set_tree(tab.tree.clone());
+            view.set_node_icons(tab.icons.clone());
+            view.set_iconless(tab.iconless.clone());
+            view.set_node_spans(tab.spans.clone());
+            view.expand_all();
+            if let Some(first) = tab.usages.iter().position(Option::is_some) {
+                view.select_node(first as u32);
+            }
+            let f = tree.frame(id);
+            tree.invalidate(f);
         }
         if let Some(bar) = self.bar.get()
             && let Some(b) = tree.get_mut::<TabBar>(bar)
@@ -246,28 +394,176 @@ impl Usages {
         }
     }
 
-    /// Each frame: switch or close tabs as asked.
+    /// Each frame: switch or close tabs, and the toolbar's buttons.
     pub fn sync(&self, tree: &mut WidgetTree) {
         let requests: Vec<TabRequest> = self.requests.borrow_mut().drain(..).collect();
-        if requests.is_empty() {
-            return;
-        }
-        {
-            let mut t = self.tabs.borrow_mut();
-            for r in requests {
-                match r {
-                    TabRequest::Select(i) if i < t.tabs.len() => t.current = i,
-                    TabRequest::Close(i) if i < t.tabs.len() => {
-                        t.tabs.remove(i);
-                        if t.current > i || t.current >= t.tabs.len() {
-                            t.current = t.current.saturating_sub(1);
+        if !requests.is_empty() {
+            {
+                let mut t = self.tabs.borrow_mut();
+                for r in requests {
+                    match r {
+                        TabRequest::Select(i) if i < t.tabs.len() => t.current = i,
+                        TabRequest::Close(i) if i < t.tabs.len() => {
+                            t.tabs.remove(i);
+                            if t.current > i || t.current >= t.tabs.len() {
+                                t.current = t.current.saturating_sub(1);
+                            }
                         }
+                        _ => {}
                     }
-                    _ => {}
                 }
             }
+            self.refresh(tree);
         }
-        self.refresh(tree);
+        let tools: Vec<usize> = self.tools.borrow_mut().drain(..).collect();
+        for b in tools {
+            self.tool(tree, b);
+        }
+    }
+
+    /// A toolbar button.
+    fn tool(&self, tree: &mut WidgetTree, button: usize) {
+        let Some(id) = self.view.get() else { return };
+        match button {
+            PREV | NEXT => self.step(tree, button == NEXT),
+            EXPAND | COLLAPSE => {
+                if let Some(v) = tree.get_mut_quiet::<TreeView>(id) {
+                    if button == EXPAND {
+                        v.expand_all();
+                    } else {
+                        v.collapse_all();
+                    }
+                }
+                let f = tree.frame(id);
+                tree.invalidate(f);
+            }
+            PREVIEW => {
+                let on = self.preview_off.get();
+                self.preview_off.set(!on);
+                if let Some(bar) = self.toolbar.get()
+                    && let Some(b) = tree.get_mut_quiet::<IconBar>(bar)
+                    && let Some(r) = b.set_on(PREVIEW, on)
+                {
+                    tree.invalidate(r);
+                }
+                if let Some(split) = self.split.get() {
+                    oxide_ui::kit::widgets::set_pane_visible(tree, split, on, true);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Previous or next occurrence (⌥⌘↑/↓): select it and open it.
+    pub fn step(&self, tree: &mut WidgetTree, forward: bool) {
+        let Some(id) = self.view.get() else { return };
+        let target = {
+            let t = self.tabs.borrow();
+            let Some(tab) = t.tab() else { return };
+            let at = tree
+                .get_mut_quiet::<TreeView>(id)
+                .map_or(0, |v| v.selected_node() as usize);
+            // Nodes are numbered in the order they're shown.
+            let ids: Vec<usize> = (0..tab.usages.len())
+                .filter(|&i| tab.usages[i].is_some())
+                .collect();
+            let next = if forward {
+                ids.iter().find(|&&i| i > at).or(ids.first())
+            } else {
+                ids.iter().rev().find(|&&i| i < at).or(ids.last())
+            };
+            next.map(|&i| (i, tab.usages[i].clone()))
+        };
+        let Some((node, Some(u))) = target else {
+            return;
+        };
+        if let Some(v) = tree.get_mut_quiet::<TreeView>(id) {
+            v.select_node(node as u32);
+        }
+        let f = tree.frame(id);
+        tree.invalidate(f);
+        if let Some(h) = self.handle.borrow().as_ref() {
+            h.open_at(u.path.clone(), (u.line, u.start));
+        }
+    }
+
+    /// Whether there are results (else the window is unavailable).
+    pub fn has_tabs(&self) -> bool {
+        !self.tabs.borrow().tabs.is_empty()
+    }
+
+    /// The preview follows the selection: returns a usage whose file needs
+    /// an editor made (by the workbench, with its highlighting; then
+    /// [`set_preview_editor`](Self::set_preview_editor)). Within the file
+    /// shown, it just moves to the usage.
+    pub fn sync_preview(&self, tree: &mut WidgetTree) -> Option<Usage> {
+        let wanted = if self.preview_off.get() {
+            None
+        } else {
+            let id = self.view.get()?;
+            let node = tree.get_mut_quiet::<TreeView>(id)?.selected_node() as usize;
+            let t = self.tabs.borrow();
+            t.tab().and_then(|t| t.usages.get(node).cloned().flatten())
+        };
+        if *self.previewed.borrow() == wanted {
+            return None;
+        }
+        self.previewed.replace(wanted.clone());
+        let Some(u) = wanted else {
+            if let Some((e, _)) = self.preview.take() {
+                tree.remove(e);
+            }
+            if let Some(h) = self.placeholder.get() {
+                tree.set_hidden(h, false);
+            }
+            return None;
+        };
+        let same = self
+            .preview
+            .borrow()
+            .as_ref()
+            .map(|(e, p)| (*e, p == &u.path));
+        match same {
+            Some((e, true)) => {
+                Self::point_at(tree, e, &u);
+                None
+            }
+            _ => {
+                if let Some((e, _)) = self.preview.take() {
+                    tree.remove(e);
+                }
+                Some(u)
+            }
+        }
+    }
+
+    /// The preview's editor for `u`'s file (read-only), at `u`.
+    pub fn set_preview_editor(&self, tree: &mut WidgetTree, editor: EditorView, u: &Usage) {
+        let Some(b) = self.preview_box.get() else {
+            return;
+        };
+        if let Some(h) = self.placeholder.get() {
+            tree.set_hidden(h, true);
+        }
+        let e = tree.add_child(b, editor);
+        self.preview.replace(Some((e, u.path.clone())));
+        Self::point_at(tree, e, u);
+        let f = tree.frame(b);
+        tree.invalidate(f);
+    }
+
+    /// The preview's editor and file, if it shows one.
+    pub fn preview(&self) -> Option<(WidgetId, PathBuf)> {
+        self.preview.borrow().clone()
+    }
+
+    /// The usage selected and centred in the preview.
+    fn point_at(tree: &mut WidgetTree, e: WidgetId, u: &Usage) {
+        if let Some(v) = tree.get_mut::<EditorView>(e) {
+            v.go_to(u.line, u.start);
+            let end = v.buffer.char_at_utf16(u.line, u.end);
+            v.buffer.set_caret(end, true);
+        }
     }
 
     /// How many tabs of results there are.
@@ -276,10 +572,210 @@ impl Usages {
         self.tabs.borrow().tabs.len()
     }
 
-    /// The list, to focus.
+    /// The tree, to focus.
     pub fn list(&self) -> Option<WidgetId> {
-        self.list.get()
+        self.view.get()
     }
+}
+
+/// `n result(s)`.
+fn results(n: usize) -> String {
+    format!("{n} {}", if n == 1 { "result" } else { "results" })
+}
+
+/// A tab's tree from its usages (sorted by file, then position).
+#[allow(clippy::too_many_arguments)]
+fn build(
+    kind: Kind,
+    name: &str,
+    usages: &[Usage],
+    root: &Path,
+    text_of: &dyn Fn(&Path) -> Option<String>,
+    styler: Option<&CodeStyler>,
+    file_icon: Option<&FileIconFor>,
+) -> Tab {
+    let mut tab = Tab {
+        title: match kind {
+            Kind::Usages => format!("Usages of '{name}'"),
+            Kind::Occurrences => format!("Occurrences of '{name}'"),
+        },
+        tree: empty_tree(),
+        usages: vec![None],
+        icons: vec![None],
+        iconless: vec![true],
+        spans: vec![None],
+    };
+    let plain = SpanStyle {
+        color: theme::UI_TEXT,
+        ..SpanStyle::default()
+    };
+    let muted = SpanStyle {
+        color: theme::UI_TEXT_SECONDARY,
+        ..SpanStyle::default()
+    };
+    // A node under `parent`: its label (and styles), icon, usage.
+    let add = |tab: &mut Tab,
+               parent: u32,
+               label: String,
+               spans: Option<Spans>,
+               icon: Option<Icon>,
+               usage: Option<Usage>| {
+        let id = tab.tree.nodes.len() as u32;
+        let depth = tab.tree.nodes[parent as usize].depth + 1;
+        tab.tree.nodes.push(Node {
+            name: label.into(),
+            parent,
+            children: Vec::new(),
+            is_dir: usage.is_none(),
+            depth,
+        });
+        tab.tree.nodes[parent as usize].children.push(id);
+        tab.iconless.push(icon.is_none());
+        tab.icons.push(icon);
+        tab.spans.push(spans);
+        tab.usages.push(usage);
+        id
+    };
+    // A label and its count, muted.
+    let counted = |label: &str, n: usize, bold: bool| {
+        let text = format!("{label}  {}", results(n));
+        let spans = vec![
+            (0..label.len(), SpanStyle { bold, ..plain }),
+            (label.len()..text.len(), muted),
+        ];
+        (text, Some(spans))
+    };
+    let targets = add(&mut tab, 0, "Targets".into(), None, None, None);
+    let what = match kind {
+        Kind::Usages => format!("Usages of '{name}' in Project"),
+        Kind::Occurrences => format!("Occurrences of '{name}' in Project"),
+    };
+    add(
+        &mut tab,
+        targets,
+        what,
+        None,
+        Some(oxide_ui::icons::general_search().clone()),
+        None,
+    );
+    let n = usages.len();
+    let found = match kind {
+        Kind::Usages => "Usages in Project",
+        Kind::Occurrences => "Found occurrences in Project",
+    };
+    let (label, spans) = counted(found, n, true);
+    let found = add(&mut tab, 0, label, spans, None, None);
+    let (label, spans) = counted("Unclassified", n, false);
+    let unclassified = add(&mut tab, found, label, spans, None, None);
+    let module_name = root.file_name().map_or_else(
+        || root.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    );
+    let (label, spans) = counted(&module_name, n, false);
+    let module = add(
+        &mut tab,
+        unclassified,
+        label,
+        spans,
+        Some(oxide_ui::icons::module().clone()),
+        None,
+    );
+    // By folder (in order), then file.
+    let rel = |u: &Usage| u.path.strip_prefix(root).unwrap_or(&u.path).to_path_buf();
+    let dir_of = |u: &Usage| {
+        rel(u)
+            .parent()
+            .map_or_else(String::new, |d| d.display().to_string())
+    };
+    let mut dirs: Vec<String> = usages.iter().map(dir_of).collect();
+    dirs.sort();
+    dirs.dedup();
+    for dir in dirs {
+        let in_dir: Vec<&Usage> = usages.iter().filter(|u| dir_of(u) == dir).collect();
+        let parent = if dir.is_empty() {
+            module
+        } else {
+            let (label, spans) = counted(&dir, in_dir.len(), false);
+            add(
+                &mut tab,
+                module,
+                label,
+                spans,
+                Some(oxide_ui::icons::folder().clone()),
+                None,
+            )
+        };
+        let mut files: Vec<&Path> = in_dir.iter().map(|u| u.path.as_path()).collect();
+        files.dedup();
+        let several = files.len() > 1;
+        for file in files {
+            let here: Vec<&Usage> = in_dir.iter().copied().filter(|u| u.path == file).collect();
+            let fname = file
+                .file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            let under = if several {
+                let (label, spans) = counted(&fname, here.len(), false);
+                let icon = match file_icon {
+                    Some(f) => f(&fname),
+                    None => oxide_ui::icons::for_file(&fname).clone(),
+                };
+                add(&mut tab, parent, label, spans, Some(icon), None)
+            } else {
+                parent
+            };
+            let text = text_of(file).unwrap_or_default();
+            let ext = file.extension().and_then(|e| e.to_str()).unwrap_or("");
+            for u in here {
+                let line = text.lines().nth(u.line as usize).unwrap_or("");
+                let (code, hit) = trimmed(line, u.start, u.end);
+                let num = format!("{}  ", u.line + 1);
+                let colours = styler
+                    .map(|f| f(ext, &code).into_iter().next().unwrap_or_default())
+                    .unwrap_or_default();
+                let mut spans = vec![(0..num.len(), muted)];
+                spans.extend(
+                    code_spans(&colours, &hit, code.len())
+                        .into_iter()
+                        .map(|(r, st)| (r.start + num.len()..r.end + num.len(), st)),
+                );
+                add(
+                    &mut tab,
+                    under,
+                    format!("{num}{code}"),
+                    Some(spans),
+                    None,
+                    Some(u.clone()),
+                );
+            }
+        }
+    }
+    tab
+}
+
+/// A usage's code's styles: its syntax colours, and the usage itself in
+/// bold and the plain text colour, the colours cut around it.
+fn code_spans(colours: &Spans, hit: &Range<usize>, len: usize) -> Spans {
+    let mut out: Spans = Vec::new();
+    for (r, st) in colours {
+        let r = r.start.min(len)..r.end.min(len);
+        for part in [r.start..r.end.min(hit.start), r.start.max(hit.end)..r.end] {
+            if part.start < part.end {
+                out.push((part, *st));
+            }
+        }
+    }
+    if hit.start < hit.end {
+        out.push((
+            hit.clone(),
+            SpanStyle {
+                color: theme::UI_TEXT,
+                bold: true,
+                ..SpanStyle::default()
+            },
+        ));
+    }
+    out.sort_by_key(|(r, _)| r.start);
+    out
 }
 
 /// `line` without its indentation, and the usage's bytes in what's left
@@ -300,72 +796,6 @@ fn trimmed(line: &str, start: u32, end: u32) -> (String, Range<usize>) {
     let a = byte(start).saturating_sub(indent).min(code.len());
     let b = byte(end).saturating_sub(indent).clamp(a, code.len());
     (code, a..b)
-}
-
-fn style(row: Option<&Row>) -> StyledRow {
-    let muted = SpanStyle {
-        color: theme::TEXT_MUTED,
-        ..SpanStyle::default()
-    };
-    let text = SpanStyle {
-        color: theme::TEXT,
-        ..SpanStyle::default()
-    };
-    match row {
-        None => StyledRow::default(),
-        Some(Row::Title { head, name, count }) => {
-            let head = head.as_str();
-            let tail = format!(
-                "  {count} {}",
-                if *count == 1 { "result" } else { "results" }
-            );
-            let t = format!("{head}{name}{tail}");
-            let n = head.len() + name.len();
-            StyledRow {
-                spans: vec![
-                    (0..head.len(), text),
-                    (head.len()..n, SpanStyle { bold: true, ..text }),
-                    (n..t.len(), muted),
-                ],
-                text: t,
-                indent: 0.0,
-            }
-        }
-        Some(Row::File { rel, count }) => {
-            let t = format!("{rel}  {count}");
-            StyledRow {
-                spans: vec![(0..rel.len(), text), (rel.len()..t.len(), muted)],
-                text: t,
-                indent: 12.0,
-            }
-        }
-        Some(Row::Usage { usage, code, hit }) => {
-            let num = format!("{:>4}  ", usage.line + 1);
-            let t = format!("{num}{code}");
-            let mono = |s: SpanStyle| SpanStyle {
-                family: Some(theme::MONO_FONT),
-                ..s
-            };
-            let at = num.len();
-            StyledRow {
-                spans: vec![
-                    (0..at, mono(muted)),
-                    (at..at + hit.start, mono(text)),
-                    (
-                        at + hit.start..at + hit.end,
-                        mono(SpanStyle {
-                            color: Color::hex(0xe8bf6a),
-                            bold: true,
-                            ..text
-                        }),
-                    ),
-                    (at + hit.end..t.len(), mono(text)),
-                ],
-                text: t,
-                indent: 24.0,
-            }
-        }
-    }
 }
 
 /// The identifier around byte `at` of `line`, if any.
@@ -389,8 +819,12 @@ pub fn word_at(line: &str, at: usize) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// The tree as IntelliJ's (D-232): Targets, then the occurrences by
+    /// group, module and folder; a file level only where a folder has
+    /// several files; each usage its line number and code, the usage
+    /// bold.
     #[test]
-    fn rows_group_by_file_and_mark_the_usage() {
+    fn results_are_a_tree_by_folder() {
         let (code, hit) = trimmed("    let s = AppState::new();", 12, 20);
         assert_eq!(code, "let s = AppState::new();");
         assert_eq!(&code[hit], "AppState");
@@ -399,35 +833,72 @@ mod tests {
             Some("AppState")
         );
         assert_eq!(word_at("a + b", 2), None);
-
         let u = |p: &str, line| Usage {
             path: PathBuf::from(p),
             line,
             start: 0,
             end: 1,
         };
-        let usages = Usages::default();
-        let mut tree = WidgetTree::new();
         let text = |_: &Path| Some("x\ny\nz".to_string());
-        usages.show(
-            &mut tree,
+        let tab = build(
+            Kind::Occurrences,
             "x",
-            vec![u("/r/a.rs", 0), u("/r/a.rs", 2), u("/r/b.rs", 1)],
+            &[
+                u("/r/src/a.rs", 0),
+                u("/r/src/routes/b.rs", 2),
+                u("/r/src/routes/c.rs", 1),
+            ],
             Path::new("/r"),
             &text,
+            None,
+            None,
         );
-        let tabs = usages.tabs.borrow();
-        let rows = tabs.rows();
-        let kinds: Vec<String> = rows
-            .iter()
-            .map(|r| match r {
-                Row::Title { count, .. } => format!("title {count}"),
-                Row::File { rel, count } => format!("{rel} {count}"),
-                Row::Usage { code, .. } => format!("  {code}"),
+        let shown: Vec<String> = (1..tab.tree.nodes.len())
+            .map(|i| {
+                let n = &tab.tree.nodes[i];
+                format!("{}{}", "  ".repeat(n.depth as usize - 1), n.name)
             })
             .collect();
-        assert_eq!(kinds, ["title 3", "a.rs 2", "  x", "  z", "b.rs 1", "  y"]);
-        assert_eq!(style(rows.get(2)).text, "   1  x");
+        assert_eq!(
+            shown,
+            [
+                "Targets",
+                "  Occurrences of 'x' in Project",
+                "Found occurrences in Project  3 results",
+                "  Unclassified  3 results",
+                "    r  3 results",
+                "      src  1 result",
+                "        1  x",
+                "      src/routes  2 results",
+                "        b.rs  1 result",
+                "          3  z",
+                "        c.rs  1 result",
+                "          2  y",
+            ]
+        );
+        assert_eq!(tab.title, "Occurrences of 'x'");
+        assert!(
+            tab.iconless[1] && !tab.iconless[2],
+            "Targets bare, the search with its icon"
+        );
+        // The usage: its number muted, the usage bold.
+        let usage = shown.iter().position(|s| s.ends_with("1  x")).unwrap() + 1;
+        let spans = tab.spans[usage].as_ref().unwrap();
+        assert_eq!(spans[0].0, 0..3);
+        assert!(spans.iter().any(|(r, st)| *r == (3..4) && st.bold));
+        assert_eq!(tab.usages[usage], Some(u("/r/src/a.rs", 0)));
+    }
+
+    /// The usage's syntax colours are cut around it.
+    #[test]
+    fn code_colours_are_cut_around_the_usage() {
+        let red = SpanStyle {
+            color: oxide_render::Color::hex(0xff0000),
+            ..SpanStyle::default()
+        };
+        let out = code_spans(&vec![(0..10, red)], &(4..7), 10);
+        let ranges: Vec<_> = out.iter().map(|(r, st)| (r.clone(), st.bold)).collect();
+        assert_eq!(ranges, [(0..4, false), (4..7, true), (7..10, false)]);
     }
 
     /// Results replace the current tab, or open one of their own; tabs
@@ -446,7 +917,7 @@ mod tests {
         let show = |tree: &mut WidgetTree, name: &str, new_tab| {
             usages.show_titled(
                 tree,
-                "Find in Files: ",
+                Kind::Occurrences,
                 name,
                 vec![u(0)],
                 Path::new("/r"),
@@ -454,15 +925,16 @@ mod tests {
                 new_tab,
             );
         };
-        show(&mut tree, "'a'", false);
-        show(&mut tree, "'b'", false);
+        assert!(!usages.has_tabs());
+        show(&mut tree, "a", false);
+        show(&mut tree, "b", false);
         assert_eq!(usages.tab_count(), 1, "replaced");
-        show(&mut tree, "'c'", true);
+        show(&mut tree, "c", true);
         assert_eq!(usages.tab_count(), 2);
-        let title = |i: usize| usages.tabs.borrow().tabs[i].0.clone();
+        let title = |i: usize| usages.tabs.borrow().tabs[i].title.clone();
         assert_eq!(
             (title(0), title(1)),
-            ("Find in Files 'b'".into(), "Find in Files 'c'".into())
+            ("Occurrences of 'b'".into(), "Occurrences of 'c'".into())
         );
         assert_eq!(usages.tabs.borrow().current, 1);
         usages.requests.borrow_mut().push(TabRequest::Select(0));
@@ -472,7 +944,10 @@ mod tests {
         usages.sync(&mut tree);
         assert_eq!(
             (usages.tab_count(), title(0)),
-            (1, "Find in Files 'c'".into())
+            (1, "Occurrences of 'c'".into())
         );
+        usages.requests.borrow_mut().push(TabRequest::Close(0));
+        usages.sync(&mut tree);
+        assert!(!usages.has_tabs());
     }
 }

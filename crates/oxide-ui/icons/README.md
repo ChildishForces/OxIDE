@@ -36,3 +36,5 @@ filled Rerun and Stop buttons while a configuration runs.
 `toolWindowStructure.svg` (the Structure tool window's stripe icon, D-218) is OxIDE's own too.
 
 `splitRight.svg` and `splitDown.svg` (a box split by a line, the tab menu's Split Right and Split Down, D-231) are OxIDE's own, in the same style.
+
+`preview.svg` (a box with a pane of lines on the right: the Find tool window's Preview toggle, D-232) is OxIDE's own, in the same style.

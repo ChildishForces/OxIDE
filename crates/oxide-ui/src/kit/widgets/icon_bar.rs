@@ -2,7 +2,8 @@
 //! list's add, remove, move up and down): 16 px icons on 26 px buttons, a
 //! hover fill, tooltips with each button's name, and disabled buttons
 //! dimmed. Groups are split by a short vertical line (`groups`). A click
-//! calls `on_click` with the button's index.
+//! calls `on_click` with the button's index. `vertical()` stacks them (a
+//! tool window's side toolbar, D-232).
 
 use oxide_render::{Color, Icon, Quad, Rect};
 use taffy::{Dimension, Style};
@@ -28,6 +29,8 @@ pub struct IconBar {
     group_starts: Vec<usize>,
     /// Toggle buttons that are on (drawn pressed), by index.
     on: Vec<bool>,
+    /// Stacked top to bottom (a tool window's side toolbar).
+    vertical: bool,
 }
 
 impl IconBar {
@@ -39,7 +42,15 @@ impl IconBar {
             bounds: Rect::default(),
             group_starts: Vec::new(),
             on: Vec::new(),
+            vertical: false,
         }
+    }
+
+    /// Stack the buttons top to bottom (D-232), groups split by a short
+    /// horizontal line.
+    pub fn vertical(mut self) -> Self {
+        self.vertical = true;
+        self
     }
 
     /// Show button `i` as a toggle that's on or off (pressed when on);
@@ -92,6 +103,14 @@ impl IconBar {
     }
 
     fn rect(&self, b: Rect, i: usize) -> Rect {
+        if self.vertical {
+            return Rect::new(
+                b.x + (b.w - BTN) / 2.0,
+                b.y + i as f32 * (BTN + GAP) + self.seps_before(i) as f32 * SEP,
+                BTN,
+                BTN,
+            );
+        }
         Rect::new(
             b.x + i as f32 * (BTN + GAP) + self.seps_before(i) as f32 * SEP,
             b.y + (b.h - BTN) / 2.0,
@@ -110,11 +129,16 @@ impl IconBar {
 
 impl Widget for IconBar {
     fn style(&self) -> Style {
+        let (w, h) = if self.vertical {
+            (Dimension::length(BTN + 2.0), Dimension::auto())
+        } else {
+            (Dimension::auto(), Dimension::length(BTN + 2.0))
+        };
         Style {
             flex_shrink: 0.0,
             size: taffy::Size {
-                width: Dimension::auto(),
-                height: Dimension::length(BTN + 2.0),
+                width: w,
+                height: h,
             },
             ..Default::default()
         }
@@ -123,7 +147,12 @@ impl Widget for IconBar {
     fn measure(&mut self, _cx: &mut MeasureCx, _w: Option<f32>) -> (f32, f32) {
         let n = self.buttons.len() as f32;
         let seps = self.group_starts.len() as f32 * SEP;
-        ((n * (BTN + GAP) - GAP + seps).max(0.0), BTN + 2.0)
+        let along = (n * (BTN + GAP) - GAP + seps).max(0.0);
+        if self.vertical {
+            (BTN + 2.0, along)
+        } else {
+            (along, BTN + 2.0)
+        }
     }
 
     fn tooltip(&self, pos: (f32, f32)) -> Option<String> {
@@ -144,11 +173,14 @@ impl Widget for IconBar {
             }
             // A group's separator: a short line in the gap before it.
             if self.group_starts.contains(&i) {
-                let x = (r.x - GAP - SEP / 2.0).round();
-                cx.scene.quad(Quad::fill(
-                    Rect::new(x, r.y + 5.0, 1.0, r.h - 10.0),
-                    Color::hex(0x43454a),
-                ));
+                let line = if self.vertical {
+                    let y = (r.y - GAP - SEP / 2.0).round();
+                    Rect::new(r.x + 5.0, y, r.w - 10.0, 1.0)
+                } else {
+                    let x = (r.x - GAP - SEP / 2.0).round();
+                    Rect::new(x, r.y + 5.0, 1.0, r.h - 10.0)
+                };
+                cx.scene.quad(Quad::fill(line, Color::hex(0x43454a)));
             }
             let opacity = if *enabled { 1.0 } else { 0.35 };
             cx.text.paint_icon(

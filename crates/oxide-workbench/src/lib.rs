@@ -1495,9 +1495,10 @@ impl Workbench {
                     None => oxide_text::read_text(p).ok().map(|(t, _)| t),
                 };
                 let root = self.root_dir.clone();
+                self.set_usage_looks();
                 self.usages.show_titled(
                     tree,
-                    "Find in Files: ",
+                    usages::Kind::Occurrences,
                     &name,
                     results,
                     &root,
@@ -1522,8 +1523,14 @@ impl Workbench {
         let Ok(doc) = rx.try_recv() else {
             return;
         };
-        if let Some((id, p)) = self.find_in_files.preview()
-            && p == path
+        // Find in Files' preview, or the Find window's (D-232).
+        let previews = [
+            self.find_in_files
+                .preview()
+                .map(|(id, p)| (id, p.to_path_buf())),
+            self.usages.preview(),
+        ];
+        if let Some((id, _)) = previews.into_iter().flatten().find(|(_, p)| p == path)
             && let Some(e) = tree.get_mut_quiet::<EditorView>(id)
         {
             e.set_line_styles(syntax::static_styles(doc));
@@ -1532,6 +1539,62 @@ impl Workbench {
             }
         }
         self.preview_parse = None;
+    }
+
+    /// How the Find window colours its results' code and shows files'
+    /// icons (D-232): the languages' grammars and icons.
+    fn set_usage_looks(&self) {
+        let icons = self.editors.icons.clone();
+        self.usages.set_looks(
+            self.syntax.code_styler(),
+            Rc::new(move |name: &str| {
+                language::file_icon(&icons, name)
+                    .unwrap_or_else(|| oxide_ui::icons::for_file(name).clone())
+            }),
+        );
+    }
+
+    /// The Find window (D-232): its preview follows the selection (a
+    /// read-only editor, coloured once parsed on a worker, as Find in
+    /// Files'), and without results it's unavailable: its stripe button
+    /// hidden, and hidden if it was showing.
+    fn run_find_window(&mut self, tree: &mut WidgetTree) {
+        if let Some(u) = self.usages.sync_preview(tree) {
+            let text = self
+                .all_docs()
+                .into_iter()
+                .find(|(_, p)| *p == u.path)
+                .and_then(|(e, _)| tree.get_mut_quiet::<EditorView>(e).map(|v| v.buffer.text()))
+                .or_else(|| oxide_text::read_text(&u.path).ok().map(|(t, _)| t))
+                .unwrap_or_default();
+            let mut e =
+                EditorView::new(&text, Some(u.path.clone()), (self.highlighter_for)(&u.path))
+                    .read_only();
+            e.set_minimap(false);
+            let ext = u.path.extension().and_then(|e| e.to_str()).unwrap_or("");
+            let rope = e.buffer.rope().clone();
+            if rope.len_lines() < 100_000
+                && let Some(waker) = self.waker.clone()
+            {
+                self.preview_parse = self
+                    .syntax
+                    .parse_elsewhere(ext, rope, move || waker.wake())
+                    .map(|rx| (u.path.clone(), rx));
+            }
+            self.usages.set_preview_editor(tree, e, &u);
+        }
+        self.apply_preview_parse(tree);
+        let has = self.usages.has_tabs();
+        let action = usages::Usages::action();
+        if let Some((a, w)) = self.find_tool_window(&action) {
+            let button = self.areas[a].windows[w].2;
+            if tree.is_hidden(button) == has {
+                tree.set_hidden(button, !has);
+            }
+            if !has && self.areas[a].shown == Some(w) && self.area_visible(tree, a) {
+                self.hide_area(tree, a);
+            }
+        }
     }
 
     /// An editor tab's context menu (D-230, D-231), at the right-click:
@@ -3080,6 +3143,7 @@ impl Workbench {
             None => oxide_text::read_text(p).ok().map(|(t, _)| t),
         };
         let root = self.root_dir.clone();
+        self.set_usage_looks();
         self.usages.show(tree, name, found, &root, &text_of);
         self.show_tool_window(tree, &usages::Usages::action(), true);
         if let Some(list) = self.usages.list() {
@@ -5257,6 +5321,10 @@ impl Workbench {
             return true;
         }
         if self.find_tool_window(action).is_some() {
+            // Find without results is unavailable (D-232).
+            if *action == usages::Usages::action() && !self.usages.has_tabs() {
+                return false;
+            }
             self.toggle_tool_window(tree, action);
             return true;
         }
@@ -5702,7 +5770,8 @@ impl WindowDelegate for Workbench {
                     .session
                     .as_ref()
                     .is_some_and(|s| s.phase == debug::Phase::Running))
-            || self.find_tool_window(action).is_some()
+            || (self.find_tool_window(action).is_some()
+                && (*action != usages::Usages::action() || self.usages.has_tabs()))
             || (*action == actions::FILE_STRUCTURE && self.editors.active().is_some())
             || ((*action == LOCAL_HISTORY || *action == LOCAL_HISTORY_REVERT)
                 && self.editors.active().is_some())
@@ -5819,6 +5888,7 @@ impl WindowDelegate for Workbench {
         step.done("run_find_in_files");
         // The Find window's tabs (D-199).
         self.usages.sync(tree);
+        self.run_find_window(tree);
         step.done("usages.sync");
         self.run_conflicts(tree);
         step.done("run_conflicts");
@@ -6755,6 +6825,41 @@ mod tests {
         assert_eq!(names(&wb), ["c.txt"]);
         wb.run_tab_menu(&mut tree, TabMenu::Close, &dir.join("c.txt"));
         assert!(wb.editors.docs.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The Find window is unavailable without results (D-232): its stripe
+    /// button hidden and ⌘3 off; with results it's there, and closing the
+    /// last tab hides it again.
+    #[test]
+    fn find_is_unavailable_without_results() {
+        let (mut tree, mut wb, dir) = bench();
+        let find = usages::Usages::action();
+        let button = |wb: &Workbench| {
+            let (a, w) = wb.find_tool_window(&find).unwrap();
+            wb.areas[a].windows[w].2
+        };
+        wb.run_find_window(&mut tree);
+        assert!(tree.is_hidden(button(&wb)));
+        assert!(!oxide_ui::kit::WindowDelegate::validate_action(&wb, &find));
+        let u = usages::Usage {
+            path: dir.join("a.txt"),
+            line: 0,
+            start: 0,
+            end: 5,
+        };
+        wb.usages.show_titled(
+            &mut tree,
+            usages::Kind::Occurrences,
+            "alpha",
+            vec![u],
+            &dir,
+            &|p: &Path| std::fs::read_to_string(p).ok(),
+            false,
+        );
+        wb.run_find_window(&mut tree);
+        assert!(!tree.is_hidden(button(&wb)));
+        assert!(oxide_ui::kit::WindowDelegate::validate_action(&wb, &find));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
