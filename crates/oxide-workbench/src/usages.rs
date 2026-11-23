@@ -202,10 +202,37 @@ impl Usages {
             // The toolbar | the tree | the preview.
             content: Box::new(move |tree: &mut WidgetTree, wb| {
                 handle_cell.replace(Some(wb.clone()));
-                let row = tree.add(Panel::new(Style {
-                    flex_direction: FlexDirection::Row,
-                    ..fill_column()
-                }));
+                // A hairline under the header (D-235), then the toolbar,
+                // the tree and the preview.
+                let column = tree.add(Panel::new(fill_column()));
+                tree.add_child(
+                    column,
+                    Panel::new(Style {
+                        flex_shrink: 0.0,
+                        size: oxide_ui::kit::taffy::Size {
+                            width: Dimension::percent(1.0),
+                            height: Dimension::length(1.0),
+                        },
+                        ..Default::default()
+                    })
+                    .background(theme::SHELL),
+                );
+                let row = tree.add_child(
+                    column,
+                    Panel::new(Style {
+                        flex_direction: FlexDirection::Row,
+                        flex_grow: 1.0,
+                        min_size: oxide_ui::kit::taffy::Size {
+                            width: LengthPercentageAuto::length(0.0),
+                            height: LengthPercentageAuto::length(0.0),
+                        },
+                        size: oxide_ui::kit::taffy::Size {
+                            width: Dimension::percent(1.0),
+                            height: Dimension::auto(),
+                        },
+                        ..Default::default()
+                    }),
+                );
                 let side = tree.add_child(
                     row,
                     Panel::new(Style {
@@ -286,7 +313,7 @@ impl Usages {
                     },
                 );
                 split_cell.set(Some(split));
-                row
+                column
             }),
         }
     }

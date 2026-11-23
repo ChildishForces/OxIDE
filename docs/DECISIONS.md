@@ -2862,6 +2862,11 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **What (Chris, a close-up of RustRover's Structure):** D-233's marks were wrong. RustRover's are outlined padlocks with a tinted inside: private a red closed padlock, its shackle an arch over the middle; public a green padlock whose shackle is open and offset to the right (its left leg on the body, its right leg free). Redrawn that way (stroke in the colour, fill the same colour at 20%); restricted is an amber closed one. Still OxIDE's own drawings.
 - **Verified:** a snapshot of Structure on the fixture's `routes/todos.rs`, enlarged against Chris's close-up; fmt, clippy, all tests, the three verifiers.
 
+### D-235 · A hairline under the Find window's header; previews colour as soon as they're parsed (user)
+- **Hairline (Chris):** a 1 px `theme::SHELL` line between the Find window's header and its content (toolbar, tree, preview), as the editor's gutter hairline (D-228).
+- **Bug (Chris: "I go from a MD file to Rust and until I scroll the Rust does not get highlighted"):** a preview editor is drawn with interim colours, and its file's parse arrives later from a worker (D-208). `set_line_styles` forgot the rows' kept styles and `restyle` only repainted rows it had kept styles for, so after new styles it repainted nothing, and the rows on screen kept the interim colours until something else repainted them (a scroll). It showed when the preview had drawn before its parse finished. Now `set_line_styles` marks every visible row for the next `restyle`. This fixes Find in Files' preview too (same path), and any editor given new styles after drawing.
+- **Verified:** an editor test (drawn, then new styles: `restyle` repaints the three lines and the empty last one, then nothing more); a snapshot of the Find window's header and its hairline; fmt, clippy, all tests, the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

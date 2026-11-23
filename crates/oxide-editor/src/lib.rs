@@ -243,6 +243,9 @@ pub struct EditorView {
     /// Styles for rows, pulled from `styles` when drawing (D-077),
     /// overriding `highlight`.
     line_spans: HashMap<usize, Vec<(Range<usize>, SpanStyle)>>,
+    /// New styles were set: the next `restyle` repaints every visible
+    /// row (D-235), not just rows whose kept styles changed.
+    restyle_all: bool,
     styles: Option<std::rc::Rc<dyn LineStyles>>,
     /// Show the minimap (D-147).
     minimap: bool,
@@ -1190,10 +1193,12 @@ impl EditorView {
         };
         let rows = self.visible_lines();
         let fresh = styles.line_styles(&self.buffer.rope(), rows.clone());
+        // After new styles, rows on screen were drawn with the old ones.
+        let all = std::mem::take(&mut self.restyle_all);
         let mut rects = Vec::new();
         for (row, spans) in rows.zip(fresh) {
-            if self.line_spans.get(&row) != Some(&spans) {
-                if self.line_spans.contains_key(&row) {
+            if all || self.line_spans.get(&row) != Some(&spans) {
+                if all || self.line_spans.contains_key(&row) {
                     rects.push(self.row_rect(row));
                 }
                 self.line_spans.insert(row, spans);
@@ -1206,6 +1211,7 @@ impl EditorView {
     pub fn set_line_styles(&mut self, styles: std::rc::Rc<dyn LineStyles>) {
         self.styles = Some(styles);
         self.line_spans.clear();
+        self.restyle_all = true;
     }
 
     /// Take block scopes from `scopes` (the syntax layer) for sticky
@@ -1440,6 +1446,7 @@ impl EditorView {
             diagnostics: Vec::new(),
             highlight,
             line_spans: HashMap::new(),
+            restyle_all: false,
             styles: None,
             minimap: false,
             mini_runs: HashMap::new(),
@@ -5161,6 +5168,46 @@ mod tests {
         tree.layout((800.0, 600.0), 1.0, &mut oxide_render::TextSystem::new());
         tree.set_focus(Some(id));
         (tree, id)
+    }
+
+    /// Every row red: styles standing in for a finished parse.
+    struct Red;
+
+    impl LineStyles for Red {
+        fn line_styles(
+            &self,
+            _rope: &ropey::Rope,
+            rows: Range<usize>,
+        ) -> Vec<Vec<(Range<usize>, SpanStyle)>> {
+            rows.map(|_| {
+                vec![(
+                    0..1,
+                    SpanStyle {
+                        color: oxide_render::Color::hex(0xff0000),
+                        ..SpanStyle::default()
+                    },
+                )]
+            })
+            .collect()
+        }
+    }
+
+    /// New styles (a parse that finished after the rows were drawn with
+    /// the interim colours) repaint every visible row (D-235): before, a
+    /// preview stayed uncoloured until it scrolled.
+    #[test]
+    fn new_styles_repaint_the_rows_drawn_before_them() {
+        let (mut tree, id) = in_tree("a\nb\nc\n");
+        let mut scene = oxide_render::Scene::new(1.0);
+        tree.paint(&mut scene, &mut oxide_render::TextSystem::new());
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        e.set_line_styles(std::rc::Rc::new(Red));
+        assert_eq!(
+            e.restyle().len(),
+            4,
+            "the three lines and the last, empty one"
+        );
+        assert!(e.restyle().is_empty(), "then only what changes");
     }
 
     /// Blocks from braces, standing in for a syntax tree.
