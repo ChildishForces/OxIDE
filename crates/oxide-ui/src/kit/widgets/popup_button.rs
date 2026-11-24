@@ -26,6 +26,8 @@ const FLAT_PAD: f32 = 5.0;
 type OnChange = Rc<RefCell<Option<Box<dyn FnMut(&mut EventCx, usize)>>>>;
 
 pub struct PopUpButton {
+    /// Its focus border (D-276).
+    focus: crate::kit::focus::FocusBorder,
     /// The options' titles.
     options: Vec<String>,
     /// The chosen option (shared with the open list's callback).
@@ -49,6 +51,7 @@ pub struct PopUpButton {
 impl PopUpButton {
     pub fn new(options: Vec<String>, selected: usize) -> Self {
         Self {
+            focus: Default::default(),
             options,
             selected: Rc::new(Cell::new(selected)),
             on_change: Rc::default(),
@@ -225,10 +228,6 @@ impl Widget for PopUpButton {
         }
     }
 
-    fn overdraw(&self) -> f32 {
-        3.0 // the focus ring
-    }
-
     fn measure(&mut self, cx: &mut MeasureCx, _w: Option<f32>) -> (f32, f32) {
         let widest = self
             .options
@@ -273,11 +272,6 @@ impl Widget for PopUpButton {
     fn draw(&mut self, cx: &mut DrawCx) {
         let b = cx.bounds();
         let s = cx.scale;
-        if cx.is_focused() && cx.is_window_focused() {
-            let ring = Rect::new(b.x - 2.0, b.y - 2.0, b.w + 4.0, b.h + 4.0);
-            cx.scene
-                .quad(Quad::fill(ring, theme::FOCUS_RING).rounded(6.0));
-        }
         if self.flat {
             self.draw_flat(cx);
             return;
@@ -287,11 +281,8 @@ impl Widget for PopUpButton {
         } else {
             Color::hex(0x2b2d30)
         };
-        cx.scene.quad(
-            Quad::fill(b, bg)
-                .rounded(4.0)
-                .border(1.0, Color::hex(0x4e5157)),
-        );
+        cx.scene.quad(Quad::fill(b, bg).rounded(4.0));
+        self.focus.draw(cx, b, 4.0, theme::CONTROL_BORDER);
         let title = self.title().to_string();
         if self
             .shaped

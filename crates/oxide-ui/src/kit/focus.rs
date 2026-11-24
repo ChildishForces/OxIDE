@@ -1,0 +1,154 @@
+//! How a focusable control shows focus (D-276), the rule for all of them:
+//! a 1 px grey border at rest, a 2 px blue one (`#3771e1`) while focused,
+//! with a short eased change between the two. The border is drawn inside
+//! the control's bounds, so focusing moves nothing and needs no overdraw.
+//!
+//! A control keeps a [`FocusBorder`] and draws it with
+//! [`FocusBorder::draw`]: it follows the control's focus (or what its owner
+//! sets, for a frame around a field, [`FocusBorder::set`]), and repaints
+//! the control on timed redraws while it changes, so idle stays idle.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use oxide_render::{Color, Quad, Rect};
+
+use crate::kit::DrawCx;
+use crate::theme;
+
+/// How long the change takes.
+pub const DURATION: Duration = Duration::from_millis(120);
+/// Between frames while it changes.
+const FRAME: Duration = Duration::from_millis(8);
+/// The border's widths at rest and focused.
+pub const WIDTH: f32 = 1.0;
+pub const FOCUSED_WIDTH: f32 = 2.0;
+
+static INSTANT: AtomicBool = AtomicBool::new(false);
+
+/// Changes of focus take effect at once (verifiers: a partial frame and
+/// the full one it's compared with must not depend on the clock).
+pub fn set_instant(on: bool) {
+    INSTANT.store(on, Ordering::Relaxed);
+}
+
+fn instant() -> bool {
+    INSTANT.load(Ordering::Relaxed)
+}
+
+/// A control's focus border and its change in progress.
+#[derive(Clone, Debug, Default)]
+pub struct FocusBorder {
+    focused: bool,
+    /// The progress (0 at rest, 1 focused) when the change began, and when.
+    from: f32,
+    since: Option<Instant>,
+    /// Set by the owner instead of following the control's own focus.
+    owned: bool,
+}
+
+impl FocusBorder {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Shown as focused or not, by the owner (a frame around a field that
+    /// has the focus). From then on it no longer follows its own control's
+    /// focus. Returns whether it changed (repaint the control).
+    pub fn set(&mut self, focused: bool) -> bool {
+        self.owned = true;
+        self.retarget(focused)
+    }
+
+    fn retarget(&mut self, focused: bool) -> bool {
+        if focused == self.focused {
+            return false;
+        }
+        self.from = self.progress();
+        self.since = Some(Instant::now());
+        self.focused = focused;
+        true
+    }
+
+    /// 0 at rest, 1 focused, eased out in between.
+    pub fn progress(&self) -> f32 {
+        let target = if self.focused { 1.0 } else { 0.0 };
+        let Some(since) = self.since else {
+            return target;
+        };
+        if instant() {
+            return target;
+        }
+        let x = (since.elapsed().as_secs_f32() / DURATION.as_secs_f32()).clamp(0.0, 1.0);
+        let e = 1.0 - (1.0 - x).powi(3);
+        self.from + (target - self.from) * e
+    }
+
+    /// Still changing.
+    pub fn is_animating(&self) -> bool {
+        !instant() && self.since.is_some_and(|s| s.elapsed() < DURATION)
+    }
+
+    /// The border at `rect` (rounded by `radius`), from `rest` (its colour
+    /// at rest) to the focus blue; following the control's focus unless
+    /// its owner sets it. Schedules the next frame while it changes.
+    pub fn draw(&mut self, cx: &mut DrawCx, rect: Rect, radius: f32, rest: Color) {
+        if !self.owned {
+            self.retarget(cx.is_focused() && cx.is_window_focused());
+        }
+        let p = self.progress();
+        let (w, c) = border_at(p, rest);
+        cx.scene.quad(
+            Quad::fill(rect, Color::TRANSPARENT)
+                .rounded(radius)
+                .border(w, c),
+        );
+        if self.is_animating() {
+            cx.set_needs_display_in_at(rect, Instant::now() + FRAME);
+        }
+    }
+}
+
+/// The border's width and colour `p` of the way to focused.
+pub fn border_at(p: f32, rest: Color) -> (f32, Color) {
+    let mix = |a: f32, b: f32| a + (b - a) * p;
+    let f = theme::FOCUS_RING;
+    (
+        mix(WIDTH, FOCUSED_WIDTH),
+        Color::rgba(
+            mix(rest.r, f.r),
+            mix(rest.g, f.g),
+            mix(rest.b, f.b),
+            mix(rest.a, f.a),
+        ),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// At rest grey and 1 px; set focused, it eases to 2 px of blue over
+    /// its duration; retargeted mid-way it turns back from where it is.
+    #[test]
+    fn it_eases_between_rest_and_focus() {
+        let mut f = FocusBorder::new();
+        assert_eq!(f.progress(), 0.0);
+        assert!(!f.is_animating());
+        assert!(f.set(true));
+        assert!(!f.set(true), "no change");
+        assert!(f.is_animating());
+        assert!(f.progress() < 0.5, "just begun");
+        std::thread::sleep(DURATION / 2);
+        let mid = f.progress();
+        assert!(mid > 0.5 && mid < 1.0, "eased out: {mid}");
+        f.set(false);
+        assert!((f.progress() - mid).abs() < 0.1, "turns back from there");
+        std::thread::sleep(DURATION + Duration::from_millis(10));
+        assert_eq!(f.progress(), 0.0);
+        assert!(!f.is_animating());
+        let (w, c) = border_at(1.0, theme::CONTROL_BORDER);
+        assert_eq!((w, c), (FOCUSED_WIDTH, theme::FOCUS_RING));
+        assert_eq!(border_at(0.0, theme::CONTROL_BORDER).0, WIDTH);
+    }
+}

@@ -805,7 +805,11 @@ fn main() {
     while let Some(a) = args.next() {
         match a.as_str() {
             "--snapshot" => snapshot = args.next().map(PathBuf::from),
-            "--verify-partial" => verify = true,
+            "--verify-partial" => {
+                verify = true;
+                // Focus borders change at once (D-276).
+                oxide_ui::kit::focus::set_instant(true);
+            }
             "--bench-drag" => bench_drag = true,
             "--bench-slide" => {
                 bench_secs = Some(args.next().and_then(|s| s.parse().ok()).unwrap_or(10.0))

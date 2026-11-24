@@ -43,6 +43,9 @@ pub struct Panel {
     /// other widgets' content, whose text would otherwise draw over its
     /// background (a layer draws all its quads, then all its glyphs).
     pub layer: bool,
+    /// A frame around a field: its border shows the field's focus as a
+    /// control's does (D-276), set by the owner (`set_focus_shown`).
+    pub focus: Option<crate::kit::focus::FocusBorder>,
 }
 
 impl Panel {
@@ -58,7 +61,21 @@ impl Panel {
             backdrop: None,
             backdrop_from_bottom: false,
             layer: false,
+            focus: None,
         }
+    }
+
+    /// A frame around a field (a prompt's box): its border is a focusable
+    /// control's (1 px grey, 2 px blue focused, eased between; D-276), shown
+    /// focused while its owner says (`set_focus_shown`).
+    pub fn focus_frame(mut self) -> Self {
+        self.focus = Some(crate::kit::focus::FocusBorder::new());
+        self
+    }
+
+    /// Show the focus frame focused or not; whether it changed (repaint it).
+    pub fn set_focus_shown(&mut self, focused: bool) -> bool {
+        self.focus.as_mut().is_some_and(|f| f.set(focused))
     }
 
     /// An island (IntelliJ's New UI "Islands"): rounded by `radius`, its
@@ -153,6 +170,14 @@ impl Widget for Panel {
                 from_bottom: self.backdrop_from_bottom,
                 strength: 1.0,
             });
+            return;
+        }
+        if let Some(focus) = &mut self.focus {
+            if let Some(bg) = self.background {
+                cx.scene.quad(Quad::fill(b, bg).rounded(self.radius));
+            }
+            let rest = self.border.map_or(theme::CONTROL_BORDER, |b| b.1);
+            focus.draw(cx, b, self.radius, rest);
             return;
         }
         if let Some(bg) = self.background {
@@ -354,6 +379,8 @@ pub struct Button {
     on_click: Option<Callback>,
     pressed: bool,
     shaped: Option<(f32, ShapedLine)>,
+    /// Its focus border (D-276).
+    focus: crate::kit::focus::FocusBorder,
 }
 
 impl Button {
@@ -366,6 +393,7 @@ impl Button {
             on_click: None,
             pressed: false,
             shaped: None,
+            focus: Default::default(),
         }
     }
 
@@ -448,10 +476,6 @@ impl Widget for Button {
         }
     }
 
-    fn overdraw(&self) -> f32 {
-        3.0 // the focus ring
-    }
-
     fn measure(&mut self, cx: &mut MeasureCx, _width: Option<f32>) -> (f32, f32) {
         let line = cx.text.shape_line(
             &self.title,
@@ -477,13 +501,8 @@ impl Widget for Button {
             (false, false, true) => (Color::hex(0x55595b), Color::hex(0x6b6d6e)),
             (false, false, false) => (Color::hex(0x4c5052), Color::hex(0x5e6060)),
         };
-        if cx.is_focused() && cx.is_window_focused() {
-            let ring = oxide_render::Rect::new(b.x - 2.0, b.y - 2.0, b.w + 4.0, b.h + 4.0);
-            cx.scene
-                .quad(Quad::fill(ring, theme::FOCUS_RING).rounded(6.0));
-        }
-        cx.scene
-            .quad(Quad::fill(b, bg).rounded(4.0).border(1.0, border));
+        cx.scene.quad(Quad::fill(b, bg).rounded(4.0));
+        self.focus.draw(cx, b, 4.0, border);
         let scale = cx.scale;
         if self.shaped.as_ref().is_none_or(|(s, _)| *s != scale) {
             let style = ui_style(theme::UI_FONT_SIZE);

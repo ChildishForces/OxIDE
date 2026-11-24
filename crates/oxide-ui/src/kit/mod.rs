@@ -12,6 +12,7 @@
 //! - Accessibility nodes are derived from widgets, 1:1.
 
 pub mod action;
+pub mod focus;
 pub mod menu;
 pub mod secondary;
 mod tree;

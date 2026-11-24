@@ -3307,6 +3307,22 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **How:** `PopupList` gained `PopupItem::hint`, `max_width` and `colors`. Text is cut by halving the character count, and a row's cut line is kept until the width changes. The header and footer are the workbench's, built around the list in the same overlay.
 - **Verified:** a snapshot with Claude Code's commands (the header, hints in italics, long hints and descriptions cut, the footer); a unit test of the cutting; the agent tests (matching, the lookup shown, dismissed and completing); fmt, clippy, all tests, the three verifiers.
 
+### D-276 · Focus as a border, eased; the chat header's hairline (user)
+- **What (Chris: "When the composer is not focused it has a simple gray 1px border but when focused it is a 2px #3771E1 border actually, that should be the case for all focusable controls as a rule. When focusing on a focusable input there should be a very short animation between these states."):**
+  - **The rule:** every focusable control has a 1 px grey border at rest and a 2 px `#3771e1` border while focused (`theme::FOCUS_RING`, was `#3d6185`). The change is eased out over 120 ms, both ways. It's retargeted from wherever it is when focus flips mid-way.
+  - **Where:** text fields, search fields (still red with no match), buttons, pop-up buttons and checkboxes, plus the agent prompt's box (`Panel::focus_frame`, its owner saying when its field has focus).
+  - **How it's drawn:** inside the control's bounds. Before, buttons, pop-ups and checkboxes drew a 2 px fill outside themselves (a 3 px overdraw); that's gone, so focusing moves nothing.
+  - **Not covered:** content views (editor, lists, trees, terminal) keep showing focus by their selection colour and caret. A border round a whole editor or list isn't what "controls" means here, and IntelliJ doesn't draw one either.
+  - **Also:** a one-device-pixel SHELL (`#26282b`) line divides the chat header from the log. It's a 1 px row under the header, hidden with it.
+- **How:** `kit::focus::FocusBorder` keeps the target and when the change began. `draw` follows the control's focus, paints the border at the eased width and colour, and asks for a timed redraw of just its rect (8 ms) until the change ends, so idle stays at 0 %. `focus::set_instant(true)` skips the easing for the three verifiers: a step's partial frame and the full one it's compared with are painted a moment apart.
+- **Not verified:** the verifiers check the end states only (instant), not frames mid-change. Mid-change, the control repaints its whole rect each frame, which covers everything the border draws.
+- **Verified:**
+  - snapshots of the prompt's box at rest (1 px grey) and focused (2 px blue);
+  - the kit-spike frame with a focused button (2 px blue beside a 1 px grey one);
+  - the hairline's pixels (one device row of `#26282b` at the header's foot);
+  - unit tests (the easing, retargeting, end states; the hairline right under the header);
+  - fmt, clippy, all tests, the three verifiers (0 differing pixels).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

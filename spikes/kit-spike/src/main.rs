@@ -537,6 +537,9 @@ impl oxide_ui::View for BenchWindow {
 /// region on top of the old frame, and compare with a from-scratch full
 /// render. They must match pixel for pixel.
 fn verify_partial(tree: &mut WidgetTree, ids: &Ids) -> bool {
+    // Focus borders change at once: a step's partial frame and the full
+    // one it's compared with mustn't depend on the clock (D-276).
+    oxide_ui::kit::focus::set_instant(true);
     use oxide_render::{GpuContext, Renderer, Scene, TextSystem};
     use oxide_ui::kit::Event;
     use oxide_ui::kit::widgets::{ROW_HEIGHT, ScrollView};

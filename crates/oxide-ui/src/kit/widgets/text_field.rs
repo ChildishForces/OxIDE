@@ -18,6 +18,8 @@ const PAD: f32 = 8.0;
 pub type TextCallback = Box<dyn FnMut(&mut EventCx, &str)>;
 
 pub struct TextField {
+    /// Its focus border (D-276).
+    focus: crate::kit::focus::FocusBorder,
     pub input: TextInput,
     pub placeholder: String,
     on_change: Option<TextCallback>,
@@ -32,6 +34,7 @@ pub struct TextField {
 impl TextField {
     pub fn new(placeholder: impl Into<String>) -> Self {
         Self {
+            focus: Default::default(),
             input: TextInput::default(),
             placeholder: placeholder.into(),
             on_change: None,
@@ -127,14 +130,8 @@ impl Widget for TextField {
         let s = cx.scale;
         let focused = cx.is_focused() && cx.is_window_focused();
         cx.scene
-            .quad(Quad::fill(b, Color::hex(0x45494a)).rounded(4.0).border(
-                if focused { 2.0 } else { 1.0 },
-                if focused {
-                    theme::FOCUS_RING
-                } else {
-                    Color::hex(0x646464)
-                },
-            ));
+            .quad(Quad::fill(b, Color::hex(0x45494a)).rounded(4.0));
+        self.focus.draw(cx, b, 4.0, Color::hex(0x646464));
         let style = ui_style(theme::UI_FONT_SIZE);
         let (display, preedit, caret) = self.input.display();
         let (ox, _) = self.text_origin(b);

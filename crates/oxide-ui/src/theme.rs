@@ -135,7 +135,10 @@ pub const EDITOR_SELECTION_INACTIVE: Color = Color::hex(0x4c4f56);
 /// Speed-search match background.
 pub const SEARCH_MATCH: Color = Color::hex(0x32593d);
 pub const SEARCH_NO_MATCH: Color = Color::hex(0x743a3a);
-pub const FOCUS_RING: Color = Color::hex(0x3d6185);
+/// Focus: a focused control's 2 px border (D-276).
+pub const FOCUS_RING: Color = Color::hex(0x3771e1);
+/// A control's 1 px border at rest (D-276).
+pub const CONTROL_BORDER: Color = Color::hex(0x4e5157);
 pub const CARET: Color = Color::hex(0xbbbbbb);
 pub const DIRECTORY: Color = Color::hex(0x87939a);
 

@@ -93,6 +93,7 @@ The framework is AppKit-style retained widgets, chosen by Chris. A SwiftUI-style
 - **Invalidate the minimum.** Prefer `set_needs_display_in(rect)` over `set_needs_display()`.
 - **Scroll with `scroll_rect`** (`scrollRect:by:`), never by repainting everything.
 - **Widgets redraw their own focus indication** on `FocusGained`/`FocusLost`; the tree doesn't do it for you.
+- **Focusable controls show focus with `kit::focus::FocusBorder`** (D-276): a 1 px grey border at rest, 2 px `#3771e1` focused, eased over 120 ms, drawn inside the bounds. A frame around a field uses `Panel::focus_frame()`. Content views (editor, lists, trees, terminal) show focus through their selection and caret instead.
 - **Draw only inside `cx.bounds()`**, or inside the `overdraw()` margin you declare (focus rings, shadows). Clipping and culling use that margin.
 - **Avoid full-height or full-width damage strips.** They merge with every row repaint; use separate columns.
 - **Scroll offsets must be whole device pixels**, or blits won't match a fresh render.

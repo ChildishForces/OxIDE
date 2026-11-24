@@ -22,6 +22,8 @@ pub struct Toggle {
     on: bool,
     on_change: Option<ToggleCallback>,
     shaped: Option<(f32, ShapedLine)>,
+    /// Its focus border (D-276).
+    focus: crate::kit::focus::FocusBorder,
 }
 
 impl Toggle {
@@ -31,6 +33,7 @@ impl Toggle {
             on,
             on_change: None,
             shaped: None,
+            focus: Default::default(),
         }
     }
 
@@ -106,10 +109,6 @@ impl Widget for Toggle {
         (BOX + GAP + w, HEIGHT)
     }
 
-    fn overdraw(&self) -> f32 {
-        3.0 // the focus ring around the box
-    }
-
     fn accepts_focus(&self) -> bool {
         true
     }
@@ -117,13 +116,9 @@ impl Widget for Toggle {
     fn draw(&mut self, cx: &mut DrawCx) {
         let b = cx.bounds();
         let r = Self::box_rect(b);
-        if cx.is_focused() && cx.is_window_focused() {
-            let ring = Rect::new(r.x - 2.0, r.y - 2.0, r.w + 4.0, r.h + 4.0);
-            cx.scene
-                .quad(Quad::fill(ring, theme::FOCUS_RING).rounded(5.0));
-        }
         if self.on {
             cx.scene.quad(Quad::fill(r, CHECKED).rounded(3.0));
+            self.focus.draw(cx, r, 3.0, CHECKED);
             // The check mark is a glyph: quads can't draw diagonals.
             let scale = cx.scale;
             let mark = cx
@@ -133,11 +128,9 @@ impl Widget for Toggle {
             let y = r.y + (r.h - mark.height / scale) / 2.0;
             cx.text.paint_line(cx.scene, &mark, (x, y));
         } else {
-            cx.scene.quad(
-                Quad::fill(r, Color::hex(0x43494a))
-                    .rounded(3.0)
-                    .border(1.0, Color::hex(0x6b6b6b)),
-            );
+            cx.scene
+                .quad(Quad::fill(r, Color::hex(0x43494a)).rounded(3.0));
+            self.focus.draw(cx, r, 3.0, Color::hex(0x6b6b6b));
         }
         let scale = cx.scale;
         let line = self.shaped(cx.text, scale).clone();

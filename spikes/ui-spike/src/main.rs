@@ -176,7 +176,11 @@ fn main() {
     while let Some(a) = args.next() {
         match a.as_str() {
             "--bench-headless" => headless = true,
-            "--verify-partial" => verify = true,
+            "--verify-partial" => {
+                verify = true;
+                // Focus borders change at once (D-276).
+                oxide_ui::kit::focus::set_instant(true);
+            }
             "--snapshot" => snapshot = args.next().map(PathBuf::from),
             "--expand-all" => expand_all = true,
             "--search" => search = args.next(),

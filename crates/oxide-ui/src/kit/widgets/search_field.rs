@@ -39,6 +39,8 @@ enum Part {
 }
 
 pub struct SearchField {
+    /// Its focus border (D-276).
+    focus: crate::kit::focus::FocusBorder,
     pub input: TextInput,
     pub placeholder: String,
     leading: Option<Icon>,
@@ -61,6 +63,7 @@ pub struct SearchField {
 impl SearchField {
     pub fn new(placeholder: impl Into<String>) -> Self {
         Self {
+            focus: Default::default(),
             input: TextInput::default(),
             placeholder: placeholder.into(),
             leading: None,
@@ -215,18 +218,17 @@ impl Widget for SearchField {
         self.bounds = b;
         let s = cx.scale;
         let focused = cx.is_focused() && cx.is_window_focused();
-        let border = if self.error {
-            Color::hex(0xdb5c5c)
-        } else if focused {
-            theme::FOCUS_RING
+        cx.scene.quad(Quad::fill(b, theme::POPUP).rounded(4.0));
+        if self.error {
+            // No match: red, focused or not.
+            cx.scene.quad(
+                Quad::fill(b, Color::TRANSPARENT)
+                    .rounded(4.0)
+                    .border(2.0, Color::hex(0xdb5c5c)),
+            );
         } else {
-            Color::hex(0x4e5157)
-        };
-        cx.scene.quad(
-            Quad::fill(b, theme::POPUP)
-                .rounded(4.0)
-                .border(if focused || self.error { 2.0 } else { 1.0 }, border),
-        );
+            self.focus.draw(cx, b, 4.0, theme::CONTROL_BORDER);
+        }
         let snap = |v: f32| (v * s).round() / s;
         for (part, r) in self.parts(b) {
             let on = matches!(part, Part::Toggle(i) if self.toggle_on(i));

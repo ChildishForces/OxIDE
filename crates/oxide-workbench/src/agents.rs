@@ -24,7 +24,7 @@ use oxide_acp::{
     SessionUpdate, SlashCommand, ToolCall, ToolContent,
 };
 use oxide_editor::EditorView;
-use oxide_render::{Color, Icon, Rect};
+use oxide_render::{Color, Icon, Quad, Rect};
 use oxide_ui::kit::taffy::{
     AlignItems, Dimension, FlexDirection, LengthPercentage, LengthPercentageAuto, Style,
 };
@@ -647,6 +647,8 @@ struct Chat {
     shown_pane: u64,
     add: WidgetId,
     header: WidgetId,
+    /// The hairline under the header (D-276), shown with it.
+    divider: WidgetId,
     branch_label: WidgetId,
     review: WidgetId,
     changes_menu: WidgetId,
@@ -1367,6 +1369,7 @@ impl Agents {
             shown_pane: 0,
             add: w.add,
             header: w.header,
+            divider: w.divider,
             branch_label: w.branch_label,
             review: w.review,
             changes_menu: w.changes_menu,
@@ -2624,7 +2627,7 @@ impl Agents {
         let focused = tree.focused() == Some(c.composer);
         if c.shown_layout != Some((empty, focused)) {
             if c.shown_layout.is_none_or(|(e, _)| e != empty) {
-                for w in [c.header, c.scroll] {
+                for w in [c.header, c.divider, c.scroll] {
                     tree.set_hidden(w, empty);
                 }
                 for w in [c.spaces[0], c.spaces[1], c.context_row] {
@@ -2638,15 +2641,9 @@ impl Agents {
                 }
                 tree.set_needs_layout();
             }
-            if let Some(p) = tree.get_mut::<Panel>(c.composer_box) {
-                p.border = Some((
-                    1.0,
-                    if focused {
-                        theme::FOCUS_RING
-                    } else {
-                        theme::BORDER
-                    },
-                ));
+            // A control's focus border, eased (D-276).
+            if let Some(p) = tree.get_mut_quiet::<Panel>(c.composer_box) {
+                p.set_focus_shown(focused);
             }
             let f = tree.frame(c.composer_box);
             tree.invalidate(f);
@@ -3391,6 +3388,30 @@ impl Widget for IconView {
     oxide_ui::impl_as_any!();
 }
 
+/// A one-device-pixel line along the top of its 1 px row, full width
+/// (the chat header's divider, D-276).
+struct Hairline(Color);
+
+impl Widget for Hairline {
+    fn style(&self) -> Style {
+        Style {
+            flex_shrink: 0.0,
+            size: oxide_ui::kit::taffy::Size {
+                width: Dimension::percent(1.0),
+                height: Dimension::length(1.0),
+            },
+            ..Default::default()
+        }
+    }
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        let h = 1.0 / cx.scale;
+        cx.scene
+            .quad(Quad::fill(Rect::new(b.x, b.y, b.w, h), self.0));
+    }
+    oxide_ui::impl_as_any!();
+}
+
 /// The log's column at its widest, padding included (900 px of content,
 /// OpenIDEA's); the composer below keeps to it too (D-271).
 const LOG_WIDTH: f32 = 960.0;
@@ -3414,6 +3435,7 @@ struct ChatWidgets {
     pane: panes::ChangesPane,
     add: WidgetId,
     header: WidgetId,
+    divider: WidgetId,
     branch_label: WidgetId,
     review: WidgetId,
     changes_menu: WidgetId,
@@ -3462,6 +3484,8 @@ fn chat_widgets(
             ..row_style(10.0)
         }),
     );
+    // Divided from the log by a hairline (D-276).
+    let divider = tree.add_child(conv, Hairline(theme::SHELL));
     tree.add_child(
         header,
         Label::new(project.to_string()).color(theme::UI_TEXT),
@@ -3647,7 +3671,8 @@ fn chat_widgets(
         })
         .background(theme::BG)
         .border(1.0, theme::BORDER)
-        .rounded(8.0),
+        .rounded(8.0)
+        .focus_frame(),
     );
     let chips = tree.add_child(
         composer_box,
@@ -3815,6 +3840,7 @@ fn chat_widgets(
         pane,
         add,
         header,
+        divider,
         branch_label,
         review,
         changes_menu,
@@ -4500,6 +4526,12 @@ done"#,
         assert!(lines[1].contains("\"second\"") && !lines[1].contains("resource"));
         let c = &agents.chats[0];
         assert!(!tree.is_hidden(c.header) && tree.is_hidden(c.spaces[0]));
+        // Under the header: a hairline across (D-276).
+        tree.set_root(c.container);
+        tree.layout((1200.0, 800.0), 1.0, &mut oxide_render::TextSystem::new());
+        let (h, l) = (tree.frame(c.header), tree.frame(c.divider));
+        assert!(!tree.is_hidden(c.divider));
+        assert_eq!((l.x, l.w, l.y), (h.x, h.w, h.y + h.h), "right under it");
         assert!(
             !tree.is_hidden(c.send) && tree.is_hidden(c.stop),
             "↑, not ■, once done"
