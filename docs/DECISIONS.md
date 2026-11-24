@@ -3597,6 +3597,10 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - **A hairline** (`Hairline`, `theme::SHELL`, as the chat header's) divides the sidebar's title row from the rest.
 - **Verified:** a test (a click on a segment chooses it, calls back once, the fill partway along right after and there after 150 ms, the control the full width); snapshots (the control matching the picture with Whole Session chosen, then Last Turn after a click; the hairline). A headless snapshot can't catch the slide mid-way (it renders frames until its wait ends), so the slide itself is covered by the test only. Plus fmt, clippy, all tests (`--no-fail-fast`; `a_session_in_a_worktree` failed as before, D-277), the three verifiers (0 differing pixels).
 
+### D-303 · The Changes sidebar's title row as tall as the chat's header (user)
+- **What (Chris: "make the Changes title container the same size as the AI titlebar"):** the Changes sidebar's title row was 32 px, the chat's header 36 px, so their hairlines (D-276, D-302) didn't line up across the split. Both now use one constant, `HEADER_H` (36 px).
+- **Verified:** the agent test lays the chat out with the sidebar showing and checks the two rows' frames (same top, both 36 px); clippy, tests, the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

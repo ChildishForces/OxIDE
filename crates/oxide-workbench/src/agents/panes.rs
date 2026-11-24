@@ -66,7 +66,8 @@ pub(super) fn changes_pane(
             flex_shrink: 0.0,
             size: oxide_ui::kit::taffy::Size {
                 width: Dimension::percent(1.0),
-                height: Dimension::length(32.0),
+                // The chat header's height (D-303).
+                height: Dimension::length(HEADER_H),
             },
             padding: oxide_ui::kit::taffy::Rect {
                 left: pad(10.0),

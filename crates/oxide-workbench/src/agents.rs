@@ -3860,6 +3860,10 @@ impl Widget for LabeledIcon {
 /// OpenIDEA's); the composer below keeps to it too (D-271).
 const LOG_WIDTH: f32 = 960.0;
 
+/// The chat's header and the Changes sidebar's title row: one height, so
+/// their hairlines line up (D-303).
+const HEADER_H: f32 = 36.0;
+
 /// A chat tab's widgets.
 struct ChatWidgets {
     container: WidgetId,
@@ -3918,7 +3922,7 @@ fn chat_widgets(
             flex_shrink: 0.0,
             size: oxide_ui::kit::taffy::Size {
                 width: Dimension::percent(1.0),
-                height: Dimension::length(36.0),
+                height: Dimension::length(HEADER_H),
             },
             padding: oxide_ui::kit::taffy::Rect {
                 left: pad(16.0),
@@ -5064,6 +5068,11 @@ done"#,
         let (h, l) = (tree.frame(c.header), tree.frame(c.divider));
         assert!(!tree.is_hidden(c.divider));
         assert_eq!((l.x, l.w, l.y), (h.x, h.w, h.y + h.h), "right under it");
+        // The Changes sidebar's title row is the header's height, so their
+        // hairlines line up (D-303).
+        let title = tree.frame(tree.parent(c.pane.count).unwrap());
+        assert!(title.w > 0.0, "the sidebar shows");
+        assert_eq!((title.y, title.h), (h.y, h.h));
         assert!(
             !tree.is_hidden(c.send) && tree.is_hidden(c.stop),
             "↑, not ■, once done"
