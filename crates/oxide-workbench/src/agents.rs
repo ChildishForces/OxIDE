@@ -2869,12 +2869,21 @@ impl Agents {
     /// context used: each rebuilt only when what it shows changed.
     fn sync_extras(&mut self, tree: &mut WidgetTree, i: usize) {
         let c = &mut self.chats[i];
+        // Each prompt's first line whole: its label cuts it with "…" only
+        // where the row's buttons begin (D-295).
         let mut queue: Vec<String> = c
             .queued
             .iter()
-            .map(|(t, a)| match a.len() {
-                0 => title_of(t),
-                n => format!("{} (+{n})", title_of(t)),
+            .map(|(t, a)| {
+                let line = t
+                    .lines()
+                    .find(|l| !l.trim().is_empty())
+                    .unwrap_or("")
+                    .trim();
+                match a.len() {
+                    0 => line.to_string(),
+                    n => format!("{line} (+{n})"),
+                }
             })
             .collect();
         // Interrupt shows while the agent works (D-279).
@@ -2910,7 +2919,7 @@ impl Agents {
                             name: "Queued",
                         },
                     );
-                    tree.add_child(row, Label::new(q.clone()).color(theme::UI_TEXT));
+                    tree.add_child(row, Label::new(q.clone()).color(theme::UI_TEXT).elide());
                     tree.add_child(row, Panel::new(spacer()));
                     // Edit, Interrupt (↑, while it works) and remove, as
                     // icons (D-284).

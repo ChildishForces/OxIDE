@@ -3522,6 +3522,11 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **What (Chris: "let's use an icon instead of the word \"Queued\" in the queued messages"):** each queued prompt's row starts with a clock (new `queued.svg`, OxIDE's own, drawn in the muted grey the word used) instead of "Queued". It still says "Queued" as its tooltip and accessibility label (`LabeledIcon` in `agents.rs`, an icon with a name).
 - **Verified:** a snapshot of two queued prompts while the stand-in agent works: the clock, the text, then the pencil, ↑ and ✕; fmt, clippy, all tests (`--no-fail-fast`).
 
+### D-295 · Queued prompts cut only where their buttons begin (user)
+- **What (Chris: "The label for queued messages is prematurely cut off. Only cut it off if it would be cut off by the icons."):** a queued row showed `title_of(prompt)`, the first line cut at 60 characters with "…" whatever the room. Now it shows the first line whole (and "(+n)" for attachments), cut with "…" only where the row's Edit, Interrupt and remove buttons begin.
+- **How:** `Label::elide()` (kit): the label measures at its text's width, may shrink to nothing (its least width 0; a flex item otherwise won't shrink below its measured width), and when drawn narrower than its text, draws it cut with "…" to fit (`popup::elide`, the lookup's, now shared). The cut line is kept for the width and scale it was made at. A label with room draws as before. Call `elide()` after `with_style`, which replaces the style.
+- **Verified:** a kit test (in a row 200 px wide beside a 60 px block, the label ends at the block and draws a cut line that fits and uses most of the room; at 900 px it draws its whole text); a snapshot of a long queued prompt cut right before its pencil and a short one whole; fmt, clippy, all tests (`--no-fail-fast`; `a_session_in_a_worktree` failed as before, D-277), the three verifiers (0 differing pixels).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

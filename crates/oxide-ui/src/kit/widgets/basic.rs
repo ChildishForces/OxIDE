@@ -246,6 +246,10 @@ pub struct Label {
     pub text_style: TextStyle,
     pub style: Style,
     shaped: Option<(f32, ShapedLine)>,
+    /// Cut with "…" where it's narrower than its text (`elide`, D-295),
+    /// and the cut line for the width and scale it was cut at.
+    elide: bool,
+    elided: Option<(f32, f32, ShapedLine)>,
 }
 
 impl Label {
@@ -256,7 +260,19 @@ impl Label {
             text_style: ui_style(theme::UI_FONT_SIZE),
             style: Style::default(),
             shaped: None,
+            elide: false,
+            elided: None,
         }
+    }
+
+    /// Cut with "…" when the layout gives it less room than its text
+    /// needs (D-295), and only then. It may shrink to nothing: its least
+    /// width is 0, not its text's.
+    pub fn elide(mut self) -> Self {
+        self.elide = true;
+        self.style.flex_shrink = 1.0;
+        self.style.min_size.width = taffy::LengthPercentageAuto::length(0.0);
+        self
     }
 
     pub fn color(mut self, c: Color) -> Self {
@@ -296,6 +312,7 @@ impl Label {
         if text != self.text {
             self.text = text;
             self.shaped = None;
+            self.elided = None;
         }
     }
 
@@ -352,7 +369,27 @@ impl Widget for Label {
     fn draw(&mut self, cx: &mut DrawCx) {
         let b = cx.bounds();
         let scale = cx.scale;
-        let line = self.shaped(cx.text, scale).clone();
+        let mut line = self.shaped(cx.text, scale).clone();
+        // Narrower than its text: cut with "…" to fit (D-295).
+        if self.elide && line.width / scale > b.w + 0.5 {
+            let stale = self
+                .elided
+                .as_ref()
+                .is_none_or(|(w, s, _)| *w != b.w || *s != scale);
+            if stale {
+                let cut = super::popup::elide(
+                    cx.text,
+                    &self.text,
+                    b.w,
+                    self.color,
+                    false,
+                    &self.text_style,
+                    scale,
+                );
+                self.elided = Some((b.w, scale, cut));
+            }
+            line = self.elided.as_ref().unwrap().2.clone();
+        }
         let y = b.y + (b.h - line.height / scale) / 2.0;
         cx.text.paint_line(cx.scene, &line, (b.x, y));
     }
@@ -629,4 +666,62 @@ impl Widget for Button {
     }
 
     crate::impl_as_any!();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::kit::WidgetTree;
+
+    /// An eliding label (D-295) in a row with a fixed sibling takes what
+    /// the sibling leaves and draws its text cut with "…" to fit; with
+    /// room enough it draws it whole.
+    #[test]
+    fn an_eliding_label_cuts_only_when_short_of_room() {
+        let text = "Then add a health check endpoint that reports the store's size and uptime";
+        for (width, cut) in [(200.0, true), (900.0, false)] {
+            let mut tree = WidgetTree::new();
+            let root = tree.add(Panel::new(Style::default()));
+            tree.set_root(root);
+            let row = tree.add_child(
+                root,
+                Panel::new(Style {
+                    flex_direction: taffy::FlexDirection::Row,
+                    size: taffy::Size {
+                        width: Dimension::length(width),
+                        height: Dimension::length(24.0),
+                    },
+                    ..Default::default()
+                }),
+            );
+            let label = tree.add_child(row, Label::new(text).elide());
+            let buttons = tree.add_child(
+                row,
+                Panel::new(Style {
+                    flex_shrink: 0.0,
+                    size: taffy::Size {
+                        width: Dimension::length(60.0),
+                        height: Dimension::length(16.0),
+                    },
+                    ..Default::default()
+                }),
+            );
+            let mut ts = oxide_render::TextSystem::new();
+            tree.layout((1000.0, 100.0), 2.0, &mut ts);
+            let (l, b) = (tree.frame(label), tree.frame(buttons));
+            assert!(l.x + l.w <= b.x + 0.01, "clear of the buttons: {l:?} {b:?}");
+            let mut scene = oxide_render::Scene::new(2.0);
+            tree.paint(&mut scene, &mut ts);
+            let lab = tree.get_mut_quiet::<Label>(label).unwrap();
+            match (&lab.elided, cut) {
+                (Some((w, _, line)), true) => {
+                    assert_eq!(*w, l.w);
+                    assert!(line.width / 2.0 <= l.w, "the cut fits");
+                    assert!(line.width / 2.0 > l.w - 30.0, "most of the room used");
+                }
+                (None, false) => {}
+                (e, _) => panic!("width {width}: cut {:?}", e.as_ref().map(|e| e.0)),
+            }
+        }
+    }
 }

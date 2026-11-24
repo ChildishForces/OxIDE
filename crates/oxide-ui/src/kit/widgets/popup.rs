@@ -120,7 +120,7 @@ const HINT_SHARE: f32 = 0.6;
 
 /// `s` shaped to fit `width` (logical px): cut at a character
 /// with "…" (the most that fits, by halving); italic if asked.
-fn elide(
+pub(crate) fn elide(
     text: &mut oxide_render::TextSystem,
     s: &str,
     width: f32,
