@@ -14,7 +14,7 @@
 | `NSScrollView` + document view | `widgets::scroll_view(tree, parent, style)` → `(ScrollView, Document)`; see §6.1 (D-056) |
 | `setNeedsLayout:` + Auto Layout | `cx.set_needs_layout()` + taffy flexbox/grid via `Widget::style()` |
 | `intrinsicContentSize` | `Widget::measure()` |
-| first responder, responder chain | `accepts_focus()`; actions and raw keys bubble from the focused widget to its ancestors, then the window and its `WindowDelegate` |
+| first responder, responder chain | `accepts_focus()`; actions and raw keys bubble from the focused widget to its ancestors, then the window and its `WindowDelegate`. A click focuses the nearest focusable widget under it; a click on nothing focusable that no widget handles (the background, plain text) resigns focus, while one a widget acts on (a non-focusable button) or inside a popup leaves it (D-282) |
 | key equivalents, `interpretKeyEvents:`, action messages | `Keymap` → `Action`s → `Widget::perform` along the chain (ADR 0002) |
 | `validateMenuItem:` | `Widget::validate`, `WidgetTree::validate_action` |
 | `NSApp.mainMenu` | `KitWindow::menu_bar: Option<MenuBar>`, installed natively with muda; see §3.1 (D-057) |

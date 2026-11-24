@@ -1322,11 +1322,17 @@ impl WidgetTree {
             self.close_overlay(id);
         }
         let Some(hit) = self.hit_test(pos) else {
+            // Outside every widget: nothing has focus (D-282).
+            if self.focus.is_some() {
+                self.pending_focus = Some(None);
+                self.apply_focus();
+            }
             return false;
         };
         // Clicking a focusable widget focuses it, like AppKit's
         // acceptsFirstResponder + mouseDown.
         let mut cur = Some(hit);
+        let mut focusable = false;
         while let Some(id) = cur {
             if self
                 .node(id)
@@ -1334,6 +1340,7 @@ impl WidgetTree {
                 .is_some_and(|w| w.accepts_focus())
             {
                 self.pending_focus = Some(Some(id));
+                focusable = true;
                 break;
             }
             cur = self.parent(id);
@@ -1346,6 +1353,18 @@ impl WidgetTree {
                 click_count,
             },
         );
+        // A click on nothing focusable that nothing acted on (the
+        // background, text) resigns focus (D-282). A button that acts on
+        // it (send, +, a picker) keeps it where it was, as does a click
+        // in a popup.
+        if !focusable
+            && self.capture.is_none()
+            && self.pending_focus.is_none()
+            && hit_overlay.is_none()
+            && self.focus.is_some()
+        {
+            self.pending_focus = Some(None);
+        }
         self.apply_focus();
         self.capture.is_some()
     }
@@ -2234,6 +2253,46 @@ mod tests {
             log,
             text,
         }
+    }
+
+    /// A click on nothing focusable that nothing acts on resigns focus;
+    /// one on a button that acts on it keeps it (D-282).
+    #[test]
+    fn a_click_on_nothing_focusable_resigns_focus() {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let probe = |name, size, focusable, handles| Probe {
+            name,
+            size,
+            focusable,
+            handles,
+            log: log.clone(),
+        };
+        let mut tree = WidgetTree::new();
+        // The background (row) acts on no clicks.
+        let root = tree.add(probe("root", None, false, false));
+        tree.set_root(root);
+        let field = tree.add_child(root, probe("field", Some((100.0, 50.0)), true, false));
+        let button = tree.add_child(root, probe("button", Some((40.0, 40.0)), false, true));
+        tree.layout((400.0, 300.0), 1.0, &mut TextSystem::new());
+        let at = |tree: &WidgetTree, w| {
+            let f = tree.frame(w);
+            (f.x + 5.0, f.y + 5.0)
+        };
+        tree.mouse_down(at(&tree, field), MouseButton::Left, 1);
+        tree.mouse_up(at(&tree, field), MouseButton::Left);
+        assert_eq!(tree.focused(), Some(field));
+        tree.mouse_down(at(&tree, button), MouseButton::Left, 1);
+        tree.mouse_up(at(&tree, button), MouseButton::Left);
+        assert_eq!(tree.focused(), Some(field), "a button keeps it");
+        log.borrow_mut().clear();
+        tree.mouse_down((300.0, 250.0), MouseButton::Left, 1);
+        tree.mouse_up((300.0, 250.0), MouseButton::Left);
+        assert_eq!(tree.focused(), None, "the background takes it away");
+        assert!(
+            log.borrow().iter().any(|l| l == "focus- field"),
+            "{:?}",
+            log.borrow()
+        );
     }
 
     #[test]

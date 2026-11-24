@@ -1561,6 +1561,10 @@ impl Widget for DocPopup {
                     f(&word);
                 } else if let (Some(url), Some(f)) = (self.link_at(*pos), &self.on_link) {
                     f(url);
+                } else if self.embedded {
+                    // Plain text in place: not a click it acts on, so a
+                    // focused field elsewhere lets go (D-282).
+                    return false;
                 }
                 true
             }

@@ -3381,6 +3381,19 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - fmt, clippy, the three verifiers (0 differing pixels);
   - all tests with `--no-fail-fast` (the boundary test included), but `agents::tests::a_session_in_a_worktree`, which fails as before (D-277).
 
+### D-282 · A click on the background resigns focus (user)
+- **What (Chris: "When clicking anywhere outside of a focused control should resign the focus."):** before, a click focused the nearest focusable widget under it, and if there was none, focus stayed where it was. The agent prompt kept its blue border (D-276) and caret after a click on the log.
+- **Now (`WidgetTree::mouse_down`):** a click on nothing focusable that no widget handles resigns focus (the focused widget gets `FocusLost`), as does a click outside every widget.
+  - **Kept:** a click a widget acts on keeps focus where it was, though the widget isn't focusable: ↑, +, the prompt's pickers, tabs, flat buttons. So you can attach, pick a model or send and keep typing. A click inside a popup keeps it too.
+  - **Different from AppKit:** there a click on a non-focusable view leaves the first responder alone. This is the web's and Air's behaviour, which Chris asked for.
+  - **Plain text in place** (an embedded `DocPopup`: chat messages) no longer claims clicks it doesn't act on, so a click on a message resigns focus. Links and ⌘-clicks on code still act.
+- **Not verified:** each place in the IDE where a click lands on an unhandled background (a tool window's empty header, the status bar) now leaves no widget focused. Keys then go to the window and delegate only; an editor's own actions (⌘F) need a click back in the editor. That's what was asked for; say if somewhere should keep focus.
+- **Verified:**
+  - a unit test: a field focused by a click, kept through a click on a button that handles it, resigned (with `FocusLost`) by a click on the background;
+  - snapshots of an empty chat: the prompt focused (blue border, caret), then grey with no caret after a click on the background above it;
+  - fmt, clippy, the three verifiers (0 differing pixels);
+  - all tests with `--no-fail-fast`, `a_session_in_a_worktree` included: it passed this time, so its failures (D-277) are intermittent, not certain in a full run.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
