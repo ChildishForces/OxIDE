@@ -615,22 +615,24 @@ enum Laid {
     /// text where it goes (logical px, from the table's top-left).
     Table {
         y: f32,
-        cols: Vec<(f32, f32)>,
-        rows: Vec<f32>,
+        cols: Rc<Vec<(f32, f32)>>,
+        rows: Rc<Vec<f32>>,
         head: usize,
-        cells: Vec<(f32, f32, ShapedLine)>,
+        cells: Rc<Vec<(f32, f32, ShapedLine)>>,
     },
+    // Lines are shared with what's prepared (D-286): a width that reuses
+    // a wrap copies nothing.
     Text {
         y: f32,
         x: f32,
-        line: ShapedLine,
+        line: Rc<ShapedLine>,
         /// Index into `blocks`.
         block: usize,
     },
     Code {
         y: f32,
         h: f32,
-        lines: Vec<ShapedLine>,
+        lines: Rc<Vec<ShapedLine>>,
         /// The widest line (logical px).
         text_w: f32,
         /// Scrolled horizontally by (logical px): wide examples clip and
@@ -674,18 +676,51 @@ fn ident_at(text: &str, at: usize) -> Option<Range<usize>> {
 /// Called with a link's target when it's clicked.
 pub type OnLink = Rc<dyn Fn(&str)>;
 
+/// A paragraph's last wrap and the widths it holds at (D-286).
+type LastWrap = (Rc<ShapedLine>, Range<f32>);
+
 /// A block shaped for laying out at any width (D-268).
 enum Prepared {
-    Text(Box<oxide_render::TextBlock>),
-    Code(Vec<ShapedLine>),
-    /// A table's cells, by row.
-    Table(Vec<Vec<oxide_render::TextBlock>>),
+    /// A paragraph shaped once, and its last wrap with the widths that
+    /// wrap holds at (D-286): within them it isn't wrapped again.
+    Text(Box<(oxide_render::TextBlock, Option<LastWrap>)>),
+    Code(Rc<Vec<ShapedLine>>),
+    /// A table's cells, by row, and its last layout with the least width
+    /// it holds at (it fit at its columns' natural widths, so any width as
+    /// wide lays it out the same; D-286).
+    Table(Vec<Vec<oxide_render::TextBlock>>, Option<(f32, TableLaid)>),
 }
 
 /// A table's cell padding (OpenIDEA's 4 × 8 px) and its columns' least
 /// width before they wrap.
 const CELL_PAD: (f32, f32) = (8.0, 4.0);
 const CELL_MIN: f32 = 60.0;
+
+/// A table laid out: its columns, its rows' tops, its cells' text.
+type TableLaid = (
+    Rc<Vec<(f32, f32)>>,
+    Rc<Vec<f32>>,
+    Rc<Vec<(f32, f32, ShapedLine)>>,
+);
+
+/// [`lay_out_table`], and the least width it holds at if its columns took
+/// their natural widths (D-286).
+fn lay_out_table_holding(
+    text: &mut oxide_render::TextSystem,
+    cells: &mut [Vec<oxide_render::TextBlock>],
+    aligns: &[Alignment],
+    head: usize,
+    width: f32,
+    scale: f32,
+) -> (TableLaid, Option<f32>) {
+    let (cols, rows, laid) = lay_out_table(text, cells, aligns, head, width, scale);
+    let total: f32 = cols.last().map_or(0.0, |c| c.0 + c.1);
+    // Its columns at their natural widths (the ceiled sum fits, so the
+    // unceiled one did): any width at least that lays it out the same.
+    // Shrunk columns hold only at this width (`None`).
+    let holds = (total <= width).then_some(total);
+    ((Rc::new(cols), Rc::new(rows), Rc::new(laid)), holds)
+}
 
 /// A table laid out in `width` (D-269): columns as wide as their widest
 /// cell if they all fit, else each at least `CELL_MIN` and the rest of the
@@ -998,21 +1033,29 @@ impl DocPopup {
                     ..
                 } => {
                     let style = if *h { &heading } else { &prose };
-                    // Shaped once; re-wrapped at each width.
+                    // Shaped once; wrapped again only at a width its last
+                    // wrap doesn't hold at (D-286).
                     let slot = &mut prepared[i];
                     if !matches!(slot, Some(Prepared::Text(_))) {
-                        *slot = Some(Prepared::Text(Box::new(text.prepare_block(
-                            t,
-                            spans,
-                            Color::hex(0xbcbec4),
-                            style,
-                            scale,
+                        *slot = Some(Prepared::Text(Box::new((
+                            text.prepare_block(t, spans, Color::hex(0xbcbec4), style, scale),
+                            None,
                         ))));
                     }
-                    let Some(Prepared::Text(block)) = slot else {
+                    let Some(Prepared::Text(p)) = slot else {
                         unreachable!()
                     };
-                    let line = text.wrap_block(block, inner - indent);
+                    let (block, last) = &mut **p;
+                    let width = inner - indent;
+                    let line = match last {
+                        Some((line, holds)) if holds.contains(&width) => line.clone(),
+                        _ => {
+                            let (line, holds) = text.wrap_block_stable(block, width);
+                            let line = Rc::new(line);
+                            *last = Some((line.clone(), holds));
+                            line
+                        }
+                    };
                     w = w.max(line.width / scale + indent);
                     let lh = line.height / scale;
                     self.laid.push(Laid::Text {
@@ -1027,7 +1070,7 @@ impl DocPopup {
                     // Code doesn't wrap: shaped once for every width.
                     let slot = &mut prepared[i];
                     if !matches!(slot, Some(Prepared::Code(_))) {
-                        *slot = Some(Prepared::Code(
+                        *slot = Some(Prepared::Code(Rc::new(
                             lines
                                 .iter()
                                 .enumerate()
@@ -1036,7 +1079,7 @@ impl DocPopup {
                                     text.shape_line_styled(l, &spans, theme::TEXT, &mono, scale)
                                 })
                                 .collect(),
-                        ));
+                        )));
                     }
                     let Some(Prepared::Code(shaped)) = slot else {
                         unreachable!()
@@ -1063,7 +1106,7 @@ impl DocPopup {
                 Block::Table { aligns, rows, head } => {
                     // Each cell shaped once (D-268), wrapped to its column.
                     let slot = &mut prepared[i];
-                    if !matches!(slot, Some(Prepared::Table(_))) {
+                    if !matches!(slot, Some(Prepared::Table(..))) {
                         *slot = Some(Prepared::Table(
                             rows.iter()
                                 .map(|r| {
@@ -1080,12 +1123,21 @@ impl DocPopup {
                                         .collect()
                                 })
                                 .collect(),
+                            None,
                         ));
                     }
-                    let Some(Prepared::Table(cells)) = slot else {
+                    let Some(Prepared::Table(cells, last)) = slot else {
                         unreachable!()
                     };
-                    let laid = lay_out_table(text, cells, aligns, *head, inner, scale);
+                    let laid = match last {
+                        Some((least, laid)) if inner >= *least => laid.clone(),
+                        _ => {
+                            let (laid, holds) =
+                                lay_out_table_holding(text, cells, aligns, *head, inner, scale);
+                            *last = holds.map(|h| (h, laid.clone()));
+                            laid
+                        }
+                    };
                     let (tw, th) = (
                         laid.0.last().map_or(0.0, |c| c.0 + c.1),
                         laid.1.last().copied().unwrap_or(0.0),
@@ -1469,7 +1521,7 @@ impl Widget for DocPopup {
                             .border(1.0, line)
                             .rounded(3.0),
                     );
-                    for (x, cy, l) in cells {
+                    for (x, cy, l) in cells.iter() {
                         cx.text.paint_line(cx.scene, l, (tx + x, ty + cy));
                     }
                 }

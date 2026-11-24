@@ -3433,6 +3433,30 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Verified:** tests (pasted files attach; a pasted image is saved as a PNG with its bytes and attached); snapshots (+ showing Files… with nothing open; a dropped PNG and video as chips); fmt, clippy, all tests (`--no-fail-fast`), the three verifiers (0 differing pixels).
 - **Dependencies:** `block2` 0.6 (objc2's blocks, already in the tree through winit) for the completion handler; more `objc2-app-kit`/`objc2-foundation` features. No new crates in the lock file.
 
+### D-286 · Resizing Markdown: optimised debug builds, wraps kept while they hold (user)
+- **What (Chris: "I am not at all pleased with the performance of resizing the window containing markdown output … I'm open to all things"; he took the recommendation: optimise debug builds, then re-wrap only what changes):**
+  - **Measured first:** per 1 px step of the long chat (D-283), layout called `DocPopup::measure` 331 times and re-wrapped 18 of 27 messages whole. Re-wrapping was 1.34 of the 1.69 ms layout. Chris's running copy was a debug build.
+- **Debug builds:** `[profile.dev] opt-level = 1`, `[profile.dev.package."*"] opt-level = 2`. A first full build takes about 60 s (23 s before).
+- **Wraps kept while they hold:**
+  - `TextSystem::wrap_block_stable` returns the widths a wrap holds at. Greedy breaking keeps its breaks from its widest line's content up to where some line could take the next line's first unbreakable stretch. Lines are measured without hanging whitespace (parley's fit test: `next_x - hanging <= max`). The stretch is under-estimated (the next line's leading ASCII letters and digits, which UAX #14 never breaks, else its first cluster), so the range is never wider than the truth. An emergency break (a word broken mid-way) gives none.
+  - `DocPopup` keeps each paragraph's last wrap with its range and wraps again only outside it. In the long chat, 147 paragraphs a step reused their wrap and 38 re-wrapped; ranges averaged 38 px.
+  - **Tables** were laid out again at every width (each cell wrapped twice). One that fit at its natural column widths now keeps its layout at any width as wide. Shrunk columns are laid out again.
+  - **Laid-out lines are shared** (`Rc`) with what's kept, not copied each layout (paragraphs, code blocks, tables).
+- **Measured (M-series Mac, 2× scale):**
+
+  | | Before | After |
+  |---|---|---|
+  | Headless, long chat, layout per 1 px step (median / p95) | 1.36 / 3.50 ms | 0.38 / 1.98 ms |
+  | Headless, D-268's chat (10 px steps) | 0.44 ms | 0.33 ms |
+  | Live resize, release: frame CPU mean / p99; layout mean | 1.79 / 3.09 ms; 1.34 ms | 1.24 / 2.29 ms; 0.81 ms |
+  | Live resize, debug build: frame CPU mean / p99; dropped (6 s) | 19.54 / 30.77 ms; 271 of 273 | 1.66 / 2.99 ms; 6 of 1668 |
+
+  - The first step (paragraphs only, lines still copied, tables re-laid) gave just 1.36 → 1.20 ms median and a worse p95. The counters showed tables and copies were most of what was left.
+  - Streaming a long reply is unchanged (0.37 → 2.33 ms a chunk); that's a separate fix (D-283's option).
+- **Verified:** a test sweeping widths in half pixels (prose in Inter and a monospaced font; punctuation, hyphens, a URL, CJK, a code span, bold, a hard break): re-wrapping at a range's start, middle and end gives the same rows, height and width, over 1000 checks, most ranges a pixel or wider. Plus the Markdown tests (re-wrapping in place as a fresh one does), fmt, clippy, all tests (`--no-fail-fast`; `a_session_in_a_worktree` failed in both full runs and passes alone, as before, D-277; it passed in D-282's and D-284's runs) and the three verifiers (0 differing pixels).
+- **Not verified:** a real drag resize by hand; the live numbers come from the bench's `resize:300` (`request_inner_size` each frame), not AppKit's live-resize loop.
+- **Revisit:** lay out only messages near the viewport (D-283's option 3) if long sessions still resize slowly.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

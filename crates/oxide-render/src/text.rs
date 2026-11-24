@@ -171,6 +171,8 @@ fn snap_to_grid(
 pub struct TextBlock {
     layout: parley::Layout<Color>,
     len: usize,
+    /// Its text, for the widths its wrap holds at (`wrap_block_stable`).
+    text: Box<str>,
     style: TextStyle,
     scale: f32,
 }
@@ -437,9 +439,81 @@ impl TextSystem {
         TextBlock {
             layout: self.build(text, spans, default_color, style, scale),
             len: text.len(),
+            text: text.into(),
             style: style.clone(),
             scale,
         }
+    }
+
+    /// [`wrap_block`](Self::wrap_block), and the widths (logical px) at
+    /// which wrapping would give the same lines (D-286): an empty range if
+    /// that can't be shown (a word broken mid-way).
+    ///
+    /// Greedy breaking keeps its breaks while every line still fits (down
+    /// to the widest line's content) and no line could take the start of
+    /// the next (up to a line's content plus the next line's first
+    /// unbreakable stretch). That stretch is under-estimated, so the range
+    /// is never wider than the truth: the next line's leading run of ASCII
+    /// letters and digits (UAX #14 never breaks inside one), else its
+    /// first cluster.
+    pub fn wrap_block_stable(
+        &mut self,
+        block: &mut TextBlock,
+        max_width: f32,
+    ) -> (ShapedLine, Range<f32>) {
+        let line = self.wrap_block(block, max_width);
+        let s = block.scale;
+        let none = max_width..max_width;
+        let lines: Vec<_> = block.layout.lines().collect();
+        let mut lo = 0.0f32;
+        let mut hi = f32::INFINITY;
+        for (i, l) in lines.iter().enumerate() {
+            let m = l.metrics();
+            let content = m.advance - m.hanging_advance;
+            lo = lo.max(content);
+            match l.break_reason() {
+                parley::BreakReason::Emergency => return (line, none),
+                parley::BreakReason::Regular => {
+                    let Some(next) = lines.get(i + 1) else {
+                        continue;
+                    };
+                    // The next line's clusters in order: its first one, then
+                    // more while they're ASCII letters or digits.
+                    let mut first = None;
+                    let mut run = 0.0f32;
+                    'items: for item in next.items() {
+                        let parley::PositionedLayoutItem::GlyphRun(g) = item else {
+                            break;
+                        };
+                        for c in g.run().visual_clusters() {
+                            let r = c.text_range();
+                            if !next.text_range().contains(&r.start) {
+                                continue;
+                            }
+                            let alnum = block.text[r.clone()]
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric());
+                            if first.is_none() {
+                                first = Some(c.advance());
+                            }
+                            if !alnum {
+                                break 'items;
+                            }
+                            run += c.advance();
+                        }
+                    }
+                    let stretch = run.max(first.unwrap_or(0.0));
+                    hi = hi.min(content + stretch);
+                }
+                _ => {}
+            }
+        }
+        // Logical px; at least the width it was wrapped at.
+        let (lo, hi) = (lo / s, hi / s);
+        if !(lo <= max_width && max_width < hi) {
+            return (line, none);
+        }
+        (line, lo..hi)
     }
 
     /// A prepared block wrapped to `max_width` (logical px), as
@@ -872,6 +946,65 @@ mod tests {
             );
             assert_eq!((wrapped.width, wrapped.height), (fresh.width, fresh.height));
         }
+    }
+
+    /// Wrapping anywhere in the range `wrap_block_stable` gives (D-286)
+    /// yields the same lines as at the width it was asked for: swept over
+    /// widths in half pixels, with words of all lengths, punctuation,
+    /// hyphens, a URL, CJK, a code span in another font, bold, and a hard
+    /// line break, in a proportional font and a monospaced one.
+    #[test]
+    fn a_wrap_holds_across_its_stable_widths() {
+        let mut ts = TextSystem::new();
+        let text = "The handler takes the shared state from an `Arc<Mutex<_>>`, locks it for as short a time as it can — well-behaved, mostly — and clones what it needs (see https://example.com/docs/state-management?x=1) before awaiting anything. 状态在处理程序之间共享，这对小型服务来说没问题。 Supercalifragilisticexpialidocious words and a1b2c3d4e5 numbers.\nA second line after a hard break.";
+        let code = text.find("`Arc").unwrap();
+        let spans = [
+            (
+                4..11,
+                SpanStyle {
+                    bold: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                code..code + 15,
+                SpanStyle {
+                    family: Some("Menlo"),
+                    ..Default::default()
+                },
+            ),
+        ];
+        let white = Color::rgba(1.0, 1.0, 1.0, 1.0);
+        let proportional = TextStyle {
+            family: Cow::Borrowed("Inter, Helvetica, sans-serif"),
+            size: 13.0,
+            line_height: 1.5,
+            cell_grid: false,
+            weight: 400.0,
+        };
+        let (mut checked, mut held) = (0, 0usize);
+        for st in [proportional, style()] {
+            let mut block = ts.prepare_block(text, &spans, white, &st, 2.0);
+            let mut w = 40.0f32;
+            while w < 900.0 {
+                let (line, range) = ts.wrap_block_stable(&mut block, w);
+                if !range.is_empty() {
+                    assert!(range.contains(&w), "{range:?} holds {w}");
+                    let top = (range.end - 0.01).min(range.start + 2000.0);
+                    for other in [range.start, (range.start + top) / 2.0, top] {
+                        let again = ts.wrap_block(&mut block, other);
+                        assert_eq!(again.rows, line.rows, "{w} vs {other} in {range:?}");
+                        assert_eq!(again.height, line.height);
+                        assert_eq!(again.width, line.width);
+                        checked += 1;
+                    }
+                    held += usize::from(range.end - range.start >= 1.0);
+                }
+                w += 0.5;
+            }
+        }
+        assert!(checked > 1000, "checked {checked}");
+        assert!(held > 500, "most widths hold for a pixel or more: {held}");
     }
 
     fn style() -> TextStyle {

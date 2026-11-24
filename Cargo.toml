@@ -52,3 +52,12 @@ muda = { version = "0.21", default-features = false }
 
 [profile.release]
 debug = "line-tables-only"
+
+# Debug builds fast enough to use (D-286): resizing a chat of long
+# replies took 19.5 ms of CPU a frame unoptimised, 2.65 ms with these.
+# The first full build takes longer (about 50 s instead of 23 s).
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2
