@@ -26,6 +26,8 @@ icon!(chevron_down, "chevronDown.svg");
 icon!(doc_read, "docRead.svg");
 icon!(doc_edit, "docEdit.svg");
 icon!(edit, "edit.svg");
+icon!(attach, "attach.svg");
+icon!(picture, "picture.svg");
 icon!(tool_window_structure, "toolWindowStructure.svg");
 icon!(text, "text.svg");
 icon!(unknown, "unknown.svg");

@@ -3457,6 +3457,17 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Not verified:** a real drag resize by hand; the live numbers come from the bench's `resize:300` (`request_inner_size` each frame), not AppKit's live-resize loop.
 - **Revisit:** lay out only messages near the viewport (D-283's option 3) if long sessions still resize slowly.
 
+### D-287 · The prompt's + menu as Air's: Reference a File (@) and Attach Image… (user)
+- **What (Chris, a screenshot of JetBrains Air's + menu: "Reference a File (@)", "Attach Image…", "MCP Servers…", "Skills…", each with an icon):** the + menu is now two rows with icons, as Air's first two.
+  - **Reference a File** (a paperclip, `@` as its key hint) types `@` at the caret (after a space if it follows a word), which opens the `@` lookup.
+  - **Attach Image…** (a picture) is D-285's file picker, limited to images and videos by extension (`png jpg jpeg gif webp heic heif tiff tif bmp svg mov mp4 m4v webm`; `NSSavePanel::setAllowedFileTypes`, deprecated but enough for one filter without a UniformTypeIdentifiers binding).
+  - **Dropped from the menu:** D-261's list of open files and selections. Open files head the `@` lookup, and a selection goes by the editor's Add to Agent Chat.
+- **The `@` lookup:** an `@` at the start or after whitespace, up to the caret, opens a list of files under the prompt's line ("Files"; Air's look, as the slash commands' lookup, D-275). It lists the files open in editors (the active one first, filtered by name) and then project files as Go to File matches them (`Search::file_matcher`, the same index and scoring; names, or whole paths with a `/`), at most 20. Each row shows the file's name with its folder muted. ↑↓ move, Enter or Tab chooses, Escape or a click elsewhere puts it away until the token changes. Choosing removes the `@` token and puts the file on the prompt as a chip. `@` alone with nothing open lists the project's first files. It isn't taken inside a word (`me@host`).
+- **Not done:** MCP Servers… and Skills…. OxIDE has nothing behind them yet (no MCP configuration is passed to agents; skills are the agent's own), so rows that open nothing would mislead. Asked Chris.
+- **New icons:** `attach.svg` (a paperclip) and `picture.svg`, OxIDE's own, in the style of `arrowUp.svg`.
+- **Verified:** tests (the `@` token found at the start, after a space, with a path, not past a space or inside a word; Reference a File typing ` @`, focusing the prompt; choosing a file removing the token and adding the chip); snapshots (the menu with both rows and their icons; `@car` listing `Cargo.lock` and `Cargo.toml`; Enter turning it into a chip; `@tod` listing `todos.rs` with `src/routes` muted); fmt, clippy, all tests (`--no-fail-fast`), the three verifiers (0 differing pixels), all on this change alone, in a separate worktree: another session's uncommitted work on the pills above the prompt (D-288) was in the tree and is left out of this commit.
+- **Matching runs on the UI thread** on each change to the token (Go to File's own matching runs on its matcher thread). Fine for projects of thousands of files; move it there if a big project lags.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

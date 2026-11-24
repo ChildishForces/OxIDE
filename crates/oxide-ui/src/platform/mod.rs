@@ -81,6 +81,7 @@ mod other {
     pub fn choose_files(
         _window: &winit::window::Window,
         _prompt: &str,
+        _types: &[&str],
         done: impl FnOnce(Vec<std::path::PathBuf>) + 'static,
     ) {
         done(Vec::new());

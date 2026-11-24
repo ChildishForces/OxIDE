@@ -317,6 +317,12 @@ type FindRerun = (
     std::sync::mpsc::Receiver<Vec<usages::Usage>>,
 );
 
+/// What + ▸ Attach Image… may choose: images and videos (D-287).
+const IMAGE_TYPES: &[&str] = &[
+    "png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "tiff", "tif", "bmp", "svg", "mov", "mp4",
+    "m4v", "webm",
+];
+
 /// Files a picker chose for a chat (D-285).
 type Chosen = (usize, Vec<PathBuf>);
 
@@ -340,10 +346,10 @@ enum CtxAct {
     CopyName(PathBuf),
     Reveal(PathBuf),
     Terminal(PathBuf),
-    /// Attach to a chat's prompt (its index, D-261).
-    Attach(usize, agents::Attachment),
-    /// + ▸ Files…: the file picker for chat `usize` (D-285).
+    /// + ▸ Attach Image…: the file picker for chat `usize` (D-285, D-287).
     ChooseFiles(usize),
+    /// + ▸ Reference a File: `@` in chat `usize`'s prompt (D-287).
+    StartMention(usize),
     /// An agent session's Rename… and Delete (its id, title).
     RenameSession(String, String),
     DeleteSession(String, String),
@@ -1572,6 +1578,9 @@ impl Workbench {
             wb.show_tool_window(tree, &action, false);
         }
         wb.apply_density(tree);
+        // The chat's `@` lookup finds files as Go to File does (D-287).
+        let matcher = wb.search.file_matcher();
+        wb.agents.set_file_matcher(Rc::new(matcher));
         // No agent yet: no Agents button (until `set_agents` gives one).
         wb.sync_available(tree, &agents::action());
         wb
@@ -2742,7 +2751,7 @@ impl Workbench {
                 let tw = Action(format!("toolwindow.{}", "terminal").into());
                 self.show_tool_window(tree, &tw, true);
             }
-            CtxAct::Attach(chat, a) => self.agents.attach(chat, a),
+            CtxAct::StartMention(chat) => self.agents.start_mention(chat),
             // The file picker opens on the next frame, where the window
             // is at hand (D-285).
             CtxAct::ChooseFiles(chat) => {
@@ -5506,42 +5515,22 @@ impl Workbench {
 
     /// A chat's Add menu (D-261): the selection in each open file that has
     /// one, then the open files.
+    /// The chat's + menu, as Air's (D-287): Reference a File (@), which
+    /// types `@` and opens the file lookup, and Attach Image…, the file
+    /// picker for images and videos. The open files are first in the
+    /// lookup; a selection goes by the editor's Add to Agent Chat.
     fn show_attach_menu(&mut self, tree: &mut WidgetTree, chat: usize, at: (f32, f32)) {
         use oxide_ui::kit::widgets::{MenuEntry, MenuRow};
-        let mut acts: Vec<CtxAct> = Vec::new();
-        let mut selections: Vec<MenuEntry> = Vec::new();
-        let mut files: Vec<MenuEntry> = Vec::new();
-        let docs: Vec<(WidgetId, PathBuf)> = self
-            .editors
-            .docs
-            .iter()
-            .map(|d| (d.editor, d.path.clone()))
-            .filter(|(_, p)| p.is_file())
-            .collect();
-        for (editor, path) in docs {
-            if let Some(a) = tree
-                .get_mut_quiet::<EditorView>(editor)
-                .and_then(|e| selection_attachment(e, &path))
-            {
-                acts.push(CtxAct::Attach(chat, a.clone()));
-                selections
-                    .push(MenuRow::new(format!("Selection: {}", a.label()), acts.len() - 1).into());
-            }
-            acts.push(CtxAct::Attach(chat, agents::Attachment::File(path.clone())));
-            let rel = path.strip_prefix(&self.root_dir).unwrap_or(&path);
-            files.push(MenuRow::new(rel.display().to_string(), acts.len() - 1).into());
-        }
-        // Any file from disk first: pictures, videos, anything (D-285).
-        acts.push(CtxAct::ChooseFiles(chat));
-        let mut entries: Vec<MenuEntry> = vec![MenuRow::new("Files…", acts.len() - 1).into()];
-        if !selections.is_empty() || !files.is_empty() {
-            entries.push(MenuEntry::Separator);
-        }
-        entries.extend(selections.clone());
-        if !selections.is_empty() && !files.is_empty() {
-            entries.push(MenuEntry::Separator);
-        }
-        entries.extend(files);
+        let acts = vec![CtxAct::StartMention(chat), CtxAct::ChooseFiles(chat)];
+        let entries: Vec<MenuEntry> = vec![
+            MenuRow::new("Reference a File", 0)
+                .icon(oxide_ui::icons::attach())
+                .keys("@")
+                .into(),
+            MenuRow::new("Attach Image\u{2026}", 1)
+                .icon(oxide_ui::icons::picture())
+                .into(),
+        ];
         self.show_ctx_menu(tree, entries, acts, at);
     }
 
@@ -8720,11 +8709,23 @@ impl WindowDelegate for Workbench {
         // through `chosen` and a wake (D-285).
         if let Some(chat) = self.choose_files.take() {
             let (chosen, waker) = (self.chosen.clone(), cx.waker());
-            oxide_ui::choose_files(&cx.window, "Attach", move |paths| {
+            oxide_ui::choose_files(&cx.window, "Attach", IMAGE_TYPES, move |paths| {
                 chosen.borrow_mut().push((chat, paths));
                 waker.wake();
             });
         }
+        // The files open in editors, the active one first, for the `@`
+        // lookup (D-287).
+        let active = self.editors.active().map(|d| d.path.clone());
+        let mut open: Vec<PathBuf> = active.iter().cloned().collect();
+        open.extend(
+            self.editors
+                .docs
+                .iter()
+                .map(|d| d.path.clone())
+                .filter(|p| p.is_file() && Some(p) != active.as_ref()),
+        );
+        self.agents.set_open_files(open);
         let picked: Vec<Chosen> = self.chosen.borrow_mut().drain(..).collect();
         for (chat, paths) in picked {
             for p in paths {

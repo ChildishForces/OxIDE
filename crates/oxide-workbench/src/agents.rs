@@ -560,6 +560,11 @@ enum ChatClick {
     Interrupt(usize),
     /// A queued prompt back in the prompt box to edit (D-284).
     EditQueued(usize),
+    /// A file chosen in the `@` lookup (D-287): its `@` token out of the
+    /// prompt, the file on it as a chip.
+    Mention(PathBuf),
+    /// + ▸ Reference a File: `@` typed at the caret, opening the lookup.
+    StartMention,
     /// Files pasted into the prompt (copied in the Finder; D-285).
     PasteFiles(Vec<PathBuf>),
     /// An image pasted into the prompt, as PNG (D-285).
@@ -634,6 +639,12 @@ struct Chat {
     hint_popup: Option<(WidgetId, WidgetId)>,
     hint_names: Rc<RefCell<Vec<String>>>,
     hint_dismissed: Option<String>,
+    /// The `@` lookup of files (D-287): its overlay and list, the files it
+    /// lists, what it shows, and the token it was dismissed at.
+    mention_popup: Option<(WidgetId, WidgetId)>,
+    mention_paths: Rc<RefCell<Vec<PathBuf>>>,
+    shown_mentions: Vec<PathBuf>,
+    mention_dismissed: Option<String>,
     /// The meters' row (D-264) and what it shows.
     meters: WidgetId,
     shown_meters: Vec<String>,
@@ -767,7 +778,14 @@ pub struct Agents {
     /// New Session's button in the panel (its icon follows the default
     /// agent's).
     new_button: Rc<RefCell<Option<WidgetId>>>,
+    /// Project files matching a query, for the `@` lookup (the workbench's
+    /// file index; D-287), and the files open in editors (listed first).
+    file_matcher: Option<FileMatcher>,
+    open_files: Vec<PathBuf>,
 }
+
+/// Project files matching a query, best first, at most a limit.
+pub type FileMatcher = Rc<dyn Fn(&str, usize) -> Vec<PathBuf>>;
 
 /// A reference's URL and its title and state, if the code host gave them.
 type TitleAnswer = (String, Option<(String, String)>);
@@ -820,7 +838,27 @@ impl Agents {
         next.panel = self.panel;
         next.panel_clicks = self.panel_clicks;
         next.new_button = self.new_button;
+        next.file_matcher = self.file_matcher;
+        next.open_files = self.open_files;
         next
+    }
+
+    /// + ▸ Reference a File: `@` in chat `i`'s prompt, on the next poll.
+    pub fn start_mention(&mut self, i: usize) {
+        if let Some(c) = self.chats.get(i) {
+            c.clicks.borrow_mut().push(ChatClick::StartMention);
+        }
+    }
+
+    /// Where the `@` lookup finds project files (D-287).
+    pub fn set_file_matcher(&mut self, f: FileMatcher) {
+        self.file_matcher = Some(f);
+    }
+
+    /// The files open in editors, most recent first: the `@` lookup lists
+    /// them before others (D-287).
+    pub fn set_open_files(&mut self, files: Vec<PathBuf>) {
+        self.open_files = files;
     }
 
     /// New Session with the first agent that can start, on the next poll.
@@ -1396,6 +1434,10 @@ impl Agents {
             hint_popup: None,
             hint_names: Rc::default(),
             hint_dismissed: None,
+            mention_popup: None,
+            mention_paths: Rc::default(),
+            shown_mentions: Vec::new(),
+            mention_dismissed: None,
             meters: w.meters,
             shown_meters: Vec::new(),
             cost: None,
@@ -2289,6 +2331,31 @@ impl Agents {
                         }
                     }
                 }
+                ChatClick::Mention(path) => {
+                    let composer = self.chats[i].composer;
+                    if let Some(e) = tree.get_mut::<EditorView>(composer)
+                        && let Some((range, _)) = mention_at(e)
+                    {
+                        let at = range.start;
+                        e.buffer.apply_edits(vec![(range, String::new())], at);
+                    }
+                    self.chats[i].mention_dismissed = None;
+                    self.attach(i, Attachment::File(path));
+                    tree.set_focus(Some(composer));
+                }
+                ChatClick::StartMention => {
+                    let composer = self.chats[i].composer;
+                    if let Some(e) = tree.get_mut::<EditorView>(composer) {
+                        // A space first unless at a line's start or after one.
+                        let caret = e.buffer.caret();
+                        let before = (caret > 0)
+                            .then(|| e.buffer.rope().char(caret - 1))
+                            .filter(|c| !c.is_whitespace());
+                        e.buffer.insert(if before.is_some() { " @" } else { "@" });
+                    }
+                    self.chats[i].mention_dismissed = None;
+                    tree.set_focus(Some(composer));
+                }
                 ChatClick::Complete(name) => {
                     let composer = self.chats[i].composer;
                     set_composer(tree, composer, &format!("/{name} "));
@@ -3005,6 +3072,118 @@ impl Agents {
             }
             c.shown_extra.2 = hints;
         }
+        // `@` and what's typed after it: project files in a lookup under
+        // the prompt's line, the open ones first (D-287). Escape or a
+        // click elsewhere puts it away until the token changes.
+        let token = if focused {
+            tree.get_mut_quiet::<EditorView>(c.composer)
+                .and_then(|e| mention_at(e))
+                .map(|(_, q)| q)
+        } else {
+            None
+        };
+        if let Some((popup, _)) = c.mention_popup
+            && !tree.is_overlay(popup)
+        {
+            c.mention_popup = None;
+            c.mention_dismissed = token.clone();
+            c.shown_mentions.clear();
+        }
+        if c.mention_dismissed.is_some() && c.mention_dismissed != token {
+            c.mention_dismissed = None;
+        }
+        let files: Vec<PathBuf> = match &token {
+            Some(q) if c.mention_dismissed.is_none() => {
+                let lower = q.to_lowercase();
+                let open = self.open_files.iter().filter(|p| {
+                    lower.is_empty()
+                        || p.file_name()
+                            .is_some_and(|n| n.to_string_lossy().to_lowercase().contains(&lower))
+                });
+                let mut out: Vec<PathBuf> = open.take(5).cloned().collect();
+                if let Some(m) = &self.file_matcher {
+                    for p in m(q, 20) {
+                        if !out.contains(&p) {
+                            out.push(p);
+                        }
+                    }
+                }
+                out.truncate(20);
+                out
+            }
+            _ => Vec::new(),
+        };
+        if files.is_empty() {
+            if let Some((popup, _)) = c.mention_popup.take() {
+                tree.close_overlay(popup);
+            }
+            c.shown_mentions.clear();
+        } else if files != c.shown_mentions || c.mention_popup.is_none() {
+            let root = self.root.clone();
+            let items: Vec<PopupItem> = files
+                .iter()
+                .map(|p| {
+                    let rel = p.strip_prefix(&root).unwrap_or(p);
+                    let name = rel
+                        .file_name()
+                        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                    let dir = rel
+                        .parent()
+                        .map(|d| d.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    PopupItem {
+                        label: name,
+                        label_detail: if dir.is_empty() {
+                            String::new()
+                        } else {
+                            format!("  {dir}")
+                        },
+                        ..Default::default()
+                    }
+                })
+                .collect();
+            *c.mention_paths.borrow_mut() = files.clone();
+            let f = tree.frame(c.composer);
+            let anchor = Rect::new(f.x - 8.0, f.y, f.w, 20.0);
+            match c.mention_popup {
+                Some((popup, list)) => {
+                    if let Some(l) = tree.get_mut::<PopupList>(list) {
+                        l.set_items(items, 0);
+                        l.set_selected(0);
+                    }
+                    tree.move_overlay(popup, anchor);
+                }
+                None => {
+                    let popup = tree.show_overlay(
+                        Popup::default(),
+                        anchor,
+                        OverlayOptions {
+                            placement: Placement::Below,
+                            gap: 6.0,
+                            takes_keys_first: true,
+                            dismiss_on_outside_click: true,
+                        },
+                    );
+                    let head = tree.add_child(popup, Panel::new(pad_style(4.0, 8.0, 4.0)));
+                    tree.add_child(head, Label::new("Files").color(theme::UI_TEXT_SECONDARY));
+                    let (paths, clicks) = (c.mention_paths.clone(), c.clicks.clone());
+                    let mut list = PopupList::new(items, 0)
+                        .ui_font()
+                        .max_rows(10)
+                        .max_width(560.0)
+                        .colors(theme::UI_TEXT, theme::UI_TEXT_SECONDARY)
+                        .on_accept(move |_, i| {
+                            if let Some(p) = paths.borrow().get(i) {
+                                clicks.borrow_mut().push(ChatClick::Mention(p.clone()));
+                            }
+                        });
+                    list.overlay = Some(popup);
+                    let list = tree.add_child(popup, list);
+                    c.mention_popup = Some((popup, list));
+                }
+            }
+            c.shown_mentions = files;
+        }
         if c.changes_text != c.shown_extra.3 {
             let none = c.changes.is_empty();
             tree.set_hidden(c.review, none);
@@ -3462,6 +3641,31 @@ fn rebuild(tree: &mut WidgetTree, parent: WidgetId, build: impl FnOnce(&mut Widg
 }
 
 /// A small ✕ button (`title` its tooltip).
+/// The `@` token the caret ends (D-287): from an `@` at the text's start
+/// or after whitespace up to the caret, nothing else selected; its range
+/// (chars) and what's typed after the `@`.
+fn mention_at(e: &EditorView) -> Option<(std::ops::Range<usize>, String)> {
+    let b = &e.buffer;
+    if b.selections().len() != 1 || !b.selected_range().is_empty() {
+        return None;
+    }
+    let caret = b.caret();
+    let rope = b.rope();
+    let from = caret.saturating_sub(100);
+    let before: Vec<char> = rope.slice(from..caret).chars().collect();
+    let at = before
+        .iter()
+        .rposition(|c| c.is_whitespace() || *c == '@')?;
+    if before[at] != '@' || (at > 0 && !before[at - 1].is_whitespace()) {
+        // An `@` at the window's start is taken only at the text's start.
+        if !(at == 0 && from == 0 && before[at] == '@') {
+            return None;
+        }
+    }
+    let query: String = before[at + 1..].iter().collect();
+    Some((from + at..caret, query))
+}
+
 /// A pasted image saved for the agent to read: `oxide-pasted/` in the
 /// temporary folder, named by the time (D-285).
 pub fn save_pasted_image(png: &[u8]) -> std::io::Result<PathBuf> {
@@ -5098,6 +5302,66 @@ done"#,
             .map(|e| e.buffer.text());
         assert_eq!(text.as_deref(), Some("second\n\ntyped"));
         assert_eq!(tree.focused(), Some(c.composer));
+    }
+
+    /// The `@` token before the caret (D-287): from an `@` at the start or
+    /// after whitespace; not in an e-mail address or with a selection.
+    #[test]
+    fn the_mention_before_the_caret() {
+        let at = |text: &str| {
+            let mut e = EditorView::new(text, None, Box::new(|_| Vec::new()));
+            let end = e.buffer.len_chars();
+            e.buffer.set_caret(end, false);
+            mention_at(&e)
+        };
+        assert_eq!(at("@"), Some((0..1, String::new())));
+        assert_eq!(at("look at @car"), Some((8..12, "car".into())));
+        assert_eq!(at("@src/ma"), Some((0..7, "src/ma".into())));
+        assert_eq!(at("look at @car now"), None, "past a space");
+        assert_eq!(at("mail me@host"), None, "inside a word");
+        assert_eq!(at("no token"), None);
+    }
+
+    /// Reference a File in the + menu types `@` (a space first after a
+    /// word); a file chosen in the lookup replaces the `@` token with a
+    /// chip (D-287).
+    #[test]
+    fn a_mention_becomes_a_chip() {
+        let agent = AgentContribution {
+            id: "x",
+            name: "X".into(),
+            icon: None,
+            command: Err("none".into()),
+            default_enabled: true,
+            limits: None,
+        };
+        let mut agents = Agents::new("/p".into(), vec![agent], None);
+        let mut tree = WidgetTree::new();
+        agents.new_session(&mut tree, Some(0));
+        let composer = agents.chats[0].composer;
+        set_composer(&mut tree, composer, "look at");
+        agents.start_mention(0);
+        agents.poll(&mut tree, None);
+        let text = |tree: &mut WidgetTree| {
+            tree.get_mut_quiet::<EditorView>(composer)
+                .map(|e| e.buffer.text())
+                .unwrap_or_default()
+        };
+        assert_eq!(text(&mut tree), "look at @");
+        assert_eq!(tree.focused(), Some(composer));
+        if let Some(e) = tree.get_mut::<EditorView>(composer) {
+            e.buffer.insert("ma");
+        }
+        agents.chats[0]
+            .clicks
+            .borrow_mut()
+            .push(ChatClick::Mention("/p/src/main.rs".into()));
+        agents.poll(&mut tree, None);
+        assert_eq!(text(&mut tree), "look at ");
+        assert_eq!(
+            agents.chats[0].attachments,
+            [Attachment::File("/p/src/main.rs".into())]
+        );
     }
 
     /// Files pasted into the prompt attach; a pasted image is saved as a

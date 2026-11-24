@@ -181,6 +181,34 @@ pub struct Search {
 }
 
 impl Search {
+    /// Project files matching `query` as Go to File matches them, best
+    /// first, at most `limit` (absolute paths; none until the index is
+    /// ready; the first files for an empty query). For the chat's `@` lookup (D-287); runs on the caller's
+    /// thread.
+    pub fn file_matcher(&self) -> impl Fn(&str, usize) -> Vec<PathBuf> + 'static {
+        let (index, root) = (self.index.clone(), self.root.clone());
+        move |query, limit| {
+            let index = index.read().unwrap();
+            if !index.ready {
+                return Vec::new();
+            }
+            // Nothing typed yet: the project's first files, so `@` alone
+            // shows something with no file open.
+            if query.is_empty() {
+                return index
+                    .paths
+                    .iter()
+                    .take(limit)
+                    .map(|p| root.join(p))
+                    .collect();
+            }
+            match_files(&index.paths, query, limit)
+                .into_iter()
+                .filter_map(|h| index.paths.get(h.path).map(|p| root.join(p)))
+                .collect()
+        }
+    }
+
     pub fn new(root: PathBuf) -> Self {
         Self {
             root,

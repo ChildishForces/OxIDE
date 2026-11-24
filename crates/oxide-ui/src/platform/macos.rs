@@ -183,9 +183,11 @@ pub fn mouse_in_window(window: &winit::window::Window) -> Option<(f32, f32)> {
 /// from AppKit's completion handler, on the main thread, outside winit's
 /// event handler. A modal run loop (`runModal`) would re-enter that
 /// handler, which winit doesn't allow.
+/// `types`: the file extensions it may choose (none: any).
 pub fn choose_files(
     window: &winit::window::Window,
     prompt: &str,
+    types: &[&str],
     done: impl FnOnce(Vec<std::path::PathBuf>) + 'static,
 ) {
     use objc2_app_kit::NSOpenPanel;
@@ -199,6 +201,15 @@ pub fn choose_files(
     panel.setCanChooseDirectories(false);
     panel.setAllowsMultipleSelection(true);
     panel.setPrompt(Some(&NSString::from_str(prompt)));
+    if !types.is_empty() {
+        let types: Vec<_> = types.iter().map(|t| NSString::from_str(t)).collect();
+        // Extensions rather than UTTypes: no UniformTypeIdentifiers binding
+        // for one filter (D-287).
+        #[allow(deprecated)]
+        panel.setAllowedFileTypes(Some(&objc2_foundation::NSArray::from_retained_slice(
+            &types,
+        )));
+    }
     let done = std::cell::RefCell::new(Some(done));
     let p = panel.clone();
     let handler = block2::RcBlock::new(move |response: isize| {
