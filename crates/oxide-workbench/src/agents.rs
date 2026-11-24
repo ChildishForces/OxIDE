@@ -679,6 +679,10 @@ struct Chat {
     context_row: WidgetId,
     dock: WidgetId,
     composer_box: WidgetId,
+    /// The prompt's field, two to five lines tall as its text needs
+    /// (D-300), and the rows it's sized for.
+    field: WidgetId,
+    field_rows: usize,
     /// The branch under the prompt (D-272).
     below_branch: WidgetId,
     stop: WidgetId,
@@ -1463,6 +1467,8 @@ impl Agents {
             context_row: w.context_row,
             dock: w.dock,
             composer_box: w.composer_box,
+            field: w.field,
+            field_rows: 2,
             below_branch: w.below_branch,
             stop: w.stop,
             shown_layout: None,
@@ -2770,6 +2776,20 @@ impl Agents {
             tree.invalidate(f);
             tree.set_needs_layout();
         }
+        // The field as tall as its text, two to five rows (D-300).
+        if let Some(e) = tree.get_mut_quiet::<EditorView>(c.composer) {
+            let rows = e.row_count().clamp(2, 5);
+            let line = e.line_height();
+            if rows != c.field_rows {
+                c.field_rows = rows;
+                if let Some(p) = tree.get_mut::<Panel>(c.field) {
+                    p.style.size.height = Dimension::length((rows as f32 * line).ceil());
+                }
+                let f = tree.frame(c.composer_box);
+                tree.invalidate(f);
+                tree.set_needs_layout();
+            }
+        }
         // ↑ sends, outlined and dimmed with nothing to send (D-273).
         let nothing = c.attachments.is_empty()
             && tree
@@ -3894,6 +3914,7 @@ struct ChatWidgets {
     composer_box: WidgetId,
     place: WidgetId,
     below_branch: WidgetId,
+    field: WidgetId,
 }
 
 /// A chat tab, as JetBrains Air's (D-262). Empty, the composer is centred
@@ -4156,7 +4177,8 @@ fn chat_widgets(
         .no_scroll_past_end()
         .submit_on_enter();
     editor.set_soft_wrap(true);
-    // Two lines (D-272); longer text scrolls inside.
+    // Two lines at first (D-272), growing with the text to five (D-300);
+    // longer text scrolls inside.
     let field_h = (2.0 * editor.line_height()).ceil();
     let field = tree.add_child(
         composer_box,
@@ -4324,6 +4346,7 @@ fn chat_widgets(
         composer_box,
         place,
         below_branch,
+        field,
     }
 }
 

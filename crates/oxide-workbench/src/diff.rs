@@ -123,6 +123,13 @@ struct Divider {
     /// The » drawn, by change, for clicks and accessibility.
     arrows: Vec<(usize, Rect)>,
     hover: Option<usize>,
+    /// The left pane's line numbers, drawn here against the bands as
+    /// IntelliJ's (D-300): each visible row's y (left content px), number,
+    /// and tint if it's changed; the column's width and the numbers'
+    /// style.
+    numbers: Vec<(f32, String, Option<Color>)>,
+    numbers_w: f32,
+    number_style: Option<oxide_render::TextStyle>,
 }
 
 impl Divider {
@@ -209,7 +216,7 @@ impl Widget for Divider {
         Style {
             flex_shrink: 0.0,
             size: oxide_ui::kit::taffy::Size {
-                width: Dimension::length(DIVIDER),
+                width: Dimension::length(self.numbers_w + DIVIDER),
                 height: Dimension::percent(1.0),
             },
             ..Default::default()
@@ -221,9 +228,33 @@ impl Widget for Divider {
     }
 
     fn draw(&mut self, cx: &mut DrawCx) {
-        let b = cx.bounds();
-        cx.scene.quad(Quad::fill(b, theme::BG));
+        let whole = cx.bounds();
+        cx.scene.quad(Quad::fill(whole, theme::BG));
         let y = |(scroll, top): (f32, f32), at: f32| top + at - scroll;
+        // The left pane's numbers (D-300), its changed lines tinted through
+        // them, right-aligned against the bands.
+        if let Some(style) = &self.number_style {
+            let s = cx.scale;
+            for (at, number, tint) in &self.numbers {
+                let ry = y(self.left, *at);
+                if ry + self.line < whole.y || ry > whole.y + whole.h {
+                    continue;
+                }
+                if let Some(t) = tint {
+                    cx.scene.quad(Quad::fill(
+                        Rect::new(whole.x, ry, self.numbers_w, self.line),
+                        *t,
+                    ));
+                }
+                let l = cx
+                    .text
+                    .shape_line(number, &[], theme::LINE_NUMBER, style, s);
+                let nx = whole.x + self.numbers_w - 8.0 - l.width / s;
+                let ny = ((ry + (self.line - l.height / s) / 2.0) * s).round() / s;
+                cx.text.paint_line(cx.scene, &l, (nx, ny));
+            }
+        }
+        let b = Rect::new(whole.x + self.numbers_w, whole.y, DIVIDER, whole.h);
         self.arrows.clear();
         for (k, &(lt, lb, rt, rb, kind)) in self.bands.iter().enumerate() {
             let (l0, l1) = (y(self.left, lt), y(self.left, lb));
@@ -235,29 +266,23 @@ impl Widget for Divider {
             // anti-aliased (D-299): quads are all the renderer draws.
             band(cx, b, (l0, l1), (r0, r1), tint(kind));
             if self.editable {
-                // » at the change's top on the left: put it back.
-                let r = Rect::new(b.x + 1.0, l0, 14.0, self.line.min(18.0));
+                // » at the change's top on the left: put it back. A 16 px
+                // icon on a 20 px button (D-300; a 13 px glyph was too
+                // small).
+                let h = self.line.max(20.0);
+                let r = Rect::new(b.x + 2.0, l0 + (self.line - h) / 2.0, 20.0, h);
                 let lit = self.hover == Some(k);
                 if lit {
                     cx.scene
-                        .quad(Quad::fill(r, Color::hex(0x43454a)).rounded(3.0));
+                        .quad(Quad::fill(r, Color::hex(0x43454a)).rounded(4.0));
                 }
-                let style = oxide_ui::kit::widgets::ui_style(13.0);
-                let s = cx.scale;
-                let glyph = cx.text.shape_line(
-                    "\u{bb}",
-                    &[],
-                    if lit {
-                        theme::UI_TEXT
-                    } else {
-                        theme::UI_TEXT_SECONDARY
-                    },
-                    &style,
-                    s,
+                cx.text.paint_icon(
+                    cx.scene,
+                    oxide_ui::icons::revert_change(),
+                    (r.x + 2.0, r.y + (r.h - 16.0) / 2.0),
+                    16.0,
+                    if lit { 1.0 } else { 0.75 },
                 );
-                let gx = r.x + (r.w - glyph.width / s) / 2.0;
-                let gy = ((r.y + (r.h - glyph.height / s) / 2.0) * s).round() / s;
-                cx.text.paint_line(cx.scene, &glyph, (gx, gy));
                 self.arrows.push((k, r));
             }
         }
@@ -361,6 +386,65 @@ pub struct DiffTab {
     /// Parses under way, by the pane they colour.
     parsing: Vec<(WidgetId, std::sync::mpsc::Receiver<oxide_syntax::SyntaxDoc>)>,
     counter_text: String,
+    /// The one scroll (D-300): wheel and trackpad scrolling from either
+    /// pane (px), the position along the aligned layout (rows, at the
+    /// panes' middle), its segments, and what they were made for.
+    sink: Rc<std::cell::Cell<f32>>,
+    v: f32,
+    segs: Vec<Seg>,
+    segs_for: Option<(u64, u64, u64)>,
+}
+
+/// A stretch of the aligned layout (D-300): rows from `l` on the left and
+/// from `r` on the right, `lr` and `rr` of them, starting at `v` along it.
+/// A change is as long as its longer side; the shorter stops at its end.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Seg {
+    v: f32,
+    l: f32,
+    lr: f32,
+    r: f32,
+    rr: f32,
+}
+
+impl Seg {
+    fn len(&self) -> f32 {
+        self.lr.max(self.rr)
+    }
+}
+
+/// Each pane's row (fractional) at position `v` along `segs`.
+fn rows_at(segs: &[Seg], v: f32) -> (f32, f32) {
+    let Some(last) = segs.last() else {
+        return (v, v);
+    };
+    let seg = segs.iter().rev().find(|g| v >= g.v).unwrap_or(&segs[0]);
+    let t = v - seg.v;
+    if std::ptr::eq(seg, last) && t > seg.len() {
+        // Past the end: both go on together.
+        let over = t - seg.len();
+        return (seg.l + seg.lr + over, seg.r + seg.rr + over);
+    }
+    let t = t.max(0.0);
+    (seg.l + t.min(seg.lr), seg.r + t.min(seg.rr))
+}
+
+/// The position along `segs` showing row `row` of one pane (`left` or
+/// the right): where that row is in its stretch.
+fn v_of(segs: &[Seg], row: f32, left: bool) -> f32 {
+    for g in segs {
+        let (start, len) = if left { (g.l, g.lr) } else { (g.r, g.rr) };
+        if len > 0.0 && row >= start && row < start + len {
+            return g.v + (row - start);
+        }
+    }
+    match segs.last() {
+        Some(g) => {
+            let (start, len) = if left { (g.l, g.lr) } else { (g.r, g.rr) };
+            g.v + g.len() + (row - start - len).max(0.0)
+        }
+        None => row,
+    }
 }
 
 /// A line of the unified view: from the old text (removed), the new one
@@ -371,28 +455,6 @@ struct UnifiedLine {
     new: Option<usize>,
     /// The change it's part of, if any.
     change: Option<usize>,
-}
-
-/// Where line `line` of one side sits on the other: through the changes
-/// above it, proportionally inside one. `old_to_new` maps left to right.
-fn map_line(changes: &[LineChange], line: f32, old_to_new: bool) -> f32 {
-    let mut shift = 0.0;
-    for c in changes {
-        let (from, to) = if old_to_new {
-            (&c.old, &c.new)
-        } else {
-            (&c.new, &c.old)
-        };
-        if line < from.start as f32 {
-            break;
-        }
-        if line < from.end as f32 {
-            let t = (line - from.start as f32) / from.len().max(1) as f32;
-            return to.start as f32 + t * to.len() as f32;
-        }
-        shift = to.end as f32 - from.end as f32;
-    }
-    line + shift
 }
 
 /// `text` with whitespace as `ws` says it counts, line by line (the same
@@ -500,11 +562,11 @@ impl DiffTab {
             bar,
             IconBar::new(vec![
                 (
-                    oxide_ui::icons::general_move_up().clone(),
+                    oxide_ui::icons::arrow_up().clone(),
                     "Previous Difference  ⇧F7".into(),
                 ),
                 (
-                    oxide_ui::icons::general_move_down().clone(),
+                    oxide_ui::icons::arrow_down().clone(),
                     "Next Difference  F7".into(),
                 ),
             ])
@@ -646,6 +708,16 @@ impl DiffTab {
         left_view.buffer.set_read_only(true);
         left_view.set_minimap(false);
         new.set_minimap(false);
+        // One scroll for both panes (D-300): their wheel and trackpad
+        // scrolling goes to the tab, which moves both. The left's numbers
+        // are drawn by the divider, against the right's, and only the right
+        // has a scrollbar. Changed lines are tinted through the gutter.
+        let sink: Rc<std::cell::Cell<f32>> = Rc::default();
+        left_view.set_gutter(false);
+        left_view.set_track(false);
+        left_view.set_scroll_sink(Some(sink.clone()));
+        new.set_scroll_sink(Some(sink.clone()));
+        new.set_line_backgrounds_in_gutter(true);
         let editable = !new.buffer.read_only();
         let left = tree.add_child(body, left_view);
         let divider = tree.add_child(
@@ -659,6 +731,9 @@ impl DiffTab {
                 requests: requests.clone(),
                 arrows: Vec::new(),
                 hover: None,
+                numbers: Vec::new(),
+                numbers_w: 0.0,
+                number_style: None,
             },
         );
         let right = tree.add_child(body, new);
@@ -698,6 +773,10 @@ impl DiffTab {
             parser: None,
             parsing: Vec::new(),
             counter_text: String::new(),
+            sink,
+            v: f32::NAN,
+            segs: Vec::new(),
+            segs_for: None,
         }
     }
 
@@ -1256,6 +1335,17 @@ impl DiffTab {
         let line_h = tree
             .get_mut_quiet::<EditorView>(self.right)
             .map_or(oxide_editor::LINE_HEIGHT, |e| e.line_height());
+        // The aligned layout, again when the diff or a pane's folds change.
+        let key = (
+            self.version.unwrap_or(0),
+            self.fold_gens.0,
+            self.fold_gens.1,
+        );
+        if self.segs_for != Some(key) || changed {
+            self.segs_for = Some(key);
+            self.segs = self.segments(tree);
+        }
+        let half = (tree.frame(self.right).h / line_h / 2.0).max(0.0);
         let ls = tree
             .get_mut_quiet::<EditorView>(self.left)
             .map_or(0.0, |e| e.scroll_y);
@@ -1263,18 +1353,25 @@ impl DiffTab {
             .get_mut_quiet::<EditorView>(self.right)
             .map_or(0.0, |e| e.scroll_y);
         let (pl, pr) = self.scrolls;
-        let mut moved = changed || pl.is_nan() || self.shown.is_none();
-        if rs != pr || pl.is_nan() {
-            let line = line_at(tree, self.right, rs, line_h);
-            let to = map_line(&self.changes, line, false);
-            let y = y_of(tree, self.left, to, line_h);
-            moved |= self.scroll(tree, self.left, y);
+        let dy = self.sink.replace(0.0);
+        // One position for both (D-300): moved by wheel and trackpad from
+        // either pane, else taken from a pane moved another way (its
+        // scrollbar, keys, going to a change).
+        if self.v.is_nan() {
+            self.v = v_of(&self.segs, rs / line_h + half, false);
+        } else if dy != 0.0 {
+            self.v += dy / line_h;
+        } else if rs != pr {
+            self.v = v_of(&self.segs, rs / line_h + half, false);
         } else if ls != pl {
-            let line = line_at(tree, self.left, ls, line_h);
-            let to = map_line(&self.changes, line, true);
-            let y = y_of(tree, self.right, to, line_h);
-            moved |= self.scroll(tree, self.right, y);
+            self.v = v_of(&self.segs, ls / line_h + half, true);
         }
+        let end = self.segs.last().map_or(0.0, |g| g.v + g.len());
+        self.v = self.v.clamp(half.min(end), end.max(half));
+        let (lrow, rrow) = rows_at(&self.segs, self.v);
+        let mut moved = changed || self.shown.is_none();
+        moved |= self.scroll(tree, self.left, (lrow - half) * line_h);
+        moved |= self.scroll(tree, self.right, (rrow - half) * line_h);
         let ls = tree
             .get_mut_quiet::<EditorView>(self.left)
             .map_or(0.0, |e| e.scroll_y);
@@ -1305,13 +1402,102 @@ impl DiffTab {
                     )
                 })
                 .collect();
+            let (numbers, numbers_w, style) = self.left_numbers(tree, ls, line_h);
+            let relayout = tree
+                .get_mut_quiet::<Divider>(self.divider)
+                .is_some_and(|d| d.numbers_w != numbers_w);
             if let Some(d) = tree.get_mut::<Divider>(self.divider) {
                 d.bands = bands;
                 d.left = (ls, lt);
                 d.right = (rs, rt);
                 d.line = line_h;
+                d.numbers = numbers;
+                d.numbers_w = numbers_w;
+                d.number_style = style;
+            }
+            if relayout {
+                tree.set_needs_layout();
             }
         }
+    }
+
+    /// The aligned layout's stretches (D-300), in each pane's rows: each
+    /// unchanged stretch and each change, a change as long as its longer
+    /// side.
+    fn segments(&self, tree: &mut WidgetTree) -> Vec<Seg> {
+        let row = |tree: &mut WidgetTree, w: WidgetId, line: usize| -> f32 {
+            tree.get_mut_quiet::<EditorView>(w)
+                .map_or(line as f32, |e| {
+                    if line >= e.buffer.line_count() {
+                        e.row_count() as f32 + (line - e.buffer.line_count()) as f32
+                    } else {
+                        e.row_of(line) as f32
+                    }
+                })
+        };
+        let count = |tree: &mut WidgetTree, w: WidgetId| {
+            tree.get_mut_quiet::<EditorView>(w)
+                .map_or(0, |e| e.buffer.line_count())
+        };
+        let (ln, rn) = (count(tree, self.left), count(tree, self.right));
+        let mut out = Vec::new();
+        let mut v = 0.0;
+        let (mut o, mut n) = (0usize, 0usize);
+        let mut push = |tree: &mut WidgetTree, o0: usize, o1: usize, n0: usize, n1: usize| {
+            let (l, r) = (row(tree, self.left, o0), row(tree, self.right, n0));
+            let (lr, rr) = (row(tree, self.left, o1) - l, row(tree, self.right, n1) - r);
+            let g = Seg { v, l, lr, r, rr };
+            if g.len() > 0.0 {
+                v += g.len();
+                out.push(g);
+            }
+        };
+        for c in &self.changes {
+            push(tree, o, c.old.start, n, c.new.start);
+            push(tree, c.old.start, c.old.end, c.new.start, c.new.end);
+            o = c.old.end;
+            n = c.new.end;
+        }
+        push(tree, o, ln, n, rn);
+        out
+    }
+
+    /// The left pane's numbers for its visible rows (D-300): each row's y
+    /// (content px), number and tint; the column's width; the style.
+    #[allow(clippy::type_complexity)]
+    fn left_numbers(
+        &self,
+        tree: &mut WidgetTree,
+        scroll: f32,
+        line_h: f32,
+    ) -> (
+        Vec<(f32, String, Option<Color>)>,
+        f32,
+        Option<oxide_render::TextStyle>,
+    ) {
+        let h = tree.frame(self.left).h;
+        let Some(e) = tree.get_mut_quiet::<EditorView>(self.left) else {
+            return (Vec::new(), 0.0, None);
+        };
+        let style = e.number_style();
+        let digits = e.buffer.line_count().to_string().len().max(3) as f32;
+        let width = (digits * style.size * 0.62 + 16.0).ceil();
+        let first = (scroll / line_h).floor().max(0.0) as usize;
+        let last = (((scroll + h) / line_h).ceil() as usize + 1).min(e.row_count());
+        let mut out = Vec::new();
+        for row in first..last {
+            let line = e.line_of_row(row);
+            if e.fold_label(line).is_some() {
+                continue;
+            }
+            let tint = self
+                .changes
+                .iter()
+                .find(|c| c.old.contains(&line))
+                .map(|c| tint(c.kind));
+            out.push((row as f32 * line_h, (line + 1).to_string(), tint));
+        }
+        (out, width, Some(style))
     }
 
     /// Scroll `editor` to `y` (whole device pixels, within its range);
@@ -1329,19 +1515,6 @@ impl DiffTab {
         }
         false
     }
-}
-
-/// The line (fractional) at the top of `editor` scrolled to `scroll`.
-fn line_at(tree: &mut WidgetTree, editor: WidgetId, scroll: f32, line_h: f32) -> f32 {
-    let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
-        return scroll / line_h;
-    };
-    let row = scroll / line_h;
-    let whole = row.floor() as usize;
-    if whole >= e.row_count() {
-        return e.buffer.line_count() as f32 + (row - e.row_count() as f32);
-    }
-    e.line_of_row(whole) as f32 + row.fract()
 }
 
 /// Where line `line` (fractional) of `editor` is, in content px.
@@ -1445,14 +1618,46 @@ fn backgrounds(
 mod tests {
     use super::*;
 
+    /// The aligned layout (D-300): unchanged stretches move both panes
+    /// together; in a change, the shorter side stops at its end while the
+    /// longer goes on; a pane's row maps back to where it is.
     #[test]
-    fn lines_map_across_changes() {
-        // Two lines inserted after line 2; line 5 removed.
-        let changes = oxide_git::line_changes("0\n1\n2\n3\n4\n5\n6\n", "0\n1\n2\nA\nB\n3\n4\n6\n");
-        assert_eq!(map_line(&changes, 1.0, true), 1.0, "above every change");
-        assert_eq!(map_line(&changes, 3.0, true), 5.0, "below the insertion");
-        assert_eq!(map_line(&changes, 5.0, false), 3.0, "and back");
-        assert_eq!(map_line(&changes, 6.0, true), 7.0, "below both");
+    fn one_scroll_stops_the_shorter_side() {
+        // 3 unchanged rows, then 4 rows inserted on the right, then 5
+        // unchanged.
+        let segs = [
+            Seg {
+                v: 0.0,
+                l: 0.0,
+                lr: 3.0,
+                r: 0.0,
+                rr: 3.0,
+            },
+            Seg {
+                v: 3.0,
+                l: 3.0,
+                lr: 0.0,
+                r: 3.0,
+                rr: 4.0,
+            },
+            Seg {
+                v: 7.0,
+                l: 3.0,
+                lr: 5.0,
+                r: 7.0,
+                rr: 5.0,
+            },
+        ];
+        assert_eq!(rows_at(&segs, 2.0), (2.0, 2.0), "together");
+        assert_eq!(rows_at(&segs, 5.0), (3.0, 5.0), "the left waits");
+        assert_eq!(rows_at(&segs, 9.0), (5.0, 9.0), "together again");
+        assert_eq!(rows_at(&segs, 14.0), (10.0, 14.0), "past the end");
+        assert_eq!(v_of(&segs, 5.0, false), 5.0);
+        assert_eq!(
+            v_of(&segs, 4.0, true),
+            8.0,
+            "left row 4 is after the insertion"
+        );
     }
 
     /// Whitespace compared exactly, trimmed at lines' ends, or ignored
@@ -1611,6 +1816,43 @@ mod tests {
         t.requests.borrow_mut().collapse = Some(false);
         t.sync(&mut tree);
         assert!(folds(&mut tree, t.left).is_empty() && folds(&mut tree, t.right).is_empty());
+    }
+
+    /// Scrolling either pane moves both as one (D-300): together over
+    /// unchanged lines, the left waiting while the right passes lines
+    /// inserted there.
+    #[test]
+    fn one_scroll_moves_both_panes() {
+        let old: String = (0..100).map(|i| format!("line {i}\n")).collect();
+        let inserted: String = (0..20).map(|i| format!("new {i}\n")).collect();
+        let new = old.replace("line 50\n", &format!("line 50\n{inserted}"));
+        let (mut tree, mut t) = tab(&old, &new);
+        t.requests.borrow_mut().collapse = Some(false);
+        t.sync(&mut tree);
+        t.sync(&mut tree);
+        let line_h = tree
+            .get_mut_quiet::<EditorView>(t.right)
+            .unwrap()
+            .line_height();
+        let mut seen = Vec::new();
+        for _ in 0..120 {
+            t.sink.set(t.sink.get() + line_h);
+            t.sync(&mut tree);
+            seen.push(t.scrolls);
+        }
+        let moves: Vec<(bool, bool)> = seen
+            .windows(2)
+            .map(|w| (w[1].0 > w[0].0, w[1].1 > w[0].1))
+            .collect();
+        assert!(moves.contains(&(true, true)), "together");
+        let waits = moves.iter().filter(|m| **m == (false, true)).count();
+        assert!(
+            (19..=21).contains(&waits),
+            "the left waits out the insertion: {waits}"
+        );
+        // Both reached the end together: the right 20 rows further.
+        let (l, r) = *seen.last().unwrap();
+        assert!(((r - l) / line_h - 20.0).abs() < 0.01, "{l} {r}");
     }
 
     /// » puts a change back on the right as it was, as one undo step

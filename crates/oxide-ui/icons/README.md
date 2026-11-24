@@ -47,6 +47,8 @@ filled Rerun and Stop buttons while a configuration runs.
 
 `queued.svg` (a clock: a queued prompt, D-294) is OxIDE's own, in the same style.
 
+`arrowDown.svg` (`arrowUp.svg` turned over: Next Difference) and `revertChange.svg` (a double chevron: a diff's Revert, D-300) are OxIDE's own, in the same style.
+
 `attach.svg` (a paperclip) and `picture.svg` (a framed landscape), the chat's + menu's Reference a File and Attach Image (D-287), are OxIDE's own, in the same style.
 
 `moreVertical.svg`, `hide.svg` and `locate.svg` (a tool window header's Options ⋮, Hide — and the Project tree's Select Opened File ◎, D-241) are OxIDE's own, in IntelliJ's style.

@@ -342,6 +342,14 @@ pub struct EditorView {
     /// What `restyle_if_changed` last restyled for: (version, styles'
     /// generation).
     restyled_for: Option<(u64, u64)>,
+    /// The scrollbar's track at the right (off for a diff's left pane,
+    /// which scrolls with the right's, D-300).
+    track: bool,
+    /// Line backgrounds through the gutter too (a diff's panes, D-300).
+    line_bgs_in_gutter: bool,
+    /// Where vertical scrolling goes instead of scrolling this view (a
+    /// diff's one scroll for both panes, D-300): added to, in px.
+    scroll_sink: Option<std::rc::Rc<std::cell::Cell<f32>>>,
     /// The language server's folding ranges (D-214), by first line.
     fold_ranges: Vec<(usize, usize)>,
     /// Doc comments shown rendered (D-215): markers over their lines; the
@@ -1158,7 +1166,7 @@ impl EditorView {
     }
 
     /// The line numbers' text style: the editor's, 2 px smaller (D-242).
-    fn number_style(&self) -> oxide_render::TextStyle {
+    pub fn number_style(&self) -> oxide_render::TextStyle {
         let mut st = self.style.clone();
         st.size = (st.size - NUMBER_SMALLER).max(6.0);
         st
@@ -1423,6 +1431,33 @@ impl EditorView {
         }
         self.restyled_for = Some(key);
         self.restyle()
+    }
+
+    /// Line numbers and the gutter, or not (a diff's left pane, whose
+    /// numbers the divider draws beside it, D-300).
+    pub fn set_gutter(&mut self, on: bool) {
+        self.gutter = on;
+    }
+
+    /// Show the scrollbar's track at the right, or not (D-300).
+    pub fn set_track(&mut self, on: bool) {
+        self.track = on;
+    }
+
+    /// Draw line backgrounds through the gutter too (D-300).
+    pub fn set_line_backgrounds_in_gutter(&mut self, on: bool) {
+        self.line_bgs_in_gutter = on;
+    }
+
+    /// Send vertical wheel and trackpad scrolling to `sink` (px, added up)
+    /// rather than scrolling this view (D-300); `None` to scroll itself.
+    pub fn set_scroll_sink(&mut self, sink: Option<std::rc::Rc<std::cell::Cell<f32>>>) {
+        self.scroll_sink = sink;
+    }
+
+    /// The scrollbar track's width: none when it's off.
+    fn track_w(&self) -> f32 {
+        if self.track { TRACK } else { 0.0 }
     }
 
     /// Take row styles from `styles` (the syntax layer) from now on.
@@ -1695,6 +1730,9 @@ impl EditorView {
             stripe_marks: Vec::new(),
             line_labels: None,
             restyled_for: None,
+            track: true,
+            line_bgs_in_gutter: false,
+            scroll_sink: None,
             fold_ranges: Vec::new(),
             pending_folds: Vec::new(),
             pending_tries: 0,
@@ -2425,7 +2463,7 @@ impl EditorView {
     fn stripe_mark(&self, line: usize) -> Rect {
         let track = self.track_rect();
         let y = track.y + self.row_of(line) as f32 / self.row_count().max(1) as f32 * track.h;
-        Rect::new(track.x, y - 1.0, TRACK, 5.0)
+        Rect::new(track.x, y - 1.0, self.track_w(), 5.0)
     }
 
     /// The scrollbar thumb's top and height in `track`: the view's share of
@@ -2472,7 +2510,7 @@ impl EditorView {
     /// The columns on the right that don't scroll with the text: the
     /// track, and the minimap if shown.
     fn right_w(&self) -> f32 {
-        TRACK + if self.minimap { MINIMAP_W } else { 0.0 }
+        self.track_w() + if self.minimap { MINIMAP_W } else { 0.0 }
     }
 
     /// The text area as the horizontal scrollbar sees it: the lines' width
@@ -2565,9 +2603,9 @@ impl EditorView {
     fn minimap_rect(&self) -> Rect {
         let b = self.bounds;
         if !self.minimap {
-            return Rect::new(b.x + b.w - TRACK, b.y, 0.0, b.h);
+            return Rect::new(b.x + b.w - self.track_w(), b.y, 0.0, b.h);
         }
-        Rect::new(b.x + b.w - TRACK - MINIMAP_W, b.y, MINIMAP_W, b.h)
+        Rect::new(b.x + b.w - self.track_w() - MINIMAP_W, b.y, MINIMAP_W, b.h)
     }
 
     /// How far the minimap itself is scrolled (px): proportionally to the
@@ -2799,7 +2837,7 @@ impl EditorView {
 
     fn track_rect(&self) -> Rect {
         let b = self.bounds;
-        Rect::new(b.x + b.w - TRACK, b.y, TRACK, b.h)
+        Rect::new(b.x + b.w - self.track_w(), b.y, self.track_w(), b.h)
     }
 
     fn state(&self) -> ViewState {
@@ -4232,6 +4270,20 @@ impl Widget for EditorView {
                     self.fold_shown,
                 );
             }
+            // A diff's line backgrounds through the gutter (D-300).
+            if self.line_bgs_in_gutter {
+                let gw = (gutter - 1.0).max(0.0);
+                for (r, color) in &self.line_bgs {
+                    if r.contains(&line) {
+                        cx.scene
+                            .quad(Quad::fill(Rect::new(bounds.x, y, gw, self.line_h), *color));
+                    } else if r.is_empty() && (r.start == line || r.start == line + 1) {
+                        let ly = if r.start == line { y } else { y + self.line_h } - 1.0;
+                        cx.scene
+                            .quad(Quad::fill(Rect::new(bounds.x, ly, gw, 2.0), *color));
+                    }
+                }
+            }
             // The line execution stopped on (D-167).
             if self.execution_line == Some(line) {
                 cx.scene.quad(Quad::fill(
@@ -4946,6 +4998,17 @@ impl Widget for EditorView {
                 }
                 self.blink_epoch = Instant::now();
                 self.key(cx, key)
+            }
+            // A diff's pane (D-300): up and down go to its one scroll.
+            Event::Scroll { dx, dy, .. } if self.scroll_sink.is_some() => {
+                if let Some(sink) = &self.scroll_sink {
+                    sink.set(sink.get() + *dy);
+                }
+                if *dx != 0.0 {
+                    self.scroll_by(*dx, 0.0);
+                }
+                cx.set_needs_display();
+                true
             }
             Event::Scroll { dx, dy, precise } => {
                 if *precise {
@@ -5962,6 +6025,35 @@ mod tests {
         tree.layout((800.0, 600.0), 1.0, &mut oxide_render::TextSystem::new());
         tree.set_focus(Some(id));
         (tree, id)
+    }
+
+    /// With a scroll sink (D-300), up and down scrolling goes to it, not
+    /// the view; without a track there's no room kept for one.
+    #[test]
+    fn scrolling_can_go_elsewhere() {
+        let text: String = (0..300).map(|i| format!("{i}\n")).collect();
+        let (mut tree, id) = in_tree(&text);
+        let sink: std::rc::Rc<std::cell::Cell<f32>> = Default::default();
+        let e = tree.get_mut::<EditorView>(id).unwrap();
+        e.set_scroll_sink(Some(sink.clone()));
+        let wide = e.text_viewport_width();
+        e.set_track(false);
+        assert!(
+            e.text_viewport_width() > wide,
+            "the track's room is the text's"
+        );
+        tree.scroll((100.0, 100.0), 0.0, 60.0, true);
+        assert_eq!(sink.get(), 60.0);
+        assert_eq!(
+            tree.get_mut::<EditorView>(id).unwrap().scroll_y,
+            0.0,
+            "it stayed"
+        );
+        tree.get_mut::<EditorView>(id)
+            .unwrap()
+            .set_scroll_sink(None);
+        tree.scroll((100.0, 100.0), 0.0, 60.0, true);
+        assert!(tree.get_mut::<EditorView>(id).unwrap().scroll_y > 0.0);
     }
 
     /// `restyle_if_changed` (D-299) asks the styles for rows only when

@@ -3569,6 +3569,20 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Asked, not understood:** "It seems on the right side highlights" was cut off. Checked one guess: the diff's tints don't show in the file's own tab (the right pane is a view of that document); they don't. Asked Chris what was meant.
 - **Verified:** a test (restyling queries the styles only on a new generation or an edit, not for scrolling); the measurements above before and after; snapshots (the left side coloured after its parse; an insertion's band with smooth edges, zoomed); fmt, clippy, all tests (`--no-fail-fast`; `a_session_in_a_worktree` failed as before, D-277), the three verifiers (0 differing pixels).
 
+### D-300 · The diff's one scroll and joined gutters; a growing prompt (user)
+- **What (Chris):**
+  - "Let's have the AI chat composer expand as we type up to a maximum of 5 lines." The prompt's field is as tall as its text's rows (wrapped rows count), from two (D-272) to five; past five it scrolls inside, as before.
+  - "In the diff view the icons are way too small." The toolbar's arrows are now `arrowUp`/`arrowDown` (OxIDE's, filling their 16 px square; IntelliJ's `generalMoveUp`/`Down` drew a small arrow over a bar). The divider's » is a 16 px icon on a 20 px button (`revertChange.svg`, OxIDE's) instead of a 13 px glyph.
+  - "The highlighted area for insertions, deletions, modifications should go through the line number gutter too." `EditorView::set_line_backgrounds_in_gutter` draws the line tints across the gutter, under the numbers; the left pane's numbers (now in the divider) are tinted the same way.
+  - "Like in the JB diff view let's only have one scroll view, and when we get to an insertion or delete, we stop the smaller one until it's caught up." The panes now scroll as one:
+    - Wheel and trackpad scrolling over either pane goes to the tab (`EditorView::set_scroll_sink`), which moves a single position along an **aligned layout**: unchanged stretches as they are, and each change as long as its longer side (in each pane's rows, so folds count).
+    - At that position each pane shows its own row, so the shorter side of a change **stops** at its end until the longer one catches up.
+    - The panes are aligned at their middles. A pane moved another way (the right's scrollbar, keys, going to a change) sets the position from where it is.
+    - Only the right pane has a scrollbar (`set_track(false)` on the left).
+  - "With two adjoined views we should have the line gutters again the same edge." The left pane has no gutter of its own (`set_gutter(false)`); the divider draws its line numbers, right-aligned against the bands (in the left's number style), so the left's numbers and the right's gutter meet at the divider, as IntelliJ's. Moving the editor's gutter to its right side would have touched folds, markers, breakpoints and hit testing all through the editor; this gives the same look.
+- **Not done:** the left pane's folds can't be opened from a fold marker any more (it has none); its labelled rows still open with a click, in both panes.
+- **Verified:** tests (a diff with 20 lines inserted halfway: scrolling in steps moves both together, then the left waits about 20 steps while the right passes them, and they end 20 rows apart; the aligned layout's stops and its mapping back; a scroll sink taking a pane's scrolling, the track's room given to the text); snapshots (the left's numbers in the divider beside the right's, tints through both gutters, the bigger » and arrows; a long prompt wrapped to four rows in a field grown to fit); fmt, clippy, all tests (`--no-fail-fast`; `a_session_in_a_worktree` failed as before, D-277), the three verifiers (0 differing pixels).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
