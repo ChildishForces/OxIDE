@@ -33,6 +33,8 @@ pub(super) struct ChangesPane {
     pub accept: WidgetId,
     pub count: WidgetId,
     pub modes: WidgetId,
+    /// The modes' segmented control (D-302).
+    pub mode_control: WidgetId,
     pub summary: WidgetId,
     pub list: WidgetId,
     pub empty: WidgetId,
@@ -109,18 +111,36 @@ pub(super) fn changes_pane(
             })
         }),
     );
+    // Divided from what's under it by a hairline, as the chat's header
+    // (D-302).
+    tree.add_child(pane, oxide_ui::kit::widgets::Hairline(theme::SHELL));
+    // Whole Session | Last Turn, as Air's (D-302): a segmented control the
+    // pane's width, its fill sliding to the chosen one.
     let modes = tree.add_child(
         pane,
         Panel::new(Style {
             flex_shrink: 0.0,
+            size: oxide_ui::kit::taffy::Size {
+                width: Dimension::percent(1.0),
+                height: Dimension::auto(),
+            },
             padding: oxide_ui::kit::taffy::Rect {
                 left: pad(8.0),
                 right: pad(8.0),
-                top: pad(2.0),
+                top: pad(8.0),
                 bottom: pad(2.0),
             },
-            ..row_style(2.0)
+            ..Default::default()
         }),
+    );
+    let m = clicks.clone();
+    let mode_control = tree.add_child(
+        modes,
+        oxide_ui::kit::widgets::SegmentedControl::new(
+            vec!["Whole Session".into(), "Last Turn".into()],
+            0,
+        )
+        .on_change(move |_, k| m.borrow_mut().push(ChatClick::ChangesMode(k == 1))),
     );
     let summary = tree.add_child(
         pane,
@@ -185,6 +205,7 @@ pub(super) fn changes_pane(
         accept,
         count,
         modes,
+        mode_control,
         summary,
         list,
         empty,
@@ -239,25 +260,14 @@ pub(super) fn sync_changes(
             n => format!("{n} files"),
         });
     }
-    // Whole Session | Last Turn, the chosen one tinted.
-    for w in tree.children(p.modes).to_vec() {
-        tree.remove(w);
-    }
-    for (k, title) in ["Whole Session", "Last Turn"].into_iter().enumerate() {
-        let chosen = (k == 1) == last_turn;
-        let holder = tree.add_child(p.modes, Panel::new(Style::default()).rounded(4.0));
-        if chosen && let Some(h) = tree.get_mut_quiet::<Panel>(holder) {
-            h.background = Some(Color::hex(0x393b40));
-        }
-        let c = clicks.clone();
-        tree.add_child(
-            holder,
-            FlatButton::new(
-                None,
-                vec![(title.into(), if chosen { theme::UI_TEXT } else { MUTED })],
-                move || c.borrow_mut().push(ChatClick::ChangesMode(k == 1)),
-            ),
-        );
+    // Whole Session | Last Turn: the control follows the mode (its fill
+    // slides; D-302).
+    let _ = clicks;
+    if let Some(m) = tree.get_mut_quiet::<oxide_ui::kit::widgets::SegmentedControl>(p.mode_control)
+        && m.set_selected(usize::from(last_turn))
+    {
+        let f = tree.frame(p.mode_control);
+        tree.invalidate(f);
     }
     let (added, removed) = files.iter().fold((0, 0), |(a, r), (_, steps)| {
         let (x, y) = step_counts(steps);

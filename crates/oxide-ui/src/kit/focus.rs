@@ -32,7 +32,7 @@ pub fn set_instant(on: bool) {
     INSTANT.store(on, Ordering::Relaxed);
 }
 
-fn instant() -> bool {
+pub fn instant() -> bool {
     INSTANT.load(Ordering::Relaxed)
 }
 

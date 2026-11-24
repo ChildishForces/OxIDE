@@ -17,6 +17,7 @@ mod scroll;
 pub mod scrollbars;
 pub mod search_field;
 pub mod search_popup;
+pub mod segmented;
 pub mod shimmer;
 mod split;
 mod tabs;
@@ -43,6 +44,7 @@ pub use search_field::SearchField;
 pub use search_popup::{
     SearchEvent, SearchItem, SearchOutbox, SearchPopup, SearchScope, SearchSection,
 };
+pub use segmented::SegmentedControl;
 pub use shimmer::{Shimmer, ShimmerText};
 pub use split::{
     Axis, Side, SplitOptions, is_flex_visible, is_leading_visible, is_pane_visible, pane_size,
