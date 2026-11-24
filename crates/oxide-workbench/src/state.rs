@@ -125,6 +125,9 @@ pub struct Workspace {
     pub recent: Vec<PathBuf>,
     /// Bookmarked lines (D-251), (file, 0-based line).
     pub bookmarks: Vec<(PathBuf, usize)>,
+    /// The Branches popup's favorites, recent branches, options and
+    /// expansion (D-318).
+    pub branches: Value,
 }
 
 impl Workspace {
@@ -156,6 +159,7 @@ impl Workspace {
                 "path": p.to_string_lossy(),
                 "line": l,
             })).collect::<Vec<_>>(),
+            "branches": self.branches,
         })
     }
 
@@ -206,6 +210,7 @@ impl Workspace {
                 })
                 .unwrap_or_default(),
             debug: v["debug"].clone(),
+            branches: v["branches"].clone(),
             recent: v["recent"]
                 .as_array()
                 .map(|a| {
@@ -320,6 +325,7 @@ mod tests {
                 PathBuf::from("/p/app/src/main.rs"),
             ],
             bookmarks: vec![(PathBuf::from("/p/app/src/main.rs"), 41)],
+            branches: json!({ "recent": ["main"] }),
         };
         let v = ws.to_json(root);
         assert_eq!(Workspace::from_json(&v, root), Some(ws));

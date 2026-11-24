@@ -21,6 +21,7 @@ pub mod agents;
 mod analysis;
 mod background;
 mod branch_widget;
+mod branches;
 mod breadcrumbs;
 mod build;
 mod commit;
@@ -796,8 +797,10 @@ pub struct Workbench {
     /// `HEAD` line's commit, the commits) (D-156).
     annotate: std::collections::HashMap<WidgetId, PathBuf>,
     blames: std::collections::HashMap<PathBuf, (Vec<usize>, Vec<oxide_git::Commit>)>,
+    /// The Branches popup (D-318), when open, and what it remembers.
+    branches_popup: Option<branches::popup::BranchesPopup>,
+    branch_memory: branches::model::Memory,
     /// The branches popup and the new branch prompt (D-156).
-    branch_choices: status::Choices<git::BranchChoice>,
     branch_prompt: status::GoToLine,
     /// Open diffs (D-153), and the ones waiting for their old text: (path,
     /// the revision it's from, the title for the old side).
@@ -1540,7 +1543,8 @@ impl Workbench {
             log_asked: false,
             annotate: std::collections::HashMap::new(),
             blames: std::collections::HashMap::new(),
-            branch_choices: status::Choices::default(),
+            branches_popup: None,
+            branch_memory: Default::default(),
             branch_prompt: status::GoToLine::default(),
             diffs: Vec::new(),
             merges: Vec::new(),
@@ -6183,6 +6187,7 @@ impl Workbench {
             .filter(|(p, _)| p.is_file())
             .cloned()
             .collect();
+        ws.branches = self.branch_memory.to_json();
         // Where Find in Files' window was (ADR 0013).
         if let Some(f) = self.find_in_files.frame() {
             ws.windows = serde_json::json!({ "find_in_files": [f.x, f.y, f.w, f.h] });
@@ -6225,6 +6230,7 @@ impl Workbench {
         self.fold_memory = ws.folds.clone().into_iter().collect();
         self.recent_files = ws.recent.clone();
         self.bookmarks = ws.bookmarks.clone();
+        self.branch_memory = branches::model::Memory::from_json(&ws.branches);
         self.load_run_configs(&ws.run);
         // Breakpoints and watches (D-180).
         self.debug
@@ -7595,26 +7601,6 @@ impl Workbench {
             }
         }
         // The branches popup and new branch prompt.
-        if let Some(choice) = self.branch_choices.chosen(tree) {
-            match choice {
-                git::BranchChoice::New => {
-                    let f = tree.frame(self.status_right);
-                    let anchor = oxide_render::Rect::new(f.x + f.w - 280.0, f.y - 90.0, 0.0, 0.0);
-                    self.branch_prompt
-                        .show_titled(tree, anchor, "New Branch", "Name");
-                }
-                git::BranchChoice::Local(b) => {
-                    self.git.run(&format!("Checkout {b}"), move |root| {
-                        oxide_git::cli::checkout(root, &b, false)
-                    })
-                }
-                git::BranchChoice::Remote(b) => {
-                    self.git.run(&format!("Checkout {b}"), move |root| {
-                        oxide_git::cli::checkout(root, &b, true)
-                    })
-                }
-            }
-        }
         if let Some(name) = self.branch_prompt.take_text(tree) {
             let name = name.trim().to_string();
             if !name.is_empty() {
@@ -8074,25 +8060,102 @@ impl Workbench {
     /// The branches popup (D-156): New Branch…, then local and remote
     /// branches; choosing one switches to it.
     fn show_branches(&mut self, tree: &mut WidgetTree, anchor: oxide_render::Rect) {
-        let b = self.git.branches.clone();
-        let mut rows: Vec<(String, git::BranchChoice)> =
-            vec![("New Branch…".into(), git::BranchChoice::New)];
-        let mut selected = None;
-        for l in &b.local {
-            if b.current.as_deref() == Some(l.as_str()) {
-                selected = Some(rows.len());
-                rows.push((
-                    format!("{l}  (current)"),
-                    git::BranchChoice::Local(l.clone()),
-                ));
-            } else {
-                rows.push((l.clone(), git::BranchChoice::Local(l.clone())));
+        // OpenIDEA's popup (D-318): a click while it's open closes it.
+        if let Some(mut p) = self.branches_popup.take()
+            && p.is_open(tree)
+        {
+            p.close(tree);
+            return;
+        }
+        self.branches_popup = Some(branches::popup::BranchesPopup::open(
+            tree,
+            anchor,
+            &self.branch_memory,
+        ));
+    }
+
+    /// The Branches popup each frame (D-318): what it asks, done.
+    fn run_branches_popup(&mut self, tree: &mut WidgetTree) {
+        let open = self
+            .branches_popup
+            .as_ref()
+            .is_some_and(|p| p.is_open(tree));
+        if tree
+            .get_mut_quiet::<branch_widget::BranchWidget>(self.branch_widget)
+            .is_some_and(|w| w.set_open(open))
+        {
+            let f = tree.frame(self.branch_widget);
+            tree.invalidate(f);
+        }
+        let Some(p) = self.branches_popup.as_mut() else {
+            return;
+        };
+        if !open {
+            self.branches_popup = None;
+            return;
+        }
+        let conflicts = self
+            .git
+            .status
+            .values()
+            .any(|k| *k == oxide_git::StatusKind::Conflicted);
+        let branches = self.git.branches.clone();
+        let outcomes = p.sync(tree, &branches, &mut self.branch_memory, conflicts);
+        for o in outcomes {
+            self.branch_outcome(tree, o);
+        }
+    }
+
+    fn branch_outcome(&mut self, tree: &mut WidgetTree, o: branches::popup::Outcome) {
+        use branches::model::{Act, Op};
+        use branches::popup::Outcome;
+        match o {
+            Outcome::Remember => {}
+            Outcome::Fetch => {
+                self.perform_action_without_cx(tree, &GIT_FETCH);
             }
+            Outcome::Run(act) => match act {
+                Act::UpdateProject => {
+                    self.perform_action_without_cx(tree, &GIT_PULL);
+                }
+                Act::Commit => {
+                    self.perform_action_without_cx(tree, &GIT_COMMIT);
+                }
+                Act::Push => {
+                    self.perform_action_without_cx(tree, &GIT_PUSH);
+                }
+                Act::ResolveConflicts => {
+                    self.perform_action_without_cx(tree, &GIT_RESOLVE);
+                }
+                Act::NewBranch => {
+                    let f = tree.frame(self.status_right);
+                    let anchor = oxide_render::Rect::new(f.x + f.w - 280.0, f.y - 90.0, 0.0, 0.0);
+                    self.branch_prompt
+                        .show_titled(tree, anchor, "New Branch", "Name");
+                }
+                other => {
+                    self.notice = Some(format!("{other:?}: not yet"));
+                }
+            },
+            Outcome::Op(op) => match op {
+                Op::Checkout { name, remote, .. } => {
+                    if let Some(c) = self.git.branches.current.clone() {
+                        self.branch_memory.push_recent(&c);
+                    }
+                    self.branch_memory.push_recent(&name);
+                    self.git.run(&format!("Checkout {name}"), move |root| {
+                        oxide_git::cli::checkout(root, &name, remote)
+                    });
+                }
+                Op::Favorite { name } => {
+                    let b = self.git.branches.clone();
+                    self.branch_memory.toggle_favorite(&name, &b);
+                }
+                other => {
+                    self.notice = Some(format!("{other:?}: not yet"));
+                }
+            },
         }
-        for r in &b.remote {
-            rows.push((r.clone(), git::BranchChoice::Remote(r.clone())));
-        }
-        self.branch_choices.show(tree, anchor, rows, selected);
     }
 
     /// Status colours on the Project tree's names and the editor tabs.
@@ -9115,6 +9178,7 @@ impl WindowDelegate for Workbench {
         step.done("run_debug");
         self.run_title_widget(tree);
         self.run_branch_widget(tree);
+        self.run_branches_popup(tree);
         step.done("run_title_widget");
         self.run_crumbs(tree);
         step.done("run_crumbs");

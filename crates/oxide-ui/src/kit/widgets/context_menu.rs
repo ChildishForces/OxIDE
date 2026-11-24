@@ -56,6 +56,8 @@ pub struct MenuRow {
     pub id: usize,
     /// Rows of its submenu, if it has one (then it has no `id` of its own).
     pub submenu: Vec<MenuEntry>,
+    /// Destructive (Delete): its title red (D-317).
+    pub danger: bool,
 }
 
 impl MenuRow {
@@ -80,6 +82,12 @@ impl MenuRow {
 
     pub fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
+        self
+    }
+
+    /// Destructive: its title red (OpenIDEA's `--danger`, D-317).
+    pub fn danger(mut self) -> Self {
+        self.danger = true;
         self
     }
 
@@ -287,7 +295,9 @@ impl ContextMenu {
             .iter()
             .map(|e| match e {
                 MenuEntry::Item(r) => {
-                    let color = if r.enabled {
+                    let color = if r.enabled && r.danger {
+                        oxide_render::Color::hex(0xf57e84)
+                    } else if r.enabled {
                         theme::UI_TEXT
                     } else {
                         theme::TEXT_MUTED

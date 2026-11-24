@@ -22,14 +22,6 @@ use oxide_render::Color;
 use oxide_ui::Waker;
 use oxide_ui::kit::WidgetId;
 
-/// A choice in the branches popup (D-156).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum BranchChoice {
-    New,
-    Local(String),
-    Remote(String),
-}
-
 /// A blame label: the commit's date and its author's first name, as
 /// IntelliJ's annotations.
 pub fn blame_label(c: &oxide_git::Commit) -> String {

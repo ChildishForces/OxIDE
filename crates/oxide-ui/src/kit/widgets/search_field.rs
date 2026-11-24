@@ -29,6 +29,17 @@ const HOVER: Color = Color::rgba(1.0, 1.0, 1.0, 0.1);
 pub type ToggleCallback = Box<dyn FnMut(&mut EventCx, usize, bool)>;
 /// Called when the leading icon is pressed (with its rect, for a popup).
 pub type LeadingCallback = Box<dyn FnMut(&mut EventCx, Rect)>;
+/// Whether an action goes to the field's owner instead (see
+/// [`SearchField::pass_through`]).
+pub type PassThrough = Box<dyn Fn(&crate::kit::Action, Caret) -> bool>;
+
+/// Where the caret is, for an owner deciding about a key (D-317).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Caret {
+    pub at_start: bool,
+    pub at_end: bool,
+    pub selection: bool,
+}
 
 /// The parts that take a click.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -58,6 +69,9 @@ pub struct SearchField {
     blink_epoch: Instant,
     caret_rect: Option<Rect>,
     bounds: Rect,
+    /// No frame or background (a popup's search row, D-317).
+    bare: bool,
+    pass: Option<PassThrough>,
 }
 
 impl SearchField {
@@ -78,7 +92,27 @@ impl SearchField {
             blink_epoch: Instant::now(),
             caret_rect: None,
             bounds: Rect::default(),
+            bare: false,
+            pass: None,
         }
+    }
+
+    /// Without a frame or background: the search row of a popup that
+    /// draws its own (OpenIDEA's bare field, D-317).
+    pub fn bare(mut self) -> Self {
+        self.bare = true;
+        self
+    }
+
+    /// Actions `f` claims (given where the caret is) go to the field's
+    /// owner, up the tree, instead of the field: → at the text's end
+    /// opening what's selected in a list under it, say (D-317).
+    pub fn pass_through(
+        mut self,
+        f: impl Fn(&crate::kit::Action, Caret) -> bool + 'static,
+    ) -> Self {
+        self.pass = Some(Box::new(f));
+        self
     }
 
     /// The icon at the start (e.g. search history), pressed with `f`.
@@ -218,8 +252,11 @@ impl Widget for SearchField {
         self.bounds = b;
         let s = cx.scale;
         let focused = cx.is_focused() && cx.is_window_focused();
-        cx.scene.quad(Quad::fill(b, theme::POPUP).rounded(4.0));
-        if self.error {
+        if !self.bare {
+            cx.scene.quad(Quad::fill(b, theme::POPUP).rounded(4.0));
+        }
+        if self.bare {
+        } else if self.error {
             // No match: red, focused or not.
             cx.scene.quad(
                 Quad::fill(b, Color::TRANSPARENT)
@@ -413,6 +450,17 @@ impl Widget for SearchField {
     }
 
     fn perform(&mut self, cx: &mut EventCx, action: &crate::kit::Action) -> bool {
+        if let Some(f) = &self.pass {
+            let i = &self.input;
+            let caret = Caret {
+                at_start: i.caret == 0,
+                at_end: i.caret == i.text.len(),
+                selection: i.selection().is_some(),
+            };
+            if f(action, caret) {
+                return false;
+            }
+        }
         let result = self.input.perform(action);
         if result == InputResult::Ignored {
             return false;

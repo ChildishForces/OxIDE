@@ -97,6 +97,12 @@ impl BranchWidget {
         true
     }
 
+    /// The Branches popup opened or closed (it looks hovered while
+    /// open); true if that changed.
+    pub fn set_open(&mut self, open: bool) -> bool {
+        std::mem::replace(&mut self.open, open) != open
+    }
+
     fn markers_w(s: &Shown) -> f32 {
         let n = u32::from(s.behind > 0) + u32::from(s.ahead > 0);
         match n {

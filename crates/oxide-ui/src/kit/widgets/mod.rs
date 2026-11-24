@@ -40,7 +40,7 @@ pub use popup::{OnAccept, POPUP_ROW, Popup, PopupItem, PopupList, draw_framed_po
 pub use popup_button::PopUpButton;
 pub use scroll::{Document, ScrollView, scroll_view};
 pub use scrollbars::Scrollbars;
-pub use search_field::SearchField;
+pub use search_field::{Caret, SearchField};
 pub use search_popup::{
     SearchEvent, SearchItem, SearchOutbox, SearchPopup, SearchScope, SearchSection,
 };
