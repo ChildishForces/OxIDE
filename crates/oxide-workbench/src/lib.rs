@@ -1729,6 +1729,8 @@ impl Workbench {
     /// The Settings dialog (D-161): Apply and OK adopt its draft (saved),
     /// Edit settings.toml opens the file.
     fn run_settings_dialog(&mut self, tree: &mut WidgetTree) {
+        // The Settings window (D-324): its page built and synced in its
+        // own tree.
         let (outcome, page) = self.settings_dialog.poll(tree);
         match page {
             Some(settings_dialog::PageEvent::ShowKeymap(parent)) => {
@@ -1737,8 +1739,10 @@ impl Workbench {
             Some(settings_dialog::PageEvent::HideKeymap) => self.keymap_page = None,
             None => {}
         }
-        if let Some(p) = &mut self.keymap_page {
-            p.sync(tree);
+        if let Some(p) = &mut self.keymap_page
+            && let Some(t) = self.settings_dialog.tree(tree)
+        {
+            p.sync(t);
         }
         let Some(outcome) = outcome else { return };
         use settings_dialog::Outcome;
@@ -1758,6 +1762,9 @@ impl Workbench {
         }
         self.keymap_page = None;
         self.settings_dialog.close(tree);
+        if self.persist {
+            self.save_state(tree);
+        }
         self.focus_editor(tree);
         if outcome == Outcome::EditFile
             && let Some(file) = self.settings.file().map(Path::to_path_buf)
@@ -1777,7 +1784,10 @@ impl Workbench {
         else {
             return;
         };
-        self.keymap_page = Some(keymap_page::KeymapPage::build(tree, parent, data, draft));
+        let Some(t) = self.settings_dialog.tree(tree) else {
+            return;
+        };
+        self.keymap_page = Some(keymap_page::KeymapPage::build(t, parent, data, draft));
     }
 
     /// Apply the settings in effect to everything that reads them.
@@ -5220,6 +5230,7 @@ impl Workbench {
                     page,
                     a.default_enabled,
                 )
+                .section("Agents")
             })
             .collect();
         defs.push(settings::SettingDef {
@@ -5230,13 +5241,17 @@ impl Workbench {
                 page,
                 true,
             )
+            .section("Behaviour")
         });
-        defs.push(settings::SettingDef::text(
-            "agents.custom.name",
-            "Custom agent's name",
-            page,
-            "Custom agent",
-        ));
+        defs.push(
+            settings::SettingDef::text(
+                "agents.custom.name",
+                "Custom agent's name",
+                page,
+                "Custom agent",
+            )
+            .section("Custom Agent"),
+        );
         defs.push(settings::SettingDef {
             help: "Any agent that speaks ACP, with its arguments (quotes group words).",
             ..settings::SettingDef::text(
@@ -5245,6 +5260,7 @@ impl Workbench {
                 page,
                 "",
             )
+            .section("Custom Agent")
         });
         self.settings.declare(defs);
         let panel = std::mem::take(&mut self.agents);
@@ -6247,10 +6263,22 @@ impl Workbench {
             .cloned()
             .collect();
         ws.branches = self.branch_memory.to_json();
-        // Where Find in Files' window was (ADR 0013).
+        // Where Find in Files' and Settings' windows were (ADR 0013,
+        // D-324), each its own key.
+        let mut windows = serde_json::Map::new();
         if let Some(f) = self.find_in_files.frame() {
-            ws.windows = serde_json::json!({ "find_in_files": [f.x, f.y, f.w, f.h] });
+            windows.insert(
+                "find_in_files".into(),
+                serde_json::json!([f.x, f.y, f.w, f.h]),
+            );
         }
+        if let Some(f) = self.settings_dialog.frame {
+            windows.insert("settings".into(), serde_json::json!([f.x, f.y, f.w, f.h]));
+        }
+        if let Some(w) = self.settings_dialog.sidebar {
+            windows.insert("settings_sidebar".into(), serde_json::json!(w));
+        }
+        ws.windows = serde_json::Value::Object(windows);
         ws
     }
 
@@ -6276,16 +6304,20 @@ impl Workbench {
             return;
         };
         self.settings.set_project_values(ws.settings.clone());
-        let frame = ws.windows["find_in_files"].as_array().and_then(|a| {
-            let n: Vec<f32> = a
-                .iter()
-                .filter_map(|v| v.as_f64())
-                .map(|v| v as f32)
-                .collect();
-            (n.len() == 4 && n[2] > 0.0 && n[3] > 0.0)
-                .then(|| oxide_render::Rect::new(n[0], n[1], n[2], n[3]))
-        });
-        self.find_in_files.set_frame(frame);
+        let frame = |key: &str| {
+            ws.windows[key].as_array().and_then(|a| {
+                let n: Vec<f32> = a
+                    .iter()
+                    .filter_map(|v| v.as_f64())
+                    .map(|v| v as f32)
+                    .collect();
+                (n.len() == 4 && n[2] > 0.0 && n[3] > 0.0)
+                    .then(|| oxide_render::Rect::new(n[0], n[1], n[2], n[3]))
+            })
+        };
+        self.find_in_files.set_frame(frame("find_in_files"));
+        self.settings_dialog.frame = frame("settings");
+        self.settings_dialog.sidebar = ws.windows["settings_sidebar"].as_f64().map(|v| v as f32);
         self.fold_memory = ws.folds.clone().into_iter().collect();
         self.recent_files = ws.recent.clone();
         self.bookmarks = ws.bookmarks.clone();

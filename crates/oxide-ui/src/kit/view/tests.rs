@@ -298,3 +298,43 @@ fn lists_grow_and_shrink_and_boxed_views_swap_widgets() {
     // Layout and paint stay consistent after the structural changes.
     h.paint();
 }
+
+/// A count shown in a label, its state handed out.
+#[derive(Clone, PartialEq)]
+struct Shown(std::rc::Rc<std::cell::Cell<Option<State<u32>>>>);
+
+impl Component for Shown {
+    fn body(&self, cx: &mut ViewCx) -> impl View {
+        let n = cx.state(|| 0u32);
+        self.0.set(Some(n));
+        label(format!("n = {}", n.get()))
+    }
+}
+
+/// A view in another tree (a secondary window's) is left alone by this
+/// tree's flush and re-renders in its own (D-324): before, the first
+/// flush took it and dropped it, or rendered it into the wrong tree.
+#[test]
+fn views_rerender_in_their_own_tree() {
+    let state: std::rc::Rc<std::cell::Cell<Option<State<u32>>>> = Default::default();
+    let mut main = WidgetTree::new();
+    let r = main.add(Panel::new(taffy::Style::default()));
+    main.set_root(r);
+    let mut other = WidgetTree::new();
+    let r2 = other.add(Panel::new(taffy::Style::default()));
+    other.set_root(r2);
+    hosting(&mut other, r2, Shown(state.clone()));
+    let n = state.get().unwrap();
+    n.set(1);
+    assert_eq!(flush(&mut main), 0, "not this tree's");
+    assert_eq!(flush(&mut other), 1, "still dirty for its own");
+    let mut labels = Vec::new();
+    let mut stack = vec![r2];
+    while let Some(id) = stack.pop() {
+        if let Some(l) = other.get_mut_quiet::<Label>(id) {
+            labels.push(l.text().to_string());
+        }
+        stack.extend(other.children(id).iter().copied());
+    }
+    assert_eq!(labels, ["n = 1"]);
+}

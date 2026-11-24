@@ -25,7 +25,7 @@ use std::time::Instant;
 
 pub use action::{Action, ActionInfo, ActionRegistry, Keymap, Keystroke, actions};
 pub use menu::{Menu, MenuBar, MenuItem, MenuRole, SystemItem};
-pub use secondary::{SecondaryWindow, WinId, WindowFrame, WindowRequest, WindowSpec};
+pub use secondary::{SecondaryWindow, WinId, WindowFrame, WindowRequest, WindowSpec, WindowStyle};
 pub use taffy;
 pub use tree::WidgetTree;
 pub use window::{KitWindow, WindowDelegate};

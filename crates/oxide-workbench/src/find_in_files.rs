@@ -838,6 +838,7 @@ impl FindInFiles {
                 title: title.into(),
                 frame,
                 min_size: min,
+                style: Default::default(),
             },
             WindowFrame::new(0.0, min),
         );

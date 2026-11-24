@@ -37,6 +37,9 @@ struct Comp {
     /// Slots read during the last render (to unsubscribe before the next).
     reads: Vec<Key>,
     dirty: bool,
+    /// The tree it was built in ([`WidgetTree::uid`]): only that tree's
+    /// flush renders it again (a secondary window's views; D-324).
+    tree: u64,
 }
 
 #[derive(Default)]
@@ -96,7 +99,7 @@ impl Store {
     }
 }
 
-pub(super) fn new_component(depth: u32) -> ComponentId {
+pub(super) fn new_component(depth: u32, tree: u64) -> ComponentId {
     STORE.with_borrow_mut(|s| {
         let index = s.free_comps.pop().unwrap_or_else(|| {
             s.comps.push(Comp {
@@ -107,6 +110,7 @@ pub(super) fn new_component(depth: u32) -> ComponentId {
                 hooks: Vec::new(),
                 reads: Vec::new(),
                 dirty: false,
+                tree: 0,
             });
             s.comps.len() as u32 - 1
         });
@@ -114,6 +118,7 @@ pub(super) fn new_component(depth: u32) -> ComponentId {
         c.generation = c.generation.wrapping_add(1);
         c.live = true;
         c.depth = depth;
+        c.tree = tree;
         c.dirty = false;
         c.hooks.clear();
         c.reads.clear();
@@ -189,12 +194,17 @@ pub(super) fn depth(id: ComponentId) -> u32 {
     STORE.with_borrow_mut(|s| s.comp(id).map_or(0, |c| c.depth))
 }
 
-/// Dirty components, outermost first.
-pub(super) fn take_dirty() -> Vec<ComponentId> {
+/// Tree `tree`'s dirty components, outermost first; other trees' stay
+/// dirty for theirs (D-324).
+pub(super) fn take_dirty(tree: u64) -> Vec<ComponentId> {
     STORE.with_borrow_mut(|s| {
-        let mut d = std::mem::take(&mut s.dirty);
-        d.sort_by_key(|&id| s.comp(id).map_or(u32::MAX, |c| c.depth));
-        d
+        let all = std::mem::take(&mut s.dirty);
+        let (mut mine, others): (Vec<_>, Vec<_>) = all
+            .into_iter()
+            .partition(|&id| s.comp(id).is_none_or(|c| c.tree == tree));
+        s.dirty = others;
+        mine.sort_by_key(|&id| s.comp(id).map_or(u32::MAX, |c| c.depth));
+        mine
     })
 }
 

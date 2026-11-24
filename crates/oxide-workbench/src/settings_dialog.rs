@@ -1,28 +1,38 @@
-//! The Settings dialog (ADR 0008, D-161), IntelliJ's (⌘,): a search field
-//! and the tree of pages on the left, the page on the right, Cancel /
-//! Apply / OK below. Pages are generated from the settings' declarations
-//! (declarative views, ADR 0003): a checkbox, a field or a row of choices
-//! per setting, its help under it, and "For this project only" where a
-//! project may override it. The Keymap page is its own (`keymap_page`).
+//! The Settings window (ADR 0008, D-161; a window as OpenIDEA's since
+//! D-324, ⌘,): a titled window of its own (the system's traffic lights,
+//! zoom off), its 40 px header the title; the search and the tree of pages
+//! on the left of a split; on the right the page's header (breadcrumb,
+//! Reset, the "Global | This project" scope, Back and Forward) over the
+//! page; Cancel / Apply / OK below. Pages are generated from the settings'
+//! declarations (declarative views, ADR 0003): sections as titled
+//! separators, a checkbox or a label and its control per setting, its help
+//! under it. A group without settings of its own is OpenIDEA's group page:
+//! a description and links. The Keymap page is its own (`keymap_page`).
 //!
 //! Edits go to a draft copy; Apply and OK hand it back (saved to
-//! `settings.toml` and the project's state), Cancel drops it.
+//! `settings.toml` and the project's state), Cancel, Escape, ⌘W or the
+//! window's close button drop it. The IDE stays usable meanwhile.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
+use std::ops::Range;
 use std::rc::Rc;
 
-use oxide_render::{Color, Quad, Rect, ShapedLine};
+use oxide_render::{Color, Quad, Rect, SpanStyle};
 use oxide_ui::kit::taffy::{
     AlignItems, Dimension, FlexDirection, JustifyContent, LengthPercentage, LengthPercentageAuto,
     Style,
 };
 use oxide_ui::kit::view::{
-    self, AnyView, Component, Hosted, State, ViewCx, ViewExt, label, picker, text_field, toggle,
+    self, AnyView, Component, Hosted, State, ViewCx, ViewExt, embed, label, picker, text_field,
+    toggle,
 };
-use oxide_ui::kit::widgets::{Button, Label, Panel, Popup, TextField, scroll_view, ui_style};
+use oxide_ui::kit::widgets::{
+    Axis, Button, Label, Panel, SearchField, Side, SplitOptions, scroll_view, split, ui_style,
+};
 use oxide_ui::kit::{
-    AccessCx, Action, DrawCx, Event, EventCx, OverlayOptions, Placement, Widget, WidgetId,
-    WidgetTree, actions,
+    AccessCx, Action, DrawCx, Event, EventCx, Widget, WidgetId, WidgetTree, WinId, WindowSpec,
+    WindowStyle, actions,
 };
 use oxide_ui::theme;
 use serde_json::Value;
@@ -32,7 +42,39 @@ use crate::settings::{Kind, Scope, SettingDef, Settings};
 /// The page that isn't generated from declarations.
 pub const KEYMAP_PAGE: &str = "Keymap";
 
-/// The dialog's edits, shared by its pages.
+/// The window's size (OpenIDEA's), its smallest, and its sidebar's share.
+const SIZE: (f32, f32) = (980.0, 720.0);
+const MIN_SIZE: (f32, f32) = (900.0, 700.0);
+const SIDEBAR: f32 = 0.225;
+
+// OpenIDEA's dark tokens.
+const BG: Color = Color::hex(0x191a1c);
+const BORDER: Color = Color::hex(0x26282c);
+const FRAME: Color = Color::hex(0x40434a);
+const STRONG: Color = Color::hex(0xdfe1e5);
+const TEXT: Color = Color::hex(0xd1d3d9);
+const MUTED: Color = Color::hex(0x8c8f95);
+const SUBTLE: Color = Color::hex(0x73767c);
+const ACCENT: Color = Color::hex(0x3871e1);
+const SELECTED: Color = Color::hex(0x2a4371);
+const HOVER: Color = Color::rgba(1.0, 1.0, 1.0, 0x10 as f32 / 255.0);
+const LINK: Color = Color::hex(0x71a1fe);
+const LINK_HOVER: Color = Color::hex(0x92b7ff);
+const ERROR: Color = Color::hex(0xf57e84);
+/// A search match: the warning colour, faint (OpenIDEA's `<mark>` and
+/// matched rows).
+const MARK: Color = Color::rgba(213.0 / 255.0, 150.0 / 255.0, 55.0 / 255.0, 0.28);
+const MATCHED_ROW: Color = Color::rgba(213.0 / 255.0, 150.0 / 255.0, 55.0 / 255.0, 0.08);
+
+fn title_bar_h() -> f32 {
+    if theme::compact() { 32.0 } else { 40.0 }
+}
+
+fn tree_row_h() -> f32 {
+    if theme::compact() { 22.0 } else { 24.0 }
+}
+
+/// The window's edits, shared by its pages.
 #[derive(Clone)]
 pub struct Draft(pub Rc<RefCell<Settings>>);
 
@@ -42,14 +84,244 @@ impl PartialEq for Draft {
     }
 }
 
-/// How the dialog ended (or was asked to apply).
+/// How the window ended (or was asked to apply).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
     Ok,
     Apply,
     Cancel,
-    /// Open `settings.toml` in an editor (the dialog closes, applying).
+    /// Open `settings.toml` in an editor (the window closes, applying).
     EditFile,
+}
+
+// ── The pages: tree, search, groups (pure) ──────────────────────────────
+
+/// Every page's path, in OpenIDEA's order of the top groups (the Keymap
+/// among them), each group before what's under it.
+fn page_paths(defs: &[SettingDef]) -> Vec<String> {
+    const ORDER: [&str; 6] = [
+        "Appearance & Behavior",
+        "Keymap",
+        "Editor",
+        "Version Control",
+        "Languages & Frameworks",
+        "Tools",
+    ];
+    let mut paths: Vec<String> = vec![KEYMAP_PAGE.to_string()];
+    for d in defs {
+        let parts: Vec<&str> = d.page.split('/').collect();
+        for n in 1..=parts.len() {
+            let p = parts[..n].join("/");
+            if !paths.contains(&p) {
+                paths.push(p);
+            }
+        }
+    }
+    let top = |p: &str| {
+        let first = p.split('/').next().unwrap_or("");
+        ORDER
+            .iter()
+            .position(|o| *o == first)
+            .unwrap_or(ORDER.len())
+    };
+    paths.sort_by(|a, b| top(a).cmp(&top(b)).then(a.cmp(b)));
+    paths
+}
+
+fn parent_of(path: &str) -> Option<&str> {
+    path.rsplit_once('/').map(|(p, _)| p)
+}
+
+fn has_children(paths: &[String], path: &str) -> bool {
+    let under = format!("{path}/");
+    paths.iter().any(|p| p.starts_with(&under))
+}
+
+/// A row of the tree.
+#[derive(Clone, Debug, PartialEq)]
+struct TreeRow {
+    path: String,
+    label: String,
+    depth: usize,
+    children: bool,
+    open: bool,
+    /// The label's matched bytes (a search).
+    lit: Vec<Range<usize>>,
+    /// The search finds the page itself (not just something under it).
+    found: bool,
+}
+
+/// The search's terms: lower-cased words (OpenIDEA's: every one must be
+/// found).
+fn terms(query: &str) -> Vec<String> {
+    query.split_whitespace().map(str::to_lowercase).collect()
+}
+
+/// What a page is found by: its path, its settings' titles, help and
+/// sections.
+fn page_text(defs: &[SettingDef], path: &str) -> String {
+    let mut t = path.replace('/', " ").to_lowercase();
+    if path == KEYMAP_PAGE {
+        t.push_str(" shortcuts keys keystrokes");
+    }
+    for d in defs.iter().filter(|d| d.page == path) {
+        for s in [d.title, d.help, d.section] {
+            t.push(' ');
+            t.push_str(&s.to_lowercase());
+        }
+    }
+    t
+}
+
+fn page_matches(defs: &[SettingDef], path: &str, terms: &[String]) -> bool {
+    let t = page_text(defs, path);
+    terms.iter().all(|w| t.contains(w.as_str()))
+}
+
+/// Where `terms` are found in `label` (bytes, merged), for lighting.
+fn lit(label: &str, terms: &[String]) -> Vec<Range<usize>> {
+    let lower = label.to_lowercase();
+    // Lower-casing kept the length (else nothing is lit).
+    if lower.len() != label.len() {
+        return Vec::new();
+    }
+    let mut out: Vec<Range<usize>> = Vec::new();
+    for t in terms.iter().filter(|t| !t.is_empty()) {
+        let mut from = 0;
+        while let Some(i) = lower[from..].find(t.as_str()) {
+            out.push(from + i..from + i + t.len());
+            from += i + t.len();
+        }
+    }
+    out.sort_by_key(|r| r.start);
+    let mut merged: Vec<Range<usize>> = Vec::new();
+    for r in out {
+        match merged.last_mut() {
+            Some(m) if r.start <= m.end => m.end = m.end.max(r.end),
+            _ => merged.push(r),
+        }
+    }
+    merged
+}
+
+/// The tree's rows: without a search, the open groups' children shown;
+/// with one, only the pages it finds and their groups, all open.
+fn tree_rows(
+    paths: &[String],
+    defs: &[SettingDef],
+    expanded: &HashSet<String>,
+    terms: &[String],
+) -> Vec<TreeRow> {
+    let searching = !terms.is_empty();
+    let found: HashSet<&str> = if searching {
+        let mut keep = HashSet::new();
+        for p in paths.iter().filter(|p| page_matches(defs, p, terms)) {
+            let mut cur: Option<&str> = Some(p);
+            while let Some(c) = cur {
+                keep.insert(c);
+                cur = parent_of(c);
+            }
+        }
+        keep
+    } else {
+        HashSet::new()
+    };
+    let mut out = Vec::new();
+    for p in paths {
+        if searching && !found.contains(p.as_str()) {
+            continue;
+        }
+        // Shown while every group above it is open.
+        let mut shown = true;
+        let mut cur = parent_of(p);
+        while let Some(c) = cur {
+            if !searching && !expanded.contains(c) {
+                shown = false;
+                break;
+            }
+            cur = parent_of(c);
+        }
+        if !shown {
+            continue;
+        }
+        let label = p.rsplit('/').next().unwrap_or("").to_string();
+        let children = has_children(paths, p);
+        out.push(TreeRow {
+            found: searching && page_matches(defs, p, terms),
+            lit: lit(&label, terms),
+            label,
+            depth: p.matches('/').count(),
+            children,
+            open: children && (searching || expanded.contains(p)),
+            path: p.clone(),
+        });
+    }
+    out
+}
+
+/// The page to show for a new search (OpenIDEA's): one titled as the
+/// query, else one whose title starts with it, else the current one if it
+/// still matches, else the first found.
+fn best_page(rows: &[TreeRow], query: &str, current: &str) -> Option<String> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return None;
+    }
+    let by = |f: &dyn Fn(&str) -> bool| {
+        rows.iter()
+            .find(|r| f(&r.label.to_lowercase()))
+            .map(|r| r.path.clone())
+    };
+    by(&|l| l == q)
+        .or_else(|| by(&|l| l.starts_with(&q)))
+        .or_else(|| {
+            rows.iter()
+                .any(|r| r.found && r.path == current)
+                .then(|| current.to_string())
+        })
+        .or_else(|| rows.iter().find(|r| r.found).map(|r| r.path.clone()))
+}
+
+/// A group's description (OpenIDEA's, worded for OxIDE's pages).
+fn group_description(path: &str) -> &'static str {
+    match path {
+        "Appearance & Behavior" => "Customize IDE appearance and behavior.",
+        "Editor" => {
+            "Configure code editing: fonts, minimap, sticky lines, inlay hints and code style."
+        }
+        "Version Control" => {
+            "Configure the settings related to version control used in your project"
+        }
+        "Languages & Frameworks" => "Configure language servers, debuggers and build tool support.",
+        "Tools" => "Configure coding agents and other integrations.",
+        _ => "",
+    }
+}
+
+/// The settings on `path`, in sections (untitled first, then in the order
+/// they're declared).
+fn sections(defs: &[SettingDef], path: &str) -> Vec<(&'static str, Vec<SettingDef>)> {
+    let mut out: Vec<(&'static str, Vec<SettingDef>)> = Vec::new();
+    for d in defs.iter().filter(|d| d.page == path) {
+        match out.iter_mut().find(|(s, _)| *s == d.section) {
+            Some((_, v)) => v.push(d.clone()),
+            None => out.push((d.section, vec![d.clone()])),
+        }
+    }
+    out.sort_by_key(|(s, _)| !s.is_empty());
+    out
+}
+
+/// A label column wide enough for the section's labels (OpenIDEA's grid
+/// column, `fit-content(45%)`), from their length at 13 px.
+fn label_width(defs: &[SettingDef]) -> f32 {
+    let longest = defs
+        .iter()
+        .filter(|d| d.kind != Kind::Bool)
+        .map(|d| d.title.chars().count() + 1)
+        .max()
+        .unwrap_or(0);
+    (longest as f32 * 7.2 + 6.0).clamp(60.0, 300.0)
 }
 
 // ── Rows (declarative) ──────────────────────────────────────────────────
@@ -59,7 +331,10 @@ pub enum Outcome {
 struct Row {
     draft: Draft,
     def: SettingDef,
-    has_project: bool,
+    scope: Scope,
+    label_w: f32,
+    /// Found by the search: tinted.
+    matched: bool,
 }
 
 fn as_text(v: &Value) -> String {
@@ -70,146 +345,427 @@ fn as_text(v: &Value) -> String {
     }
 }
 
+/// `key`'s value as edited in `scope`: the project's, else what it
+/// inherits; the global value, else the default.
+fn value_in(s: &Settings, key: &str, scope: Scope) -> Value {
+    match scope {
+        Scope::Project => s.get_in(key, Scope::Project).unwrap_or_else(|| {
+            s.get_in(key, Scope::Global)
+                .unwrap_or_else(|| s.def(key).map_or(Value::Null, |d| d.default.clone()))
+        }),
+        Scope::Global => s
+            .get_in(key, Scope::Global)
+            .unwrap_or_else(|| s.def(key).map_or(Value::Null, |d| d.default.clone())),
+    }
+}
+
 impl Component for Row {
     fn body(&self, cx: &mut ViewCx) -> impl view::View {
         let d = &self.def;
-        let (current, overridden) = {
-            let s = self.draft.0.borrow();
-            (s.get(d.key), s.get_in(d.key, Scope::Project).is_some())
-        };
-        let here: State<bool> = cx.state(|| overridden);
+        let current = value_in(&self.draft.0.borrow(), d.key, self.scope);
         let on: State<bool> = cx.state(|| current.as_bool().unwrap_or(false));
         let text: State<String> = cx.state(|| as_text(&current));
-        // The controls' values go into the draft as they change.
-        let scope = if here.get() {
-            Scope::Project
-        } else {
-            Scope::Global
-        };
+        // The control's value into the draft, in the page's scope.
         let value = match &d.kind {
             Kind::Bool => Some(Value::Bool(on.get())),
             Kind::Int { .. } => text.get().trim().parse::<i64>().ok().map(Value::from),
             Kind::Text | Kind::Choice(_) => Some(Value::from(text.get())),
         };
         let invalid = value.is_none();
-        {
+        if let Some(v) = value {
             let mut s = self.draft.0.borrow_mut();
-            if !here.get() && s.get_in(d.key, Scope::Project).is_some() {
-                s.set(d.key, None, Scope::Project);
-            }
-            if let Some(v) = value
-                && s.get(d.key) != v
-            {
-                s.set(d.key, Some(v), scope);
-            } else if here.get() && s.get_in(d.key, Scope::Project).is_none() {
-                let v = s.get(d.key);
-                s.set(d.key, Some(v), Scope::Project);
+            if value_in(&s, d.key, self.scope) != v {
+                s.set(d.key, Some(v), self.scope);
             }
         }
-        let control: AnyView = match &d.kind {
-            Kind::Bool => toggle(d.title, on).boxed(),
-            Kind::Int { min, max } => oxide_ui::hstack![
-                label(d.title),
-                text_field(format!("{min}–{max}"), text).width(80.0),
-                invalid
-                    .then(|| label(format!("a number from {min} to {max}"))
-                        .color(Color::hex(0xdb5c5c))),
+        let help = (!d.help.is_empty()).then(|| {
+            let t = d.help.to_string();
+            embed(move || Help { text: t.clone() })
+        });
+        let row: AnyView = match &d.kind {
+            // A checkbox and its label; the help under the label.
+            Kind::Bool => oxide_ui::vstack![
+                toggle(d.title, on),
+                help.map(|h| oxide_ui::hstack![label("").width(24.0), h]),
             ]
-            .spacing(10.0)
-            .alignment(view::Alignment::Center)
+            .spacing(2.0)
+            .alignment(view::Alignment::Stretch)
             .boxed(),
-            Kind::Text => oxide_ui::hstack![label(d.title), text_field("", text).width(320.0)]
-                .spacing(10.0)
-                .alignment(view::Alignment::Center)
-                .boxed(),
-            // A pop-up button (D-184), as IntelliJ's combo boxes.
-            Kind::Choice(options) => oxide_ui::hstack![
-                label(d.title),
-                picker(
-                    options
-                        .iter()
-                        .map(|&(value, name)| (value.to_string(), name.to_string()))
-                        .collect(),
-                    text,
-                )
-                .width(220.0),
-            ]
-            .spacing(10.0)
-            .alignment(view::Alignment::Center)
-            .boxed(),
+            kind => {
+                let control: AnyView = match kind {
+                    Kind::Int { min, max } => oxide_ui::hstack![
+                        text_field(format!("{min}–{max}"), text).width(64.0),
+                        invalid.then(|| label(format!("Enter a value between {min} and {max}"))
+                            .size(12.0)
+                            .color(ERROR)),
+                    ]
+                    .spacing(8.0)
+                    .alignment(view::Alignment::Center)
+                    .boxed(),
+                    Kind::Choice(options) => picker(
+                        options
+                            .iter()
+                            .map(|&(value, name)| (value.to_string(), name.to_string()))
+                            .collect(),
+                        text,
+                    )
+                    .width(220.0)
+                    .boxed(),
+                    // Paths and commands get the wide field.
+                    _ => {
+                        let wide = d.key.ends_with(".path") || d.key.ends_with(".command");
+                        text_field("", text)
+                            .width(if wide { 360.0 } else { 240.0 })
+                            .boxed()
+                    }
+                };
+                oxide_ui::vstack![
+                    oxide_ui::hstack![
+                        label(format!("{}:", d.title))
+                            .color(TEXT)
+                            .width(self.label_w),
+                        control,
+                    ]
+                    .spacing(8.0)
+                    .alignment(view::Alignment::Center),
+                    help.map(|h| oxide_ui::hstack![label("").width(self.label_w + 8.0), h]),
+                ]
+                .spacing(4.0)
+                .alignment(view::Alignment::Stretch)
+                .boxed()
+            }
         };
-        oxide_ui::vstack![
-            control,
-            (!d.help.is_empty()).then(|| label(d.help).secondary().size(12.0)),
-            (d.project && self.has_project).then(|| toggle("For this project only", here)),
-        ]
-        .spacing(4.0)
+        if self.matched {
+            row.padding(2.0)
+                .background(MATCHED_ROW)
+                .rounded(4.0)
+                .boxed()
+        } else {
+            row.padding(2.0).boxed()
+        }
     }
 }
 
-/// A page: its settings, under a heading per page when several show (a
-/// group's pages, or search results).
+/// A section's title: its text, then a rule to the right edge (IDEA's
+/// titled separator).
+struct SectionTitle {
+    title: String,
+}
+
+impl Widget for SectionTitle {
+    fn style(&self) -> Style {
+        Style {
+            flex_shrink: 0.0,
+            size: oxide_ui::kit::taffy::Size {
+                width: Dimension::percent(1.0),
+                height: Dimension::length(22.0),
+            },
+            ..Default::default()
+        }
+    }
+
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        let s = cx.scale;
+        let l = cx
+            .text
+            .shape_line(&self.title, &[], STRONG, &ui_style(13.0), s);
+        let y = ((b.y + (b.h - l.height / s) / 2.0) * s).round() / s;
+        cx.text.paint_line(cx.scene, &l, (b.x, y));
+        let x = b.x + l.width / s + 8.0;
+        let ry = ((b.y + b.h / 2.0) * s).round() / s;
+        if x < b.x + b.w {
+            cx.scene
+                .quad(Quad::fill(Rect::new(x, ry, b.x + b.w - x, 1.0 / s), BORDER));
+        }
+    }
+
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::Heading);
+        cx.node.set_label(self.title.clone());
+    }
+
+    oxide_ui::impl_as_any!();
+}
+
+/// A page: its sections, each a titled separator over its rows,
+/// indented 18 px.
 #[derive(Clone, PartialEq)]
 struct Page {
     draft: Draft,
-    sections: Vec<(String, Vec<SettingDef>)>,
-    has_project: bool,
+    sections: Vec<(&'static str, Vec<SettingDef>)>,
+    scope: Scope,
+    terms: Vec<String>,
 }
 
 impl Component for Page {
     fn body(&self, _cx: &mut ViewCx) -> impl view::View {
         let mut items: Vec<AnyView> = Vec::new();
-        let headed = self.sections.len() > 1;
-        if self.sections.is_empty() {
-            items.push(label("Nothing matches").secondary().boxed());
-        }
         for (title, defs) in &self.sections {
-            if headed {
-                items.push(label(title.clone()).size(14.0).boxed());
-            }
-            for d in defs {
-                items.push(
+            let label_w = label_width(defs);
+            let rows: Vec<AnyView> = defs
+                .iter()
+                .map(|d| {
+                    let hay = format!("{} {}", d.title, d.help).to_lowercase();
                     Row {
                         draft: self.draft.clone(),
                         def: d.clone(),
-                        has_project: self.has_project,
+                        scope: self.scope,
+                        label_w,
+                        matched: self.terms.iter().any(|t| hay.contains(t.as_str())),
                     }
+                    .boxed()
+                })
+                .collect();
+            let rows = view::vstack(rows)
+                .spacing(6.0)
+                .alignment(view::Alignment::Stretch);
+            if title.is_empty() {
+                items.push(rows.boxed());
+            } else {
+                let t = title.to_string();
+                items.push(
+                    oxide_ui::vstack![
+                        embed(move || SectionTitle { title: t.clone() }),
+                        oxide_ui::hstack![label("").width(18.0), rows.grow()],
+                    ]
+                    .spacing(6.0)
+                    .alignment(view::Alignment::Stretch)
                     .boxed(),
                 );
             }
         }
-        view::vstack(items).spacing(14.0).padding(16.0)
+        if items.is_empty() {
+            items.push(label("Nothing to set here.").color(SUBTLE).boxed());
+        }
+        view::vstack(items)
+            .spacing(22.0)
+            .alignment(view::Alignment::Stretch)
     }
 }
 
-// ── The page tree (imperative) ──────────────────────────────────────────
-
-const ROW: f32 = 24.0;
-
-/// The pages, as a tree: each path segment a row, indented.
-struct PageList {
-    /// (depth, label, path).
-    rows: Vec<(usize, String, String)>,
-    selected: usize,
-    chosen: Rc<Cell<Option<usize>>>,
-    shaped: Vec<Option<(f32, ShapedLine)>>,
+/// A setting's help: 12 px, muted, wrapped to the room it has.
+struct Help {
+    text: String,
 }
 
-impl PageList {
-    fn set_rows(&mut self, rows: Vec<(usize, String, String)>) {
-        self.shaped = vec![None; rows.len()];
-        self.rows = rows;
-        self.selected = self.selected.min(self.rows.len().saturating_sub(1));
+impl Help {
+    fn shaped(
+        &self,
+        text: &mut oxide_render::TextSystem,
+        scale: f32,
+        w: f32,
+    ) -> oxide_render::ShapedLine {
+        text.shape_block(
+            &self.text,
+            &[] as &[(Range<usize>, SpanStyle)],
+            SUBTLE,
+            &ui_style(12.0),
+            scale,
+            w.max(40.0),
+        )
     }
 }
 
-impl Widget for PageList {
+impl Widget for Help {
     fn style(&self) -> Style {
+        // Its width from the row (then its height measured for it).
         Style {
             flex_grow: 1.0,
+            flex_shrink: 1.0,
+            flex_basis: Dimension::length(0.0),
+            min_size: oxide_ui::kit::taffy::Size {
+                width: LengthPercentageAuto::length(0.0),
+                height: LengthPercentageAuto::auto(),
+            },
+            ..Default::default()
+        }
+    }
+
+    fn measure(&mut self, cx: &mut oxide_ui::kit::MeasureCx, w: Option<f32>) -> (f32, f32) {
+        // Asked without a width (its smallest): it wraps to anything, so
+        // it never makes its row wider than the page.
+        let Some(w) = w else {
+            let l = self.shaped(cx.text, cx.scale, 600.0);
+            return (40.0, l.height / cx.scale + 2.0);
+        };
+        let l = self.shaped(cx.text, cx.scale, w);
+        ((l.width / cx.scale).min(w), l.height / cx.scale + 2.0)
+    }
+
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        let l = self.shaped(cx.text, cx.scale, b.w);
+        cx.text.paint_line(cx.scene, &l, (b.x, b.y));
+    }
+
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::Paragraph);
+        cx.node.set_label(self.text.clone());
+    }
+
+    oxide_ui::impl_as_any!();
+}
+
+// ── The window's widgets (imperative) ───────────────────────────────────
+
+/// What the window's widgets ask (applied in `poll`).
+#[derive(Clone, Debug, PartialEq)]
+enum Req {
+    Select(String),
+    Toggle(String),
+    /// ↑↓ (from the tree or the search field), Home, End, PageUp/Down.
+    Step(i32),
+    Home,
+    End,
+    /// ← (collapse, or up to the parent) and → (expand, or the first
+    /// child).
+    Left,
+    Right,
+    Escape,
+    Close,
+    Back,
+    Forward,
+    Reset,
+    Scope(Scope),
+    Outcome(Outcome),
+}
+
+type Reqs = Rc<RefCell<Vec<Req>>>;
+
+/// The window's root: its background, and the keys meant for the window
+/// (Escape, ⌘W, ⌘, and the search field's ↑↓).
+struct SettingsRoot {
+    reqs: Reqs,
+}
+
+impl Widget for SettingsRoot {
+    fn style(&self) -> Style {
+        Style {
+            flex_direction: FlexDirection::Column,
             size: oxide_ui::kit::taffy::Size {
                 width: Dimension::percent(1.0),
-                height: Dimension::auto(),
+                height: Dimension::percent(1.0),
+            },
+            ..Default::default()
+        }
+    }
+
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        cx.scene.quad(Quad::fill(b, BG));
+    }
+
+    fn perform(&mut self, cx: &mut EventCx, action: &Action) -> bool {
+        let id = action.0.as_ref();
+        let req = if *action == actions::CANCEL {
+            Req::Escape
+        } else if *action == actions::MOVE_UP {
+            Req::Step(-1)
+        } else if *action == actions::MOVE_DOWN {
+            Req::Step(1)
+        } else if id == "editor.closeTab" {
+            // ⌘W closes this window, not an editor tab behind it.
+            Req::Close
+        } else if id == "ide.settings" {
+            // ⌘, here: it's open already.
+            return true;
+        } else {
+            return false;
+        };
+        self.reqs.borrow_mut().push(req);
+        cx.set_needs_display();
+        true
+    }
+
+    fn validate(&self, action: &Action) -> bool {
+        let id = action.0.as_ref();
+        *action == actions::CANCEL || id == "editor.closeTab" || id == "ide.settings"
+    }
+
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::Dialog);
+        cx.node.set_label("Settings");
+    }
+
+    oxide_ui::impl_as_any!();
+}
+
+/// The header: the title after the traffic lights, the rest a handle to
+/// move the window by.
+struct TitleBar;
+
+impl Widget for TitleBar {
+    fn style(&self) -> Style {
+        Style {
+            flex_shrink: 0.0,
+            size: oxide_ui::kit::taffy::Size {
+                width: Dimension::percent(1.0),
+                height: Dimension::length(title_bar_h()),
+            },
+            ..Default::default()
+        }
+    }
+
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        let s = cx.scale;
+        let style = oxide_render::TextStyle {
+            weight: 600.0,
+            ..ui_style(13.0)
+        };
+        let l = cx.text.shape_line("Settings", &[], STRONG, &style, s);
+        // Past the traffic lights (OpenIDEA's 82 px).
+        let x = b.x + oxide_ui::title_bar_leading_inset().max(10.0) + 4.0;
+        let y = ((b.y + (b.h - l.height / s) / 2.0) * s).round() / s;
+        cx.text.paint_line(cx.scene, &l, (x, y));
+    }
+
+    fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
+        match event {
+            Event::MouseDown { .. } => {
+                if let Some(w) = cx.window() {
+                    let _ = w.drag_window();
+                }
+                true
+            }
+            Event::MouseUp { .. } | Event::MouseDragged { .. } => true,
+            _ => false,
+        }
+    }
+
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::TitleBar);
+        cx.node.set_label("Settings");
+    }
+
+    oxide_ui::impl_as_any!();
+}
+
+/// The tree of pages (OpenIDEA's): chevrons, groups bold, edited pages
+/// blue, the selection a full-width band.
+struct PageTree {
+    rows: Vec<TreeRow>,
+    selected: Option<usize>,
+    dirty: HashSet<String>,
+    hover: Option<usize>,
+    reqs: Reqs,
+}
+
+impl PageTree {
+    fn row_at(&self, b: Rect, y: f32) -> Option<usize> {
+        let i = ((y - b.y) / tree_row_h()).floor();
+        (i >= 0.0 && (i as usize) < self.rows.len()).then_some(i as usize)
+    }
+}
+
+impl Widget for PageTree {
+    fn style(&self) -> Style {
+        Style {
+            flex_shrink: 0.0,
+            size: oxide_ui::kit::taffy::Size {
+                width: Dimension::percent(1.0),
+                height: Dimension::length(self.rows.len().max(1) as f32 * tree_row_h() + 6.0),
             },
             ..Default::default()
         }
@@ -222,51 +778,84 @@ impl Widget for PageList {
     fn draw(&mut self, cx: &mut DrawCx) {
         let b = cx.bounds();
         let s = cx.scale;
-        let focused = cx.is_focused();
-        for (i, (depth, text, _)) in self.rows.iter().enumerate() {
-            let y = b.y + i as f32 * ROW;
-            if y > b.y + b.h {
-                break;
+        let h = tree_row_h();
+        if self.rows.is_empty() {
+            let l = cx
+                .text
+                .shape_line("No matches", &[], SUBTLE, &ui_style(13.0), s);
+            cx.text.paint_line(cx.scene, &l, (b.x + 12.0, b.y + 8.0));
+            return;
+        }
+        for (i, r) in self.rows.iter().enumerate() {
+            let y = b.y + i as f32 * h;
+            let band = Rect::new(b.x, y, b.w, h);
+            if self.selected == Some(i) {
+                cx.scene.quad(Quad::fill(band, SELECTED));
+            } else if self.hover == Some(i) {
+                cx.scene.quad(Quad::fill(band, HOVER));
             }
-            if i == self.selected {
-                let c = if focused {
-                    theme::SELECTION
+            let mut x = b.x + 4.0 + r.depth as f32 * 20.0;
+            if r.children {
+                let icon = if r.open {
+                    oxide_ui::icons::chevron_down()
                 } else {
-                    Color::hex(0x393b40)
+                    oxide_ui::icons::chevron_right()
                 };
-                cx.scene.quad(
-                    Quad::fill(Rect::new(b.x + 4.0, y + 1.0, b.w - 8.0, ROW - 2.0), c).rounded(4.0),
-                );
+                cx.text
+                    .paint_icon(cx.scene, icon, (x, y + (h - 16.0) / 2.0), 16.0, 0.6);
             }
-            let line = match &self.shaped[i] {
-                Some((sc, l)) if *sc == s => l.clone(),
-                _ => {
-                    let l = cx
-                        .text
-                        .shape_line(text, &[], theme::UI_TEXT, &ui_style(13.0), s);
-                    self.shaped[i] = Some((s, l.clone()));
-                    l
-                }
+            x += 16.0 + 4.0;
+            let color = if self.dirty.contains(&r.path) {
+                ACCENT
+            } else {
+                STRONG
             };
-            cx.text.paint_line(
-                cx.scene,
-                &line,
-                (
-                    b.x + 12.0 + *depth as f32 * 16.0,
-                    y + (ROW - line.height / s) / 2.0,
-                ),
-            );
+            let style = oxide_render::TextStyle {
+                weight: if r.depth == 0 { 600.0 } else { 400.0 },
+                ..ui_style(13.0)
+            };
+            let l = cx.text.shape_line(&r.label, &[], color, &style, s);
+            let ly = ((y + (h - l.height / s) / 2.0) * s).round() / s;
+            for m in &r.lit {
+                let a = l.x_for_byte(m.start) / s;
+                let e = l.x_for_byte(m.end) / s;
+                cx.scene
+                    .quad(Quad::fill(Rect::new(x + a, ly, e - a, l.height / s), MARK).rounded(2.0));
+            }
+            cx.scene
+                .push_clip(Rect::new(x, y, (b.x + b.w - 8.0 - x).max(0.0), h));
+            cx.text.paint_line(cx.scene, &l, (x, ly));
+            cx.scene.pop_clip();
         }
     }
 
     fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
+        let b = cx.bounds();
         match event {
+            Event::MouseMoved { pos } => {
+                let h = self.row_at(b, pos.1);
+                if h != self.hover {
+                    self.hover = h;
+                    cx.set_needs_display();
+                }
+                true
+            }
+            Event::MouseExited => {
+                if self.hover.take().is_some() {
+                    cx.set_needs_display();
+                }
+                false
+            }
             Event::MouseDown { pos, .. } => {
-                let b = cx.bounds();
-                let i = ((pos.1 - b.y) / ROW).floor();
-                if i >= 0.0 && (i as usize) < self.rows.len() {
-                    self.selected = i as usize;
-                    self.chosen.set(Some(self.selected));
+                if let Some(i) = self.row_at(b, pos.1) {
+                    let r = &self.rows[i];
+                    let chevron = b.x + 4.0 + r.depth as f32 * 20.0;
+                    let req = if r.children && pos.0 >= chevron && pos.0 < chevron + 16.0 {
+                        Req::Toggle(r.path.clone())
+                    } else {
+                        Req::Select(r.path.clone())
+                    };
+                    self.reqs.borrow_mut().push(req);
                     cx.set_needs_display();
                 }
                 true
@@ -277,25 +866,43 @@ impl Widget for PageList {
     }
 
     fn perform(&mut self, cx: &mut EventCx, action: &Action) -> bool {
-        let n = self.rows.len();
-        if n == 0 {
-            return false;
-        }
-        let to = if *action == actions::MOVE_DOWN {
-            (self.selected + 1).min(n - 1)
-        } else if *action == actions::MOVE_UP {
-            self.selected.saturating_sub(1)
+        let a = action;
+        let req = if *a == actions::MOVE_DOWN {
+            Req::Step(1)
+        } else if *a == actions::MOVE_UP {
+            Req::Step(-1)
+        } else if *a == actions::PAGE_DOWN {
+            Req::Step(10)
+        } else if *a == actions::PAGE_UP {
+            Req::Step(-10)
+        } else if *a == actions::MOVE_TO_BEGINNING_OF_DOCUMENT {
+            Req::Home
+        } else if *a == actions::MOVE_TO_END_OF_DOCUMENT {
+            Req::End
+        } else if *a == actions::MOVE_LEFT {
+            Req::Left
+        } else if *a == actions::MOVE_RIGHT {
+            Req::Right
         } else {
             return false;
         };
-        self.selected = to;
-        self.chosen.set(Some(to));
+        self.reqs.borrow_mut().push(req);
         cx.set_needs_display();
         true
     }
 
     fn validate(&self, action: &Action) -> bool {
-        *action == actions::MOVE_DOWN || *action == actions::MOVE_UP
+        [
+            actions::MOVE_DOWN,
+            actions::MOVE_UP,
+            actions::PAGE_DOWN,
+            actions::PAGE_UP,
+            actions::MOVE_TO_BEGINNING_OF_DOCUMENT,
+            actions::MOVE_TO_END_OF_DOCUMENT,
+            actions::MOVE_LEFT,
+            actions::MOVE_RIGHT,
+        ]
+        .contains(action)
     }
 
     fn accessibility(&mut self, cx: &mut AccessCx) {
@@ -306,11 +913,447 @@ impl Widget for PageList {
     oxide_ui::impl_as_any!();
 }
 
-// ── The dialog's frame (imperative) ─────────────────────────────────────
+/// A link (OpenIDEA's text button): blue, lighter and underlined when
+/// hovered.
+struct Link {
+    text: String,
+    hover: bool,
+    req: Req,
+    reqs: Reqs,
+    size: f32,
+}
 
-/// The window-filling overlay: dims what's behind and swallows input
-/// outside the box; Escape cancels, Enter is OK. Shared by the workbench's
-/// dialogs (Edit Configurations too).
+impl Link {
+    fn new(text: impl Into<String>, req: Req, reqs: &Reqs) -> Self {
+        Self {
+            text: text.into(),
+            hover: false,
+            req,
+            reqs: reqs.clone(),
+            size: 13.0,
+        }
+    }
+}
+
+impl Widget for Link {
+    fn style(&self) -> Style {
+        Style {
+            flex_shrink: 0.0,
+            ..Default::default()
+        }
+    }
+
+    fn measure(&mut self, cx: &mut oxide_ui::kit::MeasureCx, _w: Option<f32>) -> (f32, f32) {
+        let l = cx
+            .text
+            .shape_line(&self.text, &[], LINK, &ui_style(self.size), cx.scale);
+        (l.width / cx.scale + 2.0, 20.0)
+    }
+
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        let s = cx.scale;
+        let c = if self.hover { LINK_HOVER } else { LINK };
+        let spans = [(
+            0..self.text.len(),
+            SpanStyle {
+                color: c,
+                underline: self.hover,
+                ..Default::default()
+            },
+        )];
+        let l = cx
+            .text
+            .shape_block(&self.text, &spans, c, &ui_style(self.size), s, 1.0e6);
+        let y = ((b.y + (b.h - l.height / s) / 2.0) * s).round() / s;
+        cx.text.paint_line(cx.scene, &l, (b.x + 1.0, y));
+    }
+
+    fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
+        match event {
+            Event::MouseEntered | Event::MouseExited => {
+                self.hover = matches!(event, Event::MouseEntered);
+                cx.set_needs_display();
+                true
+            }
+            Event::MouseDown { .. } => {
+                self.reqs.borrow_mut().push(self.req.clone());
+                true
+            }
+            Event::MouseUp { .. } | Event::MouseDragged { .. } => true,
+            _ => false,
+        }
+    }
+
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::Link);
+        cx.node.set_label(self.text.clone());
+    }
+
+    oxide_ui::impl_as_any!();
+}
+
+/// The page's breadcrumb: its path, bold, chevrons between.
+struct Breadcrumb {
+    path: String,
+}
+
+impl Widget for Breadcrumb {
+    fn style(&self) -> Style {
+        Style {
+            flex_grow: 1.0,
+            min_size: oxide_ui::kit::taffy::Size {
+                width: LengthPercentageAuto::length(0.0),
+                height: LengthPercentageAuto::length(0.0),
+            },
+            size: oxide_ui::kit::taffy::Size {
+                width: Dimension::auto(),
+                height: Dimension::length(20.0),
+            },
+            ..Default::default()
+        }
+    }
+
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        let s = cx.scale;
+        let style = oxide_render::TextStyle {
+            weight: 600.0,
+            ..ui_style(13.0)
+        };
+        let mut x = b.x;
+        cx.scene.push_clip(b);
+        for (i, part) in self.path.split('/').enumerate() {
+            if i > 0 {
+                cx.text.paint_icon(
+                    cx.scene,
+                    oxide_ui::icons::chevron_right(),
+                    (x + 4.0, b.y + (b.h - 12.0) / 2.0),
+                    12.0,
+                    0.5,
+                );
+                x += 12.0 + 8.0;
+            }
+            let l = cx.text.shape_line(part, &[], STRONG, &style, s);
+            let y = ((b.y + (b.h - l.height / s) / 2.0) * s).round() / s;
+            cx.text.paint_line(cx.scene, &l, (x, y));
+            x += l.width / s;
+        }
+        cx.scene.pop_clip();
+    }
+
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::Heading);
+        cx.node.set_label(self.path.replace('/', " › "));
+    }
+
+    oxide_ui::impl_as_any!();
+}
+
+/// OpenIDEA's scope switch: "Global | This project", the chosen segment
+/// filled.
+struct ScopeSwitch {
+    scope: Scope,
+    hover: Option<usize>,
+    reqs: Reqs,
+    /// Each segment's x and width (from the left).
+    segs: Vec<(f32, f32)>,
+}
+
+const SCOPES: [(&str, Scope); 2] = [("Global", Scope::Global), ("This project", Scope::Project)];
+
+impl Widget for ScopeSwitch {
+    fn style(&self) -> Style {
+        Style {
+            flex_shrink: 0.0,
+            ..Default::default()
+        }
+    }
+
+    fn measure(&mut self, cx: &mut oxide_ui::kit::MeasureCx, _w: Option<f32>) -> (f32, f32) {
+        let mut x = 2.0;
+        self.segs.clear();
+        for (t, _) in SCOPES {
+            let l = cx.text.shape_line(t, &[], MUTED, &ui_style(12.0), cx.scale);
+            let w = l.width / cx.scale + 20.0;
+            self.segs.push((x, w));
+            x += w;
+        }
+        (x + 2.0, 24.0)
+    }
+
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        let s = cx.scale;
+        cx.scene.quad(
+            Quad::fill(b, Color::rgba(0.0, 0.0, 0.0, 0.0))
+                .rounded(4.0)
+                .border(1.0, FRAME),
+        );
+        for (i, ((t, sc), (x, w))) in SCOPES.iter().zip(self.segs.clone()).enumerate() {
+            let r = Rect::new(b.x + x, b.y + 2.0, w, 20.0);
+            let on = *sc == self.scope;
+            if on {
+                cx.scene.quad(Quad::fill(r, FRAME).rounded(3.0));
+            }
+            let c = if on {
+                STRONG
+            } else if self.hover == Some(i) {
+                TEXT
+            } else {
+                MUTED
+            };
+            let l = cx.text.shape_line(t, &[], c, &ui_style(12.0), s);
+            let y = ((r.y + (r.h - l.height / s) / 2.0) * s).round() / s;
+            cx.text
+                .paint_line(cx.scene, &l, (r.x + (r.w - l.width / s) / 2.0, y));
+        }
+    }
+
+    fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
+        let b = cx.bounds();
+        let at = |p: (f32, f32), segs: &[(f32, f32)]| {
+            segs.iter()
+                .position(|(x, w)| p.0 >= b.x + x && p.0 < b.x + x + w)
+        };
+        match event {
+            Event::MouseMoved { pos } => {
+                let h = at(*pos, &self.segs);
+                if h != self.hover {
+                    self.hover = h;
+                    cx.set_needs_display();
+                }
+                true
+            }
+            Event::MouseExited => {
+                self.hover = None;
+                cx.set_needs_display();
+                false
+            }
+            Event::MouseDown { pos, .. } => {
+                if let Some(i) = at(*pos, &self.segs) {
+                    self.reqs.borrow_mut().push(Req::Scope(SCOPES[i].1));
+                }
+                true
+            }
+            Event::MouseUp { .. } | Event::MouseDragged { .. } => true,
+            _ => false,
+        }
+    }
+
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::RadioGroup);
+        cx.node.set_label("Settings scope");
+    }
+
+    oxide_ui::impl_as_any!();
+}
+
+/// Back or Forward: a 20 px icon button, faded while there's nowhere to
+/// go.
+struct NavButton {
+    icon: &'static oxide_render::Icon,
+    enabled: bool,
+    hover: bool,
+    req: Req,
+    reqs: Reqs,
+    tip: &'static str,
+}
+
+impl Widget for NavButton {
+    fn style(&self) -> Style {
+        Style {
+            flex_shrink: 0.0,
+            size: oxide_ui::kit::taffy::Size {
+                width: Dimension::length(20.0),
+                height: Dimension::length(20.0),
+            },
+            ..Default::default()
+        }
+    }
+
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        if self.hover && self.enabled {
+            cx.scene
+                .quad(Quad::fill(b, Color::rgba(1.0, 1.0, 1.0, 0x17 as f32 / 255.0)).rounded(4.0));
+        }
+        cx.text.paint_icon(
+            cx.scene,
+            self.icon,
+            (b.x + 2.0, b.y + 2.0),
+            16.0,
+            if self.enabled { 1.0 } else { 0.4 },
+        );
+    }
+
+    fn tooltip(&self, _pos: (f32, f32)) -> Option<String> {
+        Some(self.tip.into())
+    }
+
+    fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
+        match event {
+            Event::MouseEntered | Event::MouseExited => {
+                self.hover = matches!(event, Event::MouseEntered);
+                cx.set_needs_display();
+                true
+            }
+            Event::MouseDown { .. } => {
+                if self.enabled {
+                    self.reqs.borrow_mut().push(self.req.clone());
+                }
+                true
+            }
+            Event::MouseUp { .. } | Event::MouseDragged { .. } => true,
+            _ => false,
+        }
+    }
+
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::Button);
+        cx.node.set_label(self.tip);
+    }
+
+    oxide_ui::impl_as_any!();
+}
+
+/// A group's page (OpenIDEA's): its description, then links to what's
+/// under it.
+struct GroupPage {
+    description: String,
+    links: Vec<(String, String)>,
+    hover: Option<usize>,
+    reqs: Reqs,
+    /// The links' rects (from the top left).
+    rects: Vec<Rect>,
+    width: f32,
+}
+
+impl GroupPage {
+    fn layout(&mut self, text: &mut oxide_render::TextSystem, scale: f32, w: f32) -> f32 {
+        let mut y = 8.0;
+        if !self.description.is_empty() {
+            let l = text.shape_block(
+                &self.description,
+                &[] as &[(Range<usize>, SpanStyle)],
+                TEXT,
+                &ui_style(13.0),
+                scale,
+                w.min(720.0),
+            );
+            y += l.height / scale + 14.0;
+        }
+        self.rects.clear();
+        for (label, _) in &self.links {
+            let l = text.shape_line(label, &[], LINK, &ui_style(13.0), scale);
+            self.rects.push(Rect::new(32.0, y, l.width / scale, 20.0));
+            y += 22.0;
+        }
+        y
+    }
+}
+
+impl Widget for GroupPage {
+    fn style(&self) -> Style {
+        Style {
+            flex_shrink: 0.0,
+            size: oxide_ui::kit::taffy::Size {
+                width: Dimension::percent(1.0),
+                height: Dimension::auto(),
+            },
+            ..Default::default()
+        }
+    }
+
+    fn measure(&mut self, cx: &mut oxide_ui::kit::MeasureCx, w: Option<f32>) -> (f32, f32) {
+        let w = w.unwrap_or(600.0);
+        self.width = w;
+        (w, self.layout(cx.text, cx.scale, w))
+    }
+
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        let s = cx.scale;
+        self.layout(cx.text, s, b.w);
+        if !self.description.is_empty() {
+            let l = cx.text.shape_block(
+                &self.description,
+                &[] as &[(Range<usize>, SpanStyle)],
+                TEXT,
+                &ui_style(13.0),
+                s,
+                b.w.min(720.0),
+            );
+            cx.text.paint_line(cx.scene, &l, (b.x, b.y + 8.0));
+        }
+        for (i, ((label, _), r)) in self.links.iter().zip(self.rects.clone()).enumerate() {
+            let hot = self.hover == Some(i);
+            let c = if hot { LINK_HOVER } else { LINK };
+            let spans = [(
+                0..label.len(),
+                SpanStyle {
+                    color: c,
+                    underline: hot,
+                    ..Default::default()
+                },
+            )];
+            let l = cx
+                .text
+                .shape_block(label, &spans, c, &ui_style(13.0), s, 1.0e6);
+            let y = ((b.y + r.y + (r.h - l.height / s) / 2.0) * s).round() / s;
+            cx.text.paint_line(cx.scene, &l, (b.x + r.x, y));
+        }
+    }
+
+    fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
+        let b = cx.bounds();
+        let at = |p: (f32, f32), rects: &[Rect]| {
+            rects.iter().position(|r| {
+                let (x, y) = (p.0 - b.x, p.1 - b.y);
+                x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
+            })
+        };
+        match event {
+            Event::MouseMoved { pos } => {
+                let h = at(*pos, &self.rects);
+                if h != self.hover {
+                    self.hover = h;
+                    cx.set_needs_display();
+                }
+                true
+            }
+            Event::MouseExited => {
+                self.hover = None;
+                cx.set_needs_display();
+                false
+            }
+            Event::MouseDown { pos, .. } => {
+                if let Some(i) = at(*pos, &self.rects) {
+                    self.reqs
+                        .borrow_mut()
+                        .push(Req::Select(self.links[i].1.clone()));
+                }
+                true
+            }
+            Event::MouseUp { .. } | Event::MouseDragged { .. } => true,
+            _ => false,
+        }
+    }
+
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::Group);
+        cx.node.set_label(self.description.clone());
+    }
+
+    oxide_ui::impl_as_any!();
+}
+
+// ── The workbench's modal dialogs' frame ────────────────────────────────
+
+/// The window-filling overlay of the workbench's modal dialogs (Run/Debug
+/// Configurations, View Breakpoints): dims what's behind and swallows
+/// input outside the box; Escape cancels, Enter is OK. (Settings is a
+/// window of its own since D-324.)
 pub(crate) struct Scrim {
     pub outcome: Rc<Cell<Option<Outcome>>>,
     /// The dialog's name, for accessibility.
@@ -372,26 +1415,51 @@ impl Widget for Scrim {
     oxide_ui::impl_as_any!();
 }
 
+// ── The window ──────────────────────────────────────────────────────────
+
 struct Open {
-    overlay: WidgetId,
-    list: WidgetId,
-    title: WidgetId,
+    win: WinId,
+    tree_view: WidgetId,
     search: WidgetId,
+    split: WidgetId,
+    breadcrumb: WidgetId,
+    reset: WidgetId,
+    scope_switch: WidgetId,
+    scope_note: WidgetId,
+    back: WidgetId,
+    forward: WidgetId,
     doc: WidgetId,
+    apply: WidgetId,
+    /// What's shown: a page of settings, a group's page, or the Keymap's
+    /// parent.
     page: Option<Hosted<Page>>,
-    /// The Keymap page, when shown (built by the workbench).
+    group: Option<WidgetId>,
     pub keymap: Option<WidgetId>,
-    query: String,
-    shown: (usize, String),
-    chosen: Rc<Cell<Option<usize>>>,
-    outcome: Rc<Cell<Option<Outcome>>>,
+    reqs: Reqs,
     draft: Draft,
+    /// The values as last applied (what Cancel and Reset go back to).
+    original: Settings,
     has_project: bool,
+    /// The page shown, and what it was built for (its path, scope,
+    /// search, and a count bumped by Reset).
+    current: String,
+    shown: Option<(String, Scope, Vec<String>, u64)>,
+    resets: u64,
+    expanded: HashSet<String>,
+    query: String,
+    /// The scope chosen per page (else This project where the project
+    /// already has values there).
+    scopes: std::collections::HashMap<String, Scope>,
+    history: Vec<String>,
+    at: usize,
+    /// The draft's version the tree's edited pages were found for.
+    dirty_for: Option<u64>,
 }
 
-/// What the dialog needs from the workbench on a frame.
+/// What the window needs from the workbench on a frame.
 pub enum PageEvent {
-    /// The Keymap page was selected: build it into this parent.
+    /// The Keymap page was selected: build it into this parent (in the
+    /// window's tree).
     ShowKeymap(WidgetId),
     /// The Keymap page was left: it's gone.
     HideKeymap,
@@ -400,96 +1468,78 @@ pub enum PageEvent {
 #[derive(Default)]
 pub struct SettingsDialog {
     open: Option<Open>,
+    /// Where the window was (screen, logical px), to open there again.
+    pub frame: Option<Rect>,
+    /// The sidebar's width, as last dragged.
+    pub sidebar: Option<f32>,
 }
 
-/// The pages as tree rows: every prefix of every page path, in the order
-/// IntelliJ lists its top groups, the Keymap among them.
-fn tree_rows(
-    defs: &[SettingDef],
-    filter: Option<&dyn Fn(&SettingDef) -> bool>,
-) -> Vec<(usize, String, String)> {
-    const ORDER: [&str; 5] = [
-        "Appearance & Behavior",
-        "Keymap",
-        "Editor",
-        "Version Control",
-        "Languages & Frameworks",
-    ];
-    let mut paths: Vec<String> = Vec::new();
-    for d in defs.iter().filter(|d| filter.is_none_or(|f| f(d))) {
-        let parts: Vec<&str> = d.page.split('/').collect();
-        for n in 1..=parts.len() {
-            let p = parts[..n].join("/");
-            if !paths.contains(&p) {
-                paths.push(p);
-            }
-        }
-    }
-    if filter.is_none() {
-        paths.push(KEYMAP_PAGE.to_string());
-    }
-    let top = |p: &str| {
-        let first = p.split('/').next().unwrap_or("");
-        ORDER
-            .iter()
-            .position(|o| *o == first)
-            .unwrap_or(ORDER.len())
-    };
-    paths.sort_by(|a, b| top(a).cmp(&top(b)).then(a.cmp(b)));
-    paths
-        .into_iter()
-        .map(|p| {
-            let depth = p.matches('/').count();
-            let label = p.rsplit('/').next().unwrap_or("").to_string();
-            (depth, label, p)
-        })
-        .collect()
+fn panel(style: Style) -> Panel {
+    Panel::new(style)
 }
 
-fn matches(d: &SettingDef, q: &str) -> bool {
-    let q = q.to_lowercase();
-    [d.title, d.help, d.key, d.page]
-        .iter()
-        .any(|t| t.to_lowercase().contains(&q))
+fn px(v: f32) -> LengthPercentage {
+    LengthPercentage::length(v)
+}
+
+fn row_style(gap: f32) -> Style {
+    Style {
+        flex_direction: FlexDirection::Row,
+        align_items: AlignItems::CENTER,
+        gap: oxide_ui::kit::taffy::Size {
+            width: px(gap),
+            height: px(0.0),
+        },
+        ..Default::default()
+    }
 }
 
 impl SettingsDialog {
-    /// Open it over the window with a draft of `settings`; `has_project`:
-    /// offer per-project values.
-    pub fn show(&mut self, tree: &mut WidgetTree, settings: &Settings, has_project: bool) {
-        self.close(tree);
-        let outcome: Rc<Cell<Option<Outcome>>> = Rc::default();
-        let overlay = tree.show_overlay(
-            Scrim {
-                outcome: outcome.clone(),
-                label: "Settings",
-            },
-            Rect::default(),
-            OverlayOptions {
-                placement: Placement::Fill,
-                gap: 0.0,
-                takes_keys_first: false,
-                dismiss_on_outside_click: false,
-            },
-        );
-        let boxed = tree.add_child(overlay, Popup { padding: 0.0 });
-        if let Some(p) = tree.get_mut_quiet::<Popup>(boxed) {
-            p.padding = 0.0;
+    /// Open the window (or bring it forward) with a draft of `settings`;
+    /// `has_project`: offer per-project values.
+    pub fn show(&mut self, main: &mut WidgetTree, settings: &Settings, has_project: bool) {
+        if let Some(o) = &self.open
+            && let Some(w) = main.window_mut(o.win)
+        {
+            w.focus();
+            return;
         }
-        let frame = tree.add_child(
-            boxed,
-            Panel::new(Style {
-                flex_direction: FlexDirection::Column,
-                size: oxide_ui::kit::taffy::Size {
-                    width: Dimension::length(940.0),
-                    height: Dimension::length(640.0),
+        self.open = None;
+        let frame = self.frame.unwrap_or_else(|| {
+            // Centred over the IDE, never above its top.
+            let (ox, oy) = main.screen_origin();
+            let size = main
+                .root()
+                .map(|r| main.frame(r))
+                .map_or(SIZE, |f| (f.w, f.h));
+            let (w, h) = SIZE;
+            Rect::new(
+                ox + ((size.0 - w) / 2.0).max(0.0),
+                oy + ((size.1 - h) / 2.0).max(0.0),
+                w,
+                h,
+            )
+        });
+        let reqs: Reqs = Rc::default();
+        let win = main.open_window(
+            WindowSpec {
+                title: "Settings".into(),
+                frame,
+                min_size: MIN_SIZE,
+                style: WindowStyle::Titled {
+                    title_bar: title_bar_h(),
+                    maximizable: false,
                 },
-                ..Default::default()
-            }),
+            },
+            SettingsRoot { reqs: reqs.clone() },
         );
+        let tree = main.window_tree(win).expect("just opened");
+        let root = tree.root().expect("its root");
+        tree.add_child(root, TitleBar);
+        // The body: the sidebar and the page, split.
         let body = tree.add_child(
-            frame,
-            Panel::new(Style {
+            root,
+            panel(Style {
                 flex_direction: FlexDirection::Row,
                 flex_grow: 1.0,
                 min_size: oxide_ui::kit::taffy::Size {
@@ -499,158 +1549,288 @@ impl SettingsDialog {
                 ..Default::default()
             }),
         );
-        let pad = LengthPercentage::length(10.0);
-        let left = tree.add_child(
-            body,
-            Panel::new(Style {
-                flex_direction: FlexDirection::Column,
+        let sidebar = tree.add(panel(Style {
+            flex_direction: FlexDirection::Column,
+            size: oxide_ui::kit::taffy::Size {
+                width: Dimension::percent(1.0),
+                height: Dimension::percent(1.0),
+            },
+            ..Default::default()
+        }));
+        let field_box = tree.add_child(
+            sidebar,
+            panel(Style {
                 flex_shrink: 0.0,
-                gap: oxide_ui::kit::taffy::Size {
-                    width: pad,
-                    height: pad,
-                },
                 padding: oxide_ui::kit::taffy::Rect {
-                    left: pad,
-                    right: pad,
-                    top: pad,
-                    bottom: pad,
-                },
-                size: oxide_ui::kit::taffy::Size {
-                    width: Dimension::length(250.0),
-                    height: Dimension::percent(1.0),
+                    left: px(5.0),
+                    right: px(5.0),
+                    top: px(7.0),
+                    bottom: px(6.0),
                 },
                 ..Default::default()
-            })
-            .background(theme::POPUP),
+            }),
         );
-        let search = tree.add_child(left, TextField::new("Search settings").width(228.0));
-        let chosen: Rc<Cell<Option<usize>>> = Rc::default();
-        let list = tree.add_child(
-            left,
-            PageList {
+        let search = tree.add_child(
+            field_box,
+            SearchField::new("")
+                .leading(oxide_ui::icons::general_search().clone(), |_, _| {})
+                // ↑↓ move the tree's selection, the focus staying here.
+                .pass_through(|a, _| *a == actions::MOVE_UP || *a == actions::MOVE_DOWN),
+        );
+        let tree_host = tree.add_child(
+            sidebar,
+            panel(Style {
+                flex_direction: FlexDirection::Column,
+                flex_grow: 1.0,
+                min_size: oxide_ui::kit::taffy::Size {
+                    width: LengthPercentageAuto::length(0.0),
+                    height: LengthPercentageAuto::length(0.0),
+                },
+                ..Default::default()
+            }),
+        );
+        let (_, tree_doc) = scroll_view(tree, tree_host, Style::default());
+        let tree_view = tree.add_child(
+            tree_doc,
+            PageTree {
                 rows: Vec::new(),
-                selected: 0,
-                chosen: chosen.clone(),
-                shaped: Vec::new(),
+                selected: None,
+                dirty: HashSet::new(),
+                hover: None,
+                reqs: reqs.clone(),
             },
         );
-        let right = tree.add_child(
+        let content = tree.add(panel(Style {
+            flex_direction: FlexDirection::Column,
+            size: oxide_ui::kit::taffy::Size {
+                width: Dimension::percent(1.0),
+                height: Dimension::percent(1.0),
+            },
+            min_size: oxide_ui::kit::taffy::Size {
+                width: LengthPercentageAuto::length(0.0),
+                height: LengthPercentageAuto::length(0.0),
+            },
+            ..Default::default()
+        }));
+        let width = self.sidebar.unwrap_or(frame.w * SIDEBAR);
+        let split = split(
+            tree,
             body,
-            Panel::new(Style {
-                flex_direction: FlexDirection::Column,
-                flex_grow: 1.0,
-                min_size: oxide_ui::kit::taffy::Size {
-                    width: LengthPercentageAuto::length(0.0),
-                    height: LengthPercentageAuto::length(0.0),
-                },
-                ..Default::default()
-            })
-            .background(theme::BG),
+            sidebar,
+            content,
+            SplitOptions {
+                min: 160.0,
+                max_fraction: 0.4,
+                line: BORDER,
+                ..SplitOptions::new(Axis::Horizontal, Side::Leading, width)
+            },
         );
-        let title = tree.add_child(
-            right,
-            Label::new("")
-                .size(15.0)
-                .color(theme::UI_TEXT)
-                .with_style(Style {
-                    margin: oxide_ui::kit::taffy::Rect {
-                        left: LengthPercentageAuto::length(16.0),
-                        right: LengthPercentageAuto::length(16.0),
-                        top: LengthPercentageAuto::length(14.0),
-                        bottom: LengthPercentageAuto::length(0.0),
-                    },
-                    ..Default::default()
-                }),
-        );
-        let host = tree.add_child(
-            right,
-            Panel::new(Style {
-                flex_direction: FlexDirection::Column,
-                flex_grow: 1.0,
-                min_size: oxide_ui::kit::taffy::Size {
-                    width: LengthPercentageAuto::length(0.0),
-                    height: LengthPercentageAuto::length(0.0),
-                },
-                ..Default::default()
-            }),
-        );
-        let (_, doc) = scroll_view(tree, host, Style::default());
-        // The footer: the file on the left, the buttons on the right.
-        let footer = tree.add_child(
-            frame,
-            Panel::new(Style {
-                flex_direction: FlexDirection::Row,
+        // The page's header: breadcrumb, Reset, scope, Back / Forward.
+        let header = tree.add_child(
+            content,
+            panel(Style {
                 flex_shrink: 0.0,
-                align_items: AlignItems::CENTER,
-                gap: oxide_ui::kit::taffy::Size {
-                    width: LengthPercentage::length(8.0),
-                    height: pad,
+                min_size: oxide_ui::kit::taffy::Size {
+                    width: LengthPercentageAuto::auto(),
+                    height: LengthPercentageAuto::length(40.0),
                 },
                 padding: oxide_ui::kit::taffy::Rect {
-                    left: pad,
-                    right: pad,
-                    top: pad,
-                    bottom: pad,
+                    left: px(20.0),
+                    right: px(12.0),
+                    top: px(0.0),
+                    bottom: px(0.0),
+                },
+                ..row_style(12.0)
+            }),
+        );
+        let breadcrumb = tree.add_child(
+            header,
+            Breadcrumb {
+                path: String::new(),
+            },
+        );
+        let reset = tree.add_child(header, Link::new("Reset", Req::Reset, &reqs));
+        tree.set_hidden(reset, true);
+        let scope_switch = tree.add_child(
+            header,
+            ScopeSwitch {
+                scope: Scope::Global,
+                hover: None,
+                reqs: reqs.clone(),
+                segs: Vec::new(),
+            },
+        );
+        tree.set_hidden(scope_switch, true);
+        let nav = tree.add_child(header, panel(row_style(2.0)));
+        let back = tree.add_child(
+            nav,
+            NavButton {
+                icon: oxide_ui::icons::general_left(),
+                enabled: false,
+                hover: false,
+                req: Req::Back,
+                reqs: reqs.clone(),
+                tip: "Back",
+            },
+        );
+        let forward = tree.add_child(
+            nav,
+            NavButton {
+                icon: oxide_ui::icons::general_right(),
+                enabled: false,
+                hover: false,
+                req: Req::Forward,
+                reqs: reqs.clone(),
+                tip: "Forward",
+            },
+        );
+        let scope_note = tree.add_child(
+            content,
+            Label::new("").size(12.0).color(SUBTLE).with_style(Style {
+                flex_shrink: 0.0,
+                margin: oxide_ui::kit::taffy::Rect {
+                    left: LengthPercentageAuto::length(20.0),
+                    right: LengthPercentageAuto::length(16.0),
+                    top: LengthPercentageAuto::length(0.0),
+                    bottom: LengthPercentageAuto::length(6.0),
                 },
                 ..Default::default()
             }),
         );
-        let o = outcome.clone();
-        tree.add_child(
-            footer,
-            Button::new("Edit settings.toml").on_click(move |_| o.set(Some(Outcome::EditFile))),
+        tree.set_hidden(scope_note, true);
+        let page_host = tree.add_child(
+            content,
+            panel(Style {
+                flex_direction: FlexDirection::Column,
+                flex_grow: 1.0,
+                min_size: oxide_ui::kit::taffy::Size {
+                    width: LengthPercentageAuto::length(0.0),
+                    height: LengthPercentageAuto::length(0.0),
+                },
+                ..Default::default()
+            }),
+        );
+        let (_, scroll_doc) = scroll_view(tree, page_host, Style::default());
+        let doc = tree.add_child(
+            scroll_doc,
+            panel(Style {
+                flex_direction: FlexDirection::Column,
+                padding: oxide_ui::kit::taffy::Rect {
+                    left: px(20.0),
+                    right: px(20.0),
+                    top: px(4.0),
+                    bottom: px(20.0),
+                },
+                size: oxide_ui::kit::taffy::Size {
+                    width: Dimension::percent(1.0),
+                    height: Dimension::auto(),
+                },
+                max_size: oxide_ui::kit::taffy::Size {
+                    width: LengthPercentageAuto::length(720.0),
+                    height: LengthPercentageAuto::auto(),
+                },
+                ..Default::default()
+            }),
+        );
+        // The footer: the file at the left; Cancel, Apply, OK (macOS's
+        // order) at the right.
+        let footer = tree.add_child(
+            root,
+            panel(Style {
+                flex_shrink: 0.0,
+                padding: oxide_ui::kit::taffy::Rect {
+                    left: px(16.0),
+                    right: px(16.0),
+                    top: px(12.0),
+                    bottom: px(12.0),
+                },
+                ..row_style(12.0)
+            }),
         );
         tree.add_child(
             footer,
-            Panel::new(Style {
+            Link::new("Edit settings.toml", Req::Outcome(Outcome::EditFile), &reqs),
+        );
+        tree.add_child(
+            footer,
+            panel(Style {
                 flex_grow: 1.0,
                 ..Default::default()
             }),
         );
-        for (name, which, default) in [
-            ("Cancel", Outcome::Cancel, false),
-            ("Apply", Outcome::Apply, false),
-            ("OK", Outcome::Ok, true),
-        ] {
-            let o = outcome.clone();
-            let mut b = Button::new(name).on_click(move |_| o.set(Some(which)));
-            if default {
+        let mut apply = None;
+        let order: [(&str, Outcome); 3] = if cfg!(target_os = "macos") {
+            [
+                ("Cancel", Outcome::Cancel),
+                ("Apply", Outcome::Apply),
+                ("OK", Outcome::Ok),
+            ]
+        } else {
+            [
+                ("OK", Outcome::Ok),
+                ("Cancel", Outcome::Cancel),
+                ("Apply", Outcome::Apply),
+            ]
+        };
+        for (name, which) in order {
+            let r = reqs.clone();
+            let mut b =
+                Button::new(name).on_click(move |_| r.borrow_mut().push(Req::Outcome(which)));
+            if which == Outcome::Ok {
                 b = b.default_button();
             }
-            tree.add_child(footer, b);
+            let id = tree.add_child(footer, b);
+            if which == Outcome::Apply {
+                apply = Some(id);
+            }
         }
         tree.set_focus(Some(search));
+        let first = page_paths(settings.defs())
+            .into_iter()
+            .find(|p| settings.defs().iter().any(|d| d.page == *p))
+            .unwrap_or_else(|| KEYMAP_PAGE.to_string());
+        let mut expanded = HashSet::new();
+        let mut cur = parent_of(&first);
+        while let Some(c) = cur {
+            expanded.insert(c.to_string());
+            cur = parent_of(c);
+        }
         self.open = Some(Open {
-            overlay,
-            list,
-            title,
+            win,
+            tree_view,
             search,
+            split,
+            breadcrumb,
+            reset,
+            scope_switch,
+            scope_note,
+            back,
+            forward,
             doc,
+            apply: apply.expect("an Apply button"),
             page: None,
+            group: None,
             keymap: None,
-            query: String::new(),
-            shown: (usize::MAX, String::new()),
-            chosen,
-            outcome,
+            reqs,
             draft: Draft(Rc::new(RefCell::new(settings.clone()))),
+            original: settings.clone(),
             has_project,
+            current: first.clone(),
+            shown: None,
+            resets: 0,
+            expanded,
+            query: String::new(),
+            scopes: Default::default(),
+            history: vec![first],
+            at: 0,
+            dirty_for: None,
         });
-        self.refresh_list(tree);
     }
 
-    fn refresh_list(&mut self, tree: &mut WidgetTree) {
-        let Some(o) = &self.open else { return };
-        let draft = o.draft.0.borrow();
-        let q = o.query.clone();
-        let filter = |d: &SettingDef| matches(d, &q);
-        let rows = if q.trim().is_empty() {
-            tree_rows(draft.defs(), None)
-        } else {
-            tree_rows(draft.defs(), Some(&filter))
-        };
-        if let Some(l) = tree.get_mut::<PageList>(o.list) {
-            l.set_rows(rows);
-        }
+    /// The window, if open.
+    #[cfg(test)]
+    fn window(&self) -> Option<WinId> {
+        self.open.as_ref().map(|o| o.win)
     }
 
     /// The draft's settings (the Keymap page edits them too).
@@ -658,83 +1838,294 @@ impl SettingsDialog {
         self.open.as_ref().map(|o| o.draft.0.clone())
     }
 
-    /// Show the page at `path` (e.g. `Editor/Font`) if the dialog is open
+    /// Show the page at `path` (e.g. `Editor/Font`) if the window is open
     /// and has it; the next poll builds it.
-    pub fn select_page(&mut self, tree: &mut WidgetTree, path: &str) {
-        let Some(o) = &self.open else {
-            return;
-        };
-        if let Some(l) = tree.get_mut::<PageList>(o.list)
-            && let Some(i) = l.rows.iter().position(|r| r.2 == path)
+    pub fn select_page(&mut self, _main: &mut WidgetTree, path: &str) {
+        if let Some(o) = &mut self.open
+            && page_paths(o.draft.0.borrow().defs())
+                .iter()
+                .any(|p| p == path)
         {
-            l.selected = i;
+            o.reqs.borrow_mut().push(Req::Select(path.to_string()));
         }
     }
 
-    /// Each frame: follow the search and the selected page (rebuilding
-    /// the page), and report how it ended. Returns the outcome (once) and
-    /// a request about the Keymap page.
-    pub fn poll(&mut self, tree: &mut WidgetTree) -> (Option<Outcome>, Option<PageEvent>) {
+    /// The page's scope: as chosen, else This project where the project
+    /// already has values on it.
+    fn scope_of(o: &Open, path: &str) -> Option<Scope> {
+        let s = o.draft.0.borrow();
+        let defs: Vec<&SettingDef> = s.defs().iter().filter(|d| d.page == path).collect();
+        if !o.has_project || !defs.iter().any(|d| d.project) {
+            return None;
+        }
+        Some(
+            *o.scopes.get(path).unwrap_or(
+                if defs
+                    .iter()
+                    .any(|d| s.get_in(d.key, Scope::Project).is_some())
+                {
+                    &Scope::Project
+                } else {
+                    &Scope::Global
+                },
+            ),
+        )
+    }
+
+    fn go(o: &mut Open, path: String, record: bool) {
+        if path == o.current {
+            return;
+        }
+        // Its groups open.
+        let mut cur = parent_of(&path).map(str::to_string);
+        while let Some(c) = cur {
+            cur = parent_of(&c).map(str::to_string);
+            o.expanded.insert(c);
+        }
+        if record {
+            o.history.truncate(o.at + 1);
+            o.history.push(path.clone());
+            o.at = o.history.len() - 1;
+        }
+        o.current = path;
+    }
+
+    /// Each frame: follow the search, the tree and the header, rebuild
+    /// the page when it changes, and report how the window ended (once)
+    /// and a request about the Keymap page.
+    pub fn poll(&mut self, main: &mut WidgetTree) -> (Option<Outcome>, Option<PageEvent>) {
         let Some(o) = &mut self.open else {
             return (None, None);
         };
-        let mut event = None;
+        // Closed by its button: Cancel.
+        if main.window(o.win).is_none() {
+            self.open = None;
+            return (Some(Outcome::Cancel), Some(PageEvent::HideKeymap));
+        }
+        if let Some(w) = main.window(o.win) {
+            self.frame = Some(w.frame);
+        }
+        let Some(tree) = main.window_tree(o.win) else {
+            return (None, None);
+        };
+        if let Some(w) = oxide_ui::kit::widgets::pane_size(tree, o.split) {
+            self.sidebar = Some(w);
+        }
+        let mut outcome = None;
+        let paths = page_paths(o.draft.0.borrow().defs());
         // The search.
         let q = tree
-            .get_mut_quiet::<TextField>(o.search)
+            .get_mut_quiet::<SearchField>(o.search)
             .map(|f| f.text().to_string())
             .unwrap_or_default();
         let searched = q != o.query;
-        if searched {
-            o.query = q;
-            if let Some(l) = tree.get_mut_quiet::<PageList>(o.list) {
-                l.selected = 0;
+        o.query = q;
+        let t = terms(&o.query);
+        let rows = {
+            let s = o.draft.0.borrow();
+            tree_rows(&paths, s.defs(), &o.expanded, &t)
+        };
+        if searched && let Some(p) = best_page(&rows, &o.query, &o.current) {
+            Self::go(o, p, true);
+        }
+        // What the window's widgets asked.
+        let reqs = std::mem::take(&mut *o.reqs.borrow_mut());
+        for r in reqs {
+            let rows = {
+                let s = o.draft.0.borrow();
+                tree_rows(&paths, s.defs(), &o.expanded, &t)
+            };
+            let at = rows.iter().position(|r| r.path == o.current);
+            match r {
+                Req::Select(p) => Self::go(o, p, true),
+                Req::Toggle(p) => {
+                    if !o.expanded.remove(&p) {
+                        o.expanded.insert(p);
+                    }
+                }
+                Req::Step(d) if !rows.is_empty() => {
+                    let i = at.map_or(0, |i| {
+                        (i as i32 + d).clamp(0, rows.len() as i32 - 1) as usize
+                    });
+                    Self::go(o, rows[i].path.clone(), true);
+                }
+                Req::Home if !rows.is_empty() => Self::go(o, rows[0].path.clone(), true),
+                Req::End if !rows.is_empty() => {
+                    Self::go(o, rows[rows.len() - 1].path.clone(), true)
+                }
+                Req::Right => {
+                    if let Some(i) = at
+                        && rows[i].children
+                    {
+                        if rows[i].open {
+                            if let Some(next) = rows.get(i + 1) {
+                                Self::go(o, next.path.clone(), true);
+                            }
+                        } else {
+                            o.expanded.insert(rows[i].path.clone());
+                        }
+                    }
+                }
+                Req::Left => {
+                    if let Some(i) = at {
+                        if rows[i].open && t.is_empty() {
+                            o.expanded.remove(&rows[i].path);
+                        } else if let Some(p) = parent_of(&rows[i].path) {
+                            Self::go(o, p.to_string(), true);
+                        }
+                    }
+                }
+                Req::Escape => {
+                    // A search is cleared first.
+                    if !o.query.is_empty() {
+                        if let Some(f) = tree.get_mut::<SearchField>(o.search) {
+                            f.set_text("");
+                        }
+                        o.query.clear();
+                    } else {
+                        outcome = Some(Outcome::Cancel);
+                    }
+                }
+                Req::Close => outcome = Some(Outcome::Cancel),
+                Req::Back if o.at > 0 => {
+                    o.at -= 1;
+                    let p = o.history[o.at].clone();
+                    Self::go(o, p, false);
+                }
+                Req::Forward if o.at + 1 < o.history.len() => {
+                    o.at += 1;
+                    let p = o.history[o.at].clone();
+                    Self::go(o, p, false);
+                }
+                Req::Reset => {
+                    let path = o.current.clone();
+                    o.draft.0.borrow_mut().reset_page(&o.original, &path);
+                    o.resets += 1;
+                }
+                Req::Scope(s) => {
+                    o.scopes.insert(o.current.clone(), s);
+                }
+                Req::Outcome(x) => outcome = Some(x),
+                _ => {}
             }
         }
-        if let Some(i) = o.chosen.take()
-            && let Some(l) = tree.get_mut_quiet::<PageList>(o.list)
-        {
-            l.selected = i;
-        }
-        if searched {
-            self.refresh_list(tree);
-        }
-        let Some(o) = &mut self.open else {
-            return (None, None);
+        let t = terms(&o.query);
+        let rows = {
+            let s = o.draft.0.borrow();
+            tree_rows(&paths, s.defs(), &o.expanded, &t)
         };
-        let (selected, path) = tree
-            .get_mut_quiet::<PageList>(o.list)
-            .map(|l| {
-                (
-                    l.selected,
-                    l.rows
-                        .get(l.selected)
-                        .map(|r| r.2.clone())
-                        .unwrap_or_default(),
-                )
-            })
-            .unwrap_or((0, String::new()));
-        let want = (selected, format!("{path}\u{0}{}", o.query));
-        if want != o.shown {
-            o.shown = want;
+        let scope = Self::scope_of(o, &o.current);
+        // The tree, its edited pages blue.
+        let version = o.draft.0.borrow().version();
+        let dirty: Option<HashSet<String>> = (o.dirty_for != Some(version)).then(|| {
+            o.dirty_for = Some(version);
+            let s = o.draft.0.borrow();
+            paths
+                .iter()
+                .filter(|p| s.page_differs(&o.original, p))
+                .cloned()
+                .collect()
+        });
+        if let Some(v) = tree.get_mut::<PageTree>(o.tree_view) {
+            v.selected = rows.iter().position(|r| r.path == o.current);
+            v.rows = rows;
+            if let Some(d) = dirty {
+                v.dirty = d;
+            }
+        }
+        // The header.
+        let page_edited = o.draft.0.borrow().page_differs(&o.original, &o.current)
+            && o.draft
+                .0
+                .borrow()
+                .defs()
+                .iter()
+                .any(|d| d.page == o.current);
+        if tree.is_hidden(o.reset) == page_edited {
+            tree.set_hidden(o.reset, !page_edited);
+        }
+        if tree.is_hidden(o.scope_switch) != scope.is_none() {
+            tree.set_hidden(o.scope_switch, scope.is_none());
+        }
+        if let (Some(s), Some(w)) = (scope, tree.get_mut_quiet::<ScopeSwitch>(o.scope_switch))
+            && w.scope != s
+            && let Some(w) = tree.get_mut::<ScopeSwitch>(o.scope_switch)
+        {
+            w.scope = s;
+        }
+        let note = match scope {
+            Some(Scope::Project) => Some(
+                "Saved to this project's settings; overrides the global value. Settings a project can't override are under Global.",
+            ),
+            Some(Scope::Global) => {
+                Some("Saved to the global settings: used by projects without their own value.")
+            }
+            None => None,
+        };
+        if tree.is_hidden(o.scope_note) != note.is_none() {
+            tree.set_hidden(o.scope_note, note.is_none());
+        }
+        if let Some(n) = note
+            && tree
+                .get_mut_quiet::<Label>(o.scope_note)
+                .is_some_and(|l| l.text() != n)
+            && let Some(l) = tree.get_mut::<Label>(o.scope_note)
+        {
+            l.set_text(n);
+        }
+        for (b, on) in [(o.back, o.at > 0), (o.forward, o.at + 1 < o.history.len())] {
+            if tree
+                .get_mut_quiet::<NavButton>(b)
+                .is_some_and(|x| x.enabled != on)
+                && let Some(x) = tree.get_mut::<NavButton>(b)
+            {
+                x.enabled = on;
+            }
+        }
+        // Apply while there's something to apply.
+        let pending = o.draft.0.borrow().differs(&o.original);
+        if tree
+            .get_mut_quiet::<Button>(o.apply)
+            .is_some_and(|b| b.is_enabled() != pending)
+            && let Some(b) = tree.get_mut::<Button>(o.apply)
+        {
+            b.set_enabled(pending);
+        }
+        // The page, rebuilt when it changes.
+        let mut event = None;
+        let page_scope = scope.unwrap_or(Scope::Global);
+        let want = (o.current.clone(), page_scope, t.clone(), o.resets);
+        if o.shown.as_ref() != Some(&want) {
+            o.shown = Some(want);
             if let Some(p) = o.page.take() {
                 p.remove(tree);
+            }
+            if let Some(g) = o.group.take() {
+                tree.remove(g);
             }
             if o.keymap.take().is_some() {
                 event = Some(PageEvent::HideKeymap);
             }
-            let title = path.replace('/', " › ");
-            if let Some(l) = tree.get_mut::<Label>(o.title) {
-                l.set_text(if o.query.trim().is_empty() {
-                    title
-                } else {
-                    format!("Search: {}", o.query.trim())
-                });
+            for c in tree.children(o.doc).to_vec() {
+                tree.remove(c);
             }
-            if path == KEYMAP_PAGE && o.query.trim().is_empty() {
+            if let Some(b) = tree.get_mut::<Breadcrumb>(o.breadcrumb) {
+                b.path = o.current.clone();
+            }
+            let path = o.current.clone();
+            let own: Vec<SettingDef> = o
+                .draft
+                .0
+                .borrow()
+                .defs()
+                .iter()
+                .filter(|d| d.page == path)
+                .cloned()
+                .collect();
+            if path == KEYMAP_PAGE {
                 let parent = tree.add_child(
                     o.doc,
-                    Panel::new(Style {
+                    panel(Style {
                         flex_direction: FlexDirection::Column,
                         flex_grow: 1.0,
                         ..Default::default()
@@ -742,49 +2133,80 @@ impl SettingsDialog {
                 );
                 o.keymap = Some(parent);
                 event = Some(PageEvent::ShowKeymap(parent));
+            } else if own.is_empty() {
+                // A group: its description and links.
+                let under = format!("{path}/");
+                let links = paths
+                    .iter()
+                    .filter(|p| {
+                        p.strip_prefix(&under)
+                            .is_some_and(|rest| !rest.contains('/'))
+                    })
+                    .map(|p| (p.rsplit('/').next().unwrap_or("").to_string(), p.clone()))
+                    .collect();
+                o.group = Some(tree.add_child(
+                    o.doc,
+                    GroupPage {
+                        description: group_description(&path).into(),
+                        links,
+                        hover: None,
+                        reqs: o.reqs.clone(),
+                        rects: Vec::new(),
+                        width: 0.0,
+                    },
+                ));
             } else {
-                let sections = {
-                    let draft = o.draft.0.borrow();
-                    let q = o.query.trim().to_string();
-                    let mut sections: Vec<(String, Vec<SettingDef>)> = Vec::new();
-                    for d in draft.defs() {
-                        let wanted = if q.is_empty() {
-                            d.page == path || d.page.starts_with(&format!("{path}/"))
-                        } else {
-                            matches(d, &q)
-                        };
-                        if !wanted {
-                            continue;
-                        }
-                        let heading = d.page.replace('/', " › ");
-                        match sections.iter_mut().find(|(h, _)| *h == heading) {
-                            Some((_, v)) => v.push(d.clone()),
-                            None => sections.push((heading, vec![d.clone()])),
-                        }
-                    }
-                    sections
+                // In This project, only what a project can override.
+                let mut secs = {
+                    let s = o.draft.0.borrow();
+                    sections(s.defs(), &path)
                 };
+                if page_scope == Scope::Project {
+                    for (_, v) in &mut secs {
+                        v.retain(|d| d.project);
+                    }
+                    secs.retain(|(_, v)| !v.is_empty());
+                }
                 o.page = Some(view::host(
                     tree,
                     o.doc,
                     Page {
                         draft: o.draft.clone(),
-                        sections,
-                        has_project: o.has_project,
+                        sections: secs,
+                        scope: page_scope,
+                        terms: t,
                     },
                 ));
             }
+            let f = tree.frame(o.doc);
+            tree.invalidate(f);
             tree.set_needs_layout();
         }
-        (o.outcome.take(), event)
+        // Applied: what Cancel and Reset go back to.
+        if matches!(outcome, Some(Outcome::Apply)) {
+            o.original = o.draft.0.borrow().clone();
+            o.dirty_for = None;
+        }
+        (outcome, event)
     }
 
-    pub fn close(&mut self, tree: &mut WidgetTree) {
+    /// The window's tree (the Keymap page builds and syncs in it).
+    pub fn tree<'a>(&self, main: &'a mut WidgetTree) -> Option<&'a mut WidgetTree> {
+        let win = self.open.as_ref()?.win;
+        main.window_tree(win)
+    }
+
+    pub fn close(&mut self, main: &mut WidgetTree) {
         if let Some(o) = self.open.take() {
-            if let Some(p) = o.page {
-                p.remove(tree);
+            if let Some(w) = main.window(o.win) {
+                self.frame = Some(w.frame);
             }
-            tree.close_overlay(o.overlay);
+            if let Some(t) = main.window_tree(o.win)
+                && let Some(p) = o.page
+            {
+                p.remove(t);
+            }
+            main.close_window(o.win);
         }
     }
 }
@@ -793,21 +2215,202 @@ impl SettingsDialog {
 mod tests {
     use super::*;
 
+    fn defs() -> Vec<SettingDef> {
+        let mut d = crate::settings::platform();
+        d.push(SettingDef::text(
+            "lang.server.path",
+            "Language server executable",
+            "Languages & Frameworks/Lang",
+            "server",
+        ));
+        d.push(SettingDef::bool(
+            "tool.check_on_save",
+            "Check on save",
+            "Languages & Frameworks/Lang/Tool",
+            true,
+        ));
+        d
+    }
+
+    fn shape(rows: &[TreeRow]) -> Vec<String> {
+        rows.iter()
+            .map(|r| {
+                format!(
+                    "{}{}{}",
+                    "  ".repeat(r.depth),
+                    if r.children {
+                        if r.open { "v " } else { "> " }
+                    } else {
+                        ""
+                    },
+                    r.label
+                )
+            })
+            .collect()
+    }
+
+    /// OpenIDEA's tree: the groups in order (the Keymap among them),
+    /// closed until opened, chevrons on groups; a search keeps what it
+    /// finds and their groups, open, lit.
     #[test]
-    fn pages_form_a_tree_in_intellijs_order() {
-        let rows = tree_rows(&crate::settings::platform(), None);
-        let paths: Vec<&str> = rows.iter().map(|r| r.2.as_str()).collect();
-        assert_eq!(paths[0], "Appearance & Behavior");
-        assert_eq!(paths[1], "Appearance & Behavior/Appearance");
-        let keymap = paths.iter().position(|p| *p == KEYMAP_PAGE).unwrap();
-        let editor = paths.iter().position(|p| *p == "Editor").unwrap();
-        assert!(keymap < editor, "{paths:?}");
-        assert!(paths.contains(&"Version Control/Git"));
-        assert_eq!(rows[1].0, 1, "a page under its group is indented");
-        // A search keeps only pages with matches (and no Keymap).
-        let f = |d: &SettingDef| matches(d, "minimap");
-        let found = tree_rows(&crate::settings::platform(), Some(&f));
-        let paths: Vec<&str> = found.iter().map(|r| r.2.as_str()).collect();
-        assert_eq!(paths, ["Editor", "Editor/General"]);
+    fn the_tree_in_openideas_order() {
+        let d = defs();
+        let paths = page_paths(&d);
+        let rows = tree_rows(&paths, &d, &HashSet::new(), &[]);
+        assert_eq!(
+            shape(&rows),
+            [
+                "> Appearance & Behavior",
+                "Keymap",
+                "> Editor",
+                "> Version Control",
+                "> Languages & Frameworks"
+            ]
+        );
+        let open: HashSet<String> = ["Languages & Frameworks", "Languages & Frameworks/Lang"]
+            .map(String::from)
+            .into();
+        let rows = tree_rows(&paths, &d, &open, &[]);
+        assert_eq!(
+            &shape(&rows)[4..],
+            ["v Languages & Frameworks", "  v Lang", "    Tool"]
+        );
+        let t = terms("minimap");
+        let rows = tree_rows(&paths, &d, &HashSet::new(), &t);
+        assert_eq!(shape(&rows), ["v Editor", "  General"]);
+        // Every word must be found; the label's matches lit.
+        let t = terms("edit font");
+        let rows = tree_rows(&paths, &d, &HashSet::new(), &t);
+        assert_eq!(shape(&rows), ["v Editor", "  Font"]);
+        assert_eq!(rows[0].lit.first(), Some(&(0..4)));
+        assert_eq!(rows[1].lit.first(), Some(&(0..4)));
+        // A new search picks a page titled as it, else starting with it.
+        // Found under a group: the page, not the group.
+        let rows = tree_rows(&paths, &d, &HashSet::new(), &terms("sticky"));
+        assert_eq!(
+            best_page(&rows, "sticky", "Keymap").as_deref(),
+            Some("Editor/General")
+        );
+        let rows = tree_rows(&paths, &d, &HashSet::new(), &terms("git"));
+        assert_eq!(
+            best_page(&rows, "git", "Keymap").as_deref(),
+            Some("Version Control/Git")
+        );
+        assert_eq!(
+            best_page(
+                &tree_rows(&paths, &d, &HashSet::new(), &terms("font")),
+                "font",
+                "x"
+            )
+            .as_deref(),
+            Some("Editor/Font")
+        );
+    }
+
+    #[test]
+    fn sections_and_groups() {
+        let d = defs();
+        let s = sections(&d, "Editor/General");
+        let names: Vec<&str> = s.iter().map(|(n, _)| *n).collect();
+        assert_eq!(names, ["Appearance", "Sticky Lines", "Soft Wraps"]);
+        assert!(!group_description("Editor").is_empty());
+        assert!(label_width(&s[1].1) > 60.0);
+    }
+
+    /// The window: titled, Escape clearing a search first then
+    /// cancelling, ⌘W cancelling, the scope switch on a page a project
+    /// can override, Apply only with edits, Reset putting a page back.
+    #[test]
+    fn the_window_keys_scope_and_apply() {
+        let mut main = WidgetTree::new();
+        let root = main.add(Panel::new(Style::default()));
+        main.set_root(root);
+        let settings = Settings::new(defs());
+        let mut dlg = SettingsDialog::default();
+        dlg.show(&mut main, &settings, true);
+        let win = dlg.window().unwrap();
+        assert!(matches!(
+            main.window(win).unwrap().spec.style,
+            WindowStyle::Titled {
+                maximizable: false,
+                ..
+            }
+        ));
+        dlg.poll(&mut main);
+        let o = dlg.open.as_ref().unwrap();
+        assert_eq!(o.current, "Appearance & Behavior/Appearance");
+        let (apply, scope_switch) = (o.apply, o.scope_switch);
+        let t = main.window_tree(win).unwrap();
+        assert!(!t.get_mut_quiet::<Button>(apply).unwrap().is_enabled());
+        assert!(t.is_hidden(scope_switch), "nothing per-project here");
+        // Git: per-project settings, so the switch; This project shows
+        // only those.
+        dlg.select_page(&mut main, "Version Control/Git");
+        dlg.poll(&mut main);
+        let t = main.window_tree(win).unwrap();
+        assert!(!t.is_hidden(scope_switch));
+        dlg.open
+            .as_ref()
+            .unwrap()
+            .reqs
+            .borrow_mut()
+            .push(Req::Scope(Scope::Project));
+        dlg.poll(&mut main);
+        let o = dlg.open.as_ref().unwrap();
+        let page = o.page.as_ref().unwrap();
+        let _ = page;
+        // An edit: Apply on, the page blue in the tree, Reset shown.
+        o.draft.0.borrow_mut().set(
+            "git.fetch_on_start",
+            Some(Value::Bool(true)),
+            Scope::Project,
+        );
+        dlg.poll(&mut main);
+        let o = dlg.open.as_ref().unwrap();
+        let (reset, tree_view) = (o.reset, o.tree_view);
+        let t = main.window_tree(win).unwrap();
+        assert!(t.get_mut_quiet::<Button>(apply).unwrap().is_enabled());
+        assert!(!t.is_hidden(reset));
+        assert!(
+            t.get_mut_quiet::<PageTree>(tree_view)
+                .unwrap()
+                .dirty
+                .contains("Version Control/Git")
+        );
+        // Reset puts it back.
+        dlg.open
+            .as_ref()
+            .unwrap()
+            .reqs
+            .borrow_mut()
+            .push(Req::Reset);
+        dlg.poll(&mut main);
+        assert!(!dlg.draft().unwrap().borrow().differs(&settings));
+        // A search, then Escape clears it; Escape again cancels.
+        let search = dlg.open.as_ref().unwrap().search;
+        main.window_tree(win)
+            .unwrap()
+            .get_mut::<SearchField>(search)
+            .unwrap()
+            .set_text("font");
+        dlg.poll(&mut main);
+        assert_eq!(dlg.open.as_ref().unwrap().current, "Editor/Font");
+        main.window_tree(win)
+            .unwrap()
+            .perform_action(&actions::CANCEL);
+        assert_eq!(dlg.poll(&mut main).0, None);
+        assert_eq!(dlg.open.as_ref().unwrap().query, "");
+        // ⌘W: cancels (never an editor tab behind).
+        main.window_tree(win)
+            .unwrap()
+            .perform_action(&Action::new("editor.closeTab"));
+        assert_eq!(dlg.poll(&mut main).0, Some(Outcome::Cancel));
+        dlg.close(&mut main);
+        assert!(main.window(win).is_none());
+        // Closed by its button: Cancel.
+        dlg.show(&mut main, &settings, true);
+        let win = dlg.window().unwrap();
+        main.close_window(win);
+        assert_eq!(dlg.poll(&mut main).0, Some(Outcome::Cancel));
     }
 }

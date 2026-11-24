@@ -395,7 +395,7 @@ impl<C: Component> View for C {
     type State = ComponentId;
 
     fn build(&self, cx: &mut BuildCx) -> ComponentId {
-        let id = state::new_component(cx.depth);
+        let id = state::new_component(cx.depth, cx.tree.uid());
         let start = cx.index;
         state::begin_render(id);
         let mut vcx = ViewCx::new(id);
@@ -500,7 +500,7 @@ pub fn flush(tree: &mut WidgetTree) -> usize {
     let mut ran = 0;
     // State set while rendering (rare) is picked up by another pass.
     for _ in 0..8 {
-        let dirty = state::take_dirty();
+        let dirty = state::take_dirty(tree.uid());
         if dirty.is_empty() {
             break;
         }

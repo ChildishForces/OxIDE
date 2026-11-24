@@ -50,6 +50,11 @@ icon!(vcs_current_branch, "vcsCurrentBranch.svg");
 icon!(vcs_favorite, "vcsFavorite.svg");
 icon!(vcs_not_favorite, "vcsNotFavorite.svg");
 icon!(vcs_tag, "vcsTag.svg");
+// The Settings window's Back and Forward, and its scope notes (D-324):
+// IntelliJ's expui `general/left`, `general/right`, `status/info`.
+icon!(general_left, "generalLeft.svg");
+icon!(general_right, "generalRight.svg");
+icon!(status_info, "statusInfo.svg");
 icon!(tool_window_structure, "toolWindowStructure.svg");
 icon!(text, "text.svg");
 icon!(unknown, "unknown.svg");

@@ -68,3 +68,5 @@ filled Rerun and Stop buttons while a configuration runs.
 `lock.svg` and `unlock.svg` (a padlock, shut and open: a coding agent's permission mode, D-272) are OxIDE's own, in the same style.
 
 For the title bar's branch widget and its popup (D-317): IntelliJ's expui `vcs/commit`, `vcs/changesUpdate@12x12` and `vcs/changesPush@12x12` (the incoming and outgoing markers), `general/history`, `status/warning` and `actions/checked`, as `vcsCommit.svg`, `vcsIncoming.svg`, `vcsOutgoing.svg`, `generalHistory.svg`, `statusWarning.svg` and `actionsChecked.svg` (dark variants, renamed, unchanged); and OpenIDEA's (Apache License 2.0) `openidea/vcs/currentBranch`, `favorite`, `notFavorite` and `tag`, as `vcsCurrentBranch.svg`, `vcsFavorite.svg`, `vcsNotFavorite.svg` and `vcsTag.svg` (dark variants, renamed, unchanged).
+
+For the Settings window (D-324): IntelliJ's expui `general/left`, `general/right` and `status/info`, as `generalLeft.svg`, `generalRight.svg` and `statusInfo.svg` (dark variants, renamed, unchanged).

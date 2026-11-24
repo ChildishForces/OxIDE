@@ -21,10 +21,25 @@ pub fn configure_window(window: &winit::window::Window) -> f32 {
     set_title_bar(window, crate::theme::metrics().header)
 }
 
+type Constraints = Vec<objc2::rc::Retained<objc2_app_kit::NSLayoutConstraint>>;
+
 thread_local! {
-    /// The constraints laying out the title bar now (replaced on a change).
-    static CONSTRAINTS: std::cell::RefCell<Vec<objc2::rc::Retained<objc2_app_kit::NSLayoutConstraint>>> =
-        const { std::cell::RefCell::new(Vec::new()) };
+    /// The constraints laying out each window's title bar now (replaced on
+    /// a change), by its `NSWindow` (D-324: a titled Settings window beside
+    /// the main one).
+    static CONSTRAINTS: std::cell::RefCell<std::collections::HashMap<usize, Constraints>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+fn window_key(w: &objc2_app_kit::NSWindow) -> usize {
+    w as *const objc2_app_kit::NSWindow as usize
+}
+
+/// Drop a closing window's title bar constraints (D-324).
+pub fn forget_title_bar(window: &winit::window::Window) {
+    if let Some(w) = ns_window(window) {
+        CONSTRAINTS.with(|c| c.borrow_mut().remove(&window_key(&w)));
+    }
 }
 
 /// Lay out the title bar as the JetBrains Runtime's custom title bar
@@ -38,9 +53,11 @@ fn title_bar(ns_window: &objc2_app_kit::NSWindow, height: f64) -> f32 {
     use objc2_app_kit::{NSLayoutConstraint, NSWindowButton};
     use objc2_foundation::NSArray;
     ns_window.setToolbar(None);
+    let key = window_key(ns_window);
     CONSTRAINTS.with(|c| {
-        let old: Vec<_> = c.borrow_mut().drain(..).collect();
-        if !old.is_empty() {
+        if let Some(old) = c.borrow_mut().remove(&key)
+            && !old.is_empty()
+        {
             NSLayoutConstraint::deactivateConstraints(&NSArray::from_retained_slice(&old));
         }
     });
@@ -148,7 +165,7 @@ fn title_bar(ns_window: &objc2_app_kit::NSWindow, height: f64) -> f32 {
         ));
     }
     NSLayoutConstraint::activateConstraints(&NSArray::from_retained_slice(&all));
-    CONSTRAINTS.with(|c| *c.borrow_mut() = all);
+    CONSTRAINTS.with(|c| c.borrow_mut().insert(key, all));
     height as f32
 }
 

@@ -49,6 +49,9 @@ struct Slot {
 }
 
 pub struct WidgetTree {
+    /// Unique among trees (a secondary window's has its own): declarative
+    /// views re-render in the tree they were built in (D-324).
+    uid: u64,
     slots: Vec<Slot>,
     free: Vec<u32>,
     root: Option<WidgetId>,
@@ -140,7 +143,10 @@ impl WidgetTree {
         let window_node = taffy
             .new_leaf(taffy::Style::default())
             .expect("taffy window node");
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let uid = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Self {
+            uid,
             slots: Vec::new(),
             free: Vec::new(),
             root: None,
@@ -475,6 +481,11 @@ impl WidgetTree {
             let all = self.damage.drain(..).reduce(union).unwrap();
             self.damage.push(all);
         }
+    }
+
+    /// This tree's id, unique among trees.
+    pub fn uid(&self) -> u64 {
+        self.uid
     }
 
     // ── Secondary windows (ADR 0013) ────────────────────────────────────

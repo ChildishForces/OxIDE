@@ -47,6 +47,9 @@ pub struct SettingDef {
     pub default: Value,
     /// A project may override it (indent, checks…).
     pub project: bool,
+    /// Its section on the page (a titled separator, OpenIDEA's; empty:
+    /// before the titled ones; D-324).
+    pub section: &'static str,
 }
 
 impl SettingDef {
@@ -59,6 +62,7 @@ impl SettingDef {
             kind: Kind::Bool,
             default: Value::Bool(default),
             project: false,
+            section: "",
         }
     }
 
@@ -78,6 +82,7 @@ impl SettingDef {
             kind: Kind::Int { min, max },
             default: Value::from(default),
             project: false,
+            section: "",
         }
     }
 
@@ -90,6 +95,7 @@ impl SettingDef {
             kind: Kind::Text,
             default: Value::from(default),
             project: false,
+            section: "",
         }
     }
 
@@ -108,6 +114,7 @@ impl SettingDef {
             kind: Kind::Choice(options.to_vec()),
             default: Value::from(default),
             project: false,
+            section: "",
         }
     }
 
@@ -119,6 +126,12 @@ impl SettingDef {
     /// A project may override it.
     pub fn per_project(mut self) -> Self {
         self.project = true;
+        self
+    }
+
+    /// Put it in a section of its page (D-324).
+    pub fn section(mut self, section: &'static str) -> Self {
+        self.section = section;
         self
     }
 
@@ -351,6 +364,51 @@ impl Settings {
         self.version += 1;
     }
 
+    /// Whether `other` holds different values (global or project, keymap
+    /// included): the Settings window's Apply (D-324).
+    pub fn differs(&self, other: &Settings) -> bool {
+        self.global != other.global || self.project != other.project
+    }
+
+    /// Whether any setting on `page` (or under it) differs from `other`'s
+    /// (the tree's edited pages; the header's Reset).
+    pub fn page_differs(&self, other: &Settings, page: &str) -> bool {
+        let under = format!("{page}/");
+        self.defs
+            .iter()
+            .filter(|d| d.page == page || d.page.starts_with(&under))
+            .any(|d| {
+                self.global.get(d.key) != other.global.get(d.key)
+                    || self.project.get(d.key) != other.project.get(d.key)
+            })
+    }
+
+    /// Put back `other`'s values for the settings on `page` (Reset).
+    pub fn reset_page(&mut self, other: &Settings, page: &str) {
+        let keys: Vec<&'static str> = self
+            .defs
+            .iter()
+            .filter(|d| d.page == page)
+            .map(|d| d.key)
+            .collect();
+        for k in keys {
+            for (mine, theirs) in [
+                (&mut self.global, &other.global),
+                (&mut self.project, &other.project),
+            ] {
+                match theirs.get(k) {
+                    Some(v) => {
+                        mine.insert(k.to_string(), v.clone());
+                    }
+                    None => {
+                        mine.remove(k);
+                    }
+                }
+            }
+        }
+        self.version += 1;
+    }
+
     /// Take `draft`'s values (the Settings dialog's OK or Apply): global
     /// and project, keymap included. Returns whether anything changed.
     pub fn adopt(&mut self, draft: &Settings) -> bool {
@@ -478,7 +536,7 @@ impl Settings {
 
 /// The platform's own settings (D-160).
 pub fn platform() -> Vec<SettingDef> {
-    vec![
+    let defs = vec![
         // Appearance & Behavior.
         SettingDef::bool(
             "appearance.breadcrumbs",
@@ -615,7 +673,33 @@ pub fn platform() -> Vec<SettingDef> {
             "Version Control/Git",
             true,
         ),
-    ]
+    ];
+    // Each page's sections (D-324), as OpenIDEA's titled separators.
+    const SECTIONS: &[(&str, &str)] = &[
+        ("appearance.breadcrumbs", "Editor Tabs"),
+        ("appearance.compact", "UI Options"),
+        ("appearance.blur_panel_edges", "UI Options"),
+        ("appearance.tree_indent_guides", "UI Options"),
+        ("appearance.scrollbars", "UI Options"),
+        ("editor.minimap", "Appearance"),
+        ("editor.caret_blink", "Appearance"),
+        ("editor.sticky_lines", "Sticky Lines"),
+        ("editor.sticky_lines_max", "Sticky Lines"),
+        ("editor.soft_wrap_files", "Soft Wraps"),
+        ("editor.indent.kind", "Indents"),
+        ("editor.indent.size", "Indents"),
+        ("editor.indent.detect", "Indents"),
+        ("git.path", "Executable"),
+        ("git.fetch_on_start", "Updates"),
+        ("git.status_colors", "Changes"),
+        ("git.change_markers", "Changes"),
+    ];
+    defs.into_iter()
+        .map(|d| match SECTIONS.iter().find(|(k, _)| *k == d.key) {
+            Some((_, sec)) => d.section(sec),
+            None => d,
+        })
+        .collect()
 }
 
 #[cfg(test)]

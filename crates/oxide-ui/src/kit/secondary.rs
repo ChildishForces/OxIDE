@@ -28,6 +28,24 @@ pub struct WindowSpec {
     pub frame: Rect,
     /// The smallest size it can be resized to.
     pub min_size: (f32, f32),
+    pub style: WindowStyle,
+}
+
+/// What a secondary window's frame is (D-324).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum WindowStyle {
+    /// IntelliJ's popup windows (D-201): no system frame, see-through
+    /// corners, the system's shadow from its pixels; dragged by its header,
+    /// resized by `WindowFrame`.
+    #[default]
+    Popup,
+    /// A titled window (OpenIDEA's Settings): the system's frame and
+    /// buttons, its title bar transparent over the content and
+    /// `title_bar` tall (macOS: the traffic lights centred in it, laid out
+    /// as the main window's); the zoom button off unless `maximizable`.
+    /// The content draws its own header there, keeping clear of the
+    /// buttons (`title_bar_leading_inset`).
+    Titled { title_bar: f32, maximizable: bool },
 }
 
 /// Input state of a window's tree (click counting, buttons, IME).

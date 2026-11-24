@@ -338,6 +338,8 @@ struct Secondary {
     /// The size its system shadow was last worked out for (from its
     /// pixels' shape).
     shadow_size: (u32, u32),
+    /// A titled window (D-324): opaque, the system's frame and shadow.
+    titled: bool,
 }
 
 struct Gfx {
@@ -1093,6 +1095,9 @@ impl<V: View> Host<V> {
                     // Surface first, then the window; the IDE's window
                     // takes focus back.
                     let had = self.windows.len();
+                    for w in self.windows.iter().filter(|w| w.id == id) {
+                        crate::platform::forget_title_bar(&w.window);
+                    }
                     self.windows.retain(|w| w.id != id);
                     if self.windows.len() < had
                         && let Some(cx) = self.cx.as_ref()
@@ -1128,24 +1133,57 @@ impl<V: View> Host<V> {
                 spec.frame.y as f64,
             ))
             .with_visible(false);
-        // As IntelliJ's popup windows (D-201): no system frame, the view
-        // draws the popup edge to edge (its corners see-through), and the
-        // system's shadow follows that shape (`invalidate_shadow` after it
-        // draws). The window is just the popup, so snapping and placement
-        // use its real edges. Moved by the view's header (`drag_window`),
-        // resized by its edges (`WindowFrame`).
-        let attrs = attrs.with_decorations(false).with_transparent(true);
-        #[cfg(target_os = "macos")]
-        let attrs = {
-            use winit::platform::macos::WindowAttributesExtMacOS;
-            attrs.with_has_shadow(true)
+        let titled = matches!(spec.style, crate::kit::WindowStyle::Titled { .. });
+        let attrs = match spec.style {
+            // As IntelliJ's popup windows (D-201): no system frame, the
+            // view draws the popup edge to edge (its corners see-through),
+            // and the system's shadow follows that shape
+            // (`invalidate_shadow` after it draws). The window is just the
+            // popup, so snapping and placement use its real edges. Moved
+            // by the view's header (`drag_window`), resized by its edges
+            // (`WindowFrame`).
+            crate::kit::WindowStyle::Popup => {
+                let attrs = attrs.with_decorations(false).with_transparent(true);
+                #[cfg(target_os = "macos")]
+                let attrs = {
+                    use winit::platform::macos::WindowAttributesExtMacOS;
+                    attrs.with_has_shadow(true)
+                };
+                attrs
+            }
+            // A titled window (D-324): the system's frame, its title bar
+            // transparent over the content (which draws the header), the
+            // zoom button off unless asked for.
+            crate::kit::WindowStyle::Titled { maximizable, .. } => {
+                use winit::window::WindowButtons;
+                let buttons = if maximizable {
+                    WindowButtons::all()
+                } else {
+                    WindowButtons::CLOSE | WindowButtons::MINIMIZE
+                };
+                let attrs = attrs.with_resizable(true).with_enabled_buttons(buttons);
+                #[cfg(target_os = "macos")]
+                let attrs = {
+                    use winit::platform::macos::WindowAttributesExtMacOS;
+                    attrs
+                        .with_titlebar_transparent(true)
+                        .with_fullsize_content_view(true)
+                        .with_title_hidden(true)
+                };
+                attrs
+            }
         };
         let Ok(window) = event_loop.create_window(attrs) else {
             eprintln!("can't open window {}", spec.title);
             return;
         };
         let window = Arc::new(window);
-        crate::platform::configure_popup(&window);
+        match spec.style {
+            crate::kit::WindowStyle::Popup => crate::platform::configure_popup(&window),
+            crate::kit::WindowStyle::Titled { title_bar, .. } => {
+                crate::platform::set_title_bar(&window, title_bar);
+            }
+        }
         let adapter = accesskit_winit::Adapter::with_event_loop_proxy(
             event_loop,
             &window,
@@ -1159,16 +1197,23 @@ impl<V: View> Host<V> {
         let mut config = gfx.config.clone();
         config.width = size.width.max(1);
         config.height = size.height.max(1);
-        // Its corners and shadow are see-through: a compositing alpha mode
-        // (the renderer's output is premultiplied).
+        // A popup's corners and shadow are see-through: a compositing
+        // alpha mode (the renderer's output is premultiplied). A titled
+        // window is opaque.
         let modes = surface.get_capabilities(&gfx.gpu.adapter).alpha_modes;
-        config.alpha_mode = [
-            wgpu::CompositeAlphaMode::PreMultiplied,
-            wgpu::CompositeAlphaMode::PostMultiplied,
-        ]
-        .into_iter()
-        .find(|m| modes.contains(m))
-        .unwrap_or(config.alpha_mode);
+        let wanted: &[wgpu::CompositeAlphaMode] = if titled {
+            &[wgpu::CompositeAlphaMode::Opaque]
+        } else {
+            &[
+                wgpu::CompositeAlphaMode::PreMultiplied,
+                wgpu::CompositeAlphaMode::PostMultiplied,
+            ]
+        };
+        config.alpha_mode = wanted
+            .iter()
+            .copied()
+            .find(|m| modes.contains(m))
+            .unwrap_or(config.alpha_mode);
         surface.configure(&gfx.gpu.device, &config);
         crate::platform::configure_layer(&surface);
         let scale = window.scale_factor() as f32;
@@ -1190,6 +1235,7 @@ impl<V: View> Host<V> {
             backbuffer_valid: false,
             redraw_at: None,
             shadow_size: (0, 0),
+            titled,
         });
     }
 
@@ -1270,9 +1316,9 @@ impl<V: View> Host<V> {
         gfx.gpu.queue.submit([encoder.finish()]);
         w.window.pre_present_notify();
         gfx.gpu.queue.present(texture);
-        // Its shape (rounded corners) is in its pixels: the system shadow
-        // follows once told, when the size changes.
-        if w.shadow_size != size {
+        // A popup's shape (rounded corners) is in its pixels: the system
+        // shadow follows once told, when the size changes.
+        if !w.titled && w.shadow_size != size {
             w.shadow_size = size;
             crate::platform::invalidate_shadow(&w.window);
         }

@@ -3749,6 +3749,38 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Verified:** tests (plans recognised from content or input and not from other kinds; the labels; the card: the default button last and accepting with its option on Enter, Request changes opening the field focused, Escape closing it, typing and Enter answering the reject option with the text); end to end with a stand-in agent sending the adapter's tool call and request (the card shown; Request changes with "Use Postgres instead" answering `reject`, the turn ending `cancelled` and the feedback sent as the next prompt; the next plan's card focused on its default button, Enter answering `exit-plan-auto`; the log's lines); snapshots of the app with a stand-in `claude-agent-acp` in plan mode: the card with a realistic Markdown plan, the three buttons, the log and working line waiting; Request changes open with feedback typed, Send changes, the accept buttons off. fmt, clippy, all tests.
 - **Not verified:** with the real Claude Code in plan mode. **Not done:** OpenIDEA has no such view, so nothing was ported; no "Open in editor" for long plans; the adapter's clear-context options are shown as buttons like the others (labels can be long).
 
+### D-324 · Settings as a window of its own, in OpenIDEA's layout (user)
+- **What (Chris: "a true window with traffic lights (maximise disabled)" and "much more closely follow the layout and style of OpenIDEA's"; asked, he chose OpenIDEA's per-page "Global | This project" switch over the per-setting "For this project only" box, and the IDE usable while it's open):** OpenIDEA's Settings (`src/features/settings/*`, `src-tauri/src/windows.rs`, read for this) ported; it opens a native window 980 × 720 (min 900 × 700), its 40 px title bar over the content, the zoom button working (Chris wants it off here).
+- **Kit (`oxide-ui`):**
+  - `WindowSpec::style`: `WindowStyle::Popup` (as before) or `Titled { title_bar, maximizable }`. The host keeps the system's frame for a titled window (macOS: transparent full-size-content title bar, title hidden), `with_enabled_buttons(CLOSE | MINIMIZE)` when not maximizable (the green button greyed), an opaque surface, no shadow from its pixels, and no `configure_popup`.
+  - The traffic lights are laid out as the main window's (the JBR layout, D-190) at the window's title bar height: `platform::title_bar` kept its constraints in one list, so a second window would have undone the main window's; now one per `NSWindow`, dropped on close (`forget_title_bar`).
+  - **A bug fixed on the way:** declarative views in a secondary window never re-rendered (or re-rendered into the wrong tree). `view::flush` took every tree's dirty components and looked their widgets up in the tree it was given; ids are per tree. Each tree now has a `uid`; a component records its tree; a flush renders only its own (test: `views_rerender_in_their_own_tree`).
+- **The window (`settings_dialog.rs`, rewritten around the same draft and outcomes):**
+  - OpenIDEA's colours throughout (`#191a1c` ground, `#26282c` lines, `#40434a` frames, `#2a4371` selection, `#71a1fe` links).
+  - **The header:** "Settings", 13 px semibold, after the traffic lights; the rest moves the window.
+  - **A split** with the sidebar at 22.5 % (160 px to 40 %, remembered).
+  - **The search:** OpenIDEA's every-word match over a page's path, titles, help and sections; ↑↓ from the field move the tree. Escape clears a search, then cancels.
+  - **The tree:** chevrons, 20 px levels, bold top groups, edited pages blue, a full-width selection, the keys above, matches lit.
+  - **The page header:** breadcrumb, Reset, scope, Back/Forward.
+  - **Sections:** `SettingDef::section`, assigned to the platform's, the Rust language's and the agents' settings.
+  - **Rows:** "Label:" in a column sized to the section's labels (estimated from their length at 13 px: the declarative layer has no grid), controls OpenIDEA's widths, help wrapped (`Help`), found rows tinted.
+  - **Group pages:** a description and links.
+  - **Footer:** Edit settings.toml as a link, then Cancel · Apply · OK (Apply only with pending edits).
+  - **Keys:** ⌘W and the close button cancel; ⌘W used to reach the workbench and close an editor tab behind a secondary window, and the window's root now takes it. ⌘, in it is swallowed.
+  - Window frames are saved per key, so Find in Files' and Settings' no longer overwrite each other.
+  - **Scope:** a page with per-project settings shows the switch (while a project is open). This project shows only those settings (they'd be disabled in OpenIDEA; the declarative checkbox and fields have no disabled state yet), and a note says where edits are saved. It replaces each row's "For this project only".
+  - Run/Debug Configurations and View Breakpoints keep their modal overlay (`Scrim`).
+- **Not OpenIDEA's (yet):**
+  - matches aren't lit inside the page's labels, only their rows tinted;
+  - number fields show an error label rather than a red frame;
+  - there's no status line for a failed save;
+  - the label column is estimated, not measured.
+- **Verified:**
+  - tests: the tree in order and closed, opening, searching with every word, lit labels, the page a search picks (not a group shown only for its pages); sections and group descriptions; the window opened titled and not maximizable, the scope switch only where a project may override, Apply and Reset and the blue page with an edit, Escape clearing a search then cancelling, ⌘W cancelling, the close button cancelling; views re-rendering in their own tree;
+  - snapshots of a temporary copy of `axum-service`: Appearance (sections, checkboxes, wrapped help), a search for "sticky" landing on Editor › General with its rows tinted and a field, "wrap" with a long help wrapped in the column, the Editor group page, Git with the switch and its note, the Keymap page;
+  - fmt, clippy, all tests, `kit-spike` and `ui-spike --verify-partial` (all binaries rebuilt).
+- **Not verified:** the native traffic lights (headless snapshots don't draw them; the screen was in use, so no live capture): their centring in the 40 px header and the greyed zoom button.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

@@ -46,3 +46,7 @@ IntelliJ's Find in Files is a real window. It's owned by the IDE frame, borderle
   - the host's secondary surfaces;
   - `platform::configure_popup` and `order_above`;
   - Find and Replace in Files moved into a window.
+
+## Addendum: titled windows (D-324)
+
+Chris asked for Settings as "a true window with traffic lights (maximise disabled)". `WindowSpec` gained a style: `Popup` (as above) or `Titled`, a window with the system's frame and buttons, its title bar transparent over the content, the zoom button optional. Settings is the first; it isn't dismissed by a click back in the IDE (it's an ordinary window beside it, as OpenIDEA's), but it stays owned by and above the IDE window like the popups.

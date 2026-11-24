@@ -97,17 +97,22 @@ impl Language for Rust {
                     PAGE,
                     "rust-analyzer",
                 )
-                .help("A name on the PATH or a full path; the server restarts when it changes."),
-                SettingDef::bool("rust.inlay.types", "Type hints", PAGE, true),
-                SettingDef::bool("rust.inlay.parameters", "Parameter name hints", PAGE, true),
-                SettingDef::bool("rust.inlay.chaining", "Method chain hints", PAGE, true),
+                .help("A name on the PATH or a full path; the server restarts when it changes.")
+                .section("Language Server"),
+                SettingDef::bool("rust.inlay.types", "Type hints", PAGE, true)
+                    .section("Inlay Hints"),
+                SettingDef::bool("rust.inlay.parameters", "Parameter name hints", PAGE, true)
+                    .section("Inlay Hints"),
+                SettingDef::bool("rust.inlay.chaining", "Method chain hints", PAGE, true)
+                    .section("Inlay Hints"),
                 SettingDef::text(
                     "rust.debugger.path",
                     "Debugger (lldb-dap)",
                     PAGE,
                     "lldb-dap",
                 )
-                .help("A name or a full path; on macOS, Xcode's is found first."),
+                .help("A name or a full path; on macOS, Xcode's is found first.")
+                .section("Debugger"),
             ],
             server_config: vec![ServerConfig {
                 language: "rust",
