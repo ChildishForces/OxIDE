@@ -25,8 +25,15 @@ pub struct Dialog {
     choice: Rc<Cell<Option<usize>>>,
     buttons: Vec<WidgetId>,
     cancel: usize,
+    /// Enter from anywhere in it presses this button (a form's OK; D-319),
+    /// while it's enabled.
+    default: usize,
+    default_enabled: bool,
     title: String,
 }
+
+/// What goes between a dialog's message and its buttons (a form).
+pub type DialogContent<'a> = Box<dyn FnOnce(&mut WidgetTree, WidgetId) + 'a>;
 
 impl Dialog {
     /// Show a dialog: `title`, the `message` lines, and `buttons` left to
@@ -40,12 +47,29 @@ impl Dialog {
         default: usize,
         cancel: usize,
     ) -> (WidgetId, Rc<Cell<Option<usize>>>) {
+        Self::show_with(tree, title, message, None, buttons, default, cancel)
+    }
+
+    /// [`show`](Self::show) with `content` (a form) under the message;
+    /// the focus is the default button's unless `content` takes it. Enter
+    /// in the form presses the default button while it's enabled (D-319).
+    pub fn show_with(
+        tree: &mut WidgetTree,
+        title: &str,
+        message: &[&str],
+        content: Option<DialogContent>,
+        buttons: &[&str],
+        default: usize,
+        cancel: usize,
+    ) -> (WidgetId, Rc<Cell<Option<usize>>>) {
         let choice: Rc<Cell<Option<usize>>> = Rc::default();
         let overlay = tree.show_overlay(
             Dialog {
                 choice: choice.clone(),
                 buttons: Vec::new(),
                 cancel,
+                default,
+                default_enabled: true,
                 title: title.to_string(),
             },
             oxide_render::Rect::default(),
@@ -76,6 +100,11 @@ impl Dialog {
         for line in message {
             tree.add_child(body, Label::new(*line).color(theme::UI_TEXT_SECONDARY));
         }
+        let focused_before = tree.focused();
+        if let Some(c) = content {
+            c(tree, body);
+        }
+        let took_focus = tree.focused() != focused_before;
         let row = tree.add_child(
             body,
             Panel::new(Style {
@@ -106,8 +135,33 @@ impl Dialog {
         if let Some(d) = tree.get_mut_quiet::<Dialog>(overlay) {
             d.buttons = ids.clone();
         }
-        tree.set_focus(ids.get(default).copied());
+        if !took_focus {
+            tree.set_focus(ids.get(default).copied());
+        }
         (overlay, choice)
+    }
+
+    /// Enable or disable the default button of the dialog shown as
+    /// `overlay` (a form's OK while its input is invalid).
+    pub fn set_default_enabled(tree: &mut WidgetTree, overlay: WidgetId, on: bool) {
+        let Some(d) = tree.get_mut_quiet::<Dialog>(overlay) else {
+            return;
+        };
+        d.default_enabled = on;
+        let Some(&b) = d.buttons.get(d.default) else {
+            return;
+        };
+        if tree.get_mut::<Button>(b).is_some_and(|b| b.set_enabled(on)) {
+            let f = tree.frame(b);
+            tree.invalidate(f);
+        }
+    }
+
+    /// Button `i` of the dialog shown as `overlay` (to enable it as a
+    /// form's input becomes valid).
+    pub fn button(tree: &mut WidgetTree, overlay: WidgetId, i: usize) -> Option<WidgetId> {
+        tree.get_mut_quiet::<Dialog>(overlay)
+            .and_then(|d| d.buttons.get(i).copied())
     }
 
     /// Move the focus to the next (or previous) button, wrapping.
@@ -153,6 +207,11 @@ impl Widget for Dialog {
     fn perform(&mut self, cx: &mut EventCx, action: &Action) -> bool {
         if *action == actions::CANCEL {
             self.choice.set(Some(self.cancel));
+        } else if *action == actions::INSERT_NEWLINE {
+            // From a form's field: the default button, if it's enabled.
+            if self.default_enabled {
+                self.choice.set(Some(self.default));
+            }
         } else if *action == actions::INSERT_TAB {
             self.cycle(cx, true);
         } else if *action == actions::INSERT_BACKTAB {

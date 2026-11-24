@@ -107,12 +107,35 @@ pub enum Done {
     },
     /// An operation finished: its title and git's answer.
     Op(String, Result<String, String>),
+    /// A checkout from the Branches popup (D-319), and how it went.
+    Checkout {
+        req: CheckoutReq,
+        result: Result<oxide_git::branch_ops::Checkout, String>,
+    },
+    /// A local branch deleted (D-319): whether forced, and its tip.
+    Deleted {
+        name: String,
+        result: Result<(bool, String), String>,
+    },
     /// A conflicted file's versions, for a merge (D-308), or why there are
     /// no lines to merge (D-310).
     Merge {
         path: PathBuf,
         conflict: Result<oxide_git::merge::Conflict, String>,
     },
+}
+
+/// A checkout asked for (D-319): the branch, tag or revision; how.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckoutReq {
+    pub name: String,
+    pub remote: bool,
+    pub detach: bool,
+    /// Stash local changes around it (Smart Checkout), or discard them.
+    pub smart: bool,
+    pub force: bool,
+    /// The branch it left, for the recent list.
+    pub from: Option<String>,
 }
 
 /// IntelliJ's file status colours (Darcula's `FileStatus` ones).
@@ -499,6 +522,23 @@ impl Git {
                 }
             })
             .expect("spawn git-op");
+    }
+
+    /// Run `f` in the repository off the UI thread; what it returns comes
+    /// back from `poll` (D-319).
+    pub fn spawn(&mut self, f: impl FnOnce(&Path) -> Done + Send + 'static) {
+        let Some(repo) = &self.repo else { return };
+        let root = repo.root().to_path_buf();
+        let (done, waker) = (self.done_tx.clone(), self.waker.clone());
+        std::thread::Builder::new()
+            .name("git-branch-op".into())
+            .spawn(move || {
+                let _ = done.send(f(&root));
+                if let Some(w) = waker {
+                    w.wake();
+                }
+            })
+            .expect("spawn git-branch-op");
     }
 
     /// Ask for a conflicted file's three versions (D-308), off the UI

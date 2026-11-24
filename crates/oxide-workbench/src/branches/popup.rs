@@ -1121,7 +1121,7 @@ impl BranchesPopup {
             .collect();
         let pf = tree.frame(self.overlay);
         let chosen: Rc<Cell<Option<usize>>> = Rc::default();
-        let o = ContextMenu::show(
+        let o = ContextMenu::show_from_list(
             tree,
             entries,
             (pf.x + pf.w + 2.0, rect.y - 4.0),

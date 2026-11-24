@@ -1094,6 +1094,26 @@ impl Log {
         }
     }
 
+    /// Show `branch`'s history (the Branches popup's Show History,
+    /// D-319): the Branch filter set to it, the rest cleared.
+    pub fn show_branch(&self, tree: &mut WidgetTree, branch: &str) {
+        {
+            let mut f = self.filter.borrow_mut();
+            *f = Filter {
+                branch: Some(branch.to_string()),
+                ..Default::default()
+            };
+        }
+        self.filter_dirty.set(true);
+        let Some(ids) = *self.ids.borrow() else {
+            return;
+        };
+        let at = self.choices.borrow().0.iter().position(|b| b == branch);
+        if let Some(p) = tree.get_mut::<PopUpButton>(ids.branch) {
+            p.set_selected(at.map_or(0, |i| i + 1));
+        }
+    }
+
     /// What git found for `q` (D-312): shown if it's still the filter.
     pub fn set_found(
         &self,

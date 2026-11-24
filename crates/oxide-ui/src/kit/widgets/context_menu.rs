@@ -138,6 +138,24 @@ impl ContextMenu {
         }
     }
 
+    /// [`show`](Self::show) for a list's row (the Branches popup's branch
+    /// submenu, D-319): its first enabled row highlighted so the keys work
+    /// at once, and ← closing it as a submenu's does.
+    pub fn show_from_list(
+        tree: &mut crate::kit::WidgetTree,
+        entries: Vec<MenuEntry>,
+        at: (f32, f32),
+        chosen: Rc<Cell<Option<usize>>>,
+    ) -> WidgetId {
+        let first = entries
+            .iter()
+            .position(|e| matches!(e, MenuEntry::Item(r) if r.enabled));
+        let mut menu = ContextMenu::new(entries, chosen);
+        menu.hover = first;
+        menu.root = false;
+        tree.show_overlay(menu, Rect::new(at.0, at.1, 1.0, 1.0), Self::options())
+    }
+
     /// Show a menu at `at` (window px; its top left, kept in the window).
     /// Returns its overlay, to close it once something's chosen.
     pub fn show(

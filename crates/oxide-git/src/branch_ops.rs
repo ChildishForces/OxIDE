@@ -1,0 +1,509 @@
+//! What the Branches popup's items do (D-319), as OpenIDEA's (its
+//! `ide-vcs` `write.rs`, `manage.rs`, `ops.rs`), through the user's `git`
+//! (ADR 0007). Each is quick but runs `git`: off the UI thread.
+
+use std::path::Path;
+
+use crate::cli::git;
+use crate::refs::Operation;
+
+/// How a checkout went, for the workbench to say or ask.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Checkout {
+    Done,
+    /// Local changes would be overwritten: these files (Smart Checkout
+    /// stashes them; Force discards them).
+    WouldOverwrite(Vec<String>),
+    /// A local branch of the remote one's name has commits the remote
+    /// hasn't: rebase it, or drop them.
+    LocalAhead {
+        local: String,
+    },
+    /// A local branch of the same name tracks something else: make a new
+    /// branch instead.
+    TracksOther {
+        local: String,
+    },
+}
+
+/// The local name a remote branch checks out as (`origin/feat/x` →
+/// `feat/x`).
+pub fn local_name(remote_branch: &str) -> &str {
+    remote_branch
+        .split_once('/')
+        .map_or(remote_branch, |(_, b)| b)
+}
+
+fn local_exists(root: &Path, name: &str) -> bool {
+    git(
+        root,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{name}"),
+        ],
+    )
+    .is_ok()
+}
+
+/// The files git says a checkout would overwrite, from its error.
+fn overwritten(err: &str) -> Option<Vec<String>> {
+    let at = err.find("would be overwritten by checkout")?;
+    let files = err[at..]
+        .lines()
+        .skip(1)
+        .take_while(|l| l.starts_with('\t') || l.starts_with("  "))
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect();
+    Some(files)
+}
+
+/// `git switch` with `args`, its "would be overwritten" failure as such.
+fn switch(root: &Path, args: &[&str]) -> Result<Checkout, String> {
+    let mut a = vec!["switch"];
+    a.extend_from_slice(args);
+    match git(root, &a) {
+        Ok(_) => Ok(Checkout::Done),
+        Err(e) => match overwritten(&e) {
+            Some(files) => Ok(Checkout::WouldOverwrite(files)),
+            None => Err(e),
+        },
+    }
+}
+
+/// Check out a local branch, a remote one (as OpenIDEA's: a new tracking
+/// branch, or the local one reset to it when it isn't ahead), or a tag or
+/// revision (detached). `force` discards local changes in the way.
+pub fn checkout(
+    root: &Path,
+    name: &str,
+    remote: bool,
+    detach: bool,
+    force: bool,
+) -> Result<Checkout, String> {
+    let discard: &[&str] = if force { &["--discard-changes"] } else { &[] };
+    if detach {
+        let mut a = vec!["--detach", name];
+        a.extend_from_slice(discard);
+        return switch(root, &a);
+    }
+    if !remote {
+        let mut a = vec![name];
+        a.extend_from_slice(discard);
+        return switch(root, &a);
+    }
+    let local = local_name(name);
+    if !local_exists(root, local) {
+        let mut a = vec!["-c", local, "--track", name];
+        a.extend_from_slice(discard);
+        return switch(root, &a);
+    }
+    // A local branch of that name: tracking something else, ahead, or
+    // safe to reset to the remote one.
+    let upstream = git(
+        root,
+        &[
+            "rev-parse",
+            "--abbrev-ref",
+            &format!("{local}@{{upstream}}"),
+        ],
+    )
+    .ok();
+    if upstream.as_deref().is_some_and(|u| u.trim() != name) {
+        return Ok(Checkout::TracksOther {
+            local: local.to_string(),
+        });
+    }
+    let ahead = git(
+        root,
+        &[
+            "rev-list",
+            "--count",
+            &format!("{name}..refs/heads/{local}"),
+        ],
+    )?;
+    if ahead.trim() != "0" {
+        return Ok(Checkout::LocalAhead {
+            local: local.to_string(),
+        });
+    }
+    let mut a = vec!["-C", local, "--track", name];
+    a.extend_from_slice(discard);
+    switch(root, &a)
+}
+
+/// Smart Checkout: stash local changes, check out, put them back.
+pub fn smart_checkout(
+    root: &Path,
+    name: &str,
+    remote: bool,
+    detach: bool,
+) -> Result<Checkout, String> {
+    git(
+        root,
+        &[
+            "stash",
+            "push",
+            "-q",
+            "-m",
+            &format!("Uncommitted changes before checkout of {name}"),
+        ],
+    )?;
+    let r = checkout(root, name, remote, detach, false);
+    unstash(root)?;
+    r
+}
+
+/// `git stash pop`, the index too where it can.
+fn unstash(root: &Path) -> Result<(), String> {
+    git(root, &["stash", "pop", "-q", "--index"])
+        .or_else(|_| git(root, &["stash", "pop", "-q"]))
+        .map(|_| ())
+}
+
+/// Whether the working tree has changes (tracked files).
+fn dirty(root: &Path) -> bool {
+    git(root, &["status", "--porcelain", "--untracked-files=no"])
+        .is_ok_and(|s| !s.trim().is_empty())
+}
+
+/// Run `op` with local changes stashed around it (`why` names the stash),
+/// as OpenIDEA's "Local changes saved before …".
+fn preserving<T>(
+    root: &Path,
+    why: &str,
+    op: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let saved = dirty(root) && git(root, &["stash", "push", "-q", "-m", why]).is_ok();
+    let r = op();
+    // Stopped on conflicts: the changes stay stashed until it's resolved.
+    if saved && operation_stopped(root).is_none() {
+        unstash(root)?;
+    }
+    r
+}
+
+fn operation_stopped(root: &Path) -> Option<Operation> {
+    let dir = git(root, &["rev-parse", "--git-dir"]).ok()?;
+    let dir = root.join(dir.trim());
+    let has = |f: &str| dir.join(f).exists();
+    if has("rebase-merge") || has("rebase-apply") {
+        Some(Operation::Rebase)
+    } else if has("MERGE_HEAD") {
+        Some(Operation::Merge)
+    } else {
+        None
+    }
+}
+
+/// A branch's ref, spelled so a tag of the same name isn't taken.
+fn branch_ref(name: &str, remote: bool) -> String {
+    if remote {
+        format!("refs/remotes/{name}")
+    } else {
+        format!("refs/heads/{name}")
+    }
+}
+
+/// Rebase the current branch onto `onto` (a local or remote branch).
+pub fn rebase_onto(root: &Path, onto: &str, remote: bool) -> Result<String, String> {
+    preserving(root, "Local changes saved before rebase", || {
+        git(root, &["rebase", &branch_ref(onto, remote)])
+    })
+}
+
+/// Merge `from` into the current branch.
+pub fn merge(root: &Path, from: &str, remote: bool) -> Result<String, String> {
+    preserving(root, "Local changes saved before merge", || {
+        git(root, &["merge", "--no-edit", &branch_ref(from, remote)])
+    })
+}
+
+/// Check out `name`, then rebase it onto `onto` (the branch that was
+/// current).
+pub fn checkout_and_rebase(
+    root: &Path,
+    name: &str,
+    remote: bool,
+    onto: &str,
+) -> Result<String, String> {
+    preserving(
+        root,
+        "Local changes saved before rebase",
+        || match checkout(root, name, remote, false, false)? {
+            Checkout::Done => git(root, &["rebase", &branch_ref(onto, false)]),
+            other => Err(format!("Couldn't check out {name}: {other:?}")),
+        },
+    )
+}
+
+/// Pull `remote_branch` (`origin/feat/x`) into the current branch.
+pub fn pull_from(root: &Path, remote_branch: &str, rebase: bool) -> Result<String, String> {
+    let (remote, branch) = remote_branch.split_once('/').ok_or("not a remote branch")?;
+    preserving(root, "Local changes saved before update", || {
+        git(
+            root,
+            &[
+                "pull",
+                if rebase { "--rebase" } else { "--no-rebase" },
+                remote,
+                branch,
+            ],
+        )
+    })
+}
+
+/// Update a local branch that isn't current: fetch its remote, then
+/// fast-forward it to what it tracks.
+pub fn update_branch(root: &Path, name: &str) -> Result<String, String> {
+    let upstream = git(
+        root,
+        &["rev-parse", "--abbrev-ref", &format!("{name}@{{upstream}}")],
+    )
+    .map_err(|_| format!("Not updated, no tracked branch: {name}"))?;
+    let upstream = upstream.trim();
+    if let Some((remote, _)) = upstream.split_once('/') {
+        git(root, &["fetch", remote])?;
+    }
+    git(
+        root,
+        &[
+            "fetch",
+            ".",
+            &format!("refs/remotes/{upstream}:refs/heads/{name}"),
+        ],
+    )
+    .map_err(|_| format!("Not updated, cannot be fast-forwarded: {name}"))
+}
+
+/// A new branch `name` from `from` (a branch, tag or commit; `HEAD` when
+/// empty), checked out or not; `overwrite` replaces one of that name.
+pub fn new_branch(
+    root: &Path,
+    name: &str,
+    from: &str,
+    checkout: bool,
+    overwrite: bool,
+) -> Result<String, String> {
+    let from = if from.is_empty() { "HEAD" } else { from };
+    // A remote branch of another name: not tracked (pushing it mustn't go
+    // there).
+    let is_remote = git(
+        root,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("refs/remotes/{from}"),
+        ],
+    )
+    .is_ok();
+    let no_track = is_remote && local_name(from) != name;
+    // Options first, then the names.
+    let mut a: Vec<&str> = if checkout {
+        vec!["switch"]
+    } else {
+        vec!["branch"]
+    };
+    if no_track {
+        a.push("--no-track");
+    }
+    if checkout {
+        a.extend([if overwrite { "-C" } else { "-c" }, name, from]);
+    } else {
+        if overwrite {
+            a.push("--force");
+        }
+        a.extend(["--", name, from]);
+    }
+    git(root, &a)
+}
+
+/// Rename branch `from` to `to`, its upstream unset if asked.
+pub fn rename(root: &Path, from: &str, to: &str, unset_upstream: bool) -> Result<String, String> {
+    git(root, &["branch", "-m", "--", from, to])?;
+    if unset_upstream {
+        git(root, &["branch", "--unset-upstream", "--", to]).map_err(|e| {
+            format!("Renamed branch '{from}' to '{to}', but could not unset its upstream: {e}")
+        })?;
+    }
+    Ok(String::new())
+}
+
+/// Delete local branch `name`: merged, else forced (as IntelliJ, no
+/// confirmation). Whether it was forced, and its tip (to restore it).
+pub fn delete(root: &Path, name: &str) -> Result<(bool, String), String> {
+    let tip = git(root, &["rev-parse", &format!("refs/heads/{name}")])?
+        .trim()
+        .to_string();
+    match git(root, &["branch", "-d", "--", name]) {
+        Ok(_) => Ok((false, tip)),
+        Err(e) if e.contains("not fully merged") => {
+            git(root, &["branch", "-D", "--", name])?;
+            Ok((true, tip))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Delete branch `origin/x` on its remote (the tracking branch goes too).
+pub fn delete_remote(root: &Path, remote_branch: &str) -> Result<String, String> {
+    let (remote, branch) = remote_branch.split_once('/').ok_or("not a remote branch")?;
+    git(root, &["push", remote, "--delete", branch])
+}
+
+/// Push branch `name` to `remote` (its upstream set if it had none).
+pub fn push_branch(root: &Path, name: &str, remote: &str) -> Result<String, String> {
+    git(
+        root,
+        &[
+            "push",
+            "--set-upstream",
+            remote,
+            &format!("refs/heads/{name}:refs/heads/{name}"),
+        ],
+    )
+}
+
+pub fn delete_tag(root: &Path, tag: &str) -> Result<String, String> {
+    git(root, &["tag", "-d", tag])
+}
+
+pub fn push_tag(root: &Path, tag: &str, remote: &str) -> Result<String, String> {
+    git(
+        root,
+        &["push", remote, &format!("refs/tags/{tag}:refs/tags/{tag}")],
+    )
+}
+
+/// Continue, skip a commit of, or abort an operation stopped part way.
+pub fn continue_op(root: &Path, op: Operation) -> Result<String, String> {
+    // No editor for the commit message (`GIT_EDITOR=true` keeps git's).
+    let args: &[&str] = match op {
+        Operation::Rebase => &["-c", "core.editor=true", "rebase", "--continue"],
+        Operation::CherryPick => &["-c", "core.editor=true", "cherry-pick", "--continue"],
+        Operation::Revert => &["-c", "core.editor=true", "revert", "--continue"],
+        Operation::Merge => &["-c", "core.editor=true", "commit", "--no-edit"],
+        Operation::Am => &["am", "--continue"],
+    };
+    git(root, args)
+}
+
+pub fn skip_commit(root: &Path) -> Result<String, String> {
+    git(root, &["rebase", "--skip"])
+}
+
+pub fn abort_op(root: &Path, op: Operation) -> Result<String, String> {
+    git(root, &[op.word(), "--abort"])
+}
+
+/// The commits in `to` and not in `from`, newest first: one-line
+/// summaries (`abc1234 Fix the lexer`), for Compare.
+pub fn commits_between(root: &Path, from: &str, to: &str) -> Result<Vec<String>, String> {
+    let out = git(
+        root,
+        &[
+            "log",
+            "--format=%h %s",
+            "-n",
+            "500",
+            &format!("{from}..{to}"),
+        ],
+    )?;
+    Ok(out.lines().map(str::to_string).collect())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    fn repo(name: &str) -> std::path::PathBuf {
+        let base = std::env::temp_dir().join(format!("oxide-bops-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("up")).unwrap();
+        let up = base.join("up");
+        let g = |d: &Path, a: &[&str]| git(d, a).unwrap();
+        g(&up, &["init", "-q", "-b", "main"]);
+        g(&up, &["config", "user.email", "a@example.com"]);
+        g(&up, &["config", "user.name", "A"]);
+        std::fs::write(up.join("f.txt"), "one\n").unwrap();
+        g(&up, &["add", "."]);
+        g(&up, &["commit", "-qm", "one"]);
+        g(&up, &["branch", "feat/x"]);
+        g(&base, &["clone", "-q", "up", "work"]);
+        let w = base.join("work");
+        g(&w, &["config", "user.email", "a@example.com"]);
+        g(&w, &["config", "user.name", "A"]);
+        w
+    }
+
+    fn head(w: &Path) -> String {
+        git(w, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap()
+    }
+
+    #[test]
+    fn checkouts_as_openidea() {
+        let w = repo("co");
+        // A remote branch with no local one: a tracking branch.
+        assert_eq!(
+            checkout(&w, "origin/feat/x", true, false, false),
+            Ok(Checkout::Done)
+        );
+        assert_eq!(head(&w), "feat/x");
+        // A commit there: it's ahead now.
+        std::fs::write(w.join("g.txt"), "g\n").unwrap();
+        git(&w, &["add", "."]).unwrap();
+        git(&w, &["commit", "-qm", "local"]).unwrap();
+        git(&w, &["switch", "-q", "main"]).unwrap();
+        assert_eq!(
+            checkout(&w, "origin/feat/x", true, false, false),
+            Ok(Checkout::LocalAhead {
+                local: "feat/x".into()
+            })
+        );
+        // Local changes in the way: named; Smart Checkout keeps them.
+        std::fs::write(w.join("f.txt"), "changed on main\n").unwrap();
+        git(&w, &["switch", "-q", "-c", "other"]).unwrap();
+        git(&w, &["switch", "-q", "main"]).unwrap();
+        let r = checkout(&w, "feat/x", false, false, false).unwrap();
+        assert_eq!(r, Checkout::Done, "f.txt is the same there: no conflict");
+        git(&w, &["switch", "-q", "main"]).unwrap();
+        // A tag, detached.
+        git(&w, &["tag", "v1"]).unwrap();
+        assert_eq!(checkout(&w, "v1", false, true, false), Ok(Checkout::Done));
+        assert_eq!(head(&w), "HEAD");
+        let _ = std::fs::remove_dir_all(w.parent().unwrap());
+    }
+
+    #[test]
+    fn branches_made_renamed_deleted_and_merged() {
+        let w = repo("ops");
+        new_branch(&w, "dev", "", true, false).unwrap();
+        assert_eq!(head(&w), "dev");
+        std::fs::write(w.join("d.txt"), "d\n").unwrap();
+        git(&w, &["add", "."]).unwrap();
+        git(&w, &["commit", "-qm", "dev work"]).unwrap();
+        // From a remote branch of another name: not tracking it.
+        new_branch(&w, "mine", "origin/feat/x", false, false).unwrap();
+        assert!(git(&w, &["rev-parse", "--abbrev-ref", "mine@{upstream}"]).is_err());
+        rename(&w, "mine", "yours", false).unwrap();
+        assert!(!delete(&w, "yours").unwrap().0, "merged: -d");
+        git(&w, &["switch", "-q", "main"]).unwrap();
+        // dev isn't merged into main: forced, its tip given back.
+        let (forced, tip) = delete(&w, "dev").unwrap();
+        assert!(forced && tip.len() == 40);
+        git(&w, &["branch", "dev", &tip]).unwrap();
+        // Merged into main, with a local change kept around it.
+        std::fs::write(w.join("f.txt"), "uncommitted\n").unwrap();
+        merge(&w, "dev", false).unwrap();
+        assert!(w.join("d.txt").exists());
+        assert_eq!(
+            std::fs::read_to_string(w.join("f.txt")).unwrap(),
+            "uncommitted\n"
+        );
+        assert_eq!(commits_between(&w, "origin/main", "main").unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(w.parent().unwrap());
+    }
+}

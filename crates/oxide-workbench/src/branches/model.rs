@@ -844,7 +844,6 @@ pub fn toggle_key(row: &Row) -> Option<(String, bool)> {
 
 /// The folders of local branches (`feat/`, `feat/ui/`), shallowest first,
 /// then by name: a new branch's name suggestions.
-#[allow(dead_code)] // The New Branch dialog's suggestions (the next step).
 pub fn prefixes(b: &Branches) -> Vec<String> {
     let mut set: HashSet<String> = HashSet::new();
     for r in b.refs.iter().filter(|r| !r.remote) {
@@ -1543,5 +1542,111 @@ mod menu_tests {
             t.contains(&"Update".to_string()),
             "enabled with an upstream"
         );
+    }
+}
+
+/// What's wrong with `name` as a new branch's name (OpenIDEA's, after
+/// `git check-ref-format --branch`), if anything; `existing` are the
+/// local branches (an existing name is wrong unless it's overwritten).
+pub fn name_error(name: &str, existing: &[String], overwrite: bool) -> Option<String> {
+    if name.is_empty() {
+        return Some("Branch name must not be empty".into());
+    }
+    if name
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || "~^:?*[\\".contains(c))
+    {
+        return Some("Branch name contains invalid characters".into());
+    }
+    let bad = name.starts_with('-')
+        || name.starts_with('/')
+        || name.ends_with('/')
+        || name.ends_with('.')
+        || name.ends_with(".lock")
+        || name.contains("..")
+        || name.contains("//")
+        || name.contains("@{")
+        || name == "@";
+    if bad {
+        return Some("Invalid branch name".into());
+    }
+    if !overwrite && existing.iter().any(|e| e == name) {
+        return Some(format!("Branch '{name}' already exists"));
+    }
+    None
+}
+
+/// `name` as it's typed, cleaned (IntelliJ's `cleanUpBranchNameOnTyping`):
+/// runs of spaces and control characters become `-`; a leading `.`, `-`
+/// or `/`, the characters git refuses, `@{`, doubled `/` and `.`, and a
+/// `.` before `/` go; until nothing changes.
+pub fn clean_name(name: &str) -> String {
+    let mut s = name.to_string();
+    loop {
+        let mut out = String::with_capacity(s.len());
+        let mut run = false;
+        for c in s.chars() {
+            if c == ' ' || c.is_control() {
+                if !run {
+                    out.push('-');
+                }
+                run = true;
+                continue;
+            }
+            run = false;
+            if "~:^?*\"[\\".contains(c) {
+                continue;
+            }
+            out.push(c);
+        }
+        let mut t = out;
+        for (a, b) in [
+            ("@{", ""),
+            ("//", "/"),
+            ("..", "."),
+            ("./", "/"),
+            ("/.", "/"),
+        ] {
+            t = t.replace(a, b);
+        }
+        let t = t.trim_start_matches(['.', '-', '/']).to_string();
+        if t == s {
+            return t;
+        }
+        s = t;
+    }
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::*;
+
+    #[test]
+    fn names_are_checked_and_cleaned_as_typed() {
+        let existing = vec!["main".to_string()];
+        assert_eq!(
+            name_error("", &existing, false).as_deref(),
+            Some("Branch name must not be empty")
+        );
+        assert_eq!(
+            name_error("a b", &existing, false).as_deref(),
+            Some("Branch name contains invalid characters")
+        );
+        for bad in ["-x", "x/", "x.lock", "a..b", "@"] {
+            assert_eq!(
+                name_error(bad, &existing, false).as_deref(),
+                Some("Invalid branch name"),
+                "{bad}"
+            );
+        }
+        assert_eq!(
+            name_error("main", &existing, false).as_deref(),
+            Some("Branch 'main' already exists")
+        );
+        assert_eq!(name_error("main", &existing, true), None, "overwritten");
+        assert_eq!(name_error("feat/x", &existing, false), None);
+        assert_eq!(clean_name("my new  branch"), "my-new-branch");
+        assert_eq!(clean_name("./-feat//x..y~z"), "feat/x.yz");
+        assert_eq!(clean_name("feat/.x"), "feat/x");
     }
 }

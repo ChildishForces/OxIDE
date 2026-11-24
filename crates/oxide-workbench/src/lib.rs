@@ -595,6 +595,38 @@ struct Area {
 /// cell its choice lands in.
 type Conflict = (PathBuf, WidgetId, Rc<std::cell::Cell<Option<usize>>>);
 
+/// A message's first line with text (git's errors run on).
+fn first_line(s: &str) -> &str {
+    s.lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("")
+        .trim()
+}
+
+/// A question asked: its dialog, answer, and what each button does.
+type BranchAsk = (
+    WidgetId,
+    Rc<std::cell::Cell<Option<usize>>>,
+    Vec<BranchAnswer>,
+);
+
+/// What a button of the Branches popup's questions does (D-319).
+#[derive(Clone, Debug)]
+enum BranchAnswer {
+    Nothing,
+    Checkout(git::CheckoutReq),
+    /// Rebase a local branch onto the remote one it's ahead of.
+    RebaseOntoRemote {
+        local: String,
+        remote: String,
+    },
+    /// Drop Local Commits: the local branch reset to the remote one.
+    DropLocal {
+        remote: String,
+    },
+    DeleteRemote(String),
+}
+
 /// A conflict being asked about (D-310).
 struct Resolution {
     path: PathBuf,
@@ -800,6 +832,10 @@ pub struct Workbench {
     /// The Branches popup (D-318), when open, and what it remembers.
     branches_popup: Option<branches::popup::BranchesPopup>,
     branch_memory: branches::model::Memory,
+    /// The Branches popup's name dialog (D-319), and a question it asked:
+    /// its dialog, answer, and what each button does.
+    name_dialog: Option<branches::dialogs::NameDialog>,
+    branch_ask: Option<BranchAsk>,
     /// The branches popup and the new branch prompt (D-156).
     branch_prompt: status::GoToLine,
     /// Open diffs (D-153), and the ones waiting for their old text: (path,
@@ -1545,6 +1581,8 @@ impl Workbench {
             blames: std::collections::HashMap::new(),
             branches_popup: None,
             branch_memory: Default::default(),
+            name_dialog: None,
+            branch_ask: None,
             branch_prompt: status::GoToLine::default(),
             diffs: Vec::new(),
             merges: Vec::new(),
@@ -4503,9 +4541,16 @@ impl Workbench {
         // Clicked: the Branches popup under it (the markers' commits come
         // with the popup's later steps; until then they open it too).
         match self.branch_clicked.take() {
-            Some(branch_widget::Click::Widget(r) | branch_widget::Click::Markers(r)) => {
+            Some(branch_widget::Click::Widget(r)) => {
                 let anchor = oxide_render::Rect::new(r.x, r.y, r.w, r.h);
                 self.show_branches(tree, anchor);
+            }
+            // The markers: the incoming and outgoing commits (D-319).
+            Some(branch_widget::Click::Markers(_)) => {
+                if let Some(mut p) = self.branches_popup.take() {
+                    p.close(tree);
+                }
+                self.show_sync_commits(tree);
             }
             None => {}
         }
@@ -7492,6 +7537,17 @@ impl Workbench {
                         }
                     }
                 }
+                git::Done::Checkout { req, result } => self.checkout_done(tree, req, result),
+                git::Done::Deleted { name, result } => {
+                    self.notice = Some(match result {
+                        Ok((true, _)) => {
+                            format!("Deleted branch {name}: unmerged commits were discarded")
+                        }
+                        Ok((false, _)) => format!("Deleted branch {name}"),
+                        Err(e) => format!("Delete {name} failed: {}", first_line(&e)),
+                    });
+                    self.git.refresh();
+                }
                 git::Done::Merge { path, conflict } => match conflict {
                     Ok(oxide_git::merge::Conflict::Text(sides)) => {
                         self.open_merge(tree, path, sides)
@@ -8107,8 +8163,13 @@ impl Workbench {
     }
 
     fn branch_outcome(&mut self, tree: &mut WidgetTree, o: branches::popup::Outcome) {
+        use branches::dialogs::{NameDialog, NameKind};
         use branches::model::{Act, Op};
         use branches::popup::Outcome;
+        use oxide_git::branch_ops as ops;
+        let b = self.git.branches.clone();
+        let cur = b.current.clone();
+        let is_remote = |n: &str| b.refs.iter().any(|r| r.remote && r.name == n);
         match o {
             Outcome::Remember => {}
             Outcome::Fetch => {
@@ -8128,34 +8189,482 @@ impl Workbench {
                     self.perform_action_without_cx(tree, &GIT_RESOLVE);
                 }
                 Act::NewBranch => {
-                    let f = tree.frame(self.status_right);
-                    let anchor = oxide_render::Rect::new(f.x + f.w - 280.0, f.y - 90.0, 0.0, 0.0);
-                    self.branch_prompt
-                        .show_titled(tree, anchor, "New Branch", "Name");
+                    self.name_dialog = Some(NameDialog::show(
+                        tree,
+                        NameKind::New {
+                            from: None,
+                            remote: false,
+                        },
+                        &b,
+                    ));
                 }
-                other => {
-                    self.notice = Some(format!("{other:?}: not yet"));
+                Act::CheckoutRevision => {
+                    self.name_dialog = Some(NameDialog::show(tree, NameKind::Revision, &b));
                 }
+                Act::Continue(op) => {
+                    let title = format!("Continue {}", op.word());
+                    self.git.run(&title, move |root| ops::continue_op(root, op));
+                }
+                Act::SkipCommit => self.git.run("Skip Commit", ops::skip_commit),
+                Act::Abort(op) => {
+                    let title = format!("Abort {}", op.word());
+                    self.git.run(&title, move |root| ops::abort_op(root, op));
+                }
+                Act::IncomingOutgoing => self.show_sync_commits(tree),
             },
             Outcome::Op(op) => match op {
-                Op::Checkout { name, remote, .. } => {
-                    if let Some(c) = self.git.branches.current.clone() {
-                        self.branch_memory.push_recent(&c);
-                    }
-                    self.branch_memory.push_recent(&name);
-                    self.git.run(&format!("Checkout {name}"), move |root| {
-                        oxide_git::cli::checkout(root, &name, remote)
+                Op::Checkout { name, remote, tag } => {
+                    self.save_everything(tree);
+                    self.start_checkout(git::CheckoutReq {
+                        name,
+                        remote,
+                        detach: tag,
+                        smart: false,
+                        force: false,
+                        from: cur,
                     });
                 }
-                Op::Favorite { name } => {
-                    let b = self.git.branches.clone();
-                    self.branch_memory.toggle_favorite(&name, &b);
+                Op::NewBranchFrom(from) => {
+                    let remote = is_remote(&from);
+                    self.name_dialog = Some(NameDialog::show(
+                        tree,
+                        NameKind::New {
+                            from: Some(from),
+                            remote,
+                        },
+                        &b,
+                    ));
                 }
-                other => {
-                    self.notice = Some(format!("{other:?}: not yet"));
+                Op::CheckoutAndRebase { name, remote } => {
+                    let Some(onto) = cur else { return };
+                    self.save_everything(tree);
+                    self.branch_memory.push_recent(&onto);
+                    self.branch_memory.push_recent(ops::local_name(&name));
+                    self.git.run(
+                        &format!("Checkout {name} and rebase onto {onto}"),
+                        move |root| ops::checkout_and_rebase(root, &name, remote, &onto),
+                    );
+                }
+                Op::RebaseOnto(onto) => {
+                    let remote = is_remote(&onto);
+                    self.save_everything(tree);
+                    let c = cur.unwrap_or_else(|| "HEAD".into());
+                    self.git
+                        .run(&format!("Rebase {c} onto {onto}"), move |root| {
+                            ops::rebase_onto(root, &onto, remote)
+                        });
+                }
+                Op::Merge(from) => {
+                    let remote = is_remote(&from);
+                    self.save_everything(tree);
+                    let c = cur.unwrap_or_else(|| "HEAD".into());
+                    self.git
+                        .run(&format!("Merge {from} into {c}"), move |root| {
+                            ops::merge(root, &from, remote)
+                        });
+                }
+                Op::Pull { name, rebase } => {
+                    self.save_everything(tree);
+                    let c = cur.unwrap_or_else(|| "HEAD".into());
+                    self.git.run(&format!("{c} \u{2190} {name}"), move |root| {
+                        ops::pull_from(root, &name, rebase)
+                    });
+                }
+                Op::Update { current: true, .. } => {
+                    self.perform_action_without_cx(tree, &GIT_PULL);
+                }
+                Op::Update { name, .. } => {
+                    self.git.run(&format!("Update {name}"), move |root| {
+                        ops::update_branch(root, &name)
+                    });
+                }
+                Op::Push(name) if cur.as_deref() == Some(name.as_str()) => {
+                    self.perform_action_without_cx(tree, &GIT_PUSH);
+                }
+                Op::Push(name) => {
+                    let remote = branches::model::remotes(&b)
+                        .into_iter()
+                        .next()
+                        .unwrap_or_else(|| "origin".into());
+                    self.git.run(&format!("Push {name}"), move |root| {
+                        ops::push_branch(root, &name, &remote)
+                    });
+                }
+                Op::Rename(from) => {
+                    let upstream = b
+                        .refs
+                        .iter()
+                        .any(|r| !r.remote && r.name == from && r.upstream.is_some());
+                    self.name_dialog = Some(NameDialog::show(
+                        tree,
+                        NameKind::Rename { from, upstream },
+                        &b,
+                    ));
+                }
+                Op::Favorite { name } => self.branch_memory.toggle_favorite(&name, &b),
+                Op::Delete {
+                    name,
+                    remote: false,
+                } => {
+                    self.git.spawn(move |root| {
+                        let result = ops::delete(root, &name);
+                        git::Done::Deleted { name, result }
+                    });
+                }
+                Op::Delete { name, remote: true } => {
+                    let local = ops::local_name(&name).to_string();
+                    self.ask_branch(
+                        tree,
+                        "Delete Remote Branch",
+                        &format!(
+                            "Delete branch '{local}' on the remote? The remote-tracking branch '{name}' is removed as well."
+                        ),
+                        &["Delete", "Cancel"],
+                        vec![BranchAnswer::DeleteRemote(name), BranchAnswer::Nothing],
+                    );
+                }
+                Op::PushTag { tag, remote } => {
+                    self.git
+                        .run(&format!("Push {tag} to {remote}"), move |root| {
+                            ops::push_tag(root, &tag, &remote)
+                        });
+                }
+                Op::DeleteTag(tag) => {
+                    self.git.run(&format!("Delete tag {tag}"), move |root| {
+                        ops::delete_tag(root, &tag)
+                    });
+                }
+                Op::ShowHistory(name) => {
+                    self.git_log.show_branch(tree, &name);
+                    self.show_tool_window(
+                        tree,
+                        &Action(String::from("toolwindow.git").into()),
+                        false,
+                    );
+                }
+                Op::Compare(name) => self.compare_branch(tree, &name),
+                Op::DiffWorkingTree(name) => {
+                    self.notice = Some(format!(
+                        "Show Diff with Working Tree ({name}) isn't in OxIDE yet"
+                    ));
                 }
             },
         }
+    }
+
+    /// Check out as asked, off the UI thread; what's in the way comes back
+    /// as a question (`checkout_done`).
+    fn start_checkout(&mut self, req: git::CheckoutReq) {
+        self.git.spawn(move |root| {
+            let ops = oxide_git::branch_ops::checkout;
+            let result = if req.smart {
+                oxide_git::branch_ops::smart_checkout(root, &req.name, req.remote, req.detach)
+            } else {
+                ops(root, &req.name, req.remote, req.detach, req.force)
+            };
+            git::Done::Checkout { req, result }
+        });
+    }
+
+    fn checkout_done(
+        &mut self,
+        tree: &mut WidgetTree,
+        req: git::CheckoutReq,
+        result: Result<oxide_git::branch_ops::Checkout, String>,
+    ) {
+        use oxide_git::branch_ops::Checkout;
+        match result {
+            Ok(Checkout::Done) => {
+                let to = if req.remote {
+                    oxide_git::branch_ops::local_name(&req.name).to_string()
+                } else {
+                    req.name.clone()
+                };
+                if !req.detach {
+                    if let Some(f) = &req.from {
+                        self.branch_memory.push_recent(f);
+                    }
+                    self.branch_memory.push_recent(&to);
+                }
+                self.notice = Some(if req.detach {
+                    format!("Checked out {} (detached HEAD)", req.name)
+                } else {
+                    format!("Checked out {to}")
+                });
+                self.git.refresh();
+            }
+            Ok(Checkout::WouldOverwrite(files)) => {
+                let mut list: Vec<String> = files.iter().take(20).cloned().collect();
+                if files.len() > 20 {
+                    list.push("…".into());
+                }
+                let message = format!(
+                    "Your local changes to the following files would be overwritten by checkout:\n{}\n\nSmart Checkout can stash the changes, checkout and unstash them after that.",
+                    list.join("\n")
+                );
+                let smart = git::CheckoutReq {
+                    smart: true,
+                    ..req.clone()
+                };
+                let force = git::CheckoutReq { force: true, ..req };
+                self.ask_branch(
+                    tree,
+                    "Git Checkout Problem",
+                    &message,
+                    &["Smart Checkout", "Force Checkout", "Don't Checkout"],
+                    vec![
+                        BranchAnswer::Checkout(smart),
+                        BranchAnswer::Checkout(force),
+                        BranchAnswer::Nothing,
+                    ],
+                );
+            }
+            Ok(Checkout::LocalAhead { local }) => {
+                let message = format!(
+                    "Local branch '{local}' has commits that do not exist in '{}'. Rebase '{local}' onto '{}', or drop local commits?",
+                    req.name, req.name
+                );
+                self.ask_branch(
+                    tree,
+                    &format!("Checkout {}", req.name),
+                    &message,
+                    &["Rebase onto Remote", "Drop Local Commits", "Cancel"],
+                    vec![
+                        BranchAnswer::RebaseOntoRemote {
+                            local,
+                            remote: req.name.clone(),
+                        },
+                        BranchAnswer::DropLocal {
+                            remote: req.name.clone(),
+                        },
+                        BranchAnswer::Nothing,
+                    ],
+                );
+            }
+            Ok(Checkout::TracksOther { .. }) => {
+                let b = self.git.branches.clone();
+                self.name_dialog = Some(branches::dialogs::NameDialog::show(
+                    tree,
+                    branches::dialogs::NameKind::New {
+                        from: Some(req.name),
+                        remote: true,
+                    },
+                    &b,
+                ));
+            }
+            Err(e) => {
+                self.notice = Some(format!("Checkout {} failed: {}", req.name, first_line(&e)));
+            }
+        }
+    }
+
+    /// A question from the Branches popup's operations: `answers` by
+    /// button.
+    fn ask_branch(
+        &mut self,
+        tree: &mut WidgetTree,
+        title: &str,
+        message: &str,
+        buttons: &[&str],
+        answers: Vec<BranchAnswer>,
+    ) {
+        if let Some((o, ..)) = self.branch_ask.take() {
+            tree.close_overlay(o);
+        }
+        let lines: Vec<&str> = message.lines().collect();
+        let cancel = buttons.len() - 1;
+        let (overlay, choice) =
+            oxide_ui::kit::widgets::Dialog::show(tree, title, &lines, buttons, 0, cancel);
+        self.branch_ask = Some((overlay, choice, answers));
+    }
+
+    /// The Branches popup's dialogs each frame (D-319).
+    fn run_branch_dialogs(&mut self, tree: &mut WidgetTree) {
+        use branches::dialogs::NameKind;
+        use oxide_git::branch_ops as ops;
+        if let Some(d) = self.name_dialog.as_mut()
+            && let Some(answer) = d.sync(tree)
+        {
+            self.name_dialog = None;
+            if let Some(a) = answer {
+                let name = a.name.clone();
+                match a.kind {
+                    NameKind::New { from, .. } => {
+                        if a.checkout {
+                            if let Some(c) = self.git.branches.current.clone() {
+                                self.branch_memory.push_recent(&c);
+                            }
+                            self.branch_memory.push_recent(&name);
+                        }
+                        let from = from.unwrap_or_default();
+                        let (checkout, overwrite) = (a.checkout, a.overwrite);
+                        let title = if checkout {
+                            format!("Created and checked out {name}")
+                        } else {
+                            format!("Created branch {name}")
+                        };
+                        self.git.run(&title, move |root| {
+                            ops::new_branch(root, &name, &from, checkout, overwrite)
+                        });
+                    }
+                    NameKind::Rename { from, .. } => {
+                        for r in &mut self.branch_memory.recent {
+                            if *r == from {
+                                r.clone_from(&name);
+                            }
+                        }
+                        let unset = a.unset_upstream;
+                        self.git
+                            .run(&format!("Renamed branch {from} to {name}"), move |root| {
+                                ops::rename(root, &from, &name, unset)
+                            });
+                    }
+                    NameKind::Revision => {
+                        self.save_everything(tree);
+                        self.start_checkout(git::CheckoutReq {
+                            name,
+                            remote: false,
+                            detach: true,
+                            smart: false,
+                            force: false,
+                            from: None,
+                        });
+                    }
+                }
+            }
+        }
+        if let Some((overlay, choice, _)) = &self.branch_ask
+            && let Some(c) = choice.take()
+        {
+            let overlay = *overlay;
+            let (_, _, answers) = self.branch_ask.take().unwrap();
+            tree.close_overlay(overlay);
+            match answers.get(c).cloned().unwrap_or(BranchAnswer::Nothing) {
+                BranchAnswer::Nothing => {}
+                BranchAnswer::Checkout(mut req) => {
+                    req.from = self.git.branches.current.clone();
+                    self.start_checkout(req);
+                }
+                BranchAnswer::DropLocal { remote } => {
+                    let local = ops::local_name(&remote).to_string();
+                    self.git.run(&format!("Checkout {remote}"), move |root| {
+                        oxide_git::cli::git(root, &["switch", "-C", &local, "--track", &remote])
+                    });
+                }
+                BranchAnswer::RebaseOntoRemote { local, remote } => {
+                    self.git
+                        .run(&format!("Rebase {local} onto {remote}"), move |root| {
+                            oxide_git::cli::git(root, &["switch", &local])?;
+                            ops::rebase_onto(root, &remote, true)
+                        });
+                }
+                BranchAnswer::DeleteRemote(name) => {
+                    self.git
+                        .run(&format!("Delete remote branch {name}"), move |root| {
+                            ops::delete_remote(root, &name)
+                        });
+                }
+            }
+        }
+    }
+
+    /// Compare with the current branch (D-319): the commits each has that
+    /// the other hasn't, in a dialog.
+    fn compare_branch(&mut self, tree: &mut WidgetTree, name: &str) {
+        let Some(root) = self.git.repo.as_ref().map(|r| r.root().to_path_buf()) else {
+            return;
+        };
+        let cur = self
+            .git
+            .branches
+            .current
+            .clone()
+            .unwrap_or_else(|| "HEAD".into());
+        let ins = oxide_git::branch_ops::commits_between(&root, "HEAD", name).unwrap_or_default();
+        let outs = oxide_git::branch_ops::commits_between(&root, name, "HEAD").unwrap_or_default();
+        let list = |v: &[String]| -> String {
+            if v.is_empty() {
+                "  (none)".into()
+            } else {
+                let mut l: Vec<String> = v.iter().take(12).map(|c| format!("  {c}")).collect();
+                if v.len() > 12 {
+                    l.push(format!("  … {} more", v.len() - 12));
+                }
+                l.join("\n")
+            }
+        };
+        let message = format!(
+            "In {name}, not in {cur} ({}):\n{}\n\nIn {cur}, not in {name} ({}):\n{}",
+            ins.len(),
+            list(&ins),
+            outs.len(),
+            list(&outs)
+        );
+        self.ask_branch(
+            tree,
+            &format!("Compare {cur} with {name}"),
+            &message,
+            &["Close"],
+            vec![BranchAnswer::Nothing],
+        );
+    }
+
+    /// Incoming and outgoing commits (D-319): the current branch against
+    /// its upstream.
+    fn show_sync_commits(&mut self, tree: &mut WidgetTree) {
+        let b = self.git.branches.clone();
+        let Some(c) = b.current_ref().cloned() else {
+            self.notice = Some("Not on a branch".into());
+            return;
+        };
+        let Some(up) = c.upstream.clone() else {
+            self.ask_branch(
+                tree,
+                "Incoming and outgoing commits",
+                "This branch has no upstream. Push it to compare with a remote branch.",
+                &["Close"],
+                vec![BranchAnswer::Nothing],
+            );
+            return;
+        };
+        let Some(root) = self.git.repo.as_ref().map(|r| r.root().to_path_buf()) else {
+            return;
+        };
+        let ins = oxide_git::branch_ops::commits_between(&root, &c.name, &up).unwrap_or_default();
+        let outs = oxide_git::branch_ops::commits_between(&root, &up, &c.name).unwrap_or_default();
+        let message = if ins.is_empty() && outs.is_empty() {
+            format!("Up to date with {up}")
+        } else {
+            let mut m = String::new();
+            if !ins.is_empty() {
+                m.push_str(&format!("Incoming commits ({}):\n", ins.len()));
+                for l in ins.iter().take(15) {
+                    m.push_str(&format!("  {l}\n"));
+                }
+            }
+            if !outs.is_empty() {
+                if !m.is_empty() {
+                    m.push('\n');
+                }
+                m.push_str(&format!("Outgoing commits ({}):\n", outs.len()));
+                for l in outs.iter().take(15) {
+                    m.push_str(&format!("  {l}\n"));
+                }
+            }
+            m
+        };
+        let title = match (ins.is_empty(), outs.is_empty()) {
+            (false, true) => "Incoming commits",
+            (true, false) => "Outgoing commits",
+            _ => "Incoming and outgoing commits",
+        };
+        self.ask_branch(
+            tree,
+            title,
+            message.trim_end(),
+            &["Close"],
+            vec![BranchAnswer::Nothing],
+        );
     }
 
     /// Status colours on the Project tree's names and the editor tabs.
@@ -9179,6 +9688,7 @@ impl WindowDelegate for Workbench {
         self.run_title_widget(tree);
         self.run_branch_widget(tree);
         self.run_branches_popup(tree);
+        self.run_branch_dialogs(tree);
         step.done("run_title_widget");
         self.run_crumbs(tree);
         step.done("run_crumbs");
