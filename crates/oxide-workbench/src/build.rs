@@ -38,7 +38,7 @@ struct Step {
 }
 
 /// A view's widgets: its row, the steps' tree, the output, the output's
-/// controls, and their clicks.
+/// controls and the run's (on the left), and their clicks.
 #[derive(Clone)]
 struct ViewWidgets {
     row: WidgetId,
@@ -46,7 +46,15 @@ struct ViewWidgets {
     editor: WidgetId,
     clicks: Rc<RefCell<Vec<usize>>>,
     bar: WidgetId,
+    run_clicks: Rc<RefCell<Vec<usize>>>,
+    run_bar: WidgetId,
 }
+
+/// The run's controls, on the left (D-254), IntelliJ's build view's.
+const RERUN: usize = 0;
+const STOP: usize = 1;
+const EXPAND_ALL: usize = 2;
+const COLLAPSE_ALL: usize = 3;
 
 /// The output's controls, on the right (D-253), IntelliJ's console's.
 const SOFT_WRAP: usize = 0;
@@ -67,6 +75,9 @@ struct ViewRun {
     message: Option<String>,
     doc: Rc<RefCell<ConsoleDoc>>,
     widgets: Option<ViewWidgets>,
+    /// What runs it again and stops it (D-254).
+    rerun: Option<Action>,
+    stop: Option<Action>,
 }
 
 /// The tool window's own widgets: its tab bar, where views go, and the
@@ -88,6 +99,8 @@ pub struct Build {
     /// The tabs as last shown (views, selected), to set them only when
     /// they change.
     shown_tabs: (Vec<String>, usize),
+    /// Rerun or Stop clicked: the actions for the workbench to perform.
+    actions: Vec<Action>,
 }
 
 /// `toolwindow.build`: show or hide it.
@@ -184,7 +197,12 @@ impl Build {
         let mut current: Option<usize> = None;
         for e in events {
             match e {
-                BuildEvent::Started { view, title } => {
+                BuildEvent::Started {
+                    view,
+                    title,
+                    rerun,
+                    stop,
+                } => {
                     let doc: Rc<RefCell<ConsoleDoc>> = Rc::default();
                     let run = ViewRun {
                         view: view.clone(),
@@ -197,6 +215,8 @@ impl Build {
                         message: None,
                         doc,
                         widgets: None,
+                        rerun,
+                        stop,
                     };
                     let i = match self.runs.iter().position(|r| r.view == view) {
                         Some(i) => {
@@ -317,7 +337,54 @@ impl Build {
             for c in clicks {
                 self.control(tree, i, &w, c);
             }
+            let clicks: Vec<usize> = w.run_clicks.borrow_mut().drain(..).collect();
+            for c in clicks {
+                self.run_control(tree, i, &w, c);
+            }
+            // Rerun while it isn't running, Stop while it is.
+            let run = &self.runs[i];
+            let running = run.state == State::Running;
+            let can = [
+                (RERUN, run.rerun.is_some() && !running),
+                (STOP, run.stop.is_some() && running),
+            ];
+            if let Some(b) = tree.get_mut_quiet::<IconBar>(w.run_bar) {
+                let rects: Vec<_> = can
+                    .iter()
+                    .filter_map(|&(k, on)| b.set_enabled(k, on))
+                    .collect();
+                for r in rects {
+                    tree.invalidate(r);
+                }
+            }
             crate::run::show_changes(tree, w.editor, &self.runs[i].doc);
+        }
+    }
+
+    /// Rerun or Stop clicked (D-254): their actions, for the workbench.
+    pub fn take_actions(&mut self) -> Vec<Action> {
+        std::mem::take(&mut self.actions)
+    }
+
+    /// The run's controls (D-254): Rerun and Stop (the profile's actions),
+    /// Expand All, Collapse All.
+    fn run_control(&mut self, tree: &mut WidgetTree, i: usize, w: &ViewWidgets, c: usize) {
+        let run = &self.runs[i];
+        match c {
+            RERUN => self.actions.extend(run.rerun.clone()),
+            STOP => self.actions.extend(run.stop.clone()),
+            EXPAND_ALL | COLLAPSE_ALL => {
+                if let Some(v) = tree.get_mut_quiet::<TreeView>(w.list) {
+                    if c == EXPAND_ALL {
+                        v.expand_all();
+                    } else {
+                        v.collapse_all();
+                    }
+                }
+                let f = tree.frame(w.list);
+                tree.invalidate(f);
+            }
+            _ => {}
         }
     }
 
@@ -419,7 +486,31 @@ fn view_widgets(
     doc: &Rc<RefCell<ConsoleDoc>>,
 ) -> ViewWidgets {
     let row = tree.add_child(deck, Panel::new(fill(FlexDirection::Row)));
-    let left = tree.add(Panel::new(fill(FlexDirection::Column)));
+    // The run's controls down the left (D-254), then the tree.
+    let left = tree.add(Panel::new(fill(FlexDirection::Row)));
+    let run_side = tree.add_child(left, Panel::new(side_style()));
+    let run_clicks: Rc<RefCell<Vec<usize>>> = Rc::default();
+    let rc = run_clicks.clone();
+    let mut run_bar = IconBar::new(vec![
+        (oxide_ui::icons::run_rerun().clone(), "Rerun".into()),
+        (oxide_ui::icons::run_stop().clone(), "Stop".into()),
+        (
+            oxide_ui::icons::general_expand_all().clone(),
+            "Expand All".into(),
+        ),
+        (
+            oxide_ui::icons::general_collapse_all().clone(),
+            "Collapse All".into(),
+        ),
+    ])
+    .vertical()
+    .groups(&[2, 2])
+    .on_click(move |_, i| rc.borrow_mut().push(i));
+    run_bar.set_enabled(RERUN, false);
+    run_bar.set_enabled(STOP, false);
+    let run_bar = tree.add_child(run_side, run_bar);
+    hairline(tree, left, true);
+    let left_list = tree.add_child(left, Panel::new(fill(FlexDirection::Column)));
     // A long row shows in full under the mouse (D-230).
     let mut view = TreeView::new(FileTree {
         root: Default::default(),
@@ -427,25 +518,13 @@ fn view_widgets(
     })
     .expanding();
     view.set_hide_root(true);
-    let list = tree.add_child(left, view);
+    let list = tree.add_child(left_list, view);
     let right = tree.add(Panel::new(fill(FlexDirection::Row)));
     let styles = Rc::new(ConsoleStyles::new(doc.clone(), Default::default()));
     let output = tree.add_child(right, Panel::new(fill(FlexDirection::Column)));
     let editor = crate::run::console_editor(tree, output, styles);
     hairline(tree, right, true);
-    let side = tree.add_child(
-        right,
-        Panel::new(Style {
-            flex_shrink: 0.0,
-            padding: oxide_ui::kit::taffy::Rect {
-                left: oxide_ui::kit::taffy::LengthPercentage::length(2.0),
-                right: oxide_ui::kit::taffy::LengthPercentage::length(2.0),
-                top: oxide_ui::kit::taffy::LengthPercentage::length(2.0),
-                bottom: oxide_ui::kit::taffy::LengthPercentage::length(0.0),
-            },
-            ..Default::default()
-        }),
-    );
+    let side = tree.add_child(right, Panel::new(side_style()));
     let clicks: Rc<RefCell<Vec<usize>>> = Rc::default();
     let c = clicks.clone();
     let bar = tree.add_child(
@@ -484,6 +563,23 @@ fn view_widgets(
         editor,
         clicks,
         bar,
+        run_clicks,
+        run_bar,
+    }
+}
+
+/// A side strip of icons' box.
+fn side_style() -> Style {
+    let px = oxide_ui::kit::taffy::LengthPercentage::length;
+    Style {
+        flex_shrink: 0.0,
+        padding: oxide_ui::kit::taffy::Rect {
+            left: px(2.0),
+            right: px(2.0),
+            top: px(2.0),
+            bottom: px(0.0),
+        },
+        ..Default::default()
     }
 }
 
@@ -588,6 +684,8 @@ mod tests {
         let started = |title: &str| BuildEvent::Started {
             view: "Sync".into(),
             title: title.into(),
+            rerun: Some(Action::new("test.rerun")),
+            stop: Some(Action::new("test.stop")),
         };
         let failed = b.apply(
             &mut tree,
@@ -646,5 +744,14 @@ mod tests {
         let head = &b.rows(&mut tree)[0];
         assert_eq!(head, "Sync app: failed: no manifest");
         assert_eq!(duration(2030.0), "2 sec, 30 ms");
+        // Rerun and Stop hand the run's actions to the workbench (D-254).
+        let w = b.runs[0].widgets.clone().unwrap();
+        w.run_clicks.borrow_mut().extend([RERUN, STOP]);
+        b.sync(&mut tree);
+        assert_eq!(
+            b.take_actions(),
+            [Action::new("test.rerun"), Action::new("test.stop")]
+        );
+        assert!(b.take_actions().is_empty(), "once");
     }
 }

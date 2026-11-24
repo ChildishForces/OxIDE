@@ -158,8 +158,15 @@ pub struct TaskProgress {
 #[derive(Clone, Debug, PartialEq)]
 pub enum BuildEvent {
     /// A run of `view` (its tab: "Sync", "Build Output") titled `title`
-    /// (e.g. the project's name) starts.
-    Started { view: String, title: String },
+    /// (e.g. the project's name) starts; the actions that run it again
+    /// and stop it, for the window's Rerun and Stop (D-254), handled by
+    /// the task's `perform`.
+    Started {
+        view: String,
+        title: String,
+        rerun: Option<Action>,
+        stop: Option<Action>,
+    },
     /// Step `id` starts ("Updating workspace info").
     Step { id: u32, title: String },
     /// Step `id` ended, how, and how long it took.

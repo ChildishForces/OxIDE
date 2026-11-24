@@ -3002,6 +3002,13 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **The divider:** the tree and the output are a `split` (the tree's pane 460 px, at least 160), a `SHELL` hairline grabbed 10 px wide, as the Find window's (D-236).
 - **Verified:** the Build window's test (rows' names and details: no time while a step runs, `20 ms` once done, a 19-character date and time); snapshots (the columns aligned on the right of three rows; the strip; Soft-Wrap pressed after a click; Clear All emptying the output). Dragging the divider isn't checked here: snapshot inputs can't drag (the split itself is the Find window's, used and tested since D-236); fmt, clippy, all tests, the three verifiers.
 
+### D-254 · The Build window's run controls on the left: Rerun, Stop, Expand All, Collapse All (user)
+- **What (Chris: "we are missing replay, stop, etc from left side too"):** IntelliJ's build view has its run's controls in a vertical strip down its left. OxIDE's now has Rerun and Stop, then Expand All and Collapse All (the tree's), after a hairline before the tree.
+- **How:** a run says what reruns and stops it: `BuildEvent::Started` carries `rerun` and `stop`, the profile's own actions; the window hands a click to the workbench (`Build::take_actions`), which performs it as any action, so the task's `perform` gets it. Rerun is enabled while the run isn't running, Stop while it is (only if the run has them).
+- **The Cargo sync:** reruns with Sync Cargo Project (`cargo.sync`) and stops with a new `cargo.syncStop`. Its commands now run through `run_cancellable`: both pipes read on threads (a full pipe would stall the command), the child polled every 10 ms and killed once the sync's cancel flag is set; the run ends "failed: stopped". A new sync stops one still under way (one at a time).
+- **Not done:** Stop isn't in IntelliJ's place for a finished run's other actions (filters, Show Warnings, the pin); there's no keyboard shortcut for Rerun or Stop in the window.
+- **Verified:** tests (a stopped command killed well before it would end, one left alone ends with its output; the window handing the run's Rerun and Stop actions over, once); a snapshot (Rerun enabled and Stop greyed after the sync, Expand All and Collapse All); clicking Rerun in a snapshot performed the sync again (a temporary print, removed). Stop wasn't clicked live: the fixture's sync takes about 50 ms; fmt, clippy, all tests, the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

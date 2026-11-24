@@ -36,6 +36,8 @@ use serde_json::json;
 
 /// RustRover's "Refresh Cargo Project".
 pub const SYNC: Action = Action::new("cargo.sync");
+/// Stop a sync under way (the Build window's Stop, D-254).
+pub const SYNC_STOP: Action = Action::new("cargo.syncStop");
 
 pub struct RustProfile;
 
@@ -233,6 +235,8 @@ struct CargoSync {
     rx: Option<Receiver<SyncMsg>>,
     /// Build events not yet taken by the Build window (D-252).
     events: Vec<BuildEvent>,
+    /// The sync under way stops when this is set (D-254).
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl CargoSync {
@@ -243,6 +247,7 @@ impl CargoSync {
             list,
             rx: None,
             events: Vec::new(),
+            cancel: Default::default(),
         }
     }
 
@@ -250,6 +255,11 @@ impl CargoSync {
     /// the workspace (D-252). Each step's command, output and time go to
     /// the Build window.
     fn spawn(&mut self, waker: Waker) {
+        // One at a time: a sync under way stops for the new one.
+        self.cancel
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let cancel: std::sync::Arc<std::sync::atomic::AtomicBool> = Default::default();
+        self.cancel = cancel.clone();
         let (tx, rx) = channel();
         let root = self.root.clone();
         let name = root
@@ -265,6 +275,8 @@ impl CargoSync {
                 send(BuildEvent::Started {
                     view: "Sync".into(),
                     title: format!("Sync {name}"),
+                    rerun: Some(SYNC),
+                    stop: Some(SYNC_STOP),
                 });
                 // One step: run `cargo args`, its output to the console.
                 let step = |id: u32, title: &str, args: &[&str]| {
@@ -277,10 +289,12 @@ impl CargoSync {
                         kind: OutputKind::Command,
                     });
                     let t = Instant::now();
-                    let out = std::process::Command::new("cargo")
-                        .args(args)
-                        .current_dir(&root)
-                        .output();
+                    let out = run_cancellable(
+                        std::process::Command::new("cargo")
+                            .args(args)
+                            .current_dir(&root),
+                        &cancel,
+                    );
                     let ok = matches!(&out, Ok(o) if o.status.success());
                     match &out {
                         Ok(o) => {
@@ -316,7 +330,9 @@ impl CargoSync {
                     "Updating workspace info",
                     &["metadata", "--format-version", "1", "--no-deps"],
                 );
+                let stopped = cancel.load(std::sync::atomic::Ordering::Relaxed);
                 let result = match metadata {
+                    _ if stopped => Err("stopped".into()),
                     Some(o) => parse_metadata(&String::from_utf8_lossy(&o.stdout)),
                     None if version.is_none() => Err("can't run cargo".into()),
                     None => Err("cargo metadata failed".into()),
@@ -341,6 +357,58 @@ impl CargoSync {
             .expect("spawn cargo-sync");
         self.rx = Some(rx);
     }
+}
+
+/// Run `cmd` to the end, its output collected, unless `cancel` is set
+/// first: then it's killed (D-254). As `Command::output`.
+fn run_cancellable(
+    cmd: &mut std::process::Command,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> std::io::Result<std::process::Output> {
+    use std::io::Read;
+    use std::process::Stdio;
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    // Read both pipes as it runs (a full pipe would stall it).
+    let reader = |pipe: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut p) = pipe {
+                let _ = p.read_to_end(&mut buf);
+            }
+            buf
+        })
+    };
+    let out = reader(
+        child
+            .stdout
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let err = reader(
+        child
+            .stderr
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let status = loop {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            let _ = child.kill();
+            break child.wait()?;
+        }
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    Ok(std::process::Output {
+        status,
+        stdout: out.join().unwrap_or_default(),
+        stderr: err.join().unwrap_or_default(),
+    })
 }
 
 impl BackgroundTask for CargoSync {
@@ -425,6 +493,11 @@ impl BackgroundTask for CargoSync {
             self.spawn(waker.clone());
             return true;
         }
+        if *action == SYNC_STOP {
+            self.cancel
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            return self.rx.is_some();
+        }
         false
     }
 }
@@ -471,6 +544,28 @@ mod tests {
         // The fixture declares its own `[workspace]`, so OxIDE's root (which
         // also has a Cargo.toml further up) isn't chosen.
         assert_eq!(cargo_root(&root.join("src/routes/todos.rs")), Some(root));
+    }
+
+    /// Stop (D-254): a command under way is killed once `cancel` is set,
+    /// well before it would end; one left alone ends with its output.
+    #[cfg(unix)]
+    #[test]
+    fn a_stopped_command_ends_at_once() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let cancel = Arc::new(AtomicBool::new(false));
+        let c = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            c.store(true, Ordering::Relaxed);
+        });
+        let t = Instant::now();
+        let out = run_cancellable(std::process::Command::new("sleep").arg("10"), &cancel).unwrap();
+        assert!(!out.status.success());
+        assert!(t.elapsed().as_secs() < 5, "killed, not waited for");
+        let done = AtomicBool::new(false);
+        let out = run_cancellable(std::process::Command::new("echo").arg("hi"), &done).unwrap();
+        assert_eq!(out.stdout, b"hi\n");
     }
 
     #[test]

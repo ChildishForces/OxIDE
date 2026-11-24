@@ -5772,6 +5772,10 @@ impl Workbench {
                 self.show_tool_window(tree, &build::action(), false);
             }
             self.build.sync(tree);
+            // Rerun and Stop (D-254): the profile's actions.
+            for a in self.build.take_actions() {
+                self.perform_action_without_cx(tree, &a);
+            }
         }
     }
 
