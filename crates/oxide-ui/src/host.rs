@@ -708,6 +708,20 @@ impl<V: View> Host<V> {
                                 }
                             }
                         }
+                        // `drop:x,y,path`: a file dragged in from another app
+                        // dropped at logical px (D-285), as winit reports it.
+                        Some(("drop", rest)) => {
+                            let mut it = rest.splitn(3, ',');
+                            if let (Some(Ok(x)), Some(Ok(y)), Some(path)) = (
+                                it.next().map(|v| v.trim().parse::<f32>()),
+                                it.next().map(|v| v.trim().parse::<f32>()),
+                                it.next(),
+                            ) {
+                                cx.cursor = Some((x, y));
+                                self.view
+                                    .event(cx, &WindowEvent::DroppedFile(path.trim().into()));
+                            }
+                        }
                         // `blur` and `focus`: the window goes to the
                         // background and comes back (D-249).
                         None if step == "blur" || step == "focus" => {

@@ -178,6 +178,55 @@ pub fn mouse_in_window(window: &winit::window::Window) -> Option<(f32, f32)> {
     Some((p.x as f32, (h - p.y) as f32))
 }
 
+/// Let the user pick files to attach, in a sheet on `window` (D-285).
+/// It returns at once; `done` gets the chosen paths (none if cancelled)
+/// from AppKit's completion handler, on the main thread, outside winit's
+/// event handler. A modal run loop (`runModal`) would re-enter that
+/// handler, which winit doesn't allow.
+pub fn choose_files(
+    window: &winit::window::Window,
+    prompt: &str,
+    done: impl FnOnce(Vec<std::path::PathBuf>) + 'static,
+) {
+    use objc2_app_kit::NSOpenPanel;
+    use objc2_foundation::{MainThreadMarker, NSString};
+    let (Some(w), Some(mtm)) = (ns_window(window), MainThreadMarker::new()) else {
+        done(Vec::new());
+        return;
+    };
+    let panel = NSOpenPanel::openPanel(mtm);
+    panel.setCanChooseFiles(true);
+    panel.setCanChooseDirectories(false);
+    panel.setAllowsMultipleSelection(true);
+    panel.setPrompt(Some(&NSString::from_str(prompt)));
+    let done = std::cell::RefCell::new(Some(done));
+    let p = panel.clone();
+    let handler = block2::RcBlock::new(move |response: isize| {
+        // NSModalResponseOK
+        let paths = if response == 1 {
+            p.URLs()
+                .iter()
+                .filter_map(|u| u.path().map(|s| std::path::PathBuf::from(s.to_string())))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if let Some(f) = done.borrow_mut().take() {
+            f(paths);
+        }
+    });
+    panel.beginSheetModalForWindow_completionHandler(&w, &handler);
+}
+
+/// The pasteboard's image as PNG data, if it holds one (a screenshot
+/// copied with ⌃⇧⌘4; D-285).
+pub fn clipboard_png() -> Option<Vec<u8>> {
+    use objc2_app_kit::{NSPasteboard, NSPasteboardTypePNG};
+    let pb = NSPasteboard::generalPasteboard();
+    let data = pb.dataForType(unsafe { NSPasteboardTypePNG })?;
+    Some(data.to_vec())
+}
+
 /// A secondary window (ADR 0013): no title bar buttons (it has no
 /// system frame; it's closed by Escape or a click back in the IDE, and
 /// dragged by its header).

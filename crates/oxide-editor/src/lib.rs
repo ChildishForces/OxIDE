@@ -364,6 +364,9 @@ pub struct EditorView {
     /// ⇧Enter still starts one); `submitted` until taken.
     submit_on_enter: bool,
     submitted: bool,
+    /// Asked first on Paste; true if it took the clipboard (files or an
+    /// image on a chat's prompt, D-285), and the text isn't pasted.
+    on_paste: Option<Box<dyn FnMut() -> bool>>,
     pending_swap: Option<(
         std::ops::RangeInclusive<usize>,
         std::ops::RangeInclusive<usize>,
@@ -1616,6 +1619,7 @@ impl EditorView {
             pending_selection: None,
             submit_on_enter: false,
             submitted: false,
+            on_paste: None,
             pending_swap: None,
             gutter_clicks: Vec::new(),
             read_only: false,
@@ -1931,6 +1935,13 @@ impl EditorView {
     /// composer (D-260).
     pub fn submit_on_enter(mut self) -> Self {
         self.submit_on_enter = true;
+        self
+    }
+
+    /// Asked first on Paste: return true if it took the clipboard
+    /// (attached files or an image), so the text isn't pasted (D-285).
+    pub fn on_paste(mut self, f: impl FnMut() -> bool + 'static) -> Self {
+        self.on_paste = Some(Box::new(f));
         self
     }
 
@@ -3557,6 +3568,8 @@ impl EditorView {
             self.buffer.clone_caret(false);
         } else if *a == CLONE_CARET_BELOW {
             self.buffer.clone_caret(true);
+        } else if *a == PASTE && self.on_paste.as_mut().is_some_and(|f| f()) {
+            // Taken by the owner (files or an image; D-285).
         } else if *a == PASTE {
             let text = self.clipboard.as_mut().and_then(|cb| cb.get_text().ok());
             if let Some(t) = text {

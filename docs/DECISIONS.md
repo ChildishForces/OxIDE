@@ -3421,6 +3421,18 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - **Edit** takes the prompt out of the queue and puts it in the prompt box, its attachments back as chips, the field focused. Text already typed there stays, after it, so nothing is lost.
 - **Verified:** tests (Edit: the queue, chips, text and focus; the session test: three icon buttons on each queued row); a snapshot of two queued rows with pencil, ↑ and ✕; fmt, clippy, all tests (`--no-fail-fast`), the three verifiers (0 differing pixels).
 
+### D-285 · Pictures and videos into the prompt: Files…, paste, and drops checked (user)
+- **What (Chris: "I can't attach video or pictures in the composer view."):** + listed only files open in editor tabs (and selections), so a picture or video on disk couldn't be attached that way, and ⌘V in the prompt pasted only text.
+- **Now:**
+  - **+ ▸ Files…** (always first, so + always offers something): the macOS open panel, any files, several at once, as a sheet on the window (`oxide_ui::choose_files`). Each file becomes a chip. It's begun on the next frame (`will_draw`, where the window is) and returns at once; AppKit's completion handler queues the paths and wakes the app. A modal `runModal` would re-enter winit's event handler, which panics on re-entry.
+  - **⌘V in the prompt** (`EditorView::on_paste`, asked before the text paste): files copied in the Finder (arboard's `file_list`) attach. Otherwise an image on the pasteboard (`NSPasteboardTypePNG`, e.g. a screenshot copied with ⌃⇧⌘4) is saved as `oxide-pasted/pasted-<ms>.png` in the temporary folder and attached, but only when the clipboard has no text, so text copied with a picture of it (spreadsheets, some web pages) still pastes as text.
+  - Images and videos go as any attachment: a `resource_link` to the file for the agent to read (D-277).
+- **Drops (D-277) checked in the app:** `OXIDE_SNAPSHOT_INPUT` gains `drop:x,y,path`, sending winit's `DroppedFile` with the cursor there. A PNG and a `.mov` dropped on an empty chat's prompt became two chips. Still unverified: the AppKit side of a real drag. winit accepts only `NSFilenamesPboardType`, so a drag that offers only a file promise (as the screenshot thumbnail may) isn't taken at all. If Finder drags fail too, the position from AppKit is the next suspect.
+- **Elsewhere:** Files… and pasted images are macOS only for now (no-ops elsewhere, D-003); pasted Finder files work wherever arboard reads file lists. A TIFF-only image on the pasteboard isn't taken.
+- **Not verified live:** the open panel itself (it would open on Chris's screen) and pasting from the real clipboard (it's Chris's; tests use a stand-in).
+- **Verified:** tests (pasted files attach; a pasted image is saved as a PNG with its bytes and attached); snapshots (+ showing Files… with nothing open; a dropped PNG and video as chips); fmt, clippy, all tests (`--no-fail-fast`), the three verifiers (0 differing pixels).
+- **Dependencies:** `block2` 0.6 (objc2's blocks, already in the tree through winit) for the completion handler; more `objc2-app-kit`/`objc2-foundation` features. No new crates in the lock file.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

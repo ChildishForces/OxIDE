@@ -317,6 +317,9 @@ type FindRerun = (
     std::sync::mpsc::Receiver<Vec<usages::Usage>>,
 );
 
+/// Files a picker chose for a chat (D-285).
+type Chosen = (usize, Vec<PathBuf>);
+
 /// What a context menu's row does (D-244): an action (the editor's menu,
 /// through the focused editor then the workbench), or a file operation.
 #[derive(Clone, Debug, PartialEq)]
@@ -339,6 +342,8 @@ enum CtxAct {
     Terminal(PathBuf),
     /// Attach to a chat's prompt (its index, D-261).
     Attach(usize, agents::Attachment),
+    /// + ▸ Files…: the file picker for chat `usize` (D-285).
+    ChooseFiles(usize),
     /// An agent session's Rename… and Delete (its id, title).
     RenameSession(String, String),
     DeleteSession(String, String),
@@ -634,6 +639,10 @@ pub struct Workbench {
     /// they were started with (first frame).
     tasks: Vec<(Box<dyn BackgroundTask>, Option<String>)>,
     waker: Option<Waker>,
+    /// A chat whose file picker opens on the next frame, and what pickers
+    /// chose, by chat (D-285).
+    choose_files: Option<usize>,
+    chosen: Rc<RefCell<Vec<Chosen>>>,
     /// Active profiles' names, shown in the status bar.
     pub profiles: Vec<&'static str>,
     /// Language servers for open documents (D-076).
@@ -1443,6 +1452,8 @@ impl Workbench {
             profile_actions: Vec::new(),
             tasks: Vec::new(),
             waker: None,
+            choose_files: None,
+            chosen: Rc::default(),
             profiles: Vec::new(),
             analysis: Analysis::new(Vec::new()),
             syntax: Syntax::new(Vec::new()),
@@ -2732,6 +2743,12 @@ impl Workbench {
                 self.show_tool_window(tree, &tw, true);
             }
             CtxAct::Attach(chat, a) => self.agents.attach(chat, a),
+            // The file picker opens on the next frame, where the window
+            // is at hand (D-285).
+            CtxAct::ChooseFiles(chat) => {
+                self.choose_files = Some(chat);
+                tree.set_needs_layout();
+            }
             CtxAct::AgentNew(i) => {
                 for e in self.agents.new_session(tree, Some(i)) {
                     self.agent_effect(tree, e);
@@ -5514,15 +5531,17 @@ impl Workbench {
             let rel = path.strip_prefix(&self.root_dir).unwrap_or(&path);
             files.push(MenuRow::new(rel.display().to_string(), acts.len() - 1).into());
         }
-        let mut entries = selections;
-        if !entries.is_empty() && !files.is_empty() {
+        // Any file from disk first: pictures, videos, anything (D-285).
+        acts.push(CtxAct::ChooseFiles(chat));
+        let mut entries: Vec<MenuEntry> = vec![MenuRow::new("Files…", acts.len() - 1).into()];
+        if !selections.is_empty() || !files.is_empty() {
+            entries.push(MenuEntry::Separator);
+        }
+        entries.extend(selections.clone());
+        if !selections.is_empty() && !files.is_empty() {
             entries.push(MenuEntry::Separator);
         }
         entries.extend(files);
-        if entries.is_empty() {
-            self.notice = Some("Open a file to add it to the prompt".into());
-            return;
-        }
         self.show_ctx_menu(tree, entries, acts, at);
     }
 
@@ -8697,6 +8716,21 @@ impl WindowDelegate for Workbench {
     }
 
     fn will_draw(&mut self, tree: &mut WidgetTree, cx: &Cx) {
+        // + ▸ Files…: the picker as a sheet; what's chosen comes back
+        // through `chosen` and a wake (D-285).
+        if let Some(chat) = self.choose_files.take() {
+            let (chosen, waker) = (self.chosen.clone(), cx.waker());
+            oxide_ui::choose_files(&cx.window, "Attach", move |paths| {
+                chosen.borrow_mut().push((chat, paths));
+                waker.wake();
+            });
+        }
+        let picked: Vec<Chosen> = self.chosen.borrow_mut().drain(..).collect();
+        for (chat, paths) in picked {
+            for p in paths {
+                self.agents.attach(chat, agents::Attachment::File(p));
+            }
+        }
         // Keep clear of the title bar (its height comes from the window).
         if cx.titlebar_height != self.title_height {
             self.title_height = cx.titlebar_height;

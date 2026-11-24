@@ -24,5 +24,6 @@ pub mod tree;
 
 pub use host::{Cx, HostOptions, PaintCx, View, Waker, run};
 pub use platform::{
-    local_utc_offset, move_to_trash, open_url, reveal_in_file_manager, title_bar_leading_inset,
+    choose_files, clipboard_png, local_utc_offset, move_to_trash, open_url, reveal_in_file_manager,
+    title_bar_leading_inset,
 };

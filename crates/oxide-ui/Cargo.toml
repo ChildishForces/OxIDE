@@ -27,8 +27,10 @@ muda.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 # Same version wgpu-hal uses, so these are the same CAMetalLayer types.
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "CALayer", "CAMetalLayer", "objc2-core-foundation"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSGeometry", "NSArray", "NSTimeZone", "NSFileManager", "NSURL", "NSError"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSGeometry", "NSArray", "NSTimeZone", "NSFileManager", "NSURL", "NSError", "NSData"] }
 # The window's title bar and toolbar style (D-111); the versions muda uses.
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSResponder", "NSView", "NSWindow", "NSToolbar", "NSButton", "NSControl", "NSLayoutConstraint", "NSLayoutAnchor", "NSGraphics", "objc2-core-foundation"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSResponder", "NSView", "NSWindow", "NSToolbar", "NSButton", "NSControl", "NSLayoutConstraint", "NSLayoutAnchor", "NSGraphics", "objc2-core-foundation", "NSPanel", "NSSavePanel", "NSOpenPanel", "NSApplication", "NSPasteboard", "block2"] }
+# The file picker's completion handler (D-285).
+block2 = "0.6"
 raw-window-handle = "0.6"

@@ -77,6 +77,20 @@ pub fn local_utc_offset() -> i32 {
 /// No-ops elsewhere.
 #[cfg(not(target_os = "macos"))]
 mod other {
+    /// Not yet here (D-285): nothing chosen.
+    pub fn choose_files(
+        _window: &winit::window::Window,
+        _prompt: &str,
+        done: impl FnOnce(Vec<std::path::PathBuf>) + 'static,
+    ) {
+        done(Vec::new());
+    }
+
+    /// Not yet here (D-285).
+    pub fn clipboard_png() -> Option<Vec<u8>> {
+        None
+    }
+
     /// Unknown here: the last cursor position stands (D-277).
     pub fn mouse_in_window(_window: &winit::window::Window) -> Option<(f32, f32)> {
         None

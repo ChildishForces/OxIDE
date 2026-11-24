@@ -560,6 +560,10 @@ enum ChatClick {
     Interrupt(usize),
     /// A queued prompt back in the prompt box to edit (D-284).
     EditQueued(usize),
+    /// Files pasted into the prompt (copied in the Finder; D-285).
+    PasteFiles(Vec<PathBuf>),
+    /// An image pasted into the prompt, as PNG (D-285).
+    PasteImage(Vec<u8>),
     /// A slash command chosen (its name).
     Complete(String),
     ReviewAll,
@@ -2238,6 +2242,17 @@ impl Agents {
                         c.queued.remove(k);
                     }
                 }
+                ChatClick::PasteFiles(paths) => {
+                    for p in paths {
+                        self.attach(i, Attachment::File(p));
+                    }
+                }
+                // Saved where the agent can read it, then attached as any
+                // file (D-285).
+                ChatClick::PasteImage(png) => match save_pasted_image(&png) {
+                    Ok(path) => self.attach(i, Attachment::File(path)),
+                    Err(e) => out.push(Effect::Notice(format!("Can't attach the image: {e}"))),
+                },
                 // Out of the queue into the prompt box with its
                 // attachments; anything typed there stays, after it (D-284).
                 ChatClick::EditQueued(k) => {
@@ -3447,6 +3462,19 @@ fn rebuild(tree: &mut WidgetTree, parent: WidgetId, build: impl FnOnce(&mut Widg
 }
 
 /// A small ✕ button (`title` its tooltip).
+/// A pasted image saved for the agent to read: `oxide-pasted/` in the
+/// temporary folder, named by the time (D-285).
+pub fn save_pasted_image(png: &[u8]) -> std::io::Result<PathBuf> {
+    let dir = std::env::temp_dir().join("oxide-pasted");
+    std::fs::create_dir_all(&dir)?;
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    let path = dir.join(format!("pasted-{ms}.png"));
+    std::fs::write(&path, png)?;
+    Ok(path)
+}
+
 /// A queued prompt's tint: a step up from the chat's background.
 const QUEUED_BG: Color = Color::hex(0x2b2d30);
 
@@ -3827,7 +3855,26 @@ fn chat_widgets(
         }),
     );
     tree.set_hidden(chips, true);
+    // ⌘V with files or an image on the clipboard attaches them (D-285):
+    // files copied in the Finder first (they come with their names as
+    // text), then an image, only when there's no text (apps that copy
+    // text with a picture of it still paste text).
+    let pc = clicks.clone();
     let mut editor = EditorView::new("", None, Box::new(|_| Vec::new()))
+        .on_paste(move || {
+            let files = oxide_ui::clipboard::files();
+            if !files.is_empty() {
+                pc.borrow_mut().push(ChatClick::PasteFiles(files));
+                return true;
+            }
+            if oxide_ui::clipboard::get().is_none_or(|t| t.is_empty())
+                && let Some(png) = oxide_ui::clipboard_png()
+            {
+                pc.borrow_mut().push(ChatClick::PasteImage(png));
+                return true;
+            }
+            false
+        })
         .plain("Describe a task, use / for commands")
         .no_scroll_past_end()
         .submit_on_enter();
@@ -5051,6 +5098,38 @@ done"#,
             .map(|e| e.buffer.text());
         assert_eq!(text.as_deref(), Some("second\n\ntyped"));
         assert_eq!(tree.focused(), Some(c.composer));
+    }
+
+    /// Files pasted into the prompt attach; a pasted image is saved as a
+    /// PNG the agent can read and attaches too (D-285).
+    #[test]
+    fn pasted_files_and_images_attach() {
+        let agent = AgentContribution {
+            id: "x",
+            name: "X".into(),
+            icon: None,
+            command: Err("none".into()),
+            default_enabled: true,
+            limits: None,
+        };
+        let mut agents = Agents::new("/p".into(), vec![agent], None);
+        let mut tree = WidgetTree::new();
+        agents.new_session(&mut tree, Some(0));
+        let png = b"\x89PNG\r\n\x1a\nnot really".to_vec();
+        agents.chats[0].clicks.borrow_mut().extend([
+            ChatClick::PasteFiles(vec!["/tmp/a.mov".into(), "/tmp/b.jpg".into()]),
+            ChatClick::PasteImage(png.clone()),
+        ]);
+        agents.poll(&mut tree, None);
+        let att = &agents.chats[0].attachments;
+        assert_eq!(att.len(), 3, "{att:?}");
+        assert_eq!(att[0], Attachment::File("/tmp/a.mov".into()));
+        let Attachment::File(saved) = &att[2] else {
+            panic!("{att:?}")
+        };
+        assert_eq!(saved.extension().and_then(|e| e.to_str()), Some("png"));
+        assert_eq!(std::fs::read(saved).unwrap(), png);
+        let _ = std::fs::remove_file(saved);
     }
 
     /// A file dropped on a chat shown (D-277) is attached to its prompt,

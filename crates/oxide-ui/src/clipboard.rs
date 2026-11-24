@@ -20,6 +20,16 @@ pub fn get() -> Option<String> {
     return FAKE.with(|c| c.borrow().clone());
 }
 
+/// Files on the clipboard (copied in the Finder), if any (D-285).
+pub fn files() -> Vec<std::path::PathBuf> {
+    #[cfg(not(test))]
+    return CLIPBOARD
+        .with(|c| c.borrow_mut().as_mut()?.get().file_list().ok())
+        .unwrap_or_default();
+    #[cfg(test)]
+    return Vec::new();
+}
+
 /// Put `text` on the clipboard.
 pub fn set(text: &str) {
     #[cfg(not(test))]
