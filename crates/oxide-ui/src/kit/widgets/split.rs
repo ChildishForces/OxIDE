@@ -338,6 +338,11 @@ struct SplitContainer {
     fill: Rc<Cell<bool>>,
     /// The slide ends filling the split (the other pane closing).
     to_fill: bool,
+    /// While the other pane slides out or in (D-220): the split's length.
+    /// The spring then runs over the sized pane plus a whole divider, so
+    /// the divider closes as the other pane reaches nothing, and opens as
+    /// it starts back, instead of jumping at the end (D-263). 0 otherwise.
+    fill_len: f32,
 }
 
 impl SplitContainer {
@@ -347,8 +352,16 @@ impl SplitContainer {
     }
 
     /// Split an extent between the divider (last to go when closing,
-    /// first to come when opening) and the pane.
+    /// first to come when opening) and the pane. While the other pane
+    /// slides (`fill_len`), the pane is the extent less a divider, and the
+    /// divider is what's left of the split, at most its width.
     fn set_extent(&self, e: f32) {
+        if self.fill_len > 0.0 {
+            let size = (e - self.full).clamp(0.0, self.fill_len);
+            self.size.set(size);
+            self.thick.set((self.fill_len - size).clamp(0.0, self.full));
+            return;
+        }
         self.thick.set(e.min(self.full));
         self.size.set((e - self.full).max(0.0));
     }
@@ -407,6 +420,9 @@ impl Widget for SplitContainer {
             self.set_extent(v);
             cx.set_needs_layout();
         }
+        if done {
+            self.fill_len = 0.0;
+        }
         if done && self.to_fill {
             // Filling now: the size is the one to go back to.
             self.to_fill = false;
@@ -461,6 +477,7 @@ pub fn split(
             slide: None,
             fill: fill.clone(),
             to_fill: false,
+            fill_len: 0.0,
         },
     );
     // The sized pane, and its content holder (what children go into).
@@ -548,6 +565,14 @@ pub fn set_pane_visible(tree: &mut WidgetTree, split: WidgetId, visible: bool, a
     // The other pane comes back (the workbench hides the whole split
     // rather than a pane that fills it).
     c.to_fill = false;
+    if c.fill_len > 0.0 {
+        // Its slide's extent, in the pane's own terms.
+        let e = c.size.get() + c.thick.get();
+        c.fill_len = 0.0;
+        if let Some(sp) = &mut c.slide {
+            sp.value = e;
+        }
+    }
     if c.fill.replace(false) {
         c.thick.set(if c.size.get() > 0.0 { c.full } else { 0.0 });
     }
@@ -633,8 +658,11 @@ pub fn set_flex_visible(tree: &mut WidgetTree, split: WidgetId, visible: bool, a
             c.sliding.set(len.max(c.open_size));
             let mut sp = c
                 .slide
-                .unwrap_or_else(|| Spring::new(c.extent(), STIFFNESS));
-            sp.target = len;
+                .unwrap_or_else(|| Spring::new(now + c.full, STIFFNESS));
+            // Over the pane plus a whole divider: it ends at the split's
+            // length with the divider gone.
+            c.fill_len = len;
+            sp.target = len + c.full;
             c.slide = Some(sp);
             tree.start_animation(split);
         } else {
@@ -657,10 +685,11 @@ pub fn set_flex_visible(tree: &mut WidgetTree, split: WidgetId, visible: bool, a
     }
     c.fill.set(false);
     if animated {
-        // From the whole split, back to the size.
-        c.set_extent(len);
+        // From the whole split (no divider yet), back to the size.
+        c.fill_len = len;
+        c.set_extent(len + c.full);
         c.sliding.set(len);
-        let mut sp = Spring::new(len, STIFFNESS);
+        let mut sp = Spring::new(len + c.full, STIFFNESS);
         sp.target = c.open_size + c.full;
         c.slide = Some(sp);
         tree.start_animation(split);
@@ -886,14 +915,35 @@ mod tests {
         set_flex_visible(&mut tree, split, false, true);
         assert!(!is_flex_visible(&mut tree, split), "the target at once");
         let mut ys = vec![tree.frame(bottom).y];
+        // The gap opens and closes with the top pane (D-263): it's 6 px,
+        // or all the room above the bottom pane while there's less.
+        let gap_follows = |t: &WidgetTree| {
+            let pane = t.frame(t.parent(t.parent(bottom).unwrap()).unwrap());
+            let above = t.frame(t.parent(top).unwrap());
+            let gap = pane.y - (above.y + above.h);
+            assert!(
+                (gap - pane.y.min(6.0)).abs() < 0.01,
+                "a gap of {gap} with {} above",
+                pane.y
+            );
+        };
         while tree.update(1.0 / 120.0) {
             layout(&mut tree);
             let pane = tree.frame(tree.parent(tree.parent(bottom).unwrap()).unwrap());
             ys.push(pane.y);
+            gap_follows(&tree);
         }
         layout(&mut tree);
         assert!(ys.len() > 5, "it animated");
         assert!(ys.windows(2).all(|w| w[1] <= w[0]), "upwards: {ys:?}");
+        // The gap closes as the top pane does: no jump of its 6 px at the
+        // end (D-263).
+        let end = tree
+            .frame(tree.parent(tree.parent(bottom).unwrap()).unwrap())
+            .y;
+        ys.push(end);
+        let last = ys.windows(2).rfind(|w| w[0] != w[1]).unwrap();
+        assert!(last[0] - last[1] < 3.0, "the last step {last:?} of {ys:?}");
         assert_eq!(tree.frame(bottom).y, 0.0);
         assert_eq!(tree.frame(bottom).h, 600.0, "fills it");
         assert!(is_pane_visible(&mut tree, split));
@@ -903,6 +953,7 @@ mod tests {
         while tree.update(1.0 / 120.0) {
             layout(&mut tree);
             frames += 1;
+            gap_follows(&tree);
         }
         layout(&mut tree);
         assert!(frames > 5, "it animated back");

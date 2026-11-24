@@ -3095,6 +3095,11 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - the Agent Sessions window and its ▾ menu.
 - **Tests:** the stand-in agent's session now also checks the empty layout switching over and ↑/■, plus the short times. fmt, clippy, all tests, the three verifiers.
 
+### D-263 · The left column's gap closes with the pane closing (user)
+- **What (Chris: "When both Project and Structure are open and I collapse project the animation jumps at the last second as if accounting for the gap between the two panels"):** when the other pane hides (`set_flex_visible`, D-220), the sized pane (Structure) grew on a spring to the split's length *including* the gap. So it stopped 6 px short, the gap's width, for the spring's tail (about 15 frames), and the gap vanished in one frame at the end. Opening Project again had the mirror jump: the gap appeared whole on the first frame. Collapsing a sized pane already closed its gap with it (D-110); this path didn't.
+- **Fix:** while the other pane slides, the spring runs over the sized pane plus a whole gap, ending at the split's length plus the gap. The gap is whatever room is left above, at most its width, so it narrows to nothing as the other pane does and opens from nothing as it comes back. A reversal mid-slide and `set_pane_visible` during it convert the spring's value back.
+- **Verified:** the split's test now checks every frame both ways (the gap is 6 px, or all the room left when there's less) and that the last step is small. With the fix switched off, it fails exactly as described: Structure stops 6 px short for 15 frames, then jumps. fmt, clippy, all tests, the three verifiers. Not watched live: animations don't show in snapshots.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
