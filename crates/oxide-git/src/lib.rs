@@ -16,6 +16,7 @@ pub mod diff;
 pub mod forge;
 pub mod graph;
 pub mod merge;
+pub mod refs;
 pub mod worktree;
 
 use std::path::{Path, PathBuf};
@@ -146,6 +147,33 @@ pub struct Branches {
     pub local: Vec<String>,
     /// `origin/main` and so on.
     pub remote: Vec<String>,
+    /// Every branch with its upstream and counts (D-317).
+    pub refs: Vec<refs::BranchRef>,
+    pub tags: Vec<String>,
+    /// `HEAD`'s commit (`None`: no commits yet).
+    pub head_commit: Option<String>,
+    /// An operation stopped part way, and the branch a rebase is on.
+    pub operation: Option<refs::Operation>,
+    pub rebasing: Option<String>,
+}
+
+impl Branches {
+    /// The current branch, with its upstream and counts.
+    pub fn current_ref(&self) -> Option<&refs::BranchRef> {
+        let c = self.current.as_deref()?;
+        self.refs.iter().find(|r| !r.remote && r.name == c)
+    }
+
+    /// What the title bar shows for `HEAD` (OpenIDEA's `headLabel`): the
+    /// branch, else the first 8 characters of a detached commit, else "No
+    /// commits".
+    pub fn head_label(&self) -> String {
+        match (&self.current, &self.head_commit) {
+            (Some(b), _) => b.clone(),
+            (None, Some(c)) => c.chars().take(8).collect(),
+            (None, None) => "No commits".into(),
+        }
+    }
 }
 
 /// A repository, for reading from any thread (each call opens a
@@ -320,10 +348,19 @@ impl Repo {
         };
         let local = names(refs.local_branches().map_err(err)?);
         let remote = names(refs.remote_branches().map_err(err)?);
+        // Upstreams, counts and tags through git (D-317); without them the
+        // names still show.
+        let (all, tags) = refs::read(&self.root).unwrap_or_default();
+        let (operation, rebasing) = refs::operation(repo.state(), repo.git_dir());
         Ok(Branches {
             current,
             local,
             remote,
+            refs: all,
+            tags,
+            head_commit: repo.head_id().ok().map(|id| id.to_string()),
+            operation,
+            rebasing,
         })
     }
 

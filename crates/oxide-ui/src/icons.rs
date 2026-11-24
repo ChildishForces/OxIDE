@@ -36,6 +36,20 @@ icon!(apply_change_left, "applyChangeLeft.svg");
 // The Problems window's severities (D-309).
 icon!(problem_error, "problemError.svg");
 icon!(problem_warning, "problemWarning.svg");
+// The branch widget and its popup (D-317): IntelliJ's expui `vcs/commit`,
+// `changesUpdate@12x12`, `changesPush@12x12`, `general/history`,
+// `status/warning`, `actions/checked`; OpenIDEA's `currentBranch`,
+// `favorite`, `notFavorite` and `tag`.
+icon!(vcs_commit, "vcsCommit.svg");
+icon!(vcs_incoming, "vcsIncoming.svg");
+icon!(vcs_outgoing, "vcsOutgoing.svg");
+icon!(general_history, "generalHistory.svg");
+icon!(status_warning, "statusWarning.svg");
+icon!(actions_checked, "actionsChecked.svg");
+icon!(vcs_current_branch, "vcsCurrentBranch.svg");
+icon!(vcs_favorite, "vcsFavorite.svg");
+icon!(vcs_not_favorite, "vcsNotFavorite.svg");
+icon!(vcs_tag, "vcsTag.svg");
 icon!(tool_window_structure, "toolWindowStructure.svg");
 icon!(text, "text.svg");
 icon!(unknown, "unknown.svg");

@@ -1,6 +1,7 @@
 //! A tooltip (D-164): a small dark label the tree shows when the mouse
 //! rests on a widget whose `Widget::tooltip` answers, and closes when the
-//! mouse moves on, a button is pressed or a key typed.
+//! mouse moves on, a button is pressed or a key typed. Its text may run to
+//! several lines (`\n`; D-317).
 
 use oxide_render::{Quad, ShapedLine};
 use taffy::Style;
@@ -14,7 +15,8 @@ const PAD_Y: f32 = 4.0;
 
 pub struct Tooltip {
     text: String,
-    shaped: Option<(f32, ShapedLine)>,
+    /// Each line shaped, at a scale.
+    shaped: Option<(f32, Vec<ShapedLine>)>,
 }
 
 impl Tooltip {
@@ -25,15 +27,19 @@ impl Tooltip {
         }
     }
 
-    fn shaped(&mut self, text: &mut oxide_render::TextSystem, scale: f32) -> ShapedLine {
+    fn shaped(&mut self, text: &mut oxide_render::TextSystem, scale: f32) -> Vec<ShapedLine> {
         if let Some((s, l)) = &self.shaped
             && *s == scale
         {
             return l.clone();
         }
-        let l = text.shape_line(&self.text, &[], theme::UI_TEXT, &ui_style(12.0), scale);
-        self.shaped = Some((scale, l.clone()));
-        l
+        let lines: Vec<ShapedLine> = self
+            .text
+            .lines()
+            .map(|t| text.shape_line(t, &[], theme::UI_TEXT, &ui_style(12.0), scale))
+            .collect();
+        self.shaped = Some((scale, lines.clone()));
+        lines
     }
 }
 
@@ -51,11 +57,10 @@ impl Widget for Tooltip {
     }
 
     fn measure(&mut self, cx: &mut MeasureCx, _width: Option<f32>) -> (f32, f32) {
-        let l = self.shaped(cx.text, cx.scale);
-        (
-            l.width / cx.scale + 2.0 * PAD_X,
-            l.height / cx.scale + 2.0 * PAD_Y,
-        )
+        let lines = self.shaped(cx.text, cx.scale);
+        let w = lines.iter().map(|l| l.width).fold(0.0, f32::max);
+        let h: f32 = lines.iter().map(|l| l.height).sum();
+        (w / cx.scale + 2.0 * PAD_X, h / cx.scale + 2.0 * PAD_Y)
     }
 
     fn draw(&mut self, cx: &mut DrawCx) {
@@ -66,12 +71,14 @@ impl Widget for Tooltip {
                 .rounded(4.0)
                 .border(1.0, theme::BORDER),
         );
-        let l = self.shaped(cx.text, s);
-        cx.text.paint_line(
-            cx.scene,
-            &l,
-            (b.x + PAD_X, b.y + (b.h - l.height / s) / 2.0),
-        );
+        let lines = self.shaped(cx.text, s);
+        let h: f32 = lines.iter().map(|l| l.height / s).sum();
+        let mut y = b.y + (b.h - h) / 2.0;
+        for l in &lines {
+            cx.text
+                .paint_line(cx.scene, l, (b.x + PAD_X, (y * s).round() / s));
+            y += l.height / s;
+        }
     }
 
     fn accessibility(&mut self, cx: &mut AccessCx) {
