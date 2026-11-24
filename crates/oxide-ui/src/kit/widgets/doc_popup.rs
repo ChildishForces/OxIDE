@@ -8,7 +8,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use oxide_render::{Color, Quad, Rect, ShapedLine, SpanStyle, TextStyle};
-use pulldown_cmark::{CodeBlockKind, Event as Md, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Alignment, CodeBlockKind, Event as Md, Options, Parser, Tag, TagEnd};
 use taffy::{Dimension, Style};
 
 use crate::kit::widgets::basic::ui_style;
@@ -49,6 +49,25 @@ enum Block {
         styles: Vec<Vec<(Range<usize>, SpanStyle)>>,
     },
     Rule,
+    /// A table (D-269): its columns' alignments, and its rows (the first
+    /// `head` of them the header), each a cell per column.
+    Table {
+        aligns: Vec<Alignment>,
+        rows: Vec<Vec<Cell>>,
+        head: usize,
+    },
+}
+
+/// A table being read: its alignments, rows, the row, and how many rows
+/// are its header.
+type TableRead = (Vec<Alignment>, Vec<Vec<Cell>>, Vec<Cell>, usize);
+
+/// A table's cell: its text, spans and links.
+#[derive(Clone, Debug, PartialEq)]
+struct Cell {
+    text: String,
+    spans: Vec<(Range<usize>, SpanStyle)>,
+    links: Vec<(Range<usize>, String)>,
 }
 
 /// A signature's spans: its colours (gaps in default text), split where
@@ -146,8 +165,59 @@ fn parse(markdown: &str, styler: Option<&CodeStyler>) -> Vec<Block> {
         links.clear();
     };
     let indent = |lists: &Vec<Option<u64>>| lists.len() as f32 * 14.0;
-    for event in Parser::new_ext(markdown, Options::ENABLE_STRIKETHROUGH) {
+    // A table being read: its alignments, rows, the row, header rows.
+    let mut table: Option<TableRead> = None;
+    let mut in_head = false;
+    let options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES;
+    for event in Parser::new_ext(markdown, options) {
         match event {
+            Md::Start(Tag::Table(aligns)) => {
+                flush(
+                    &mut blocks,
+                    &mut text,
+                    &mut spans,
+                    &mut links,
+                    indent(&lists),
+                    heading,
+                );
+                table = Some((aligns, Vec::new(), Vec::new(), 0));
+            }
+            Md::Start(Tag::TableHead) => in_head = true,
+            Md::End(TagEnd::TableHead | TagEnd::TableRow) => {
+                if let Some((_, rows, row, head)) = table.as_mut() {
+                    rows.push(std::mem::take(row));
+                    if in_head {
+                        *head += 1;
+                    }
+                }
+                in_head = false;
+            }
+            Md::Start(Tag::TableCell) => {
+                text.clear();
+                spans.clear();
+                links.clear();
+            }
+            Md::End(TagEnd::TableCell) => {
+                if let Some((_, _, row, _)) = table.as_mut() {
+                    let t = text.trim_end().to_string();
+                    let len = t.len();
+                    row.push(Cell {
+                        text: t,
+                        spans: std::mem::take(&mut spans)
+                            .into_iter()
+                            .filter(|(r, _)| r.start < len)
+                            .map(|(r, st)| (r.start..r.end.min(len), st))
+                            .collect(),
+                        links: std::mem::take(&mut links),
+                    });
+                    text.clear();
+                }
+            }
+            Md::End(TagEnd::Table) => {
+                if let Some((aligns, rows, _, head)) = table.take() {
+                    blocks.push(Block::Table { aligns, rows, head });
+                }
+            }
             Md::Start(Tag::CodeBlock(kind)) => {
                 flush(
                     &mut blocks,
@@ -282,7 +352,7 @@ fn parse(markdown: &str, styler: Option<&CodeStyler>) -> Vec<Block> {
                     } else {
                         Color::hex(0xbcbec4)
                     },
-                    bold: bold > 0 || heading,
+                    bold: bold > 0 || heading || in_head,
                     italic: italic > 0,
                     underline: link > 0,
                     family: is_code.then_some(theme::MONO_FONT),
@@ -452,6 +522,46 @@ pub fn render_rows(markdown: &str, styler: Option<&CodeStyler>, cols: usize) -> 
                 links: Vec::new(),
                 indent: 0,
             }),
+            // In fixed rows: each table row's cells padded to their
+            // column's width, between bars, in the code font (D-269).
+            Block::Table {
+                rows: table, head, ..
+            } => {
+                let ncols = table.iter().map(Vec::len).max().unwrap_or(0);
+                let widths: Vec<usize> = (0..ncols)
+                    .map(|c| {
+                        table
+                            .iter()
+                            .map(|r| r.get(c).map_or(0, |x| x.text.chars().count()))
+                            .max()
+                            .unwrap_or(0)
+                    })
+                    .collect();
+                for (n, row) in table.iter().enumerate() {
+                    let mut line = String::new();
+                    for (c, w) in widths.iter().enumerate() {
+                        let cell = row.get(c).map_or("", |x| x.text.as_str());
+                        let pad = w - cell.chars().count();
+                        line.push_str(&format!(
+                            "{}{cell}{} ",
+                            if c == 0 { "" } else { "│ " },
+                            " ".repeat(pad)
+                        ));
+                    }
+                    let style = SpanStyle {
+                        color: theme::TEXT,
+                        bold: n < head,
+                        ..SpanStyle::default()
+                    };
+                    rows.push(DocRow {
+                        kind: DocRowKind::Code,
+                        text: line.trim_end().to_string(),
+                        spans: vec![(0..line.trim_end().len(), style)],
+                        links: Vec::new(),
+                        indent: 1,
+                    });
+                }
+            }
         }
     }
     if rows.is_empty() {
@@ -500,6 +610,16 @@ fn wrap(text: &str, width: usize) -> Vec<(usize, usize)> {
 
 /// A block laid out: its top (content y) and what to draw.
 enum Laid {
+    /// A table (D-269): its columns' left edges and widths, its rows'
+    /// tops (and the bottom), how many are the header, and each cell's
+    /// text where it goes (logical px, from the table's top-left).
+    Table {
+        y: f32,
+        cols: Vec<(f32, f32)>,
+        rows: Vec<f32>,
+        head: usize,
+        cells: Vec<(f32, f32, ShapedLine)>,
+    },
     Text {
         y: f32,
         x: f32,
@@ -558,6 +678,91 @@ pub type OnLink = Rc<dyn Fn(&str)>;
 enum Prepared {
     Text(Box<oxide_render::TextBlock>),
     Code(Vec<ShapedLine>),
+    /// A table's cells, by row.
+    Table(Vec<Vec<oxide_render::TextBlock>>),
+}
+
+/// A table's cell padding (OpenIDEA's 4 × 8 px) and its columns' least
+/// width before they wrap.
+const CELL_PAD: (f32, f32) = (8.0, 4.0);
+const CELL_MIN: f32 = 60.0;
+
+/// A table laid out in `width` (D-269): columns as wide as their widest
+/// cell if they all fit, else each at least `CELL_MIN` and the rest of the
+/// room shared out by how much more each wants, its cells wrapping. Returns
+/// the columns' (left, width), the rows' tops (and the bottom), and each
+/// cell's text where it goes (aligned as its column says).
+#[allow(clippy::type_complexity)]
+fn lay_out_table(
+    text: &mut oxide_render::TextSystem,
+    cells: &mut [Vec<oxide_render::TextBlock>],
+    aligns: &[Alignment],
+    head: usize,
+    width: f32,
+    scale: f32,
+) -> (Vec<(f32, f32)>, Vec<f32>, Vec<(f32, f32, ShapedLine)>) {
+    let _ = head;
+    let ncols = cells.iter().map(Vec::len).max().unwrap_or(0);
+    // Each column's natural width: its widest cell on one line.
+    let mut natural = vec![0.0f32; ncols];
+    for row in cells.iter_mut() {
+        for (c, cell) in row.iter_mut().enumerate() {
+            let line = text.wrap_block(cell, 1.0e6);
+            natural[c] = natural[c].max(line.width / scale + 2.0 * CELL_PAD.0);
+        }
+    }
+    let total: f32 = natural.iter().sum();
+    let widths: Vec<f32> = if total <= width || ncols == 0 {
+        natural.iter().map(|w| w.ceil()).collect()
+    } else {
+        let mins: Vec<f32> = natural.iter().map(|n| n.min(CELL_MIN)).collect();
+        let spare = (width - mins.iter().sum::<f32>()).max(0.0);
+        let wants: f32 = natural.iter().zip(&mins).map(|(n, m)| n - m).sum();
+        natural
+            .iter()
+            .zip(&mins)
+            .map(|(n, m)| {
+                (m + if wants > 0.0 {
+                    spare * (n - m) / wants
+                } else {
+                    0.0
+                })
+                .floor()
+            })
+            .collect()
+    };
+    let mut cols = Vec::with_capacity(ncols);
+    let mut x = 0.0;
+    for w in &widths {
+        cols.push((x, *w));
+        x += w;
+    }
+    let mut tops = vec![0.0f32];
+    let mut laid = Vec::new();
+    let mut y = 0.0;
+    for row in cells.iter_mut() {
+        let mut h = 0.0f32;
+        let mut lines = Vec::new();
+        for (c, cell) in row.iter_mut().enumerate() {
+            let inner = (widths[c] - 2.0 * CELL_PAD.0).max(1.0);
+            let line = text.wrap_block(cell, inner);
+            h = h.max(line.height / scale);
+            lines.push((c, line));
+        }
+        for (c, line) in lines {
+            let (left, w) = cols[c];
+            let lw = line.width / scale;
+            let x = match aligns.get(c) {
+                Some(Alignment::Right) => left + w - CELL_PAD.0 - lw,
+                Some(Alignment::Center) => left + (w - lw) / 2.0,
+                _ => left + CELL_PAD.0,
+            };
+            laid.push((x.max(left + CELL_PAD.0), y + CELL_PAD.1, line));
+        }
+        y += h + 2.0 * CELL_PAD.1;
+        tops.push(y);
+    }
+    (cols, tops, laid)
 }
 
 pub struct DocPopup {
@@ -733,6 +938,12 @@ impl DocPopup {
                 Block::Text { text, .. } => out.push(text.clone()),
                 Block::Code { lines, .. } => out.push(lines.join("\n")),
                 Block::Rule => out.push("---".into()),
+                Block::Table { rows, .. } => {
+                    for r in rows {
+                        let cells: Vec<&str> = r.iter().map(|c| c.text.as_str()).collect();
+                        out.push(cells.join("\t"));
+                    }
+                }
             }
         }
         out.join("\n")
@@ -836,6 +1047,46 @@ impl DocPopup {
                     self.laid.push(Laid::Rule { y });
                     y += 1.0;
                 }
+                Block::Table { aligns, rows, head } => {
+                    // Each cell shaped once (D-268), wrapped to its column.
+                    let slot = &mut prepared[i];
+                    if !matches!(slot, Some(Prepared::Table(_))) {
+                        *slot = Some(Prepared::Table(
+                            rows.iter()
+                                .map(|r| {
+                                    r.iter()
+                                        .map(|c| {
+                                            text.prepare_block(
+                                                &c.text,
+                                                &c.spans,
+                                                Color::hex(0xbcbec4),
+                                                &prose,
+                                                scale,
+                                            )
+                                        })
+                                        .collect()
+                                })
+                                .collect(),
+                        ));
+                    }
+                    let Some(Prepared::Table(cells)) = slot else {
+                        unreachable!()
+                    };
+                    let laid = lay_out_table(text, cells, aligns, *head, inner, scale);
+                    let (tw, th) = (
+                        laid.0.last().map_or(0.0, |c| c.0 + c.1),
+                        laid.1.last().copied().unwrap_or(0.0),
+                    );
+                    w = w.max(tw);
+                    self.laid.push(Laid::Table {
+                        y,
+                        cols: laid.0,
+                        rows: laid.1,
+                        head: *head,
+                        cells: laid.2,
+                    });
+                    y += th;
+                }
             }
         }
         self.prepared = prepared;
@@ -932,7 +1183,7 @@ impl DocPopup {
                     let r = ident_at(&text[n], at)?;
                     return Some((i, Some(n), r));
                 }
-                Laid::Rule { .. } => {}
+                Laid::Rule { .. } | Laid::Table { .. } => {}
             }
         }
         None
@@ -971,7 +1222,7 @@ impl DocPopup {
     fn word_text(&self, (i, n, r): &WordAt) -> Option<String> {
         let block = match &self.laid[*i] {
             Laid::Text { block, .. } | Laid::Code { block, .. } => *block,
-            Laid::Rule { .. } => return None,
+            Laid::Rule { .. } | Laid::Table { .. } => return None,
         };
         match (&self.blocks[block], n) {
             (Block::Text { text, .. }, None) => text.get(r.clone()).map(str::to_string),
@@ -1168,6 +1419,42 @@ impl Widget for DocPopup {
                         theme::BORDER,
                     ));
                 }
+                // A 1 px border round it and between its cells, the header
+                // on a tint (D-269).
+                Laid::Table {
+                    y,
+                    cols,
+                    rows,
+                    head,
+                    cells,
+                } => {
+                    let (tx, ty) = (ox, oy + y);
+                    let tw = cols.last().map_or(0.0, |c| c.0 + c.1);
+                    let th = rows.last().copied().unwrap_or(0.0);
+                    let line = Color::hex(0x43454a);
+                    if *head > 0 && rows.len() > *head {
+                        cx.scene.quad(Quad::fill(
+                            Rect::new(tx, ty, tw, rows[*head]),
+                            Color::rgba(1.0, 1.0, 1.0, 0.04),
+                        ));
+                    }
+                    for r in &rows[1..rows.len().saturating_sub(1)] {
+                        cx.scene
+                            .quad(Quad::fill(Rect::new(tx, ty + r, tw, 1.0), line));
+                    }
+                    for c in cols.iter().skip(1) {
+                        cx.scene
+                            .quad(Quad::fill(Rect::new(tx + c.0, ty, 1.0, th), line));
+                    }
+                    cx.scene.quad(
+                        Quad::fill(Rect::new(tx, ty, tw, th), Color::TRANSPARENT)
+                            .border(1.0, line)
+                            .rounded(3.0),
+                    );
+                    for (x, cy, l) in cells {
+                        cx.text.paint_line(cx.scene, l, (tx + x, ty + cy));
+                    }
+                }
             }
         }
         // ⌘ over an identifier: a link underline.
@@ -1320,6 +1607,63 @@ mod tests {
 
     const HOVER: &str = "```rust\naxum_service::models\n```\n\n```rust\npub struct Todo {\n    pub id: Uuid,\n}\n```\n\n---\n\nA **todo** item, see [`Uuid`](https://docs.rs) and `code`.\n\n- one\n- two *items*\n\n1. first\n2. second";
 
+    const TABLE: &str = "| Layer | Technology | Count |\n|---|:---:|---:|\n| **Backend** | Rust (Axum, Tokio, V8) and a much longer note that wraps when narrow | 3 |\n| Frontend | React | 12 |";
+
+    /// A table (D-269): parsed with its header, alignments and cells (the
+    /// header bold); laid out with columns as wide as their widest cell
+    /// when they fit, wrapping when they don't; right-aligned cells to the
+    /// right; in fixed rows, columns padded to line up.
+    #[test]
+    fn tables_are_parsed_laid_out_and_rowed() {
+        let blocks = parse(TABLE, None);
+        let [Block::Table { aligns, rows, head }] = &blocks[..] else {
+            panic!("{blocks:?}");
+        };
+        assert_eq!(*head, 1);
+        assert_eq!(
+            aligns,
+            &[Alignment::None, Alignment::Center, Alignment::Right]
+        );
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[1][0].text, "Backend");
+        assert!(
+            rows[0][0].spans.iter().all(|(_, st)| st.bold),
+            "the header bold"
+        );
+        assert!(!rows[2][0].spans.iter().any(|(_, st)| st.bold));
+
+        let mut text = oxide_render::TextSystem::new();
+        let lay = |text: &mut oxide_render::TextSystem, w: f32| {
+            let mut p = DocPopup::embedded(TABLE, None);
+            p.max_w = w;
+            p.lay_out(text, 2.0);
+            let Some(Laid::Table {
+                cols, rows, cells, ..
+            }) = p.laid.into_iter().next()
+            else {
+                panic!("a table");
+            };
+            (cols, rows, cells)
+        };
+        let (cols, rows, _) = lay(&mut text, 2000.0);
+        let wide_h = *rows.last().unwrap();
+        assert_eq!(rows.len(), 4, "three rows and the bottom");
+        let (ncols, nrows, cells) = lay(&mut text, 300.0);
+        let total: f32 = ncols.iter().map(|c| c.1).sum();
+        assert!(total <= 300.0, "fits: {total}");
+        assert!(*nrows.last().unwrap() > wide_h, "the long cell wraps");
+        assert!(cols[1].1 > ncols[1].1);
+        // "12", right-aligned: ends at its column's right, less padding.
+        let (x, _, l) = &cells[8];
+        let (left, w) = ncols[2];
+        assert!((x + l.width / 2.0 - (left + w - CELL_PAD.0)).abs() < 0.5);
+
+        let r = render_rows(TABLE, None, 80);
+        let lines: Vec<&str> = r.iter().map(|x| x.text.as_str()).collect();
+        assert!(lines[0].starts_with("Layer    │ Technology"), "{lines:?}");
+        assert_eq!(lines[0].find('│'), lines[2].find('│'), "columns line up");
+    }
+
     /// Resized in place (D-268), narrow, wide and narrow again: each
     /// width's height and lines are what a fresh one shapes there, though
     /// its text is shaped once and earlier widths' sizes are remembered.
@@ -1411,6 +1755,7 @@ mod tests {
                 Block::Text { .. } => "text",
                 Block::Code { .. } => "code",
                 Block::Rule => "rule",
+                Block::Table { .. } => "table",
             })
             .collect();
         assert_eq!(

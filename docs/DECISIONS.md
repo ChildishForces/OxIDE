@@ -3246,6 +3246,18 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - fmt, clippy, all tests, the three verifiers.
 - **Not verified:** a live resize with `OXIDE_TRACE_STALLS`, which needs a session opened in a live window and the window resized by script. The cause and fix were measured headlessly. Other tabs re-wrap less text, but popups (hover docs) benefit too.
 
+### D-269 · Markdown tables (user)
+- **What (Chris: "Looks like table is missing from the markdown"):** `DocPopup` parsed Markdown without pulldown-cmark's tables, so a table showed as lines of pipes and dashes run together. It affected chat replies, hover docs and the editor's rendered doc comments.
+- **Now:** tables are parsed (`Options::ENABLE_TABLES`) into a block of their own: column alignments, rows, the header row's cells bold.
+  - **Laid out as OpenIDEA shows them:** a 1 px border round the table and between cells, rounded 3 px; the header on a faint tint; cells padded 4 × 8 px, left, centred or right as the table's `:---:`/`---:` say.
+  - **Column widths:** columns are as wide as their widest cell when they fit. When they don't, each keeps up to 60 px and the rest of the room is shared by how much more each wants, its cells wrapping. Each cell is shaped once and only re-wrapped as the width changes (D-268).
+  - **In the editor's fixed rows** (`render_rows`, D-215): each row's cells are padded to their column's width between bars, in the code font, so the columns line up.
+- **Not done:** links in cells aren't clickable (they show as links), and inline code in cells isn't ⌘-clickable. A table wider than its room at 60 px a column is clipped rather than scrolled.
+- **Verified:**
+  - a test: a table parsed (header, alignments, bold header only); wide, its columns at their cells' widths; at 300 px it fits, its long cell wraps, its right-aligned cell ends at its column's right; in fixed rows, the bars line up;
+  - live, a Claude reply with a four-row table: the header bold on its tint, borders, the right-aligned Stars column;
+  - fmt, clippy, all tests, the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
