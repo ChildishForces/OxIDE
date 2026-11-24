@@ -403,10 +403,21 @@ impl WidgetTree {
     /// Typed access to a widget. Marks it as needing layout and display,
     /// since the caller is presumably about to change it.
     pub fn get_mut<T: Widget>(&mut self, id: WidgetId) -> Option<&mut T> {
-        let frame = self.frame(id);
-        self.invalidate(frame);
+        // All it draws, its overdraw too (D-266: a fading row drawn lower).
+        let area = self.drawn_area(id);
+        self.invalidate(area);
         self.needs_layout = true;
         self.widget_mut(id)?.as_any_mut().downcast_mut::<T>()
+    }
+
+    /// A widget's frame with what it draws outside it (`overdraw`).
+    fn drawn_area(&self, id: WidgetId) -> Rect {
+        let f = self.frame(id);
+        let m = self
+            .node(id)
+            .and_then(|n| n.widget.as_ref())
+            .map_or(0.0, |w| w.overdraw());
+        Rect::new(f.x - m, f.y - m, f.w + 2.0 * m, f.h + 2.0 * m)
     }
 
     pub fn frame(&self, id: WidgetId) -> Rect {
@@ -1796,8 +1807,10 @@ impl WidgetTree {
         let (due, later): (Vec<_>, Vec<_>) = self.timers.drain(..).partition(|t| t.0 <= now);
         self.timers = later;
         for (_, id) in due {
-            let f = self.frame(id);
-            self.invalidate(f);
+            // With what it draws outside its frame (D-266: a row rising
+            // into place draws below it).
+            let area = self.drawn_area(id);
+            self.invalidate(area);
         }
         let (due, later): (Vec<_>, Vec<_>) = self.rect_timers.drain(..).partition(|t| t.0 <= now);
         self.rect_timers = later;
@@ -1917,6 +1930,12 @@ impl WidgetTree {
         if clips {
             scene.push_clip(area);
         }
+        // Drawn as one image (D-266): it and its children into a texture,
+        // composited at its opacity and offset.
+        let composite = widget.composite();
+        if let Some(c) = composite {
+            scene.push_group(area, c.opacity, c.offset);
+        }
         let child_frames = self.child_frames(id);
         let mut cx = DrawCx {
             scene,
@@ -1970,6 +1989,9 @@ impl WidgetTree {
             };
             widget.draw_over(&mut cx);
             self.node_mut(id).unwrap().widget = Some(widget);
+        }
+        if composite.is_some() {
+            scene.pop_group();
         }
         if clips {
             scene.pop_clip();

@@ -147,6 +147,29 @@ pub struct Backdrop {
     pub strength: f32,
 }
 
+/// A group (D-266): what's drawn between [`Scene::push_group`] and
+/// [`Scene::pop_group`] is rendered into a texture of its own, then
+/// composited into what's under it as one image, at `opacity` and moved by
+/// `offset`, as a browser does a layer with `opacity` or a transform.
+/// Overlapping content inside it fades together (no see-through between
+/// its own parts), unlike lowering each colour's alpha.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Group {
+    /// What the group covers (logical px), before its offset; content
+    /// outside isn't shown.
+    pub bounds: Rect,
+    /// The clip in effect when it was pushed: the composite is clipped to
+    /// it (after the offset).
+    pub clip: Rect,
+    pub opacity: f32,
+    /// Logical px the composite is moved by (a row rising as it fades in).
+    pub offset: (f32, f32),
+    /// The group it's inside, if any.
+    pub parent: Option<u32>,
+    /// 1 for a group in the frame itself, 2 inside one, and so on.
+    pub depth: u32,
+}
+
 #[derive(Default)]
 pub(crate) struct Layer {
     pub quads: Vec<Quad>,
@@ -154,11 +177,15 @@ pub(crate) struct Layer {
     pub color_sprites: Vec<Sprite>,
     /// Applied before anything in this layer is drawn.
     pub backdrops: Vec<Backdrop>,
+    /// The group it's drawn into (`None`: the target itself).
+    pub group: Option<u32>,
 }
 
 /// One frame's worth of primitives, organised into back-to-front layers.
 pub struct Scene {
     pub(crate) layers: Vec<Layer>,
+    pub(crate) groups: Vec<Group>,
+    group_stack: Vec<u32>,
     clip_stack: Vec<Rect>,
     /// Logical → physical pixel ratio.
     pub scale: f32,
@@ -168,6 +195,8 @@ impl Scene {
     pub fn new(scale: f32) -> Self {
         Self {
             layers: vec![Layer::default()],
+            groups: Vec::new(),
+            group_stack: Vec::new(),
             clip_stack: Vec::new(),
             scale,
         }
@@ -179,13 +208,49 @@ impl Scene {
         self.layers[0].sprites.clear();
         self.layers[0].color_sprites.clear();
         self.layers[0].backdrops.clear();
+        self.layers[0].group = None;
+        self.groups.clear();
+        self.group_stack.clear();
         self.clip_stack.clear();
         self.scale = scale;
     }
 
     /// Start a new layer that paints above everything submitted so far.
     pub fn push_layer(&mut self) {
-        self.layers.push(Layer::default());
+        self.layers.push(Layer {
+            group: self.group_stack.last().copied(),
+            ..Default::default()
+        });
+    }
+
+    /// Draw what follows, until [`pop_group`](Self::pop_group), as one
+    /// image composited at `opacity`, moved by `offset` (logical px), and
+    /// shown only within `bounds` (see [`Group`]). Groups nest.
+    pub fn push_group(&mut self, bounds: Rect, opacity: f32, offset: (f32, f32)) {
+        let parent = self.group_stack.last().copied();
+        let depth = parent.map_or(1, |p| self.groups[p as usize].depth + 1);
+        self.groups.push(Group {
+            bounds,
+            clip: self.current_clip(),
+            opacity: opacity.clamp(0.0, 1.0),
+            offset,
+            parent,
+            depth,
+        });
+        self.group_stack.push(self.groups.len() as u32 - 1);
+        self.push_layer();
+    }
+
+    /// End the group [`push_group`](Self::push_group) began: what's drawn
+    /// next paints over its composite.
+    pub fn pop_group(&mut self) {
+        if self.group_stack.pop().is_some() {
+            self.push_layer();
+        }
+    }
+
+    pub fn group_count(&self) -> usize {
+        self.groups.len()
     }
 
     /// Clip subsequent primitives to `rect` (logical px), intersected with the

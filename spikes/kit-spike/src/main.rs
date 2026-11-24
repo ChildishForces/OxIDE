@@ -938,6 +938,56 @@ fn verify_partial(tree: &mut WidgetTree, ids: &Ids) -> bool {
             }),
         ));
     }
+    // A row fading in (D-266): drawn into a texture of its own and
+    // composited half-faded and 2 px low, then three quarters, then
+    // scrolled a pixel with the view under it (a blit carrying the
+    // composite), then in place.
+    {
+        use oxide_ui::kit::widgets::FadeIn;
+        use std::cell::Cell;
+        use std::rc::Rc;
+        let fade: Rc<Cell<Option<WidgetId>>> = Rc::default();
+        let (f1, f2, f3) = (fade.clone(), fade.clone(), fade.clone());
+        steps.push((
+            "fade: a row half faded in",
+            Box::new(move |t: &mut WidgetTree| {
+                let doc = t.children(detail_scroll)[0];
+                let mut w = FadeIn::new(Style::default());
+                w.hold(0.5);
+                let id = t.add_child(doc, w);
+                t.detach(id);
+                t.insert_at(doc, 0, id);
+                let card = t.add_child(
+                    id,
+                    Panel::new(Style::default())
+                        .background(oxide_render::Color::hex(0x3574f0))
+                        .rounded(6.0),
+                );
+                t.add_child(card, Label::new("Fading in, as one image"));
+                f1.set(Some(id));
+            }),
+        ));
+        steps.push((
+            "fade: three quarters",
+            Box::new(move |t: &mut WidgetTree| {
+                let id = f2.get().unwrap();
+                t.get_mut::<FadeIn>(id).unwrap().hold(0.75);
+            }),
+        ));
+        steps.push((
+            "fade: scroll 1 px with it",
+            Box::new(move |t: &mut WidgetTree| {
+                assert!(t.scroll((sf.x + 200.0, sf.y + 200.0), 0.0, -1.0, true));
+            }),
+        ));
+        steps.push((
+            "fade: in place",
+            Box::new(move |t: &mut WidgetTree| {
+                let id = f3.get().unwrap();
+                t.get_mut::<FadeIn>(id).unwrap().hold(1.0);
+            }),
+        ));
+    }
 
     let to_px = |r: oxide_render::Rect, round: bool| {
         let f = |v: f32, up: bool| {

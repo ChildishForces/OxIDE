@@ -114,6 +114,14 @@ impl WidgetId {
     }
 }
 
+/// How a widget's drawing is composited ([`Widget::composite`], D-266):
+/// its opacity (0 to 1) and how far it's moved (logical px).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Composite {
+    pub opacity: f32,
+    pub offset: (f32, f32),
+}
+
 /// Input delivered to widgets. Positions are window coordinates in logical
 /// px; compare with `cx.bounds()`.
 #[derive(Clone, Debug)]
@@ -617,6 +625,14 @@ pub trait Widget: Any {
     /// repaints that area too.
     fn overdraw(&self) -> f32 {
         0.0
+    }
+
+    /// Draw this widget and its children as one image, at an opacity and
+    /// moved by an offset (D-266): rendered into a texture of its own and
+    /// composited, so its parts fade together. `None` (the default): drawn
+    /// straight into the frame, at no cost.
+    fn composite(&self) -> Option<Composite> {
+        None
     }
 
     /// Fill in this widget's accessibility node (role defaults to

@@ -6,7 +6,7 @@ use bytemuck::{Pod, Zeroable};
 
 use crate::atlas::Atlas;
 use crate::gpu::GpuContext;
-use crate::scene::{Backdrop, Color, Quad, Rect, Scene, Sprite};
+use crate::scene::{Backdrop, Color, Group, Quad, Rect, Scene, Sprite};
 use crate::text::TextSystem;
 
 #[repr(C)]
@@ -81,6 +81,26 @@ struct BackdropInstance {
     overlay: Color,
 }
 
+/// One group's composite, for `group.wgsl` (D-266): where it shows
+/// (logical px, moved by its offset), its clip, and `[opacity, offset x,
+/// offset y (physical px), 0]`.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct GroupInstance {
+    bounds: Rect,
+    clip: Rect,
+    params: [f32; 4],
+}
+
+/// The texture groups at one depth are rendered into: the target's size,
+/// so content keeps its positions (kept between frames while the size
+/// stays the same).
+struct GroupTarget {
+    size: (u32, u32),
+    view: wgpu::TextureView,
+    bind_group: wgpu::BindGroup,
+}
+
 /// A blur pyramid for one backdrop strip: the strip's pixels at level 0,
 /// each level after half the size and blurrier. Kept between frames and
 /// reused while the strip's size stays the same.
@@ -116,7 +136,20 @@ pub struct Renderer {
     backdrop_instances: InstanceBuffer,
     backdrop_data: Vec<BackdropInstance>,
     blur_targets: Vec<BlurTarget>,
+    // Groups (D-266).
+    group_layout: wgpu::BindGroupLayout,
+    group_pipeline: wgpu::RenderPipeline,
+    group_instances: InstanceBuffer,
+    group_data: Vec<GroupInstance>,
+    /// One a depth: groups at depth 1 render into the first, and so on.
+    group_targets: Vec<GroupTarget>,
+    /// Frames drawn without a group since the last one: the textures go
+    /// after [`GROUP_IDLE_FRAMES`] (each is the target's size).
+    group_idle: u32,
 }
+
+/// Frames without a group before its textures are let go (2 s at 120 Hz).
+const GROUP_IDLE_FRAMES: u32 = 240;
 
 /// A GPU texture mirroring one CPU-side [`Atlas`].
 struct AtlasTexture {
@@ -395,7 +428,49 @@ impl Renderer {
             cache: None,
         });
 
+        // Groups (D-266): a texture read texel for texel (no sampler).
+        let group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("group"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            }],
+        });
+        let group_shader = device.create_shader_module(wgpu::include_wgsl!("shaders/group.wgsl"));
+        let group_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("group"),
+                bind_group_layouts: &[Some(&globals_layout), Some(&group_layout)],
+                immediate_size: 0,
+            });
+        const GROUP_ATTRS: [wgpu::VertexAttribute; 3] =
+            wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4];
+        let group_pipeline = create_pipeline(
+            device,
+            "group",
+            &group_pipeline_layout,
+            &group_shader,
+            format,
+            wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<GroupInstance>() as u64,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &GROUP_ATTRS,
+            },
+        );
+
         Self {
+            group_layout,
+            group_pipeline,
+            group_instances: InstanceBuffer::new(device, "group-instances"),
+            group_data: Vec::new(),
+            group_targets: Vec::new(),
+            group_idle: 0,
             blur_layout,
             blur_sampler,
             down_pipeline,
@@ -562,7 +637,26 @@ impl Renderer {
             .collect();
         let backdrops: Vec<Vec<Backdrop>> =
             scene.layers.iter().map(|l| l.backdrops.clone()).collect();
-        let mut load = match clear {
+        // Groups (D-266): each one's composite, and textures for each depth.
+        self.group_data.clear();
+        for g in &scene.groups {
+            let (dx, dy) = ((g.offset.0 * s).round(), (g.offset.1 * s).round());
+            self.group_data.push(GroupInstance {
+                bounds: Rect::new(
+                    g.bounds.x + dx / s,
+                    g.bounds.y + dy / s,
+                    g.bounds.w,
+                    g.bounds.h,
+                ),
+                clip: g.clip,
+                params: [g.opacity, dx, dy, 0.0],
+            });
+        }
+        self.group_instances
+            .write(gpu, bytemuck::cast_slice(&self.group_data));
+        let depth = scene.groups.iter().map(|g| g.depth).max().unwrap_or(0) as usize;
+        self.ensure_group_targets(gpu, depth, size);
+        let mut main_load = Some(match clear {
             Some(c) => wgpu::LoadOp::Clear(wgpu::Color {
                 r: c.r as f64,
                 g: c.g as f64,
@@ -570,13 +664,44 @@ impl Renderer {
                 a: c.a as f64,
             }),
             None => wgpu::LoadOp::Load,
-        };
+        });
+        // Each depth's texture needs clearing before a group draws into it.
+        let mut fresh = vec![false; depth];
+        let mut open: Vec<u32> = Vec::new();
         let mut li = 0;
         let mut blur_index = 0;
-        // One render pass, split only where a layer starts with backdrops:
-        // their strips are copied out of the target and blurred between.
+        // Passes, split where a layer starts with backdrops (their strips
+        // are copied out of the target and blurred between) and where
+        // layers go into or out of a group (its texture is drawn into,
+        // then composited into its parent's).
         while li < ranges.len() {
+            let group = scene.layers[li].group;
+            // Groups left: composited into their parents, innermost first.
+            let chain = Self::group_chain(&scene.groups, group);
+            while let Some(&top) = open.last() {
+                if chain.contains(&top) {
+                    break;
+                }
+                open.pop();
+                self.composite(
+                    &mut encoder,
+                    target,
+                    &scene.groups,
+                    top,
+                    &scissors,
+                    &mut main_load,
+                    &mut fresh,
+                    &mut stats,
+                );
+            }
+            // Groups entered: their textures start clear.
+            for &g in &chain[open.len()..] {
+                fresh[scene.groups[g as usize].depth as usize - 1] = true;
+                open.push(g);
+            }
             if li > 0 && !backdrops[li].is_empty() {
+                // Backdrops blur the target itself: in a group they get
+                // just what the target held before it.
                 if let Some(source) = source {
                     for b in &backdrops[li] {
                         let [x, y, w, h] = strip(b);
@@ -592,16 +717,29 @@ impl Renderer {
                     blur_index += backdrops[li].len();
                 }
             }
-            // Draw this layer and every following one without backdrops.
+            // Draw this layer and every following one without backdrops,
+            // in the same group.
             let first = li;
             li += 1;
-            while li < ranges.len() && backdrops[li].is_empty() {
+            while li < ranges.len() && backdrops[li].is_empty() && scene.layers[li].group == group {
                 li += 1;
             }
+            let (view, load) = match group {
+                None => (target, main_load.take().unwrap_or(wgpu::LoadOp::Load)),
+                Some(g) => {
+                    let d = scene.groups[g as usize].depth as usize - 1;
+                    let load = if std::mem::take(&mut fresh[d]) {
+                        wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                    } else {
+                        wgpu::LoadOp::Load
+                    };
+                    (&self.group_targets[d].view, load)
+                }
+            };
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("main"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target,
+                    view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -614,7 +752,6 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            load = wgpu::LoadOp::Load;
             for &[x, y, w, h] in &scissors {
                 pass.set_scissor_rect(x, y, w, h);
                 pass.set_bind_group(0, &self.globals_bind_group, &[]);
@@ -658,6 +795,38 @@ impl Renderer {
                 }
             }
         }
+        // Groups still open at the end: composited too.
+        while let Some(top) = open.pop() {
+            self.composite(
+                &mut encoder,
+                target,
+                &scene.groups,
+                top,
+                &scissors,
+                &mut main_load,
+                &mut fresh,
+                &mut stats,
+            );
+        }
+        // Nothing drawn to the target itself: it still gets its clear.
+        if let Some(load @ wgpu::LoadOp::Clear(_)) = main_load {
+            encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("clear"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+        }
         gpu.queue.submit([encoder.finish()]);
         stats.needs_redraw = text.end_frame();
         stats.encode_ms = start.elapsed().as_secs_f32() * 1000.0;
@@ -666,6 +835,123 @@ impl Renderer {
 }
 
 impl Renderer {
+    /// The groups from the outermost to `group` (empty for none).
+    fn group_chain(groups: &[Group], group: Option<u32>) -> Vec<u32> {
+        let mut chain = Vec::new();
+        let mut g = group;
+        while let Some(id) = g {
+            chain.push(id);
+            g = groups[id as usize].parent;
+        }
+        chain.reverse();
+        chain
+    }
+
+    /// Textures for groups `depth` deep, the target's size.
+    fn ensure_group_targets(&mut self, gpu: &GpuContext, depth: usize, size: (u32, u32)) {
+        if depth == 0 {
+            self.group_idle = self.group_idle.saturating_add(1);
+            if self.group_idle > GROUP_IDLE_FRAMES {
+                self.group_targets.clear();
+            }
+            return;
+        }
+        self.group_idle = 0;
+        if self.group_targets.first().is_some_and(|t| t.size != size) {
+            self.group_targets.clear();
+        }
+        while self.group_targets.len() < depth {
+            let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("group"),
+                size: wgpu::Extent3d {
+                    width: size.0.max(1),
+                    height: size.1.max(1),
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: self.format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("group"),
+                layout: &self.group_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                }],
+            });
+            self.group_targets.push(GroupTarget {
+                size,
+                view,
+                bind_group,
+            });
+        }
+    }
+
+    /// Group `g`'s texture composited into its parent's (or the target),
+    /// within the scissors.
+    #[allow(clippy::too_many_arguments)]
+    fn composite(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        groups: &[Group],
+        g: u32,
+        scissors: &[[u32; 4]],
+        main_load: &mut Option<wgpu::LoadOp<wgpu::Color>>,
+        fresh: &mut [bool],
+        stats: &mut FrameStats,
+    ) {
+        let group = &groups[g as usize];
+        let d = group.depth as usize - 1;
+        // Nothing was drawn into it: nothing to show.
+        if std::mem::take(&mut fresh[d]) {
+            return;
+        }
+        let (view, load) = match group.parent {
+            None => (target, main_load.take().unwrap_or(wgpu::LoadOp::Load)),
+            Some(p) => {
+                let pd = groups[p as usize].depth as usize - 1;
+                let load = if std::mem::take(&mut fresh[pd]) {
+                    wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                } else {
+                    wgpu::LoadOp::Load
+                };
+                (&self.group_targets[pd].view, load)
+            }
+        };
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("group"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&self.group_pipeline);
+        pass.set_bind_group(0, &self.globals_bind_group, &[]);
+        pass.set_bind_group(1, &self.group_targets[d].bind_group, &[]);
+        pass.set_vertex_buffer(0, self.group_instances.buffer.slice(..));
+        for &[x, y, w, h] in scissors {
+            pass.set_scissor_rect(x, y, w, h);
+            pass.draw(0..4, g..g + 1);
+            stats.draw_calls += 1;
+        }
+    }
+
     /// How many levels a strip's blur pyramid has (down to a few pixels).
     fn blur_levels(size: (u32, u32)) -> u32 {
         let small = size.0.min(size.1).max(1);

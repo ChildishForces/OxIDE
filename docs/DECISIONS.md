@@ -3168,6 +3168,33 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - GitHub item parsing.
   - fmt, clippy, all tests, the three verifiers.
 
+### D-266 · Groups: part of a frame drawn as one image, at an opacity and offset; rows fade in (user)
+- **What (Chris chose option 2 of two: "It's the more complete solution"):** D-265 said the kit couldn't fade a widget. It could have; it lacked the means. The options were:
+  1. lower each primitive's alpha while a group is open: cheap, but a widget's overlapping parts show through each other as it fades;
+  2. draw the widget into a texture of its own and composite that once, as browsers do `opacity`: exact, at the cost of a new primitive.
+  Chris chose 2.
+- **The renderer** (`oxide-render`, a new primitive per rendering.md §9):
+  - `Scene::push_group(bounds, opacity, offset)` / `pop_group`, nesting, recorded as which group each layer belongs to (`Group`).
+  - The renderer draws a group's layers into a texture the target's size and format (one per nesting depth, cleared to transparent), so primitives keep their positions, clips and scissors and the quad and glyph shaders are unchanged.
+  - `group.wgsl` composites it into the parent: within its bounds moved by its offset (whole device pixels), clipped, times its opacity, blended premultiplied.
+  - Partial redraws work as before (the group's pass and its composite both use the damage scissors).
+  - Backdrops inside a group blur what was there before the group.
+  - Textures are let go after 240 frames without a group.
+- **The kit:**
+  - `Widget::composite() -> Option<Composite { opacity, offset }>`: the tree wraps such a widget and its children in a group (bounds: its frame and overdraw).
+  - `FadeIn`: a container whose content fades in rising 4 px over 180 ms, eased out (OpenIDEA's `entryIn`); `hold` pins it for verifiers.
+  - Widget timers and `get_mut` now invalidate a widget's `overdraw` margin as well as its frame. kit-spike's verifier caught this: a fade lowered 2 px left 1,122 stale pixels under the row when moved on with `get_mut`.
+- **The chat log:** rows new at its end fade in; rows rebuilt in place (a status changing, a fold, a turn's footer) don't.
+- **Fixed on the way (a D-265 bug):** a streaming reply wasn't updated as it streamed. Wrapping messages in their right-click holder put the Markdown view one level deeper than the in-place update looked, so the text stayed at its first chunk until the turn's end rebuilt the row. It now finds the view at any depth; a test covers it, through the fade too.
+- **Measured** (2400×1520, 2,000 quads, a 600×200 group at half opacity, GPU waited, 200 frames): median 0.43 ms with the group and 0.45 ms without, p95 0.61 and 0.52 ms. That's within noise. Memory: a target-sized texture (about 14.6 MB) per nesting depth while groups are drawn.
+- **Verified:**
+  - GPU tests (`oxide-render/tests/group.rs`): a group at full opacity draws the same pixels as without one, text included; at half, the blue square over the red shows half blue and half grey, with no red through it; offsets move and nested opacities multiply; bounds and clips limit the composite; a partial redraw matches the full frame; a frame of only a group is still cleared.
+  - kit-spike's verifier: a row inserted half faded, then at ¾, scrolled a pixel, then in place, all at 0 differing pixels, as are all three verifiers' other steps.
+  - The log's test (streaming in place, new rows fading, rebuilt rows not).
+  - A live session's rows drawn in full once faded. A snapshot can't catch a fade mid-way; the verifier steps cover that.
+  - fmt, clippy, all tests.
+- **Not done:** the stripes' dimming (D-249) still lowers alpha by hand; it could use a group, but needs none (its parts don't overlap). Reduced-motion (the OS setting) isn't read: fades always play.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

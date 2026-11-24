@@ -25,7 +25,7 @@ use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::time::Instant;
 
-use oxide_ui::kit::widgets::ShimmerText;
+use oxide_ui::kit::widgets::{FadeIn, ShimmerText};
 use oxide_ui::kit::{Event, EventCx};
 
 use super::*;
@@ -1224,7 +1224,7 @@ impl Log {
                     if old.text != spec.text
                         && let Row::Entry(i) = spec.row
                         && let Entry::Agent { text, .. } = &self.entries[i]
-                        && let Some(&md) = tree.children(old.widget).first()
+                        && let Some(md) = first_doc(tree, old.widget)
                         && let Some(d) = tree.get_mut::<DocPopup>(md)
                     {
                         d.set_markdown(text, None);
@@ -1238,7 +1238,16 @@ impl Log {
                     });
                     continue;
                 }
-                let w = self.build(tree, doc, &spec.row, clicks, busy, root);
+                let mut w = self.build(tree, doc, &spec.row, clicks, busy, root);
+                // A row new at the end fades in as it rises into place
+                // (OpenIDEA's `entryIn`, D-266); one rebuilt in place
+                // doesn't.
+                if pos >= self.shown.len() {
+                    let fade = tree.add_child(doc, FadeIn::new(column_style(0.0)));
+                    tree.detach(w);
+                    tree.insert_at(fade, 0, w);
+                    w = fade;
+                }
                 // Built at the end: into place, the old row out.
                 if let Some(old) = self.shown.get(pos) {
                     tree.detach(w);
@@ -1695,6 +1704,16 @@ impl Widget for ThoughtTail {
     oxide_ui::impl_as_any!();
 }
 
+/// The first Markdown view in a row (a reply's, inside its menu holder
+/// and its fade).
+fn first_doc(tree: &mut WidgetTree, row: WidgetId) -> Option<WidgetId> {
+    if tree.get_mut_quiet::<DocPopup>(row).is_some() {
+        return Some(row);
+    }
+    let children = tree.children(row).to_vec();
+    children.into_iter().find_map(|c| first_doc(tree, c))
+}
+
 fn column_style(gap: f32) -> Style {
     Style {
         flex_direction: FlexDirection::Column,
@@ -2108,6 +2127,43 @@ mod tests {
         assert_eq!(log.latest_reply(), Some(50));
         log.entries.push(user());
         assert_eq!(log.latest_reply(), None, "a message after it");
+    }
+
+    /// A streaming reply is updated in place, through its menu holder and
+    /// fade; new rows fade in (D-266), a row rebuilt in place doesn't.
+    #[test]
+    fn replies_stream_in_place_and_new_rows_fade_in() {
+        let mut tree = WidgetTree::new();
+        let doc = tree.add(Panel::new(column_style(0.0)));
+        let clicks: Rc<RefCell<Vec<ChatClick>>> = Rc::default();
+        let root = Path::new("/p");
+        let mut log = Log::default();
+        log.push(Entry::User {
+            text: "hi".into(),
+            at: 1_000,
+            done: None,
+        });
+        log.stream(true, "Hello");
+        log.sync(&mut tree, doc, &clicks, true, root);
+        let rows = tree.children(doc).to_vec();
+        assert!(
+            rows.iter()
+                .take(2)
+                .all(|&r| tree.get_mut_quiet::<FadeIn>(r).is_some())
+        );
+        let reply = rows[1];
+        log.stream(true, ", world");
+        log.sync(&mut tree, doc, &clicks, true, root);
+        assert_eq!(tree.children(doc)[1], reply, "the same row");
+        let md = first_doc(&mut tree, reply).unwrap();
+        let text = tree.get_mut_quiet::<DocPopup>(md).unwrap().plain_text();
+        assert!(text.contains("Hello, world"), "{text}");
+        // The turn ends: the reply's row is rebuilt (its footer), unfaded.
+        log.end_turn();
+        log.sync(&mut tree, doc, &clicks, false, root);
+        let rebuilt = tree.children(doc)[1];
+        assert_ne!(rebuilt, reply);
+        assert!(tree.get_mut_quiet::<FadeIn>(rebuilt).is_none());
     }
 
     /// Edited documents are artifacts; source files and boilerplate are
