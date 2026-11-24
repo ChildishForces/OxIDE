@@ -2662,10 +2662,16 @@ impl Agents {
         if changed && let Some(b) = tree.get_mut::<FlatButton>(c.send) {
             b.set_disabled(nothing);
         }
-        // ■ stops while a turn runs.
-        if tree.is_hidden(c.send) != working {
-            tree.set_hidden(c.send, working);
+        // ■ stops while a turn runs, beside ↑, which queues then (D-280).
+        if tree.is_hidden(c.stop) == working {
             tree.set_hidden(c.stop, !working);
+            if let Some(b) = tree.get_mut_quiet::<FlatButton>(c.send) {
+                b.set_tip(if working {
+                    "Queue (Enter): sent when the agent is done"
+                } else {
+                    "Send (Enter)"
+                });
+            }
             let f = tree.frame(c.composer_box);
             tree.invalidate(f);
             tree.set_needs_layout();
@@ -2788,7 +2794,7 @@ impl Agents {
                                 vec![("Interrupt".into(), theme::UI_TEXT_SECONDARY)],
                                 move || cl.borrow_mut().push(ChatClick::Interrupt(k)),
                             )
-                            .titled("Stop the agent and send this now"),
+                            .tip("Stop the agent and send this now"),
                         );
                     }
                     let cl = c.clicks.clone();
@@ -3839,17 +3845,8 @@ fn chat_widgets(
         )])
         .on_click(move |_, _| ac.borrow_mut().push(ChatClick::Attach)),
     );
-    let sc = clicks.clone();
-    let send = tree.add_child(
-        inner,
-        FlatButton::new(
-            Some(oxide_ui::icons::arrow_up().clone()),
-            Vec::new(),
-            move || sc.borrow_mut().push(ChatClick::Send),
-        )
-        .filled(Color::hex(0x3574f0))
-        .titled("Send (Enter)"),
-    );
+    // ■ beside ↑ while the agent works, not instead of it: what's sent
+    // then is queued (D-280).
     let tc = clicks.clone();
     let stop = tree.add_child(
         inner,
@@ -3859,9 +3856,22 @@ fn chat_widgets(
             move || tc.borrow_mut().push(ChatClick::Stop),
         )
         .filled(Color::hex(0x43454a))
-        .titled("Stop"),
+        .titled("Stop")
+        .tip("Stop"),
     );
     tree.set_hidden(stop, true);
+    let sc = clicks.clone();
+    let send = tree.add_child(
+        inner,
+        FlatButton::new(
+            Some(oxide_ui::icons::arrow_up().clone()),
+            Vec::new(),
+            move || sc.borrow_mut().push(ChatClick::Send),
+        )
+        .filled(Color::hex(0x3574f0))
+        .titled("Send")
+        .tip("Send (Enter)"),
+    );
     // Under the box: the agent (empty), the model, the mode; the context
     // used at the right.
     let below = tree.add_child(
@@ -3975,6 +3985,8 @@ struct FlatButton {
     on_click: Box<dyn FnMut()>,
     /// Its name for accessibility and an icon-only one.
     title: String,
+    /// Shown when the mouse rests on it (D-280).
+    tip: Option<String>,
     shaped: Option<(f32, Vec<oxide_render::ShapedLine>)>,
 }
 
@@ -3997,8 +4009,24 @@ impl FlatButton {
             runs,
             on_click: Box::new(f),
             title,
+            tip: None,
             shaped: None,
         }
+    }
+
+    /// A tooltip (D-280).
+    fn tip(mut self, tip: &str) -> Self {
+        self.tip = Some(tip.to_string());
+        self
+    }
+
+    /// A new tooltip; returns whether it changed.
+    fn set_tip(&mut self, tip: &str) -> bool {
+        if self.tip.as_deref() == Some(tip) {
+            return false;
+        }
+        self.tip = Some(tip.to_string());
+        true
     }
 
     /// A ▾ after its text.
@@ -4146,9 +4174,16 @@ impl Widget for FlatButton {
         }
     }
 
+    fn tooltip(&self, _pos: (f32, f32)) -> Option<String> {
+        self.tip.clone()
+    }
+
     fn accessibility(&mut self, cx: &mut AccessCx) {
         cx.node.set_role(accesskit::Role::Button);
         cx.node.set_label(self.title.clone());
+        if let Some(t) = &self.tip {
+            cx.node.set_description(t.clone());
+        }
         cx.node.add_action(accesskit::Action::Click);
     }
 
@@ -4637,6 +4672,17 @@ done"#,
                 .count();
             assert_eq!(buttons, 1, "Interrupt on each");
         }
+        // ■ beside ↑ while it works, ↑ queueing (D-280).
+        let (send, stop) = (agents.chats[0].send, agents.chats[0].stop);
+        assert!(!tree.is_hidden(send) && !tree.is_hidden(stop));
+        let row = tree.children(tree.parent(send).unwrap()).to_vec();
+        let at = |w| row.iter().position(|&x| x == w).unwrap();
+        assert_eq!(at(stop) + 1, at(send), "■ just before ↑");
+        let tip = tree
+            .get_mut_quiet::<FlatButton>(send)
+            .unwrap()
+            .tooltip((0.0, 0.0));
+        assert!(tip.unwrap().starts_with("Queue"));
         // Interrupt with the third: the turn's cancelled and it goes next.
         agents.chats[0]
             .clicks
@@ -4671,6 +4717,11 @@ done"#,
             !tree.is_hidden(c.send) && tree.is_hidden(c.stop),
             "↑, not ■, once done"
         );
+        let tip = tree
+            .get_mut_quiet::<FlatButton>(c.send)
+            .unwrap()
+            .tooltip((0.0, 0.0));
+        assert_eq!(tip.as_deref(), Some("Send (Enter)"));
         assert_eq!(c.usage, Some((50_000, 200_000)));
         assert_eq!(c.commands.len(), 2);
         // One file: the same edit reported by both turns is kept once.

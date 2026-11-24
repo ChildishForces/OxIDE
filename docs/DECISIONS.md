@@ -3361,6 +3361,15 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Not verified live:** with Claude Code, that a cancelled turn ends promptly so the interrupting prompt goes at once. The stand-in ignores the cancel and ends its turn on its own.
 - **Also learnt:** a headless snapshot's scripted input runs within `OXIDE_SNAPSHOT_WAIT`, so steps past it are dropped silently. D-277's second message wasn't lost to its commas; the wait was too short.
 
+### D-280 · Stop beside Send, not instead of it; tooltips on flat buttons (user)
+- **What (Chris: "stop should be a separate button so it's clear you can queue actions"):** while the agent works, ■ (grey) now shows just before ↑ (blue) rather than taking its place (D-272). ↑ stays where it always is, and it queues what's typed (its tooltip says "Queue (Enter): sent when the agent is done"; "Send (Enter)" otherwise). ↑ is still outlined and dim with nothing to send (D-273).
+- **Tooltips on flat buttons (a fix to D-279):** the chat's `FlatButton` had no tooltips. Its `titled` sets only the accessibility name, so D-279's Interrupt had "Stop the agent and send this now" as its name and no tooltip, not the tooltip the entry says. `FlatButton::tip` now gives it a tooltip (also its accessibility description). Interrupt, ■ and ↑ use it, and Interrupt's name is "Interrupt" again.
+- **Verified:**
+  - the stand-in agent's session test: while it works, ■ and ↑ both show, ■ just before ↑, ↑'s tooltip saying it queues; once done, ↑ alone with "Send (Enter)";
+  - a snapshot with a stand-in agent working and text typed: + then grey ■ then blue ↑ in the prompt's box;
+  - fmt, clippy, the three verifiers (0 differing pixels);
+  - all tests but `agents::tests::a_session_in_a_worktree`, which fails in the full workbench run as before (D-277).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
