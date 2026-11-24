@@ -119,7 +119,7 @@ Each symbol has a visibility mark after its icon, as IntelliJ's (D-233): outline
 
 The active file's symbols as a tree, from its syntax tree (the symbols breadcrumbs use, with their languages' icons): constants, types with their fields, functions, impls with their methods, modules, nested.
 - **File Structure** (Navigate ▸ File Structure, ⌘F12): a popup near the top, the tree expanded with the symbol around the caret selected, focused for speed search; Enter or a double-click goes to a symbol, Escape or a click outside closes.
-- **The Structure tool window** (left, ⌘7): the same tree, rebuilt when the text changes (at most every 250 ms, only while it shows), following the caret.
+- **The Structure tool window** (left, ⌘7): the same tree, rebuilt when the text changes (at most every 250 ms, only while it shows), following the caret. A tab without structure (a chat, a diff, none) shows "Nothing to show" in its place (D-315).
 - **How:** `structure::outline` walks `Syntax::symbol_children` breadth first (8 deep, 5,000 symbols at most); the project tree's `TreeView` shows it, with icons per node (`set_node_icons`), opening any node by id (`on_open_node`) and `select_node` expanding the ancestors.
 
 ## Code navigation (D-082)

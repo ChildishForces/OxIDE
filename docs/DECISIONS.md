@@ -3669,6 +3669,10 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **What (D-308's not-done list):** the panes kept level by their middle lines, each with its own scrollbar, so around a chunk whose sides differ in length they slid past each other. Now they scroll as one, as the diff viewer's two do (D-300): an aligned layout (`merge::segments`) where each chunk is as long as its longest side (yours, its place in the result, theirs) and the shorter panes wait at its end; one position along it (`rows_at`, `v_of`), at the panes' middle. Wheel and trackpad scrolling from any pane goes to the tab (`set_scroll_sink`); only the result keeps a scrollbar (`set_track(false)` on yours and theirs), and moving it, keys or F7 move the position. The layout follows the chunks' places in the result as it's edited.
 - **Verified:** a test (a one-line chunk against a three-line one: the layout's lengths, the shorter sides waiting at the chunk's end, all going on together after it, positions and rows round-tripping); snapshots of a 300-line file where theirs inserted 30 lines at line 100 and both changed line 200: at the insertion, yours and the result wait at line 100 while theirs runs through its 30 lines, then all go on level (101 beside 131); at the conflict, all level (200 beside 230). fmt, clippy, all tests.
 
+### D-315 · Structure says "Nothing to show" for a tab without structure (user)
+- **What (Chris: "add a state for structure that's empty for when we are on a chat"):** with a chat (or a diff, a merge, or no tab) active, the Structure tool window kept the last file's symbols: its sync returned when the active tab wasn't an editor. Now the tree hides and "Nothing to show" (muted, centred, as IntelliJ's empty text) takes its place; a file's tab brings its tree back.
+- **Verified:** a test (a chat's tab, then a file's, then none); snapshots (a new chat over `state.rs` with Structure open: "Nothing to show"; back on `state.rs`: its symbols). fmt, clippy, all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

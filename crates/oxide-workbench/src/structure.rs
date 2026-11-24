@@ -149,6 +149,10 @@ type Targets = Rc<RefCell<(PathBuf, Vec<(u32, u32)>)>>;
 pub struct Structure {
     /// The tool window's tree, once built.
     view: Rc<Cell<Option<WidgetId>>>,
+    /// Its host, and the note shown instead of the tree when the active
+    /// tab has no structure (a chat, a diff; D-315).
+    host: Rc<Cell<Option<WidgetId>>>,
+    empty: Rc<Cell<Option<WidgetId>>>,
     targets: Targets,
     /// What it shows: the file, its text version; and when it was built.
     shown: Option<(PathBuf, u64)>,
@@ -167,6 +171,7 @@ impl Structure {
     /// The Structure tool window (left, ⌘7).
     pub fn tool_window(&self) -> ToolWindow {
         let (view, targets) = (self.view.clone(), self.targets.clone());
+        let (host_id, empty_id) = (self.host.clone(), self.empty.clone());
         ToolWindow {
             controls: crate::Controls::default(),
             id: "structure".into(),
@@ -197,9 +202,39 @@ impl Structure {
                     }
                 });
                 v.set_root_detail(String::new());
-                let id = tree.add(v);
+                let host = tree.add(Panel::new(taffy::Style {
+                    flex_direction: taffy::FlexDirection::Column,
+                    flex_grow: 1.0,
+                    size: taffy::Size {
+                        width: taffy::Dimension::percent(1.0),
+                        height: taffy::Dimension::percent(1.0),
+                    },
+                    min_size: taffy::Size {
+                        width: taffy::LengthPercentageAuto::length(0.0),
+                        height: taffy::LengthPercentageAuto::length(0.0),
+                    },
+                    ..Default::default()
+                }));
+                let id = tree.add_child(host, v);
+                // Nothing to show (D-315): centred, as IntelliJ's empty text.
+                let note = tree.add_child(
+                    host,
+                    Panel::new(taffy::Style {
+                        flex_grow: 1.0,
+                        justify_content: taffy::JustifyContent::CENTER,
+                        align_items: taffy::AlignItems::CENTER,
+                        ..Default::default()
+                    }),
+                );
+                tree.add_child(
+                    note,
+                    Label::new("Nothing to show").color(oxide_ui::theme::TEXT_MUTED),
+                );
+                tree.set_hidden(note, true);
                 view.set(Some(id));
-                id
+                host_id.set(Some(host));
+                empty_id.set(Some(note));
+                host
             }),
         }
     }
@@ -215,12 +250,20 @@ impl Structure {
         icon: &dyn Fn(&str, Option<&str>) -> Option<oxide_render::Icon>,
         file_icon: &dyn Fn(&str) -> oxide_render::Icon,
     ) {
-        let Some(view) = self.view.get() else { return };
+        let (Some(view), Some(host)) = (self.view.get(), self.host.get()) else {
+            return;
+        };
         // Not while it's hidden (no frame).
-        if tree.frame(view).w <= 0.0 {
+        if tree.frame(host).w <= 0.0 {
             return;
         }
-        let Some((editor, primary, path)) = active else {
+        // A tab with no structure (a chat, a diff, none): say so rather
+        // than keep the last file's (D-315).
+        let file =
+            active.filter(|(editor, ..)| tree.get_mut_quiet::<EditorView>(*editor).is_some());
+        self.show_empty(tree, view, file.is_none());
+        let Some((editor, primary, path)) = file else {
+            self.shown = None;
             return;
         };
         let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
@@ -274,6 +317,17 @@ impl Structure {
             }
             tree.invalidate(tree.frame(view));
         }
+    }
+
+    /// The tree, or the "Nothing to show" note in its place.
+    fn show_empty(&self, tree: &mut WidgetTree, view: WidgetId, empty: bool) {
+        let Some(note) = self.empty.get() else { return };
+        if tree.is_hidden(note) != empty {
+            return;
+        }
+        tree.set_hidden(note, !empty);
+        tree.set_hidden(view, empty);
+        tree.set_needs_layout();
     }
 
     pub fn popup_open(&self) -> bool {
@@ -369,5 +423,44 @@ impl Structure {
         let (path, at) = &*self.popup_targets.borrow();
         let pos = at.get(n as usize).copied().filter(|_| n > 0)?;
         Some((path.clone(), pos))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A tab with no structure (a chat; none at all) shows "Nothing to
+    /// show" instead of the last file's tree (D-315).
+    #[test]
+    fn a_tab_without_structure_says_so() {
+        let mut tree = WidgetTree::new();
+        let mut s = Structure::default();
+        let tw = s.tool_window();
+        let host = (tw.content)(&mut tree, &crate::WorkbenchHandle::default());
+        tree.set_root(host);
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((300.0, 400.0), 1.0, &mut text);
+        let (view, note) = (s.view.get().unwrap(), s.empty.get().unwrap());
+        let syntax = Syntax::new(Vec::new());
+        let icon = |_: &str, _: Option<&str>| None;
+        let file_icon = |n: &str| oxide_ui::icons::for_file(n).clone();
+        // A chat's tab: its widget isn't an editor.
+        let chat = tree.add(Panel::new(Default::default()));
+        let active = Some((chat, chat, PathBuf::from("chat")));
+        s.sync(&mut tree, &syntax, active, &icon, &file_icon);
+        assert!(!tree.is_hidden(note) && tree.is_hidden(view));
+        // A file: its tree again.
+        let editor = tree.add(EditorView::new(
+            "fn a() {}\n",
+            None,
+            Box::new(|_| Vec::new()),
+        ));
+        let active = Some((editor, editor, PathBuf::from("/p/a.rs")));
+        s.sync(&mut tree, &syntax, active, &icon, &file_icon);
+        assert!(tree.is_hidden(note) && !tree.is_hidden(view));
+        // No tab at all.
+        s.sync(&mut tree, &syntax, None, &icon, &file_icon);
+        assert!(!tree.is_hidden(note));
     }
 }
