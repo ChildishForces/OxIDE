@@ -694,3 +694,27 @@ fn folding_ranges_decode_to_lines() {
         "one-line ranges left out"
     );
 }
+
+#[test]
+fn configuration_answers_each_section() {
+    let config = json!({
+        "yaml": { "validate": true, "schemaStore": { "enable": true } },
+        "http": { "proxyStrictSSL": true },
+    });
+    let params = json!({ "items": [
+        { "section": "yaml" },
+        { "section": "http" },
+        { "section": "yaml.schemaStore" },
+        { "section": "yaml.missing" },
+        { "section": "whole" },
+        {},
+    ]});
+    let a = configuration_answer(&config, &params);
+    assert_eq!(a[0], config["yaml"]);
+    assert_eq!(a[1], config["http"]);
+    assert_eq!(a[2], json!({ "enable": true }));
+    assert_eq!(a[3], Value::Null);
+    assert_eq!(a[4], config);
+    assert_eq!(a[5], config);
+    assert_eq!(configuration_answer(&config, &json!({})), json!([config]));
+}

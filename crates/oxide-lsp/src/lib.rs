@@ -617,6 +617,15 @@ struct Shared {
     will_rename: std::sync::atomic::AtomicBool,
 }
 
+/// How to start a server: the program, its arguments, and environment
+/// variables (D-329).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ServerCommand {
+    pub program: String,
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+}
+
 pub struct LspClient {
     out: Sender<Value>,
     events: Receiver<LspEvent>,
@@ -813,7 +822,30 @@ impl LspClient {
         settings: Value,
         wake: impl Fn() + Send + 'static,
     ) -> io::Result<Self> {
-        let mut child = Command::new(command)
+        let cmd = ServerCommand {
+            program: command.to_string(),
+            args: Vec::new(),
+            env: Vec::new(),
+        };
+        Self::spawn_with(&cmd, root, settings, None, wake)
+    }
+
+    /// [`spawn`](Self::spawn) with arguments and environment (a Node
+    /// server's `--stdio`, or `npx`; D-329), and `init_options` for
+    /// `initializationOptions` when the server wants other than its
+    /// settings there. The settings also go out once as
+    /// `workspace/didChangeConfiguration` (servers that are pushed them
+    /// rather than ask).
+    pub fn spawn_with(
+        cmd: &ServerCommand,
+        root: &Path,
+        settings: Value,
+        init_options: Option<Value>,
+        wake: impl Fn() + Send + 'static,
+    ) -> io::Result<Self> {
+        let mut child = Command::new(&cmd.program)
+            .args(&cmd.args)
+            .envs(cmd.env.iter().map(|(k, v)| (k, v)))
             .current_dir(root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -892,7 +924,7 @@ impl LspClient {
                 "processId": std::process::id(),
                 "rootUri": root_uri,
                 "workspaceFolders": [{ "uri": root_uri, "name": root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() }],
-                "initializationOptions": settings,
+                "initializationOptions": init_options.unwrap_or_else(|| settings.clone()),
                 "capabilities": {
                     "window": { "workDoneProgress": true },
                     "workspace": {
@@ -981,6 +1013,10 @@ impl LspClient {
             },
         }));
         client.notify("initialized", json!({}));
+        client.notify(
+            "workspace/didChangeConfiguration",
+            json!({ "settings": settings }),
+        );
         Ok(client)
     }
 
@@ -1374,6 +1410,27 @@ impl Drop for LspClient {
     }
 }
 
+/// The answer to `workspace/configuration`: each item's `section` from
+/// `config` (a top-level key, else a dotted path), or the whole of it when
+/// the section names none of it (rust-analyzer asks for `rust-analyzer`
+/// and is given its settings unwrapped; D-329).
+fn configuration_answer(config: &Value, params: &Value) -> Value {
+    let items = params["items"].as_array().cloned().unwrap_or_default();
+    let one = |item: &Value| match item["section"].as_str() {
+        Some(sec) if config.get(sec).is_some() => config[sec].clone(),
+        Some(sec) if config.is_object() && sec.contains('.') => config
+            .pointer(&format!("/{}", sec.replace('.', "/")))
+            .cloned()
+            .unwrap_or(Value::Null),
+        _ => config.clone(),
+    };
+    if items.is_empty() {
+        Value::Array(vec![config.clone()])
+    } else {
+        Value::Array(items.iter().map(one).collect())
+    }
+}
+
 /// Decode one incoming message (reader thread).
 fn handle(
     msg: &Value,
@@ -1388,10 +1445,10 @@ fn handle(
         // A request from the server: answer it.
         (Some(method), Some(id)) => {
             let result = match method {
-                "workspace/configuration" => {
-                    let n = msg["params"]["items"].as_array().map_or(1, Vec::len);
-                    Value::Array(vec![config.clone(); n])
-                }
+                // Each item's section from the settings when they have it
+                // (`yaml`, `http`; D-329), else the settings whole (a
+                // server whose settings are its own, rust-analyzer).
+                "workspace/configuration" => configuration_answer(config, &msg["params"]),
                 _ => Value::Null,
             };
             let _ = reply.send(json!({ "jsonrpc": "2.0", "id": id.clone(), "result": result }));

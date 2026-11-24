@@ -62,6 +62,11 @@ impl Language for Rust {
                 language_id: "rust",
                 extensions: vec!["rs"],
                 command: "rust-analyzer".into(),
+                args: Vec::new(),
+                npx_package: None,
+                init_options: None,
+                // Its `experimental/serverStatus` says when it's loaded.
+                reports_status: true,
                 settings: json!({
                     "cachePriming": { "enable": true },
                     // Checking on save runs the build tool: off unless a

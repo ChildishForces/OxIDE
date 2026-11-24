@@ -491,7 +491,14 @@ impl Analysis {
         }
         let s = &self.specs[spec];
         let w = waker.clone();
-        let client = LspClient::spawn(&s.command, &root, s.settings.clone(), move || w.wake()).ok();
+        let client = LspClient::spawn_with(
+            &crate::language::server_command(s),
+            &root,
+            s.settings.clone(),
+            s.init_options.clone(),
+            move || w.wake(),
+        )
+        .ok();
         let progress = if client.is_some() {
             Some("starting".into())
         } else {
@@ -1260,6 +1267,18 @@ impl Analysis {
             } => {
                 self.servers[s].name = server;
                 self.servers[s].legend = semantic_legend;
+                // A server that doesn't say when it's loaded is ready now
+                // (D-329): what's open is checked and coloured.
+                if !self.specs[self.servers[s].spec].reports_status {
+                    let server = &mut self.servers[s];
+                    server.quiescent = true;
+                    server.progress = None;
+                    server
+                        .ready_after
+                        .get_or_insert(server.started.elapsed().as_secs_f32());
+                    self.pull_all(s);
+                    self.tokens_all(s);
+                }
             }
             LspEvent::Progress {
                 token,
@@ -1933,10 +1952,11 @@ impl Analysis {
         }
         let spec = &self.specs[server.spec];
         let w = waker.clone();
-        server.client = LspClient::spawn(
-            &spec.command,
+        server.client = LspClient::spawn_with(
+            &crate::language::server_command(spec),
             &server.root,
             spec.settings.clone(),
+            spec.init_options.clone(),
             move || w.wake(),
         )
         .ok();

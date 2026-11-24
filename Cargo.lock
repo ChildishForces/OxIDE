@@ -4100,6 +4100,7 @@ version = "0.0.0"
 dependencies = [
  "oxide-syntax",
  "oxide-workbench",
+ "serde_json",
  "tree-sitter-json",
 ]
 
@@ -4141,6 +4142,7 @@ version = "0.0.0"
 dependencies = [
  "oxide-syntax",
  "oxide-workbench",
+ "serde_json",
  "tree-sitter-yaml",
 ]
 

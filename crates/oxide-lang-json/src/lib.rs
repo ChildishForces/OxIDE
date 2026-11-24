@@ -2,10 +2,82 @@
 //! highlighting (keys as properties), pairs folding and giving sticky
 //! headers, keys as symbols (breadcrumbs, Structure). JSON with comments
 //! (`.jsonc`) parses too. No tooling, so no profile.
+//!
+//! Its language server (D-329): VS Code's `vscode-json-language-server`
+//! (npm `vscode-langservers-extracted`, run with `npx` when it isn't
+//! installed), validating against JSON Schema: a file's `$schema`, and
+//! SchemaStore's for well-known files, downloaded as needed (Settings ▸
+//! Languages & Frameworks ▸ JSON turns it off). It completes and
+//! describes keys from the schema too, and formats.
 
 use oxide_workbench::language::{
-    CommentContribution, GrammarContribution, Language, LanguageContributions,
+    CommentContribution, GrammarContribution, Language, LanguageContributions, LanguageServer,
+    ServerConfig, repository_root, standard_semantic_capture,
 };
+use oxide_workbench::settings::{SettingDef, Settings};
+use serde_json::{Value, json};
+
+const PAGE: &str = "Languages & Frameworks/JSON";
+
+/// Well-known files and their SchemaStore schemas (the JSON server has no
+/// catalog of its own; a file's `$schema` works for any other).
+const SCHEMAS: &[(&[&str], &str)] = &[
+    (
+        &["package.json"],
+        "https://www.schemastore.org/package.json",
+    ),
+    (
+        &["tsconfig.json", "tsconfig.*.json"],
+        "https://www.schemastore.org/tsconfig.json",
+    ),
+    (
+        &["jsconfig.json", "jsconfig.*.json"],
+        "https://www.schemastore.org/jsconfig.json",
+    ),
+    (
+        &[".eslintrc", ".eslintrc.json"],
+        "https://www.schemastore.org/eslintrc.json",
+    ),
+    (
+        &[".prettierrc", ".prettierrc.json"],
+        "https://www.schemastore.org/prettierrc.json",
+    ),
+    (
+        &[".babelrc", ".babelrc.json", "babel.config.json"],
+        "https://www.schemastore.org/babelrc.json",
+    ),
+    (
+        &["composer.json"],
+        "https://www.schemastore.org/composer.json",
+    ),
+    (
+        &["renovate.json", ".renovaterc", ".renovaterc.json"],
+        "https://www.schemastore.org/renovate.json",
+    ),
+    (&["lerna.json"], "https://www.schemastore.org/lerna.json"),
+    (&["turbo.json"], "https://turbo.build/schema.json"),
+];
+
+fn schemas() -> Value {
+    Value::Array(
+        SCHEMAS
+            .iter()
+            .map(|(files, url)| json!({ "fileMatch": files, "url": url }))
+            .collect(),
+    )
+}
+
+fn configure(s: &Settings, server: &mut LanguageServer) {
+    let on = s.bool("json.schemas.enabled");
+    oxide_workbench::language::merge(
+        &mut server.settings,
+        &json!({ "json": {
+            "validate": { "enable": on },
+            "schemas": if on { schemas() } else { json!([]) },
+            "schemaDownload": { "enable": on },
+        } }),
+    );
+}
 
 const HIGHLIGHTS: &str = include_str!("../queries/highlights.scm");
 
@@ -26,6 +98,38 @@ impl Language for Json {
                 names: vec!["json", "jsonc"],
                 extensions: vec!["json", "jsonc"],
                 make: grammar,
+            }],
+            language_servers: vec![LanguageServer {
+                language_id: "json",
+                extensions: vec!["json", "jsonc"],
+                command: "vscode-json-language-server".into(),
+                args: vec!["--stdio"],
+                npx_package: Some("vscode-langservers-extracted"),
+                // It downloads schemas itself and formats.
+                init_options: Some(json!({
+                    "provideFormatter": true,
+                    "handledSchemaProtocols": ["file", "http", "https"],
+                })),
+                settings: json!({
+                    "json": {
+                        "validate": { "enable": true },
+                        "format": { "enable": true },
+                        "schemas": schemas(),
+                        "schemaDownload": { "enable": true },
+                    },
+                    "http": { "proxyStrictSSL": true },
+                }),
+                reports_status: false,
+                root_for: repository_root,
+                semantic_capture: standard_semantic_capture,
+            }],
+            settings: vec![
+                SettingDef::bool("json.schemas.enabled", "Validate against JSON schemas", PAGE, true)
+                    .help("A file's `$schema`, and SchemaStore's for well-known files (package.json, tsconfig.json…), downloaded when needed. Checks and completes keys and values."),
+            ],
+            server_config: vec![ServerConfig {
+                language: "json",
+                apply: configure,
             }],
             // Only JSON with comments has them.
             comments: vec![CommentContribution {

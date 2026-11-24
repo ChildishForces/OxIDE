@@ -238,6 +238,17 @@ pub struct LanguageServer {
     pub extensions: Vec<&'static str>,
     /// Executable, e.g. `"rust-analyzer"`.
     pub command: String,
+    /// Its arguments (a Node server's `--stdio`; D-329).
+    pub args: Vec<&'static str>,
+    /// The npm package that has `command`, to run it with `npx` when it
+    /// isn't installed (as agents are, D-259; D-329).
+    pub npx_package: Option<&'static str>,
+    /// `initializationOptions`, when the server wants other than its
+    /// settings there (D-329).
+    pub init_options: Option<serde_json::Value>,
+    /// It tells when it's done loading (rust-analyzer's `serverStatus`);
+    /// else it's ready once initialized (D-329).
+    pub reports_status: bool,
     /// The language's defaults; profiles' `server_settings` merge over
     /// them ([`tune_servers`]).
     pub settings: serde_json::Value,
@@ -249,6 +260,49 @@ pub struct LanguageServer {
     /// ones; map those first and fall back to
     /// [`standard_semantic_capture`].
     pub semantic_capture: fn(ty: &str, modifiers: &[&str]) -> Option<&'static str>,
+}
+
+/// A server's root for a file without a build system of its own (D-329):
+/// the nearest folder above it with `.git`, else its own folder, so a
+/// repository gets one server.
+pub fn repository_root(file: &Path) -> Option<PathBuf> {
+    let mut dir = file.parent();
+    while let Some(d) = dir {
+        if d.join(".git").exists() {
+            return Some(d.to_path_buf());
+        }
+        dir = d.parent();
+    }
+    file.parent().map(Path::to_path_buf)
+}
+
+/// How to start `s` (D-329): its command and arguments; a program with an
+/// npm package, from where it's installed, else through `npx`.
+pub fn server_command(s: &LanguageServer) -> oxide_lsp::ServerCommand {
+    let args: Vec<String> = s.args.iter().map(|a| a.to_string()).collect();
+    if let Some(pkg) = s.npx_package {
+        let dirs = crate::agents::program_dirs();
+        let mut npx_args: Vec<&str> = vec![s.command.as_str()];
+        npx_args.extend(s.args.iter().copied());
+        if let Ok(c) = crate::agents::installed_or_npx(
+            &dirs,
+            &s.command,
+            &s.args,
+            &format!("--package={pkg}"),
+            &npx_args,
+        ) {
+            return oxide_lsp::ServerCommand {
+                program: c.program,
+                args: c.args,
+                env: c.env,
+            };
+        }
+    }
+    oxide_lsp::ServerCommand {
+        program: s.command.clone(),
+        args,
+        env: Vec::new(),
+    }
 }
 
 /// Captures for LSP's standard semantic token types and modifiers (LSP
@@ -398,6 +452,10 @@ mod tests {
             language_id: "lang",
             extensions: vec!["x"],
             command: "server".into(),
+            args: Vec::new(),
+            npx_package: None,
+            init_options: None,
+            reports_status: false,
             settings: json!({ "a": 1, "check": { "on": false, "keep": true } }),
             root_for: |_| None,
             semantic_capture: standard_semantic_capture,
