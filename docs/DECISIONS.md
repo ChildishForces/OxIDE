@@ -3514,6 +3514,10 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Verified:** a test (a kept edit stays; a created-then-deleted file and a file put back to its original text go; the counts follow); a snapshot of the sidebar's header with Refresh, Rollback All and Hide; fmt, clippy, all tests (`--no-fail-fast`), the three verifiers (0 differing pixels).
 - **Not verified:** a worktree session's Refresh in the app. It sets the same flag that re-asks git when the log moves on, which `a_session_in_a_worktree` covers.
 
+### D-293 · Room under the chat's composer (user)
+- **What (Chris: "add a bit of padding to the bottom of the chat interface under the composer + usage rows"):** the dock holding the composer and the row under it (the agent, branch and meters) had 6 px below it, so the meters sat almost on the chat's bottom edge. It's 16 px now. An empty chat's centred composer gets the same room under it.
+- **Verified:** a snapshot of a chat with a reply and a usage meter: 16 px from the meters' row to the chat's foot, the agent's row level with the Agent Sessions window's Settings; fmt, clippy, all tests (`--no-fail-fast`). Layout only, so no verifier ran.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

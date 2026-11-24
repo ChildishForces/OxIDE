@@ -3989,11 +3989,13 @@ fn chat_widgets(
                 width: LengthPercentageAuto::length(640.0),
                 height: LengthPercentageAuto::auto(),
             },
+            // Room under the meters' row, clear of the window's foot
+            // (D-293; was 6 px).
             padding: oxide_ui::kit::taffy::Rect {
                 left: pad(30.0),
                 right: pad(30.0),
                 top: pad(0.0),
-                bottom: pad(6.0),
+                bottom: pad(16.0),
             },
             gap: oxide_ui::kit::taffy::Size {
                 width: pad(0.0),
