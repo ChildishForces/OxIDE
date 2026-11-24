@@ -3009,6 +3009,10 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Not done:** Stop isn't in IntelliJ's place for a finished run's other actions (filters, Show Warnings, the pin); there's no keyboard shortcut for Rerun or Stop in the window.
 - **Verified:** tests (a stopped command killed well before it would end, one left alone ends with its output; the window handing the run's Rerun and Stop actions over, once); a snapshot (Rerun enabled and Stop greyed after the sync, Expand All and Collapse All); clicking Rerun in a snapshot performed the sync again (a temporary print, removed). Stop wasn't clicked live: the fixture's sync takes about 50 ms; fmt, clippy, all tests, the three verifiers.
 
+### D-255 · The Build window's tabs close (user)
+- **What (Chris: "we are missing the close button on the tab"):** its title tabs were made without a close handler, so the tab bar drew none (the Run window's have one). Now each has its ×: closing a tab drops that run and its view; the next sync makes it again. With none left, the window says "Nothing to show…", now centred (it sat in the top-left corner).
+- **Verified:** the Build window's test (a closed tab's run gone, the empty state shown); snapshots (the × on the Sync tab; after clicking it, the centred empty state); fmt, clippy, all tests, the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

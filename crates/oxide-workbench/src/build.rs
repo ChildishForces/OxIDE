@@ -94,6 +94,8 @@ pub struct Build {
     ids: Rc<Cell<Ids>>,
     /// The tab chosen in the title (its index).
     tab: Rc<Cell<Option<usize>>>,
+    /// Tabs closed in the title (their indexes; D-255).
+    closed: Rc<RefCell<Vec<usize>>>,
     runs: Vec<ViewRun>,
     selected: usize,
     /// The tabs as last shown (views, selected), to set them only when
@@ -137,6 +139,7 @@ fn clock() -> String {
 impl Build {
     pub fn tool_window(&self) -> ToolWindow {
         let (ids, bar_ids, tab) = (self.ids.clone(), self.ids.clone(), self.tab.clone());
+        let closed = self.closed.clone();
         ToolWindow {
             controls: crate::Controls::default(),
             id: "build".into(),
@@ -147,12 +150,13 @@ impl Build {
             keys: None,
             open: false,
             title_accessory: Some(Box::new(move |tree: &mut WidgetTree, _| {
-                let t = tab.clone();
+                let (t, c) = (tab.clone(), closed.clone());
                 let bar = tree.add(
                     TabBar::new()
                         .inline()
                         .small()
-                        .on_select(move |_, i| t.set(Some(i))),
+                        .on_select(move |_, i| t.set(Some(i)))
+                        .on_close(move |_, i| c.borrow_mut().push(i)),
                 );
                 let mut i = bar_ids.get();
                 i.bar = Some(bar);
@@ -177,7 +181,17 @@ impl Build {
                 let empty = tree.add_child(
                     column,
                     Label::new("Nothing to show: a project sync or build shows here")
-                        .color(theme::TEXT_MUTED),
+                        .color(theme::TEXT_MUTED)
+                        // In the middle, as the Find window's hint.
+                        .with_style(Style {
+                            margin: oxide_ui::kit::taffy::Rect {
+                                left: LengthPercentageAuto::auto(),
+                                right: LengthPercentageAuto::auto(),
+                                top: LengthPercentageAuto::auto(),
+                                bottom: LengthPercentageAuto::auto(),
+                            },
+                            ..Default::default()
+                        }),
                 );
                 let deck = tree.add_child(column, Panel::new(fill(FlexDirection::Column)));
                 tree.set_hidden(deck, true);
@@ -295,6 +309,23 @@ impl Build {
             && t < self.runs.len()
         {
             self.selected = t;
+        }
+        // Closed tabs (D-255): their runs and views go.
+        let mut closed: Vec<usize> = self.closed.borrow_mut().drain(..).collect();
+        closed.sort_unstable();
+        closed.dedup();
+        for &i in closed.iter().rev() {
+            if i >= self.runs.len() {
+                continue;
+            }
+            let run = self.runs.remove(i);
+            if let Some(w) = run.widgets {
+                tree.remove(w.row);
+                tree.set_needs_layout();
+            }
+            if self.selected > i || self.selected >= self.runs.len() {
+                self.selected = self.selected.saturating_sub(1);
+            }
         }
         if tree.is_hidden(empty) != !self.runs.is_empty() {
             tree.set_hidden(empty, !self.runs.is_empty());
@@ -753,5 +784,11 @@ mod tests {
             [Action::new("test.rerun"), Action::new("test.stop")]
         );
         assert!(b.take_actions().is_empty(), "once");
+        // Its tab closed (D-255): the run goes, nothing to show again.
+        b.closed.borrow_mut().push(0);
+        b.sync(&mut tree);
+        assert!(b.runs.is_empty());
+        let empty = b.ids.get().empty.unwrap();
+        assert!(!tree.is_hidden(empty));
     }
 }
