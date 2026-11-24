@@ -54,3 +54,5 @@ filled Rerun and Stop buttons while a configuration runs.
 `toolWindowBuild.svg` (a hammer, 20×20: the Build tool window's stripe icon, D-252) is OxIDE's own, in IntelliJ's style.
 
 `bookmark.svg` (a ribbon, tinted blue: a line's bookmark in the editor's gutter and the Bookmarks popup, D-251) is OxIDE's own, in IntelliJ's style.
+
+`arrowUp.svg` (an upward arrow: a chat's Send, D-262) is OxIDE's own, in the same style.

@@ -93,6 +93,8 @@ icon!(tool_window_agents, "toolWindowAgents.svg");
 icon!(general_remove, "generalRemove.svg");
 icon!(general_copy, "generalCopy.svg");
 icon!(general_move_up, "generalMoveUp.svg");
+// A plain upward arrow: send a prompt (D-262).
+icon!(arrow_up, "arrowUp.svg");
 icon!(general_move_down, "generalMoveDown.svg");
 icon!(run_rerun, "runRerun.svg");
 icon!(run_rerun_on_fill, "runRerunOnFill.svg");

@@ -19,6 +19,9 @@ use crate::kit::{
 use crate::theme;
 
 const H: f32 = 28.0;
+/// A flat one's height and its title's inset.
+const FLAT_H: f32 = 22.0;
+const FLAT_PAD: f32 = 5.0;
 
 type OnChange = Rc<RefCell<Option<Box<dyn FnMut(&mut EventCx, usize)>>>>;
 
@@ -32,6 +35,9 @@ pub struct PopUpButton {
     open: Option<WidgetId>,
     shaped: Option<(f32, String, ShapedLine)>,
     width: Dimension,
+    /// Just its title, a tint behind it when hovered (JetBrains Air's
+    /// pickers under a prompt, D-262).
+    flat: bool,
 }
 
 impl PopUpButton {
@@ -43,7 +49,14 @@ impl PopUpButton {
             open: None,
             shaped: None,
             width: Dimension::auto(),
+            flat: false,
         }
+    }
+
+    /// Drawn as its title only (no box or chevron), tinted when hovered.
+    pub fn flat(mut self) -> Self {
+        self.flat = true;
+        self
     }
 
     pub fn width(mut self, w: f32) -> Self {
@@ -124,9 +137,9 @@ impl Widget for PopUpButton {
         Style {
             size: taffy::Size {
                 width: self.width,
-                height: Dimension::length(H),
+                height: Dimension::length(if self.flat { FLAT_H } else { H }),
             },
-            flex_shrink: 1.0,
+            flex_shrink: if self.flat { 0.0 } else { 1.0 },
             ..Default::default()
         }
     }
@@ -152,6 +165,20 @@ impl Widget for PopUpButton {
                     / cx.scale
             })
             .fold(0.0, f32::max);
+        if self.flat {
+            let w = cx
+                .text
+                .shape_line(
+                    self.title(),
+                    &[],
+                    theme::TEXT,
+                    &ui_style(theme::UI_FONT_SIZE),
+                    cx.scale,
+                )
+                .width
+                / cx.scale;
+            return (w + 2.0 * FLAT_PAD, FLAT_H);
+        }
         (widest + 8.0 + 8.0 + 16.0 + 6.0, H)
     }
 
@@ -167,16 +194,23 @@ impl Widget for PopUpButton {
             cx.scene
                 .quad(Quad::fill(ring, theme::FOCUS_RING).rounded(6.0));
         }
-        let bg = if cx.is_hovered() {
-            Color::hex(0x313338)
+        if self.flat {
+            if cx.is_hovered() || self.open.is_some() {
+                cx.scene
+                    .quad(Quad::fill(b, Color::hex(0x393b40)).rounded(4.0));
+            }
         } else {
-            Color::hex(0x2b2d30)
-        };
-        cx.scene.quad(
-            Quad::fill(b, bg)
-                .rounded(4.0)
-                .border(1.0, Color::hex(0x4e5157)),
-        );
+            let bg = if cx.is_hovered() {
+                Color::hex(0x313338)
+            } else {
+                Color::hex(0x2b2d30)
+            };
+            cx.scene.quad(
+                Quad::fill(b, bg)
+                    .rounded(4.0)
+                    .border(1.0, Color::hex(0x4e5157)),
+            );
+        }
         let title = self.title().to_string();
         if self
             .shaped
@@ -193,6 +227,11 @@ impl Widget for PopUpButton {
             self.shaped = Some((s, title, l));
         }
         let line = &self.shaped.as_ref().unwrap().2;
+        if self.flat {
+            let y = ((b.y + (b.h - line.height / s) / 2.0) * s).round() / s;
+            cx.text.paint_line(cx.scene, line, (b.x + FLAT_PAD, y));
+            return;
+        }
         cx.scene
             .push_clip(Rect::new(b.x, b.y, (b.w - 28.0).max(0.0), b.h));
         cx.text.paint_line(

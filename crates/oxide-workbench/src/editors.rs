@@ -18,6 +18,10 @@ use oxide_ui::theme;
 pub struct Document {
     pub path: PathBuf,
     pub editor: WidgetId,
+    /// Its tab's icon, over the file's (an agent's chat, D-262).
+    pub icon: Option<oxide_render::Icon>,
+    /// Something runs for it: a spinner on its tab (an agent working).
+    pub working: bool,
 }
 
 /// Tab clicks, queued by the tab bar's callbacks for the workbench.
@@ -192,6 +196,8 @@ impl EditorArea {
         self.docs.push(Document {
             path: path.to_path_buf(),
             editor,
+            icon: None,
+            working: false,
         });
         let i = self.docs.len() - 1;
         self.refresh_tabs(tree);
@@ -207,6 +213,8 @@ impl EditorArea {
         self.docs.push(Document {
             path: path.to_path_buf(),
             editor: widget,
+            icon: None,
+            working: false,
         });
         let i = self.docs.len() - 1;
         self.refresh_tabs(tree);
@@ -282,7 +290,7 @@ impl EditorArea {
     }
 
     /// Rebuild the tab list (after open/close).
-    fn refresh_tabs(&mut self, tree: &mut WidgetTree) {
+    pub fn refresh_tabs(&mut self, tree: &mut WidgetTree) {
         let items = self.tab_items(tree);
         tree.set_hidden(self.tab_bar, items.is_empty());
         if let Some(bar) = tree.get_mut_quiet::<TabBar>(self.tab_bar) {
@@ -315,13 +323,15 @@ impl EditorArea {
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                let icon = crate::language::file_icon(&self.icons, &name)
-                    .unwrap_or_else(|| oxide_ui::icons::for_file(&name).clone());
+                let icon = d.icon.clone().unwrap_or_else(|| {
+                    crate::language::file_icon(&self.icons, &name)
+                        .unwrap_or_else(|| oxide_ui::icons::for_file(&name).clone())
+                });
                 TabItem {
                     title,
                     modified,
                     icon: Some(icon),
-                    working: false,
+                    working: d.working,
                     color: self.colors.borrow().get(&d.path).copied(),
                     tooltip: Some(shown_path(&d.path)),
                 }

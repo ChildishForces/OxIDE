@@ -342,6 +342,11 @@ enum CtxAct {
     /// An agent session's Rename… and Delete (its id, title).
     RenameSession(String, String),
     DeleteSession(String, String),
+    /// New Session with an agent (its index, D-262); the agents' settings.
+    AgentNew(usize),
+    AgentSettings,
+    /// A chat's changes reviewed (false) or undone (true).
+    AgentChanges(usize, bool),
 }
 
 /// A name being asked for (D-244): a new file or folder in a folder, or
@@ -2659,6 +2664,13 @@ impl Workbench {
                 self.show_tool_window(tree, &tw, true);
             }
             CtxAct::Attach(chat, a) => self.agents.attach(chat, a),
+            CtxAct::AgentNew(i) => {
+                for e in self.agents.new_session(tree, Some(i)) {
+                    self.agent_effect(tree, e);
+                }
+            }
+            CtxAct::AgentSettings => self.agent_effect(tree, agents::Effect::OpenSettings),
+            CtxAct::AgentChanges(chat, undo) => self.agents.changes_action(chat, undo),
             CtxAct::RenameSession(id, title) => {
                 let at = anchor();
                 let n = title.chars().count();
@@ -5028,15 +5040,40 @@ impl Workbench {
             let w: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(move || w.wake());
             w
         });
+        let branch = self.git.repo.as_ref().map(|_| {
+            self.git
+                .branches
+                .current
+                .clone()
+                .unwrap_or_else(|| "detached".into())
+        });
+        self.agents.set_branch(branch);
         for effect in self.agents.poll(tree, wake) {
             self.agent_effect(tree, effect);
+        }
+        // Chats' tabs spin while their agent works.
+        let mut changed = false;
+        for (container, working) in self.agents.tab_states() {
+            if let Some(d) = self.editors.docs.iter_mut().find(|d| d.editor == container)
+                && d.working != working
+            {
+                d.working = working;
+                changed = true;
+            }
+        }
+        if changed {
+            self.editors.sync_modified(tree);
         }
     }
 
     /// Do what the agents ask (ADR 0014, D-261).
     fn agent_effect(&mut self, tree: &mut WidgetTree, effect: agents::Effect) {
         match &effect {
-            agents::Effect::ShowTab { container, title } => {
+            agents::Effect::ShowTab {
+                container,
+                title,
+                icon,
+            } => {
                 match self
                     .editors
                     .docs
@@ -5046,9 +5083,44 @@ impl Workbench {
                     Some(i) => self.editors.select(tree, i),
                     None => {
                         let path = self.root_dir.join(tab_name(title));
-                        self.editors.add_widget(tree, &path, *container);
+                        let i = self.editors.add_widget(tree, &path, *container);
+                        self.editors.docs[i].icon = icon.clone();
+                        self.editors.refresh_tabs(tree);
                     }
                 }
+            }
+            agents::Effect::AgentMenu { agents, at } => {
+                use oxide_ui::kit::widgets::{MenuEntry, MenuRow};
+                let mut acts = Vec::new();
+                let mut entries: Vec<MenuEntry> = Vec::new();
+                for (i, name, why) in agents {
+                    acts.push(CtxAct::AgentNew(*i));
+                    let title = match why {
+                        Some(w) => format!("{name} ({w})"),
+                        None => name.clone(),
+                    };
+                    entries.push(
+                        MenuRow::new(title, acts.len() - 1)
+                            .enabled(why.is_none())
+                            .into(),
+                    );
+                }
+                entries.push(MenuEntry::Separator);
+                acts.push(CtxAct::AgentSettings);
+                entries.push(MenuRow::new("Configure Agents…", acts.len() - 1).into());
+                self.show_ctx_menu(tree, entries, acts, *at);
+            }
+            agents::Effect::ChangesMenu { chat, at } => {
+                use oxide_ui::kit::widgets::{MenuEntry, MenuRow};
+                let acts = vec![
+                    CtxAct::AgentChanges(*chat, false),
+                    CtxAct::AgentChanges(*chat, true),
+                ];
+                let entries: Vec<MenuEntry> = vec![
+                    MenuRow::new("Review Code", 0).into(),
+                    MenuRow::new("Undo All Changes", 1).into(),
+                ];
+                self.show_ctx_menu(tree, entries, acts, *at);
             }
             agents::Effect::Read {
                 path, line, limit, ..

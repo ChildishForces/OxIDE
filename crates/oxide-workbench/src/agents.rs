@@ -280,7 +280,7 @@ pub fn title_of(prompt: &str) -> String {
         t.push('…');
     }
     if t.is_empty() {
-        "New session".into()
+        "New Session".into()
     } else {
         t
     }
@@ -290,7 +290,11 @@ pub fn title_of(prompt: &str) -> String {
 #[derive(Debug, PartialEq)]
 pub enum Effect {
     /// Show a chat's tab (`title`) in the editor area, or select it.
-    ShowTab { container: WidgetId, title: String },
+    ShowTab {
+        container: WidgetId,
+        title: String,
+        icon: Option<Icon>,
+    },
     /// A chat's tab is titled anew (its session's title came).
     Retitle { container: WidgetId, title: String },
     /// Read a file for an agent (an open editor's text first), lines from
@@ -321,8 +325,16 @@ pub enum Effect {
     AttachMenu { chat: usize, at: (f32, f32) },
     /// The files a session changed, to review together (D-261).
     ReviewAll(Vec<(PathBuf, Vec<Step>)>),
-    /// Settings ▸ Tools ▸ AI Agents (the panel's Configure…).
+    /// Settings ▸ Tools ▸ AI Agents (the panel's Settings).
     OpenSettings,
+    /// New Session's ▾ (D-262): the agents that are on, each with why it
+    /// can't start if it can't (index, name, why not), at a point.
+    AgentMenu {
+        agents: Vec<(usize, String, Option<String>)>,
+        at: (f32, f32),
+    },
+    /// A chat's changes' ▾ (Review Code, Undo All), at a point.
+    ChangesMenu { chat: usize, at: (f32, f32) },
     /// Close a chat's tab (its session deleted).
     CloseTab(WidgetId),
     /// A session's menu in the Agents window (D-261): its id and title.
@@ -393,6 +405,8 @@ enum ChatClick {
     Complete(String),
     ReviewAll,
     UndoAll,
+    /// The changes' ▾.
+    ChangesMenu,
 }
 
 /// What's in a transcript, with the widget showing it.
@@ -451,10 +465,23 @@ struct Chat {
     queue_box: WidgetId,
     chips: WidgetId,
     hints: WidgetId,
-    changes_bar: WidgetId,
-    changes_label: WidgetId,
     usage_label: WidgetId,
     add: WidgetId,
+    header: WidgetId,
+    branch_label: WidgetId,
+    review: WidgetId,
+    changes_menu: WidgetId,
+    scroll: WidgetId,
+    /// Above and below the composer while the chat is empty (centring it).
+    spaces: [WidgetId; 2],
+    context_row: WidgetId,
+    dock: WidgetId,
+    composer_box: WidgetId,
+    agent_row: WidgetId,
+    stop: WidgetId,
+    /// Shown as empty (the composer centred) and with the field focused.
+    shown_layout: Option<(bool, bool)>,
+    shown_branch: Option<String>,
     /// What the queue, chips, hints and changes show (each rebuilt when
     /// it changes).
     shown_extra: Extras,
@@ -499,6 +526,8 @@ enum PanelClick {
     /// A session row's menu, where.
     Menu((f32, f32)),
     Configure,
+    /// New Session's ▾.
+    AgentMenu,
 }
 
 #[derive(Default)]
@@ -518,6 +547,11 @@ pub struct Agents {
     enabled: Vec<bool>,
     /// The chat last shown or typed in (where Add to Agent Chat goes).
     last_chat: Option<WidgetId>,
+    /// The project's Git branch (chats' headers).
+    branch: Option<String>,
+    /// New Session's button in the panel (its icon follows the default
+    /// agent's).
+    new_button: Rc<RefCell<Option<WidgetId>>>,
 }
 
 /// The settings key turning an agent on (`agents.<id>.enabled`).
@@ -566,14 +600,50 @@ impl Agents {
         let mut next = Self::new(self.root.clone(), agents, store);
         next.panel = self.panel;
         next.panel_clicks = self.panel_clicks;
+        next.new_button = self.new_button;
         next
     }
 
     /// New Session with the first agent that can start, on the next poll.
     pub fn request_new_session(&mut self) {
-        if let Some(a) = self.first_ready() {
+        if let Some(a) = self.default_agent() {
             self.panel_clicks.borrow_mut().push(PanelClick::New(a));
         }
+    }
+
+    /// The project's Git branch, for the chats' headers.
+    pub fn set_branch(&mut self, branch: Option<String>) {
+        self.branch = branch;
+    }
+
+    /// Each chat's tab and whether its agent is working (its spinner).
+    pub fn tab_states(&self) -> Vec<(WidgetId, bool)> {
+        self.chats
+            .iter()
+            .map(|c| (c.container, c.turn.is_some() || c.opening.is_some()))
+            .collect()
+    }
+
+    /// A chat's changes reviewed or undone (its ▾ menu's rows).
+    pub fn changes_action(&mut self, chat: usize, undo: bool) {
+        if let Some(c) = self.chats.get(chat) {
+            c.clicks.borrow_mut().push(if undo {
+                ChatClick::UndoAll
+            } else {
+                ChatClick::ReviewAll
+            });
+        }
+    }
+
+    /// New Session's agent: the last session's, if it's on and can start,
+    /// else the first that can.
+    fn default_agent(&self) -> Option<usize> {
+        let last = self.sorted_records().first().and_then(|r| {
+            (0..self.agents.len()).find(|&i| {
+                self.agents[i].id == r.agent && self.enabled[i] && self.agents[i].command.is_ok()
+            })
+        });
+        last.or_else(|| self.first_ready())
     }
 
     /// The first agent that's on and can start.
@@ -709,20 +779,19 @@ impl Agents {
         }
     }
 
-    /// The Agents tool window (right).
+    /// The Agent Sessions tool window (right), as Air's: New Session (the
+    /// default agent's; ▾ for another), the project with its sessions,
+    /// newest first, and Settings at the bottom.
     pub fn tool_window(&self) -> ToolWindow {
-        let (panel, clicks) = (self.panel.clone(), self.panel_clicks.clone());
+        let (panel, clicks, new_button) = (
+            self.panel.clone(),
+            self.panel_clicks.clone(),
+            self.new_button.clone(),
+        );
         ToolWindow {
-            controls: crate::Controls {
-                custom: vec![crate::ToolControl {
-                    icon: oxide_ui::icons::general_add().clone(),
-                    title: "New Session".into(),
-                    action: NEW_SESSION,
-                }],
-                ..crate::Controls::default()
-            },
+            controls: crate::Controls::default(),
             id: "agents".into(),
-            title: "Agents".into(),
+            title: "Agent Sessions".into(),
             anchor: Anchor::Right,
             icon: Some(oxide_ui::icons::tool_window_agents().clone()),
             stripe_label: "AI".into(),
@@ -731,43 +800,104 @@ impl Agents {
             title_accessory: None,
             content: Box::new(move |tree: &mut WidgetTree, _| {
                 let column = tree.add(Panel::new(fill(FlexDirection::Column)));
-                hairline(tree, column);
-                let pad = LengthPercentage::length(10.0);
-                let agents = tree.add_child(
+                let pad = LengthPercentage::length(8.0);
+                let top = tree.add_child(
                     column,
                     Panel::new(Style {
-                        flex_direction: FlexDirection::Column,
                         flex_shrink: 0.0,
                         padding: oxide_ui::kit::taffy::Rect {
                             left: pad,
                             right: pad,
-                            top: pad,
+                            top: LengthPercentage::length(4.0),
                             bottom: pad,
                         },
-                        gap: oxide_ui::kit::taffy::Size {
-                            width: pad,
-                            height: LengthPercentage::length(8.0),
-                        },
-                        ..Default::default()
+                        ..row_style(6.0)
                     }),
                 );
-                hairline(tree, column);
+                // A split button: New Session, then ▾.
+                let split = tree.add_child(
+                    top,
+                    Panel::new(Style {
+                        flex_shrink: 0.0,
+                        padding: oxide_ui::kit::taffy::Rect {
+                            left: LengthPercentage::length(2.0),
+                            right: LengthPercentage::length(2.0),
+                            top: LengthPercentage::length(2.0),
+                            bottom: LengthPercentage::length(2.0),
+                        },
+                        ..row_style(2.0)
+                    })
+                    .border(1.0, Color::hex(0x4e5157))
+                    .rounded(5.0),
+                );
+                let c = clicks.clone();
+                let button = tree.add_child(
+                    split,
+                    FlatButton::new(
+                        Some(oxide_ui::icons::tool_window_agents().clone()),
+                        vec![("New Session".into(), theme::UI_TEXT)],
+                        move || c.borrow_mut().push(PanelClick::New(usize::MAX)),
+                    ),
+                );
+                tree.add_child(
+                    split,
+                    Panel::new(Style {
+                        size: oxide_ui::kit::taffy::Size {
+                            width: Dimension::length(1.0),
+                            height: Dimension::length(16.0),
+                        },
+                        ..Default::default()
+                    })
+                    .background(Color::hex(0x4e5157)),
+                );
+                let c = clicks.clone();
+                tree.add_child(
+                    split,
+                    FlatButton::new(
+                        Some(oxide_ui::icons::chevron_down().clone()),
+                        Vec::new(),
+                        move || c.borrow_mut().push(PanelClick::AgentMenu),
+                    )
+                    .titled("Choose the agent"),
+                );
+                *new_button.borrow_mut() = Some(button);
                 let c = clicks.clone();
                 let mut list = TreeView::new(FileTree {
                     root: Default::default(),
                     nodes: vec![root_node(Vec::new())],
                 })
                 .on_open_node(move |_, n| {
-                    if n > 1 {
-                        c.borrow_mut().push(PanelClick::Open(n as usize - 2));
+                    if n > 0 {
+                        c.borrow_mut().push(PanelClick::Open(n as usize - 1));
                     }
                 });
                 let m = clicks.clone();
                 list = list.on_menu(move |_, _, at| m.borrow_mut().push(PanelClick::Menu(at)));
-                list.set_hide_root(true);
                 list.set_inset_top(3.0);
                 let list = tree.add_child(column, list);
-                *panel.borrow_mut() = Some((agents, list));
+                let bottom = tree.add_child(
+                    column,
+                    Panel::new(Style {
+                        flex_shrink: 0.0,
+                        padding: oxide_ui::kit::taffy::Rect {
+                            left: LengthPercentage::length(6.0),
+                            right: pad,
+                            top: LengthPercentage::length(4.0),
+                            bottom: LengthPercentage::length(6.0),
+                        },
+                        ..row_style(0.0)
+                    }),
+                );
+                let c = clicks.clone();
+                tree.add_child(
+                    bottom,
+                    FlatButton::new(
+                        Some(oxide_ui::icons::general_settings().clone()),
+                        vec![("Settings".into(), theme::UI_TEXT)],
+                        move || c.borrow_mut().push(PanelClick::Configure),
+                    ),
+                );
+                *panel.borrow_mut() = Some((top, list));
                 column
             }),
         }
@@ -775,7 +905,7 @@ impl Agents {
 
     /// Start a session with `agent` (the first that can start, if `None`).
     pub fn new_session(&mut self, tree: &mut WidgetTree, agent: Option<usize>) -> Vec<Effect> {
-        let Some(agent) = agent.or_else(|| self.first_ready()) else {
+        let Some(agent) = agent.or_else(|| self.default_agent()) else {
             let on = (0..self.agents.len()).find(|&i| self.enabled[i]);
             return vec![Effect::Notice(match on.map(|i| &self.agents[i]) {
                 Some(a) => format!(
@@ -789,7 +919,7 @@ impl Agents {
         let record = Record {
             id: String::new(),
             agent: self.agents[agent].id.to_string(),
-            title: "New session".into(),
+            title: "New Session".into(),
             created: now(),
             updated: now(),
         };
@@ -802,15 +932,17 @@ impl Agents {
         let c = &mut self.chats[chat];
         c.tab_title = title.clone();
         self.last_chat = Some(c.container);
+        let icon = self.agents[c.agent].icon.clone();
         Effect::ShowTab {
             container: c.container,
             title,
+            icon,
         }
     }
 
+    /// A chat's tab: its session's title, as Air's (its icon the agent's).
     fn tab_title(&self, chat: usize) -> String {
-        let c = &self.chats[chat];
-        format!("{}: {}", self.agents[c.agent].name, c.record.title)
+        self.chats[chat].record.title.clone()
     }
 
     /// Open a chat's tab (`load`: a remembered session, replayed).
@@ -822,7 +954,11 @@ impl Agents {
         load: bool,
     ) -> usize {
         let clicks: Rc<RefCell<Vec<ChatClick>>> = Rc::default();
-        let w = chat_widgets(tree, &clicks);
+        let project = self.root.file_name().map_or_else(
+            || self.root.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        let w = chat_widgets(tree, &clicks, &project, &self.agents[agent]);
         let mut chat = Chat {
             record,
             agent,
@@ -838,10 +974,21 @@ impl Agents {
             queue_box: w.queue_box,
             chips: w.chips,
             hints: w.hints,
-            changes_bar: w.changes_bar,
-            changes_label: w.changes_label,
             usage_label: w.usage_label,
             add: w.add,
+            header: w.header,
+            branch_label: w.branch_label,
+            review: w.review,
+            changes_menu: w.changes_menu,
+            scroll: w.scroll,
+            spaces: w.spaces,
+            context_row: w.context_row,
+            dock: w.dock,
+            composer_box: w.composer_box,
+            agent_row: w.agent_row,
+            stop: w.stop,
+            shown_layout: None,
+            shown_branch: None,
             shown_extra: Default::default(),
             loading: load,
             container: w.container,
@@ -880,17 +1027,35 @@ impl Agents {
         let clicks: Vec<PanelClick> = self.panel_clicks.borrow_mut().drain(..).collect();
         for c in clicks {
             match c {
-                PanelClick::New(a) => out.extend(self.new_session(tree, Some(a))),
+                PanelClick::New(a) => {
+                    let a = Some(a).filter(|&a| a < self.agents.len());
+                    out.extend(self.new_session(tree, a));
+                }
                 PanelClick::Open(r) => out.extend(self.open_record(tree, r)),
                 PanelClick::Configure => out.push(Effect::OpenSettings),
+                PanelClick::AgentMenu => {
+                    let button = *self.new_button.borrow();
+                    let at = button.map_or((0.0, 0.0), |b| {
+                        let f = tree.frame(b);
+                        (f.x, f.y + f.h + 2.0)
+                    });
+                    let agents = (0..self.agents.len())
+                        .filter(|&i| self.enabled[i])
+                        .map(|i| {
+                            let a = &self.agents[i];
+                            (i, a.name.clone(), a.command.as_ref().err().cloned())
+                        })
+                        .collect();
+                    out.push(Effect::AgentMenu { agents, at });
+                }
                 // The row right-clicked is the one selected.
                 PanelClick::Menu(at) => {
                     let list = self.panel.borrow().map(|p| p.1);
                     let node = list
                         .and_then(|l| tree.get_mut_quiet::<TreeView>(l))
                         .map(|v| v.selected_node());
-                    if let Some(n) = node.filter(|&n| n > 1)
-                        && let Some(r) = self.sorted_records().get(n as usize - 2)
+                    if let Some(n) = node.filter(|&n| n > 0)
+                        && let Some(r) = self.sorted_records().get(n as usize - 1)
                     {
                         out.push(Effect::SessionMenu {
                             id: r.id.clone(),
@@ -1256,7 +1421,7 @@ impl Agents {
         let c = &mut self.chats[i];
         match u {
             SessionUpdate::UserChunk(t) => {
-                if c.loading && c.record.title == "New session" {
+                if c.loading && c.record.title == "New Session" {
                     c.record.title = title_of(&t);
                 }
                 match c.items.last_mut() {
@@ -1358,7 +1523,7 @@ impl Agents {
             .as_ref()
             .is_some_and(|r| r.embedded_context);
         let c = &mut self.chats[i];
-        if c.record.title == "New session" {
+        if c.record.title == "New Session" {
             c.record.title = title_of(&text);
         }
         c.record.updated = now();
@@ -1459,6 +1624,13 @@ impl Agents {
                         .map(|ch| (ch.path.clone(), ch.steps.clone()))
                         .collect();
                     out.push(Effect::ReviewAll(all));
+                }
+                ChatClick::ChangesMenu => {
+                    let f = tree.frame(self.chats[i].changes_menu);
+                    out.push(Effect::ChangesMenu {
+                        chat: i,
+                        at: (f.x + f.w - 180.0, f.y + f.h + 2.0),
+                    });
                 }
                 ChatClick::UndoAll => {
                     let c = &mut self.chats[i];
@@ -1606,21 +1778,59 @@ impl Agents {
             tree.invalidate(f);
             tree.set_needs_layout();
         }
-        let title = if working { "Stop" } else { "Send" };
-        if let Some(b) = tree.get_mut_quiet::<Button>(c.send)
-            && b.title() != title
-        {
-            b.set_title(title);
-            let clicks = c.clicks.clone();
-            b.set_on_click(move |_| {
-                clicks.borrow_mut().push(if working {
-                    ChatClick::Stop
-                } else {
-                    ChatClick::Send
-                })
-            });
-            let f = tree.frame(c.send);
+        // ↑ sends; ■ stops while a turn runs.
+        if tree.is_hidden(c.send) != working {
+            tree.set_hidden(c.send, working);
+            tree.set_hidden(c.stop, !working);
+            let f = tree.frame(c.composer_box);
             tree.invalidate(f);
+            tree.set_needs_layout();
+        }
+        // Empty: the composer centred, Air's new session; else the header
+        // over the transcript and the composer at the bottom.
+        let empty = c.items.is_empty() && c.queued.is_empty() && !c.loading;
+        let focused = tree.focused() == Some(c.composer);
+        if c.shown_layout != Some((empty, focused)) {
+            if c.shown_layout.is_none_or(|(e, _)| e != empty) {
+                for w in [c.header, c.scroll] {
+                    tree.set_hidden(w, empty);
+                }
+                for w in [c.spaces[0], c.spaces[1], c.context_row, c.agent_row] {
+                    tree.set_hidden(w, !empty);
+                }
+                if let Some(p) = tree.get_mut::<Panel>(c.dock) {
+                    p.style.max_size.width = if empty {
+                        LengthPercentageAuto::length(640.0)
+                    } else {
+                        LengthPercentageAuto::auto()
+                    };
+                }
+                tree.set_needs_layout();
+            }
+            if let Some(p) = tree.get_mut::<Panel>(c.composer_box) {
+                p.border = Some((
+                    1.0,
+                    if focused {
+                        theme::FOCUS_RING
+                    } else {
+                        theme::BORDER
+                    },
+                ));
+            }
+            let f = tree.frame(c.composer_box);
+            tree.invalidate(f);
+            c.shown_layout = Some((empty, focused));
+        }
+        if c.shown_branch != self.branch {
+            c.shown_branch = self.branch.clone();
+            let b = self.branch.clone().unwrap_or_default();
+            if let Some(l) = tree.get_mut::<Label>(c.branch_label) {
+                l.set_text(b.clone());
+            }
+            // Its icon with it.
+            if let Some(&row) = tree.children(c.header).get(1) {
+                tree.set_hidden(row, b.is_empty());
+            }
             tree.set_needs_layout();
         }
     }
@@ -1727,9 +1937,16 @@ impl Agents {
             c.shown_extra.2 = hints;
         }
         if c.changes_text != c.shown_extra.3 {
-            tree.set_hidden(c.changes_bar, c.changes.is_empty());
-            if let Some(l) = tree.get_mut::<Label>(c.changes_label) {
-                l.set_text(c.changes_text.clone());
+            let none = c.changes.is_empty();
+            tree.set_hidden(c.review, none);
+            tree.set_hidden(c.changes_menu, none);
+            let (_, added, removed) = changes_counts(&c.changes);
+            if let Some(b) = tree.get_mut::<FlatButton>(c.review) {
+                b.set_runs(vec![
+                    ("Review Code".into(), theme::UI_TEXT),
+                    (format!("+{added}"), ADDED),
+                    (format!("\u{2212}{removed}"), REMOVED),
+                ]);
             }
             c.shown_extra.3 = c.changes_text.clone();
             tree.set_needs_layout();
@@ -1787,118 +2004,79 @@ impl Agents {
         }
     }
 
-    /// The panel: each agent (whether it can start) with New Session, then
-    /// the project's sessions, newest first.
+    /// The panel: New Session's icon (the default agent's), then the
+    /// project and its sessions, newest first, each with its agent's icon
+    /// and how long ago.
     fn sync_panel(&mut self, tree: &mut WidgetTree) {
-        let Some((agents, list)) = *self.panel.borrow() else {
+        let Some((_, list)) = *self.panel.borrow() else {
             return;
         };
         if !self.panel_dirty {
             return;
         }
         self.panel_dirty = false;
-        for c in tree.children(agents).to_vec() {
-            tree.remove(c);
+        let icon = self
+            .default_agent()
+            .and_then(|a| self.agents[a].icon.clone())
+            .unwrap_or_else(|| oxide_ui::icons::tool_window_agents().clone());
+        if let Some(b) = *self.new_button.borrow()
+            && let Some(w) = tree.get_mut::<FlatButton>(b)
+        {
+            w.icon = Some(icon);
         }
-        for (i, a) in self.agents.iter().enumerate() {
-            if !self.enabled[i] {
-                continue;
-            }
-            let row = tree.add_child(
-                agents,
-                Panel::new(Style {
-                    flex_direction: FlexDirection::Row,
-                    align_items: AlignItems::CENTER,
-                    gap: oxide_ui::kit::taffy::Size {
-                        width: LengthPercentage::length(8.0),
-                        height: LengthPercentage::length(0.0),
-                    },
-                    ..Default::default()
-                }),
-            );
-            if let Some(icon) = &a.icon {
-                tree.add_child(row, IconView(icon.clone()));
-            }
-            tree.add_child(row, Label::new(a.name.clone()).color(theme::UI_TEXT));
-            let state = match (&a.command, &self.runtimes[i]) {
-                (Err(e), _) => e.clone(),
-                (Ok(_), Some(r)) if r.ready => "Running".into(),
-                (Ok(_), Some(_)) => "Starting…".into(),
-                (Ok(_), None) => "Ready".into(),
-            };
-            tree.add_child(row, Label::new(state).color(theme::TEXT_MUTED).size(12.0));
-            if a.command.is_ok() {
-                let c = self.panel_clicks.clone();
-                tree.add_child(
-                    agents,
-                    Button::new("New Session")
-                        .on_click(move |_| c.borrow_mut().push(PanelClick::New(i))),
-                );
-            }
-        }
-        // Which agents are on, and the custom one's command, in Settings.
-        let c = self.panel_clicks.clone();
-        tree.add_child(
-            agents,
-            Button::new("Configure Agents…")
-                .on_click(move |_| c.borrow_mut().push(PanelClick::Configure)),
-        );
-        // Sessions: a heading row, then one a session.
         let records = self.sorted_records();
-        let mut nodes = vec![root_node(std::iter::once(1).collect())];
-        nodes.push(Node {
-            name: if records.is_empty() {
-                "No sessions yet".into()
-            } else {
-                "Sessions".into()
-            },
+        let project = self.root.file_name().map_or_else(
+            || self.root.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        let mut nodes = vec![Node {
+            name: project.into(),
             parent: 0,
-            children: (2..2 + records.len() as u32).collect(),
+            children: (1..1 + records.len() as u32).collect(),
             is_dir: true,
-            depth: 1,
-        });
-        let mut details = vec![None, None];
+            depth: 0,
+        }];
+        let mut details = vec![None];
+        let mut icons = vec![None];
         for r in &records {
             nodes.push(Node {
                 name: r.title.clone().into(),
-                parent: 1,
+                parent: 0,
                 children: Vec::new(),
                 is_dir: false,
-                depth: 2,
+                depth: 1,
             });
             details.push(Some(vec![ago(r.updated)]));
+            icons.push(
+                self.agents
+                    .iter()
+                    .find(|a| a.id == r.agent)
+                    .and_then(|a| a.icon.clone()),
+            );
         }
-        let mut icons = vec![None, None];
-        icons.extend(records.iter().map(|r| {
-            self.agents
-                .iter()
-                .find(|a| a.id == r.agent)
-                .and_then(|a| a.icon.clone())
-        }));
         if let Some(v) = tree.get_mut::<TreeView>(list) {
             v.set_tree(FileTree {
-                root: Default::default(),
+                root: self.root.clone(),
                 nodes,
             });
+            v.set_root_detail("Opened as project".into());
             v.set_node_icons(icons);
             v.set_node_details(details);
-            let mut iconless = vec![false; 2 + records.len()];
-            iconless[1] = true;
-            v.set_iconless(iconless);
             v.expand_all();
         }
         tree.set_needs_layout();
     }
 }
 
-/// When, as "5 min ago", "3 h ago", "2 d ago".
+/// How long ago, as Air's list: "now", "5m", "3h", "2d", "4w".
 fn ago(t: u64) -> String {
     let d = now().saturating_sub(t);
     match d {
         0..60 => "now".into(),
-        60..3600 => format!("{} min ago", d / 60),
-        3600..86_400 => format!("{} h ago", d / 3600),
-        _ => format!("{} d ago", d / 86_400),
+        60..3600 => format!("{}m", d / 60),
+        3600..86_400 => format!("{}h", d / 3600),
+        86_400..604_800 => format!("{}d", d / 86_400),
+        _ => format!("{}w", d / 604_800),
     }
 }
 
@@ -1933,6 +2111,13 @@ fn changes_text(changes: &[Change]) -> String {
     if changes.is_empty() {
         return String::new();
     }
+    let (n, added, removed) = changes_counts(changes);
+    let files = if n == 1 { "file" } else { "files" };
+    format!("{n} {files} changed  +{added} −{removed}")
+}
+
+/// Files changed, lines added and removed (over each edit).
+fn changes_counts(changes: &[Change]) -> (usize, usize, usize) {
     let (mut added, mut removed) = (0, 0);
     for (old, new) in changes.iter().flat_map(|c| &c.steps) {
         let old = old.as_deref().unwrap_or("");
@@ -1941,10 +2126,12 @@ fn changes_text(changes: &[Change]) -> String {
             added += ch.new.len();
         }
     }
-    let n = changes.len();
-    let files = if n == 1 { "file" } else { "files" };
-    format!("{n} {files} changed  +{added} −{removed}")
+    (changes.len(), added, removed)
 }
+
+/// Added and removed counts' colours (Air's green and red).
+const ADDED: Color = Color::hex(0x5fb865);
+const REMOVED: Color = Color::hex(0xe06c6c);
 
 /// The composer's text set (its caret at the end), not an edit to save.
 fn set_composer(tree: &mut WidgetTree, composer: WidgetId, text: &str) {
@@ -2023,21 +2210,6 @@ fn fill(dir: FlexDirection) -> Style {
     }
 }
 
-fn hairline(tree: &mut WidgetTree, parent: WidgetId) {
-    tree.add_child(
-        parent,
-        Panel::new(Style {
-            flex_shrink: 0.0,
-            size: oxide_ui::kit::taffy::Size {
-                width: Dimension::percent(1.0),
-                height: Dimension::length(1.0),
-            },
-            ..Default::default()
-        })
-        .background(theme::SHELL),
-    );
-}
-
 fn root_node(children: Vec<u32>) -> Node {
     Node {
         name: "".into(),
@@ -2081,31 +2253,99 @@ struct ChatWidgets {
     doc: WidgetId,
     composer: WidgetId,
     send: WidgetId,
+    stop: WidgetId,
     mode: WidgetId,
     model: WidgetId,
     status: WidgetId,
     queue_box: WidgetId,
     chips: WidgetId,
     hints: WidgetId,
-    changes_bar: WidgetId,
-    changes_label: WidgetId,
     usage_label: WidgetId,
     add: WidgetId,
+    header: WidgetId,
+    branch_label: WidgetId,
+    review: WidgetId,
+    changes_menu: WidgetId,
+    scroll: WidgetId,
+    spaces: [WidgetId; 2],
+    context_row: WidgetId,
+    dock: WidgetId,
+    composer_box: WidgetId,
+    agent_row: WidgetId,
 }
 
-/// A chat tab: the transcript (following its end), the session's changes
-/// and the queued prompts, over the composer (chips, slash hints, the
-/// field, then Add, the mode, the model, the context used, Send).
-fn chat_widgets(tree: &mut WidgetTree, clicks: &Rc<RefCell<Vec<ChatClick>>>) -> ChatWidgets {
+/// A chat tab, as JetBrains Air's (D-262). Empty, the composer is centred
+/// with the project above it and the agent, model and mode under it.
+/// Then: a header (the project, its branch; Review Code with the changes'
+/// counts and ▾), the transcript (following its end), the queued prompts,
+/// and the composer at the bottom: chips, slash hints, the field, + to add
+/// context and ↑ to send (■ to stop) inside its box; the model, the mode
+/// and the context used under it.
+fn chat_widgets(
+    tree: &mut WidgetTree,
+    clicks: &Rc<RefCell<Vec<ChatClick>>>,
+    project: &str,
+    agent: &AgentContribution,
+) -> ChatWidgets {
     let container = tree.add(Panel::new(fill(FlexDirection::Column)).background(theme::BG));
     let pad = |v: f32| LengthPercentage::length(v);
+    let side = |v: f32| LengthPercentageAuto::length(v);
+    // The header.
+    let header = tree.add_child(
+        container,
+        Panel::new(Style {
+            flex_shrink: 0.0,
+            size: oxide_ui::kit::taffy::Size {
+                width: Dimension::percent(1.0),
+                height: Dimension::length(36.0),
+            },
+            padding: oxide_ui::kit::taffy::Rect {
+                left: pad(16.0),
+                right: pad(10.0),
+                top: pad(0.0),
+                bottom: pad(0.0),
+            },
+            ..row_style(10.0)
+        }),
+    );
+    tree.add_child(
+        header,
+        Label::new(project.to_string()).color(theme::UI_TEXT),
+    );
+    let branch_row = tree.add_child(header, Panel::new(row_style(4.0)));
+    tree.add_child(branch_row, IconView(oxide_ui::icons::vcs_branch().clone()));
+    let branch_label = tree.add_child(branch_row, Label::new("").color(theme::UI_TEXT));
+    tree.set_hidden(branch_row, true);
+    tree.add_child(header, Panel::new(spacer()));
+    let rc = clicks.clone();
+    let review = tree.add_child(
+        header,
+        FlatButton::new(
+            Some(oxide_ui::icons::vcs_diff().clone()),
+            vec![("Review Code".into(), theme::UI_TEXT)],
+            move || rc.borrow_mut().push(ChatClick::ReviewAll),
+        ),
+    );
+    let mc = clicks.clone();
+    let changes_menu = tree.add_child(
+        header,
+        FlatButton::new(
+            Some(oxide_ui::icons::chevron_down().clone()),
+            Vec::new(),
+            move || mc.borrow_mut().push(ChatClick::ChangesMenu),
+        )
+        .titled("Changes"),
+    );
+    tree.set_hidden(review, true);
+    tree.set_hidden(changes_menu, true);
+    // The transcript.
     let scroll = tree.add_child(container, ScrollView::new().follows_end());
     let doc_style = Style {
         flex_direction: FlexDirection::Column,
         padding: oxide_ui::kit::taffy::Rect {
-            left: pad(24.0),
-            right: pad(24.0),
-            top: pad(16.0),
+            left: pad(30.0),
+            right: pad(30.0),
+            top: pad(8.0),
             bottom: pad(16.0),
         },
         gap: oxide_ui::kit::taffy::Size {
@@ -2120,33 +2360,52 @@ fn chat_widgets(tree: &mut WidgetTree, clicks: &Rc<RefCell<Vec<ChatClick>>>) -> 
     };
     let doc = tree.add_child(scroll, Panel::new(doc_style));
     let _ = scroll_view;
-    let side = |v: f32| LengthPercentageAuto::length(v);
-    let strip = |top: f32| Style {
-        flex_shrink: 0.0,
-        margin: oxide_ui::kit::taffy::Rect {
-            left: side(16.0),
-            right: side(16.0),
-            top: side(0.0),
-            bottom: side(top),
-        },
-        ..row_style(6.0)
+    let space = |tree: &mut WidgetTree| {
+        tree.add_child(
+            container,
+            Panel::new(Style {
+                flex_grow: 1.0,
+                ..Default::default()
+            }),
+        )
     };
-    // "2 files changed +14 −3"  Review  Undo All (Air's Review Code).
-    let changes_bar = tree.add_child(container, Panel::new(strip(8.0)));
-    let changes_label = tree.add_child(changes_bar, Label::new("").color(theme::UI_TEXT));
-    tree.add_child(changes_bar, Panel::new(spacer()));
-    let (rc, uc) = (clicks.clone(), clicks.clone());
-    tree.add_child(
-        changes_bar,
-        Button::new("Review Changes").on_click(move |_| rc.borrow_mut().push(ChatClick::ReviewAll)),
-    );
-    tree.add_child(
-        changes_bar,
-        Button::new("Undo All").on_click(move |_| uc.borrow_mut().push(ChatClick::UndoAll)),
-    );
-    tree.set_hidden(changes_bar, true);
-    let queue_box = tree.add_child(
+    let top_space = space(tree);
+    // The dock: the project (empty), the queue, the composer, its pickers.
+    let dock = tree.add_child(
         container,
+        Panel::new(Style {
+            flex_direction: FlexDirection::Column,
+            flex_shrink: 0.0,
+            align_self: Some(AlignItems::CENTER),
+            size: oxide_ui::kit::taffy::Size {
+                width: Dimension::percent(1.0),
+                height: Dimension::auto(),
+            },
+            max_size: oxide_ui::kit::taffy::Size {
+                width: LengthPercentageAuto::length(640.0),
+                height: LengthPercentageAuto::auto(),
+            },
+            padding: oxide_ui::kit::taffy::Rect {
+                left: pad(30.0),
+                right: pad(30.0),
+                top: pad(0.0),
+                bottom: pad(6.0),
+            },
+            gap: oxide_ui::kit::taffy::Size {
+                width: pad(0.0),
+                height: pad(6.0),
+            },
+            ..Default::default()
+        }),
+    );
+    let context_row = tree.add_child(dock, Panel::new(row_style(4.0)));
+    tree.add_child(context_row, IconView(oxide_ui::icons::folder().clone()));
+    tree.add_child(
+        context_row,
+        Label::new(project.to_string()).color(theme::UI_TEXT),
+    );
+    let queue_box = tree.add_child(
+        dock,
         Panel::new(Style {
             flex_direction: FlexDirection::Column,
             align_items: AlignItems::STRETCH,
@@ -2154,35 +2413,28 @@ fn chat_widgets(tree: &mut WidgetTree, clicks: &Rc<RefCell<Vec<ChatClick>>>) -> 
                 width: pad(0.0),
                 height: pad(4.0),
             },
-            ..strip(8.0)
+            ..Default::default()
         }),
     );
     tree.set_hidden(queue_box, true);
-    // The composer: a field, then the mode and model, the status, Send.
     let composer_box = tree.add_child(
-        container,
+        dock,
         Panel::new(Style {
             flex_direction: FlexDirection::Column,
             flex_shrink: 0.0,
-            margin: oxide_ui::kit::taffy::Rect {
-                left: LengthPercentageAuto::length(16.0),
-                right: LengthPercentageAuto::length(16.0),
-                top: LengthPercentageAuto::length(0.0),
-                bottom: LengthPercentageAuto::length(16.0),
-            },
             padding: oxide_ui::kit::taffy::Rect {
                 left: pad(8.0),
                 right: pad(8.0),
                 top: pad(8.0),
-                bottom: pad(8.0),
+                bottom: pad(6.0),
             },
             gap: oxide_ui::kit::taffy::Size {
                 width: pad(0.0),
-                height: pad(6.0),
+                height: pad(4.0),
             },
             ..Default::default()
         })
-        .background(theme::PANEL)
+        .background(theme::BG)
         .border(1.0, theme::BORDER)
         .rounded(8.0),
     );
@@ -2212,73 +2464,259 @@ fn chat_widgets(tree: &mut WidgetTree, clicks: &Rc<RefCell<Vec<ChatClick>>>) -> 
             flex_shrink: 0.0,
             size: oxide_ui::kit::taffy::Size {
                 width: Dimension::percent(1.0),
-                height: Dimension::length(68.0),
+                height: Dimension::length(60.0),
             },
             ..Default::default()
         }),
     );
     let mut editor = EditorView::new("", None, Box::new(|_| Vec::new()))
-        .plain("Ask the agent… (Enter sends, ⇧Enter for a new line)")
+        .plain("Describe a task, use / for commands")
         .no_scroll_past_end()
         .submit_on_enter();
     editor.set_soft_wrap(true);
     let composer = tree.add_child(field, editor);
-    let row = tree.add_child(
-        composer_box,
-        Panel::new(Style {
-            flex_direction: FlexDirection::Row,
-            align_items: AlignItems::CENTER,
-            gap: oxide_ui::kit::taffy::Size {
-                width: pad(6.0),
-                height: pad(0.0),
-            },
-            ..Default::default()
-        }),
-    );
+    // Inside the box, under the field: + (add context), the status, ↑/■.
+    let inner = tree.add_child(composer_box, Panel::new(row_style(6.0)));
     let ac = clicks.clone();
     let add = tree.add_child(
-        row,
-        Button::new("Add…").on_click(move |_| ac.borrow_mut().push(ChatClick::Attach)),
+        inner,
+        IconBar::new(vec![(
+            oxide_ui::icons::general_add().clone(),
+            "Add Context".into(),
+        )])
+        .on_click(move |_, _| ac.borrow_mut().push(ChatClick::Attach)),
+    );
+    tree.add_child(inner, Panel::new(spacer()));
+    let status = tree.add_child(inner, Label::new("").color(theme::TEXT_MUTED).size(12.0));
+    let sc = clicks.clone();
+    let send = tree.add_child(
+        inner,
+        IconBar::new(vec![(
+            oxide_ui::icons::arrow_up().clone(),
+            "Send (Enter)".into(),
+        )])
+        .on_click(move |_, _| sc.borrow_mut().push(ChatClick::Send)),
+    );
+    let tc = clicks.clone();
+    let stop = tree.add_child(
+        inner,
+        IconBar::new(vec![(oxide_ui::icons::run_stop().clone(), "Stop".into())])
+            .on_click(move |_, _| tc.borrow_mut().push(ChatClick::Stop)),
+    );
+    tree.set_hidden(stop, true);
+    // Under the box: the agent (empty), the model, the mode; the context
+    // used at the right.
+    let below = tree.add_child(
+        dock,
+        Panel::new(Style {
+            margin: oxide_ui::kit::taffy::Rect {
+                left: side(0.0),
+                right: side(0.0),
+                top: side(0.0),
+                bottom: side(0.0),
+            },
+            ..row_style(2.0)
+        }),
+    );
+    let agent_row = tree.add_child(
+        below,
+        Panel::new(Style {
+            padding: oxide_ui::kit::taffy::Rect {
+                left: pad(4.0),
+                right: pad(4.0),
+                top: pad(0.0),
+                bottom: pad(0.0),
+            },
+            ..row_style(4.0)
+        }),
+    );
+    if let Some(icon) = &agent.icon {
+        tree.add_child(agent_row, IconView(icon.clone()));
+    }
+    tree.add_child(
+        agent_row,
+        Label::new(agent.name.clone()).color(theme::UI_TEXT),
     );
     let (mc, oc) = (clicks.clone(), clicks.clone());
-    let mode = tree.add_child(
-        row,
-        PopUpButton::new(Vec::new(), 0)
-            .on_change(move |_, i| mc.borrow_mut().push(ChatClick::Mode(i))),
-    );
-    tree.set_hidden(mode, true);
     let model = tree.add_child(
-        row,
+        below,
         PopUpButton::new(Vec::new(), 0)
+            .flat()
             .on_change(move |_, i| oc.borrow_mut().push(ChatClick::Model(i))),
     );
     tree.set_hidden(model, true);
-    tree.add_child(row, Panel::new(fill(FlexDirection::Row)));
-    let usage_label = tree.add_child(row, Label::new("").color(theme::TEXT_MUTED).size(12.0));
-    let status = tree.add_child(row, Label::new("").color(theme::TEXT_MUTED).size(12.0));
-    let c = clicks.clone();
-    let send = tree.add_child(
-        row,
-        Button::new("Send")
-            .default_button()
-            .on_click(move |_| c.borrow_mut().push(ChatClick::Send)),
+    let mode = tree.add_child(
+        below,
+        PopUpButton::new(Vec::new(), 0)
+            .flat()
+            .on_change(move |_, i| mc.borrow_mut().push(ChatClick::Mode(i))),
     );
+    tree.set_hidden(mode, true);
+    tree.add_child(below, Panel::new(spacer()));
+    let usage_label = tree.add_child(below, Label::new("").color(theme::TEXT_MUTED).size(12.0));
+    let bottom_space = space(tree);
     ChatWidgets {
         container,
         doc,
         composer,
         send,
+        stop,
         mode,
         model,
         status,
         queue_box,
         chips,
         hints,
-        changes_bar,
-        changes_label,
         usage_label,
         add,
+        header,
+        branch_label,
+        review,
+        changes_menu,
+        scroll,
+        spaces: [top_space, bottom_space],
+        context_row,
+        dock,
+        composer_box,
+        agent_row,
     }
+}
+
+/// A flat button (Air's "Review Code +5 −5", New Session, Settings): an
+/// optional icon, then text runs in their colours; tinted when hovered.
+struct FlatButton {
+    pub icon: Option<Icon>,
+    runs: Vec<(String, Color)>,
+    on_click: Box<dyn FnMut()>,
+    /// Its name for accessibility and an icon-only one.
+    title: String,
+    shaped: Option<(f32, Vec<oxide_render::ShapedLine>)>,
+}
+
+const FLAT_H: f32 = 24.0;
+const FLAT_PAD: f32 = 6.0;
+const FLAT_GAP: f32 = 5.0;
+
+impl FlatButton {
+    fn new(icon: Option<Icon>, runs: Vec<(String, Color)>, f: impl FnMut() + 'static) -> Self {
+        let title = runs
+            .iter()
+            .map(|r| r.0.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        Self {
+            icon,
+            runs,
+            on_click: Box::new(f),
+            title,
+            shaped: None,
+        }
+    }
+
+    fn titled(mut self, title: &str) -> Self {
+        self.title = title.to_string();
+        self
+    }
+
+    /// Through `tree.get_mut` (re-measures it).
+    fn set_runs(&mut self, runs: Vec<(String, Color)>) {
+        self.title = runs
+            .iter()
+            .map(|r| r.0.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        self.runs = runs;
+        self.shaped = None;
+    }
+
+    fn lines(
+        &mut self,
+        text: &mut oxide_render::TextSystem,
+        s: f32,
+    ) -> &[oxide_render::ShapedLine] {
+        if self.shaped.as_ref().is_none_or(|(sc, _)| *sc != s) {
+            let style = oxide_ui::kit::widgets::ui_style(theme::UI_FONT_SIZE);
+            let lines = self
+                .runs
+                .iter()
+                .map(|(t, c)| text.shape_line(t, &[], *c, &style, s))
+                .collect();
+            self.shaped = Some((s, lines));
+        }
+        &self.shaped.as_ref().unwrap().1
+    }
+
+    fn width(&mut self, text: &mut oxide_render::TextSystem, s: f32) -> f32 {
+        let icon = if self.icon.is_some() { 16.0 } else { 0.0 };
+        let lines = self.lines(text, s);
+        let texts: f32 = lines.iter().map(|l| l.width / s).sum();
+        let gaps = (lines.len() + usize::from(icon > 0.0)).saturating_sub(1) as f32 * FLAT_GAP;
+        icon + texts + gaps + 2.0 * FLAT_PAD
+    }
+}
+
+impl Widget for FlatButton {
+    fn style(&self) -> Style {
+        Style {
+            flex_shrink: 0.0,
+            ..Default::default()
+        }
+    }
+
+    fn measure(&mut self, cx: &mut MeasureCx, _w: Option<f32>) -> (f32, f32) {
+        let pad = if self.runs.is_empty() { -2.0 } else { 0.0 };
+        (self.width(cx.text, cx.scale) + pad, FLAT_H)
+    }
+
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        let s = cx.scale;
+        if cx.is_hovered() {
+            cx.scene
+                .quad(oxide_render::Quad::fill(b, Color::hex(0x393b40)).rounded(4.0));
+        }
+        let mut x = b.x
+            + if self.runs.is_empty() {
+                (b.w - 16.0) / 2.0
+            } else {
+                FLAT_PAD
+            };
+        if let Some(icon) = &self.icon {
+            cx.text
+                .paint_icon(cx.scene, icon, (x, b.y + (b.h - 16.0) / 2.0), 16.0, 1.0);
+            x += 16.0 + FLAT_GAP;
+        }
+        let lines = self.lines(cx.text, s).to_vec();
+        for l in &lines {
+            let y = ((b.y + (b.h - l.height / s) / 2.0) * s).round() / s;
+            cx.text.paint_line(cx.scene, l, (x, y));
+            x += l.width / s + FLAT_GAP;
+        }
+    }
+
+    fn event(&mut self, cx: &mut oxide_ui::kit::EventCx, event: &oxide_ui::kit::Event) -> bool {
+        use oxide_ui::kit::Event;
+        match event {
+            Event::MouseEntered | Event::MouseExited => {
+                cx.set_needs_display();
+                false
+            }
+            Event::MouseDown { .. } => {
+                (self.on_click)();
+                true
+            }
+            Event::MouseUp { .. } => true,
+            _ => false,
+        }
+    }
+
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::Button);
+        cx.node.set_label(self.title.clone());
+        cx.node.add_action(accesskit::Action::Click);
+    }
+
+    oxide_ui::impl_as_any!();
 }
 
 /// A rounded card in the transcript (a column inside a border).
@@ -2663,7 +3101,12 @@ mod tests {
         assert_eq!(records_from_json(&records_to_json(&r)), r);
         assert_eq!(title_of("\n  Fix the build\nplease"), "Fix the build");
         assert_eq!(title_of(&"x".repeat(80)).chars().count(), 61);
-        assert_eq!(title_of("  "), "New session");
+        assert_eq!(title_of("  "), "New Session");
+        let t = now();
+        assert_eq!(
+            [t, t - 120, t - 7200, t - 3 * 86_400, t - 28 * 86_400].map(ago),
+            ["now", "2m", "2h", "3d", "4w"]
+        );
     }
 
     /// Undo and Review (D-261): a whole file's edit gives back what it
@@ -2782,6 +3225,10 @@ done"#,
                 text: "one".into(),
             },
         );
+        // Empty: no header or transcript; the composer centred (D-262).
+        agents.poll(&mut tree, Some(wake.clone()));
+        assert!(tree.is_hidden(agents.chats[0].header));
+        assert!(!tree.is_hidden(agents.chats[0].spaces[0]));
         // Typed while the session starts: queued, the chip with it.
         type_and_send(&mut agents, &mut tree, "first");
         agents.poll(&mut tree, Some(wake.clone()));
@@ -2810,12 +3257,17 @@ done"#,
         assert!(lines[0].contains("\"first\"") && lines[0].contains("\"type\":\"resource\""));
         assert!(lines[1].contains("\"second\"") && !lines[1].contains("resource"));
         let c = &agents.chats[0];
+        assert!(!tree.is_hidden(c.header) && tree.is_hidden(c.spaces[0]));
+        assert!(
+            !tree.is_hidden(c.send) && tree.is_hidden(c.stop),
+            "↑, not ■, once done"
+        );
         assert_eq!(c.usage, Some((50_000, 200_000)));
         assert_eq!(c.commands.len(), 2);
         // One file: the same edit reported by both turns is kept once.
         assert_eq!(c.changes.len(), 1);
         assert_eq!(c.changes_text, "1 file changed  +2 −1");
-        assert!(!tree.is_hidden(c.changes_bar));
+        assert!(!tree.is_hidden(c.review), "Review Code in the header");
         // Slash hints for what's typed.
         set_composer(&mut tree, agents.chats[0].composer, "/re");
         agents.poll(&mut tree, Some(wake.clone()));

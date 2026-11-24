@@ -3080,6 +3080,21 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Not verified:** Codex, Gemini CLI and OpenCode live (none is installed here, and they need their own sign-ins); slash hints and Delete… with Claude itself (they're covered by the stand-in agent's test); a selection attached through Add… or Add to Agent Chat live (my scripted selection didn't take; the line mapping is unit-tested).
 - **Still not done:** the plan as a live checklist widget (it's a card replaced as it changes); images in prompts; one review for several files (each opens its own diff tab); the Settings page lets you turn agents on and off but not reorder them.
 
+### D-262 · The agents' UI laid out as JetBrains Air's (user)
+- **What (Chris: "align the UI to be closer to the Air UI", with screenshots of its Agent Sessions window, a new session, a session with a transcript, and its Structure window):**
+  - **Agent Sessions** (the tool window, renamed): a New Session split button (the default agent's icon: the last session's agent if it's on, else the first that can start; ▾ lists the agents that are on, greyed with why one can't start, then Configure Agents…). Under it, the project as the tree's root ("proj  Opened as project") with its sessions (agent icon, title, "2m"/"4w"). Settings at the bottom. The agents' status rows and buttons are gone.
+  - **The chat tab:** titled with the session's title (not "Claude Code: …") and the agent's icon; the tab spins while the agent works (`Document::icon`, `Document::working`).
+    - Empty, the composer is centred, at most 640 px wide, with the project above it and the agent, model and mode under it.
+    - With a transcript: a header (the project, the Git branch, and "Review Code +a −r" in green and red with ▾ for Review Code or Undo All Changes) over the transcript, with the composer at the bottom.
+    - The composer box: its border turns the focus colour while the field has focus; + (add context) at its bottom left and ↑ (■ while working) at its bottom right inside it; flat model and mode pickers under it (`PopUpButton::flat`, new in the kit), the context used at the right. Air's account label has no counterpart.
+  - D-261's changes bar under the transcript and the Add…/Send buttons are gone (moved as above).
+- **Kept different:** the field still uses the code font. The editor lays text out on a fixed character grid (caret, clicks and wrapping use one cell width), so a proportional font needs editor work. Air's "Local" (where the agent runs) is left out: agents only run locally here. Air's Structure view of a session (its turns as a tree) isn't done.
+- **Verified:** snapshots in a copy of `axum-service`:
+  - the empty session centred;
+  - a live turn with Claude Code (the header with `main` and "Review Code +1 −0", the transcript, the bottom composer with Opus 5.5 and Auto, 2% of context);
+  - the Agent Sessions window and its ▾ menu.
+- **Tests:** the stand-in agent's session now also checks the empty layout switching over and ↑/■, plus the short times. fmt, clippy, all tests, the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
