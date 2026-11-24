@@ -16,7 +16,9 @@
 //! - The result is an editor: type in it freely. Chunks are found in it
 //!   again after each edit by diffing it against the base, so they stay put
 //!   however it's edited.
-//! - Scrolling any pane scrolls the others so chunks stay level.
+//! - The panes scroll as one (D-314): each chunk as long as its longest
+//!   side, the shorter panes waiting at its end; only the result has a
+//!   scrollbar.
 
 use std::cell::RefCell;
 use std::ops::Range;
@@ -98,6 +100,11 @@ pub struct MergeTab {
     requests: Rc<RefCell<Requests>>,
     /// The panes' scrolls when last synced, and the dividers' inputs then.
     scrolls: (f32, f32, f32),
+    /// The one scroll (D-314): wheel and trackpad scrolling from any pane
+    /// (px), and the position along the aligned layout (rows, at the
+    /// panes' middle).
+    sink: Rc<std::cell::Cell<f32>>,
+    v: f32,
     shown: Option<[f32; 6]>,
     /// Whether the dividers and tints need setting again (a chunk's state
     /// changed).
@@ -159,23 +166,75 @@ fn to_chars(text: &str, base: usize, r: Range<usize>) -> Range<usize> {
     base + text[..r.start].chars().count()..base + text[..r.end].chars().count()
 }
 
-/// Line `x` (fractional) of a pane where `from` are the chunks' lines, in
-/// another pane where they're `to`: unchanged stretches line for line,
-/// a chunk stretched to fit.
-fn map_line(from: &[Range<usize>], to: &[Range<usize>], x: f32) -> f32 {
-    let (mut fa, mut ta) = (0.0f32, 0.0f32);
-    for (f, t) in from.iter().zip(to) {
-        let (fs, fe, ts, te) = (f.start as f32, f.end as f32, t.start as f32, t.end as f32);
-        if x < fs {
-            return ta + (x - fa);
-        }
-        if x < fe {
-            return ts + (x - fs) / (fe - fs) * (te - ts);
-        }
-        fa = fe;
-        ta = te;
+/// A stretch of the aligned layout (D-314): each pane's first row and how
+/// many it has, starting at `v` along it. A chunk is as long as its
+/// longest side; the shorter ones stop at their end.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Seg {
+    v: f32,
+    start: [f32; 3],
+    len: [f32; 3],
+}
+
+impl Seg {
+    fn len(&self) -> f32 {
+        self.len.iter().copied().fold(0.0, f32::max)
     }
-    ta + (x - fa)
+}
+
+/// The aligned layout: the unchanged stretch before each chunk, the chunk
+/// (yours, where it is in the result, theirs), and what's after the last;
+/// `counts` the panes' lines.
+fn segments(chunks: &[Chunk], in_result: &[Range<usize>], counts: [usize; 3]) -> Vec<Seg> {
+    let mut out = Vec::new();
+    let (mut at, mut v) = ([0usize; 3], 0.0f32);
+    let mut push = |from: [usize; 3], to: [usize; 3], v: &mut f32| {
+        let len = [0, 1, 2].map(|i| to[i].saturating_sub(from[i]) as f32);
+        let g = Seg {
+            v: *v,
+            start: from.map(|x| x as f32),
+            len,
+        };
+        *v += g.len();
+        out.push(g);
+    };
+    for (c, r) in chunks.iter().zip(in_result) {
+        let start = [c.ours.start, r.start, c.theirs.start];
+        let end = [c.ours.end, r.end, c.theirs.end];
+        push(at, start, &mut v);
+        push(start, end, &mut v);
+        at = end;
+    }
+    push(at, counts, &mut v);
+    out
+}
+
+/// Each pane's row (fractional) at position `v` along `segs`.
+fn rows_at(segs: &[Seg], v: f32) -> [f32; 3] {
+    let Some(last) = segs.last() else {
+        return [v; 3];
+    };
+    let seg = segs.iter().rev().find(|g| v >= g.v).unwrap_or(&segs[0]);
+    let t = (v - seg.v).max(0.0);
+    if std::ptr::eq(seg, last) && t > seg.len() {
+        let over = t - seg.len();
+        return [0, 1, 2].map(|i| seg.start[i] + seg.len[i] + over);
+    }
+    [0, 1, 2].map(|i| seg.start[i] + t.min(seg.len[i]))
+}
+
+/// The position along `segs` showing row `row` of pane `pane`.
+fn v_of(segs: &[Seg], row: f32, pane: usize) -> f32 {
+    for g in segs {
+        let (start, len) = (g.start[pane], g.len[pane]);
+        if len > 0.0 && row >= start && row < start + len {
+            return g.v + (row - start);
+        }
+    }
+    match segs.last() {
+        Some(g) => g.v + g.len() + (row - g.start[pane] - g.len[pane]).max(0.0),
+        None => row,
+    }
 }
 
 impl MergeTab {
@@ -317,11 +376,18 @@ impl MergeTab {
                 ..Default::default()
             }),
         );
+        // One scroll for the three (D-314): their wheel and trackpad
+        // scrolling goes to the tab; only the result has a scrollbar.
+        let sink: Rc<std::cell::Cell<f32>> = Rc::default();
         let pane = |text: &str, read_only: bool| {
             let mut e = EditorView::new(text, None, highlight());
             e.buffer.set_read_only(read_only);
             e.set_minimap(false);
             e.set_line_backgrounds_in_gutter(true);
+            e.set_scroll_sink(Some(sink.clone()));
+            if read_only {
+                e.set_track(false);
+            }
             e
         };
         let left = tree.add_child(body, pane(&sides.ours, true));
@@ -368,6 +434,8 @@ impl MergeTab {
             version: None,
             requests,
             scrolls: (f32::NAN, f32::NAN, f32::NAN),
+            sink,
+            v: f32::NAN,
             shown: None,
             dirty: true,
             opened: false,
@@ -724,18 +792,31 @@ impl MergeTab {
             scroll(tree, self.center),
             scroll(tree, self.right),
         );
-        let ours: Vec<Range<usize>> = self.chunks.iter().map(|c| c.ours.clone()).collect();
-        let theirs: Vec<Range<usize>> = self.chunks.iter().map(|c| c.theirs.clone()).collect();
-        let res = &self.in_result;
+        // One position along the aligned layout (D-314), as the diff's
+        // (D-300): moved by wheel and trackpad from any pane (the sink),
+        // else taken from a pane moved another way (the result's
+        // scrollbar, keys, going to a change).
+        let counts = [self.left, self.center, self.right].map(|w| {
+            tree.get_mut_quiet::<EditorView>(w)
+                .map_or(0, |e| e.buffer.line_count())
+        });
+        let segs = segments(&self.chunks, &self.in_result, counts);
         let (pl, pc, pr) = self.scrolls;
-        // The result's middle line, from whichever pane moved.
-        let mid = if l != pl && !pl.is_nan() {
-            map_line(&ours, res, l / line_h + half)
-        } else if r != pr && !pr.is_nan() {
-            map_line(&theirs, res, r / line_h + half)
-        } else {
-            c / line_h + half
-        };
+        let dy = self.sink.replace(0.0);
+        if self.v.is_nan() {
+            self.v = v_of(&segs, c / line_h + half, 1);
+        } else if dy != 0.0 {
+            self.v += dy / line_h;
+        } else if c != pc {
+            self.v = v_of(&segs, c / line_h + half, 1);
+        } else if l != pl {
+            self.v = v_of(&segs, l / line_h + half, 0);
+        } else if r != pr {
+            self.v = v_of(&segs, r / line_h + half, 2);
+        }
+        let end = segs.last().map_or(0.0, |g| g.v + g.len());
+        self.v = self.v.clamp(half.min(end), end.max(half));
+        let rows = rows_at(&segs, self.v);
         let to = |tree: &mut WidgetTree, w: WidgetId, line: f32| {
             if let Some(e) = tree.get_mut_quiet::<EditorView>(w) {
                 let before = e.scroll_y;
@@ -746,10 +827,8 @@ impl MergeTab {
                 }
             }
         };
-        if mid.is_finite() && (l != pl || c != pc || r != pr) {
-            to(tree, self.center, mid);
-            to(tree, self.left, map_line(res, &ours, mid));
-            to(tree, self.right, map_line(res, &theirs, mid));
+        for (w, row) in [self.left, self.center, self.right].into_iter().zip(rows) {
+            to(tree, w, row);
         }
         let (l, c, r) = (
             scroll(tree, self.left),
@@ -969,13 +1048,32 @@ mod tests {
         assert!(words(&mut tree, t.left).is_empty() && words(&mut tree, t.center).is_empty());
     }
 
+    /// The aligned layout (D-314): a chunk as long as its longest side,
+    /// the shorter panes waiting at its end; positions and rows round-trip.
     #[test]
-    fn lines_map_between_panes_through_the_chunks() {
-        // A chunk of 1 line on one side and 3 on the other at line 2.
-        let (f, t) = (2..3, 2..5);
-        let (from, to) = (std::slice::from_ref(&f), std::slice::from_ref(&t));
-        assert_eq!(map_line(from, to, 1.0), 1.0);
-        assert_eq!(map_line(from, to, 2.5), 3.5);
-        assert_eq!(map_line(from, to, 4.0), 6.0, "after it, shifted");
+    fn one_scroll_waits_for_the_longer_side() {
+        // Yours changes line 2 (one line); theirs makes it three.
+        let c = Chunk {
+            base: 2..3,
+            ours: 2..3,
+            theirs: 2..5,
+            kind: ChunkKind::Conflict,
+        };
+        let at = 2..3;
+        let segs = segments(
+            std::slice::from_ref(&c),
+            std::slice::from_ref(&at),
+            [10, 10, 12],
+        );
+        assert_eq!(segs.len(), 3);
+        assert_eq!(segs[1].len(), 3.0, "as long as theirs");
+        // Halfway through the chunk's stretch: yours and the result have
+        // stopped at its end; theirs is still in it.
+        assert_eq!(rows_at(&segs, 4.5), [3.0, 3.0, 4.5]);
+        // After it, all go on together, theirs two lines further.
+        assert_eq!(rows_at(&segs, 6.0), [4.0, 4.0, 6.0]);
+        assert_eq!(v_of(&segs, 6.0, 2), 6.0);
+        assert_eq!(v_of(&segs, 4.0, 0), 6.0);
+        assert_eq!(rows_at(&segs, 1.0), [1.0; 3]);
     }
 }
