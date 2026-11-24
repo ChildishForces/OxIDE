@@ -55,6 +55,10 @@ const SELECTION_UNFOCUSED: oxide_render::Color = oxide_render::Color::hex(0x4345
 /// A folder a dragged row would go into (D-248): IntelliJ's accent.
 const DROP_EDGE: oxide_render::Color = oxide_render::Color::hex(0x3574f0);
 const DROP_FILL: oxide_render::Color = oxide_render::Color::rgba(0.208, 0.455, 0.941, 0.16);
+/// Between detail columns, and from the last one to the view's right
+/// edge (clear of the scrollbar) (D-253).
+const DETAIL_GAP: f32 = 16.0;
+const DETAIL_RIGHT: f32 = 14.0;
 /// How far the mouse moves with the button down before a row drags.
 const DRAG_START: f32 = 4.0;
 
@@ -340,6 +344,12 @@ pub struct TreeView {
     /// A second, small icon after a node's icon (a symbol's visibility,
     /// D-233), by node id.
     node_marks: Vec<Option<oxide_render::Icon>>,
+    /// Text in columns at each row's right end, muted (D-253): a build
+    /// step's time and duration. Each column is as wide as its widest
+    /// text (measured once, then cached), right-aligned; labels stop
+    /// short of them.
+    node_details: Vec<Option<Vec<String>>>,
+    detail_widths: Vec<f32>,
 }
 
 /// Indent guides (D-229): faint, a little above the panel.
@@ -453,6 +463,8 @@ impl TreeView {
             iconless: Vec::new(),
             node_spans: Vec::new(),
             node_marks: Vec::new(),
+            node_details: Vec::new(),
+            detail_widths: Vec::new(),
         };
         view.root_path = shown_path(&view.tree.root);
         view.reset_rows();
@@ -748,6 +760,27 @@ impl TreeView {
     pub fn set_node_marks(&mut self, marks: Vec<Option<oxide_render::Icon>>) {
         self.node_marks = marks;
         self.labels.clear();
+    }
+
+    /// Columns of muted text at the rows' right ends, by node (D-253).
+    pub fn set_node_details(&mut self, details: Vec<Option<Vec<String>>>) {
+        self.node_details = details;
+        self.detail_widths.clear();
+    }
+
+    /// The rows' detail columns, by node.
+    pub fn node_details(&self) -> &[Option<Vec<String>>] {
+        &self.node_details
+    }
+
+    /// Where the detail columns start (window px), if there are any.
+    fn details_left(&self, bounds: Rect) -> Option<f32> {
+        if self.detail_widths.is_empty() {
+            return None;
+        }
+        let total: f32 =
+            self.detail_widths.iter().sum::<f32>() + DETAIL_GAP * self.detail_widths.len() as f32;
+        Some(bounds.x + bounds.w - DETAIL_RIGHT - total + DETAIL_GAP)
     }
 
     fn mark(&self, id: u32) -> Option<&oxide_render::Icon> {
@@ -1467,6 +1500,25 @@ impl Widget for TreeView {
         let focused = cx.is_focused() && cx.is_window_focused();
         self.drawn_focused = focused;
         cx.scene.quad(Quad::fill(bounds, theme::PANEL));
+        // Detail columns' widths (D-253), once per set of details.
+        if self.detail_widths.is_empty() && self.node_details.iter().any(Option::is_some) {
+            let mut widths: Vec<f32> = Vec::new();
+            for cols in self.node_details.iter().flatten() {
+                for (k, text) in cols.iter().enumerate() {
+                    let w = cx
+                        .text
+                        .shape_line(text, &[], theme::TEXT_MUTED, &self.style, s)
+                        .width
+                        / s;
+                    if widths.len() <= k {
+                        widths.resize(k + 1, 0.0);
+                    }
+                    widths[k] = widths[k].max(w);
+                }
+            }
+            self.detail_widths = widths;
+        }
+        let details_left = self.details_left(bounds);
 
         if let Some(search) = &mut self.search {
             // "Search for: <query>", red-tinted when nothing matches.
@@ -1635,9 +1687,36 @@ impl Widget for TreeView {
                     );
                 }
             }
-            cx.text.paint_line(cx.scene, line, (lx, ly));
+            match details_left {
+                // Labels stop short of the details (D-253).
+                Some(dl) => {
+                    cx.scene.push_clip(Rect::new(
+                        bounds.x,
+                        y,
+                        (dl - 8.0 - bounds.x).max(0.0),
+                        row_height(),
+                    ));
+                    cx.text.paint_line(cx.scene, line, (lx, ly));
+                    cx.scene.pop_clip();
+                }
+                None => cx.text.paint_line(cx.scene, line, (lx, ly)),
+            }
             let right = indent + label_x + line.width / s + 8.0;
             self.content_w = self.content_w.max(right);
+            if let (Some(dl), Some(Some(cols))) = (details_left, self.node_details.get(id as usize))
+            {
+                let mut col_x = dl;
+                for (k, text) in cols.iter().enumerate() {
+                    let w = self.detail_widths.get(k).copied().unwrap_or(0.0);
+                    let shaped = cx
+                        .text
+                        .shape_line(text, &[], theme::TEXT_MUTED, &self.style, s);
+                    let tx = ((col_x + w - shaped.width / s) * s).round() / s;
+                    let ty = y + (row_height() - shaped.height / s) / 2.0;
+                    cx.text.paint_line(cx.scene, &shaped, (tx, ty));
+                    col_x += w + DETAIL_GAP;
+                }
+            }
         }
         cx.scene.pop_clip();
         if let Some(line) = self.hairline_rect() {

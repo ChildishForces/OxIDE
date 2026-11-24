@@ -9,9 +9,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Instant;
 
-use oxide_render::SpanStyle;
 use oxide_ui::kit::taffy::{Dimension, FlexDirection, LengthPercentageAuto, Style};
-use oxide_ui::kit::widgets::{Label, Panel, TabBar, TabItem};
+use oxide_ui::kit::widgets::{Axis, IconBar, Label, Panel, Side, SplitOptions, TabBar, TabItem};
 use oxide_ui::kit::{Action, WidgetId, WidgetTree};
 use oxide_ui::theme;
 use oxide_ui::tree::{FileTree, Node, TreeView};
@@ -34,7 +33,25 @@ struct Step {
     title: String,
     state: State,
     ms: Option<f32>,
+    /// When it started, then when it ended (local, D-253).
+    at: String,
 }
+
+/// A view's widgets: its row, the steps' tree, the output, the output's
+/// controls, and their clicks.
+#[derive(Clone)]
+struct ViewWidgets {
+    row: WidgetId,
+    list: WidgetId,
+    editor: WidgetId,
+    clicks: Rc<RefCell<Vec<usize>>>,
+    bar: WidgetId,
+}
+
+/// The output's controls, on the right (D-253), IntelliJ's console's.
+const SOFT_WRAP: usize = 0;
+const SCROLL_TO_END: usize = 1;
+const CLEAR_ALL: usize = 2;
 
 /// A view's last run, and the widgets showing it once built.
 struct ViewRun {
@@ -43,11 +60,13 @@ struct ViewRun {
     steps: Vec<Step>,
     started: Instant,
     state: State,
-    /// When it ended (local `HH:MM`) and how long it took.
+    /// When it started (local date and time).
+    at: String,
+    /// When it ended (local date and time) and how long it took.
     ended: Option<(String, f32)>,
     message: Option<String>,
     doc: Rc<RefCell<ConsoleDoc>>,
-    widgets: Option<(WidgetId, WidgetId, WidgetId)>,
+    widgets: Option<ViewWidgets>,
 }
 
 /// The tool window's own widgets: its tab bar, where views go, and the
@@ -86,13 +105,20 @@ fn duration(ms: f32) -> String {
     }
 }
 
-/// Now, local, as `HH:MM`.
+/// Now, local, as `24/11/2026 00:50:12` (D-253).
 fn clock() -> String {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
-    let local = (now + oxide_ui::local_utc_offset() as i64).rem_euclid(86_400);
-    format!("{:02}:{:02}", local / 3600, local % 3600 / 60)
+    let offset = oxide_ui::local_utc_offset();
+    let secs = (now + offset as i64).rem_euclid(86_400);
+    format!(
+        "{} {:02}:{:02}:{:02}",
+        oxide_git::date_of(now, offset),
+        secs / 3600,
+        secs % 3600 / 60,
+        secs % 60
+    )
 }
 
 impl Build {
@@ -165,6 +191,7 @@ impl Build {
                         title,
                         steps: Vec::new(),
                         started: Instant::now(),
+                        at: clock(),
                         state: State::Running,
                         ended: None,
                         message: None,
@@ -173,8 +200,8 @@ impl Build {
                     };
                     let i = match self.runs.iter().position(|r| r.view == view) {
                         Some(i) => {
-                            if let Some((row, ..)) = self.runs[i].widgets {
-                                tree.remove(row);
+                            if let Some(w) = &self.runs[i].widgets {
+                                tree.remove(w.row);
                             }
                             self.runs[i] = run;
                             i
@@ -200,11 +227,13 @@ impl Build {
                             title,
                             state: State::Running,
                             ms: None,
+                            at: clock(),
                         }),
                         BuildEvent::StepDone { id, ok, ms } => {
                             if let Some(s) = run.steps.iter_mut().find(|s| s.id == id) {
                                 s.state = if ok { State::Ok } else { State::Failed };
                                 s.ms = Some(ms);
+                                s.at = clock();
                             }
                         }
                         BuildEvent::Output { text, kind } => {
@@ -277,23 +306,71 @@ impl Build {
             if self.runs[i].widgets.is_none() {
                 self.runs[i].widgets = Some(view_widgets(tree, deck, &self.runs[i].doc));
             }
-            let (row, list, editor) = self.runs[i].widgets.unwrap();
+            let w = self.runs[i].widgets.clone().unwrap();
             let shown = i == self.selected;
-            if tree.is_hidden(row) == shown {
-                tree.set_hidden(row, !shown);
+            if tree.is_hidden(w.row) == shown {
+                tree.set_hidden(w.row, !shown);
                 tree.set_needs_layout();
             }
-            show_tree(tree, list, &self.runs[i]);
-            crate::run::show_changes(tree, editor, &self.runs[i].doc);
+            show_tree(tree, w.list, &self.runs[i]);
+            let clicks: Vec<usize> = w.clicks.borrow_mut().drain(..).collect();
+            for c in clicks {
+                self.control(tree, i, &w, c);
+            }
+            crate::run::show_changes(tree, w.editor, &self.runs[i].doc);
+        }
+    }
+
+    /// The output's controls (D-253): Soft-Wrap (a toggle), Scroll to
+    /// End, Clear All.
+    fn control(&mut self, tree: &mut WidgetTree, i: usize, w: &ViewWidgets, c: usize) {
+        match c {
+            SOFT_WRAP => {
+                let on = tree
+                    .get_mut_quiet::<oxide_editor::EditorView>(w.editor)
+                    .map(|e| {
+                        let on = !e.soft_wrap();
+                        e.set_soft_wrap(on);
+                        on
+                    })
+                    .unwrap_or(false);
+                let f = tree.frame(w.editor);
+                tree.invalidate(f);
+                tree.set_needs_layout();
+                if let Some(r) = tree
+                    .get_mut_quiet::<IconBar>(w.bar)
+                    .and_then(|b| b.set_on(SOFT_WRAP, on))
+                {
+                    tree.invalidate(r);
+                }
+            }
+            SCROLL_TO_END => crate::run::scroll_to_end(tree, w.editor),
+            CLEAR_ALL => self.runs[i].doc.borrow_mut().clear(),
+            _ => {}
         }
     }
 
     #[cfg(test)]
-    fn rows(&self, tree: &mut WidgetTree) -> Vec<String> {
-        let Some((_, list, _)) = self.runs.get(self.selected).and_then(|r| r.widgets) else {
+    fn details(&self, tree: &mut WidgetTree) -> Vec<Vec<String>> {
+        let Some(w) = self.runs.get(self.selected).and_then(|r| r.widgets.clone()) else {
             return Vec::new();
         };
-        let v = tree.get_mut_quiet::<TreeView>(list).unwrap();
+        let v = tree.get_mut_quiet::<TreeView>(w.list).unwrap();
+        (0..v.row_count())
+            .map(|r| {
+                v.node_details()[v.node_at(r) as usize]
+                    .clone()
+                    .unwrap_or_default()
+            })
+            .collect()
+    }
+
+    #[cfg(test)]
+    fn rows(&self, tree: &mut WidgetTree) -> Vec<String> {
+        let Some(w) = self.runs.get(self.selected).and_then(|r| r.widgets.clone()) else {
+            return Vec::new();
+        };
+        let v = tree.get_mut_quiet::<TreeView>(w.list).unwrap();
         (0..v.row_count())
             .map(|r| v.tree.nodes[v.node_at(r) as usize].name.to_string())
             .collect()
@@ -333,26 +410,16 @@ fn hairline(tree: &mut WidgetTree, parent: WidgetId, vertical: bool) {
     );
 }
 
-/// A view: the steps' tree, a hairline, the output. Returns (its row,
-/// the tree, the output's editor).
+/// A view: the steps' tree and the output side by side, the divider
+/// between them dragged to resize (D-253); the output's controls in a
+/// strip down its right, as IntelliJ's console's.
 fn view_widgets(
     tree: &mut WidgetTree,
     deck: WidgetId,
     doc: &Rc<RefCell<ConsoleDoc>>,
-) -> (WidgetId, WidgetId, WidgetId) {
+) -> ViewWidgets {
     let row = tree.add_child(deck, Panel::new(fill(FlexDirection::Row)));
-    let left = tree.add_child(
-        row,
-        Panel::new(Style {
-            flex_direction: FlexDirection::Column,
-            flex_shrink: 0.0,
-            size: oxide_ui::kit::taffy::Size {
-                width: Dimension::length(380.0),
-                height: Dimension::auto(),
-            },
-            ..Default::default()
-        }),
-    );
+    let left = tree.add(Panel::new(fill(FlexDirection::Column)));
     // A long row shows in full under the mouse (D-230).
     let mut view = TreeView::new(FileTree {
         root: Default::default(),
@@ -361,11 +428,63 @@ fn view_widgets(
     .expanding();
     view.set_hide_root(true);
     let list = tree.add_child(left, view);
-    hairline(tree, row, true);
-    let right = tree.add_child(row, Panel::new(fill(FlexDirection::Column)));
+    let right = tree.add(Panel::new(fill(FlexDirection::Row)));
     let styles = Rc::new(ConsoleStyles::new(doc.clone(), Default::default()));
-    let editor = crate::run::console_editor(tree, right, styles);
-    (row, list, editor)
+    let output = tree.add_child(right, Panel::new(fill(FlexDirection::Column)));
+    let editor = crate::run::console_editor(tree, output, styles);
+    hairline(tree, right, true);
+    let side = tree.add_child(
+        right,
+        Panel::new(Style {
+            flex_shrink: 0.0,
+            padding: oxide_ui::kit::taffy::Rect {
+                left: oxide_ui::kit::taffy::LengthPercentage::length(2.0),
+                right: oxide_ui::kit::taffy::LengthPercentage::length(2.0),
+                top: oxide_ui::kit::taffy::LengthPercentage::length(2.0),
+                bottom: oxide_ui::kit::taffy::LengthPercentage::length(0.0),
+            },
+            ..Default::default()
+        }),
+    );
+    let clicks: Rc<RefCell<Vec<usize>>> = Rc::default();
+    let c = clicks.clone();
+    let bar = tree.add_child(
+        side,
+        IconBar::new(vec![
+            (oxide_ui::icons::soft_wrap().clone(), "Soft-Wrap".into()),
+            (
+                oxide_ui::icons::general_scroll_down().clone(),
+                "Scroll to End".into(),
+            ),
+            (
+                oxide_ui::icons::general_delete().clone(),
+                "Clear All".into(),
+            ),
+        ])
+        .vertical()
+        .groups(&[2, 1])
+        .on_click(move |_, i| c.borrow_mut().push(i)),
+    );
+    oxide_ui::kit::widgets::split(
+        tree,
+        row,
+        left,
+        right,
+        SplitOptions {
+            min: 160.0,
+            // A hairline, grabbed a little either side (D-236).
+            line: theme::SHELL,
+            grab: 10.0,
+            ..SplitOptions::new(Axis::Horizontal, Side::Leading, 460.0)
+        },
+    );
+    ViewWidgets {
+        row,
+        list,
+        editor,
+        clicks,
+        bar,
+    }
 }
 
 fn root_node(children: Vec<u32>) -> Node {
@@ -378,37 +497,35 @@ fn root_node(children: Vec<u32>) -> Node {
     }
 }
 
-/// The run's rows: "Sync app: finished at 10:22" and its total, then
-/// each step and how long it took, each with its status icon.
+/// The run's rows: "Sync app: finished" (or running, or failed and why),
+/// then each step, each with its status icon; at each row's right end
+/// when it ended (or started, while running) and how long it took
+/// (D-253).
 fn show_tree(tree: &mut WidgetTree, list: WidgetId, run: &ViewRun) {
     let mut nodes = vec![root_node(vec![1])];
     let headline = match (&run.ended, run.state) {
-        (Some((at, _)), State::Ok) => format!("{}: finished at {at}", run.title),
-        (Some((at, _)), _) => match &run.message {
-            Some(m) => format!("{}: failed at {at}: {m}", run.title),
-            None => format!("{}: failed at {at}", run.title),
+        (Some(_), State::Ok) => format!("{}: finished", run.title),
+        (Some(_), _) => match &run.message {
+            Some(m) => format!("{}: failed: {m}", run.title),
+            None => format!("{}: failed", run.title),
         },
         (None, _) => format!("{}: running…", run.title),
     };
-    let total = run.ended.as_ref().map(|(_, ms)| duration(*ms));
-    let mut names = vec![(headline, total, run.state)];
+    let head_details = match &run.ended {
+        Some((at, ms)) => vec![at.clone(), duration(*ms)],
+        None => vec![run.at.clone(), String::new()],
+    };
+    let mut rows = vec![(headline, head_details, run.state)];
     for s in &run.steps {
-        names.push((s.title.clone(), s.ms.map(duration), s.state));
+        let time = s.ms.map(duration).unwrap_or_default();
+        rows.push((s.title.clone(), vec![s.at.clone(), time], s.state));
     }
-    let count = names.len() as u32;
+    let count = rows.len() as u32;
     let mut icons = vec![None];
-    let mut spans = vec![None];
-    for (k, (name, time, state)) in names.into_iter().enumerate() {
-        let (label, muted) = match time {
-            Some(t) => {
-                let label = format!("{name}  {t}");
-                let muted = name.len()..label.len();
-                (label, Some(muted))
-            }
-            None => (name, None),
-        };
+    let mut details = vec![None];
+    for (k, (name, cols, state)) in rows.into_iter().enumerate() {
         nodes.push(Node {
-            name: label.into(),
+            name: name.into(),
             parent: if k == 0 { 0 } else { 1 },
             children: if k == 0 {
                 (2..=count).collect()
@@ -426,15 +543,7 @@ fn show_tree(tree: &mut WidgetTree, list: WidgetId, run: &ViewRun) {
             }
             .clone(),
         ));
-        spans.push(muted.map(|m| {
-            vec![(
-                m,
-                SpanStyle {
-                    color: theme::TEXT_MUTED,
-                    ..SpanStyle::default()
-                },
-            )]
-        }));
+        details.push(Some(cols));
     }
     let Some(v) = tree.get_mut_quiet::<TreeView>(list) else {
         return;
@@ -444,7 +553,8 @@ fn show_tree(tree: &mut WidgetTree, list: WidgetId, run: &ViewRun) {
             .nodes
             .iter()
             .zip(&nodes)
-            .all(|(a, b)| a.name == b.name);
+            .all(|(a, b)| a.name == b.name)
+        && v.node_details() == details.as_slice();
     if same {
         return;
     }
@@ -453,7 +563,7 @@ fn show_tree(tree: &mut WidgetTree, list: WidgetId, run: &ViewRun) {
         nodes,
     });
     v.set_node_icons(icons);
-    v.set_node_spans(spans);
+    v.set_node_details(details);
     v.expand_all();
     let f = tree.frame(list);
     tree.invalidate(f);
@@ -498,6 +608,7 @@ mod tests {
             b.rows(&mut tree),
             ["Sync app: running…", "Getting toolchain version"]
         );
+        assert_eq!(b.details(&mut tree)[1][1], "", "no time yet");
         b.apply(
             &mut tree,
             vec![
@@ -513,8 +624,11 @@ mod tests {
             ],
         );
         let rows = b.rows(&mut tree);
-        assert!(rows[0].starts_with("Sync app: finished at "), "{rows:?}");
-        assert_eq!(rows[1], "Getting toolchain version  20 ms");
+        assert_eq!(rows, ["Sync app: finished", "Getting toolchain version"]);
+        let details = b.details(&mut tree);
+        assert_eq!(details[1][1], "20 ms");
+        // The date and time, `24/11/2026 00:50:12`.
+        assert_eq!(details[0][0].len(), 19, "{details:?}");
         assert_eq!(b.runs[0].doc.borrow().text_from(0), "tool --version\n");
         // Again, failing: it replaces the run.
         let failed = b.apply(
@@ -530,10 +644,7 @@ mod tests {
         assert!(failed);
         assert_eq!(b.runs.len(), 1);
         let head = &b.rows(&mut tree)[0];
-        assert!(
-            head.contains("failed at") && head.contains(": no manifest"),
-            "{head}"
-        );
+        assert_eq!(head, "Sync app: failed: no manifest");
         assert_eq!(duration(2030.0), "2 sec, 30 ms");
     }
 }

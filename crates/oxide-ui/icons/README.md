@@ -45,6 +45,8 @@ filled Rerun and Stop buttons while a configuration runs.
 
 `moreVertical.svg`, `hide.svg` and `locate.svg` (a tool window header's Options ⋮, Hide — and the Project tree's Select Opened File ◎, D-241) are OxIDE's own, in IntelliJ's style.
 
+`softWrap.svg` (lines, one wrapping back with an arrow: a console's Soft-Wrap toggle, D-253) is OxIDE's own, in IntelliJ's style.
+
 `toolWindowBuild.svg` (a hammer, 20×20: the Build tool window's stripe icon, D-252) is OxIDE's own, in IntelliJ's style.
 
 `bookmark.svg` (a ribbon, tinted blue: a line's bookmark in the editor's gutter and the Bookmarks popup, D-251) is OxIDE's own, in IntelliJ's style.

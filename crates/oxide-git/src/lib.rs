@@ -91,6 +91,13 @@ pub fn when(time: i64, offset: i32, now: i64) -> String {
     }
 }
 
+/// The day `time` (seconds since the epoch) falls on in a zone `offset`
+/// seconds from UTC, as `24/11/2026` (the Build window's times, D-253).
+pub fn date_of(time: i64, offset: i32) -> String {
+    let (y, m, d) = civil((time + offset as i64).div_euclid(86_400));
+    format!("{d:02}/{m:02}/{y}")
+}
+
 /// The calendar date of a day number since 1970-01-01 (Howard Hinnant's
 /// `civil_from_days`).
 fn civil(z: i64) -> (i64, u32, u32) {

@@ -87,6 +87,7 @@ icon!(refresh, "refresh.svg");
 icon!(general_add, "generalAdd.svg");
 icon!(bookmark, "bookmark.svg");
 icon!(tool_window_build, "toolWindowBuild.svg");
+icon!(soft_wrap, "softWrap.svg");
 icon!(general_remove, "generalRemove.svg");
 icon!(general_copy, "generalCopy.svg");
 icon!(general_move_up, "generalMoveUp.svg");

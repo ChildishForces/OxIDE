@@ -1156,7 +1156,7 @@ pub(crate) fn show_changes(tree: &mut WidgetTree, editor: WidgetId, doc: &Rc<Ref
 }
 
 /// Scroll a console to its last line.
-fn scroll_to_end(tree: &mut WidgetTree, editor: WidgetId) {
+pub(crate) fn scroll_to_end(tree: &mut WidgetTree, editor: WidgetId) {
     let h = tree.frame(editor).h;
     if let Some(e) = tree.get_mut_quiet::<EditorView>(editor) {
         let bottom = (e.buffer.line_count() as f32 * e.line_height() - h).max(0.0);
