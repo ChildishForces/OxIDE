@@ -3549,6 +3549,12 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - snapshots of a real diff (a temp git copy of the fixture: one line added, one modified with another added, a doc comment added): the toolbar "1 of 3 differences", both stretches folded and level, scrollbar marks, the » in the divider; the view picker; the unified view with "old new" numbers, red then green lines and brighter words; » removing the added line ("2 differences"); F7 twice reaching "3 of 3" with Highlight characters;
   - fmt, clippy, all tests (`--no-fail-fast`, `a_session_in_a_worktree` included), the three verifiers (0 differing pixels).
 
+### D-298 · The shimmer's pace by length; a step's line cut with "…" (user)
+- **What (Chris: "for the shimmer text, the 2s is very small for long text. Let's make it based on length, but also can we truncate the line in the `> Thing that is happening` text if it's cut off by the bounds of the interface?"):**
+  - **Pace:** the shimmer's band crossed any line in 2 s (OpenIDEA's), so on a long line it raced. Now it travels at a steady 100 px a second (`shimmer::SPEED`; the band's whole path, the line plus a band's width each side), never under 2 s: a short line looks as before, a 300 px one takes about 4 s, a 900 px one about 11 s.
+  - **Cut lines:** a step's line (`FoldLine`: the chevron, its parts, a badge, the time at the right) clipped its text at the right edge mid-letter. Now each part gets the room left. One that doesn't fit is cut with "…" to it (`ShimmerText::paint_within`, shimmering as before: the cut text is shaped once per brightness level, for that width), and nothing after it is drawn; an exit-code badge is drawn only if it fits whole.
+- **Verified:** tests (the period grows with the line at the same pace, the band at the middle halfway through its own sweep; in a 260 px line, the first part whole and the long one cut); a snapshot of a running command's very long title cut with "…" before the chat's edge, the band crossing it; fmt, clippy, all tests (`--no-fail-fast`; `a_session_in_a_worktree` failed as before, D-277), the three verifiers (0 differing pixels).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

@@ -18,8 +18,17 @@ use super::basic::ui_style;
 use crate::kit::{AccessCx, DrawCx, MeasureCx, Widget};
 use crate::theme;
 
-/// One sweep, start to end (OpenIDEA's 2 s).
+/// The shortest sweep, start to end (OpenIDEA's 2 s, for a short line).
 pub const PERIOD: f32 = 2.0;
+/// How fast the band travels (logical px a second): a long line's sweep
+/// takes longer than a short one's, at the same pace (D-298).
+pub const SPEED: f32 = 100.0;
+
+/// How long a sweep across a line `w` wide takes: the band's whole travel
+/// at [`SPEED`], at least [`PERIOD`].
+pub fn period(w: f32) -> f32 {
+    ((w + 2.0 * half_width(w)) / SPEED).max(PERIOD)
+}
 /// Strips the band is drawn in, each side of its centre.
 const STRIPS: usize = 6;
 /// Between frames while it shimmers.
@@ -39,7 +48,7 @@ pub fn half_width(w: f32) -> f32 {
 /// enters from the left and leaves at the right, then starts again.
 pub fn band_center(t: f32, w: f32) -> f32 {
     let half = half_width(w);
-    let p = (t / PERIOD).fract();
+    let p = (t / period(w)).fract();
     -half + p * (w + 2.0 * half)
 }
 
@@ -67,6 +76,10 @@ pub struct ShimmerText {
     style: TextStyle,
     /// The base line, then one a brightness level, for a scale.
     shaped: Option<(f32, ShapedLine, Vec<ShapedLine>)>,
+    /// The same cut with "…" to a width, for (width, scale) (D-298).
+    fit: Option<(f32, f32, ShapedLine, Vec<ShapedLine>)>,
+    /// The last paint was cut to fit.
+    was_cut: bool,
 }
 
 impl ShimmerText {
@@ -77,7 +90,14 @@ impl ShimmerText {
             glow,
             style,
             shaped: None,
+            fit: None,
+            was_cut: false,
         }
+    }
+
+    /// Whether it was cut with "…" the last time it was painted.
+    pub fn was_cut(&self) -> bool {
+        self.was_cut
     }
 
     pub fn text(&self) -> &str {
@@ -92,6 +112,7 @@ impl ShimmerText {
         }
         self.text = text;
         self.shaped = None;
+        self.fit = None;
         true
     }
 
@@ -118,9 +139,36 @@ impl ShimmerText {
     /// Paint it with its top-left at `at`; shimmering if `t` (seconds since
     /// it started) is given, else still in its base colour.
     pub fn paint(&mut self, cx: &mut DrawCx, at: (f32, f32), t: Option<f32>) {
+        self.paint_within(cx, at, t, f32::INFINITY);
+    }
+
+    /// [`paint`](Self::paint) in at most `max_w` (logical px): cut with
+    /// "…" to fit when it's wider (D-298), shimmering just the same.
+    pub fn paint_within(&mut self, cx: &mut DrawCx, at: (f32, f32), t: Option<f32>, max_w: f32) {
         let s = cx.scale;
         self.shape(cx.text, s);
-        let (_, base, levels) = self.shaped.as_ref().unwrap();
+        let whole = self.shaped.as_ref().unwrap().1.width / s;
+        let cut = whole > max_w + 0.5;
+        self.was_cut = cut;
+        if cut && self.fit.as_ref().is_none_or(|f| f.0 != max_w || f.1 != s) {
+            let mut lines = (0..=STRIPS).map(|j| {
+                let color = if j == 0 {
+                    self.color
+                } else {
+                    mix(self.color, self.glow, level(j - 1))
+                };
+                super::popup::elide(cx.text, &self.text, max_w, color, false, &self.style, s)
+            });
+            let base = lines.next().unwrap();
+            self.fit = Some((max_w, s, base, lines.collect()));
+        }
+        let (base, levels) = if cut {
+            let f = self.fit.as_ref().unwrap();
+            (&f.2, &f.3)
+        } else {
+            let f = self.shaped.as_ref().unwrap();
+            (&f.1, &f.2)
+        };
         let (x, y) = (at.0, (at.1 * s).round() / s);
         let Some(t) = t else {
             cx.text.paint_line(cx.scene, base, (x, y));
@@ -238,6 +286,17 @@ mod tests {
 
     /// The band starts off the left edge and ends off the right, then
     /// starts again; it's 0.3 of the text each side.
+    #[test]
+    fn a_long_line_sweeps_at_the_same_pace() {
+        assert_eq!(period(100.0), PERIOD, "a short line: the least");
+        let (short, long) = (period(300.0), period(900.0));
+        assert!(short > PERIOD && long > short);
+        let pace = |w: f32| (w + 2.0 * half_width(w)) / period(w);
+        assert!((pace(300.0) - SPEED).abs() < 0.01 && (pace(900.0) - SPEED).abs() < 0.01);
+        // Halfway through its own sweep, the band is at the middle.
+        assert!((band_center(long / 2.0, 900.0) - 450.0).abs() < 0.5);
+    }
+
     #[test]
     fn the_band_sweeps_across_and_repeats() {
         let half = half_width(100.0);

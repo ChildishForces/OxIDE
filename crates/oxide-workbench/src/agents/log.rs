@@ -807,13 +807,28 @@ impl Widget for FoldLine {
         let t = self.live.map(|t| t.elapsed().as_secs_f32());
         cx.scene
             .push_clip(Rect::new(b.x, b.y, (right - b.x).max(0.0), b.h));
+        // Each part in the room left; one that doesn't fit is cut with "…"
+        // and ends the line (D-298).
+        let mut cut = false;
         for p in &mut self.parts {
             let (w, h) = p.text.size(cx.text, s);
+            let room = right - x;
+            if room < 12.0 {
+                cut = true;
+                break;
+            }
             p.text
-                .paint(cx, (x, mid(h)), if p.shimmers { t } else { None });
+                .paint_within(cx, (x, mid(h)), if p.shimmers { t } else { None }, room);
+            if w > room {
+                cut = true;
+                break;
+            }
             x += w + 8.0;
         }
-        if let Some((text, ok)) = &mut self.badge {
+        if let Some((text, ok)) = &mut self.badge
+            && !cut
+            && text.size(cx.text, s).0 + 8.0 <= right - x
+        {
             let (w, h) = text.size(cx.text, s);
             let tint = if *ok { ADDED } else { REMOVED };
             let pill = Rect::new(x, mid(h + 2.0), w + 8.0, h + 2.0);
@@ -2261,6 +2276,40 @@ mod tests {
         assert_eq!(working_label(&e), "Running a command…");
         e[1] = tool("execute", "completed");
         assert_eq!(working_label(&e), "Thinking…");
+    }
+
+    /// A step's line too narrow for its text cuts the part that doesn't
+    /// fit with "…" and draws nothing after it (D-298).
+    #[test]
+    fn a_long_line_is_cut_where_it_ends() {
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Panel::new(Style::default()));
+        tree.set_root(root);
+        let row = tree.add_child(
+            root,
+            Panel::new(Style {
+                size: oxide_ui::kit::taffy::Size {
+                    width: Dimension::length(260.0),
+                    height: Dimension::length(24.0),
+                },
+                ..Default::default()
+            }),
+        );
+        let long = "Running make test --keep-going --jobs 8 --output-sync in the background";
+        let line = tree.add_child(
+            row,
+            FoldLine::new(Some(false), || {})
+                .part("Ran 2 commands", MUTED, false)
+                .part(long, SUBTLE, true)
+                .badge("exit 0", true),
+        );
+        let mut ts = oxide_render::TextSystem::new();
+        tree.layout((800.0, 200.0), 2.0, &mut ts);
+        let mut scene = oxide_render::Scene::new(2.0);
+        tree.paint(&mut scene, &mut ts);
+        let l = tree.get_mut_quiet::<FoldLine>(line).unwrap();
+        assert!(!l.parts[0].text.was_cut(), "the first fits");
+        assert!(l.parts[1].text.was_cut(), "the long one is cut");
     }
 
     /// A long log shows its last 40 rows and a line for the rest; more
