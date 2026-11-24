@@ -1208,6 +1208,54 @@ mod verify {
                     t.scroll((ef.x + 200.0, ef.y + 200.0), 0.0, -20.0, true);
                 }),
             ),
+            // Editing essentials (D-251): lines moving, case, a bookmark
+            // and lines joining, each a small step.
+            (
+                "essentials: move line down",
+                Box::new(|t: &mut WidgetTree| {
+                    t.perform_action(&oxide_ui::kit::actions::MOVE_LINE_DOWN);
+                }),
+            ),
+            (
+                "essentials: move line up",
+                Box::new(|t: &mut WidgetTree| {
+                    t.perform_action(&oxide_ui::kit::actions::MOVE_LINE_UP);
+                }),
+            ),
+            (
+                "essentials: toggle case",
+                Box::new(|t: &mut WidgetTree| {
+                    t.perform_action(&oxide_ui::kit::actions::TOGGLE_CASE);
+                }),
+            ),
+            (
+                "essentials: bookmark a line",
+                Box::new(move |t: &mut WidgetTree| {
+                    let e = t.get_mut_quiet::<EditorView>(editor).unwrap();
+                    let line = e.buffer.char_to_line_col(e.buffer.caret()).0;
+                    for r in e.set_bookmarks(vec![line]) {
+                        t.invalidate(r);
+                    }
+                }),
+            ),
+            (
+                "essentials: the bookmark moves with its line",
+                Box::new(|t: &mut WidgetTree| {
+                    t.perform_action(&oxide_ui::kit::actions::MOVE_LINE_DOWN);
+                }),
+            ),
+            (
+                "essentials: join lines",
+                Box::new(|t: &mut WidgetTree| {
+                    t.perform_action(&oxide_ui::kit::actions::JOIN_LINES);
+                }),
+            ),
+            (
+                "essentials: undo the join",
+                Box::new(|t: &mut WidgetTree| {
+                    t.perform_action(&oxide_ui::kit::actions::UNDO);
+                }),
+            ),
             (
                 "newline (lines shift)",
                 Box::new(|t: &mut WidgetTree| {

@@ -686,6 +686,143 @@ pub(crate) fn symbol_children(
     out
 }
 
+/// The ranges (bytes) Extend Selection steps through around `range`
+/// (D-251), smallest first, each holding the one before: from the
+/// smallest node holding `range` outwards, and inside a node that opens
+/// and closes with punctuation (brackets, quotes), its contents before it.
+pub fn selection_ranges(tree: &Tree, range: Range<usize>) -> Vec<Range<usize>> {
+    let Some(mut node) = tree
+        .root_node()
+        .descendant_for_byte_range(range.start, range.end)
+    else {
+        return Vec::new();
+    };
+    let mut out: Vec<Range<usize>> = Vec::new();
+    let mut push = |r: Range<usize>| {
+        let fits = r.start <= range.start && r.end >= range.end;
+        let grows = out
+            .last()
+            .is_none_or(|l| r.start <= l.start && r.end >= l.end && r != *l);
+        if fits && grows {
+            out.push(r);
+        }
+    };
+    loop {
+        let n = node.child_count();
+        if n >= 2
+            && let (Some(first), Some(last)) = (node.child(0), node.child(n - 1))
+            && !first.is_named()
+            && !last.is_named()
+            && first.end_byte() < last.start_byte()
+        {
+            push(first.end_byte()..last.start_byte());
+        }
+        push(node.byte_range());
+        match node.parent() {
+            Some(p) => node = p,
+            None => break,
+        }
+    }
+    out
+}
+
+/// Whether `n` belongs with the node after it when that moves (D-251): a
+/// comment, or an attribute, decorator or annotation above an item.
+fn attaches(n: &Node) -> bool {
+    n.is_extra()
+        || ["attribute", "decorator", "annotation"]
+            .iter()
+            .any(|k| n.kind().contains(k))
+}
+
+/// The last row a node's text is on (not a row it merely ends at the
+/// start of).
+fn last_row(n: &Node) -> usize {
+    let end = n.end_position();
+    if end.column == 0 && end.row > n.start_position().row {
+        end.row - 1
+    } else {
+        end.row
+    }
+}
+
+/// For Move Statement (D-251): the lines of the statement on `line` (the
+/// smallest node around it that has lines of its own among siblings,
+/// with the comments and attributes right above it) and of its sibling
+/// before or after (`down`) it, as (upper, lower). `None` without such a
+/// statement or sibling.
+pub fn statement_swap(
+    tree: &Tree,
+    rope: &Rope,
+    line: usize,
+    down: bool,
+) -> Option<(
+    std::ops::RangeInclusive<usize>,
+    std::ops::RangeInclusive<usize>,
+)> {
+    if line >= rope.len_lines() {
+        return None;
+    }
+    let text = rope.line(line).to_string();
+    let indent = text.len() - text.trim_start().len();
+    if text.trim().is_empty() {
+        return None;
+    }
+    let at = rope.line_to_byte(line) + indent;
+    let mut node = tree.root_node().descendant_for_byte_range(at, at)?;
+    // Its own lines: nothing before it on its first line, siblings on
+    // other lines.
+    let own_lines = |n: &Node| {
+        let start = n.start_position();
+        let first = rope.line(start.row).to_string();
+        let before = first.get(..start.column).unwrap_or("");
+        let has_sibling = n.prev_named_sibling().is_some() || n.next_named_sibling().is_some();
+        before.trim().is_empty()
+            && has_sibling
+            && n.prev_named_sibling()
+                .is_none_or(|p| last_row(&p) < start.row)
+            && n.next_named_sibling()
+                .is_none_or(|q| q.start_position().row > last_row(n))
+    };
+    while !own_lines(&node) {
+        node = node.parent()?;
+        node.parent()?;
+    }
+    // Its unit: it and what's attached above it.
+    let mut first = node;
+    while let Some(p) = first.prev_named_sibling()
+        && attaches(&p)
+        && last_row(&p) + 1 == first.start_position().row
+    {
+        first = p;
+    }
+    let unit = first.start_position().row..=last_row(&node);
+    if down {
+        // The next statement, with its own attachments.
+        let start = node.next_named_sibling()?;
+        let mut end = start;
+        while attaches(&end)
+            && let Some(q) = end.next_named_sibling()
+            && q.start_position().row == last_row(&end) + 1
+        {
+            end = q;
+        }
+        let other = start.start_position().row..=last_row(&end);
+        (other.start() > unit.end()).then_some((unit, other))
+    } else {
+        let end = first.prev_named_sibling()?;
+        let mut start = end;
+        while let Some(p) = start.prev_named_sibling()
+            && attaches(&p)
+            && last_row(&p) + 1 == start.start_position().row
+        {
+            start = p;
+        }
+        let other = start.start_position().row..=last_row(&end);
+        (other.end() < unit.start()).then_some((other, unit))
+    }
+}
+
 impl SyntaxDoc {
     /// See [`symbols_at`].
     pub fn symbols_at(&self, rope: &Rope, at: usize) -> Vec<Symbol> {

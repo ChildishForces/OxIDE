@@ -195,7 +195,9 @@ fn main() {
     );
 
     // Rows drag onto folders (D-248); dropping does nothing here.
-    let mut view = TreeView::new(file_tree).on_drop(|_, _, _| {});
+    let mut view = TreeView::new(file_tree)
+        .on_drop(|_, _, _| {})
+        .multi_select();
     view.bounds = Rect::new(0.0, 0.0, 340.0, 876.0);
     if expand_all {
         view.expand_all();
@@ -429,6 +431,31 @@ mod verify {
                 "drag: dropped on row 3",
                 Box::new(move |t: &mut WidgetTree| {
                     t.mouse_up((pf.x + 120.0, row_y(3.0)), MouseButton::Left);
+                }),
+            ),
+            // Several rows selected (D-251), a row at a time.
+            (
+                "⇧↓ selects a row more",
+                Box::new(|t: &mut WidgetTree| {
+                    t.perform_action(&oxide_ui::kit::actions::MOVE_DOWN_SEL);
+                }),
+            ),
+            (
+                "⇧↓ another",
+                Box::new(|t: &mut WidgetTree| {
+                    t.perform_action(&oxide_ui::kit::actions::MOVE_DOWN_SEL);
+                }),
+            ),
+            (
+                "⇧↑ one less",
+                Box::new(|t: &mut WidgetTree| {
+                    t.perform_action(&oxide_ui::kit::actions::MOVE_UP_SEL);
+                }),
+            ),
+            (
+                "↓ back to one",
+                Box::new(|t: &mut WidgetTree| {
+                    t.perform_action(&oxide_ui::kit::actions::MOVE_DOWN);
                 }),
             ),
             ("expand row 3 (arrow)", click(arrow_x(1.0), row_y(3.0), 1)),

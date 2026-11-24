@@ -84,6 +84,14 @@ pub enum ChangeKind {
     Deleted,
 }
 
+/// A language's comment syntax (D-251), for Comment with Line Comment
+/// (⌘/) and Block Comment (⌥⌘/).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CommentTokens {
+    pub line: Option<String>,
+    pub block: Option<(String, String)>,
+}
+
 /// A breakpoint in the gutter (D-167): drawn over its line number.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BreakpointMark {
@@ -344,6 +352,18 @@ pub struct EditorView {
     /// right click), the line execution stopped on, and values shown at
     /// the end of lines.
     breakpoints: Vec<BreakpointMark>,
+    /// Bookmarked lines (D-251), moved by edits as breakpoints are.
+    bookmarks: Vec<usize>,
+    /// The language's comment syntax (D-251).
+    comments: CommentTokens,
+    /// What Extend/Shrink Selection and Move Statement do next, worked out
+    /// from the syntax tree by the owner (D-251): the selection (chars),
+    /// or the line blocks to swap. Taken when the action comes.
+    pending_selection: Option<Range<usize>>,
+    pending_swap: Option<(
+        std::ops::RangeInclusive<usize>,
+        std::ops::RangeInclusive<usize>,
+    )>,
     gutter_clicks: Vec<(usize, bool)>,
     /// Read-only (`read_only`), plain clicks for the owner, and whether the
     /// press being dragged has moved (D-181).
@@ -1587,6 +1607,10 @@ impl EditorView {
             )),
             line_h: LINE_HEIGHT,
             breakpoints: Vec::new(),
+            bookmarks: Vec::new(),
+            comments: CommentTokens::default(),
+            pending_selection: None,
+            pending_swap: None,
             gutter_clicks: Vec::new(),
             read_only: false,
             scroll_past_end: true,
@@ -1669,6 +1693,7 @@ impl EditorView {
         view.styles = self.styles.clone();
         view.scopes = self.scopes.clone();
         view.diagnostics = self.diagnostics.clone();
+        view.comments = self.comments.clone();
         // The hints as they stand (fresh ones reach every view).
         let len = self.buffer.len_chars();
         let hints: Vec<Inlay> = self
@@ -1977,6 +2002,114 @@ impl EditorView {
         lines.dedup();
         self.breakpoints = marks;
         lines.into_iter().map(|l| self.row_rect(l)).collect()
+    }
+
+    /// Bookmarks to show (D-251), by line. Returns the rows to repaint.
+    pub fn set_bookmarks(&mut self, mut lines: Vec<usize>) -> Vec<Rect> {
+        lines.sort_unstable();
+        lines.dedup();
+        if lines == self.bookmarks {
+            return Vec::new();
+        }
+        let mut changed: Vec<usize> = self
+            .bookmarks
+            .iter()
+            .filter(|l| !lines.contains(l))
+            .chain(lines.iter().filter(|l| !self.bookmarks.contains(l)))
+            .copied()
+            .collect();
+        changed.sort_unstable();
+        changed.dedup();
+        self.bookmarks = lines;
+        changed.into_iter().map(|l| self.row_rect(l)).collect()
+    }
+
+    /// The bookmarks as they are now (moved by edits).
+    pub fn bookmarks(&self) -> &[usize] {
+        &self.bookmarks
+    }
+
+    /// The selection Extend or Shrink Selection makes, done when that
+    /// action comes to the editor (D-251).
+    pub fn prepare_selection(&mut self, range: Range<usize>) {
+        self.pending_selection = Some(range);
+    }
+
+    /// The line blocks Move Statement swaps, done when that action comes
+    /// to the editor (D-251).
+    pub fn prepare_swap(
+        &mut self,
+        upper: std::ops::RangeInclusive<usize>,
+        lower: std::ops::RangeInclusive<usize>,
+    ) {
+        self.pending_swap = Some((upper, lower));
+    }
+
+    /// Bookmarks and breakpoints on two swapped blocks of lines go with
+    /// them (Move Line and Move Statement, D-251); those between shift by
+    /// the difference in the blocks' lengths.
+    fn swap_marks(
+        &mut self,
+        upper: &std::ops::RangeInclusive<usize>,
+        lower: &std::ops::RangeInclusive<usize>,
+    ) {
+        let (u0, u1, l0, l1) = (*upper.start(), *upper.end(), *lower.start(), *lower.end());
+        let map = |l: usize| -> usize {
+            if (u0..=u1).contains(&l) {
+                l + (l1 - u1)
+            } else if (l0..=l1).contains(&l) {
+                l - (l0 - u0)
+            } else if l > u1 && l < l0 {
+                (l as isize + (l1 - l0) as isize - (u1 - u0) as isize) as usize
+            } else {
+                l
+            }
+        };
+        for l in &mut self.bookmarks {
+            *l = map(*l);
+        }
+        self.bookmarks.sort_unstable();
+        for m in &mut self.breakpoints {
+            m.line = map(m.line);
+        }
+    }
+
+    /// The language's comment syntax, for ⌘/ and ⌥⌘/ (D-251).
+    pub fn set_comment_tokens(&mut self, tokens: CommentTokens) {
+        self.comments = tokens;
+    }
+
+    /// Comment with Line Comment (⌘/), or with block comments around the
+    /// lines' text for a language without line comments (D-251).
+    fn comment_lines(&mut self) {
+        if let Some(token) = self.comments.line.clone() {
+            self.buffer.toggle_line_comment(&token);
+        } else if let Some((open, close)) = self.comments.block.clone() {
+            // The caret's line's text (past its indent), or the selection.
+            if self.buffer.sel.is_empty() {
+                let (line, _) = self.buffer.char_to_line_col(self.buffer.caret());
+                let text = self.buffer.line(line);
+                let indent = text.chars().take_while(|c| c.is_whitespace()).count();
+                let start = self.buffer.line_col_to_char(line, indent);
+                let end = self.buffer.line_col_to_char(line, text.chars().count());
+                if start == end {
+                    return;
+                }
+                self.buffer.set_caret(start, false);
+                self.buffer.set_caret(end, true);
+            }
+            self.buffer.toggle_block_comment(&open, &close);
+        }
+    }
+
+    /// Comment with Block Comment (⌥⌘/), or line comments for a language
+    /// without block comments (D-251).
+    fn comment_block(&mut self) {
+        if let Some((open, close)) = self.comments.block.clone() {
+            self.buffer.toggle_block_comment(&open, &close);
+        } else if let Some(token) = self.comments.line.clone() {
+            self.buffer.toggle_line_comment(&token);
+        }
     }
 
     /// The breakpoints as they are now (moved by edits).
@@ -2948,11 +3081,31 @@ impl EditorView {
                     d.line = (d.line as isize + delta).max(0) as usize;
                 }
             }
-            // And breakpoints (D-167), for good.
+            // And breakpoints (D-167) and bookmarks (D-251), for good. The
+            // gutter doesn't move with the text (no blit), so each moved
+            // mark's cell repaints where it was and where it is (D-251).
+            let mut cells: Vec<usize> = Vec::new();
             for m in &mut self.breakpoints {
                 if m.line >= first_shift {
+                    cells.push(m.line);
                     m.line = (m.line as isize + delta).max(0) as usize;
+                    cells.push(m.line);
                 }
+            }
+            for l in &mut self.bookmarks {
+                if *l >= first_shift {
+                    cells.push(*l);
+                    *l = (*l as isize + delta).max(0) as usize;
+                    cells.push(*l);
+                }
+            }
+            self.bookmarks.dedup();
+            cells.sort_unstable();
+            cells.dedup();
+            let g = self.gutter_width();
+            for l in cells {
+                let r = self.row_rect(l);
+                cx.set_needs_display_in(Rect::new(r.x, r.y, g, r.h));
             }
             // So do change markers, until the next diff (D-152).
             for c in &mut self.changes {
@@ -3390,6 +3543,42 @@ impl EditorView {
             self.buffer.redo();
         } else if *a == DUPLICATE_LINE {
             self.buffer.duplicate();
+        } else if *a == COMMENT_LINE {
+            self.comment_lines();
+        } else if *a == COMMENT_BLOCK {
+            self.comment_block();
+        } else if *a == MOVE_LINE_UP || *a == MOVE_LINE_DOWN {
+            // Marks go with their lines (one caret; D-251).
+            let (first, last) = self.buffer.selection_lines();
+            let n = self.buffer.line_count();
+            let blocks = if *a == MOVE_LINE_DOWN {
+                (last + 1 < n).then(|| (first..=last, last + 1..=last + 1))
+            } else {
+                (first > 0).then(|| (first - 1..=first - 1, first..=last))
+            };
+            let version = self.buffer.version();
+            self.buffer.move_lines(*a == MOVE_LINE_DOWN);
+            if let Some((upper, lower)) = blocks
+                && self.buffer.version() != version
+                && !self.buffer.has_extra_carets()
+            {
+                self.swap_marks(&upper, &lower);
+            }
+        } else if (*a == EXTEND_SELECTION || *a == SHRINK_SELECTION)
+            && let Some(r) = self.pending_selection.take()
+        {
+            self.buffer.set_caret(r.start, false);
+            self.buffer.set_caret(r.end, true);
+        } else if (*a == MOVE_STATEMENT_UP || *a == MOVE_STATEMENT_DOWN)
+            && let Some((upper, lower)) = self.pending_swap.take()
+        {
+            self.swap_marks(&upper, &lower);
+            self.buffer.swap_line_blocks(upper, lower);
+        } else if *a == JOIN_LINES {
+            let token = self.comments.line.clone();
+            self.buffer.join_lines(token.as_deref());
+        } else if *a == TOGGLE_CASE {
+            self.buffer.toggle_case();
         } else if *a == SAVE_ALL {
             self.save();
             return true;
@@ -4036,6 +4225,16 @@ impl Widget for EditorView {
                 cx.text.paint_icon(cx.scene, icon, at, 12.0, opacity);
             }
             // A gutter icon (a run marker), after the number.
+            // A bookmark (D-251), where there's no run marker.
+            if sub == 0
+                && self.bookmarks.contains(&line)
+                && !self.markers.iter().any(|(l, _)| *l == line)
+            {
+                let r = self.marker_rect(line);
+                let at = ((r.x * s).round() / s, (r.y * s).round() / s);
+                cx.text
+                    .paint_icon(cx.scene, oxide_ui::icons::bookmark(), at, 14.0, 1.0);
+            }
             if let Some((_, icon)) = self.markers.iter().find(|(l, _)| *l == line) {
                 let icon = icon.clone();
                 let r = self.marker_rect(line);
@@ -5033,6 +5232,10 @@ impl Widget for EditorView {
             PASTE,
             REDO,
             DUPLICATE_LINE,
+            MOVE_LINE_UP,
+            MOVE_LINE_DOWN,
+            JOIN_LINES,
+            TOGGLE_CASE,
             SAVE_ALL,
             ADD_NEXT_OCCURRENCE,
             SELECT_ALL_OCCURRENCES,
@@ -5648,6 +5851,70 @@ mod tests {
         );
         // Flush, or not touching: none.
         assert!(selection_fillets(r, Some((40.0, 60.0)), Some((60.0, 90.0))).is_empty());
+    }
+
+    /// The editor's part of the editing essentials (D-251): ⌘/ with the
+    /// language's line token, or its block tokens around the line without
+    /// one; a prepared selection and swap done when their actions come
+    /// (and not without one); bookmarks moved by edits.
+    #[test]
+    fn editing_essentials_in_the_editor() {
+        use oxide_ui::kit::actions::*;
+        let (mut tree, id) = in_tree("    a = 1\nb = 2\n");
+        fn e(tree: &mut oxide_ui::kit::WidgetTree, id: oxide_ui::kit::WidgetId) -> &mut EditorView {
+            tree.get_mut_quiet::<EditorView>(id).unwrap()
+        }
+        e(&mut tree, id).set_comment_tokens(CommentTokens {
+            line: Some("//".into()),
+            block: Some(("/*".into(), "*/".into())),
+        });
+        tree.perform_action(&COMMENT_LINE);
+        assert_eq!(e(&mut tree, id).buffer.text(), "    // a = 1\nb = 2\n");
+        e(&mut tree, id).set_comment_tokens(CommentTokens {
+            line: None,
+            block: Some(("<!--".into(), "-->".into())),
+        });
+        tree.perform_action(&COMMENT_LINE);
+        assert_eq!(
+            e(&mut tree, id).buffer.text(),
+            "    // a = 1\n<!--b = 2-->\n"
+        );
+        assert!(
+            tree.perform_action(&EXTEND_SELECTION).is_none(),
+            "nothing prepared"
+        );
+        e(&mut tree, id).prepare_selection(0..4);
+        assert!(tree.perform_action(&EXTEND_SELECTION).is_some());
+        assert_eq!(e(&mut tree, id).buffer.selected_range(), 0..4);
+        e(&mut tree, id).prepare_swap(0..=0, 1..=1);
+        tree.perform_action(&MOVE_STATEMENT_DOWN);
+        assert_eq!(
+            e(&mut tree, id).buffer.text(),
+            "<!--b = 2-->\n    // a = 1\n"
+        );
+        let _ = e(&mut tree, id).set_bookmarks(vec![1]);
+        e(&mut tree, id).buffer.set_caret(0, false);
+        tree.perform_action(&INSERT_NEWLINE);
+        assert_eq!(e(&mut tree, id).bookmarks(), [2]);
+    }
+
+    /// Bookmarks go with lines that move (D-251): Move Line down past the
+    /// next line, and a statement swapped with a two-line one.
+    #[test]
+    fn marks_move_with_moved_lines() {
+        use oxide_ui::kit::actions::*;
+        let (mut tree, id) = in_tree("a\nb\nc1\nc2\n");
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        let _ = e.set_bookmarks(vec![0, 3]);
+        tree.perform_action(&MOVE_LINE_DOWN);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(e.buffer.text(), "b\na\nc1\nc2\n");
+        assert_eq!(e.bookmarks(), [1, 3]);
+        e.prepare_swap(1..=1, 2..=3);
+        tree.perform_action(&MOVE_STATEMENT_DOWN);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(e.buffer.text(), "b\nc1\nc2\na\n");
+        assert_eq!(e.bookmarks(), [2, 3], "a's to 3, c2's to 2");
     }
 
     /// A right-click in the text (D-244): the caret moves there, unless

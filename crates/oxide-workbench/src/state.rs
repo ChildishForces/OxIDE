@@ -121,6 +121,10 @@ pub struct Workspace {
     /// Tool windows moved from where they start (D-241): id → side
     /// (`left`, `left_split`, `bottom`, `right`).
     pub anchors: std::collections::BTreeMap<String, String>,
+    /// Files shown lately, most recent first (D-251).
+    pub recent: Vec<PathBuf>,
+    /// Bookmarked lines (D-251), (file, 0-based line).
+    pub bookmarks: Vec<(PathBuf, usize)>,
 }
 
 impl Workspace {
@@ -147,6 +151,11 @@ impl Workspace {
             "folds": self.folds.iter().map(|(p, f)| {
                 (p.to_string_lossy().into_owned(), json!(f))
             }).collect::<serde_json::Map<_, _>>(),
+            "recent": self.recent.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>(),
+            "bookmarks": self.bookmarks.iter().map(|(p, l)| json!({
+                "path": p.to_string_lossy(),
+                "line": l,
+            })).collect::<Vec<_>>(),
         })
     }
 
@@ -197,6 +206,27 @@ impl Workspace {
                 })
                 .unwrap_or_default(),
             debug: v["debug"].clone(),
+            recent: v["recent"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|p| Some(PathBuf::from(p.as_str()?)))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            bookmarks: v["bookmarks"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|b| {
+                            Some((
+                                PathBuf::from(b["path"].as_str()?),
+                                b["line"].as_u64()? as usize,
+                            ))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
             anchors: tw["anchors"]
                 .as_object()
                 .map(|m| {
@@ -285,6 +315,11 @@ mod tests {
             windows: json!({ "find_in_files": [300.0, 200.0, 680.0, 560.0] }),
             folds: [(PathBuf::from("/p/app/src/lib.rs"), vec![(3, 9), (20, 41)])].into(),
             anchors: [("structure".to_string(), "right".to_string())].into(),
+            recent: vec![
+                PathBuf::from("/p/app/src/lib.rs"),
+                PathBuf::from("/p/app/src/main.rs"),
+            ],
+            bookmarks: vec![(PathBuf::from("/p/app/src/main.rs"), 41)],
         };
         let v = ws.to_json(root);
         assert_eq!(Workspace::from_json(&v, root), Some(ws));

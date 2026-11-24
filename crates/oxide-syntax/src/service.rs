@@ -327,6 +327,27 @@ impl DocSyntax {
         }
     }
 
+    /// See [`crate::selection_ranges`].
+    pub fn selection_ranges(&self, range: Range<usize>) -> Vec<Range<usize>> {
+        match &self.tree {
+            Some(t) => crate::selection_ranges(t, range),
+            None => Vec::new(),
+        }
+    }
+
+    /// See [`crate::statement_swap`].
+    pub fn statement_swap(
+        &self,
+        rope: &Rope,
+        line: usize,
+        down: bool,
+    ) -> Option<(
+        std::ops::RangeInclusive<usize>,
+        std::ops::RangeInclusive<usize>,
+    )> {
+        crate::statement_swap(self.tree.as_ref()?, rope, line, down)
+    }
+
     /// The symbols around byte `at` for breadcrumbs (D-143), outermost
     /// first.
     pub fn symbols_at(&self, rope: &Rope, at: usize) -> Vec<crate::Symbol> {

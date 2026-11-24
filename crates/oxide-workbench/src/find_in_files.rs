@@ -789,6 +789,12 @@ impl FindInFiles {
         Some((*e, p.as_path()))
     }
 
+    /// The popup's window, while it's open (its preview lives in that
+    /// window's tree, not the IDE's).
+    pub fn window(&self) -> Option<WinId> {
+        self.ui.as_ref().map(|u| u.window)
+    }
+
     pub fn busy(&self) -> bool {
         self.ui.is_some() || self.job.is_some()
     }

@@ -292,6 +292,14 @@ pub struct TreeView {
     on_drop: Option<DropCallback>,
     /// A row pressed, maybe being dragged.
     drag: Option<Drag>,
+    /// Rows can be selected together (D-251, opt-in): the other selected
+    /// nodes besides `selected`'s, the node ⇧ extends from, and whether a
+    /// plain press on a selected row clears the others on release (unless
+    /// it drags them).
+    multi: bool,
+    extra: Vec<u32>,
+    anchor: Option<u32>,
+    clear_on_up: bool,
     /// An icon per node, before `icon_for` (symbols by kind).
     node_icons: Vec<Option<oxide_render::Icon>>,
     /// Icons by name (Language Profiles add theirs); folders and generic
@@ -366,7 +374,7 @@ pub type OpenNodeCallback = Box<dyn FnMut(&mut EventCx, u32)>;
 /// Called on a right-click with the row's file (absolute) and where
 /// (window px; D-244).
 pub type MenuCallback = Box<dyn FnMut(&mut EventCx, PathBuf, (f32, f32))>;
-pub type DropCallback = Box<dyn FnMut(&mut EventCx, PathBuf, PathBuf)>;
+pub type DropCallback = Box<dyn FnMut(&mut EventCx, Vec<PathBuf>, PathBuf)>;
 
 /// A row pressed (D-248): which node, where; dragging once the mouse has
 /// moved [`DRAG_START`]; the folder it would go into.
@@ -381,6 +389,8 @@ struct Drag {
 #[derive(Clone, PartialEq)]
 struct ViewState {
     selected: usize,
+    /// The other selected rows (D-251).
+    extra_rows: Vec<usize>,
     scroll: f32,
     rows: usize,
     query: Option<String>,
@@ -424,6 +434,10 @@ impl TreeView {
             on_menu: None,
             on_drop: None,
             drag: None,
+            multi: false,
+            extra: Vec::new(),
+            anchor: None,
+            clear_on_up: false,
             node_icons: Vec::new(),
             icon_for: None,
             root_path: String::new(),
@@ -502,16 +516,94 @@ impl TreeView {
         self
     }
 
-    /// Rows can be dragged onto folders (D-248): `f` gets the row's file
-    /// and the folder it was dropped in (a file's own folder when dropped on
+    /// Rows can be dragged onto folders (D-248): `f` gets the rows' files
+    /// (all the selected ones when a selected row is dragged, D-251) and
+    /// the folder they were dropped in (a file's own folder when dropped on
     /// a file). Not the root, not into itself or where it already is.
-    pub fn on_drop(mut self, f: impl FnMut(&mut EventCx, PathBuf, PathBuf) + 'static) -> Self {
+    pub fn on_drop(mut self, f: impl FnMut(&mut EventCx, Vec<PathBuf>, PathBuf) + 'static) -> Self {
         self.on_drop = Some(Box::new(f));
         self
     }
 
-    /// The folder a row dragged from `from` would go into at `pos`, if it
-    /// can go there (D-248).
+    /// Rows can be selected together (D-251): ⌘-click adds or removes one,
+    /// ⇧-click and ⇧↑/⇧↓ select a range.
+    pub fn multi_select(mut self) -> Self {
+        self.multi = true;
+        self
+    }
+
+    /// Whether `node` is selected (the main selection or another).
+    fn is_selected_node(&self, node: u32) -> bool {
+        self.rows.get(self.selected) == Some(&node) || self.extra.contains(&node)
+    }
+
+    /// The selected nodes in row order (the main one among them), leaving
+    /// out any inside another selected folder.
+    pub fn selected_nodes(&self) -> Vec<u32> {
+        let nodes: Vec<u32> = self
+            .rows
+            .iter()
+            .copied()
+            .filter(|&n| self.is_selected_node(n))
+            .collect();
+        let inside = |n: u32| {
+            let mut p = n;
+            while p != 0 {
+                p = self.tree.nodes[p as usize].parent;
+                if nodes.contains(&p) && p != n {
+                    return true;
+                }
+            }
+            false
+        };
+        nodes.iter().copied().filter(|&n| !inside(n)).collect()
+    }
+
+    /// The selected rows' files (see [`Self::selected_nodes`]).
+    pub fn selected_paths(&self) -> Vec<PathBuf> {
+        self.selected_nodes()
+            .into_iter()
+            .map(|n| self.tree.root.join(self.tree.path(n)))
+            .collect()
+    }
+
+    /// Back to one selected row.
+    fn clear_extra(&mut self) {
+        self.extra.clear();
+        self.anchor = None;
+    }
+
+    /// Select from the anchor to `row` (⇧-click, ⇧↑/⇧↓).
+    fn select_range_to(&mut self, row: usize) {
+        let anchor_node = *self.anchor.get_or_insert(self.rows[self.selected]);
+        let from = self
+            .rows
+            .iter()
+            .position(|&n| n == anchor_node)
+            .unwrap_or(self.selected);
+        let (a, b) = (from.min(row), from.max(row));
+        self.select(row);
+        let main = self.rows[self.selected];
+        self.extra = self.rows[a..=b]
+            .iter()
+            .copied()
+            .filter(|&n| n != main)
+            .collect();
+    }
+
+    /// The nodes a drag from `from` carries: the selection if `from` is
+    /// in it (D-251), else just it.
+    fn dragged(&self, from: u32) -> Vec<u32> {
+        if self.extra.is_empty() || !self.is_selected_node(from) {
+            vec![from]
+        } else {
+            self.selected_nodes()
+        }
+    }
+
+    /// The folder rows dragged from `from` would go into at `pos`, if they
+    /// can go there (D-248): not into any of them, and not where all of
+    /// them already are.
     fn drop_target_at(&self, pos: (f32, f32), from: u32) -> Option<u32> {
         let row = self.row_at(pos.0, pos.1)?;
         let node = self.rows[row];
@@ -520,13 +612,17 @@ impl TreeView {
         } else {
             self.tree.nodes[node as usize].parent
         };
-        if dir == self.tree.nodes[from as usize].parent {
+        let moving = self.dragged(from);
+        if moving
+            .iter()
+            .all(|&m| dir == self.tree.nodes[m as usize].parent)
+        {
             return None;
         }
-        // Not into itself or anything inside it.
+        // Not into one of them or anything inside it.
         let mut n = dir;
         loop {
-            if n == from {
+            if moving.contains(&n) {
                 return None;
             }
             if n == 0 {
@@ -731,6 +827,7 @@ impl TreeView {
             .map(|i| old.path(i as u32))
             .collect();
         let selected = old.path(self.selected_node());
+        self.clear_extra();
         // Widths again from the new rows (the caller repaints the view).
         self.content_w = 0.0;
         self.expanded = (0..tree.nodes.len())
@@ -1134,6 +1231,13 @@ impl TreeView {
     fn state(&self, changed_from: Option<usize>) -> ViewState {
         ViewState {
             selected: self.selected,
+            extra_rows: self
+                .rows
+                .iter()
+                .enumerate()
+                .filter(|(_, n)| self.extra.contains(n))
+                .map(|(r, _)| r)
+                .collect(),
             scroll: self.scroll,
             rows: self.rows.len(),
             query: self.search.as_ref().map(|s| s.text.clone()),
@@ -1174,6 +1278,22 @@ impl TreeView {
             self.damage(cx, self.row_rect(before.selected));
             self.damage(cx, self.row_rect(after.selected));
         }
+        // Rows joining or leaving the selection (D-251).
+        if after.extra_rows != before.extra_rows {
+            for &r in before
+                .extra_rows
+                .iter()
+                .filter(|r| !after.extra_rows.contains(r))
+                .chain(
+                    after
+                        .extra_rows
+                        .iter()
+                        .filter(|r| !before.extra_rows.contains(r)),
+                )
+            {
+                self.damage(cx, self.row_rect(r));
+            }
+        }
     }
 
     /// Commands (ADR 0002). With speed search open, Up/Down jump between
@@ -1208,6 +1328,18 @@ impl TreeView {
             }
         }
         let mut changed_from = None;
+        if self.multi && (*a == MOVE_DOWN_SEL || *a == MOVE_UP_SEL) {
+            let row = if *a == MOVE_DOWN_SEL {
+                (self.selected + 1).min(last)
+            } else {
+                self.selected.saturating_sub(1)
+            };
+            self.select_range_to(row);
+            return (true, None);
+        }
+        if *a != EXPAND_ALL && *a != COLLAPSE_ALL && *a != INSERT_NEWLINE {
+            self.clear_extra();
+        }
         if *a == MOVE_DOWN {
             self.select((self.selected + 1).min(last));
         } else if *a == MOVE_UP {
@@ -1461,7 +1593,7 @@ impl Widget for TreeView {
             // The selection: as wide as the view, or the whole row when it's
             // wider (scrolled sideways with it; D-239). Under the icons and
             // text, which a layer draws after its quads.
-            if row == self.selected {
+            if row == self.selected || self.extra.contains(&id) {
                 let color = if focused {
                     SELECTION_FOCUSED
                 } else {
@@ -1631,6 +1763,10 @@ impl Widget for TreeView {
                 let Some(row) = self.row_at(pos.0, pos.1) else {
                     return true;
                 };
+                // On the selection, its menu is for all of it (D-251).
+                if !self.is_selected_node(self.rows[row]) {
+                    self.clear_extra();
+                }
                 self.select(row);
                 let path = self.tree.root.join(self.tree.path(self.rows[row]));
                 if let Some(f) = &mut self.on_menu {
@@ -1665,6 +1801,40 @@ impl Widget for TreeView {
                         target: None,
                     });
                 }
+                // Several rows (D-251): ⌘ adds or removes one, ⇧ a range.
+                let m = cx.modifiers();
+                if self.multi && *click_count == 1 && m.super_key() {
+                    let main = self.rows[self.selected];
+                    if self.is_selected_node(node) && !(self.extra.is_empty() && main == node) {
+                        self.extra.retain(|&n| n != node);
+                        if main == node {
+                            // Another selected row becomes the main one.
+                            let next = self.extra.pop().unwrap_or(node);
+                            if let Some(r) = self.rows.iter().position(|&n| n == next) {
+                                self.select(r);
+                            }
+                        }
+                    } else if !self.is_selected_node(node) {
+                        self.extra.push(main);
+                        self.select(row);
+                    }
+                    self.anchor = Some(node);
+                    self.drag = None;
+                    self.invalidate_changes(cx, &before, changed_from);
+                    return true;
+                }
+                if self.multi && *click_count == 1 && m.shift_key() {
+                    self.select_range_to(row);
+                    self.drag = None;
+                    self.invalidate_changes(cx, &before, changed_from);
+                    return true;
+                }
+                if self.is_selected_node(node) && !self.extra.is_empty() {
+                    // Kept for a drag; cleared on release otherwise.
+                    self.clear_on_up = true;
+                } else {
+                    self.clear_extra();
+                }
                 self.select(row);
                 true
             }
@@ -1692,11 +1862,19 @@ impl Widget for TreeView {
                 let d = self.drag.take().unwrap();
                 if let Some(dir) = d.target {
                     self.repaint_node(cx, Some(dir));
-                    let from = self.tree.root.join(self.tree.path(d.node));
+                    let from: Vec<PathBuf> = self
+                        .dragged(d.node)
+                        .into_iter()
+                        .filter(|&n| self.tree.nodes[n as usize].parent != dir)
+                        .map(|n| self.tree.root.join(self.tree.path(n)))
+                        .collect();
                     let to = self.tree.root.join(self.tree.path(dir));
                     if let Some(f) = &mut self.on_drop {
                         f(cx, from, to);
                     }
+                } else if !d.active && std::mem::take(&mut self.clear_on_up) {
+                    // A plain click on a selected row, not dragged: it alone.
+                    self.clear_extra();
                 }
                 true
             }
@@ -2316,8 +2494,8 @@ mod tests {
         assert_eq!(
             *dropped.borrow(),
             [
-                (root.join("f.rs"), root.join("b")),
-                (root.join("f.rs"), root.join("a")),
+                (vec![root.join("f.rs")], root.join("b")),
+                (vec![root.join("f.rs")], root.join("a")),
             ]
         );
         dropped.borrow_mut().clear();
@@ -2325,6 +2503,97 @@ mod tests {
         drag(&mut tree, a, x, 0.0);
         drag(&mut tree, x, a, 0.0);
         assert!(dropped.borrow().is_empty());
+    }
+
+    /// Several rows (D-251): ⌘-click adds and removes, ⇧-click and ⇧↓
+    /// select a range, a plain click on a selected row leaves it alone on
+    /// release but drags them all; a folder's selected children go with it.
+    #[test]
+    fn rows_select_together_and_drag_together() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let dropped = Rc::new(RefCell::new(Vec::new()));
+        let d = dropped.clone();
+        let mut view = sample()
+            .multi_select()
+            .on_drop(move |_, from, to| d.borrow_mut().push((from, to)));
+        let a = view.rows.iter().position(|&n| n == 1).unwrap();
+        view.set_expanded(a, true);
+        // Rows: root, a, a/x.rs, a/y.rs, b, f.rs.
+        let row_of = |v: &TreeView, node: u32| v.rows.iter().position(|&n| n == node).unwrap();
+        let (x, y, b, f) = (
+            row_of(&view, 4),
+            row_of(&view, 5),
+            row_of(&view, 2),
+            row_of(&view, 3),
+        );
+        let mut tree = crate::kit::WidgetTree::new();
+        let id = tree.add(view);
+        tree.set_root(id);
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((300.0, 600.0), 1.0, &mut text);
+        let mut scene = oxide_render::Scene::new(1.0);
+        tree.paint(&mut scene, &mut text);
+        let click =
+            |tree: &mut crate::kit::WidgetTree, row: usize, m: winit::keyboard::ModifiersState| {
+                tree.modifiers = m;
+                // On the label, clear of a folder's chevron.
+                let p = (150.0, tree_row_y(tree, id, row));
+                tree.mouse_down(p, winit::event::MouseButton::Left, 1);
+                tree.mouse_up(p, winit::event::MouseButton::Left);
+                tree.modifiers = winit::keyboard::ModifiersState::empty();
+            };
+        let paths = |tree: &mut crate::kit::WidgetTree| {
+            tree.get_mut_quiet::<TreeView>(id)
+                .unwrap()
+                .selected_paths()
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+        };
+        use winit::keyboard::ModifiersState as M;
+        click(&mut tree, x, M::empty());
+        click(&mut tree, f, M::SUPER);
+        assert_eq!(paths(&mut tree), ["root/a/x.rs", "root/f.rs"]);
+        click(&mut tree, x, M::SUPER);
+        assert_eq!(paths(&mut tree), ["root/f.rs"], "⌘-click again removes");
+        // ⇧ selects from the row last clicked.
+        click(&mut tree, f, M::empty());
+        click(&mut tree, y, M::SHIFT);
+        assert_eq!(paths(&mut tree), ["root/a/y.rs", "root/b", "root/f.rs"]);
+        tree.perform_action(&crate::kit::actions::MOVE_UP_SEL);
+        assert_eq!(
+            paths(&mut tree),
+            ["root/a/x.rs", "root/a/y.rs", "root/b", "root/f.rs"]
+        );
+        // A folder and its child: the child goes with the folder.
+        let a_row = row_of_in(&mut tree, id, 1);
+        click(&mut tree, a_row, M::empty());
+        click(&mut tree, x, M::SUPER);
+        assert_eq!(paths(&mut tree), ["root/a"]);
+        // x.rs and y.rs dragged together onto b.
+        click(&mut tree, x, M::empty());
+        click(&mut tree, y, M::SUPER);
+        let (yy, by) = (tree_row_y(&mut tree, id, y), tree_row_y(&mut tree, id, b));
+        tree.mouse_down((40.0, yy), winit::event::MouseButton::Left, 1);
+        tree.mouse_moved((40.0, by));
+        tree.mouse_up((40.0, by), winit::event::MouseButton::Left);
+        let root = PathBuf::from("root");
+        assert_eq!(
+            *dropped.borrow(),
+            [(
+                vec![root.join("a/x.rs"), root.join("a/y.rs")],
+                root.join("b")
+            )]
+        );
+        // A plain click on a selected row: just it, after release.
+        click(&mut tree, y, M::empty());
+        assert_eq!(paths(&mut tree), ["root/a/y.rs"]);
+    }
+
+    fn row_of_in(tree: &mut crate::kit::WidgetTree, id: crate::kit::WidgetId, node: u32) -> usize {
+        let v = tree.get_mut_quiet::<TreeView>(id).unwrap();
+        v.rows.iter().position(|&n| n == node).unwrap()
     }
 
     /// The vertical centre of `row` in window px.

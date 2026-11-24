@@ -119,6 +119,37 @@ impl History {
         self.revisions.push(r);
     }
 
+    /// Files moved, (from, to) (D-251): the revisions of each file at or
+    /// under `from` are kept for its new path too (in the log as well), so
+    /// its history follows it. The old path's stay.
+    pub fn moved(&mut self, from: &Path, to: &Path) {
+        let copies: Vec<Revision> = self
+            .revisions
+            .iter()
+            .filter_map(|r| {
+                let rest = r.path.strip_prefix(from).ok()?;
+                let path = if rest.as_os_str().is_empty() {
+                    to.to_path_buf()
+                } else {
+                    to.join(rest)
+                };
+                Some(Revision { path, ..r.clone() })
+            })
+            .collect();
+        if let Some(dir) = &self.dir
+            && !copies.is_empty()
+            && let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dir.join("log.jsonl"))
+        {
+            for r in &copies {
+                let _ = writeln!(f, "{}", line(r));
+            }
+        }
+        self.revisions.extend(copies);
+    }
+
     /// `path`'s revisions, newest first.
     pub fn revisions(&self, path: &Path) -> Vec<Revision> {
         self.revisions
@@ -172,6 +203,21 @@ fn line(r: &Revision) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// A moved file's revisions follow it (D-251); the old path's stay.
+    #[test]
+    fn revisions_follow_a_move() {
+        let mut h = History::open(None);
+        h.record(Path::new("/p/src/a.rs"), "one", "Saved");
+        h.record(Path::new("/p/src/a.rs"), "two", "Saved");
+        h.record(Path::new("/p/b.rs"), "b", "Saved");
+        h.moved(Path::new("/p/src"), Path::new("/p/lib"));
+        let moved = h.revisions(Path::new("/p/lib/a.rs"));
+        assert_eq!(moved.len(), 2);
+        assert_eq!(h.text(&moved[0]).as_deref(), Some("two"));
+        assert_eq!(h.revisions(Path::new("/p/src/a.rs")).len(), 2);
+        assert!(h.revisions(Path::new("/p/lib/b.rs")).is_empty());
+    }
+
     use super::*;
 
     #[test]

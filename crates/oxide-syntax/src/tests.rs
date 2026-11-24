@@ -654,3 +654,65 @@ fn doc_comments_by_line_prefix_and_block() {
     // From inside a block: the whole of it.
     assert_eq!(g.doc_blocks_in(&rope, 6..7)[0].0, 4);
 }
+
+/// Extend Selection's steps (D-251): the identifier, then its call's
+/// arguments inside the brackets, the brackets with them, the call, …
+#[test]
+fn selection_ranges_grow_through_brackets_and_nodes() {
+    let src = "fn main() {\n    let x = f(alpha, beta);\n}\n";
+    let rope = Rope::from_str(src);
+    let doc = SyntaxDoc::new(rust(), &Languages::none(), &rope);
+    let at = src.find("alpha").unwrap() + 2;
+    let steps: Vec<&str> = selection_ranges(doc.tree.as_ref().unwrap(), at..at)
+        .into_iter()
+        .map(|r| &src[r])
+        .collect();
+    assert_eq!(steps[0], "alpha");
+    assert_eq!(steps[1], "alpha, beta", "inside the brackets");
+    assert_eq!(steps[2], "(alpha, beta)");
+    assert_eq!(steps[3], "f(alpha, beta)");
+    assert!(steps.contains(&"let x = f(alpha, beta);"));
+    assert_eq!(*steps.last().unwrap(), src);
+    // From a selection: only bigger ones.
+    let r = src.find("alpha, beta").unwrap();
+    let from = selection_ranges(doc.tree.as_ref().unwrap(), r..r + 11);
+    assert_eq!(&src[from[0].clone()], "alpha, beta");
+    assert_eq!(&src[from[1].clone()], "(alpha, beta)");
+}
+
+/// Move Statement's blocks (D-251): a statement and its neighbour, a
+/// multi-line one whole from any of its lines, an item with its
+/// attribute and doc comment, nothing past a block's first statement.
+#[test]
+fn statements_swap_with_their_siblings() {
+    let src = "\
+fn a() {
+    let x = 1;
+    let y = call(
+        2,
+    );
+}
+
+/// Docs.
+#[test]
+fn b() {}
+";
+    let rope = Rope::from_str(src);
+    let doc = SyntaxDoc::new(rust(), &Languages::none(), &rope);
+    let t = doc.tree.as_ref().unwrap();
+    assert_eq!(statement_swap(t, &rope, 1, true), Some((1..=1, 2..=4)));
+    assert_eq!(
+        statement_swap(t, &rope, 3, false),
+        Some((1..=1, 2..=4)),
+        "from inside it"
+    );
+    assert_eq!(
+        statement_swap(t, &rope, 1, false),
+        None,
+        "the block's first"
+    );
+    // The function with the item below it, docs and attribute included.
+    assert_eq!(statement_swap(t, &rope, 0, true), Some((0..=5, 7..=9)));
+    assert_eq!(statement_swap(t, &rope, 9, false), Some((0..=5, 7..=9)));
+    assert_eq!(statement_swap(t, &rope, 6, true), None, "a blank line");
+}

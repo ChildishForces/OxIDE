@@ -1219,6 +1219,13 @@ impl Buffer {
         self.break_group = true;
     }
 
+    /// The word at char `at` (chars; empty off a word): Extend
+    /// Selection's first step (D-251).
+    pub fn word_range(&self, at: usize) -> Range<usize> {
+        let (a, b) = self.word_bounds(at);
+        a..b
+    }
+
     fn word_bounds(&self, at: usize) -> (usize, usize) {
         let (line, col) = self.char_to_line_col(at.min(self.len_chars()));
         let chars: Vec<char> = self.line(line).chars().collect();
@@ -1665,6 +1672,353 @@ impl Buffer {
         self.place(self.line_col_to_char(line, 0), false);
     }
 
+    /// The lines the selection covers (first, last); a selection ending
+    /// at a line's start doesn't take that line.
+    fn sel_lines(&self) -> (usize, usize) {
+        let r = self.sel.range();
+        let rope = self.rope();
+        let first = rope.char_to_line(r.start);
+        let mut last = rope.char_to_line(r.end);
+        if last > first && r.end == rope.line_to_char(last) {
+            last -= 1;
+        }
+        (first, last)
+    }
+
+    /// The lines the primary selection covers, (first, last); one ending
+    /// at a line's start doesn't take that line.
+    pub fn selection_lines(&self) -> (usize, usize) {
+        self.sel_lines()
+    }
+
+    /// From the start of line `first` to the end of line `last`, without
+    /// its line ending.
+    fn lines_span(&self, first: usize, last: usize) -> Range<usize> {
+        self.rope().line_to_char(first)..self.rope().line_to_char(last) + self.line_len(last)
+    }
+
+    /// Whether `line` is the empty line after a final newline (not a line
+    /// to move or join with).
+    fn is_end_line(&self, line: usize) -> bool {
+        line + 1 == self.line_count() && line > 0 && self.line_len(line) == 0
+    }
+
+    /// Replace lines `first..=last` with `lines`, as one step, the
+    /// selection going to `sel` (in the text after).
+    fn replace_lines(&mut self, first: usize, last: usize, lines: &[String], sel: Selection) {
+        let span = self.lines_span(first, last);
+        self.replace(span, &lines.join("\n"), EditKind::Other);
+        let len = self.len_chars();
+        self.sel = Selection {
+            anchor: sel.anchor.min(len),
+            head: sel.head.min(len),
+        };
+    }
+
+    /// Move the selection's lines (or the caret's) up or down past the
+    /// next line, carets with them (IntelliJ's Move Line Up/Down, ⇧⌥↑/↓;
+    /// D-251).
+    pub fn move_lines(&mut self, down: bool) {
+        self.each_caret(|b, _| b.move_lines_one(down));
+    }
+
+    fn move_lines_one(&mut self, down: bool) {
+        self.catch_up();
+        if self.read_only() {
+            return;
+        }
+        let (first, last) = self.sel_lines();
+        let (a, b) = if down {
+            if last + 1 >= self.line_count() || self.is_end_line(last + 1) {
+                return;
+            }
+            (first, last + 1)
+        } else {
+            if first == 0 {
+                return;
+            }
+            (first - 1, last)
+        };
+        let mut lines: Vec<String> = (a..=b).map(|l| self.line(l)).collect();
+        let shift = if down {
+            let next = lines.pop().unwrap();
+            let n = next.chars().count() as isize + 1;
+            lines.insert(0, next);
+            n
+        } else {
+            let prev = lines.remove(0);
+            let n = prev.chars().count() as isize + 1;
+            lines.push(prev);
+            -n
+        };
+        let by = |c: usize| (c as isize + shift).max(0) as usize;
+        let sel = Selection {
+            anchor: by(self.sel.anchor),
+            head: by(self.sel.head),
+        };
+        self.replace_lines(a, b, &lines, sel);
+    }
+
+    /// Swap two blocks of whole lines (inclusive ranges, `upper` before
+    /// `lower`), the lines between staying put; the caret moves with its
+    /// block. One undo step (Move Statement, D-251).
+    pub fn swap_line_blocks(
+        &mut self,
+        upper: std::ops::RangeInclusive<usize>,
+        lower: std::ops::RangeInclusive<usize>,
+    ) {
+        self.catch_up();
+        if self.read_only() || upper.end() >= lower.start() {
+            return;
+        }
+        self.extra.clear();
+        let text = |b: &Self, r: std::ops::RangeInclusive<usize>| {
+            r.map(|l| b.line(l)).collect::<Vec<_>>().join("\n")
+        };
+        let u = text(self, upper.clone());
+        let l = text(self, lower.clone());
+        let gap: Vec<String> = (upper.end() + 1..*lower.start())
+            .map(|g| self.line(g))
+            .collect();
+        let mid = if gap.is_empty() {
+            "\n".to_string()
+        } else {
+            format!("\n{}\n", gap.join("\n"))
+        };
+        let (ul, ml, ll) = (u.chars().count(), mid.chars().count(), l.chars().count());
+        let start = self.rope().line_to_char(*upper.start());
+        let at = |c: usize| -> usize {
+            let rel = c.saturating_sub(start);
+            if c < start || rel > ul + ml + ll {
+                c
+            } else if rel <= ul {
+                start + ll + ml + rel
+            } else if rel >= ul + ml {
+                start + rel - ul - ml
+            } else {
+                start + ll + (rel - ul)
+            }
+        };
+        let sel = Selection {
+            anchor: at(self.sel.anchor),
+            head: at(self.sel.head),
+        };
+        let lines = vec![format!("{l}{mid}{u}")];
+        self.replace_lines(*upper.start(), *lower.end(), &lines, sel);
+    }
+
+    /// Join the selection's lines, or the caret's line with the next
+    /// (IntelliJ's Join Lines, ⌃⇧J; D-251): each next line's indent and
+    /// the line ending become one space (none around brackets and before
+    /// `.`, `,`, `;`), and a next line's `line_comment` prefix goes when
+    /// the line before is a comment too.
+    pub fn join_lines(&mut self, line_comment: Option<&str>) {
+        self.each_caret(|b, _| b.join_lines_one(line_comment));
+    }
+
+    fn join_lines_one(&mut self, line_comment: Option<&str>) {
+        self.catch_up();
+        if self.read_only() {
+            return;
+        }
+        let (first, mut last) = self.sel_lines();
+        if last == first {
+            last = first + 1;
+        }
+        if last >= self.line_count() || self.is_end_line(last) {
+            return;
+        }
+        let mut joined = self.line(first);
+        let mut join_at = None;
+        for l in first + 1..=last {
+            let next = self.line(l);
+            let mut next = next.trim_start();
+            let is_comment = |t: &str| line_comment.is_some_and(|c| t.trim_start().starts_with(c));
+            if is_comment(&joined)
+                && let Some(c) = line_comment
+                && let Some(rest) = next.strip_prefix(c)
+            {
+                next = rest.trim_start();
+            }
+            joined.truncate(joined.trim_end().len());
+            if join_at.is_none() {
+                join_at = Some(joined.chars().count());
+            }
+            let tight = joined.ends_with(['(', '['])
+                || next.starts_with([')', ']', '.', ',', ';'])
+                || next.is_empty()
+                || joined.is_empty();
+            if !tight {
+                joined.push(' ');
+            }
+            joined.push_str(next);
+        }
+        let caret = self.rope().line_to_char(first) + join_at.unwrap_or(0);
+        self.replace_lines(first, last, &[joined], Selection::caret(caret));
+    }
+
+    /// Toggle the selection's case, or the word's at the caret: upper case
+    /// unless it has no lower case letters, then lower (IntelliJ's Toggle
+    /// Case, ⇧⌘U; D-251). The selection stays on the text.
+    pub fn toggle_case(&mut self) {
+        self.each_caret(|b, _| b.toggle_case_one());
+    }
+
+    fn toggle_case_one(&mut self) {
+        self.catch_up();
+        if self.read_only() {
+            return;
+        }
+        let had = !self.sel.is_empty();
+        let r = if had {
+            self.sel.range()
+        } else {
+            let (a, b) = self.word_bounds(self.sel.head);
+            a..b
+        };
+        if r.is_empty() {
+            return;
+        }
+        let text = self.rope().slice(r.clone()).to_string();
+        let new = if text.chars().any(char::is_lowercase) {
+            text.to_uppercase()
+        } else {
+            text.to_lowercase()
+        };
+        if new == text {
+            return;
+        }
+        let caret = self.sel;
+        let n = new.chars().count();
+        self.replace(r.clone(), &new, EditKind::Other);
+        self.sel = if had {
+            if caret.anchor <= caret.head {
+                Selection {
+                    anchor: r.start,
+                    head: r.start + n,
+                }
+            } else {
+                Selection {
+                    anchor: r.start + n,
+                    head: r.start,
+                }
+            }
+        } else {
+            Selection::caret(caret.head.min(r.start + n))
+        };
+    }
+
+    /// Comment the selection's lines (or the caret's) with `token`, or
+    /// uncomment them if every non-blank one is commented (IntelliJ's
+    /// Comment with Line Comment, ⌘/; D-251). The token goes at the
+    /// lines' least indent, followed by a space. Without a selection the
+    /// caret then moves down a line, as IntelliJ's.
+    pub fn toggle_line_comment(&mut self, token: &str) {
+        self.each_caret(|b, _| b.line_comment_one(token));
+    }
+
+    fn line_comment_one(&mut self, token: &str) {
+        self.catch_up();
+        if self.read_only() || token.is_empty() {
+            return;
+        }
+        let (first, last) = self.sel_lines();
+        let lines: Vec<String> = (first..=last).map(|l| self.line(l)).collect();
+        let blank = |l: &String| l.trim().is_empty();
+        let all_blank = lines.iter().all(blank);
+        let counts = |l: &String| !blank(l) || all_blank;
+        let commented = !all_blank
+            && lines
+                .iter()
+                .filter(|l| counts(l))
+                .all(|l| l.trim_start().starts_with(token));
+        let new: Vec<String> = if commented {
+            lines
+                .iter()
+                .map(|l| {
+                    let indent = l.len() - l.trim_start().len();
+                    match l[indent..].strip_prefix(token) {
+                        Some(rest) => {
+                            let rest = rest.strip_prefix(' ').unwrap_or(rest);
+                            format!("{}{rest}", &l[..indent])
+                        }
+                        None => l.clone(),
+                    }
+                })
+                .collect()
+        } else {
+            let indent = lines
+                .iter()
+                .filter(|l| counts(l))
+                .map(|l| l.len() - l.trim_start().len())
+                .min()
+                .unwrap_or(0);
+            lines
+                .iter()
+                .map(|l| {
+                    if !counts(l) {
+                        return l.clone();
+                    }
+                    let at = indent.min(l.len());
+                    format!("{}{token} {}", &l[..at], &l[at..])
+                })
+                .collect()
+        };
+        let had = !self.sel.is_empty();
+        let (line, col) = self.char_to_line_col(self.sel.head);
+        self.replace_lines(first, last, &new, Selection::caret(0));
+        let rope_line = |b: &Self, l: usize| b.rope().line_to_char(l);
+        self.sel = if had {
+            let end = rope_line(self, last) + self.line_len(last);
+            Selection {
+                anchor: rope_line(self, first),
+                head: end,
+            }
+        } else if last + 1 < self.line_count() {
+            let col = col.min(self.line_len(line + 1));
+            Selection::caret(rope_line(self, line + 1) + col)
+        } else {
+            Selection::caret(rope_line(self, line) + col.min(self.line_len(line)))
+        };
+    }
+
+    /// Wrap the selection in `open` and `close`, or unwrap it if it's one
+    /// comment; without a selection, insert both with the caret between
+    /// (IntelliJ's Comment with Block Comment, ⌥⌘/; D-251).
+    pub fn toggle_block_comment(&mut self, open: &str, close: &str) {
+        self.each_caret(|b, _| b.block_comment_one(open, close));
+    }
+
+    fn block_comment_one(&mut self, open: &str, close: &str) {
+        self.catch_up();
+        if self.read_only() {
+            return;
+        }
+        let r = self.sel.range();
+        let (on, cn) = (open.chars().count(), close.chars().count());
+        if r.is_empty() {
+            self.replace(r.clone(), &format!("{open}{close}"), EditKind::Other);
+            self.sel = Selection::caret(r.start + on);
+            return;
+        }
+        let text = self.rope().slice(r.clone()).to_string();
+        let n = text.chars().count();
+        if n >= on + cn && text.starts_with(open) && text.ends_with(close) {
+            let inner = &text[open.len()..text.len() - close.len()];
+            self.replace(r.clone(), inner, EditKind::Other);
+            self.sel = Selection {
+                anchor: r.start,
+                head: r.start + n - on - cn,
+            };
+        } else {
+            self.replace(r.clone(), &format!("{open}{text}{close}"), EditKind::Other);
+            self.sel = Selection {
+                anchor: r.start,
+                head: r.start + n + on + cn,
+            };
+        }
+    }
+
     /// Duplicate the selection, or the caret's line (JetBrains: Cmd+D).
     pub fn duplicate(&mut self) {
         self.each_caret(|b, _| b.duplicate_one());
@@ -1948,6 +2302,119 @@ mod tests {
     }
 
     use super::*;
+
+    /// Move Line Up/Down (D-251): the caret's line, or the selection's,
+    /// past the next; not past the first line or the final newline.
+    #[test]
+    fn lines_move_up_and_down_with_the_caret() {
+        let mut b = buf("a\nbb\nccc\n", 3);
+        b.move_lines(true);
+        assert_eq!(b.text(), "a\nccc\nbb\n");
+        assert_eq!(b.char_to_line_col(b.caret()), (2, 1));
+        b.move_lines(true);
+        assert_eq!(b.text(), "a\nccc\nbb\n", "not past the final newline");
+        b.move_lines(false);
+        b.move_lines(false);
+        assert_eq!(b.text(), "bb\na\nccc\n");
+        b.move_lines(false);
+        assert_eq!(b.text(), "bb\na\nccc\n", "not past the first line");
+        // A selection over two lines moves both, still selected.
+        let mut b = buf("1\n2\n3\n4", 2);
+        b.set_caret(6, true);
+        b.move_lines(true);
+        assert_eq!(b.text(), "1\n4\n2\n3");
+        assert_eq!(b.selected_text(), "2\n3");
+        b.undo();
+        assert_eq!(b.text(), "1\n2\n3\n4", "one undo step");
+    }
+
+    /// Move Statement's swap (D-251): two blocks of lines swap, the gap
+    /// between them stays, the caret goes with its block.
+    #[test]
+    fn line_blocks_swap_around_a_gap() {
+        let mut b = buf("a1\na2\n\nb1\n", 1);
+        b.swap_line_blocks(0..=1, 3..=3);
+        assert_eq!(b.text(), "b1\n\na1\na2\n");
+        assert_eq!(b.char_to_line_col(b.caret()), (2, 1));
+        b.swap_line_blocks(0..=0, 2..=3);
+        assert_eq!(b.text(), "a1\na2\n\nb1\n");
+        assert_eq!(b.char_to_line_col(b.caret()), (0, 1));
+    }
+
+    /// Join Lines (D-251): indent and line ending become one space, none
+    /// before `.` or after `(`; a following line comment's prefix goes.
+    #[test]
+    fn lines_join_with_one_space() {
+        let mut b = buf("let x = a   \n    + b;\n", 0);
+        b.join_lines(Some("//"));
+        assert_eq!(b.text(), "let x = a + b;\n");
+        assert_eq!(b.caret(), 9, "at the join");
+        let mut b = buf("foo(\n    a,\n    b\n).bar\n", 0);
+        b.set_caret(b.len_chars(), true);
+        b.join_lines(None);
+        assert_eq!(b.text(), "foo(a, b).bar\n");
+        let mut b = buf("// one\n// two\n", 0);
+        b.join_lines(Some("//"));
+        assert_eq!(b.text(), "// one two\n");
+        let mut b = buf("last\n", 0);
+        b.join_lines(None);
+        assert_eq!(b.text(), "last\n", "nothing after it to join");
+    }
+
+    /// Toggle Case (D-251): upper unless there's no lower case; the word
+    /// at the caret without a selection.
+    #[test]
+    fn case_toggles_on_the_selection_or_word() {
+        let mut b = buf("let someName = 1;", 6);
+        b.toggle_case();
+        assert_eq!(b.text(), "let SOMENAME = 1;");
+        assert_eq!(b.caret(), 6);
+        b.toggle_case();
+        assert_eq!(b.text(), "let somename = 1;");
+        b.set_caret(0, false);
+        b.set_caret(3, true);
+        b.toggle_case();
+        assert_eq!(b.text(), "LET somename = 1;");
+        assert_eq!(b.selected_text(), "LET");
+    }
+
+    /// Comment with Line Comment (D-251): at the least indent with a
+    /// space, blank lines left; again uncomments; without a selection the
+    /// caret moves down.
+    #[test]
+    fn line_comments_toggle() {
+        let mut b = buf("fn a() {\n    x();\n\n        y();\n}\n", 0);
+        b.set_caret(9, false);
+        let end = b.rope().line_to_char(4);
+        b.set_caret(end, true);
+        b.toggle_line_comment("//");
+        assert_eq!(b.text(), "fn a() {\n    // x();\n\n    //     y();\n}\n");
+        b.toggle_line_comment("//");
+        assert_eq!(b.text(), "fn a() {\n    x();\n\n        y();\n}\n");
+        let mut b = buf("a\nb\n", 1);
+        b.toggle_line_comment("//");
+        assert_eq!(b.text(), "// a\nb\n");
+        assert_eq!(b.char_to_line_col(b.caret()), (1, 1), "down a line");
+        b.set_caret(0, false);
+        b.toggle_line_comment("//");
+        assert_eq!(b.text(), "a\nb\n");
+    }
+
+    /// Comment with Block Comment (D-251).
+    #[test]
+    fn block_comments_toggle() {
+        let mut b = buf("f(x, y)", 2);
+        b.set_caret(3, true);
+        b.toggle_block_comment("/*", "*/");
+        assert_eq!(b.text(), "f(/*x*/, y)");
+        assert_eq!(b.selected_text(), "/*x*/");
+        b.toggle_block_comment("/*", "*/");
+        assert_eq!(b.text(), "f(x, y)");
+        b.set_caret(7, false);
+        b.toggle_block_comment("/*", "*/");
+        assert_eq!(b.text(), "f(x, y)/**/");
+        assert_eq!(b.caret(), 9);
+    }
 
     fn buf(text: &str, caret: usize) -> Buffer {
         let mut b = Buffer::new(text);

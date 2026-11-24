@@ -35,6 +35,7 @@ mod hover;
 mod intentions;
 mod keymap_page;
 pub mod language;
+mod list_popup;
 mod log;
 mod navigation;
 mod params;
@@ -321,11 +322,12 @@ enum CtxAct {
     NewFile(PathBuf),
     NewDir(PathBuf),
     Rename(PathBuf),
-    Delete(PathBuf),
-    /// Cut, Copy, Paste of files in the project tree (D-248): the file,
+    /// Delete, Cut and Copy take the project tree's selected files (D-251).
+    Delete(Vec<PathBuf>),
+    /// Cut, Copy, Paste of files in the project tree (D-248): the files,
     /// and the folder to paste into.
-    CutFile(PathBuf),
-    CopyFile(PathBuf),
+    CutFile(Vec<PathBuf>),
+    CopyFile(Vec<PathBuf>),
     PasteInto(PathBuf),
     CopyAbsolute(PathBuf),
     CopyRelative(PathBuf),
@@ -378,11 +380,16 @@ fn free_name(dir: &Path, name: &str) -> String {
 
 /// A cut or copied file's path on the system clipboard, as IntelliJ's;
 /// not from tests (they'd overwrite the real one).
-fn path_to_clipboard(path: &Path) {
+fn path_to_clipboard(paths: &[PathBuf]) {
+    let text = paths
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
     #[cfg(not(test))]
-    oxide_ui::clipboard::set(&path.display().to_string());
+    oxide_ui::clipboard::set(&text);
     #[cfg(test)]
-    let _ = path;
+    let _ = text;
 }
 
 /// Copy a file, or a folder and everything in it (D-248).
@@ -405,11 +412,14 @@ const MOVE_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
 /// An open context menu: its overlay, the row chosen, what each row does.
 type OpenCtxMenu = (WidgetId, Rc<std::cell::Cell<Option<usize>>>, Vec<CtxAct>);
 /// Delete's confirmation (D-244): its dialog, the button chosen, the file.
-type DeleteConfirm = (WidgetId, Rc<std::cell::Cell<Option<usize>>>, PathBuf);
+type DeleteConfirm = (WidgetId, Rc<std::cell::Cell<Option<usize>>>, Vec<PathBuf>);
 /// Right-clicks in the project tree (D-244): the file and where.
 type MenuQueue = Rc<RefCell<Vec<(PathBuf, (f32, f32))>>>;
+/// Recent Files' or Bookmarks' open popup (D-251), and each row's file
+/// and line.
+type OpenList = (list_popup::ListPopup, Vec<(PathBuf, Option<usize>)>);
 /// Rows dropped on folders in the project tree (D-248): file, folder.
-type DropQueue = Rc<RefCell<Vec<(PathBuf, PathBuf)>>>;
+type DropQueue = Rc<RefCell<Vec<(Vec<PathBuf>, PathBuf)>>>;
 
 /// What a tool window's Options menu does (D-241).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -461,8 +471,8 @@ impl WorkbenchHandle {
 
     /// A file or folder dropped on a folder in the project tree: moved
     /// there (D-248).
-    pub fn project_drop(&self, path: PathBuf, dir: PathBuf) {
-        self.drop_queue.borrow_mut().push((path, dir));
+    pub fn project_drop(&self, paths: Vec<PathBuf>, dir: PathBuf) {
+        self.drop_queue.borrow_mut().push((paths, dir));
     }
 
     /// Open a file in the editor area (on the next frame).
@@ -625,8 +635,9 @@ pub struct Workbench {
     file_prompt: status::GoToLine,
     file_prompt_for: Option<FilePrompt>,
     delete_confirm: Option<DeleteConfirm>,
-    /// The project tree's cut or copied file (D-248), and whether it's cut.
-    file_clipboard: Option<(PathBuf, bool)>,
+    /// The project tree's cut or copied files (D-248, D-251), and whether
+    /// they're cut.
+    file_clipboard: Option<(Vec<PathBuf>, bool)>,
     /// A rename or move waiting for the language servers (D-248).
     file_move: Option<FileMove>,
     /// Tool windows whose header lies over their tree (D-223): the header
@@ -644,6 +655,24 @@ pub struct Workbench {
     /// The Commit tool window (D-154), and the file icons it shows.
     commit: commit::Commit,
     file_icons: Rc<RefCell<Rc<Vec<language::FileIcon>>>>,
+    /// Languages' comment syntax (D-251).
+    comments: Vec<language::CommentContribution>,
+    /// Files shown in an editor, most recent first (D-251): Recent Files.
+    recent_files: Vec<PathBuf>,
+    /// Bookmarked lines (D-251), by file.
+    bookmarks: Vec<(PathBuf, usize)>,
+    /// Editors given their bookmarks, and their text's version then: once
+    /// the text changes, theirs (moved by the edit) are the ones.
+    bookmarks_shown: std::collections::HashMap<WidgetId, u64>,
+    /// Extend Selection's way back for Shrink (D-251): the editor, the
+    /// selections it grew from, the one it made.
+    extended: Option<(
+        WidgetId,
+        Vec<std::ops::Range<usize>>,
+        std::ops::Range<usize>,
+    )>,
+    /// Recent Files' or Bookmarks' popup (D-251), and where each row goes.
+    list_popup: Option<OpenList>,
     /// The Git tool window's Log (D-155), and whether it has asked for the
     /// log since it was built.
     git_log: log::Log,
@@ -1352,6 +1381,12 @@ impl Workbench {
             hunk_popup: git::HunkPopup::default(),
             commit,
             file_icons,
+            comments: Vec::new(),
+            recent_files: Vec::new(),
+            bookmarks: Vec::new(),
+            bookmarks_shown: Default::default(),
+            extended: None,
+            list_popup: None,
             git_log,
             log_asked: false,
             annotate: std::collections::HashMap::new(),
@@ -1881,14 +1916,26 @@ impl Workbench {
         let Ok(doc) = rx.try_recv() else {
             return;
         };
-        // Find in Files' preview, or the Find window's (D-232).
-        let previews = [
-            self.find_in_files
-                .preview()
-                .map(|(id, p)| (id, p.to_path_buf())),
-            self.usages.preview(),
-        ];
-        if let Some((id, _)) = previews.into_iter().flatten().find(|(_, p)| p == path)
+        // Find in Files' preview, in its popup's own window (ADR 0013; looked
+        // for in the IDE's tree it was never found, D-250), or the Find
+        // window's (D-232).
+        let fif = self
+            .find_in_files
+            .preview()
+            .filter(|(_, p)| *p == path.as_path())
+            .map(|(id, _)| id)
+            .zip(self.find_in_files.window());
+        let (tree, id) = match fif {
+            Some((id, win)) => (tree.window_tree(win), Some(id)),
+            None => (
+                Some(tree),
+                self.usages
+                    .preview()
+                    .filter(|(_, p)| p == path)
+                    .map(|(id, _)| id),
+            ),
+        };
+        if let (Some(tree), Some(id)) = (tree, id)
             && let Some(e) = tree.get_mut_quiet::<EditorView>(id)
         {
             e.set_line_styles(syntax::static_styles(doc));
@@ -2112,13 +2159,17 @@ impl Workbench {
         if let Some((path, at)) = requests.into_iter().last() {
             self.show_project_menu(tree, &path, at);
         }
-        let drops: Vec<(PathBuf, PathBuf)> =
+        let drops: Vec<(Vec<PathBuf>, PathBuf)> =
             self.handle.drop_queue.borrow_mut().drain(..).collect();
-        for (path, dir) in drops {
-            if let Some(name) = path.file_name() {
-                let to = dir.join(name);
-                self.start_move(tree, vec![(path, to)]);
-            }
+        for (paths, dir) in drops {
+            let moves = paths
+                .into_iter()
+                .filter_map(|p| {
+                    let to = dir.join(p.file_name()?);
+                    Some((p, to))
+                })
+                .collect();
+            self.start_move(tree, moves);
         }
         for (editor, path) in self.all_docs() {
             let at = tree
@@ -2145,16 +2196,18 @@ impl Workbench {
         {
             self.run_file_prompt(tree, what, name.trim());
         }
-        if let Some((dialog, choice, path)) = self.delete_confirm.take() {
+        if let Some((dialog, choice, paths)) = self.delete_confirm.take() {
             match choice.get() {
                 Some(c) => {
                     tree.close_overlay(dialog);
                     if c == 0 {
-                        self.delete_path(tree, &path);
+                        for path in &paths {
+                            self.delete_path(tree, path);
+                        }
                     }
                 }
                 None if tree.is_overlay(dialog) => {
-                    self.delete_confirm = Some((dialog, choice, path));
+                    self.delete_confirm = Some((dialog, choice, paths));
                 }
                 None => {}
             }
@@ -2228,6 +2281,18 @@ impl Workbench {
                 .map_or_else(|| self.root_dir.clone(), Path::to_path_buf)
         };
         let is_root = path == self.root_dir;
+        // The tree's selection, if this row is in it (D-251).
+        let selected = self.project_tree_view(tree).map_or_else(Vec::new, |id| {
+            tree.get_mut_quiet::<oxide_ui::tree::TreeView>(id)
+                .map(|v| v.selected_paths())
+                .unwrap_or_default()
+        });
+        let files = if selected.iter().any(|p| p == path) {
+            selected
+        } else {
+            vec![path.to_path_buf()]
+        };
+        let one = files.len() == 1;
         let mut acts: Vec<CtxAct> = Vec::new();
         let mut entries: Vec<MenuEntry> = Vec::new();
         {
@@ -2243,14 +2308,14 @@ impl Workbench {
         }
         entries.push(MenuEntry::Separator);
         // Cut, Copy, Copy Path/Reference…, Paste (D-248), as IntelliJ's.
-        acts.push(CtxAct::CutFile(path.to_path_buf()));
+        acts.push(CtxAct::CutFile(files.clone()));
         entries.push(
             MenuRow::new("Cut", acts.len() - 1)
                 .keys("⌘X")
                 .enabled(!is_root)
                 .into(),
         );
-        acts.push(CtxAct::CopyFile(path.to_path_buf()));
+        acts.push(CtxAct::CopyFile(files.clone()));
         entries.push(
             MenuRow::new("Copy", acts.len() - 1)
                 .keys("⌘C")
@@ -2268,8 +2333,13 @@ impl Workbench {
         if !is_root {
             entries.push(MenuEntry::Separator);
             acts.push(CtxAct::Rename(path.to_path_buf()));
-            entries.push(MenuRow::new("Rename…", acts.len() - 1).keys("⇧F6").into());
-            acts.push(CtxAct::Delete(path.to_path_buf()));
+            entries.push(
+                MenuRow::new("Rename…", acts.len() - 1)
+                    .keys("⇧F6")
+                    .enabled(one)
+                    .into(),
+            );
+            acts.push(CtxAct::Delete(files.clone()));
             entries.push(MenuRow::new("Delete…", acts.len() - 1).keys("⌫").into());
         }
         entries.push(MenuEntry::Separator);
@@ -2444,11 +2514,16 @@ impl Workbench {
                     .show_titled_with(tree, at, title, "New name", &name, 0..stem);
                 self.file_prompt_for = Some(FilePrompt::Rename(path));
             }
-            CtxAct::Delete(path) => {
+            CtxAct::Delete(paths) => {
+                let Some(path) = paths.first() else {
+                    return;
+                };
                 let name = path
                     .file_name()
                     .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-                let what = if path.is_dir() {
+                let what = if paths.len() > 1 {
+                    format!("Move these {} items to the Trash?", paths.len())
+                } else if path.is_dir() {
                     format!("Move the folder \"{name}\" and everything in it to the Trash?")
                 } else {
                     format!("Move \"{name}\" to the Trash?")
@@ -2461,7 +2536,7 @@ impl Workbench {
                     0,
                     1,
                 );
-                self.delete_confirm = Some((dialog, choice, path));
+                self.delete_confirm = Some((dialog, choice, paths));
             }
             // The path goes on the clipboard too, as IntelliJ's.
             CtxAct::CutFile(p) => {
@@ -2547,49 +2622,63 @@ impl Workbench {
         }
     }
 
-    /// Paste the project tree's cut or copied file into `dir` (D-248): a
-    /// cut one moves there (as Rename does), a copied one is copied (its
-    /// name asked for where it's taken).
+    /// Paste the project tree's cut or copied files into `dir` (D-248,
+    /// D-251): cut ones move there (as Rename does), copied ones are
+    /// copied; one whose name is taken is asked a name for (several: each
+    /// gets a free one).
     fn paste_file(&mut self, tree: &mut WidgetTree, dir: &Path) {
         let Some((from, cut)) = self.file_clipboard.clone() else {
             return;
         };
-        let Some(name) = from.file_name().map(|n| n.to_string_lossy().into_owned()) else {
-            return;
-        };
-        if !from.exists() {
+        let from: Vec<PathBuf> = from.into_iter().filter(|p| p.exists()).collect();
+        if from.is_empty() {
             self.file_clipboard = None;
-            self.notice = Some(format!("{name} isn't there any more"));
+            self.notice = Some("What was cut or copied isn't there any more".into());
             return;
         }
-        if dir.starts_with(&from) {
-            self.notice = Some(format!("Can't put {name} inside itself"));
+        let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned());
+        if let Some(p) = from.iter().find(|p| dir.starts_with(p)) {
+            let n = name(p).unwrap_or_default();
+            self.notice = Some(format!("Can't put {n} inside itself"));
             return;
         }
-        let to = dir.join(&name);
         if cut {
             self.file_clipboard = None;
-            if to != from {
-                self.start_move(tree, vec![(from, to)]);
-            }
+            let moves = from
+                .into_iter()
+                .filter_map(|p| Some((dir.join(name(&p)?), p)))
+                .map(|(to, p)| (p, to))
+                .collect();
+            self.start_move(tree, moves);
             return;
         }
-        if to.exists() {
-            let free = free_name(dir, &name);
+        if let [one] = from.as_slice()
+            && let Some(n) = name(one)
+            && dir.join(&n).exists()
+        {
+            let free = free_name(dir, &n);
             let f = tree.frame(self.editors.container);
             let at = oxide_render::Rect::new(f.x + f.w / 2.0 - 130.0, f.y + 8.0, 1.0, 1.0);
-            let stem = if from.is_dir() {
+            let stem = if one.is_dir() {
                 free.len()
             } else {
                 stem_len(&free)
             };
             self.file_prompt
                 .show_titled_with(tree, at, "Copy", "New name", &free, 0..stem);
-            self.file_prompt_for = Some(FilePrompt::CopyAs(from, dir.to_path_buf()));
+            self.file_prompt_for = Some(FilePrompt::CopyAs(one.clone(), dir.to_path_buf()));
             return;
         }
-        if let Err(e) = copy_recursively(&from, &to) {
-            self.notice = Some(format!("Can't copy: {e}"));
+        for p in from {
+            let Some(n) = name(&p) else { continue };
+            let to = if dir.join(&n).exists() {
+                dir.join(free_name(dir, &n))
+            } else {
+                dir.join(&n)
+            };
+            if let Err(e) = copy_recursively(&p, &to) {
+                self.notice = Some(format!("Can't copy {n}: {e}"));
+            }
         }
     }
 
@@ -2736,6 +2825,10 @@ impl Workbench {
         }
         if !done.is_empty() {
             self.analysis.did_rename(&done);
+            // Their Local History follows them (D-251).
+            for (from, to) in &done {
+                self.history.moved(from, to);
+            }
         }
         // The edits saved too: the files on disk agree again (a build run
         // now, as rust-analyzer's check on save, sees `mod` lines that
@@ -2767,6 +2860,17 @@ impl Workbench {
             .map(|(p, f)| (rekey(p), f))
             .collect();
         self.blames.retain(|p, _| moved(p).is_none());
+        // Recent Files and bookmarks follow (D-251).
+        for p in &mut self.recent_files {
+            if let Some(to) = moved(p) {
+                *p = to;
+            }
+        }
+        for (p, _) in &mut self.bookmarks {
+            if let Some(to) = moved(p) {
+                *p = to;
+            }
+        }
         let mut changed = Vec::new();
         for b in &mut self.debug.breakpoints.list {
             if let Some(to) = moved(&b.path) {
@@ -2825,12 +2929,357 @@ impl Workbench {
         closed
     }
 
-    /// The project tree's selected file, while the tree has the focus
-    /// (D-244).
-    fn project_tree_selection(&self, tree: &mut WidgetTree) -> Option<PathBuf> {
+    /// The project tree's selected file and all its selected ones (D-251),
+    /// while the tree has the focus (D-244).
+    fn project_tree_selection(&self, tree: &mut WidgetTree) -> Option<(PathBuf, Vec<PathBuf>)> {
         let f = tree.focused()?;
         let v = tree.get_mut_quiet::<oxide_ui::tree::TreeView>(f)?;
-        (v.tree.root == self.root_dir).then(|| v.tree.root.join(v.tree.path(v.selected_node())))
+        (v.tree.root == self.root_dir).then(|| {
+            (
+                v.tree.root.join(v.tree.path(v.selected_node())),
+                v.selected_paths(),
+            )
+        })
+    }
+
+    /// The project tree's view, wherever its tool window is.
+    fn project_tree_view(&self, tree: &mut WidgetTree) -> Option<WidgetId> {
+        let mut stack: Vec<WidgetId> = self
+            .areas
+            .iter()
+            .flat_map(|a| a.windows.iter().map(|w| w.1))
+            .collect();
+        while let Some(id) = stack.pop() {
+            if tree
+                .get_mut_quiet::<oxide_ui::tree::TreeView>(id)
+                .is_some_and(|v| v.tree.root == self.root_dir)
+            {
+                return Some(id);
+            }
+            stack.extend(tree.children(id).iter().copied());
+        }
+        None
+    }
+
+    /// The editor with the keyboard focus, if one of the documents' has it.
+    fn focused_editor(&self, tree: &WidgetTree) -> Option<WidgetId> {
+        let f = tree.focused()?;
+        self.all_docs()
+            .into_iter()
+            .any(|(e, _)| e == f)
+            .then_some(f)
+    }
+
+    /// Extend or Shrink Selection (⌥↑/⌥↓, D-251): the next selection, from
+    /// the word to each node around it (and the contents of brackets and
+    /// quotes) from the syntax tree, else the line and the whole text;
+    /// Shrink goes back the way Extend came. Handed to the editor for the
+    /// action; false if there's nothing to do.
+    fn prepare_extend(&mut self, tree: &mut WidgetTree, editor: WidgetId, grow: bool) -> bool {
+        let primary = self
+            .all_docs()
+            .into_iter()
+            .find(|(e, _)| *e == editor)
+            .and_then(|(_, p)| self.primaries.get(&p).copied())
+            .unwrap_or(editor);
+        let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+            return false;
+        };
+        let sel = e.buffer.selected_range();
+        // Still the selection Extend made: its way back holds.
+        let ours = self
+            .extended
+            .as_ref()
+            .is_some_and(|(id, _, made)| *id == editor && *made == sel);
+        if !grow {
+            let Some((_, back, _)) = self.extended.as_mut().filter(|_| ours) else {
+                return false;
+            };
+            let Some(prev) = back.pop() else {
+                return false;
+            };
+            if back.is_empty() {
+                self.extended = None;
+            } else if let Some(x) = self.extended.as_mut() {
+                x.2 = prev.clone();
+            }
+            e.prepare_selection(prev);
+            return true;
+        }
+        let rope = e.buffer.rope().clone();
+        let bytes = rope.char_to_byte(sel.start)..rope.char_to_byte(sel.end);
+        let mut steps: Vec<std::ops::Range<usize>> = self
+            .syntax
+            .selection_ranges(primary, bytes)
+            .into_iter()
+            .map(|r| rope.byte_to_char(r.start)..rope.byte_to_char(r.end))
+            .collect();
+        if sel.is_empty() {
+            steps.insert(0, e.buffer.word_range(sel.start));
+        }
+        // Without a tree: the line's text, then everything.
+        let line = rope.char_to_line(sel.start);
+        let start = rope.line_to_char(line);
+        steps.push(start..start + e.buffer.line_len(line));
+        steps.push(0..rope.len_chars());
+        let Some(next) = steps
+            .into_iter()
+            .filter(|r| r.start <= sel.start && r.end >= sel.end && *r != sel && !r.is_empty())
+            .min_by_key(|r| r.len())
+        else {
+            return false;
+        };
+        match self.extended.as_mut().filter(|_| ours) {
+            Some((_, back, made)) => {
+                back.push(sel);
+                *made = next.clone();
+            }
+            None => self.extended = Some((editor, vec![sel], next.clone())),
+        }
+        e.prepare_selection(next);
+        true
+    }
+
+    /// Move Statement (⇧⌘↑/↓, D-251): the statement at the caret swaps
+    /// with its sibling, from the syntax tree (`Some(true)`: handed to the
+    /// editor; `Some(false)`: nothing to swap with). `None` without a tree.
+    fn prepare_statement_move(
+        &mut self,
+        tree: &mut WidgetTree,
+        editor: WidgetId,
+        down: bool,
+    ) -> Option<bool> {
+        let primary = self
+            .all_docs()
+            .into_iter()
+            .find(|(e, _)| *e == editor)
+            .and_then(|(_, p)| self.primaries.get(&p).copied())
+            .unwrap_or(editor);
+        self.syntax.grammar_name(primary)?;
+        let e = tree.get_mut_quiet::<EditorView>(editor)?;
+        let rope = e.buffer.rope().clone();
+        let line = rope.char_to_line(e.buffer.caret().min(rope.len_chars()));
+        match self.syntax.statement_swap(primary, &rope, line, down) {
+            Some((upper, lower)) => {
+                e.prepare_swap(upper, lower);
+                Some(true)
+            }
+            None => Some(false),
+        }
+    }
+
+    /// Note the active file as the most recent (D-251).
+    fn track_recent(&mut self) {
+        let Some(path) = self.editors.active().map(|d| d.path.clone()) else {
+            return;
+        };
+        if self.recent_files.first() != Some(&path) {
+            self.recent_files.retain(|p| *p != path);
+            self.recent_files.insert(0, path);
+            self.recent_files.truncate(50);
+        }
+    }
+
+    /// Toggle a bookmark on the caret's line (F3, D-251).
+    fn toggle_bookmark(&mut self, tree: &mut WidgetTree, editor: WidgetId) {
+        let Some(path) = self
+            .all_docs()
+            .into_iter()
+            .find(|(e, _)| *e == editor)
+            .map(|(_, p)| p)
+        else {
+            return;
+        };
+        // The editor's own (moved by edits) first.
+        self.sync_bookmarks(tree);
+        let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+            return;
+        };
+        let line = e.buffer.char_to_line_col(e.buffer.caret()).0;
+        let mark = (path.clone(), line);
+        match self.bookmarks.iter().position(|b| *b == mark) {
+            Some(i) => {
+                self.bookmarks.remove(i);
+            }
+            None => self.bookmarks.push(mark),
+        }
+        // Into the editors showing it now, so they don't hand back their
+        // old ones.
+        for (editor, p) in self.all_docs() {
+            if p != path {
+                continue;
+            }
+            let lines = self.bookmark_lines(&path);
+            if let Some(e) = tree.get_mut_quiet::<EditorView>(editor) {
+                let rects = e.set_bookmarks(lines);
+                self.bookmarks_shown.insert(editor, e.buffer.version());
+                for r in rects {
+                    tree.invalidate(r);
+                }
+            }
+        }
+    }
+
+    fn bookmark_lines(&self, path: &Path) -> Vec<usize> {
+        let mut lines: Vec<usize> = self
+            .bookmarks
+            .iter()
+            .filter(|(p, _)| p == path)
+            .map(|(_, l)| *l)
+            .collect();
+        lines.sort_unstable();
+        lines
+    }
+
+    /// Bookmarks into every editor showing their file, and back: an
+    /// editor's follow its edits (D-251).
+    fn sync_bookmarks(&mut self, tree: &mut WidgetTree) {
+        let docs = self.all_docs();
+        self.bookmarks_shown
+            .retain(|e, _| docs.iter().any(|(d, _)| d == e));
+        // A file's bookmarks are taken from one edited editor a frame (the
+        // one whose edit moved them; other views of it follow).
+        let mut taken: Vec<PathBuf> = Vec::new();
+        for (editor, path) in docs {
+            let mine = self.bookmark_lines(&path);
+            let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+                continue;
+            };
+            let version = e.buffer.version();
+            let edited = self
+                .bookmarks_shown
+                .get(&editor)
+                .is_some_and(|&v| v != version);
+            let theirs = e.bookmarks().to_vec();
+            if edited && theirs != mine && !taken.contains(&path) {
+                self.bookmarks.retain(|(p, _)| *p != path);
+                self.bookmarks
+                    .extend(theirs.iter().map(|&l| (path.clone(), l)));
+                taken.push(path);
+            } else {
+                let rects = e.set_bookmarks(mine);
+                for r in rects {
+                    tree.invalidate(r);
+                }
+            }
+            self.bookmarks_shown.insert(editor, version);
+        }
+    }
+
+    /// Recent Files (⌘E, D-251): the files shown lately, the previous one
+    /// selected (Enter goes back to it).
+    fn show_recent_files(&mut self, tree: &mut WidgetTree) {
+        // Open tabs not yet shown count too, after those that were.
+        for (_, p) in self.all_docs() {
+            if !self.recent_files.contains(&p) {
+                self.recent_files.push(p);
+            }
+        }
+        self.recent_files.retain(|p| p.is_file());
+        if self.recent_files.is_empty() {
+            return;
+        }
+        let rows: Vec<list_popup::Row> = self
+            .recent_files
+            .iter()
+            .map(|p| list_popup::Row {
+                name: p
+                    .file_name()
+                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
+                detail: p
+                    .parent()
+                    .map(|d| d.strip_prefix(&self.root_dir).unwrap_or(d))
+                    .map_or_else(String::new, |d| d.display().to_string()),
+                icon: Some(self.file_icon(p)),
+            })
+            .collect();
+        let targets = self
+            .recent_files
+            .iter()
+            .map(|p| (p.clone(), None))
+            .collect();
+        self.show_list(tree, "Recent Files", rows, 1, targets);
+    }
+
+    /// Show All Bookmarks (⌘F3, D-251): each bookmark's file, line and
+    /// code.
+    fn show_bookmarks(&mut self, tree: &mut WidgetTree) {
+        self.sync_bookmarks(tree);
+        let mut marks = self.bookmarks.clone();
+        marks.sort();
+        if marks.is_empty() {
+            return;
+        }
+        let open: Vec<(WidgetId, PathBuf)> = self.all_docs();
+        let rows: Vec<list_popup::Row> = marks
+            .iter()
+            .map(|(p, line)| {
+                let code = open
+                    .iter()
+                    .find(|(_, q)| q == p)
+                    .and_then(|(e, _)| tree.get_mut_quiet::<EditorView>(*e))
+                    .map(|e| e.buffer.line(*line))
+                    .or_else(|| {
+                        oxide_text::read_text(p)
+                            .ok()
+                            .and_then(|(t, _)| t.lines().nth(*line).map(str::to_string))
+                    })
+                    .unwrap_or_default();
+                let name = p
+                    .file_name()
+                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                list_popup::Row {
+                    name: format!("{name}:{}", line + 1),
+                    detail: code.trim().to_string(),
+                    icon: Some(self.file_icon(p)),
+                }
+            })
+            .collect();
+        let targets = marks.into_iter().map(|(p, l)| (p, Some(l))).collect();
+        self.show_list(tree, "Bookmarks", rows, 0, targets);
+    }
+
+    fn show_list(
+        &mut self,
+        tree: &mut WidgetTree,
+        title: &str,
+        rows: Vec<list_popup::Row>,
+        selected: usize,
+        targets: Vec<(PathBuf, Option<usize>)>,
+    ) {
+        if let Some((p, _)) = self.list_popup.take() {
+            p.close(tree);
+        }
+        let width = tree.root().map_or(1200.0, |r| tree.frame(r).w);
+        let popup = list_popup::ListPopup::show(tree, title, rows, selected, width);
+        self.list_popup = Some((popup, targets));
+    }
+
+    /// Recent Files' or Bookmarks' choice: open it (at the line).
+    fn run_list_popup(&mut self, tree: &mut WidgetTree) {
+        let Some((popup, targets)) = &mut self.list_popup else {
+            return;
+        };
+        match popup.take(tree) {
+            Ok(None) => {}
+            Err(()) => self.list_popup = None,
+            Ok(Some(i)) => {
+                let target = targets.get(i).cloned();
+                self.list_popup = None;
+                if let Some((path, line)) = target {
+                    self.jump(tree, &path, line.map(|l| (l as u32, 0)));
+                }
+            }
+        }
+    }
+
+    /// A file's icon: its language's, else the generic one for its kind.
+    fn file_icon(&self, path: &Path) -> oxide_render::Icon {
+        let name = path
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        language::file_icon(&self.file_icons.borrow(), &name)
+            .unwrap_or_else(|| oxide_ui::icons::for_file(&name).clone())
     }
 
     /// Select Opened File (D-241): the active editor's file in the project
@@ -4343,6 +4792,11 @@ impl Workbench {
     }
 
     /// Profiles' file icons (D-112), for editor tabs too (D-131).
+    /// Languages' comment syntax (D-251), for editors opened from now.
+    pub fn set_comments(&mut self, comments: Vec<language::CommentContribution>) {
+        self.comments = comments;
+    }
+
     pub fn set_file_icons(&mut self, icons: Vec<language::FileIcon>) {
         let icons = Rc::new(icons);
         *self.file_icons.borrow_mut() = icons.clone();
@@ -4883,6 +5337,19 @@ impl Workbench {
             .map(|(p, f)| (p.clone(), f.clone()))
             .take(300)
             .collect();
+        // Recent Files and bookmarks (D-251), of files still there.
+        ws.recent = self
+            .recent_files
+            .iter()
+            .filter(|p| p.is_file())
+            .cloned()
+            .collect();
+        ws.bookmarks = self
+            .bookmarks
+            .iter()
+            .filter(|(p, _)| p.is_file())
+            .cloned()
+            .collect();
         // Where Find in Files' window was (ADR 0013).
         if let Some(f) = self.find_in_files.frame() {
             ws.windows = serde_json::json!({ "find_in_files": [f.x, f.y, f.w, f.h] });
@@ -4923,6 +5390,8 @@ impl Workbench {
         });
         self.find_in_files.set_frame(frame);
         self.fold_memory = ws.folds.clone().into_iter().collect();
+        self.recent_files = ws.recent.clone();
+        self.bookmarks = ws.bookmarks.clone();
         self.load_run_configs(&ws.run);
         // Breakpoints and watches (D-180).
         self.debug
@@ -5756,6 +6225,10 @@ impl Workbench {
         if !known {
             let editor = self.editors.docs[i].editor;
             self.indent_from_settings(tree, editor);
+            let tokens = language::comment_tokens(&self.comments, path);
+            if let Some(e) = tree.get_mut_quiet::<EditorView>(editor) {
+                e.set_comment_tokens(tokens);
+            }
         }
         Ok(i)
     }
@@ -6863,6 +7336,51 @@ impl Workbench {
             );
             return true;
         }
+        // Editing essentials that need the syntax tree or the workbench
+        // (D-251).
+        if (*action == actions::EXTEND_SELECTION || *action == actions::SHRINK_SELECTION)
+            && let Some(editor) = self.focused_editor(tree)
+        {
+            if self.prepare_extend(tree, editor, *action == actions::EXTEND_SELECTION) {
+                tree.perform_action(action);
+            }
+            return true;
+        }
+        if (*action == actions::MOVE_STATEMENT_UP || *action == actions::MOVE_STATEMENT_DOWN)
+            && let Some(editor) = self.focused_editor(tree)
+        {
+            let down = *action == actions::MOVE_STATEMENT_DOWN;
+            match self.prepare_statement_move(tree, editor, down) {
+                Some(true) => {
+                    tree.perform_action(action);
+                }
+                // No syntax tree here: lines move instead, as IntelliJ's.
+                None => {
+                    let lines = if down {
+                        actions::MOVE_LINE_DOWN
+                    } else {
+                        actions::MOVE_LINE_UP
+                    };
+                    tree.perform_action(&lines);
+                }
+                Some(false) => {}
+            }
+            return true;
+        }
+        if *action == actions::TOGGLE_BOOKMARK
+            && let Some(editor) = self.focused_editor(tree)
+        {
+            self.toggle_bookmark(tree, editor);
+            return true;
+        }
+        if *action == actions::RECENT_FILES {
+            self.show_recent_files(tree);
+            return true;
+        }
+        if *action == actions::SHOW_BOOKMARKS {
+            self.show_bookmarks(tree);
+            return true;
+        }
         // File Structure (⌘F12, D-218): the active file's symbols.
         if *action == actions::FILE_STRUCTURE {
             let Some(d) = self.editors.active() else {
@@ -7109,11 +7627,13 @@ impl Workbench {
             actions::PASTE,
         ]
         .contains(action)
-            && let Some(path) = self.project_tree_selection(tree)
+            && let Some((path, all)) = self.project_tree_selection(tree)
         {
             // In the project tree: the selected file's Rename… or Delete…
-            // (⇧F6, ⌫; D-244), Cut, Copy, Paste (D-248), not the editor's.
+            // (⇧F6, ⌫; D-244), Cut, Copy, Paste (D-248), not the editor's;
+            // Delete, Cut and Copy take every selected file (D-251).
             let root = path == self.root_dir;
+            let all: Vec<PathBuf> = all.into_iter().filter(|p| *p != self.root_dir).collect();
             let act = if *action == actions::PASTE {
                 let dir = if path.is_dir() {
                     path
@@ -7127,11 +7647,11 @@ impl Workbench {
             } else if *action == actions::RENAME {
                 Some(CtxAct::Rename(path))
             } else if *action == actions::DELETE_BACKWARD {
-                Some(CtxAct::Delete(path))
+                Some(CtxAct::Delete(all))
             } else if *action == actions::CUT {
-                Some(CtxAct::CutFile(path))
+                Some(CtxAct::CutFile(all))
             } else {
-                Some(CtxAct::CopyFile(path))
+                Some(CtxAct::CopyFile(all))
             };
             if let Some(act) = act {
                 self.run_ctx_act(tree, act);
@@ -7267,6 +7787,17 @@ impl WindowDelegate for Workbench {
             ]
             .contains(action)
             || (*action == GOTO_LINE && self.editors.active().is_some())
+            || ([
+                actions::EXTEND_SELECTION,
+                actions::SHRINK_SELECTION,
+                actions::MOVE_STATEMENT_UP,
+                actions::MOVE_STATEMENT_DOWN,
+                actions::TOGGLE_BOOKMARK,
+            ]
+            .contains(action)
+                && self.editors.active().is_some())
+            || (*action == actions::RECENT_FILES && !self.recent_files.is_empty())
+            || (*action == actions::SHOW_BOOKMARKS && !self.bookmarks.is_empty())
             || *action == TOGGLE_MINIMAP
             || *action == TOGGLE_COMPACT
             || *action == SETTINGS
@@ -7460,6 +7991,9 @@ impl WindowDelegate for Workbench {
         self.sync_left_split(tree);
         self.run_tool_controls(tree);
         self.run_context_menus(tree);
+        self.track_recent();
+        self.sync_bookmarks(tree);
+        self.run_list_popup(tree);
         // File structure (D-218): the tool window follows the active file;
         // a symbol chosen in the popup is gone to.
         {
@@ -8467,6 +9001,108 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Editing essentials through the workbench (D-251), on a file with no
+    /// grammar: Extend Selection goes word, line, everything, and Shrink
+    /// back; Move Statement moves the line; ⌘/ uses the language's token;
+    /// a bookmark follows an edit and Show All Bookmarks lists it; Recent
+    /// Files lists the files shown, the previous one selected, and Enter
+    /// goes there.
+    #[test]
+    fn editing_essentials_work_through_the_workbench() {
+        let (mut tree, mut wb, dir) = bench();
+        wb.set_comments(vec![language::CommentContribution {
+            extensions: vec!["txt"],
+            line: Some("#"),
+            block: None,
+        }]);
+        let code = dir.join("code.txt");
+        std::fs::write(&code, "one two\nthree\n").unwrap();
+        wb.open(&mut tree, &dir.join("a.txt")).unwrap();
+        wb.track_recent();
+        wb.open(&mut tree, &code).unwrap();
+        wb.track_recent();
+        let editor = wb.editors.active().unwrap().editor;
+        tree.set_focus(Some(editor));
+        let sel = |tree: &mut WidgetTree| {
+            tree.get_mut_quiet::<EditorView>(editor)
+                .unwrap()
+                .buffer
+                .selected_text()
+        };
+        let text = |tree: &mut WidgetTree| {
+            tree.get_mut_quiet::<EditorView>(editor)
+                .unwrap()
+                .buffer
+                .text()
+        };
+        perform(&mut wb, &mut tree, &actions::EXTEND_SELECTION);
+        assert_eq!(sel(&mut tree), "one");
+        perform(&mut wb, &mut tree, &actions::EXTEND_SELECTION);
+        assert_eq!(sel(&mut tree), "one two");
+        perform(&mut wb, &mut tree, &actions::EXTEND_SELECTION);
+        assert_eq!(sel(&mut tree), "one two\nthree\n");
+        perform(&mut wb, &mut tree, &actions::SHRINK_SELECTION);
+        perform(&mut wb, &mut tree, &actions::SHRINK_SELECTION);
+        assert_eq!(sel(&mut tree), "one", "back the way it came");
+        // Move Statement without a grammar: the line.
+        tree.get_mut_quiet::<EditorView>(editor)
+            .unwrap()
+            .buffer
+            .set_caret(0, false);
+        perform(&mut wb, &mut tree, &actions::MOVE_STATEMENT_DOWN);
+        assert_eq!(text(&mut tree), "three\none two\n");
+        // ⌘/ with the language's token.
+        perform(&mut wb, &mut tree, &actions::COMMENT_LINE);
+        assert_eq!(text(&mut tree), "three\n# one two\n");
+        // A bookmark on line 1, moved by a line typed above it.
+        perform(&mut wb, &mut tree, &actions::MOVE_UP);
+        perform(&mut wb, &mut tree, &actions::TOGGLE_BOOKMARK);
+        assert_eq!(wb.bookmarks, [(code.clone(), 1)]);
+        tree.get_mut_quiet::<EditorView>(editor)
+            .unwrap()
+            .buffer
+            .set_caret(0, false);
+        perform(&mut wb, &mut tree, &actions::INSERT_NEWLINE);
+        wb.sync_bookmarks(&mut tree);
+        assert_eq!(wb.bookmarks, [(code.clone(), 2)], "moved by the edit");
+        perform(&mut wb, &mut tree, &actions::SHOW_BOOKMARKS);
+        assert_eq!(wb.list_popup.as_ref().unwrap().1, [(code.clone(), Some(2))]);
+        // Recent Files: the active file first, the one before selected;
+        // Enter opens it.
+        perform(&mut wb, &mut tree, &actions::RECENT_FILES);
+        let targets: Vec<PathBuf> = wb
+            .list_popup
+            .as_ref()
+            .unwrap()
+            .1
+            .iter()
+            .map(|t| t.0.clone())
+            .collect();
+        assert_eq!(targets, [code.clone(), dir.join("a.txt")]);
+        tree.perform_action(&actions::INSERT_NEWLINE);
+        wb.run_list_popup(&mut tree);
+        assert_eq!(wb.editors.active().unwrap().path, dir.join("a.txt"));
+        assert!(wb.list_popup.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Several files at once (D-251): Cut then Paste moves them all, Copy
+    /// then Paste copies them all (a taken name getting a free one).
+    #[test]
+    fn several_files_cut_copy_and_paste() {
+        let (mut tree, mut wb, dir) = bench();
+        std::fs::create_dir_all(dir.join("dest")).unwrap();
+        let (a, b) = (dir.join("a.txt"), dir.join("b.txt"));
+        wb.run_ctx_act(&mut tree, CtxAct::CopyFile(vec![a.clone(), b.clone()]));
+        wb.run_ctx_act(&mut tree, CtxAct::PasteInto(dir.clone()));
+        assert!(dir.join("a_copy.txt").is_file() && dir.join("b_copy.txt").is_file());
+        wb.run_ctx_act(&mut tree, CtxAct::CutFile(vec![a.clone(), b.clone()]));
+        wb.run_ctx_act(&mut tree, CtxAct::PasteInto(dir.join("dest")));
+        assert!(dir.join("dest/a.txt").is_file() && dir.join("dest/b.txt").is_file());
+        assert!(!a.exists() && !b.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The window going to the background or coming back (D-249): both
     /// stripes repaint, their buttons dimmed or not.
     #[test]
@@ -8536,7 +9172,7 @@ mod tests {
         let b = dir.join("b.txt");
         std::fs::create_dir_all(dir.join("dest")).unwrap();
         wb.open(&mut tree, &b).unwrap();
-        wb.handle().project_drop(b.clone(), dir.join("dest"));
+        wb.handle().project_drop(vec![b.clone()], dir.join("dest"));
         wb.run_context_menus(&mut tree);
         assert!(dir.join("dest/b.txt").is_file() && !b.exists());
         wb.run_file_prompt(&mut tree, FilePrompt::Rename(dir.join("dest")), "moved");
@@ -8545,7 +9181,7 @@ mod tests {
         wb.start_move(&mut tree, vec![(dir.join("moved"), dir.join("moved/in"))]);
         assert!(dir.join("moved").is_dir() && wb.notice.take().is_some());
         // Cut, then Paste: moved, and the clipboard's empty again.
-        wb.run_ctx_act(&mut tree, CtxAct::CutFile(dir.join("c.txt")));
+        wb.run_ctx_act(&mut tree, CtxAct::CutFile(vec![dir.join("c.txt")]));
         wb.run_ctx_act(&mut tree, CtxAct::PasteInto(dir.join("moved")));
         assert!(dir.join("moved/c.txt").is_file() && !dir.join("c.txt").exists());
         assert_eq!(wb.file_clipboard, None);
@@ -8561,7 +9197,7 @@ mod tests {
         let c = dir.join("c.txt");
         std::fs::create_dir_all(dir.join("sub/deep")).unwrap();
         std::fs::write(dir.join("sub/deep/x.txt"), "x").unwrap();
-        wb.run_ctx_act(&mut tree, CtxAct::CopyFile(c.clone()));
+        wb.run_ctx_act(&mut tree, CtxAct::CopyFile(vec![c.clone()]));
         wb.run_ctx_act(&mut tree, CtxAct::PasteInto(dir.join("sub")));
         assert!(
             dir.join("sub/c.txt").is_file() && c.is_file(),
@@ -8585,7 +9221,7 @@ mod tests {
         );
         assert_eq!(free_name(&dir, "c.txt"), "c_copy2.txt");
         // A folder, whole; not into itself.
-        wb.run_ctx_act(&mut tree, CtxAct::CopyFile(dir.join("sub")));
+        wb.run_ctx_act(&mut tree, CtxAct::CopyFile(vec![dir.join("sub")]));
         wb.run_ctx_act(&mut tree, CtxAct::PasteInto(dir.join("sub/deep")));
         assert!(
             wb.notice
@@ -8624,7 +9260,7 @@ mod tests {
         let a = dir.join("a.txt");
         wb.show_project_menu(&mut tree, &a, (10.0, 10.0));
         assert!(titles(&wb).contains(&CtxAct::Rename(a.clone())));
-        assert!(titles(&wb).contains(&CtxAct::Delete(a.clone())));
+        assert!(titles(&wb).contains(&CtxAct::Delete(vec![a.clone()])));
         assert!(
             titles(&wb).contains(&CtxAct::NewFile(dir.clone())),
             "beside the file"

@@ -69,6 +69,8 @@ pub struct LanguageContributions {
     /// programs and tests run and debug with its tools, and the
     /// configurations its runnables (the ▶) make.
     pub config_types: Vec<crate::run_configs::ConfigType>,
+    /// Its comment syntax (D-251).
+    pub comments: Vec<CommentContribution>,
 }
 
 /// A language's debug adapter (ADR 0009, D-167): the program that speaks
@@ -167,6 +169,32 @@ pub struct RunnablesContribution {
     pub find: FindRunnables,
 }
 
+/// A language's comment syntax, for files of `extensions` (D-251): what
+/// ⌘/ and ⌥⌘/ write.
+#[derive(Clone, Debug)]
+pub struct CommentContribution {
+    pub extensions: Vec<&'static str>,
+    pub line: Option<&'static str>,
+    pub block: Option<(&'static str, &'static str)>,
+}
+
+/// The comment syntax for `path`'s files, from contributions (none if no
+/// language says).
+pub fn comment_tokens(
+    comments: &[CommentContribution],
+    path: &Path,
+) -> oxide_editor::CommentTokens {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    comments
+        .iter()
+        .find(|c| c.extensions.contains(&ext))
+        .map(|c| oxide_editor::CommentTokens {
+            line: c.line.map(str::to_string),
+            block: c.block.map(|(a, b)| (a.to_string(), b.to_string())),
+        })
+        .unwrap_or_default()
+}
+
 /// An icon for files with these exact names or extensions.
 #[derive(Clone)]
 pub struct FileIcon {
@@ -258,6 +286,7 @@ pub fn contributions(languages: &[Box<dyn Language>]) -> LanguageContributions {
         all.server_config.extend(c.server_config);
         all.debug_adapters.extend(c.debug_adapters);
         all.config_types.extend(c.config_types);
+        all.comments.extend(c.comments);
     }
     all
 }

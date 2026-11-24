@@ -44,3 +44,5 @@ filled Rerun and Stop buttons while a configuration runs.
 `help.svg` (a question mark in a circle: help links in empty states, D-239) is OxIDE's own.
 
 `moreVertical.svg`, `hide.svg` and `locate.svg` (a tool window header's Options ⋮, Hide — and the Project tree's Select Opened File ◎, D-241) are OxIDE's own, in IntelliJ's style.
+
+`bookmark.svg` (a ribbon, tinted blue: a line's bookmark in the editor's gutter and the Bookmarks popup, D-251) is OxIDE's own, in IntelliJ's style.

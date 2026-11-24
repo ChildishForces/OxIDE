@@ -2,7 +2,9 @@
 //! open as Markdown, and other languages inject it by name (rustdoc
 //! comments, D-080). It has no tooling, so there is no Markdown profile.
 
-use oxide_workbench::language::{GrammarContribution, Language, LanguageContributions};
+use oxide_workbench::language::{
+    CommentContribution, GrammarContribution, Language, LanguageContributions,
+};
 
 const MARKDOWN_INJECTIONS: &str = include_str!("../queries/injections.scm");
 
@@ -31,6 +33,11 @@ impl Language for Markdown {
                     make: markdown_inline_grammar,
                 },
             ],
+            comments: vec![CommentContribution {
+                extensions: vec!["md"],
+                line: None,
+                block: Some(("<!--", "-->")),
+            }],
             ..Default::default()
         }
     }

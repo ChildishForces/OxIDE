@@ -291,6 +291,33 @@ impl Syntax {
         self.poll(tree);
     }
 
+    /// Extend Selection's steps around `range` (bytes) in `editor`'s
+    /// document, smallest first (D-251).
+    pub fn selection_ranges(&self, editor: WidgetId, range: Range<usize>) -> Vec<Range<usize>> {
+        self.docs
+            .get(&editor)
+            .and_then(|d| d.parse.as_ref())
+            .map(|(_, s)| s.borrow().selection_ranges(range))
+            .unwrap_or_default()
+    }
+
+    /// Move Statement's line blocks for `line` in `editor`'s document
+    /// (D-251).
+    pub fn statement_swap(
+        &self,
+        editor: WidgetId,
+        rope: &Rope,
+        line: usize,
+        down: bool,
+    ) -> Option<(
+        std::ops::RangeInclusive<usize>,
+        std::ops::RangeInclusive<usize>,
+    )> {
+        let d = self.docs.get(&editor)?;
+        let (_, s) = d.parse.as_ref()?;
+        s.borrow().statement_swap(rope, line, down)
+    }
+
     /// The symbols around byte `at` in `editor`'s document (D-143).
     pub fn symbols_at(&self, editor: WidgetId, rope: &Rope, at: usize) -> Vec<Symbol> {
         self.docs

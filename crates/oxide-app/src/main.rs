@@ -93,7 +93,8 @@ fn project_tool_window(
                     })
                     .on_open(move |_, path| handle.open(path))
                     .on_menu(move |_, path, at| menus.project_menu(path, at))
-                    .on_drop(move |_, path, dir| drops.project_drop(path, dir)),
+                    .on_drop(move |_, paths, dir| drops.project_drop(paths, dir))
+                    .multi_select(),
             )
         }),
     }
@@ -169,6 +170,7 @@ fn main() {
     wb.set_debugging(std::mem::take(&mut languages.debug_adapters));
     wb.set_run_config_types(config_types);
     wb.set_grammars(languages.grammars);
+    wb.set_comments(std::mem::take(&mut languages.comments));
     wb.set_symbol_icons(languages.symbol_icons);
     wb.profiles = active;
     // Headless snapshots leave the remembered state alone, unless pointed

@@ -19,8 +19,9 @@ use std::path::{Path, PathBuf};
 
 use oxide_editor::Highlighter;
 use oxide_workbench::language::{
-    DebugAdapter, FileIcon, GrammarContribution, Language, LanguageContributions, LanguageServer,
-    RunnablesContribution, ServerConfig, SymbolIcons, standard_semantic_capture,
+    CommentContribution, DebugAdapter, FileIcon, GrammarContribution, Language,
+    LanguageContributions, LanguageServer, RunnablesContribution, ServerConfig, SymbolIcons,
+    standard_semantic_capture,
 };
 use oxide_workbench::settings::{SettingDef, Settings};
 use serde_json::json;
@@ -44,6 +45,11 @@ impl Language for Rust {
                 make: rust_grammar,
             }],
             highlighters: Vec::new(),
+            comments: vec![CommentContribution {
+                extensions: vec!["rs"],
+                line: Some("//"),
+                block: Some(("/*", "*/")),
+            }],
             // intellij-rust's New UI icon (MIT; see icons/README.md).
             file_icons: vec![FileIcon {
                 names: vec![],

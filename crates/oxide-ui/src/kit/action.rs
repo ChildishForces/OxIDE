@@ -91,6 +91,24 @@ pub mod actions {
     pub const SAVE_ALL: Action = Action::new("file.saveAll");
     pub const DUPLICATE_LINE: Action = Action::new("editor.duplicateLine");
     pub const DELETE_LINE: Action = Action::new("editor.deleteLine");
+    // Editing essentials (D-251), IntelliJ's CommentByLineComment,
+    // CommentByBlockComment, MoveLineUp/Down, MoveStatementUp/Down,
+    // EditorJoinLines, EditorToggleCase, EditorSelectWord,
+    // EditorUnSelectWord, RecentFiles, ToggleBookmark, ShowBookmarks.
+    pub const COMMENT_LINE: Action = Action::new("editor.commentWithLineComment");
+    pub const COMMENT_BLOCK: Action = Action::new("editor.commentWithBlockComment");
+    pub const MOVE_LINE_UP: Action = Action::new("editor.moveLineUp");
+    pub const MOVE_LINE_DOWN: Action = Action::new("editor.moveLineDown");
+    /// Handled by whoever has the syntax tree (the workbench).
+    pub const MOVE_STATEMENT_UP: Action = Action::new("editor.moveStatementUp");
+    pub const MOVE_STATEMENT_DOWN: Action = Action::new("editor.moveStatementDown");
+    pub const JOIN_LINES: Action = Action::new("editor.joinLines");
+    pub const TOGGLE_CASE: Action = Action::new("editor.toggleCase");
+    pub const EXTEND_SELECTION: Action = Action::new("editor.extendSelection");
+    pub const SHRINK_SELECTION: Action = Action::new("editor.shrinkSelection");
+    pub const RECENT_FILES: Action = Action::new("ide.recentFiles");
+    pub const TOGGLE_BOOKMARK: Action = Action::new("editor.toggleBookmark");
+    pub const SHOW_BOOKMARKS: Action = Action::new("ide.showBookmarks");
     // Multiple carets (D-211), IntelliJ's actions.
     pub const ADD_NEXT_OCCURRENCE: Action = Action::new("editor.selectNextOccurrence");
     pub const UNSELECT_OCCURRENCE: Action = Action::new("editor.unselectPreviousOccurrence");
@@ -413,8 +431,10 @@ impl Keymap {
             ("shift+home", MOVE_TO_BEGINNING_OF_LINE_SEL),
             ("cmd+shift+right", MOVE_TO_END_OF_LINE_SEL),
             ("shift+end", MOVE_TO_END_OF_LINE_SEL),
-            ("cmd+shift+up", MOVE_TO_BEGINNING_OF_DOCUMENT_SEL),
-            ("cmd+shift+down", MOVE_TO_END_OF_DOCUMENT_SEL),
+            // ⇧⌘↑/↓ are Move Statement's (D-251); IntelliJ's macOS keys
+            // for these are ⇧⌘Home/End.
+            ("cmd+shift+home", MOVE_TO_BEGINNING_OF_DOCUMENT_SEL),
+            ("cmd+shift+end", MOVE_TO_END_OF_DOCUMENT_SEL),
             ("shift+pageup", PAGE_UP_SEL),
             ("shift+pagedown", PAGE_DOWN_SEL),
             // Editing (EditorBackSpace, EditorDelete, EditorDeleteToWordStart,
@@ -450,6 +470,20 @@ impl Keymap {
             ("cmd+shift+8", COLUMN_MODE), // EditorToggleColumnMode
             ("ctrl+alt+q", TOGGLE_RENDERED_DOC), // ToggleRenderedDocPresentation
             ("cmd+backspace", DELETE_LINE),
+            // Editing essentials (D-251).
+            ("cmd+/", COMMENT_LINE),
+            ("alt+cmd+/", COMMENT_BLOCK),
+            ("alt+shift+up", MOVE_LINE_UP),
+            ("alt+shift+down", MOVE_LINE_DOWN),
+            ("cmd+shift+up", MOVE_STATEMENT_UP),
+            ("cmd+shift+down", MOVE_STATEMENT_DOWN),
+            ("ctrl+shift+j", JOIN_LINES),
+            ("cmd+shift+u", TOGGLE_CASE),
+            ("alt+up", EXTEND_SELECTION),
+            ("alt+down", SHRINK_SELECTION),
+            ("cmd+e", RECENT_FILES),
+            ("f3", TOGGLE_BOOKMARK),
+            ("cmd+f3", SHOW_BOOKMARKS),
             // The editor's folding first; in a tree they aren't handled,
             // so the tree's Expand All / Collapse All take the keys.
             ("cmd+=", EXPAND_REGION),
@@ -477,10 +511,9 @@ impl Keymap {
             ("alt+tab", NEXT_SPLITTER),             // NextSplitter
             ("cmd+f", FIND),                        // Find
             ("cmd+r", REPLACE),                     // Replace
-            ("cmd+g", FIND_NEXT),                   // FindNext
-            ("f3", FIND_NEXT),
-            ("cmd+shift+g", FIND_PREVIOUS), // FindPrevious
-            ("shift+f3", FIND_PREVIOUS),
+            // F3 is Toggle Bookmark on macOS (D-251).
+            ("cmd+g", FIND_NEXT),              // FindNext
+            ("cmd+shift+g", FIND_PREVIOUS),    // FindPrevious
             ("cmd+shift+f", FIND_IN_FILES),    // FindInPath
             ("cmd+shift+r", REPLACE_IN_FILES), // ReplaceInPath
             ("cmd+alt+l", REFORMAT_CODE),      // ReformatCode
@@ -568,6 +601,19 @@ impl ActionRegistry {
             (DELETE_WORD_BACKWARD, "Delete to Word Start"),
             (DELETE_LINE, "Delete Line"),
             (DUPLICATE_LINE, "Duplicate Line or Selection"),
+            (COMMENT_LINE, "Comment with Line Comment"),
+            (COMMENT_BLOCK, "Comment with Block Comment"),
+            (MOVE_LINE_UP, "Move Line Up"),
+            (MOVE_LINE_DOWN, "Move Line Down"),
+            (MOVE_STATEMENT_UP, "Move Statement Up"),
+            (MOVE_STATEMENT_DOWN, "Move Statement Down"),
+            (JOIN_LINES, "Join Lines"),
+            (TOGGLE_CASE, "Toggle Case"),
+            (EXTEND_SELECTION, "Extend Selection"),
+            (SHRINK_SELECTION, "Shrink Selection"),
+            (RECENT_FILES, "Recent Files"),
+            (TOGGLE_BOOKMARK, "Toggle Bookmark"),
+            (SHOW_BOOKMARKS, "Show All Bookmarks"),
             (ADD_NEXT_OCCURRENCE, "Add Selection for Next Occurrence"),
             (UNSELECT_OCCURRENCE, "Unselect Occurrence"),
             (SELECT_ALL_OCCURRENCES, "Select All Occurrences"),
