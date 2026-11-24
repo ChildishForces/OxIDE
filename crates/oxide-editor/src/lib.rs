@@ -4270,20 +4270,6 @@ impl Widget for EditorView {
                     self.fold_shown,
                 );
             }
-            // A diff's line backgrounds through the gutter (D-300).
-            if self.line_bgs_in_gutter {
-                let gw = (gutter - 1.0).max(0.0);
-                for (r, color) in &self.line_bgs {
-                    if r.contains(&line) {
-                        cx.scene
-                            .quad(Quad::fill(Rect::new(bounds.x, y, gw, self.line_h), *color));
-                    } else if r.is_empty() && (r.start == line || r.start == line + 1) {
-                        let ly = if r.start == line { y } else { y + self.line_h } - 1.0;
-                        cx.scene
-                            .quad(Quad::fill(Rect::new(bounds.x, ly, gw, 2.0), *color));
-                    }
-                }
-            }
             // The line execution stopped on (D-167).
             if self.execution_line == Some(line) {
                 cx.scene.quad(Quad::fill(
@@ -4312,6 +4298,21 @@ impl Widget for EditorView {
                 }
             }
 
+            // A diff's line backgrounds through the gutter (D-300), over the
+            // caret line's highlight as they are in the text (D-301).
+            if self.line_bgs_in_gutter {
+                let gw = (gutter - 1.0).max(0.0);
+                for (r, color) in &self.line_bgs {
+                    if r.contains(&line) {
+                        cx.scene
+                            .quad(Quad::fill(Rect::new(bounds.x, y, gw, self.line_h), *color));
+                    } else if r.is_empty() && (r.start == line || r.start == line + 1) {
+                        let ly = if r.start == line { y } else { y + self.line_h } - 1.0;
+                        cx.scene
+                            .quad(Quad::fill(Rect::new(bounds.x, ly, gw, 2.0), *color));
+                    }
+                }
+            }
             // Its blame annotation (D-156), first in the gutter.
             if let Some(Some(label)) = self.annotations.as_ref().and_then(|a| a.get(line)) {
                 let a = cx

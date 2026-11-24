@@ -402,6 +402,34 @@ impl Widget for Label {
     crate::impl_as_any!();
 }
 
+/// A line one device pixel tall along the top of its 1 px row, full width,
+/// in its colour (the chat header's divider, D-276; under the window's
+/// header, D-301).
+pub struct Hairline(pub Color);
+
+impl Widget for Hairline {
+    fn style(&self) -> Style {
+        Style {
+            flex_shrink: 0.0,
+            size: taffy::Size {
+                width: Dimension::percent(1.0),
+                height: Dimension::length(1.0),
+            },
+            ..Default::default()
+        }
+    }
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        let h = 1.0 / cx.scale;
+        cx.scene
+            .quad(Quad::fill(Rect::new(b.x, b.y, b.w, h), self.0));
+    }
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::Splitter);
+    }
+    crate::impl_as_any!();
+}
+
 /// A widget callback (target/action), e.g. a button's click handler.
 pub type Callback = Box<dyn FnMut(&mut EventCx)>;
 

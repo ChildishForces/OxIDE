@@ -3583,6 +3583,13 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Not done:** the left pane's folds can't be opened from a fold marker any more (it has none); its labelled rows still open with a click, in both panes.
 - **Verified:** tests (a diff with 20 lines inserted halfway: scrolling in steps moves both together, then the left waits about 20 steps while the right passes them, and they end 20 rows apart; the aligned layout's stops and its mapping back; a scroll sink taking a pane's scrolling, the track's room given to the text); snapshots (the left's numbers in the divider beside the right's, tints through both gutters, the bigger » and arrows; a long prompt wrapped to four rows in a field grown to fit); fmt, clippy, all tests (`--no-fail-fast`; `a_session_in_a_worktree` failed as before, D-277), the three verifiers (0 differing pixels).
 
+### D-301 · The diff's gutters finished; a hairline under the header (user)
+- **What (Chris):**
+  - "the green insertion line doesn't make it into the line number gutter": a change with no lines on one side shows as a 2 px line between that side's neighbours. On the left it stopped at the text's edge, as the left's numbers are drawn by the divider (D-300). The divider now draws it across the numbers too, so it runs into the band. On the right, the editor already drew it through its gutter (D-300).
+  - "Highlighting a line paints the highlighted background in the line gutter": the caret line's highlight (D-242) was drawn over a diff's tint in the gutter, so a changed line under the caret showed grey numbers and tinted text. The gutter's tint is now drawn after it, as the text's is.
+  - "Can we get a hairline divider between menubar and editors": one device pixel of `theme::BORDER` under the header, the full width of the window, hidden with the header when there isn't one (headless). `Hairline`, the chat header's (D-276), moved to the kit (`kit::widgets::Hairline`) for both.
+- **Verified:** a snapshot of a diff (an insertion on the right, a deletion on the left, a modification): the insertion's line through the left's numbers into the band, the deletion's through the right's gutter, the caret's line still green in the gutter, the hairline under the header; fmt, clippy, all tests (`--no-fail-fast`; `a_session_in_a_worktree` failed as before, D-277), the three verifiers (0 differing pixels).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

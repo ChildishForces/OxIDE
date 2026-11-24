@@ -24,7 +24,7 @@ use oxide_acp::{
     SessionUpdate, SlashCommand, ToolCall, ToolContent,
 };
 use oxide_editor::EditorView;
-use oxide_render::{Color, Icon, Quad, Rect};
+use oxide_render::{Color, Icon, Rect};
 use oxide_ui::kit::taffy::{
     AlignItems, Dimension, FlexDirection, LengthPercentage, LengthPercentageAuto, Style,
 };
@@ -3856,30 +3856,6 @@ impl Widget for LabeledIcon {
     oxide_ui::impl_as_any!();
 }
 
-/// A one-device-pixel line along the top of its 1 px row, full width
-/// (the chat header's divider, D-276).
-struct Hairline(Color);
-
-impl Widget for Hairline {
-    fn style(&self) -> Style {
-        Style {
-            flex_shrink: 0.0,
-            size: oxide_ui::kit::taffy::Size {
-                width: Dimension::percent(1.0),
-                height: Dimension::length(1.0),
-            },
-            ..Default::default()
-        }
-    }
-    fn draw(&mut self, cx: &mut DrawCx) {
-        let b = cx.bounds();
-        let h = 1.0 / cx.scale;
-        cx.scene
-            .quad(Quad::fill(Rect::new(b.x, b.y, b.w, h), self.0));
-    }
-    oxide_ui::impl_as_any!();
-}
-
 /// The log's column at its widest, padding included (900 px of content,
 /// OpenIDEA's); the composer below keeps to it too (D-271).
 const LOG_WIDTH: f32 = 960.0;
@@ -3954,7 +3930,7 @@ fn chat_widgets(
         }),
     );
     // Divided from the log by a hairline (D-276).
-    let divider = tree.add_child(conv, Hairline(theme::SHELL));
+    let divider = tree.add_child(conv, oxide_ui::kit::widgets::Hairline(theme::SHELL));
     tree.add_child(
         header,
         Label::new(project.to_string()).color(theme::UI_TEXT),

@@ -254,6 +254,20 @@ impl Widget for Divider {
                 cx.text.paint_line(cx.scene, &l, (nx, ny));
             }
         }
+        // A change with no lines on the left (an insertion) shows as a line
+        // between its neighbours, through the numbers too (D-301), as the
+        // pane draws it.
+        for &(lt, lb, _, _, kind) in &self.bands {
+            if lb - lt < 0.5 {
+                let ly = y(self.left, lt) - 1.0;
+                if ly + 2.0 >= whole.y && ly <= whole.y + whole.h {
+                    cx.scene.quad(Quad::fill(
+                        Rect::new(whole.x, ly, self.numbers_w, 2.0),
+                        tint(kind),
+                    ));
+                }
+            }
+        }
         let b = Rect::new(whole.x + self.numbers_w, whole.y, DIVIDER, whole.h);
         self.arrows.clear();
         for (k, &(lt, lb, rt, rb, kind)) in self.bands.iter().enumerate() {

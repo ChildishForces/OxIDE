@@ -605,6 +605,8 @@ pub struct Workbench {
     /// The band under the transparent title bar, the system title bar's
     /// height, and the project's name in it.
     title_row: WidgetId,
+    /// The hairline under the header (D-301).
+    header_line: WidgetId,
     title_height: f32,
     title_label: WidgetId,
     /// The left and right tool window stripes.
@@ -1038,6 +1040,8 @@ impl Workbench {
         // The run widget, right-aligned in the title bar (ADR 0010).
         let run_clicks: Rc<RefCell<Vec<run_widget::Click>>> = Rc::default();
         let run_widget = tree.add_child(title_row, run_widget::RunWidget::new(run_clicks.clone()));
+        // A hairline between the header and the editors (D-301).
+        let header_line = tree.add_child(root, oxide_ui::kit::widgets::Hairline(theme::BORDER));
         let main = tree.add_child(
             root,
             Panel::new(Style {
@@ -1434,6 +1438,7 @@ impl Workbench {
             other_groups: Vec::new(),
             groups_box,
             title_row,
+            header_line,
             title_height: 0.0,
             title_label,
             stripes: [left_stripe, right_stripe],
@@ -1731,6 +1736,7 @@ impl Workbench {
         if let Some(p) = tree.get_mut::<Panel>(self.title_row) {
             p.style.size.height = Dimension::length(header);
         }
+        tree.set_hidden(self.header_line, header == 0.0);
         let font = if theme::compact() { 12.0 } else { 13.0 };
         if let Some(l) = tree.get_mut::<Label>(self.title_label) {
             l.set_text_style(oxide_ui::kit::widgets::ui_style(font));
