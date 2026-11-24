@@ -28,6 +28,7 @@ icon!(doc_edit, "docEdit.svg");
 icon!(edit, "edit.svg");
 icon!(attach, "attach.svg");
 icon!(picture, "picture.svg");
+icon!(queued, "queued.svg");
 icon!(tool_window_structure, "toolWindowStructure.svg");
 icon!(text, "text.svg");
 icon!(unknown, "unknown.svg");

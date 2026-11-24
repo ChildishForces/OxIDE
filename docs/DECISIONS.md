@@ -3518,6 +3518,10 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **What (Chris: "add a bit of padding to the bottom of the chat interface under the composer + usage rows"):** the dock holding the composer and the row under it (the agent, branch and meters) had 6 px below it, so the meters sat almost on the chat's bottom edge. It's 16 px now. An empty chat's centred composer gets the same room under it.
 - **Verified:** a snapshot of a chat with a reply and a usage meter: 16 px from the meters' row to the chat's foot, the agent's row level with the Agent Sessions window's Settings; fmt, clippy, all tests (`--no-fail-fast`). Layout only, so no verifier ran.
 
+### D-294 · A clock for queued prompts (user)
+- **What (Chris: "let's use an icon instead of the word \"Queued\" in the queued messages"):** each queued prompt's row starts with a clock (new `queued.svg`, OxIDE's own, drawn in the muted grey the word used) instead of "Queued". It still says "Queued" as its tooltip and accessibility label (`LabeledIcon` in `agents.rs`, an icon with a name).
+- **Verified:** a snapshot of two queued prompts while the stand-in agent works: the clock, the text, then the pencil, ↑ and ✕; fmt, clippy, all tests (`--no-fail-fast`).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

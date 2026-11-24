@@ -2901,9 +2901,14 @@ impl Agents {
                         .background(QUEUED_BG)
                         .rounded(6.0),
                     );
+                    // A clock rather than the word (D-294); it still says
+                    // "Queued" on hover and to accessibility.
                     tree.add_child(
                         row,
-                        Label::new("Queued").color(theme::TEXT_MUTED).size(12.0),
+                        LabeledIcon {
+                            icon: oxide_ui::icons::queued().clone(),
+                            name: "Queued",
+                        },
                     );
                     tree.add_child(row, Label::new(q.clone()).color(theme::UI_TEXT));
                     tree.add_child(row, Panel::new(spacer()));
@@ -3792,6 +3797,35 @@ impl Widget for IconView {
     }
     fn accessibility(&mut self, cx: &mut AccessCx) {
         cx.node.set_role(accesskit::Role::Image);
+    }
+    oxide_ui::impl_as_any!();
+}
+
+/// An icon that says what it means: its name as its tooltip and its
+/// accessibility label (a queued prompt's clock, D-294).
+struct LabeledIcon {
+    icon: Icon,
+    name: &'static str,
+}
+
+impl Widget for LabeledIcon {
+    fn style(&self) -> Style {
+        IconView(self.icon.clone()).style()
+    }
+    fn measure(&mut self, _cx: &mut MeasureCx, _w: Option<f32>) -> (f32, f32) {
+        (16.0, 16.0)
+    }
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        cx.text
+            .paint_icon(cx.scene, &self.icon, (b.x, b.y), 16.0, 1.0);
+    }
+    fn tooltip(&self, _pos: (f32, f32)) -> Option<String> {
+        Some(self.name.to_string())
+    }
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::Image);
+        cx.node.set_label(self.name.to_string());
     }
     oxide_ui::impl_as_any!();
 }
