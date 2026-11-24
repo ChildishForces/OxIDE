@@ -3601,6 +3601,10 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **What (Chris: "make the Changes title container the same size as the AI titlebar"):** the Changes sidebar's title row was 32 px, the chat's header 36 px, so their hairlines (D-276, D-302) didn't line up across the split. Both now use one constant, `HEADER_H` (36 px).
 - **Verified:** the agent test lays the chat out with the sidebar showing and checks the two rows' frames (same top, both 36 px); clippy, tests, the three verifiers.
 
+### D-304 · No hairline under the window's title row (user)
+- **What (Chris: "remove the one under the traffic lights"):** D-301's hairline between the window's header and the editors is gone; the islands' gap separates them, as before. The chat header's hairline (D-276) and the Changes sidebar's (D-302) stay.
+- **Verified:** a snapshot (no line under the title row); fmt, clippy, all tests (`--no-fail-fast`; `a_session_in_a_worktree` failed as before, D-277).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
