@@ -68,6 +68,13 @@ pub(super) enum Entry {
         options: Vec<PermissionOption>,
         answered: Option<String>,
     },
+    /// The agent's questions (D-322), answered in the card above the
+    /// composer: what you answered, "Skipped" or "Cancelled".
+    Question {
+        id: Value,
+        title: String,
+        answered: Option<String>,
+    },
     Plan(Vec<PlanEntry>),
     Note {
         text: String,
@@ -93,7 +100,9 @@ impl Entry {
     fn keeps_turn_open(&self) -> bool {
         matches!(
             self,
-            Entry::Note { error: true, .. } | Entry::Permission { answered: None, .. }
+            Entry::Note { error: true, .. }
+                | Entry::Permission { answered: None, .. }
+                | Entry::Question { answered: None, .. }
         )
     }
 }
@@ -326,6 +335,13 @@ fn current(entries: &[Entry], root: &Path) -> Option<String> {
 
 /// The working line's text: what the last entry says is going on.
 fn working_label(entries: &[Entry]) -> &'static str {
+    // A question waiting on you (D-322), as OpenIDEA's.
+    if entries
+        .iter()
+        .any(|e| matches!(e, Entry::Question { answered: None, .. }))
+    {
+        return "Waiting for your answer…";
+    }
     match entries.last() {
         Some(Entry::Thought { .. }) => "Thinking…",
         Some(Entry::Agent { .. }) => "Writing…",
@@ -1192,6 +1208,9 @@ fn entry_sig(e: &Entry, h: &mut std::collections::hash_map::DefaultHasher) {
             }
         }
         Entry::Note { text, error } => (6, text, error).hash(h),
+        Entry::Question {
+            title, answered, ..
+        } => (8, title, answered).hash(h),
         Entry::Compaction { status, error, .. } => (7, status, error).hash(h),
     }
 }
@@ -1813,6 +1832,17 @@ impl Log {
                 ..
             } => match answered {
                 None => permission_card(tree, parent, title, options, i, clicks),
+                Some(a) => note(tree, parent, &format!("{a}: {title}"), false),
+            },
+            Entry::Question {
+                title, answered, ..
+            } => match answered {
+                None => note(
+                    tree,
+                    parent,
+                    &format!("Waiting for your answer: {title}"),
+                    false,
+                ),
                 Some(a) => note(tree, parent, &format!("{a}: {title}"), false),
             },
             Entry::Plan(entries) => plan_card(tree, parent, entries),

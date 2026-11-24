@@ -5222,6 +5222,15 @@ impl Workbench {
                 )
             })
             .collect();
+        defs.push(settings::SettingDef {
+            help: "Agents that take instructions from OxIDE are asked to put decisions that are yours to make (unclear requests, real trade-offs) to you as questions, answered in a card above the prompt. Applies to sessions started from then on.",
+            ..settings::SettingDef::bool(
+                agents::ASK_QUESTIONS_KEY,
+                "Encourage agents to ask questions",
+                page,
+                true,
+            )
+        });
         defs.push(settings::SettingDef::text(
             "agents.custom.name",
             "Custom agent's name",
@@ -5249,6 +5258,8 @@ impl Workbench {
         let settings = &self.settings;
         self.agents
             .set_enabled(|id| settings.bool(&agents::enabled_key(id)));
+        self.agents
+            .set_ask_questions(settings.bool(agents::ASK_QUESTIONS_KEY));
         let name = self.settings.text("agents.custom.name");
         let name = if name.trim().is_empty() {
             "Custom agent".to_string()

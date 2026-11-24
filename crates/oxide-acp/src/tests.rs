@@ -4,6 +4,7 @@ fn shared_with(pending: &[(RequestId, Pending)]) -> Shared {
     Shared {
         pending: Mutex::new(pending.iter().copied().collect()),
         next_id: AtomicI64::new(10),
+        system_prompt: Default::default(),
     }
 }
 
@@ -31,6 +32,7 @@ fn decodes_initialize_and_a_new_session() {
             embedded_context: false,
             delete_session: false,
             fork_session: false,
+            system_prompt: false,
             auth_methods: Vec::new(),
         })
     );
@@ -246,5 +248,80 @@ echo "bye" >&2"#;
     assert!(
         matches!(&events[2], AcpEvent::Exited { stderr } if stderr == "bye"),
         "{events:?}"
+    );
+}
+
+/// A coding agent's questions as a form (`elicitation/create`, D-322), as
+/// the Claude Code adapter sends them: a single and a multi-select
+/// question, each with its "Other" box; and the agent withdrawing it.
+#[test]
+fn decodes_a_form_of_questions_and_its_withdrawal() {
+    let s = shared_with(&[]);
+    let ask: Value = serde_json::from_str(
+        r#"{"jsonrpc":"2.0","id":12,"method":"elicitation/create","params":{
+        "mode":"form","sessionId":"s1","toolCallId":"t9",
+        "message":"Please answer the following questions.",
+        "requestedSchema":{"type":"object","properties":{
+          "question_1":{"type":"array","title":"Checks","description":"Which checks?",
+            "items":{"anyOf":[{"const":"Disk","title":"Disk"},{"const":"GPU","title":"GPU temps","description":"Slow"}]}},
+          "question_0_custom":{"type":"string","title":"Other"},
+          "question_0":{"type":"string","title":"Layout","description":"Which layout?",
+            "oneOf":[{"const":"List","title":"List (Recommended)"},{"const":"Grid","title":"Grid"}]},
+          "question_1_custom":{"type":"string","title":"Other"},
+          "question_10":{"type":"boolean"}}}}}"#,
+    )
+    .unwrap();
+    let Some(AcpEvent::Elicitation {
+        id,
+        tool_call_id,
+        fields,
+        ..
+    }) = handle(&ask, &s)
+    else {
+        panic!("a form");
+    };
+    assert_eq!((id, tool_call_id.as_deref()), (json!(12), Some("t9")));
+    let keys: Vec<&str> = fields.iter().map(|f| f.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        [
+            "question_0",
+            "question_0_custom",
+            "question_1",
+            "question_1_custom",
+            "question_10"
+        ],
+        "in order, numbers as numbers"
+    );
+    assert_eq!(
+        fields[0].kind,
+        FieldKind::Choice {
+            options: vec![
+                ElicitOption {
+                    value: "List".into(),
+                    title: "List (Recommended)".into(),
+                    description: None
+                },
+                ElicitOption {
+                    value: "Grid".into(),
+                    title: "Grid".into(),
+                    description: None
+                },
+            ],
+            multi: false
+        }
+    );
+    assert!(
+        matches!(&fields[2].kind, FieldKind::Choice { multi: true, options } if options[1].description.as_deref() == Some("Slow"))
+    );
+    assert_eq!(fields[1].kind, FieldKind::Text);
+    assert_eq!(fields[4].kind, FieldKind::Bool);
+    let gone: Value = serde_json::from_str(
+        r#"{"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":12}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        handle(&gone, &s),
+        Some(AcpEvent::Withdrawn { id: json!(12) })
     );
 }

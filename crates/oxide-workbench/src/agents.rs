@@ -43,6 +43,7 @@ use crate::{Anchor, ToolWindow};
 
 mod log;
 mod panes;
+mod question;
 pub use log::MessageAct;
 use log::{Entry, Log};
 use oxide_ui::kit::widgets::split;
@@ -696,6 +697,12 @@ struct Chat {
     loading: bool,
     /// Shown in the transcript's place while it loads (D-321).
     skeleton: WidgetId,
+    /// The agent's questions waiting (D-322), oldest first: the request
+    /// and its questions; the first shown as a card in the slot above the
+    /// composer.
+    asks: Vec<(Value, Vec<question::Question>)>,
+    card: Option<question::QuestionCard>,
+    question_slot: WidgetId,
     container: WidgetId,
     doc: WidgetId,
     composer: WidgetId,
@@ -722,6 +729,22 @@ struct Chat {
     shown: (Vec<String>, usize, Vec<String>, usize),
     /// The tab's title as last given.
     tab_title: String,
+}
+
+/// The log's line for question `id`: answered as `record`.
+fn mark_question(log: &mut Log, id: &Value, record: &str) {
+    for e in &mut log.entries {
+        if let Entry::Question {
+            id: q,
+            answered: answered @ None,
+            ..
+        } = e
+            && q == id
+        {
+            *answered = Some(record.to_string());
+        }
+    }
+    log.dirty = true;
 }
 
 /// What a chat's queue, chips, slash hints and changes bar show.
@@ -766,6 +789,8 @@ pub struct Agents {
     panel_dirty: bool,
     /// Which agents are on (Settings ▸ Tools ▸ AI Agents, D-261).
     enabled: Vec<bool>,
+    /// Agents are asked to put decisions to you as questions (D-322).
+    ask_questions: bool,
     /// The chat last shown or typed in (where Add to Agent Chat goes).
     last_chat: Option<WidgetId>,
     /// The project's Git branch (chats' headers).
@@ -797,6 +822,12 @@ pub type FileMatcher = Rc<dyn Fn(&str, usize) -> Vec<PathBuf>>;
 
 /// A reference's URL and its title and state, if the code host gave them.
 type TitleAnswer = (String, Option<(String, String)>);
+
+/// The setting that asks agents to put decisions to you as questions
+/// (D-322), and what they're told: appended to their system prompt, for
+/// agents that take one.
+pub const ASK_QUESTIONS_KEY: &str = "agents.ask_questions";
+pub const ASK_QUESTIONS: &str = "You're working inside an IDE, with the user there to answer. When a decision is theirs to make, ask instead of guessing: when the request is ambiguous, when there are several reasonable approaches with real trade-offs, or before something that's hard to undo. Use your tool for asking the user questions: give each question two to four short, distinct options, mark the one you'd pick as recommended, and say in an option's description what it means for the work. The IDE shows them as a form the user answers in a click, so it's quick for them. Don't ask what you can find out yourself by reading the code or running something, and don't ask for permission to do what was clearly asked.";
 
 /// The settings key turning an agent on (`agents.<id>.enabled`).
 pub fn enabled_key(id: &str) -> String {
@@ -835,6 +866,7 @@ impl Agents {
             records,
             store,
             panel_dirty: true,
+            ask_questions: true,
             ..Default::default()
         }
     }
@@ -1083,6 +1115,16 @@ impl Agents {
     }
 
     /// Which agents are on (`on(id)`, from Settings, D-261).
+    /// Whether agents are asked to put decisions to you as questions: for
+    /// sessions started from now on (D-322).
+    pub fn set_ask_questions(&mut self, on: bool) {
+        self.ask_questions = on;
+        for rt in self.runtimes.iter().flatten() {
+            rt.client
+                .set_instructions(on.then(|| ASK_QUESTIONS.to_string()));
+        }
+    }
+
     pub fn set_enabled(&mut self, on: impl Fn(&str) -> bool) {
         for i in 0..self.agents.len() {
             let e = on(self.agents[i].id);
@@ -1466,6 +1508,9 @@ impl Agents {
             changes_menu: w.changes_menu,
             scroll: w.scroll,
             skeleton: w.skeleton,
+            asks: Vec::new(),
+            card: None,
+            question_slot: w.question_slot,
             spaces: w.spaces,
             context_row: w.context_row,
             dock: w.dock,
@@ -1595,7 +1640,12 @@ impl Agents {
                     self.runtimes[i] = Some(
                         match AcpClient::spawn(&cmd, &self.root, CLIENT, move || w()) {
                             Ok(client) => Runtime {
-                                client,
+                                client: {
+                                    client.set_instructions(
+                                        self.ask_questions.then(|| ASK_QUESTIONS.to_string()),
+                                    );
+                                    client
+                                },
                                 ready: false,
                                 load_session: false,
                                 embedded_context: false,
@@ -1708,6 +1758,72 @@ impl Agents {
         })
     }
 
+    /// Chat `i`'s questions closed unanswered (its turn ended): their
+    /// requests, to answer `cancel` while the agent's there.
+    fn close_questions(&mut self, i: usize) -> Vec<Value> {
+        let c = &mut self.chats[i];
+        let ids: Vec<Value> = c.asks.drain(..).map(|(id, _)| id).collect();
+        for id in &ids {
+            mark_question(&mut c.log, id, "Cancelled");
+        }
+        ids
+    }
+
+    /// The question card (D-322): the oldest question shown above the
+    /// composer, the keys on it unless you're typing a prompt; once
+    /// answered or skipped, the answer sent and the next shown.
+    fn sync_question(&mut self, tree: &mut WidgetTree, i: usize) {
+        let a = self.chats[i].agent;
+        let c = &mut self.chats[i];
+        // Gone from the queue (withdrawn, cancelled): the card goes.
+        if c.card
+            .as_ref()
+            .is_some_and(|k| c.asks.first().is_none_or(|(id, _)| *id != k.id))
+            && let Some(k) = c.card.take()
+        {
+            k.remove(tree);
+        }
+        if c.card.is_none()
+            && let Some((id, qs)) = c.asks.first()
+        {
+            let card = question::QuestionCard::build(tree, c.question_slot, id.clone(), qs.clone());
+            let typing = tree
+                .get_mut_quiet::<EditorView>(c.composer)
+                .is_some_and(|e| e.buffer.len_chars() > 0);
+            if !typing {
+                tree.set_focus(Some(card.body()));
+            }
+            c.card = Some(card);
+            tree.set_needs_layout();
+        }
+        let Some(card) = c.card.as_mut() else {
+            return;
+        };
+        let Some(outcome) = card.sync(tree) else {
+            return;
+        };
+        let card = c.card.take().unwrap();
+        let id = card.id.clone();
+        // The keys were on the card: back to the prompt.
+        let slot = c.question_slot;
+        let refocus = std::iter::successors(tree.focused(), |&f| tree.parent(f)).any(|w| w == slot);
+        card.remove(tree);
+        c.asks.retain(|(q, _)| *q != id);
+        let (answer, record) = match outcome {
+            question::Outcome::Submit(content, summary) => {
+                (oxide_acp::ElicitAnswer::Accept(content), summary)
+            }
+            question::Outcome::Skip => (oxide_acp::ElicitAnswer::Decline, "Skipped".to_string()),
+        };
+        mark_question(&mut c.log, &id, &record);
+        if refocus || tree.focused().is_none() {
+            tree.set_focus(Some(c.composer));
+        }
+        if let Some(client) = self.client(a) {
+            client.respond_elicitation(&id, answer);
+        }
+    }
+
     fn client(&self, agent: usize) -> Option<&AcpClient> {
         self.runtimes.get(agent)?.as_ref().map(|r| &r.client)
     }
@@ -1808,10 +1924,14 @@ impl Agents {
                             *answered = Some("Cancelled".into());
                         }
                     }
+                    let asked = self.close_questions(i);
                     self.chats[i].log.dirty = true;
                     if let Some(c) = self.client(a) {
                         for id in pending {
                             c.respond_permission(&id, None);
+                        }
+                        for id in asked {
+                            c.respond_elicitation(&id, oxide_acp::ElicitAnswer::Cancel);
                         }
                     }
                 }
@@ -1925,7 +2045,47 @@ impl Agents {
                     c.respond_error(&id, "outside the project");
                 }
             }
+            AcpEvent::Elicitation {
+                id,
+                session_id,
+                message,
+                fields,
+                ..
+            } => {
+                let qs = question::questions(&message, &fields);
+                match self.chat_of(a, &session_id) {
+                    Some(i) if !qs.is_empty() => {
+                        let title = qs[0].text().to_string();
+                        let c = &mut self.chats[i];
+                        c.log.push(Entry::Question {
+                            id: id.clone(),
+                            title,
+                            answered: None,
+                        });
+                        c.asks.push((id, qs));
+                    }
+                    _ => {
+                        if let Some(c) = self.client(a) {
+                            c.respond_elicitation(&id, oxide_acp::ElicitAnswer::Decline);
+                        }
+                    }
+                }
+            }
+            // The agent took its question back (its turn was stopped).
+            AcpEvent::Withdrawn { id } => {
+                for c in self.chats.iter_mut().filter(|c| c.agent == a) {
+                    if let Some(k) = c.asks.iter().position(|(q, _)| *q == id) {
+                        c.asks.remove(k);
+                        mark_question(&mut c.log, &id, "Cancelled");
+                    }
+                }
+            }
             AcpEvent::Exited { stderr } => {
+                for i in 0..self.chats.len() {
+                    if self.chats[i].agent == a {
+                        self.close_questions(i);
+                    }
+                }
                 let name = self.agents[a].name.clone();
                 let msg = match stderr.lines().last() {
                     Some(l) if !l.trim().is_empty() => format!("{name} stopped: {l}"),
@@ -2707,6 +2867,7 @@ impl Agents {
             c.log.sync(tree, c.doc, &c.clicks, busy, &self.root);
         }
         self.sync_extras(tree, i);
+        self.sync_question(tree, i);
         self.sync_around(tree, i);
         let c = &mut self.chats[i];
         let (modes, mode) = match &c.modes {
@@ -2816,6 +2977,16 @@ impl Agents {
         // ■ stops while a turn runs, beside ↑, which queues then (D-280).
         if tree.is_hidden(c.stop) == working {
             tree.set_hidden(c.stop, !working);
+            // What's typed now queues: the placeholder says so.
+            if tree
+                .get_mut_quiet::<EditorView>(c.composer)
+                .is_some_and(|e| {
+                    e.set_placeholder(if working { PROMPT_QUEUE } else { PROMPT_IDLE })
+                })
+            {
+                let f = tree.frame(c.composer);
+                tree.invalidate(f);
+            }
             if let Some(b) = tree.get_mut_quiet::<FlatButton>(c.send) {
                 b.set_tip(if working {
                     "Queue (Enter): sent when the agent is done"
@@ -3875,6 +4046,11 @@ impl Widget for LabeledIcon {
     oxide_ui::impl_as_any!();
 }
 
+/// The prompt's placeholder: at rest, and while the agent works, when
+/// what's typed waits its turn (D-322).
+const PROMPT_IDLE: &str = "Describe a task, use / for commands";
+const PROMPT_QUEUE: &str = "Queue a follow-up: it's sent when the agent is done";
+
 /// The log's column at its widest, padding included (900 px of content,
 /// OpenIDEA's); the composer below keeps to it too (D-271).
 const LOG_WIDTH: f32 = 960.0;
@@ -3908,6 +4084,7 @@ struct ChatWidgets {
     changes_menu: WidgetId,
     scroll: WidgetId,
     skeleton: WidgetId,
+    question_slot: WidgetId,
     spaces: [WidgetId; 2],
     context_row: WidgetId,
     dock: WidgetId,
@@ -4126,6 +4303,19 @@ fn chat_widgets(
         ),
     );
     tree.set_hidden(jump, true);
+    // The agent's question, when it asks one (D-322).
+    let question_slot = tree.add_child(
+        dock,
+        Panel::new(Style {
+            flex_direction: FlexDirection::Column,
+            flex_shrink: 0.0,
+            size: oxide_ui::kit::taffy::Size {
+                width: Dimension::percent(1.0),
+                height: Dimension::auto(),
+            },
+            ..Default::default()
+        }),
+    );
     let composer_box = tree.add_child(
         dock,
         Panel::new(Style {
@@ -4176,7 +4366,7 @@ fn chat_widgets(
             }
             false
         })
-        .plain("Describe a task, use / for commands")
+        .plain(PROMPT_IDLE)
         .no_scroll_past_end()
         .submit_on_enter();
     editor.set_soft_wrap(true);
@@ -4344,6 +4534,7 @@ fn chat_widgets(
         changes_menu,
         scroll,
         skeleton,
+        question_slot,
         spaces: [top_space, bottom_space],
         context_row,
         dock,
@@ -5029,6 +5220,118 @@ mod tests {
         );
     }
 
+    /// An agent's question (D-322): asked to put decisions to you (the
+    /// instruction in `session/new`, for an agent that takes a system
+    /// prompt), it sends a form; the card shows above the composer with
+    /// the keys on it, Enter picks then submits, and the agent gets the
+    /// answer and the log the line; next time Escape skips it.
+    #[cfg(unix)]
+    #[test]
+    fn an_agents_question_is_answered_in_a_card() {
+        let dir = std::env::temp_dir().join(format!("oxide-agents-ask-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("wire.log");
+        let script = format!(
+            r#"say() {{ printf '%s\n' "$1"; }}
+pid=
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"initialize"'*) say '{{"jsonrpc":"2.0","id":'$id',"result":{{"protocolVersion":1,"agentCapabilities":{{"sessionCapabilities":{{"systemPrompt":{{}}}}}},"agentInfo":{{"name":"fake"}}}}}}' ;;
+    *'"session/new"'*) printf '%s\n' "$line" >> '{log}'
+      say '{{"jsonrpc":"2.0","id":'$id',"result":{{"sessionId":"s1"}}}}' ;;
+    *'"session/prompt"'*) pid=$id
+      say '{{"jsonrpc":"2.0","id":"q'$id'","method":"elicitation/create","params":{{"mode":"form","sessionId":"s1","toolCallId":"t1","message":"Which layout?","requestedSchema":{{"type":"object","properties":{{"question_0":{{"type":"string","title":"Layout","oneOf":[{{"const":"List","title":"List (Recommended)"}},{{"const":"Grid","title":"Grid"}}]}},"question_0_custom":{{"type":"string","title":"Other"}}}}}}}}}}' ;;
+    *'"action"'*) printf '%s\n' "$line" >> '{log}'
+      say '{{"jsonrpc":"2.0","id":'$pid',"result":{{"stopReason":"end_turn"}}}}' ;;
+  esac
+done"#,
+            log = log.display(),
+        );
+        let agent = AgentContribution {
+            id: "fake",
+            name: "Fake".into(),
+            icon: None,
+            command: Ok(AgentCommand {
+                program: "sh".into(),
+                args: vec!["-c".into(), script],
+                env: Vec::new(),
+            }),
+            default_enabled: true,
+            limits: None,
+        };
+        let mut tree = WidgetTree::new();
+        let mut agents = Agents::new(dir.clone(), vec![agent], None);
+        let wake: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(|| {});
+        agents.new_session(&mut tree, Some(0));
+        let until = |agents: &mut Agents, tree: &mut WidgetTree, f: &dyn Fn(&Agents) -> bool| {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !f(agents) && std::time::Instant::now() < end {
+                agents.poll(tree, Some(wake.clone()));
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert!(f(agents), "timed out");
+        };
+        let wire = || std::fs::read_to_string(&log).unwrap_or_default();
+        let ask = |agents: &mut Agents, tree: &mut WidgetTree| {
+            set_composer(tree, agents.chats[0].composer, "Build it");
+            agents.chats[0].clicks.borrow_mut().push(ChatClick::Send);
+            until(agents, tree, &|a| a.chats[0].card.is_some());
+        };
+        ask(&mut agents, &mut tree);
+        assert!(
+            wire().contains(r#""systemPrompt":{"content":[{"text":"You're working inside an IDE"#),
+            "{}",
+            wire()
+        );
+        let c = &agents.chats[0];
+        assert!(
+            matches!(c.log.entries.last(), Some(Entry::Question { answered: None, title, .. }) if title == "Which layout?")
+        );
+        let body = c.card.as_ref().unwrap().body();
+        assert_eq!(tree.focused(), Some(body), "the keys on the card");
+        // Enter picks the highlighted option (List); again, submits.
+        tree.perform_action(&oxide_ui::kit::actions::INSERT_NEWLINE);
+        tree.perform_action(&oxide_ui::kit::actions::INSERT_NEWLINE);
+        until(&mut agents, &mut tree, &|a| a.chats[0].card.is_none());
+        until(&mut agents, &mut tree, &|_| {
+            wire().contains(r#""action":"accept""#)
+        });
+        assert!(
+            wire().contains(r#""content":{"question_0":"List"}"#),
+            "{}",
+            wire()
+        );
+        assert!(
+            agents.chats[0]
+                .log
+                .entries
+                .iter()
+                .any(|e| matches!(e, Entry::Question { answered: Some(a), .. } if a == "List"))
+        );
+        assert_eq!(
+            tree.focused(),
+            Some(agents.chats[0].composer),
+            "back to the prompt"
+        );
+        // Next time: Escape skips (the agent goes on without an answer).
+        until(&mut agents, &mut tree, &|a| a.chats[0].turn.is_none());
+        ask(&mut agents, &mut tree);
+        tree.perform_action(&oxide_ui::kit::actions::CANCEL);
+        until(&mut agents, &mut tree, &|_| {
+            wire().contains(r#""action":"decline""#)
+        });
+        assert!(
+            agents.chats[0]
+                .log
+                .entries
+                .iter()
+                .any(|e| matches!(e, Entry::Question { answered: Some(a), .. } if a == "Skipped"))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A remembered session reopened (D-321): a skeleton stands in the
     /// transcript's place while the agent loads it, the replay hidden;
     /// once the load answers, the transcript shows with the replay and the
@@ -5181,6 +5484,16 @@ done"#,
         };
         until(&mut agents, &mut tree, &|a| a.chats[0].turn.is_some());
         assert!(agents.chats[0].queued.is_empty());
+        // While it works, the prompt says what's typed queues (D-322).
+        agents.poll(&mut tree, Some(wake.clone()));
+        let placeholder = |tree: &mut WidgetTree, agents: &Agents| {
+            tree.get_mut_quiet::<EditorView>(agents.chats[0].composer)
+                .and_then(|e| e.placeholder().map(str::to_string))
+        };
+        assert_eq!(
+            placeholder(&mut tree, &agents).as_deref(),
+            Some(PROMPT_QUEUE)
+        );
         // Typed while it works: queued behind it, each on a tint with
         // Edit, Interrupt and remove as icons (D-279, D-284).
         type_and_send(&mut agents, &mut tree, "second");

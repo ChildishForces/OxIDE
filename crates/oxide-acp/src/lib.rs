@@ -238,6 +238,9 @@ pub enum AcpEvent {
         delete_session: bool,
         /// Sessions can be forked (`sessionCapabilities.fork`; D-265).
         fork_session: bool,
+        /// Sessions take a client's system prompt
+        /// (`sessionCapabilities.systemPrompt`; D-322).
+        system_prompt: bool,
         auth_methods: Vec<AuthMethod>,
     },
     /// `session/new` or `session/load` answered.
@@ -289,6 +292,21 @@ pub enum AcpEvent {
         session_id: String,
         path: PathBuf,
         content: String,
+    },
+    /// The agent asks the user to fill in a form (`elicitation/create`,
+    /// form mode; D-322): a coding agent's questions. Answer with
+    /// [`AcpClient::respond_elicitation`].
+    Elicitation {
+        id: Value,
+        session_id: String,
+        tool_call_id: Option<String>,
+        message: String,
+        fields: Vec<ElicitField>,
+    },
+    /// The agent no longer wants an answer to its request `id`
+    /// (`$/cancel_request`): close what asks it.
+    Withdrawn {
+        id: Value,
     },
     /// The agent ended (or couldn't start): the end of what it printed.
     Exited {
@@ -492,6 +510,158 @@ pub fn session_update(u: &Value) -> SessionUpdate {
     }
 }
 
+/// A field of an elicitation's form (D-322), in the form's order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ElicitField {
+    /// Its key in the answer's `content`.
+    pub key: String,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub kind: FieldKind,
+    pub required: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum FieldKind {
+    /// One of `options` (a string with `oneOf`/`enum`), or several (an
+    /// array whose `items` have `anyOf`/`enum`).
+    Choice {
+        options: Vec<ElicitOption>,
+        multi: bool,
+    },
+    Text,
+    Bool,
+    Number,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ElicitOption {
+    /// What's answered.
+    pub value: String,
+    pub title: String,
+    pub description: Option<String>,
+}
+
+/// How the user answered a form.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ElicitAnswer {
+    /// Submitted: each field's value by key.
+    Accept(serde_json::Map<String, Value>),
+    /// Skipped: the agent goes on without an answer.
+    Decline,
+    /// Dismissed with the turn (or the agent gone): the request aborts.
+    Cancel,
+}
+
+/// An enum's options: `oneOf`/`anyOf` of `{const, title, description}`,
+/// else `enum` (with `enumNames`).
+fn enum_options(v: &Value) -> Option<Vec<ElicitOption>> {
+    if let Some(a) = v["oneOf"].as_array().or_else(|| v["anyOf"].as_array()) {
+        return Some(
+            a.iter()
+                .filter_map(|o| {
+                    let value = match &o["const"] {
+                        Value::String(s) => s.clone(),
+                        Value::Null => return None,
+                        other => other.to_string(),
+                    };
+                    Some(ElicitOption {
+                        title: opt_str(&o["title"]).unwrap_or_else(|| value.clone()),
+                        description: opt_str(&o["description"]),
+                        value,
+                    })
+                })
+                .collect(),
+        );
+    }
+    let names = v["enumNames"].as_array();
+    v["enum"].as_array().map(|a| {
+        a.iter()
+            .enumerate()
+            .filter_map(|(i, o)| {
+                let value = o.as_str()?.to_string();
+                Some(ElicitOption {
+                    title: names
+                        .and_then(|n| n.get(i))
+                        .and_then(|t| t.as_str())
+                        .map_or_else(|| value.clone(), str::to_string),
+                    description: None,
+                    value,
+                })
+            })
+            .collect()
+    })
+}
+
+/// `s` split into text and numbers, for ordering keys naturally.
+fn natural_key(s: &str) -> Vec<(String, u64)> {
+    let mut out: Vec<(String, u64)> = Vec::new();
+    let mut text = String::new();
+    let mut num: Option<u64> = None;
+    for c in s.chars() {
+        if let Some(d) = c.to_digit(10) {
+            num = Some(
+                num.unwrap_or(0)
+                    .saturating_mul(10)
+                    .saturating_add(u64::from(d)),
+            );
+        } else {
+            if let Some(n) = num.take() {
+                out.push((std::mem::take(&mut text), n));
+            }
+            text.push(c);
+        }
+    }
+    out.push((text, num.unwrap_or(0)));
+    out
+}
+
+/// A form's fields from its `requestedSchema`, in order.
+pub fn elicit_fields(schema: &Value) -> Vec<ElicitField> {
+    let required: Vec<&str> = schema["required"]
+        .as_array()
+        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let Some(props) = schema["properties"].as_object() else {
+        return Vec::new();
+    };
+    // JSON objects come keyed in sorted order here (no `preserve_order`):
+    // numbers in keys compared as numbers, so `question_10` follows
+    // `question_9` and each `question_N_custom` its `question_N`.
+    let mut keys: Vec<&String> = props.keys().collect();
+    keys.sort_by_key(|k| natural_key(k));
+    keys.into_iter()
+        .map(|k| (k, &props[k]))
+        .map(|(key, v)| {
+            let kind = match v["type"].as_str() {
+                Some("array") => match enum_options(&v["items"]) {
+                    Some(options) => FieldKind::Choice {
+                        options,
+                        multi: true,
+                    },
+                    None => FieldKind::Text,
+                },
+                Some("boolean") => FieldKind::Bool,
+                Some("number" | "integer") => FieldKind::Number,
+                _ => match enum_options(v) {
+                    Some(options) => FieldKind::Choice {
+                        options,
+                        multi: false,
+                    },
+                    None => FieldKind::Text,
+                },
+            };
+            ElicitField {
+                key: key.clone(),
+                title: opt_str(&v["title"]),
+                description: opt_str(&v["description"]),
+                kind,
+                required: required.contains(&key.as_str()),
+            }
+        })
+        .collect()
+}
+
 /// What a request was, to decode its answer.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Pending {
@@ -504,6 +674,8 @@ enum Pending {
 struct Shared {
     pending: Mutex<HashMap<RequestId, Pending>>,
     next_id: AtomicI64,
+    /// The agent takes a client's system prompt (D-322).
+    system_prompt: std::sync::atomic::AtomicBool,
 }
 
 /// Decode one message from the agent; `None` for what isn't reported.
@@ -538,6 +710,17 @@ fn handle(msg: &Value, shared: &Shared) -> Option<AcpEvent> {
                     line: p["line"].as_u64().map(|n| n as u32),
                     limit: p["limit"].as_u64().map(|n| n as u32),
                 }),
+                // A form (the agent's questions; D-322). URL mode isn't
+                // offered.
+                "elicitation/create" if p["mode"].as_str() == Some("form") => {
+                    Some(AcpEvent::Elicitation {
+                        id: id.clone(),
+                        session_id,
+                        tool_call_id: opt_str(&p["toolCallId"]),
+                        message: p["message"].as_str().unwrap_or("").to_string(),
+                        fields: elicit_fields(&p["requestedSchema"]),
+                    })
+                }
                 "fs/write_text_file" => Some(AcpEvent::WriteFile {
                     id: id.clone(),
                     session_id,
@@ -555,6 +738,10 @@ fn handle(msg: &Value, shared: &Shared) -> Option<AcpEvent> {
                 update: session_update(&p["update"]),
             })
         }
+        // A request of the agent's withdrawn (D-322).
+        (Some("$/cancel_request"), None) => Some(AcpEvent::Withdrawn {
+            id: msg["params"]["requestId"].clone(),
+        }),
         (Some(_), None) => None,
         // An answer to one of ours.
         (None, Some(id)) => {
@@ -587,6 +774,12 @@ fn handle(msg: &Value, shared: &Shared) -> Option<AcpEvent> {
                     delete_session: r["agentCapabilities"]["sessionCapabilities"]["delete"]
                         .is_object(),
                     fork_session: r["agentCapabilities"]["sessionCapabilities"]["fork"].is_object(),
+                    system_prompt: {
+                        let on = r["agentCapabilities"]["sessionCapabilities"]["systemPrompt"]
+                            .is_object();
+                        shared.system_prompt.store(on, Ordering::Relaxed);
+                        on
+                    },
                     auth_methods: r["authMethods"].as_array().map_or_else(Vec::new, |a| {
                         a.iter()
                             .filter_map(|m| {
@@ -630,6 +823,9 @@ pub struct AcpClient {
     events: Receiver<AcpEvent>,
     shared: Arc<Shared>,
     child: Mutex<Child>,
+    /// Text appended to the agent's system prompt in its sessions, if it
+    /// takes one (D-322).
+    instructions: Mutex<Option<String>>,
 }
 
 impl AcpClient {
@@ -658,6 +854,7 @@ impl AcpClient {
         let shared = Arc::new(Shared {
             pending: Mutex::new(HashMap::new()),
             next_id: AtomicI64::new(0),
+            system_prompt: Default::default(),
         });
         let wake = Arc::new(wake);
 
@@ -744,6 +941,7 @@ impl AcpClient {
             events,
             shared,
             child: Mutex::new(child),
+            instructions: Mutex::new(None),
         };
         let id = client.next_id(Pending::Initialize);
         client.send(json!({
@@ -756,6 +954,8 @@ impl AcpClient {
                     // Compactions as `compaction_update`s, not as a tool
                     // call and your message holding the summary (D-305).
                     "session": { "compaction": {} },
+                    // Forms: a coding agent's questions to the user (D-322).
+                    "elicitation": { "form": {} },
                     // Commands' output and exit codes in tool calls' `_meta`
                     // (the terminal extension Zed's agents use; D-265).
                     "_meta": { "terminal_output": true },
@@ -782,33 +982,48 @@ impl AcpClient {
         id
     }
 
+    /// Text to append to the agent's system prompt in sessions started or
+    /// loaded from now on (`systemPrompt`, append mode), for agents that
+    /// take one (D-322); `None` for none.
+    pub fn set_instructions(&self, text: Option<String>) {
+        *self.instructions.lock().unwrap() = text.filter(|t| !t.trim().is_empty());
+    }
+
+    /// A session request's params, with the instructions where they go.
+    fn session_params(&self, mut params: Value) -> Value {
+        if self.shared.system_prompt.load(Ordering::Relaxed)
+            && let Some(t) = self.instructions.lock().unwrap().clone()
+        {
+            params["systemPrompt"] = json!({
+                "mode": "append",
+                "content": [{ "type": "text", "text": t }],
+            });
+        }
+        params
+    }
+
     /// Start a session working in `cwd` (answered as [`AcpEvent::Session`]).
     pub fn new_session(&self, cwd: &Path) -> RequestId {
-        self.request(
-            Pending::Session,
-            "session/new",
-            json!({ "cwd": cwd.to_string_lossy(), "mcpServers": [] }),
-        )
+        let params = self.session_params(json!({ "cwd": cwd.to_string_lossy(), "mcpServers": [] }));
+        self.request(Pending::Session, "session/new", params)
     }
 
     /// A copy of a session as a new one (`session/fork`, D-265): answered
     /// as [`AcpEvent::Session`] with the copy's id.
     pub fn fork_session(&self, session_id: &str, cwd: &Path) -> RequestId {
-        self.request(
-            Pending::Session,
-            "session/fork",
+        let params = self.session_params(
             json!({ "sessionId": session_id, "cwd": cwd.to_string_lossy(), "mcpServers": [] }),
-        )
+        );
+        self.request(Pending::Session, "session/fork", params)
     }
 
     /// Open a session again: the agent replays it as updates, then
     /// answers ([`AcpEvent::Session`]).
     pub fn load_session(&self, session_id: &str, cwd: &Path) -> RequestId {
-        self.request(
-            Pending::Session,
-            "session/load",
+        let params = self.session_params(
             json!({ "sessionId": session_id, "cwd": cwd.to_string_lossy(), "mcpServers": [] }),
-        )
+        );
+        self.request(Pending::Session, "session/load", params)
     }
 
     /// Send a message (Markdown text); the turn ends with
@@ -884,6 +1099,16 @@ impl AcpClient {
             None => json!({ "outcome": "cancelled" }),
         };
         self.respond(id, json!({ "outcome": outcome }));
+    }
+
+    /// Answer a form (D-322).
+    pub fn respond_elicitation(&self, id: &Value, answer: ElicitAnswer) {
+        let result = match answer {
+            ElicitAnswer::Accept(content) => json!({ "action": "accept", "content": content }),
+            ElicitAnswer::Decline => json!({ "action": "decline" }),
+            ElicitAnswer::Cancel => json!({ "action": "cancel" }),
+        };
+        self.respond(id, result);
     }
 
     /// What arrived since the last call.

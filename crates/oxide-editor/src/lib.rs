@@ -2133,6 +2133,20 @@ impl EditorView {
         self
     }
 
+    pub fn placeholder(&self) -> Option<&str> {
+        self.placeholder.as_deref()
+    }
+
+    /// Change a plain box's placeholder (an agent's prompt while it works:
+    /// what's typed queues, D-322). Whether it changed (repaint then).
+    pub fn set_placeholder(&mut self, placeholder: &str) -> bool {
+        if self.placeholder.as_deref() == Some(placeholder) {
+            return false;
+        }
+        self.placeholder = Some(placeholder.to_string());
+        true
+    }
+
     /// Blame annotations (D-156): a label per line, or `None` to hide the
     /// column. Returns whether anything changed (repaint the editor: the
     /// gutter's width changes).
