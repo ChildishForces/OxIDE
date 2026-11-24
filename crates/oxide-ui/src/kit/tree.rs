@@ -38,6 +38,9 @@ struct Overlay {
     /// The overlay that opened it (a submenu's menu, D-231): a click in it
     /// doesn't dismiss the owner, and closing the owner closes it.
     owner: Option<WidgetId>,
+    /// The widget whose event opened it (D-274): told when it closes,
+    /// however it does (`Widget::overlay_closed`), and repainted.
+    opener: Option<WidgetId>,
 }
 
 struct Slot {
@@ -356,6 +359,15 @@ impl WidgetTree {
             let r = self.overdraw_rect(id);
             self.invalidate(r);
             let _ = self.taffy.remove(o.host);
+            // Its opener (a pop-up button showing it's open) told, and
+            // repainted.
+            if let Some(opener) = o.opener.filter(|&w| self.contains(w)) {
+                if let Some(w) = self.widget_mut(opener) {
+                    w.overlay_closed(id);
+                }
+                let r = self.overdraw_rect(opener);
+                self.invalidate(r);
+            }
         }
         let Some(node) = self.node(id) else { return };
         let children = node.children.clone();
@@ -557,6 +569,7 @@ impl WidgetTree {
             options,
             host,
             owner: None,
+            opener: None,
         });
         self.needs_layout = true;
         self.a11y_dirty = true;
@@ -580,6 +593,13 @@ impl WidgetTree {
     }
 
     /// Move an overlay to a new anchor (e.g. the caret moved).
+    /// Record `opener` as the widget that opened overlay `id` (D-274).
+    pub(crate) fn set_overlay_opener(&mut self, id: WidgetId, opener: WidgetId) {
+        if let Some(o) = self.overlays.iter_mut().find(|o| o.id == id) {
+            o.opener = Some(opener);
+        }
+    }
+
     pub fn move_overlay(&mut self, id: WidgetId, anchor: Rect) {
         if let Some(o) = self.overlays.iter_mut().find(|o| o.id == id)
             && o.anchor != anchor

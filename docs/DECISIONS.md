@@ -3293,6 +3293,11 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **What (Chris, a picture of Air's: "Send button should look like this when not possible to send"):** with the prompt empty (or only spaces) and nothing attached, the send button has no fill, only a 1 px outline (`#393b40`), and its arrow at 40 %; clicks do nothing. Once there's text or an attachment it's the filled accent blue again. Kept current every frame from the prompt's text (read only while it's short: anything longer isn't blank).
 - **Verified:** the stand-in agent's test (disabled with spaces, enabled with text); snapshots of both (cropped: outlined and dim, then filled blue); fmt, clippy, all tests, the three verifiers.
 
+### D-274 · The prompt's pickers as Air's (user)
+- **What (Chris, a screen recording of Air's model and permission pickers):** the flat `PopUpButton` (model and mode under the prompt) is muted at rest (`#9fa2a8` text, icon and ▾ at 75 %). When it's hovered, or while its list is open, it's bright (`#dfe1e5`) on a rounded (6 px) `#393b40` tint. Flat ones aren't focusable, like the prompt's other buttons and AppKit's borderless ones: a click left a blue focus ring around the trigger under its list and after choosing, which Air doesn't have. Accessibility still presses them. The menus' own look in the recording (the model list's search field; the modes' lock icon, bold name and muted description) wasn't asked for and isn't done.
+- **How it knows its list closed:** the tree now remembers which widget opened an overlay (`EventCx::show_overlay`). However the overlay closes (a choice, Escape, an outside click, `close_overlay`), the tree calls that widget's new `Widget::overlay_closed(id)` and repaints it. Before, the trigger kept its overlay's id and found out only when next clicked. No polling.
+- **Verified:** a unit test (a click opens the list and it's lit; closing the overlay clears it and repaints it); snapshots at rest, hovered, open (no ring) and after choosing from the list by keys (muted again, new title); fmt, clippy, all tests, the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

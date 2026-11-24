@@ -34,6 +34,9 @@ pub struct PopUpButton {
     /// The open list's overlay.
     open: Option<WidgetId>,
     shaped: Option<(f32, String, ShapedLine)>,
+    /// Flat: the title as shaped muted (idle) and bright (hovered or open),
+    /// per scale (D-274).
+    flat_shaped: Option<(f32, String, ShapedLine, ShapedLine)>,
     width: Dimension,
     /// Just its title, a tint behind it when hovered (JetBrains Air's
     /// pickers under a prompt, D-262).
@@ -51,6 +54,7 @@ impl PopUpButton {
             on_change: Rc::default(),
             open: None,
             shaped: None,
+            flat_shaped: None,
             width: Dimension::auto(),
             flat: false,
             icon: None,
@@ -152,6 +156,60 @@ impl PopUpButton {
         list.overlay = Some(overlay);
         cx.add_child(overlay, list);
         self.open = Some(overlay);
+        // Lit while open (opened by keys, it wasn't hovered).
+        cx.set_needs_display();
+    }
+}
+
+/// A flat one's tint when hovered or open, and its text's colours (Air's
+/// prompt pickers, D-274): muted at rest, bright when hovered or open.
+const FLAT_TINT: Color = Color::hex(0x393b40);
+const FLAT_MUTED: Color = Color::hex(0x9fa2a8);
+const FLAT_BRIGHT: Color = Color::hex(0xdfe1e5);
+
+impl PopUpButton {
+    /// Flat (Air's pickers under a prompt): its icon, title and ▾, muted
+    /// at rest; hovered, or while its list is open, on a rounded tint and
+    /// bright.
+    fn draw_flat(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        let s = cx.scale;
+        let lit = cx.is_hovered() || self.open.is_some();
+        if lit {
+            cx.scene.quad(Quad::fill(b, FLAT_TINT).rounded(6.0));
+        }
+        let title = self.title().to_string();
+        if self
+            .flat_shaped
+            .as_ref()
+            .is_none_or(|(sc, t, ..)| *sc != s || *t != title)
+        {
+            let style = ui_style(theme::UI_FONT_SIZE);
+            let muted = cx.text.shape_line(&title, &[], FLAT_MUTED, &style, s);
+            let bright = cx.text.shape_line(&title, &[], FLAT_BRIGHT, &style, s);
+            self.flat_shaped = Some((s, title, muted, bright));
+        }
+        let (_, _, muted, bright) = self.flat_shaped.as_ref().unwrap();
+        let line = if lit { bright } else { muted };
+        let alpha = if lit { 1.0 } else { 0.75 };
+        let mut x = b.x + FLAT_PAD;
+        if let Some(icon) = &self.icon {
+            cx.text
+                .paint_icon(cx.scene, icon, (x, b.y + (b.h - 16.0) / 2.0), 16.0, alpha);
+            x += 16.0 + 5.0;
+        }
+        let y = ((b.y + (b.h - line.height / s) / 2.0) * s).round() / s;
+        cx.text.paint_line(cx.scene, line, (x, y));
+        if self.chevron {
+            let cx0 = x + line.width / s + 4.0;
+            cx.text.paint_icon(
+                cx.scene,
+                crate::icons::chevron_down(),
+                (cx0, b.y + (b.h - 12.0) / 2.0),
+                12.0,
+                alpha * 0.9,
+            );
+        }
     }
 }
 
@@ -205,8 +263,11 @@ impl Widget for PopUpButton {
         (widest + 8.0 + 8.0 + 16.0 + 6.0, H)
     }
 
+    /// A flat one isn't (as AppKit's borderless buttons and the prompt's
+    /// other buttons): no focus ring around it under its list, or after
+    /// choosing (D-274). Accessibility still presses it.
     fn accepts_focus(&self) -> bool {
-        true
+        !self.flat
     }
 
     fn draw(&mut self, cx: &mut DrawCx) {
@@ -218,22 +279,19 @@ impl Widget for PopUpButton {
                 .quad(Quad::fill(ring, theme::FOCUS_RING).rounded(6.0));
         }
         if self.flat {
-            if cx.is_hovered() || self.open.is_some() {
-                cx.scene
-                    .quad(Quad::fill(b, Color::hex(0x393b40)).rounded(4.0));
-            }
-        } else {
-            let bg = if cx.is_hovered() {
-                Color::hex(0x313338)
-            } else {
-                Color::hex(0x2b2d30)
-            };
-            cx.scene.quad(
-                Quad::fill(b, bg)
-                    .rounded(4.0)
-                    .border(1.0, Color::hex(0x4e5157)),
-            );
+            self.draw_flat(cx);
+            return;
         }
+        let bg = if cx.is_hovered() {
+            Color::hex(0x313338)
+        } else {
+            Color::hex(0x2b2d30)
+        };
+        cx.scene.quad(
+            Quad::fill(b, bg)
+                .rounded(4.0)
+                .border(1.0, Color::hex(0x4e5157)),
+        );
         let title = self.title().to_string();
         if self
             .shaped
@@ -250,27 +308,6 @@ impl Widget for PopUpButton {
             self.shaped = Some((s, title, l));
         }
         let line = &self.shaped.as_ref().unwrap().2;
-        if self.flat {
-            let mut x = b.x + FLAT_PAD;
-            if let Some(icon) = &self.icon {
-                cx.text
-                    .paint_icon(cx.scene, icon, (x, b.y + (b.h - 16.0) / 2.0), 16.0, 1.0);
-                x += 16.0 + 5.0;
-            }
-            let y = ((b.y + (b.h - line.height / s) / 2.0) * s).round() / s;
-            cx.text.paint_line(cx.scene, line, (x, y));
-            if self.chevron {
-                let cx0 = x + line.width / s + 4.0;
-                cx.text.paint_icon(
-                    cx.scene,
-                    crate::icons::chevron_down(),
-                    (cx0, b.y + (b.h - 12.0) / 2.0),
-                    12.0,
-                    0.8,
-                );
-            }
-            return;
-        }
         cx.scene
             .push_clip(Rect::new(b.x, b.y, (b.w - 28.0).max(0.0), b.h));
         cx.text.paint_line(
@@ -288,11 +325,19 @@ impl Widget for PopUpButton {
         );
     }
 
+    fn overlay_closed(&mut self, overlay: WidgetId) {
+        if self.open == Some(overlay) {
+            self.open = None;
+        }
+    }
+
     fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
         match event {
             Event::MouseDown { .. } => {
-                let me = cx.id();
-                cx.focus(me);
+                if !self.flat {
+                    let me = cx.id();
+                    cx.focus(me);
+                }
                 self.open_list(cx);
                 true
             }
@@ -333,4 +378,43 @@ impl Widget for PopUpButton {
     }
 
     crate::impl_as_any!();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::kit::WidgetTree;
+    use crate::kit::widgets::Panel;
+    use winit::event::MouseButton;
+
+    /// A flat one stays lit while its list is open, and is told when the
+    /// list closes (D-274): its tree hands an overlay's close back to the
+    /// widget that opened it, and repaints it.
+    #[test]
+    fn it_knows_when_its_list_closes() {
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Panel::new(Style::default()));
+        tree.set_root(root);
+        let b = tree.add_child(
+            root,
+            PopUpButton::new(vec!["Opus".into(), "Sonnet".into()], 0)
+                .flat()
+                .chevron(),
+        );
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((400.0, 300.0), 1.0, &mut text);
+        let mut scene = oxide_render::Scene::new(1.0);
+        tree.paint(&mut scene, &mut text);
+        let f = tree.frame(b);
+        let at = (f.x + 4.0, f.y + f.h / 2.0);
+        tree.mouse_down(at, MouseButton::Left, 1);
+        tree.mouse_up(at, MouseButton::Left);
+        let open = tree.get_mut_quiet::<PopUpButton>(b).unwrap().open;
+        let list = open.expect("its list is open");
+        assert!(tree.is_overlay(list));
+        tree.paint(&mut scene, &mut text);
+        tree.close_overlay(list);
+        assert_eq!(tree.get_mut_quiet::<PopUpButton>(b).unwrap().open, None);
+        assert!(tree.has_damage(), "repainted unlit");
+    }
 }

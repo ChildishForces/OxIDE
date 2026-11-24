@@ -285,7 +285,10 @@ impl EventCx<'_> {
         anchor: Rect,
         options: OverlayOptions,
     ) -> WidgetId {
-        self.tree.show_overlay(widget, anchor, options)
+        let id = self.tree.show_overlay(widget, anchor, options);
+        // This widget opened it: it hears when it closes (D-274).
+        self.tree.set_overlay_opener(id, self.id);
+        id
     }
 
     /// Open an overlay owned by another (a submenu by its menu, D-231): a
@@ -625,6 +628,13 @@ pub trait Widget: Any {
     /// repaints that area too.
     fn overdraw(&self) -> f32 {
         0.0
+    }
+
+    /// An overlay this widget opened (from one of its events) closed, by
+    /// any means: chosen from, Escape, a click elsewhere (D-274). It's
+    /// repainted after.
+    fn overlay_closed(&mut self, overlay: WidgetId) {
+        let _ = overlay;
     }
 
     /// Draw this widget and its children as one image, at an opacity and
