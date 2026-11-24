@@ -8910,6 +8910,16 @@ impl WindowDelegate for Workbench {
     }
 
     /// ...and never loses edits on quit.
+    /// Dropped on a chat: attached to its prompt (D-277).
+    fn file_dropped(
+        &mut self,
+        tree: &mut WidgetTree,
+        path: std::path::PathBuf,
+        pos: Option<(f32, f32)>,
+    ) -> bool {
+        self.agents.drop_file(tree, path, pos)
+    }
+
     fn will_exit(&mut self, tree: &mut WidgetTree) {
         self.save_all(tree);
         self.save_state(tree);

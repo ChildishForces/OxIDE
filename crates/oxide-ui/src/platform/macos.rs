@@ -156,6 +156,17 @@ fn ns_window(
     view.window()
 }
 
+/// Where the mouse is in `window`'s content (logical px from its top
+/// left), asked of AppKit: a file dragged in from the Finder moves no
+/// cursor events, so the last `CursorMoved` is stale when it drops
+/// (D-277).
+pub fn mouse_in_window(window: &winit::window::Window) -> Option<(f32, f32)> {
+    let w = ns_window(window)?;
+    let p = w.mouseLocationOutsideOfEventStream();
+    let h = w.contentView()?.frame().size.height;
+    Some((p.x as f32, (h - p.y) as f32))
+}
+
 /// A secondary window (ADR 0013): no title bar buttons (it has no
 /// system frame; it's closed by Escape or a click back in the IDE, and
 /// dragged by its header).

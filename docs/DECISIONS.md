@@ -3323,6 +3323,20 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - unit tests (the easing, retargeting, end states; the hairline right under the header);
   - fmt, clippy, all tests, the three verifiers (0 differing pixels).
 
+### D-277 · Who's speaking in the chat, bubbles that fit, a steady prompt, and files dropped on a chat (user)
+- **What (Chris: "add actors to the chat log … a bold \"You\" above the message (right aligned) and the agent's name above their messages. … chat messages are using all available space, it should use only what it needs up to the max length. … when the input overflows … it shifts between scrolled to the end and scrolled to the top. … I cannot drag videos/images into the chat log."):**
+  - **Actors:** each of your messages has a bold "You" above it at the right. The agent's name (its contribution's, e.g. "Claude Code") is bold at the left, heading what it did after your message (its work and replies), once it has done anything. It's one label per turn, not one per reply: a turn's steps and replies read as one answer. It's a log row of its own (`Row::Actor`), added by `with_actors` after the rows are worked out, so folding is unchanged.
+  - **Bubbles fit their text:** `DocPopup::fit()` (embedded, but reports its widest line, not all the width it's given). Your bubble is as wide as its message, up to 80 % of the log's width, where it wraps. Replies stay embedded at full width (no background, so no visible difference).
+  - **The prompt's scroll flipping:** `EditorView::reveal_caret` kept two lines of margin above and below the caret. The prompt is two lines tall (D-272), so no scroll position satisfied both sides, and each reveal jumped between the top and the end. The margin is now two lines or, in a view under five lines tall, half of what's left after the caret's line (half a line in the two-line prompt), so a position always satisfies both sides. The editor keeps its two lines.
+  - **Drops:** the host never passed on winit's `DroppedFile`, so nothing in OxIDE took files from the Finder. Now `WindowDelegate::file_dropped(path, pos)` gets each file. On macOS the position comes from AppKit (`NSWindow::mouseLocationOutsideOfEventStream`), since a drag from another app moves no cursor events; elsewhere the last cursor position stands. The workbench gives it to `Agents::drop_file`: dropped on a shown chat (log or prompt), it's attached to that chat's next prompt as a chip, once.
+- **Images and videos** go as any attachment does, an ACP `resource_link` to the file; the agent reads it itself (Claude Code reads images). Sending images inline as ACP `image` blocks (when the agent's `promptCapabilities.image` says so) isn't done. Nothing shows while dragging over a chat, and drops elsewhere (the editor) are ignored.
+- **Not verified:** a real drag from the Finder. It needs a live window and a drag by hand (System Events can't drag files safely). The route from winit to the chat is tested from `file_dropped` down, and the AppKit position isn't covered by a test. The composer fix was tested headlessly, not by typing into a live prompt.
+- **Verified:**
+  - unit tests: a two-line view keeps its scroll on repeated reveals at the end and at the start (it fails without the fix: 40 → 20 → 40); fitted Markdown is as wide as "hi", and a long text wraps to its room; the agent's row after answered messages only, "You" and the agent's name in a synced log; a file dropped on a shown chat attaches once, and one dropped beside it or on a hidden chat doesn't;
+  - snapshots with a stand-in agent (a shell script as the custom agent, in a temporary state folder and project copy): "You" over a bubble just wide enough for "hi"; a long message wrapping at 80 %; "Stand-in" over the work and reply;
+  - fmt, clippy, the three verifiers (0 differing pixels);
+  - all tests but `agents::tests::a_session_in_a_worktree`, which fails in the full workbench run (it passes alone) and fails the same way without this change.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

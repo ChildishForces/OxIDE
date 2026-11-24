@@ -1458,6 +1458,13 @@ impl<V: View> Host<V> {
                 cx.cursor = Some((position.x as f32 / cx.scale, position.y as f32 / cx.scale));
             }
             WindowEvent::CursorLeft { .. } => cx.cursor = None,
+            // A drag from another app moves no cursor events: where it is
+            // now, for where it drops (D-277).
+            WindowEvent::HoveredFile(_) | WindowEvent::DroppedFile(_) => {
+                if let Some(pos) = crate::platform::mouse_in_window(&cx.window) {
+                    cx.cursor = Some(pos);
+                }
+            }
             // Owned windows stay above the IDE's (ADR 0013): a pinned popup
             // doesn't drop behind it when it's clicked.
             WindowEvent::Focused(true) => {

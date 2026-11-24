@@ -3285,7 +3285,14 @@ impl EditorView {
         let (line, col) = self.buffer.char_to_line_col(self.buffer.caret());
         // Its row, wrapped (D-217).
         let top = (self.row_of(line) + self.wrap_sub(line, col)) as f32 * self.line_h;
-        let margin = self.line_h * 2.0;
+        // Two lines kept above and below the caret, fewer in a view too
+        // short for them (a two-line prompt): a margin over half the
+        // view's height leaves no position that satisfies both sides, and
+        // the scroll flipped between the top and the end on each reveal
+        // (D-277).
+        let margin = (self.line_h * 2.0)
+            .min(((self.bounds.h - self.line_h) / 2.0).max(0.0))
+            .floor();
         if top < self.scroll_y + margin {
             self.scroll_y = (top - margin).max(0.0);
         } else if top + self.line_h > self.scroll_y + self.bounds.h - margin {
@@ -5534,6 +5541,29 @@ mod tests {
         );
         let few = editor("a\nb\n").no_scroll_past_end();
         assert_eq!(few.max_scroll_y(), 0.0, "nothing to scroll when it fits");
+    }
+
+    /// A view two lines tall (the agent prompt, D-272) keeps the caret in
+    /// sight without the scroll flipping between the top and the end on
+    /// each reveal (D-277).
+    #[test]
+    fn a_two_line_view_reveals_the_caret_steadily() {
+        let mut e = editor("one\ntwo\nthree\nfour").no_scroll_past_end();
+        e.bounds.h = 2.0 * e.line_h;
+        let end = e.buffer.len_chars();
+        e.buffer.set_caret(end, false);
+        e.reveal_caret();
+        let first = e.scroll_y;
+        assert_eq!(first, e.max_scroll_y(), "the last line in sight");
+        for _ in 0..3 {
+            e.reveal_caret();
+            assert_eq!(e.scroll_y, first, "it stays");
+        }
+        e.buffer.set_caret(0, false);
+        e.reveal_caret();
+        assert_eq!(e.scroll_y, 0.0, "the first line in sight");
+        e.reveal_caret();
+        assert_eq!(e.scroll_y, 0.0, "it stays");
     }
 
     /// The scrollbar drags (D-146): grabbed thumbs follow the mouse,

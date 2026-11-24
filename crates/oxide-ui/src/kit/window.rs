@@ -77,6 +77,18 @@ pub trait WindowDelegate: 'static {
         false
     }
 
+    /// A file dragged in from another app dropped at `pos` (logical px;
+    /// `None` if unknown). Called once per file. Return true if taken.
+    fn file_dropped(
+        &mut self,
+        tree: &mut WidgetTree,
+        path: std::path::PathBuf,
+        pos: Option<(f32, f32)>,
+    ) -> bool {
+        let _ = (tree, path, pos);
+        false
+    }
+
     /// The app is about to exit: last chance to save.
     fn will_exit(&mut self, tree: &mut WidgetTree) {
         let _ = tree;
@@ -682,6 +694,13 @@ impl<D: WindowDelegate> View for KitWindow<D> {
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                 self.tree.invalidate_all();
                 true
+            }
+            WindowEvent::DroppedFile(path) => {
+                if self.log_actions {
+                    eprintln!("drop {} at {:?}", path.display(), cx.cursor);
+                }
+                self.delegate
+                    .file_dropped(&mut self.tree, path.clone(), cx.cursor)
             }
             _ => false,
         };

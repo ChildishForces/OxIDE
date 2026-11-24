@@ -59,6 +59,8 @@ EventLoop<UiEvent>
 - **Stall tracing:** `OXIDE_TRACE_STALLS=1` prints any window event, user event or swapchain acquire that takes over 20 ms, with a timestamp. That's how the 1 s `nextDrawable` timeout at launch was found (D-060).
 - **Timing:** CPU time is build + encode. The vsync wait inside `get_current_texture` is excluded. Present intervals are measured between presents, and `FrameTimer::pause()` stops idle gaps from counting as jank.
 
+- **Files dropped from other apps** (D-277): winit's `DroppedFile` (one per file) goes to the view like any event, `KitWindow` hands it to `WindowDelegate::file_dropped` with where it dropped. A drag from another app moves no cursor events, so on `HoveredFile`/`DroppedFile` the host asks the platform where the mouse is (`platform::mouse_in_window`; AppKit's `mouseLocationOutsideOfEventStream` on macOS, the last cursor position elsewhere).
+
 ---
 
 ### 1.4 Secondary windows (ADR 0013)

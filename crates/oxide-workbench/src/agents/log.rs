@@ -10,8 +10,9 @@
 //!   its last reply into one line ("… · 2 messages  +40 −3  1m 12s"), so it
 //!   reads *your message → what was done → the answer*. Not while running,
 //!   nor when something in it went wrong or still waits on you.
-//! - Your messages are bubbles at the right; the agent's are plain
-//!   Markdown, the final reply of a turn signed with its time and how long
+//! - Your messages are bubbles at the right under a bold "You", each as
+//!   wide as its text (D-277); the agent's work and replies follow under
+//!   its name, plain Markdown, the final reply of a turn signed with its time and how long
 //!   the turn took. The working line at the end says what's happening and
 //!   for how long.
 //!
@@ -99,6 +100,8 @@ pub(super) enum Row {
     Turn(usize, usize, usize),
     /// How many rows are left out above (a line to show them).
     Earlier(usize),
+    /// The agent's name, heading what it did after your message (D-277).
+    Actor(usize),
 }
 
 /// Entries in `range` as rows: runs of two or more steps folded.
@@ -989,6 +992,8 @@ pub(super) struct Log {
     pub limit: usize,
     /// The agent forks sessions (the final reply's Fork).
     pub can_fork: bool,
+    /// The agent's name, over its part of each turn (D-277).
+    pub agent_name: String,
     /// Rows left out above, as of the last sync.
     hidden: usize,
     shown: Vec<Shown>,
@@ -1001,6 +1006,14 @@ pub(super) struct Log {
 pub(super) const PAGE: usize = 40;
 
 impl Log {
+    /// An empty log of a session with `agent` (its name over its turns).
+    pub fn for_agent(agent: &str) -> Self {
+        Self {
+            agent_name: agent.to_string(),
+            ..Self::default()
+        }
+    }
+
     /// Whether rows are left out above (earlier history to load).
     pub fn has_earlier(&self) -> bool {
         self.limit > 0 && self.hidden > 0
@@ -1086,7 +1099,7 @@ impl Log {
         if self.limit == 0 {
             self.limit = PAGE;
         }
-        let mut rows = rows(&self.entries, busy);
+        let mut rows = with_actors(&self.entries, rows(&self.entries, busy));
         // Long histories: the last `limit` rows, a line for the rest.
         self.hidden = rows.len().saturating_sub(self.limit);
         rows.drain(..self.hidden);
@@ -1167,6 +1180,10 @@ impl Log {
                     Row::Earlier(n) => {
                         n.hash(&mut h);
                         "earlier".to_string()
+                    }
+                    Row::Actor(u) => {
+                        self.agent_name.hash(&mut h);
+                        format!("actor:{u}")
                     }
                     Row::Turn(u, a, b) => {
                         let key = format!("turn:{u}");
@@ -1332,6 +1349,7 @@ impl Log {
                 holder
             }
             Row::Entry(i) => self.build_entry(tree, parent, i, clicks, busy, root),
+            Row::Actor(_) => actor_label(tree, parent, &self.agent_name, false),
             Row::Run(a, b) => {
                 let key = format!("run:{a}");
                 let open = self.open.contains(&key);
@@ -1795,10 +1813,56 @@ fn ruled_body(tree: &mut WidgetTree, parent: WidgetId) -> WidgetId {
     )
 }
 
-/// Your message: a bubble at the right, at most 80 % of the width.
-fn user_bubble(tree: &mut WidgetTree, parent: WidgetId, text: &str) -> WidgetId {
+/// The rows with the agent's name after each message of yours that the
+/// agent has answered (anything of its after it, before your next).
+fn with_actors(entries: &[Entry], rows: Vec<Row>) -> Vec<Row> {
+    let mut out = Vec::with_capacity(rows.len() + rows.len() / 2);
+    for row in rows {
+        let user = match row {
+            Row::Entry(u) if matches!(entries[u], Entry::User { .. }) => Some(u),
+            _ => None,
+        };
+        out.push(row);
+        if let Some(u) = user
+            && entries
+                .get(u + 1)
+                .is_some_and(|e| !matches!(e, Entry::User { .. }))
+        {
+            out.push(Row::Actor(u));
+        }
+    }
+    out
+}
+
+/// Who wrote what follows: bold, at the right for you, else the left.
+fn actor_label(tree: &mut WidgetTree, parent: WidgetId, name: &str, right: bool) -> WidgetId {
     let row = tree.add_child(
         parent,
+        Panel::new(Style {
+            justify_content: if right {
+                oxide_ui::kit::taffy::JustifyContent::FLEX_END
+            } else {
+                oxide_ui::kit::taffy::JustifyContent::FLEX_START
+            },
+            flex_shrink: 0.0,
+            size: oxide_ui::kit::taffy::Size {
+                width: Dimension::percent(1.0),
+                height: Dimension::auto(),
+            },
+            ..row_style(0.0)
+        }),
+    );
+    tree.add_child(row, Label::new(name.to_string()).color(FG).bold());
+    row
+}
+
+/// Your message: "You" over a bubble at the right, as wide as its text
+/// up to 80 % of the log's (D-277).
+fn user_bubble(tree: &mut WidgetTree, parent: WidgetId, text: &str) -> WidgetId {
+    let column = tree.add_child(parent, Panel::new(column_style(4.0)));
+    actor_label(tree, column, "You", true);
+    let row = tree.add_child(
+        column,
         Panel::new(Style {
             flex_direction: FlexDirection::Row,
             flex_shrink: 0.0,
@@ -1830,8 +1894,8 @@ fn user_bubble(tree: &mut WidgetTree, parent: WidgetId, text: &str) -> WidgetId 
         .background(HOVER)
         .rounded(6.0),
     );
-    tree.add_child(bubble, DocPopup::embedded(text, None));
-    row
+    tree.add_child(bubble, DocPopup::embedded(text, None).fit());
+    column
 }
 
 /// An opened step: its diffs (compact, with Review and Undo once done) and
@@ -2102,6 +2166,60 @@ mod tests {
         assert_eq!(sites, ["blog.dev/post", "acme.grafana.net/d/1"]);
     }
 
+    /// Your messages are signed "You" in their bubble's row; the agent's
+    /// name heads what it did after each, once it's done anything
+    /// (D-277).
+    #[test]
+    fn the_agent_is_named_over_its_part_of_each_turn() {
+        let e = vec![
+            user(),
+            tool("read", "completed"),
+            agent("done"),
+            user(),
+            user(),
+            agent("ok"),
+        ];
+        let all = with_actors(&e, rows(&e, false));
+        let actors: Vec<&Row> = all.iter().filter(|r| matches!(r, Row::Actor(_))).collect();
+        assert_eq!(actors, [&Row::Actor(0), &Row::Actor(4)], "{all:?}");
+        let at = all.iter().position(|r| *r == Row::Actor(0)).unwrap();
+        assert_eq!(all[at - 1], Row::Entry(0), "right after the message");
+        assert!(
+            with_actors(&e[..1], rows(&e[..1], true)).len() == 1,
+            "not yet"
+        );
+
+        let mut tree = WidgetTree::new();
+        let doc = tree.add(Panel::new(column_style(0.0)));
+        let clicks: Rc<RefCell<Vec<ChatClick>>> = Rc::default();
+        let mut log = Log::for_agent("Claude Code");
+        log.push(user());
+        log.push(agent("hello"));
+        log.sync(&mut tree, doc, &clicks, false, Path::new("/p"));
+        let labels: Vec<String> = all_labels(&mut tree, doc);
+        assert_eq!(
+            labels.iter().filter(|l| *l == "You").count(),
+            1,
+            "{labels:?}"
+        );
+        assert_eq!(
+            labels.iter().filter(|l| *l == "Claude Code").count(),
+            1,
+            "{labels:?}"
+        );
+    }
+
+    fn all_labels(tree: &mut WidgetTree, w: WidgetId) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(l) = tree.get_mut_quiet::<Label>(w) {
+            out.push(l.text().to_string());
+        }
+        for c in tree.children(w).to_vec() {
+            out.extend(all_labels(tree, c));
+        }
+        out
+    }
+
     /// A long log shows its last 40 rows and a line for the rest; more
     /// come 40 at a time (D-265). The latest reply is the last answer with
     /// nothing of yours after it.
@@ -2145,23 +2263,24 @@ mod tests {
         });
         log.stream(true, "Hello");
         log.sync(&mut tree, doc, &clicks, true, root);
+        // Your message, the agent's name (D-277), its reply.
         let rows = tree.children(doc).to_vec();
         assert!(
             rows.iter()
-                .take(2)
+                .take(3)
                 .all(|&r| tree.get_mut_quiet::<FadeIn>(r).is_some())
         );
-        let reply = rows[1];
+        let reply = rows[2];
         log.stream(true, ", world");
         log.sync(&mut tree, doc, &clicks, true, root);
-        assert_eq!(tree.children(doc)[1], reply, "the same row");
+        assert_eq!(tree.children(doc)[2], reply, "the same row");
         let md = first_doc(&mut tree, reply).unwrap();
         let text = tree.get_mut_quiet::<DocPopup>(md).unwrap().plain_text();
         assert!(text.contains("Hello, world"), "{text}");
         // The turn ends: the reply's row is rebuilt (its footer), unfaded.
         log.end_turn();
         log.sync(&mut tree, doc, &clicks, false, root);
-        let rebuilt = tree.children(doc)[1];
+        let rebuilt = tree.children(doc)[2];
         assert_ne!(rebuilt, reply);
         assert!(tree.get_mut_quiet::<FadeIn>(rebuilt).is_none());
     }

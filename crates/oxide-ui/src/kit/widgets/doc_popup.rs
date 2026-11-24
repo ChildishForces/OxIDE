@@ -795,6 +795,9 @@ pub struct DocPopup {
     /// frame or padding, as wide as it's given, as tall as its content,
     /// scrolled by what holds it.
     embedded: bool,
+    /// In place, only as wide as its text needs (up to what it's given):
+    /// a chat bubble that fits its message (D-277).
+    fit: bool,
 }
 
 /// Show `markdown` as a popup next to `anchor` (below it, or above if
@@ -877,6 +880,7 @@ impl DocPopup {
             scroll: 0.0,
             bounds: Rect::default(),
             embedded: false,
+            fit: false,
         }
     }
 
@@ -886,6 +890,14 @@ impl DocPopup {
         let mut p = Self::new(markdown, styler);
         p.embedded = true;
         p
+    }
+
+    /// [`embedded`](Self::embedded), as wide as its widest line rather
+    /// than all it's given (D-277).
+    pub fn fit(mut self) -> Self {
+        self.embedded = true;
+        self.fit = true;
+        self
     }
 
     /// Replace the text (a message streaming in); re-measure it then.
@@ -971,7 +983,8 @@ impl DocPopup {
             weight: 400.0,
         };
         let inner = self.max_w - 2.0 * self.pad();
-        let (mut y, mut w) = (0.0f32, 120.0f32);
+        // A popup is at least 120 px wide; fitted text as narrow as it is.
+        let (mut y, mut w) = (0.0f32, if self.fit { 0.0 } else { 120.0f32 });
         for (i, b) in self.blocks.iter().enumerate() {
             if i > 0 {
                 y += GAP;
@@ -1096,7 +1109,12 @@ impl DocPopup {
 
     fn size(&self) -> (f32, f32) {
         if self.embedded {
-            return (self.max_w, self.content_h.ceil());
+            let w = if self.fit {
+                self.content_w.ceil().min(self.max_w)
+            } else {
+                self.max_w
+            };
+            return (w, self.content_h.ceil());
         }
         (
             (self.content_w + 2.0 * self.pad()).ceil(),
@@ -1662,6 +1680,29 @@ mod tests {
         let lines: Vec<&str> = r.iter().map(|x| x.text.as_str()).collect();
         assert!(lines[0].starts_with("Layer    │ Technology"), "{lines:?}");
         assert_eq!(lines[0].find('│'), lines[2].find('│'), "columns line up");
+    }
+
+    /// Fitted in place (D-277): a short message is as wide as its text,
+    /// not all it's given; a long one wraps to the room and fills it.
+    #[test]
+    fn fitted_text_is_as_wide_as_it_needs() {
+        let mut text = oxide_render::TextSystem::new();
+        let mut cx = MeasureCx {
+            text: &mut text,
+            scale: 2.0,
+        };
+        let (w, _) = DocPopup::embedded("hi", None).measure(&mut cx, Some(500.0));
+        assert_eq!(w, 500.0, "plain embedded fills its room");
+        let (short, h) = DocPopup::embedded("hi", None)
+            .fit()
+            .measure(&mut cx, Some(500.0));
+        assert!(short > 0.0 && short < 40.0, "{short}");
+        assert!(h > 0.0);
+        let long = "word ".repeat(200);
+        let (w, _) = DocPopup::embedded(&long, None)
+            .fit()
+            .measure(&mut cx, Some(500.0));
+        assert!(w <= 500.0 && w > 450.0, "wraps to the room: {w}");
     }
 
     /// Resized in place (D-268), narrow, wide and narrow again: each

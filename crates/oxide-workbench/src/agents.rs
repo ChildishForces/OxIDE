@@ -1095,6 +1095,39 @@ impl Agents {
         }
     }
 
+    /// A file dropped on the window (from the Finder, D-277): attached to
+    /// the next prompt of the chat it's dropped on, if it's on one shown
+    /// (where it dropped unknown: the last chat used, if shown). Images
+    /// and videos go as links to the file, as any file does.
+    pub fn drop_file(&mut self, tree: &WidgetTree, path: PathBuf, pos: Option<(f32, f32)>) -> bool {
+        // In the window (not a tab set aside), nothing over it hidden.
+        let shown = |w: WidgetId| {
+            let mut x = w;
+            loop {
+                if !tree.contains(x) || tree.is_hidden(x) {
+                    return false;
+                }
+                match tree.parent(x) {
+                    Some(p) => x = p,
+                    None => return tree.root() == Some(x),
+                }
+            }
+        };
+        let target = match pos {
+            Some((x, y)) => self.chats.iter().position(|c| {
+                let f = tree.frame(c.container);
+                x >= f.x && x < f.x + f.w && y >= f.y && y < f.y + f.h && shown(c.container)
+            }),
+            None => self
+                .last_chat
+                .and_then(|w| self.chats.iter().position(|c| c.container == w))
+                .filter(|&i| shown(self.chats[i].container)),
+        };
+        let Some(i) = target else { return false };
+        self.attach(i, Attachment::File(path));
+        true
+    }
+
     /// A session renamed (its menu's Rename…).
     pub fn rename(&mut self, id: &str, title: &str) {
         let title = title.trim();
@@ -1391,7 +1424,7 @@ impl Agents {
             mode: w.mode,
             model: w.model,
             status: w.status,
-            log: Log::default(),
+            log: Log::for_agent(&self.agents[agent].name),
             worktree,
             preparing: false,
             place: w.place,
@@ -4765,6 +4798,49 @@ done"#,
             rt.client.shutdown();
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file dropped on a chat shown (D-277) is attached to its prompt,
+    /// once; dropped elsewhere, or on a chat hidden, it isn't taken.
+    #[test]
+    fn files_dropped_on_a_chat_attach_to_its_prompt() {
+        let agent = AgentContribution {
+            id: "x",
+            name: "X".into(),
+            icon: None,
+            command: Err("none".into()),
+            default_enabled: true,
+            limits: None,
+        };
+        let mut agents = Agents::new("/p".into(), vec![agent], None);
+        let mut tree = WidgetTree::new();
+        agents.new_session(&mut tree, Some(0));
+        let container = agents.chats[0].container;
+        let root = tree.add(Panel::new(fill(FlexDirection::Row)));
+        tree.add_child(root, Panel::new(fill(FlexDirection::Column)));
+        tree.detach(container);
+        tree.insert_at(root, 1, container);
+        tree.set_root(root);
+        tree.layout((1000.0, 600.0), 2.0, &mut oxide_render::TextSystem::new());
+        let f = tree.frame(container);
+        let inside = Some((f.x + f.w / 2.0, f.y + f.h / 2.0));
+        let shot = PathBuf::from("/tmp/shot.png");
+        assert!(agents.drop_file(&tree, shot.clone(), inside));
+        assert!(agents.drop_file(&tree, shot.clone(), inside), "taken, once");
+        assert!(agents.drop_file(&tree, "/tmp/clip.mov".into(), inside));
+        assert_eq!(
+            agents.chats[0].attachments,
+            [
+                Attachment::File(shot),
+                Attachment::File("/tmp/clip.mov".into())
+            ]
+        );
+        assert!(
+            !agents.drop_file(&tree, "/tmp/a".into(), Some((f.x - 10.0, f.y + 10.0))),
+            "beside it"
+        );
+        tree.set_hidden(container, true);
+        assert!(!agents.drop_file(&tree, "/tmp/b".into(), inside), "hidden");
     }
 
     /// Resizing a chat tab (D-268): a log of 20 turns laid out and painted

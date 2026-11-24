@@ -77,6 +77,11 @@ pub fn local_utc_offset() -> i32 {
 /// No-ops elsewhere.
 #[cfg(not(target_os = "macos"))]
 mod other {
+    /// Unknown here: the last cursor position stands (D-277).
+    pub fn mouse_in_window(_window: &winit::window::Window) -> Option<(f32, f32)> {
+        None
+    }
+
     pub fn configure_layer(_surface: &wgpu::Surface<'_>) {}
     pub fn configure_window(_window: &winit::window::Window) -> f32 {
         0.0
