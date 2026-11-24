@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use oxide_render::{Color, Quad, Rect, ShapedLine};
+use oxide_render::{Color, Quad, Rect, ShapedLine, SpanStyle};
 use taffy::{FlexDirection, LengthPercentage, Style};
 
 use crate::kit::widgets::basic::ui_style;
@@ -100,8 +100,12 @@ pub struct PopupItem {
     /// Matched bytes of `label` to highlight (overrides the list's prefix
     /// highlight when set).
     pub matches: Vec<Range<usize>>,
-    /// Muted text right after the label (e.g. `(…)`, an import's origin).
+    /// Muted text right after the label (e.g. `(…)`, an import's origin),
+    /// cut with "…" where the row ends.
     pub label_detail: String,
+    /// Muted italic text between the label and its detail (a command's
+    /// arguments, `[<target>]`; D-275).
+    pub hint: String,
     /// A one-letter kind badge and its colour.
     pub badge: Option<(char, Color)>,
     /// An icon before the label (a file, a symbol), 16 px.
@@ -109,6 +113,44 @@ pub struct PopupItem {
 }
 
 const ICON: f32 = 16.0;
+/// Between a label and its hint.
+const HINT_GAP: f32 = 6.0;
+/// The most of a row's room after its label that a hint takes.
+const HINT_SHARE: f32 = 0.6;
+
+/// `s` shaped to fit `width` (logical px): cut at a character
+/// with "…" (the most that fits, by halving); italic if asked.
+fn elide(
+    text: &mut oxide_render::TextSystem,
+    s: &str,
+    width: f32,
+    color: Color,
+    italic: bool,
+    style: &oxide_render::TextStyle,
+    scale: f32,
+) -> ShapedLine {
+    let chars: Vec<(usize, char)> = s.char_indices().collect();
+    let shape = |text: &mut oxide_render::TextSystem, n: usize| {
+        let end = chars.get(n).map_or(s.len(), |c| c.0);
+        let cut = format!("{}…", s[..end].trim_end());
+        let span = SpanStyle {
+            color,
+            italic,
+            ..Default::default()
+        };
+        text.shape_line_styled(&cut, &[(0..cut.len(), span)], color, style, scale)
+    };
+    let (mut lo, mut hi) = (0, chars.len());
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        if shape(text, mid).width / scale <= width {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    shape(text, lo)
+}
 
 pub type OnAccept = Box<dyn FnMut(&mut EventCx, usize)>;
 
@@ -138,6 +180,16 @@ pub struct PopupList {
     shaped_scale: f32,
     /// Labels in the UI font rather than the editor's (navigation popups).
     ui_font: bool,
+    /// At most this wide (else 640).
+    max_width: f32,
+    /// The label's and the muted text's colours.
+    colors: (Color, Color),
+    /// Per row, its hint (italic) and its label detail as cut to fit: the
+    /// room it was cut for and the line.
+    hints: Vec<Option<ShapedLine>>,
+    elided: Vec<Option<(f32, ShapedLine)>>,
+    /// Hints cut to fit (at most [`HINT_SHARE`] of the row), as `elided`.
+    elided_hints: Vec<Option<(f32, ShapedLine)>>,
 }
 
 impl PopupList {
@@ -154,7 +206,24 @@ impl PopupList {
             shaped: Vec::new(),
             shaped_scale: 0.0,
             ui_font: false,
+            max_width: 640.0,
+            colors: (theme::TEXT, theme::TEXT_MUTED),
+            hints: Vec::new(),
+            elided: Vec::new(),
+            elided_hints: Vec::new(),
         }
+    }
+
+    /// At most `w` wide; label details past it are cut with "…".
+    pub fn max_width(mut self, w: f32) -> Self {
+        self.max_width = w.max(220.0);
+        self
+    }
+
+    /// The labels' colour and the muted text's (details, hints).
+    pub fn colors(mut self, label: Color, muted: Color) -> Self {
+        self.colors = (label, muted);
+        self
     }
 
     /// Labels in the UI font (files, symbols), not the editor's.
@@ -246,13 +315,10 @@ impl PopupList {
         }
     }
 
-    fn shape(&mut self, text: &mut oxide_render::TextSystem, scale: f32) {
-        if self.shaped_scale == scale && self.shaped.len() == self.items.len() {
-            return;
-        }
-        let style = ui_style(theme::UI_FONT_SIZE);
-        let mono = if self.ui_font {
-            style.clone()
+    /// The labels' font: the UI's, or the editor's.
+    fn label_style(&self) -> oxide_render::TextStyle {
+        if self.ui_font {
+            ui_style(theme::UI_FONT_SIZE)
         } else {
             oxide_render::TextStyle {
                 family: theme::MONO_FONT.into(),
@@ -261,7 +327,16 @@ impl PopupList {
                 cell_grid: false,
                 weight: 400.0,
             }
-        };
+        }
+    }
+
+    fn shape(&mut self, text: &mut oxide_render::TextSystem, scale: f32) {
+        if self.shaped_scale == scale && self.shaped.len() == self.items.len() {
+            return;
+        }
+        let style = ui_style(theme::UI_FONT_SIZE);
+        let (label_color, muted) = self.colors;
+        let mono = self.label_style();
         self.shaped = self
             .items
             .iter()
@@ -278,11 +353,10 @@ impl PopupList {
                     Vec::new()
                 };
                 (
-                    text.shape_line(&it.label, &hl, theme::TEXT, &mono, scale),
-                    text.shape_line(&it.detail, &[], theme::TEXT_MUTED, &style, scale),
-                    (!it.label_detail.is_empty()).then(|| {
-                        text.shape_line(&it.label_detail, &[], theme::TEXT_MUTED, &mono, scale)
-                    }),
+                    text.shape_line(&it.label, &hl, label_color, &mono, scale),
+                    text.shape_line(&it.detail, &[], muted, &style, scale),
+                    (!it.label_detail.is_empty())
+                        .then(|| text.shape_line(&it.label_detail, &[], muted, &mono, scale)),
                     it.badge.map(|(c, _)| {
                         let small = ui_style(10.0);
                         text.shape_line(&c.to_string(), &[], theme::BG, &small, scale)
@@ -290,6 +364,28 @@ impl PopupList {
                 )
             })
             .collect();
+        self.hints = self
+            .items
+            .iter()
+            .map(|it| {
+                (!it.hint.is_empty()).then(|| {
+                    let italic = SpanStyle {
+                        color: muted,
+                        italic: true,
+                        ..Default::default()
+                    };
+                    text.shape_line_styled(
+                        &it.hint,
+                        &[(0..it.hint.len(), italic)],
+                        muted,
+                        &mono,
+                        scale,
+                    )
+                })
+            })
+            .collect();
+        self.elided = vec![None; self.items.len()];
+        self.elided_hints = vec![None; self.items.len()];
         self.shaped_scale = scale;
         let badges = self
             .items
@@ -298,7 +394,11 @@ impl PopupList {
         self.width = self
             .shaped
             .iter()
-            .map(|(l, d, ld, _)| (l.width + d.width + ld.as_ref().map_or(0.0, |x| x.width)) / scale)
+            .zip(&self.hints)
+            .map(|((l, d, ld, _), h)| {
+                let h = h.as_ref().map_or(0.0, |h| h.width + HINT_GAP * scale);
+                (l.width + h + d.width + ld.as_ref().map_or(0.0, |x| x.width)) / scale
+            })
             .fold(0.0, f32::max)
             + 56.0
             + if badges { 22.0 } else { 0.0 };
@@ -309,7 +409,7 @@ impl Widget for PopupList {
     fn measure(&mut self, cx: &mut MeasureCx, _width: Option<f32>) -> (f32, f32) {
         self.shape(cx.text, cx.scale);
         (
-            self.width.clamp(220.0, 640.0),
+            self.width.clamp(220.0, self.max_width),
             self.visible_rows() as f32 * POPUP_ROW,
         )
     }
@@ -361,8 +461,56 @@ impl Widget for PopupList {
             cx.scene
                 .push_clip(Rect::new(x, r.y, (room - x).max(0.0), r.h));
             cx.text.paint_line(cx.scene, label, (x, y));
+            let mut lx = x + label.width / s;
+            if let Some(h) = &self.hints[row] {
+                lx += HINT_GAP;
+                // A long one leaves room for some of the description.
+                let fit = ((room - lx) * HINT_SHARE).max(0.0);
+                let h = if h.width / s <= fit {
+                    h
+                } else {
+                    let stale = self.elided_hints[row]
+                        .as_ref()
+                        .is_none_or(|(r, _)| *r != fit);
+                    if stale {
+                        let cut = elide(
+                            cx.text,
+                            &self.items[row].hint,
+                            fit,
+                            self.colors.1,
+                            true,
+                            &self.label_style(),
+                            s,
+                        );
+                        self.elided_hints[row] = Some((fit, cut));
+                    }
+                    &self.elided_hints[row].as_ref().unwrap().1
+                };
+                cx.text.paint_line(cx.scene, h, (lx, y));
+                lx += h.width / s;
+            }
             if let Some(ld) = label_detail {
-                cx.text.paint_line(cx.scene, ld, (x + label.width / s, y));
+                // Cut with "…" where the row ends (only when it changes).
+                let fit = room - lx;
+                let line = if ld.width / s <= fit {
+                    ld
+                } else {
+                    let stale = self.elided[row].as_ref().is_none_or(|(r, _)| *r != fit);
+                    if stale {
+                        let cut = elide(
+                            cx.text,
+                            &self.items[row].label_detail,
+                            fit,
+                            self.colors.1,
+                            false,
+                            &self.label_style(),
+                            s,
+                        );
+                        self.elided[row] = Some((fit, cut));
+                    }
+                    &self.elided[row].as_ref().unwrap().1
+                };
+                cx.text.paint_line(cx.scene, line, (lx, y));
             }
             cx.scene.pop_clip();
             cx.text.paint_line(cx.scene, detail, (dx, y));
@@ -443,4 +591,26 @@ impl Widget for PopupList {
     }
 
     crate::impl_as_any!();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Cut text fits its width and ends in "…"; what already fits is kept
+    /// whole by its caller (D-275).
+    #[test]
+    fn elided_text_fits() {
+        let mut text = oxide_render::TextSystem::new();
+        let style = ui_style(theme::UI_FONT_SIZE);
+        let s = "Review the changed code for reuse, simplification and efficiency";
+        let whole = text.shape_line(s, &[], theme::TEXT, &style, 2.0).width / 2.0;
+        for width in [40.0, 120.0, whole - 1.0] {
+            let cut = elide(&mut text, s, width, theme::TEXT, true, &style, 2.0);
+            assert!(cut.width / 2.0 <= width, "{width}");
+            assert!(cut.width / 2.0 > width - 20.0, "most of it: {width}");
+        }
+        let none = elide(&mut text, s, 1.0, theme::TEXT, false, &style, 2.0);
+        assert!(none.width > 0.0, "just the …");
+    }
 }

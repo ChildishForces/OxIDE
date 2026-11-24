@@ -180,6 +180,16 @@ pub struct PermissionOption {
     pub kind: String,
 }
 
+/// A slash command the agent offers: its name (without `/`), what it does,
+/// and a hint for what follows it (`[<target>]`, empty if it takes
+/// nothing; ACP's `input.hint`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SlashCommand {
+    pub name: String,
+    pub description: String,
+    pub hint: String,
+}
+
 /// What a session reports as it works (`session/update`).
 #[derive(Clone, Debug, PartialEq)]
 pub enum SessionUpdate {
@@ -202,8 +212,8 @@ pub enum SessionUpdate {
         cost: Option<(f64, String)>,
         meta: Value,
     },
-    /// Slash commands: (name, description).
-    Commands(Vec<(String, String)>),
+    /// Slash commands.
+    Commands(Vec<SlashCommand>),
     /// Anything else, by its `sessionUpdate`.
     Other(String),
 }
@@ -456,10 +466,11 @@ pub fn session_update(u: &Value) -> SessionUpdate {
                 .map_or_else(Vec::new, |a| {
                     a.iter()
                         .filter_map(|c| {
-                            Some((
-                                c["name"].as_str()?.to_string(),
-                                c["description"].as_str().unwrap_or("").to_string(),
-                            ))
+                            Some(SlashCommand {
+                                name: c["name"].as_str()?.to_string(),
+                                description: c["description"].as_str().unwrap_or("").to_string(),
+                                hint: c["input"]["hint"].as_str().unwrap_or("").to_string(),
+                            })
                         })
                         .collect()
                 }),

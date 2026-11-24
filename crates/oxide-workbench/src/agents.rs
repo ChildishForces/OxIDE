@@ -21,7 +21,7 @@ use std::rc::Rc;
 
 use oxide_acp::{
     AcpClient, AcpEvent, AgentCommand, ConfigOption, Modes, PermissionOption, PlanEntry, RequestId,
-    SessionUpdate, ToolCall, ToolContent,
+    SessionUpdate, SlashCommand, ToolCall, ToolContent,
 };
 use oxide_editor::EditorView;
 use oxide_render::{Color, Icon, Rect};
@@ -609,8 +609,8 @@ struct Chat {
     queued: Vec<(String, Vec<Attachment>)>,
     /// What the next prompt carries.
     attachments: Vec<Attachment>,
-    /// The agent's slash commands: (name, description).
-    commands: Vec<(String, String)>,
+    /// The agent's slash commands.
+    commands: Vec<SlashCommand>,
     /// The files this session changed.
     changes: Vec<Change>,
     /// Context used: (tokens used, the context's size).
@@ -619,7 +619,8 @@ struct Chat {
     changes_text: String,
     queue_box: WidgetId,
     chips: WidgetId,
-    /// The slash commands' lookup above the prompt (D-270): its overlay
+    /// The slash commands' lookup under the prompt's line (D-270, D-275):
+    /// its overlay
     /// and list, the commands it lists, and the text it was dismissed at
     /// (Escape; it stays away until the text changes).
     hint_popup: Option<(WidgetId, WidgetId)>,
@@ -695,7 +696,7 @@ struct Chat {
 }
 
 /// What a chat's queue, chips, slash hints and changes bar show.
-type Extras = (Vec<String>, Vec<String>, Vec<(String, String)>, String);
+type Extras = (Vec<String>, Vec<String>, Vec<SlashCommand>, String);
 
 /// A running agent.
 struct Runtime {
@@ -2755,7 +2756,8 @@ impl Agents {
             c.shown_extra.1 = chips;
         }
         // Slash commands matching what's typed (`/` and no space yet): a
-        // lookup above the prompt, as the editor's completion (D-270).
+        // lookup under the prompt's line (above it where there's no room),
+        // as Air's (D-270, D-275).
         let typed = tree
             .get_mut_quiet::<EditorView>(c.composer)
             .filter(|e| e.buffer.len_chars() <= 64)
@@ -2781,27 +2783,21 @@ impl Agents {
             }
             c.shown_extra.2.clear();
         } else if hints != c.shown_extra.2 || c.hint_popup.is_none() {
-            let typed_len = typed.len();
             let items: Vec<PopupItem> = hints
                 .iter()
-                .map(|(name, about)| {
-                    let label = format!("/{name}");
-                    let matched = (typed_len <= label.len() && label.starts_with(&typed))
-                        .then_some(0..typed_len)
-                        .into_iter()
-                        .collect();
-                    PopupItem {
-                        label,
-                        matches: matched,
-                        // Set off from the name (the list puts it right after).
-                        label_detail: format!("   {}", one_line(about, 72)),
-                        ..Default::default()
-                    }
+                .map(|h| PopupItem {
+                    label: format!("/{}", h.name),
+                    hint: h.hint.clone(),
+                    // Set off from the name (the list puts it right after).
+                    label_detail: format!("  {}", one_line(&h.description, 200)),
+                    ..Default::default()
                 })
                 .collect();
-            *c.hint_names.borrow_mut() = hints.iter().map(|h| h.0.clone()).collect();
-            let box_frame = tree.frame(c.composer_box);
-            let anchor = Rect::new(box_frame.x, box_frame.y, box_frame.w, 1.0);
+            *c.hint_names.borrow_mut() = hints.iter().map(|h| h.name.clone()).collect();
+            // Under the prompt's first line, its rows' text under the
+            // prompt's.
+            let f = tree.frame(c.composer);
+            let anchor = Rect::new(f.x - 8.0, f.y, f.w, 20.0);
             match c.hint_popup {
                 Some((popup, list)) => {
                     if let Some(l) = tree.get_mut::<PopupList>(list) {
@@ -2815,24 +2811,64 @@ impl Agents {
                         Popup::default(),
                         anchor,
                         OverlayOptions {
-                            placement: Placement::Above,
-                            gap: 4.0,
+                            placement: Placement::Below,
+                            gap: 6.0,
                             takes_keys_first: true,
                             dismiss_on_outside_click: true,
                         },
                     );
+                    let head = tree.add_child(popup, Panel::new(pad_style(4.0, 8.0, 4.0)));
+                    tree.add_child(head, Label::new("Commands").color(theme::UI_TEXT_SECONDARY));
                     let (names, clicks) = (c.hint_names.clone(), c.clicks.clone());
-                    let mut list =
-                        PopupList::new(items, 0)
-                            .ui_font()
-                            .max_rows(8)
-                            .on_accept(move |_, i| {
-                                if let Some(n) = names.borrow().get(i) {
-                                    clicks.borrow_mut().push(ChatClick::Complete(n.clone()));
-                                }
-                            });
+                    let mut list = PopupList::new(items, 0)
+                        .ui_font()
+                        .max_rows(10)
+                        .max_width(560.0)
+                        .colors(theme::UI_TEXT, theme::UI_TEXT_SECONDARY)
+                        .on_accept(move |_, i| {
+                            if let Some(n) = names.borrow().get(i) {
+                                clicks.borrow_mut().push(ChatClick::Complete(n.clone()));
+                            }
+                        });
                     list.overlay = Some(popup);
                     let list = tree.add_child(popup, list);
+                    let foot = tree.add_child(
+                        popup,
+                        Panel::new(Style {
+                            gap: oxide_ui::kit::taffy::Size {
+                                width: LengthPercentage::length(4.0),
+                                height: LengthPercentage::length(0.0),
+                            },
+                            align_items: AlignItems::CENTER,
+                            ..pad_style(8.0, 8.0, 4.0)
+                        }),
+                    );
+                    for (i, (keys, what)) in [
+                        (&["\u{2191}", "\u{2193}"][..], "Navigate"),
+                        (&["\u{21b5}"][..], "Insert"),
+                        (&["esc"][..], "Close"),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        for k in keys {
+                            keycap(tree, foot, k);
+                        }
+                        tree.add_child(foot, Label::new(what).color(theme::UI_TEXT_SECONDARY));
+                        if i < 2 {
+                            // Apart from the next key.
+                            tree.add_child(
+                                foot,
+                                Panel::new(Style {
+                                    size: oxide_ui::kit::taffy::Size {
+                                        width: Dimension::length(10.0),
+                                        height: Dimension::auto(),
+                                    },
+                                    ..Default::default()
+                                }),
+                            );
+                        }
+                    }
                     c.hint_popup = Some((popup, list));
                 }
             }
@@ -3179,7 +3215,7 @@ const REMOVED: Color = Color::hex(0xe06c6c);
 /// The slash commands for what's typed (`/` and a word, no space yet):
 /// names starting with it first, then names containing it, as Claude
 /// Code's own picker (D-270).
-fn slash_matches(commands: &[(String, String)], typed: &str) -> Vec<(String, String)> {
+fn slash_matches(commands: &[SlashCommand], typed: &str) -> Vec<SlashCommand> {
     let Some(p) = typed.strip_prefix('/') else {
         return Vec::new();
     };
@@ -3187,21 +3223,56 @@ fn slash_matches(commands: &[(String, String)], typed: &str) -> Vec<(String, Str
         return Vec::new();
     }
     let p = p.to_lowercase();
-    let mut first: Vec<(String, String)> = Vec::new();
-    let mut then: Vec<(String, String)> = Vec::new();
-    for (n, about) in commands {
-        let name = n.to_lowercase();
+    let mut first: Vec<SlashCommand> = Vec::new();
+    let mut then: Vec<SlashCommand> = Vec::new();
+    for c in commands {
+        let name = c.name.to_lowercase();
         if name == p {
             continue;
         }
         if name.starts_with(&p) {
-            first.push((n.clone(), about.clone()));
+            first.push(c.clone());
         } else if name.contains(&p) {
-            then.push((n.clone(), about.clone()));
+            then.push(c.clone());
         }
     }
     first.extend(then);
     first
+}
+
+/// A row padded `top`, `side` (both) and `bottom`.
+fn pad_style(top: f32, side: f32, bottom: f32) -> Style {
+    Style {
+        padding: oxide_ui::kit::taffy::Rect {
+            left: LengthPercentage::length(side),
+            right: LengthPercentage::length(side),
+            top: LengthPercentage::length(top),
+            bottom: LengthPercentage::length(bottom),
+        },
+        ..Default::default()
+    }
+}
+
+/// A key as a key cap (`↵`, `esc`), as Air's lookups' footers show them.
+fn keycap(tree: &mut WidgetTree, parent: WidgetId, key: &str) {
+    let cap = tree.add_child(
+        parent,
+        Panel::new(Style {
+            min_size: oxide_ui::kit::taffy::Size {
+                width: LengthPercentageAuto::length(18.0),
+                height: LengthPercentageAuto::length(18.0),
+            },
+            justify_content: oxide_ui::kit::taffy::JustifyContent::CENTER,
+            align_items: AlignItems::CENTER,
+            ..pad_style(0.0, 4.0, 0.0)
+        })
+        .background(Color::hex(0x393b40))
+        .rounded(4.0),
+    );
+    tree.add_child(
+        cap,
+        Label::new(key).color(theme::UI_TEXT_SECONDARY).size(11.0),
+    );
 }
 
 /// `text`'s first line, cut to `max` characters with "…".
@@ -4227,12 +4298,16 @@ mod tests {
     /// description, cut (D-270).
     #[test]
     fn slash_commands_match_what_is_typed() {
-        let c = |n: &str| (n.to_string(), format!("about {n}"));
+        let c = |n: &str| SlashCommand {
+            name: n.to_string(),
+            description: format!("about {n}"),
+            hint: String::new(),
+        };
         let cmds = [c("review"), c("code-review"), c("debug"), c("init")];
         let names = |typed: &str| -> Vec<String> {
             slash_matches(&cmds, typed)
                 .into_iter()
-                .map(|x| x.0)
+                .map(|x| x.name)
                 .collect()
         };
         assert_eq!(names("/re"), ["review", "code-review"]);

@@ -3298,6 +3298,15 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **How it knows its list closed:** the tree now remembers which widget opened an overlay (`EventCx::show_overlay`). However the overlay closes (a choice, Escape, an outside click, `close_overlay`), the tree calls that widget's new `Widget::overlay_closed(id)` and repaints it. Before, the trigger kept its overlay's id and found out only when next clicked. No polling.
 - **Verified:** a unit test (a click opens the list and it's lit; closing the overlay clears it and repaints it); snapshots at rest, hovered, open (no ring) and after choosing from the list by keys (muted again, new title); fmt, clippy, all tests, the three verifiers.
 
+### D-275 · The slash commands' lookup as Air's (user)
+- **What (Chris, a picture of Air's: "Let's also update the slash dropdown"):** the lookup has a muted "Commands" header and a footer of key caps (↑ ↓ Navigate, ↵ Insert, esc Close). Each row is the command in the UI's bright text, then its argument hint in muted italics (`[<target>]`, `consent | revoke`; ACP's `input.hint`, now parsed as `oxide_acp::SlashCommand`), then its description, muted. It's at most 560 px wide, with ten rows before it scrolls.
+  - Descriptions are cut with "…" at the row's end instead of at 72 characters.
+  - A hint longer than 60 % of the row is cut too, so some of the description always shows. Air's lets `/code-review`'s run off the row behind a sideways scrollbar.
+  - It opens under the prompt's line, as in the picture, and flips above when there's no room, which there isn't with the composer at the window's foot.
+  - What's typed is no longer coloured in the names, as Air's.
+- **How:** `PopupList` gained `PopupItem::hint`, `max_width` and `colors`. Text is cut by halving the character count, and a row's cut line is kept until the width changes. The header and footer are the workbench's, built around the list in the same overlay.
+- **Verified:** a snapshot with Claude Code's commands (the header, hints in italics, long hints and descriptions cut, the footer); a unit test of the cutting; the agent tests (matching, the lookup shown, dismissed and completing); fmt, clippy, all tests, the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
