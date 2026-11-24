@@ -249,10 +249,21 @@ impl ContextMenu {
         if by_keys {
             menu.hover = menu.step(None, true);
         }
-        let r = self.row_rect(i);
-        let at = Rect::new(r.x + r.w - 4.0, r.y - PAD_Y, 1.0, 1.0);
+        // Beside this menu, overlapping it 4 px, its first row level with
+        // this one: on the right, or the left without room (D-289).
+        let (r, b) = (self.row_rect(i), cx.bounds());
+        let at = Rect::new(b.x, r.y - PAD_Y, b.w, r.h);
         let me = cx.id();
-        let id = cx.show_overlay_from(me, menu, at, Self::options());
+        let id = cx.show_overlay_from(
+            me,
+            menu,
+            at,
+            OverlayOptions {
+                placement: Placement::Cascade,
+                gap: -4.0,
+                ..Self::options()
+            },
+        );
         self.sub = Some((i, id));
     }
 
@@ -523,6 +534,38 @@ mod tests {
         let mut scene = oxide_render::Scene::new(1.0);
         tree.paint(&mut scene, &mut text);
         (tree, id, chosen, text)
+    }
+
+    /// A submenu opens to its menu's right, overlapping it 4 px, its first
+    /// row level with its row; near the window's right edge it opens to
+    /// the left instead of over its menu (D-289).
+    #[test]
+    fn submenus_cascade_left_without_room_on_the_right() {
+        let frames = |at: (f32, f32)| {
+            let mut tree = WidgetTree::new();
+            let root = tree.add(Panel::new(Style::default()));
+            tree.set_root(root);
+            let id = ContextMenu::show(&mut tree, menu(), at, Rc::default());
+            let mut text = oxide_render::TextSystem::new();
+            tree.layout((800.0, 600.0), 1.0, &mut text);
+            tree.perform_action(&actions::MOVE_DOWN);
+            tree.perform_action(&actions::MOVE_DOWN);
+            tree.perform_action(&actions::MOVE_RIGHT);
+            let sub = tree
+                .get_mut_quiet::<ContextMenu>(id)
+                .unwrap()
+                .sub
+                .unwrap()
+                .1;
+            tree.layout((800.0, 600.0), 1.0, &mut text);
+            (tree.frame(id), tree.frame(sub))
+        };
+        let (m, s) = frames((20.0, 20.0));
+        assert_eq!(s.x, m.x + m.w - 4.0, "to the right: {m:?} {s:?}");
+        let (m, s) = frames((800.0 - 10.0, 20.0));
+        assert!(m.x + m.w <= 800.0, "the menu kept inside");
+        assert_eq!(s.x + s.w, m.x + 4.0, "to the left: {m:?} {s:?}");
+        assert!(s.x >= 0.0);
     }
 
     /// Keys skip separators and disabled rows; → opens a submenu with its

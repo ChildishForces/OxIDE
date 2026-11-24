@@ -3481,6 +3481,11 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **How:** a `Pill` widget in `agents/panes.rs` (its title shaped in both colours, repainted on enter and exit), so `FlatButton`'s ▾ (`chevron`) went unused and was removed. Numbered D-288 because D-287 is another session's work in progress (`@` mentions).
 - **Verified:** snapshots at rest and hovered, with pixels sampled (outline `#2b2d30` → `#393b40`, fill none → `#2b2d30`, the text's brightest pixel `#9fa2a8` → `#dfe1e5`); clippy, tests, the three verifiers.
 
+### D-289 · Submenus open to the left without room on the right (user)
+- **What (Chris: "If root context menus don't have space, can we have the new layers (child menus) appear on the left instead?"):** a submenu was placed at its row's right end with `Placement::At`, which only keeps an overlay inside the window. Near the window's right edge it was pushed back left over its own menu, covering the rows it came from.
+- **Now:** `Placement::Cascade`, anchored on the parent menu's frame at the row's height. The submenu goes to the menu's right (overlapping it 4 px, `gap: -4`), else to its left if that fits, else whichever side has more room, kept inside the window. Its first row stays level with its row, moved up only to fit the window's height. A submenu's own submenus follow the same rule from it.
+- **Verified:** a test (a menu at the left opens its submenu to its right, ending 4 px inside it; one at the window's right edge opens it to its left, ending 4 px inside); a snapshot of the editor's context menu at the window's right edge with Copy Path/Reference… open to the left; fmt, clippy, all tests (`--no-fail-fast`; `a_session_in_a_worktree` failed as before, D-277), the three verifiers (0 differing pixels).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

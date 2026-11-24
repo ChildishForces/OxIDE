@@ -69,6 +69,11 @@ pub enum Placement {
     /// Beside the anchor, vertically centred on it: to its right, or to
     /// its left without room there (a stripe button's tooltip, D-240).
     Side,
+    /// A submenu (D-289): top-aligned with the anchor (its parent menu at
+    /// the row's height), to its right; to its left if there's no room on
+    /// the right, as macOS's menus cascade; overlapping it by `-gap` when
+    /// `gap` is negative. Kept inside the window.
+    Cascade,
 }
 
 /// Options for [`WidgetTree::show_overlay`] (an `NSPanel`/`NSPopover`).

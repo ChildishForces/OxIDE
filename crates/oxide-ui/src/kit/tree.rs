@@ -851,10 +851,23 @@ impl WidgetTree {
             }
             if matches!(
                 options.placement,
-                Placement::At | Placement::Fill | Placement::Side
+                Placement::At | Placement::Fill | Placement::Side | Placement::Cascade
             ) {
                 let (x, y) = if options.placement == Placement::Fill {
                     (0.0, 0.0)
+                } else if options.placement == Placement::Cascade {
+                    let right = anchor.x + anchor.w + options.gap;
+                    let left = anchor.x - options.gap - w;
+                    // The right if it fits, else the left if that does,
+                    // else whichever side has more room, kept inside.
+                    let x = if right + w <= ww {
+                        right
+                    } else if left >= 0.0 || anchor.x > ww - (anchor.x + anchor.w) {
+                        left.max(0.0)
+                    } else {
+                        right.min(ww - w).max(0.0)
+                    };
+                    (x, anchor.y.min(wh - h).max(0.0))
                 } else if options.placement == Placement::Side {
                     let right = anchor.x + anchor.w + options.gap;
                     let left = anchor.x - options.gap - w;
@@ -890,7 +903,11 @@ impl WidgetTree {
                 Placement::Above if fits_above || !fits_below => clamp_y(above),
                 Placement::Below => clamp_y(above),
                 Placement::Above => clamp_y(below),
-                Placement::Beside(_) | Placement::At | Placement::Fill | Placement::Side => {
+                Placement::Beside(_)
+                | Placement::At
+                | Placement::Fill
+                | Placement::Side
+                | Placement::Cascade => {
                     unreachable!()
                 }
             };
