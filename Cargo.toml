@@ -20,6 +20,9 @@ oxide-editor = { path = "crates/oxide-editor" }
 oxide-lsp = { path = "crates/oxide-lsp" }
 oxide-acp = { path = "crates/oxide-acp" }
 oxide-agent-claude = { path = "crates/oxide-agent-claude" }
+oxide-agent-codex = { path = "crates/oxide-agent-codex" }
+oxide-agent-gemini = { path = "crates/oxide-agent-gemini" }
+oxide-agent-opencode = { path = "crates/oxide-agent-opencode" }
 oxide-syntax = { path = "crates/oxide-syntax" }
 oxide-workbench = { path = "crates/oxide-workbench" }
 oxide-lang-rust = { path = "crates/oxide-lang-rust" }

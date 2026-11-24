@@ -31,6 +31,9 @@ const FORBIDDEN: &[&str] = &[
     "rust-analyzer",
     // Coding agents are contributions too (ADR 0014).
     "claude",
+    "codex",
+    "gemini",
+    "opencode",
     "rust_like",
     "rustfmt",
     "tsserver",

@@ -3052,6 +3052,34 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Verified by tests:** sessions' JSON and titles; the agent's write going through Local History and an open editor; a chat following its end, staying put when scrolled up, following again at the end; the adapter found (or `npx`, or why not); the boundary test (no "claude" in platform crates); fmt, clippy, all tests, the three verifiers.
 - **Not done:** prompts queued while the agent works (Air's queue; Send waits); attaching files or selections to a prompt; the context and token use shown; slash commands; Review of several files at once (Air's Review Code); the plan as a live checklist widget; images; deleting or renaming sessions in the list; agents other than Claude Code (any ACP agent needs only a contribution).
 
+### D-261 · Agents: the queue, attachments, usage, slash commands, changes, session menu, more agents (user, ADR 0014)
+- **What (Chris: "do all of the 'not done yet'"):** D-260's list, except the plan as a live checklist widget and images (below).
+- **Queue (Air's):** Enter or Send while the session starts or the agent works queues the prompt. It shows above the composer ("Queued" and its first line, with ✕) and goes when the session is free, one turn at a time. Its card appears in the transcript when it's sent, not when it's typed. Stop stays on the button while a turn runs.
+- **Attachments:** Add… under the field lists each open file's selection ("Selection: main.rs:3-9") and the open files. The editor's menu has **Add to Agent Chat**, which puts the selection (else the file) on the last chat's prompt, opening a session if none is open. They show as chips (✕ removes). They're sent with the prompt as ACP content blocks: a file as a `resource_link`; a selection as an embedded `resource` (its uri ending `#L3-L9`) when the agent says `embeddedContext`, else quoted in a text block. The user's card lists them.
+- **Usage and commands:** `usage_update` shows "N% of context" by Send; `available_commands_update` gives the slash commands, offered under the field while you type `/name` (a click completes it).
+- **Changes (Air's Review Code):** each finished tool call's diffs (and writes through OxIDE) become the session's changes: "N files changed +a −r", Review Changes (a diff tab per file; Air shows one review) and Undo All. **Found live:** Claude Code's Edit reports only the strings it swapped, so D-260's Undo, which wrote the diff's old text back as the whole file, would have replaced the file with that fragment (only whole-file edits had been tried). Undo and Review now go through `agents::revert`: edits undone last first; a whole-file edit gives back what it replaced; a partial one is swapped back only where its new text is found exactly once; otherwise it says the file changed since and does nothing. Edits made by shell commands (`sed`) report no diff and aren't among the changes.
+- **Sessions' menu:** a right-click in the list offers Rename… (the name prompt) and Delete… (confirmed; the record goes, its open tab closes, and the agent is asked to `session/delete` it if it says it can). Both are saved.
+- **More agents and their settings:** the program search moved to `agents` (`program_dirs`, `find_program_in`, `command_at`, `installed_or_npx`) and uses `join_paths` (not `:`). New contributions: `oxide-agent-codex` (`codex-acp`, else `npx -y @zed-industries/codex-acp`), `oxide-agent-gemini` (`gemini --acp`, else `npx -y @google/gemini-cli --acp`), `oxide-agent-opencode` (an installed `opencode acp` only). Their icons are generic shapes, not the vendors' logos. The workbench adds a **custom agent**, whose name and command are settings; the command is split into words, with quotes grouping. **Settings ▸ Tools ▸ AI Agents** has an "Enable …" switch for each agent (`agents.<id>.enabled`). Claude Code is on by default and the others are off. The panel and New Session show only agents that are on, and the window hides when none is. Configure Agents… opens Settings at that page (`SettingsDialog::select_page`). Changing the custom command restarts that agent on its next prompt. The boundary test forbids "codex", "gemini" and "opencode" in platform crates too.
+- **Fixed on the way:** a session title with "/" became folders in its tab's name and breadcrumbs ("Claude Code: Src › main.rs first lines"); tabs now use "∕". Tool output's tabs and "→" after line numbers drew as missing glyphs in the code font; they become spaces.
+- **Verified live in a copy of `axum-service` (Claude Code, Chris's sign-in, a few short prompts):**
+  - Add… listing `src/main.rs`; the prompt sent with it (the card showing 📎 main.rs);
+  - Claude editing the file (the diff card) while a second prompt waited as "Queued" with its ✕, then went and was answered;
+  - the changes bar "1 file changed +1 −0", then Undo All restoring the file's first line (checked on disk);
+  - "2% of context";
+  - the session menu's Rename… saved to `agents.json`;
+  - Configure Agents… opening the AI Agents page; turning Codex on adding it to the panel (saved to the temporary state's `settings.toml`);
+  - Add to Agent Chat from the editor opening a session with a `main.rs` chip.
+- **Verified by tests:**
+  - `revert` (whole, partial, two edits last first, a made file, ambiguous or changed text refused);
+  - custom commands' words;
+  - attachments' chips and blocks;
+  - a session end to end with a stand-in agent in shell: a prompt typed while it starts and one while it works, queued and sent in turn; the selection embedded in the first only; usage, commands, slash hints and completion; the change kept once; Undo All; rename; delete closing the tab;
+  - agents turning on and off and the custom command;
+  - a selection's lines; each new agent's command;
+  - fmt, clippy, all tests, the three verifiers.
+- **Not verified:** Codex, Gemini CLI and OpenCode live (none is installed here, and they need their own sign-ins); slash hints and Delete… with Claude itself (they're covered by the stand-in agent's test); a selection attached through Add… or Add to Agent Chat live (my scripted selection didn't take; the line mapping is unit-tested).
+- **Still not done:** the plan as a live checklist widget (it's a card replaced as it changes); images in prompts; one review for several files (each opens its own diff tab); the Settings page lets you turn agents on and off but not reorder them.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

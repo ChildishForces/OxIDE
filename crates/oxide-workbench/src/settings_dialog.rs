@@ -658,6 +658,19 @@ impl SettingsDialog {
         self.open.as_ref().map(|o| o.draft.0.clone())
     }
 
+    /// Show the page at `path` (e.g. `Editor/Font`) if the dialog is open
+    /// and has it; the next poll builds it.
+    pub fn select_page(&mut self, tree: &mut WidgetTree, path: &str) {
+        let Some(o) = &self.open else {
+            return;
+        };
+        if let Some(l) = tree.get_mut::<PageList>(o.list)
+            && let Some(i) = l.rows.iter().position(|r| r.2 == path)
+        {
+            l.selected = i;
+        }
+    }
+
     /// Each frame: follow the search and the selected page (rebuilding
     /// the page), and report how it ended. Returns the outcome (once) and
     /// a request about the Keymap page.

@@ -28,6 +28,8 @@ fn decodes_initialize_and_a_new_session() {
                 version: Some("0.110.1".into()),
             },
             load_session: true,
+            embedded_context: false,
+            delete_session: false,
             auth_methods: Vec::new(),
         })
     );

@@ -32,6 +32,12 @@ Chris asked for an AI agent experience: a panel (right side) to configure agents
   - the **Agents** tool window on the right: the configured agents, whether each can start, the project's sessions (newest first), and New Session;
   - the session's **chat tab** in the editor area: a transcript (Markdown messages via `DocPopup::embedded`, thoughts, tool calls with their status, diffs, permission cards, the plan) over a composer (a multi-line field, Enter sends, Shift+Enter a new line), with the mode picker and Stop.
 
+## Since (D-261)
+
+- **More agents:** Codex (`@zed-industries/codex-acp`), Gemini CLI (`--acp`) and OpenCode (`opencode acp`) as contributions, off by default, and a custom agent (any ACP command) from Settings ▸ Tools ▸ AI Agents, which turns each on or off. Only Claude Code was tried live.
+- **The chat:** a prompt queue, attachments (files and selections, sent as ACP resources), the context used, slash commands, the session's changes with Review and Undo All, and Rename/Delete for sessions (Delete also asks the agent to delete it, when it can).
+- **Edits reported in part:** Claude Code's Edit tool reports only the strings it swapped, not the whole file. Undo and Review handle both (`agents::revert`).
+
 ## Risks and open questions
 
 - **Authentication (checked live, 2026-11-24).** The adapter (`@agentclientprotocol/claude-agent-acp` 0.110.1 via `npx`) runs Anthropic's Claude Agent SDK on the user's existing Claude Code login. On Chris's machine it reported itself authenticated with his Claude Max subscription and offered no `authMethods`; no API key was needed. Its `initialize` also said it loads sessions (`loadSession`) and lists, resumes, closes and deletes them. Its `session/new`:

@@ -1,0 +1,12 @@
+[package]
+name = "oxide-agent-gemini"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+oxide-acp.workspace = true
+oxide-render.workspace = true
+oxide-workbench.workspace = true

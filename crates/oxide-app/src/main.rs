@@ -178,7 +178,12 @@ fn main() {
     wb.persist = snapshot.is_none() || std::env::var_os("OXIDE_STATE_DIR").is_some();
     // Coding agents (ADR 0014), after `persist`: their sessions are
     // remembered state.
-    wb.set_agents(vec![oxide_agent_claude::agent()]);
+    wb.set_agents(vec![
+        oxide_agent_claude::agent(),
+        oxide_agent_codex::agent(),
+        oxide_agent_gemini::agent(),
+        oxide_agent_opencode::agent(),
+    ]);
     wb.restore_state(&mut tree);
     for file in paths.iter().filter(|p| p.is_file()) {
         if let Err(e) = wb.open(&mut tree, file) {

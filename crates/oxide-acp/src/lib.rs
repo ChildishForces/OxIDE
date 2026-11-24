@@ -198,6 +198,10 @@ pub enum AcpEvent {
     Initialized {
         agent: AgentInfo,
         load_session: bool,
+        /// Prompts may embed a resource's text (`promptCapabilities`).
+        embedded_context: bool,
+        /// Sessions can be deleted (`sessionCapabilities.delete`).
+        delete_session: bool,
         auth_methods: Vec<AuthMethod>,
     },
     /// `session/new` or `session/load` answered.
@@ -521,6 +525,12 @@ fn handle(msg: &Value, shared: &Shared) -> Option<AcpEvent> {
                     load_session: r["agentCapabilities"]["loadSession"]
                         .as_bool()
                         .unwrap_or(false),
+                    embedded_context:
+                        r["agentCapabilities"]["promptCapabilities"]["embeddedContext"]
+                            .as_bool()
+                            .unwrap_or(false),
+                    delete_session: r["agentCapabilities"]["sessionCapabilities"]["delete"]
+                        .is_object(),
                     auth_methods: r["authMethods"].as_array().map_or_else(Vec::new, |a| {
                         a.iter()
                             .filter_map(|m| {
@@ -732,10 +742,25 @@ impl AcpClient {
     /// Send a message (Markdown text); the turn ends with
     /// [`AcpEvent::PromptDone`].
     pub fn prompt(&self, session_id: &str, text: &str) -> RequestId {
+        self.prompt_blocks(session_id, vec![json!({ "type": "text", "text": text })])
+    }
+
+    /// Send a message of content blocks (text, `resource_link`s to files,
+    /// embedded `resource`s; see [`file_link`] and [`embedded_text`]).
+    pub fn prompt_blocks(&self, session_id: &str, blocks: Vec<Value>) -> RequestId {
         self.request(
             Pending::Prompt,
             "session/prompt",
-            json!({ "sessionId": session_id, "prompt": [{ "type": "text", "text": text }] }),
+            json!({ "sessionId": session_id, "prompt": blocks }),
+        )
+    }
+
+    /// Delete a session the agent keeps (when it offers that).
+    pub fn delete_session(&self, session_id: &str) -> RequestId {
+        self.request(
+            Pending::Other,
+            "session/delete",
+            json!({ "sessionId": session_id }),
         )
     }
 
@@ -807,6 +832,28 @@ impl Drop for AcpClient {
     fn drop(&mut self) {
         self.shutdown();
     }
+}
+
+/// A content block linking a file (`resource_link`).
+pub fn file_link(path: &Path) -> Value {
+    json!({
+        "type": "resource_link",
+        "uri": format!("file://{}", path.display()),
+        "name": path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
+    })
+}
+
+/// A content block carrying text from a file (an embedded `resource`;
+/// `fragment` e.g. `L3-L9` for its lines).
+pub fn embedded_text(path: &Path, fragment: &str, text: &str) -> Value {
+    json!({
+        "type": "resource",
+        "resource": {
+            "uri": format!("file://{}#{fragment}", path.display()),
+            "mimeType": "text/plain",
+            "text": text,
+        },
+    })
 }
 
 /// The lines `line` (1-based) on, at most `limit` of them, of `text`

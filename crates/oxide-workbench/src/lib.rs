@@ -337,6 +337,11 @@ enum CtxAct {
     CopyName(PathBuf),
     Reveal(PathBuf),
     Terminal(PathBuf),
+    /// Attach to a chat's prompt (its index, D-261).
+    Attach(usize, agents::Attachment),
+    /// An agent session's Rename… and Delete (its id, title).
+    RenameSession(String, String),
+    DeleteSession(String, String),
 }
 
 /// A name being asked for (D-244): a new file or folder in a folder, or
@@ -348,6 +353,8 @@ enum FilePrompt {
     Rename(PathBuf),
     /// A copy's name, where its own is taken (D-248): the file, the folder.
     CopyAs(PathBuf, PathBuf),
+    /// An agent session's new title (its id, D-261).
+    RenameSession(String),
 }
 
 /// A move under way (D-248): files or folders (from, to), waiting for the
@@ -395,6 +402,39 @@ fn path_to_clipboard(paths: &[PathBuf]) {
     let _ = text;
 }
 
+/// A chat's title as its tab's (file) name: a slash in it ("src/main.rs")
+/// would make folders of it.
+fn tab_name(title: &str) -> String {
+    title.replace(['/', '\\'], "\u{2215}")
+}
+
+fn file_name(p: &Path) -> String {
+    p.file_name().map_or_else(
+        || p.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
+}
+
+/// An editor's selection for an agent's prompt (D-261): its lines
+/// (1-based; a selection ending at a line's start leaves that line out)
+/// and text. `None` without one.
+fn selection_attachment(e: &EditorView, path: &Path) -> Option<agents::Attachment> {
+    let r = e.buffer.selected_range();
+    if r.is_empty() {
+        return None;
+    }
+    let (first, _) = e.buffer.char_to_line_col(r.start);
+    let (mut last, col) = e.buffer.char_to_line_col(r.end);
+    if col == 0 && last > first {
+        last -= 1;
+    }
+    Some(agents::Attachment::Selection {
+        path: path.to_path_buf(),
+        lines: (first + 1, last + 1),
+        text: e.buffer.selected_text(),
+    })
+}
+
 /// Copy a file, or a folder and everything in it (D-248).
 fn copy_recursively(from: &Path, to: &Path) -> std::io::Result<()> {
     if from.is_dir() {
@@ -416,6 +456,9 @@ const MOVE_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
 type OpenCtxMenu = (WidgetId, Rc<std::cell::Cell<Option<usize>>>, Vec<CtxAct>);
 /// Delete's confirmation (D-244): its dialog, the button chosen, the file.
 type DeleteConfirm = (WidgetId, Rc<std::cell::Cell<Option<usize>>>, Vec<PathBuf>);
+/// Delete's confirmation for an agent session (D-261): its dialog, the
+/// button chosen, the session's id.
+type SessionDelete = (WidgetId, Rc<std::cell::Cell<Option<usize>>>, String);
 /// Right-clicks in the project tree (D-244): the file and where.
 type MenuQueue = Rc<RefCell<Vec<(PathBuf, (f32, f32))>>>;
 /// Recent Files' or Bookmarks' open popup (D-251), and each row's file
@@ -638,6 +681,8 @@ pub struct Workbench {
     file_prompt: status::GoToLine,
     file_prompt_for: Option<FilePrompt>,
     delete_confirm: Option<DeleteConfirm>,
+    /// Delete's confirmation for an agent session (its id, D-261).
+    session_delete: Option<SessionDelete>,
     /// The project tree's cut or copied files (D-248, D-251), and whether
     /// they're cut.
     file_clipboard: Option<(Vec<PathBuf>, bool)>,
@@ -1396,6 +1441,7 @@ impl Workbench {
             file_prompt: status::GoToLine::default(),
             file_prompt_for: None,
             delete_confirm: None,
+            session_delete: None,
             file_clipboard: None,
             file_move: None,
             terminal,
@@ -1666,6 +1712,7 @@ impl Workbench {
     }
 
     fn apply_settings(&mut self, tree: &mut WidgetTree) {
+        self.apply_agent_settings();
         // Compact mode (D-188).
         let compact = self.settings.bool("appearance.compact");
         if compact != theme::compact() {
@@ -2224,6 +2271,20 @@ impl Workbench {
         {
             self.run_file_prompt(tree, what, name.trim());
         }
+        if let Some((dialog, choice, id)) = self.session_delete.take() {
+            match choice.get() {
+                Some(c) => {
+                    tree.close_overlay(dialog);
+                    if c == 0 {
+                        for e in self.agents.delete(&id) {
+                            self.agent_effect(tree, e);
+                        }
+                    }
+                }
+                None if tree.is_overlay(dialog) => self.session_delete = Some((dialog, choice, id)),
+                None => {}
+            }
+        }
         if let Some((dialog, choice, paths)) = self.delete_confirm.take() {
             match choice.get() {
                 Some(c) => {
@@ -2443,6 +2504,9 @@ impl Workbench {
             MenuEntry::Separator,
             row(tr, wb, "Find Usages", "⌥F7", a::FIND_USAGES).into(),
         ];
+        if wb.agents.has_agents() {
+            entries.push(row(tr, wb, "Add to Agent Chat", "", agents::ADD_TO_CHAT).into());
+        }
         let refactor = vec![row(tr, wb, "Rename…", "⇧F6", a::RENAME).into()];
         entries.push(MenuRow::submenu("Refactor", refactor).into());
         let folding = vec![
@@ -2594,6 +2658,32 @@ impl Workbench {
                 let tw = Action(format!("toolwindow.{}", "terminal").into());
                 self.show_tool_window(tree, &tw, true);
             }
+            CtxAct::Attach(chat, a) => self.agents.attach(chat, a),
+            CtxAct::RenameSession(id, title) => {
+                let at = anchor();
+                let n = title.chars().count();
+                self.file_prompt.show_titled_with(
+                    tree,
+                    at,
+                    "Rename Session",
+                    "Title",
+                    &title,
+                    0..n,
+                );
+                self.file_prompt_for = Some(FilePrompt::RenameSession(id));
+            }
+            CtxAct::DeleteSession(id, title) => {
+                let what = format!("Delete the session \"{title}\"?");
+                let (dialog, choice) = oxide_ui::kit::widgets::Dialog::show(
+                    tree,
+                    "Delete Session",
+                    &[what.as_str(), "Its conversation can't be opened again."],
+                    &["Delete", "Cancel"],
+                    0,
+                    1,
+                );
+                self.session_delete = Some((dialog, choice, id));
+            }
         }
     }
 
@@ -2647,6 +2737,7 @@ impl Workbench {
                     self.notice = Some(format!("Can't copy: {e}"));
                 }
             }
+            FilePrompt::RenameSession(id) => self.agents.rename(&id, name),
         }
     }
 
@@ -4864,13 +4955,69 @@ impl Workbench {
     /// The coding agents installed (ADR 0014), for the Agents window and
     /// new sessions. Sessions remembered for the project are kept (when
     /// the workbench remembers state).
-    pub fn set_agents(&mut self, list: Vec<agents::AgentContribution>) {
+    /// The coding agents contributed (ADR 0014), and a custom one (D-261):
+    /// Settings ▸ Tools ▸ AI Agents turns each on or off and gives the
+    /// custom one's name and command.
+    pub fn set_agents(&mut self, mut list: Vec<agents::AgentContribution>) {
         let store = self
             .persist
             .then(|| state::project_dir(&self.root_dir).map(|d| d.join("agents.json")))
             .flatten();
+        list.push(agents::AgentContribution {
+            id: agents::CUSTOM,
+            name: "Custom agent".into(),
+            icon: Some(oxide_ui::icons::tool_window_agents().clone()),
+            command: agents::custom_command(""),
+            default_enabled: false,
+        });
+        // Keys live as long as the settings (declared once a run).
+        let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
+        let page = agents::SETTINGS_PAGE;
+        let mut defs: Vec<settings::SettingDef> = list
+            .iter()
+            .map(|a| {
+                settings::SettingDef::bool(
+                    leak(agents::enabled_key(a.id)),
+                    leak(format!("Enable {}", a.name)),
+                    page,
+                    a.default_enabled,
+                )
+            })
+            .collect();
+        defs.push(settings::SettingDef::text(
+            "agents.custom.name",
+            "Custom agent's name",
+            page,
+            "Custom agent",
+        ));
+        defs.push(settings::SettingDef {
+            help: "Any agent that speaks ACP, with its arguments (quotes group words).",
+            ..settings::SettingDef::text(
+                "agents.custom.command",
+                "Custom agent's command",
+                page,
+                "",
+            )
+        });
+        self.settings.declare(defs);
         let panel = std::mem::take(&mut self.agents);
         self.agents = panel.with_agents(list, store);
+        self.apply_agent_settings();
+    }
+
+    /// Which agents are on, and the custom one, from Settings (D-261).
+    fn apply_agent_settings(&mut self) {
+        let settings = &self.settings;
+        self.agents
+            .set_enabled(|id| settings.bool(&agents::enabled_key(id)));
+        let name = self.settings.text("agents.custom.name");
+        let name = if name.trim().is_empty() {
+            "Custom agent".to_string()
+        } else {
+            name.trim().to_string()
+        };
+        let command = agents::custom_command(&self.settings.text("agents.custom.command"));
+        self.agents.set_command(agents::CUSTOM, &name, command);
     }
 
     /// The agents' requests (ADR 0014): their tabs, files, reviews and
@@ -4882,60 +5029,153 @@ impl Workbench {
             w
         });
         for effect in self.agents.poll(tree, wake) {
-            match &effect {
-                agents::Effect::ShowTab { container, title } => {
-                    match self
-                        .editors
-                        .docs
-                        .iter()
-                        .position(|d| d.editor == *container)
-                    {
-                        Some(i) => self.editors.select(tree, i),
-                        None => {
-                            let path = self.root_dir.join(title);
-                            self.editors.add_widget(tree, &path, *container);
-                        }
+            self.agent_effect(tree, effect);
+        }
+    }
+
+    /// Do what the agents ask (ADR 0014, D-261).
+    fn agent_effect(&mut self, tree: &mut WidgetTree, effect: agents::Effect) {
+        match &effect {
+            agents::Effect::ShowTab { container, title } => {
+                match self
+                    .editors
+                    .docs
+                    .iter()
+                    .position(|d| d.editor == *container)
+                {
+                    Some(i) => self.editors.select(tree, i),
+                    None => {
+                        let path = self.root_dir.join(tab_name(title));
+                        self.editors.add_widget(tree, &path, *container);
                     }
                 }
-                agents::Effect::Read {
-                    path, line, limit, ..
-                } => {
-                    let text = self.text_now(tree, path);
-                    let r = text
-                        .map(|t| Some(oxide_acp::slice_lines(&t, *line, *limit)))
-                        .ok_or_else(|| format!("can't read {}", path.display()));
-                    self.agents.answer(&effect, r);
+            }
+            agents::Effect::Read {
+                path, line, limit, ..
+            } => {
+                let text = self.text_now(tree, path);
+                let r = text
+                    .map(|t| Some(oxide_acp::slice_lines(&t, *line, *limit)))
+                    .ok_or_else(|| format!("can't read {}", path.display()));
+                self.agents.answer(&effect, r);
+            }
+            agents::Effect::Write { path, content, .. } => {
+                let r = self.agent_write(tree, path, content);
+                self.agents.answer(&effect, r);
+            }
+            agents::Effect::Review { path, steps } => self.review_agent_edit(tree, path, steps),
+            agents::Effect::ReviewAll(files) => {
+                for (path, steps) in files {
+                    self.review_agent_edit(tree, path, steps);
                 }
-                agents::Effect::Write { path, content, .. } => {
-                    let r = self.agent_write(tree, path, content);
-                    self.agents.answer(&effect, r);
-                }
-                agents::Effect::Review { path, before } => {
-                    self.open_diff(tree, path, before.clone(), "Before the agent's edit");
-                }
-                // Back as it was; Local History keeps what it is now.
-                agents::Effect::Undo { path, before } => match before {
-                    Some(text) => {
-                        if let Err(e) = self.agent_write(tree, path, text) {
+            }
+            // Back as it was; Local History keeps what it is now.
+            agents::Effect::Undo { path, steps } => {
+                let now = self.text_now(tree, path);
+                match agents::revert(now.as_deref(), steps) {
+                    Ok(Some(text)) => {
+                        if let Err(e) = self.agent_write(tree, path, &text) {
                             self.notice = Some(format!("Can't undo: {e}"));
                         }
                     }
                     // The agent made it: it goes (to the Trash).
-                    None => self.delete_path(tree, path),
-                },
-                agents::Effect::Retitle { container, title } => {
-                    let path = self.root_dir.join(title);
-                    let c = *container;
-                    let docs = self.editors.docs.iter().position(|d| d.editor == c);
-                    if let Some(i) = docs {
-                        let from = self.editors.docs[i].path.clone();
-                        self.editors
-                            .retarget(tree, &|p: &Path| (p == from).then(|| path.clone()));
-                    }
+                    Ok(None) => self.delete_path(tree, path),
+                    Err(e) => self.notice = Some(format!("Can't undo {}: {e}", file_name(path))),
                 }
-                agents::Effect::Notice(n) => self.notice = Some(n.clone()),
             }
+            agents::Effect::Retitle { container, title } => {
+                let path = self.root_dir.join(tab_name(title));
+                let c = *container;
+                let docs = self.editors.docs.iter().position(|d| d.editor == c);
+                if let Some(i) = docs {
+                    let from = self.editors.docs[i].path.clone();
+                    self.editors
+                        .retarget(tree, &|p: &Path| (p == from).then(|| path.clone()));
+                }
+            }
+            agents::Effect::AttachMenu { chat, at } => self.show_attach_menu(tree, *chat, *at),
+            agents::Effect::SessionMenu { id, title, at } => {
+                use oxide_ui::kit::widgets::{MenuEntry, MenuRow};
+                let acts = vec![
+                    CtxAct::RenameSession(id.clone(), title.clone()),
+                    CtxAct::DeleteSession(id.clone(), title.clone()),
+                ];
+                let entries: Vec<MenuEntry> = vec![
+                    MenuRow::new("Rename…", 0).into(),
+                    MenuRow::new("Delete…", 1).into(),
+                ];
+                self.show_ctx_menu(tree, entries, acts, *at);
+            }
+            agents::Effect::OpenSettings => {
+                self.settings_dialog.show(tree, &self.settings, true);
+                self.settings_dialog
+                    .select_page(tree, agents::SETTINGS_PAGE);
+            }
+            agents::Effect::CloseTab(container) => {
+                if let Some(i) = self
+                    .editors
+                    .docs
+                    .iter()
+                    .position(|d| d.editor == *container)
+                {
+                    self.editors.close(tree, i);
+                }
+            }
+            agents::Effect::Notice(n) => self.notice = Some(n.clone()),
         }
+    }
+
+    /// A diff of what the file was before the agent's edits against now.
+    fn review_agent_edit(&mut self, tree: &mut WidgetTree, path: &Path, steps: &[agents::Step]) {
+        let now = self.text_now(tree, path);
+        match agents::revert(now.as_deref(), steps) {
+            Ok(before) => self.open_diff(
+                tree,
+                path,
+                before.unwrap_or_default(),
+                "Before the agent's edit",
+            ),
+            Err(e) => self.notice = Some(format!("Can't review {}: {e}", file_name(path))),
+        }
+    }
+
+    /// A chat's Add menu (D-261): the selection in each open file that has
+    /// one, then the open files.
+    fn show_attach_menu(&mut self, tree: &mut WidgetTree, chat: usize, at: (f32, f32)) {
+        use oxide_ui::kit::widgets::{MenuEntry, MenuRow};
+        let mut acts: Vec<CtxAct> = Vec::new();
+        let mut selections: Vec<MenuEntry> = Vec::new();
+        let mut files: Vec<MenuEntry> = Vec::new();
+        let docs: Vec<(WidgetId, PathBuf)> = self
+            .editors
+            .docs
+            .iter()
+            .map(|d| (d.editor, d.path.clone()))
+            .filter(|(_, p)| p.is_file())
+            .collect();
+        for (editor, path) in docs {
+            if let Some(a) = tree
+                .get_mut_quiet::<EditorView>(editor)
+                .and_then(|e| selection_attachment(e, &path))
+            {
+                acts.push(CtxAct::Attach(chat, a.clone()));
+                selections
+                    .push(MenuRow::new(format!("Selection: {}", a.label()), acts.len() - 1).into());
+            }
+            acts.push(CtxAct::Attach(chat, agents::Attachment::File(path.clone())));
+            let rel = path.strip_prefix(&self.root_dir).unwrap_or(&path);
+            files.push(MenuRow::new(rel.display().to_string(), acts.len() - 1).into());
+        }
+        let mut entries = selections;
+        if !entries.is_empty() && !files.is_empty() {
+            entries.push(MenuEntry::Separator);
+        }
+        entries.extend(files);
+        if entries.is_empty() {
+            self.notice = Some("Open a file to add it to the prompt".into());
+            return;
+        }
+        self.show_ctx_menu(tree, entries, acts, at);
     }
 
     /// A file's text as the user sees it: an open editor's, else the
@@ -6035,6 +6275,7 @@ impl Workbench {
             (PROJECT_NEW, "New…"),
             (LOCAL_HISTORY_REVERT, "Revert to Revision…"),
             (agents::NEW_SESSION, "New Agent Session"),
+            (agents::ADD_TO_CHAT, "Add to Agent Chat"),
         ] {
             if registry.title(&action).is_none() {
                 registry.register_owned(action, title.to_string());
@@ -7582,6 +7823,21 @@ impl Workbench {
             self.show_bookmarks(tree);
             return true;
         }
+        // The selection (else the file) on the last chat's prompt (D-261).
+        if *action == agents::ADD_TO_CHAT {
+            let Some(d) = self.editors.active().filter(|d| d.path.is_file()) else {
+                return false;
+            };
+            let (editor, path) = (d.editor, d.path.clone());
+            let a = tree
+                .get_mut_quiet::<EditorView>(editor)
+                .and_then(|e| selection_attachment(e, &path))
+                .unwrap_or(agents::Attachment::File(path));
+            for e in self.agents.add_to_chat(tree, a) {
+                self.agent_effect(tree, e);
+            }
+            return true;
+        }
         // New Agent Session (ADR 0014): opened on the next frame.
         if *action == agents::NEW_SESSION {
             self.agents.request_new_session();
@@ -8006,6 +8262,9 @@ impl WindowDelegate for Workbench {
                 && self.editors.active().is_some())
             || (*action == actions::RECENT_FILES && !self.recent_files.is_empty())
             || (*action == agents::NEW_SESSION && self.agents.has_agents())
+            || (*action == agents::ADD_TO_CHAT
+                && self.agents.has_agents()
+                && self.editors.active().is_some_and(|d| d.path.is_file()))
             || (*action == actions::SHOW_BOOKMARKS && !self.bookmarks.is_empty())
             || *action == TOGGLE_MINIMAP
             || *action == TOGGLE_COMPACT
@@ -9209,6 +9468,26 @@ mod tests {
         assert!(!tree.is_hidden(button(&wb)));
         assert!(oxide_ui::kit::WindowDelegate::validate_action(&wb, &find));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A selection for an agent's prompt (D-261): its lines 1-based, a
+    /// selection ending at a line's start leaving that line out; none
+    /// without a selection.
+    #[test]
+    fn selections_attach_as_their_lines() {
+        let mut e = EditorView::new("a\nb\nc\nd\n", None, Box::new(|_| Vec::new()));
+        let path = Path::new("/p/x.rs");
+        assert_eq!(selection_attachment(&e, path), None);
+        e.select_range(2..6);
+        assert_eq!(
+            selection_attachment(&e, path),
+            Some(agents::Attachment::Selection {
+                path: path.into(),
+                lines: (2, 3),
+                text: "b\nc\n".into(),
+            })
+        );
+        assert_eq!(tab_name("src/main.rs first"), "src\u{2215}main.rs first");
     }
 
     /// An agent writes a file (D-260): what it was comes back (none for a

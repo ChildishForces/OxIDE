@@ -5,70 +5,31 @@
 //!
 //! An app opened from the Finder doesn't get the shell's `PATH`, so the
 //! programs are also looked for where Node is usually installed (nvm,
-//! Homebrew), and the adapter gets the folder found on its `PATH`.
+//! Homebrew; `oxide_workbench::agents::program_dirs`), and the adapter
+//! gets the folder found on its `PATH`.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use oxide_acp::AgentCommand;
-use oxide_workbench::agents::AgentContribution;
+use oxide_workbench::agents::{self, AgentContribution};
 
 /// The adapter's npm package.
 pub const ADAPTER: &str = "@agentclientprotocol/claude-agent-acp";
 
-/// Claude Code, if it can start (else why not).
+/// Claude Code, if it can start (else why not). On unless turned off.
 pub fn agent() -> AgentContribution {
     AgentContribution {
         id: "claude",
         name: "Claude Code".into(),
         icon: oxide_render::Icon::from_svg(include_bytes!("../icons/agent.svg")),
-        command: command(&search_dirs()),
+        command: command(&agents::program_dirs()),
+        default_enabled: true,
     }
 }
 
 /// How to start the adapter from what's in `dirs`.
 pub fn command(dirs: &[PathBuf]) -> Result<AgentCommand, String> {
-    let find = |name: &str| dirs.iter().map(|d| d.join(name)).find(|p| p.is_file());
-    let path_env = |bin: &Path| {
-        let dir = bin.parent().map(Path::to_path_buf).unwrap_or_default();
-        let rest = std::env::var("PATH").unwrap_or_default();
-        vec![("PATH".to_string(), format!("{}:{rest}", dir.display()))]
-    };
-    if let Some(bin) = find("claude-agent-acp") {
-        return Ok(AgentCommand {
-            program: bin.display().to_string(),
-            args: Vec::new(),
-            env: path_env(&bin),
-        });
-    }
-    match find("npx") {
-        Some(npx) => Ok(AgentCommand {
-            program: npx.display().to_string(),
-            args: vec!["-y".into(), ADAPTER.into()],
-            env: path_env(&npx),
-        }),
-        None => Err("needs Node.js (npx) to run its ACP adapter".into()),
-    }
-}
-
-/// Where to look: `PATH`, then Homebrew's and nvm's folders (the newest
-/// Node first).
-fn search_dirs() -> Vec<PathBuf> {
-    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
-        .map(|p| std::env::split_paths(&p).collect())
-        .unwrap_or_default();
-    dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
-    if let Some(home) = std::env::var_os("HOME") {
-        let nvm = Path::new(&home).join(".nvm/versions/node");
-        let mut versions: Vec<PathBuf> = std::fs::read_dir(&nvm)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.path().join("bin"))
-            .collect();
-        versions.sort();
-        dirs.extend(versions.into_iter().rev());
-    }
-    dirs
+    agents::installed_or_npx(dirs, "claude-agent-acp", &[], ADAPTER, &[])
 }
 
 #[cfg(test)]

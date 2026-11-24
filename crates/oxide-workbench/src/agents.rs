@@ -29,7 +29,7 @@ use oxide_ui::kit::taffy::{
     AlignItems, Dimension, FlexDirection, LengthPercentage, LengthPercentageAuto, Style,
 };
 use oxide_ui::kit::widgets::{
-    Button, DocPopup, Label, Panel, PopUpButton, ScrollView, scroll_view,
+    Button, DocPopup, IconBar, Label, Panel, PopUpButton, ScrollView, scroll_view,
 };
 use oxide_ui::kit::{AccessCx, Action, DrawCx, MeasureCx, Widget, WidgetId, WidgetTree};
 use oxide_ui::theme;
@@ -46,10 +46,168 @@ pub struct AgentContribution {
     pub icon: Option<Icon>,
     /// How to start it, or why it can't be (not installed).
     pub command: Result<AgentCommand, String>,
+    /// On until turned off in Settings ▸ Tools ▸ AI Agents (D-261).
+    pub default_enabled: bool,
+}
+
+/// Something attached to a prompt (D-261): a file, or lines of one.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Attachment {
+    File(PathBuf),
+    /// `lines` 1-based, inclusive.
+    Selection {
+        path: PathBuf,
+        lines: (usize, usize),
+        text: String,
+    },
+}
+
+impl Attachment {
+    /// Its chip's text: `main.rs`, `main.rs:3-9`.
+    pub fn label(&self) -> String {
+        let name = |p: &Path| {
+            p.file_name().map_or_else(
+                || p.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            )
+        };
+        match self {
+            Attachment::File(p) => name(p),
+            Attachment::Selection { path, lines, .. } if lines.0 == lines.1 => {
+                format!("{}:{}", name(path), lines.0)
+            }
+            Attachment::Selection { path, lines, .. } => {
+                format!("{}:{}-{}", name(path), lines.0, lines.1)
+            }
+        }
+    }
+
+    /// As a prompt's content block: a link to a file; a selection's text
+    /// embedded if the agent takes that, else quoted in a text block.
+    pub fn block(&self, embedded: bool) -> Value {
+        match self {
+            Attachment::File(p) => oxide_acp::file_link(p),
+            Attachment::Selection { path, lines, text } if embedded => {
+                oxide_acp::embedded_text(path, &format!("L{}-L{}", lines.0, lines.1), text)
+            }
+            Attachment::Selection { path, lines, text } => json!({
+                "type": "text",
+                "text": format!("From {} lines {}-{}:\n```\n{text}\n```", path.display(), lines.0, lines.1),
+            }),
+        }
+    }
+}
+
+/// Searches `PATH`, then Homebrew's and nvm's folders (the newest Node
+/// first) for `name`: an app opened from the Finder lacks the shell's
+/// `PATH` (D-260).
+pub fn find_program(name: &str) -> Option<PathBuf> {
+    find_program_in(&program_dirs(), name)
+}
+
+/// `name` in the first of `dirs` that has it.
+pub fn find_program_in(dirs: &[PathBuf], name: &str) -> Option<PathBuf> {
+    dirs.iter().map(|d| d.join(name)).find(|p| p.is_file())
+}
+
+/// Where programs are looked for (see [`find_program`]).
+pub fn program_dirs() -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+    dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+    if let Some(home) = std::env::var_os("HOME") {
+        let home = Path::new(&home);
+        dirs.push(home.join(".local/bin"));
+        let nvm = home.join(".nvm/versions/node");
+        let mut versions: Vec<PathBuf> = std::fs::read_dir(&nvm)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path().join("bin"))
+            .collect();
+        versions.sort();
+        dirs.extend(versions.into_iter().rev());
+    }
+    dirs
+}
+
+/// `program` with `args`, its folder first on the `PATH` it gets (so a
+/// Node program finds `node`).
+pub fn command_at(program: &Path, args: &[&str]) -> AgentCommand {
+    let mut path: Vec<PathBuf> = program
+        .parent()
+        .map(Path::to_path_buf)
+        .into_iter()
+        .collect();
+    if let Some(rest) = std::env::var_os("PATH") {
+        path.extend(std::env::split_paths(&rest));
+    }
+    let path = std::env::join_paths(path)
+        .map_or_else(|_| String::new(), |p| p.to_string_lossy().into_owned());
+    AgentCommand {
+        program: program.display().to_string(),
+        args: args.iter().map(|a| a.to_string()).collect(),
+        env: vec![("PATH".to_string(), path)],
+    }
+}
+
+/// An installed `program` if `dirs` have one, else an ACP agent from npm
+/// run with `npx -y` (or why it can't be): how most agents are started.
+pub fn installed_or_npx(
+    dirs: &[PathBuf],
+    program: &str,
+    args: &[&str],
+    package: &str,
+    npx_args: &[&str],
+) -> Result<AgentCommand, String> {
+    if let Some(bin) = find_program_in(dirs, program) {
+        return Ok(command_at(&bin, args));
+    }
+    let npx = find_program_in(dirs, "npx").ok_or("needs Node.js (npx) to run it")?;
+    let mut all = vec!["-y", package];
+    all.extend_from_slice(npx_args);
+    Ok(command_at(&npx, &all))
+}
+
+/// A user's own agent from Settings (D-261): its command split into the
+/// program and its arguments (double quotes group words).
+pub fn custom_command(command: &str) -> Result<AgentCommand, String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut quoted = false;
+    for ch in command.chars() {
+        match ch {
+            '"' => quoted = !quoted,
+            c if c.is_whitespace() && !quoted => {
+                if !word.is_empty() {
+                    words.push(std::mem::take(&mut word));
+                }
+            }
+            c => word.push(c),
+        }
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    let Some((program, args)) = words.split_first() else {
+        return Err("set its command in Settings ▸ Tools ▸ AI Agents".into());
+    };
+    let path = if program.contains('/') {
+        PathBuf::from(program)
+    } else {
+        find_program(program).ok_or_else(|| format!("{program} not found"))?
+    };
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    Ok(command_at(&path, &args))
 }
 
 /// New Agent Session: a chat with the first agent that can start.
 pub const NEW_SESSION: Action = Action::new("agents.newSession");
+
+/// Add to Agent Chat: the editor's selection (else its file) on the last
+/// chat's prompt (D-261).
+pub const ADD_TO_CHAT: Action = Action::new("agents.addToChat");
 
 /// `toolwindow.agents`: show or hide the Agents window.
 pub fn action() -> Action {
@@ -154,15 +312,65 @@ pub enum Effect {
         path: PathBuf,
         content: String,
     },
-    /// Show what a file was before the agent changed it against now.
-    Review { path: PathBuf, before: String },
-    /// Put a file back as it was (`None`: the agent made it; remove it).
-    Undo {
-        path: PathBuf,
-        before: Option<String>,
+    /// Show what a file was before the agent's edits (`steps`, see
+    /// [`revert`]) against now.
+    Review { path: PathBuf, steps: Vec<Step> },
+    /// Undo the agent's edits to a file (a file it made goes).
+    Undo { path: PathBuf, steps: Vec<Step> },
+    /// The Add menu for a chat's prompt (D-261), at a point (window px).
+    AttachMenu { chat: usize, at: (f32, f32) },
+    /// The files a session changed, to review together (D-261).
+    ReviewAll(Vec<(PathBuf, Vec<Step>)>),
+    /// Settings ▸ Tools ▸ AI Agents (the panel's Configure…).
+    OpenSettings,
+    /// Close a chat's tab (its session deleted).
+    CloseTab(WidgetId),
+    /// A session's menu in the Agents window (D-261): its id and title.
+    SessionMenu {
+        id: String,
+        title: String,
+        at: (f32, f32),
     },
     /// A line for the status bar.
     Notice(String),
+}
+
+/// An edit an agent made (D-261): the text it replaced (`None`: it made
+/// the file) and what it put there. Agents report the whole file or only
+/// the part changed (Claude Code's Edit tool sends just the strings it
+/// swapped), so both are undone the same way: see [`revert`].
+pub type Step = (Option<String>, String);
+
+/// `text` (a file's now; `None`: there's none) with the agent's `steps`
+/// undone, the last first: a step whose text is the whole file gives back
+/// what it replaced; one that's part of it, found once, is swapped back.
+/// `Ok(None)`: the agent made the file (it should go). An error if the
+/// file changed since so the edit can't be found.
+pub fn revert(text: Option<&str>, steps: &[Step]) -> Result<Option<String>, String> {
+    let mut cur = text.map(str::to_string);
+    for (old, new) in steps.iter().rev() {
+        let Some(t) = cur.as_deref() else {
+            return Err("the file is gone".into());
+        };
+        cur = if t == new {
+            old.clone()
+        } else if let Some(o) = old
+            && !new.is_empty()
+            && t.matches(new.as_str()).count() == 1
+        {
+            Some(t.replacen(new.as_str(), o, 1))
+        } else {
+            return Err("it has changed since the agent's edit".into());
+        };
+    }
+    Ok(cur)
+}
+
+/// A file a session changed (D-261), and its edits in order.
+#[derive(Clone, Debug)]
+struct Change {
+    path: PathBuf,
+    steps: Vec<Step>,
 }
 
 /// A click in a chat.
@@ -172,11 +380,19 @@ enum ChatClick {
     Stop,
     /// A permission request answered: its item, the option and its name.
     Permission(usize, String, String),
-    /// A diff's file and what it was (`None`: the agent made it).
-    Review(PathBuf, Option<String>),
-    Undo(PathBuf, Option<String>),
+    /// A diff's file and its edit.
+    Review(PathBuf, Step),
+    Undo(PathBuf, Step),
     Mode(usize),
     Model(usize),
+    /// The Add button.
+    Attach,
+    RemoveChip(usize),
+    RemoveQueued(usize),
+    /// A slash command chosen (its name).
+    Complete(String),
+    ReviewAll,
+    UndoAll,
 }
 
 /// What's in a transcript, with the widget showing it.
@@ -210,14 +426,6 @@ impl Item {
     }
 }
 
-/// What a file was before an agent wrote it (the first time in a
-/// session), for Review and Undo.
-#[derive(Clone, Debug)]
-struct Edit {
-    path: PathBuf,
-    before: Option<String>,
-}
-
 /// An open session.
 struct Chat {
     record: Record,
@@ -227,8 +435,29 @@ struct Chat {
     opening: Option<RequestId>,
     /// The turn under way.
     turn: Option<RequestId>,
-    /// Prompts typed before the session was ready.
-    queued: Vec<String>,
+    /// Prompts waiting: typed before the session was ready, or while the
+    /// agent works (D-261: Air's queue), with their attachments.
+    queued: Vec<(String, Vec<Attachment>)>,
+    /// What the next prompt carries.
+    attachments: Vec<Attachment>,
+    /// The agent's slash commands: (name, description).
+    commands: Vec<(String, String)>,
+    /// The files this session changed.
+    changes: Vec<Change>,
+    /// Context used: (tokens used, the context's size).
+    usage: Option<(u64, u64)>,
+    /// "2 files changed  +14 −3", kept with `changes`.
+    changes_text: String,
+    queue_box: WidgetId,
+    chips: WidgetId,
+    hints: WidgetId,
+    changes_bar: WidgetId,
+    changes_label: WidgetId,
+    usage_label: WidgetId,
+    add: WidgetId,
+    /// What the queue, chips, hints and changes show (each rebuilt when
+    /// it changes).
+    shown_extra: Extras,
     /// Replaying a loaded session: its messages are history.
     loading: bool,
     container: WidgetId,
@@ -241,7 +470,6 @@ struct Chat {
     items: Vec<Item>,
     modes: Option<Modes>,
     config: Vec<ConfigOption>,
-    edits: Vec<Edit>,
     clicks: Rc<RefCell<Vec<ChatClick>>>,
     /// Mode and model shown (to set the pickers only when they change).
     shown: (Vec<String>, usize, Vec<String>, usize),
@@ -249,11 +477,16 @@ struct Chat {
     tab_title: String,
 }
 
+/// What a chat's queue, chips, slash hints and changes bar show.
+type Extras = (Vec<String>, Vec<String>, Vec<(String, String)>, String);
+
 /// A running agent.
 struct Runtime {
     client: AcpClient,
     ready: bool,
     load_session: bool,
+    embedded_context: bool,
+    delete_session: bool,
     /// Why it stopped, once it has.
     ended: Option<String>,
 }
@@ -263,6 +496,9 @@ struct Runtime {
 enum PanelClick {
     New(usize),
     Open(usize),
+    /// A session row's menu, where.
+    Menu((f32, f32)),
+    Configure,
 }
 
 #[derive(Default)]
@@ -278,7 +514,23 @@ pub struct Agents {
     panel_clicks: Rc<RefCell<Vec<PanelClick>>>,
     /// The panel shows what's current.
     panel_dirty: bool,
+    /// Which agents are on (Settings ▸ Tools ▸ AI Agents, D-261).
+    enabled: Vec<bool>,
+    /// The chat last shown or typed in (where Add to Agent Chat goes).
+    last_chat: Option<WidgetId>,
 }
+
+/// The settings key turning an agent on (`agents.<id>.enabled`).
+pub fn enabled_key(id: &str) -> String {
+    format!("agents.{id}.enabled")
+}
+
+/// The agents' page in Settings.
+pub const SETTINGS_PAGE: &str = "Tools/AI Agents";
+
+/// The custom agent's id (Settings ▸ Tools ▸ AI Agents: its name and
+/// command).
+pub const CUSTOM: &str = "custom";
 
 /// The ACP client's name for itself.
 const CLIENT: (&str, &str) = ("OxIDE", "0.0.0");
@@ -295,9 +547,11 @@ impl Agents {
             .map(|v| records_from_json(&v))
             .unwrap_or_default();
         let n = agents.len();
+        let enabled = agents.iter().map(|a| a.default_enabled).collect();
         Self {
             root,
             agents,
+            enabled,
             runtimes: (0..n).map(|_| None).collect(),
             records,
             store,
@@ -317,13 +571,130 @@ impl Agents {
 
     /// New Session with the first agent that can start, on the next poll.
     pub fn request_new_session(&mut self) {
-        if let Some(a) = self.agents.iter().position(|a| a.command.is_ok()) {
+        if let Some(a) = self.first_ready() {
             self.panel_clicks.borrow_mut().push(PanelClick::New(a));
         }
     }
 
+    /// The first agent that's on and can start.
+    fn first_ready(&self) -> Option<usize> {
+        (0..self.agents.len()).find(|&i| self.enabled[i] && self.agents[i].command.is_ok())
+    }
+
+    /// Whether any agent is on (the window shows only then).
     pub fn has_agents(&self) -> bool {
-        !self.agents.is_empty()
+        self.enabled.iter().any(|&e| e)
+    }
+
+    /// The agents contributed (for their settings).
+    pub fn contributions(&self) -> &[AgentContribution] {
+        &self.agents
+    }
+
+    /// Which agents are on (`on(id)`, from Settings, D-261).
+    pub fn set_enabled(&mut self, on: impl Fn(&str) -> bool) {
+        for i in 0..self.agents.len() {
+            let e = on(self.agents[i].id);
+            if e != self.enabled[i] {
+                self.enabled[i] = e;
+                self.panel_dirty = true;
+            }
+        }
+    }
+
+    /// An agent's name and command anew (the custom agent's, from
+    /// Settings); its process, if running, ends (the next prompt starts it
+    /// again).
+    pub fn set_command(&mut self, id: &str, name: &str, command: Result<AgentCommand, String>) {
+        let Some(i) = self.agents.iter().position(|a| a.id == id) else {
+            return;
+        };
+        let a = &mut self.agents[i];
+        if a.name == name && a.command == command {
+            return;
+        }
+        a.name = name.to_string();
+        a.command = command;
+        if let Some(rt) = self.runtimes[i].take() {
+            rt.client.shutdown();
+        }
+        for c in self.chats.iter_mut().filter(|c| c.agent == i) {
+            c.session = None;
+            c.opening = None;
+            c.turn = None;
+            c.loading = !c.record.id.is_empty();
+        }
+        self.panel_dirty = true;
+    }
+
+    /// Attach something to the chat last used (else a new one): Add to
+    /// Agent Chat (D-261).
+    pub fn add_to_chat(&mut self, tree: &mut WidgetTree, a: Attachment) -> Vec<Effect> {
+        let at = self
+            .last_chat
+            .and_then(|w| self.chats.iter().position(|c| c.container == w))
+            .or_else(|| self.chats.len().checked_sub(1));
+        let (i, out) = match at {
+            Some(i) => (i, vec![self.show_effect(i)]),
+            None => {
+                let out = self.new_session(tree, None);
+                match self.chats.len().checked_sub(1) {
+                    Some(i) => (i, out),
+                    None => return out,
+                }
+            }
+        };
+        self.attach(i, a);
+        tree.set_focus(Some(self.chats[i].composer));
+        out
+    }
+
+    /// Attach to chat `i`'s next prompt (once).
+    pub fn attach(&mut self, i: usize, a: Attachment) {
+        if let Some(c) = self.chats.get_mut(i)
+            && !c.attachments.contains(&a)
+        {
+            c.attachments.push(a);
+        }
+    }
+
+    /// A session renamed (its menu's Rename…).
+    pub fn rename(&mut self, id: &str, title: &str) {
+        let title = title.trim();
+        if title.is_empty() {
+            return;
+        }
+        if let Some(r) = self.records.iter_mut().find(|r| r.id == id) {
+            r.title = title.to_string();
+        }
+        for c in self.chats.iter_mut().filter(|c| c.record.id == id) {
+            c.record.title = title.to_string();
+        }
+        self.save();
+        self.panel_dirty = true;
+    }
+
+    /// A session deleted (its menu's Delete): forgotten, deleted from the
+    /// agent too if it can, and its tab (if open) closed.
+    pub fn delete(&mut self, id: &str) -> Vec<Effect> {
+        let Some(k) = self.records.iter().position(|r| r.id == id) else {
+            return Vec::new();
+        };
+        let r = self.records.remove(k);
+        self.save();
+        self.panel_dirty = true;
+        let agent = self.agents.iter().position(|a| a.id == r.agent);
+        if let Some(rt) = agent.and_then(|a| self.runtimes[a].as_ref())
+            && rt.ready
+            && rt.delete_session
+        {
+            rt.client.delete_session(id);
+        }
+        self.chats
+            .iter()
+            .filter(|c| c.record.id == id)
+            .map(|c| Effect::CloseTab(c.container))
+            .collect()
     }
 
     fn save(&self) {
@@ -391,6 +762,8 @@ impl Agents {
                         c.borrow_mut().push(PanelClick::Open(n as usize - 2));
                     }
                 });
+                let m = clicks.clone();
+                list = list.on_menu(move |_, _, at| m.borrow_mut().push(PanelClick::Menu(at)));
                 list.set_hide_root(true);
                 list.set_inset_top(3.0);
                 let list = tree.add_child(column, list);
@@ -402,15 +775,15 @@ impl Agents {
 
     /// Start a session with `agent` (the first that can start, if `None`).
     pub fn new_session(&mut self, tree: &mut WidgetTree, agent: Option<usize>) -> Vec<Effect> {
-        let Some(agent) = agent.or_else(|| self.agents.iter().position(|a| a.command.is_ok()))
-        else {
-            return vec![Effect::Notice(match self.agents.first() {
+        let Some(agent) = agent.or_else(|| self.first_ready()) else {
+            let on = (0..self.agents.len()).find(|&i| self.enabled[i]);
+            return vec![Effect::Notice(match on.map(|i| &self.agents[i]) {
                 Some(a) => format!(
                     "{} can't start: {}",
                     a.name,
                     a.command.as_ref().err().map_or("", |e| e.as_str())
                 ),
-                None => "No coding agent installed".into(),
+                None => "No coding agent is on (Settings ▸ Tools ▸ AI Agents)".into(),
             })];
         };
         let record = Record {
@@ -428,6 +801,7 @@ impl Agents {
         let title = self.tab_title(chat);
         let c = &mut self.chats[chat];
         c.tab_title = title.clone();
+        self.last_chat = Some(c.container);
         Effect::ShowTab {
             container: c.container,
             title,
@@ -456,6 +830,19 @@ impl Agents {
             opening: None,
             turn: None,
             queued: Vec::new(),
+            attachments: Vec::new(),
+            commands: Vec::new(),
+            changes: Vec::new(),
+            changes_text: String::new(),
+            usage: None,
+            queue_box: w.queue_box,
+            chips: w.chips,
+            hints: w.hints,
+            changes_bar: w.changes_bar,
+            changes_label: w.changes_label,
+            usage_label: w.usage_label,
+            add: w.add,
+            shown_extra: Default::default(),
             loading: load,
             container: w.container,
             doc: w.doc,
@@ -467,7 +854,6 @@ impl Agents {
             items: Vec::new(),
             modes: None,
             config: Vec::new(),
-            edits: Vec::new(),
             clicks,
             shown: Default::default(),
             tab_title: String::new(),
@@ -496,6 +882,23 @@ impl Agents {
             match c {
                 PanelClick::New(a) => out.extend(self.new_session(tree, Some(a))),
                 PanelClick::Open(r) => out.extend(self.open_record(tree, r)),
+                PanelClick::Configure => out.push(Effect::OpenSettings),
+                // The row right-clicked is the one selected.
+                PanelClick::Menu(at) => {
+                    let list = self.panel.borrow().map(|p| p.1);
+                    let node = list
+                        .and_then(|l| tree.get_mut_quiet::<TreeView>(l))
+                        .map(|v| v.selected_node());
+                    if let Some(n) = node.filter(|&n| n > 1)
+                        && let Some(r) = self.sorted_records().get(n as usize - 2)
+                    {
+                        out.push(Effect::SessionMenu {
+                            id: r.id.clone(),
+                            title: r.title.clone(),
+                            at,
+                        });
+                    }
+                }
             }
         }
         // Agents needed by an open chat: started.
@@ -513,6 +916,8 @@ impl Agents {
                                 client,
                                 ready: false,
                                 load_session: false,
+                                embedded_context: false,
+                                delete_session: false,
                                 ended: None,
                             },
                             Err(e) => {
@@ -551,6 +956,18 @@ impl Agents {
                     c.loading = false;
                     rt.client.new_session(&self.root)
                 });
+            }
+        }
+        // Queued prompts: the next, once the session is free (Air's queue).
+        for i in 0..self.chats.len() {
+            let c = &self.chats[i];
+            if c.session.is_some()
+                && c.turn.is_none()
+                && c.opening.is_none()
+                && !c.queued.is_empty()
+            {
+                let (text, att) = self.chats[i].queued.remove(0);
+                self.send_now(tree, i, text, att);
             }
         }
         // Chats' clicks and typing; their tabs' titles.
@@ -611,10 +1028,17 @@ impl Agents {
     fn event(&mut self, tree: &mut WidgetTree, a: usize, e: AcpEvent) -> Vec<Effect> {
         let mut out = Vec::new();
         match e {
-            AcpEvent::Initialized { load_session, .. } => {
+            AcpEvent::Initialized {
+                load_session,
+                embedded_context,
+                delete_session,
+                ..
+            } => {
                 if let Some(rt) = self.runtimes[a].as_mut() {
                     rt.ready = true;
                     rt.load_session = load_session;
+                    rt.embedded_context = embedded_context;
+                    rt.delete_session = delete_session;
                 }
                 self.panel_dirty = true;
             }
@@ -646,11 +1070,7 @@ impl Agents {
                 {
                     c.record.id = id.clone();
                 }
-                // Prompts typed while it opened.
-                let queued = std::mem::take(&mut self.chats[i].queued);
-                for q in queued {
-                    self.send(tree, i, q);
-                }
+                // Prompts typed while it opened go on the next poll.
             }
             AcpEvent::Update { session_id, update } => {
                 if let Some(i) = self.chat_of(a, &session_id) {
@@ -877,6 +1297,7 @@ impl Agents {
             SessionUpdate::ToolCall(call) => {
                 let n = c.items.len();
                 let card = tool_card(tree, c.doc, &call, n, &c.clicks);
+                note_changes(c, &call);
                 c.items.push(Item::Tool { card, call });
             }
             SessionUpdate::ToolCallUpdate(p) => {
@@ -891,6 +1312,8 @@ impl Agents {
                     let new = tool_card(tree, c.doc, call, k, &c.clicks);
                     replace_child(tree, c.doc, *card, new);
                     *card = new;
+                    let call = call.clone();
+                    note_changes(c, &call);
                 }
             }
             SessionUpdate::Plan(entries) => {
@@ -922,28 +1345,37 @@ impl Agents {
                 }
                 self.panel_dirty = true;
             }
-            SessionUpdate::Title(None)
-            | SessionUpdate::Usage { .. }
-            | SessionUpdate::Commands(_)
-            | SessionUpdate::Other(_) => {}
+            SessionUpdate::Usage { used, size } => c.usage = Some((used, size)),
+            SessionUpdate::Commands(list) => c.commands = list,
+            SessionUpdate::Title(None) | SessionUpdate::Other(_) => {}
         }
     }
 
-    /// Send `text` in chat `i` (queued until its session is ready).
-    fn send(&mut self, tree: &mut WidgetTree, i: usize, text: String) {
+    /// Send `text` with its attachments in chat `i` now (the session is
+    /// ready and free).
+    fn send_now(&mut self, tree: &mut WidgetTree, i: usize, text: String, att: Vec<Attachment>) {
+        let embedded = self.runtimes[self.chats[i].agent]
+            .as_ref()
+            .is_some_and(|r| r.embedded_context);
         let c = &mut self.chats[i];
         if c.record.title == "New session" {
             c.record.title = title_of(&text);
         }
         c.record.updated = now();
-        user_message(tree, c.doc, &text);
+        let mut shown = text.clone();
+        if !att.is_empty() {
+            let names: Vec<String> = att.iter().map(|a| format!("`{}`", a.label())).collect();
+            shown.push_str(&format!("\n\n📎 {}", names.join(", ")));
+        }
+        user_message(tree, c.doc, &shown);
         c.items.push(Item::User);
         let Some(session) = c.session.clone() else {
-            c.queued.push(text);
             return;
         };
+        let mut blocks = vec![json!({ "type": "text", "text": text })];
+        blocks.extend(att.iter().map(|a| a.block(embedded)));
         let a = c.agent;
-        let turn = self.client(a).map(|cl| cl.prompt(&session, &text));
+        let turn = self.client(a).map(|cl| cl.prompt_blocks(&session, blocks));
         self.chats[i].turn = turn;
         // Remembered from its first prompt.
         let rec = self.chats[i].record.clone();
@@ -966,21 +1398,18 @@ impl Agents {
             .is_some_and(|e| e.take_submit());
         let mut actions = clicks;
         if submitted {
-            actions.push(if self.chats[i].turn.is_some() {
-                // Air queues while it works; one turn at a time here.
-                ChatClick::Send
-            } else {
-                ChatClick::Send
-            });
+            actions.push(ChatClick::Send);
+        }
+        if tree.focused() == Some(self.chats[i].composer) {
+            self.last_chat = Some(self.chats[i].container);
         }
         for click in actions {
             let a = self.chats[i].agent;
             let session = self.chats[i].session.clone();
             match click {
+                // Sent now, or queued while the session starts or the agent
+                // works (Air's queue, D-261).
                 ChatClick::Send => {
-                    if self.chats[i].turn.is_some() {
-                        continue;
-                    }
                     let composer = self.chats[i].composer;
                     let text = tree
                         .get_mut_quiet::<EditorView>(composer)
@@ -989,12 +1418,57 @@ impl Agents {
                     if text.trim().is_empty() {
                         continue;
                     }
-                    if let Some(e) = tree.get_mut::<EditorView>(composer) {
-                        let n = e.buffer.len_chars();
-                        e.apply_edits_keeping_caret(vec![(0..n, String::new())]);
-                        e.buffer.mark_saved();
+                    set_composer(tree, composer, "");
+                    let text = text.trim_end().to_string();
+                    let att = std::mem::take(&mut self.chats[i].attachments);
+                    let c = &mut self.chats[i];
+                    if c.session.is_some() && c.turn.is_none() && c.queued.is_empty() {
+                        self.send_now(tree, i, text, att);
+                    } else {
+                        c.queued.push((text, att));
                     }
-                    self.send(tree, i, text.trim_end().to_string());
+                }
+                ChatClick::Attach => {
+                    let f = tree.frame(self.chats[i].add);
+                    out.push(Effect::AttachMenu {
+                        chat: i,
+                        at: (f.x, f.y + f.h + 2.0),
+                    });
+                }
+                ChatClick::RemoveChip(k) => {
+                    let c = &mut self.chats[i];
+                    if k < c.attachments.len() {
+                        c.attachments.remove(k);
+                    }
+                }
+                ChatClick::RemoveQueued(k) => {
+                    let c = &mut self.chats[i];
+                    if k < c.queued.len() {
+                        c.queued.remove(k);
+                    }
+                }
+                ChatClick::Complete(name) => {
+                    let composer = self.chats[i].composer;
+                    set_composer(tree, composer, &format!("/{name} "));
+                    tree.set_focus(Some(composer));
+                }
+                ChatClick::ReviewAll => {
+                    let all = self.chats[i]
+                        .changes
+                        .iter()
+                        .map(|ch| (ch.path.clone(), ch.steps.clone()))
+                        .collect();
+                    out.push(Effect::ReviewAll(all));
+                }
+                ChatClick::UndoAll => {
+                    let c = &mut self.chats[i];
+                    for ch in c.changes.drain(..) {
+                        out.push(Effect::Undo {
+                            path: ch.path,
+                            steps: ch.steps,
+                        });
+                    }
+                    c.changes_text = changes_text(&c.changes);
                 }
                 ChatClick::Stop => {
                     if let (Some(s), Some(c)) = (&session, self.client(a)) {
@@ -1021,22 +1495,25 @@ impl Agents {
                     }
                 }
                 // From the diff the agent reported (it may have written the
-                // file itself), else what OxIDE kept when it wrote it.
-                ChatClick::Review(path, before) => {
-                    let kept = self.chats[i].edits.iter().find(|e| e.path == path);
-                    let before = before.or_else(|| kept.and_then(|e| e.before.clone()));
+                // file itself).
+                ChatClick::Review(path, step) => {
                     out.push(Effect::Review {
                         path,
-                        before: before.unwrap_or_default(),
+                        steps: vec![step],
                     });
                 }
-                ChatClick::Undo(path, before) => {
-                    let kept = self.chats[i].edits.iter().position(|e| e.path == path);
-                    let before = match kept {
-                        Some(k) => self.chats[i].edits.remove(k).before,
-                        None => before,
-                    };
-                    out.push(Effect::Undo { path, before });
+                // That edit no longer among the session's changes.
+                ChatClick::Undo(path, step) => {
+                    let c = &mut self.chats[i];
+                    if let Some(ch) = c.changes.iter_mut().find(|ch| ch.path == path) {
+                        ch.steps.retain(|s| *s != step);
+                    }
+                    c.changes.retain(|ch| !ch.steps.is_empty());
+                    c.changes_text = changes_text(&c.changes);
+                    out.push(Effect::Undo {
+                        path,
+                        steps: vec![step],
+                    });
                 }
                 ChatClick::Mode(m) => {
                     let id = self.chats[i]
@@ -1070,6 +1547,7 @@ impl Agents {
 
     /// A chat's pickers, button and status kept current.
     fn sync_chat(&mut self, tree: &mut WidgetTree, i: usize) {
+        self.sync_extras(tree, i);
         let c = &mut self.chats[i];
         let (modes, mode) = match &c.modes {
             Some(m) => (
@@ -1147,6 +1625,131 @@ impl Agents {
         }
     }
 
+    /// The queue, the chips, the slash hints, the changes bar and the
+    /// context used: each rebuilt only when what it shows changed.
+    fn sync_extras(&mut self, tree: &mut WidgetTree, i: usize) {
+        let c = &mut self.chats[i];
+        let queue: Vec<String> = c
+            .queued
+            .iter()
+            .map(|(t, a)| match a.len() {
+                0 => title_of(t),
+                n => format!("{} (+{n})", title_of(t)),
+            })
+            .collect();
+        if queue != c.shown_extra.0 {
+            rebuild(tree, c.queue_box, |tree, parent| {
+                for (k, q) in queue.iter().enumerate() {
+                    let row = tree.add_child(parent, Panel::new(row_style(6.0)));
+                    tree.add_child(
+                        row,
+                        Label::new("Queued").color(theme::TEXT_MUTED).size(12.0),
+                    );
+                    tree.add_child(row, Label::new(q.clone()).color(theme::UI_TEXT));
+                    tree.add_child(row, Panel::new(spacer()));
+                    let cl = c.clicks.clone();
+                    tree.add_child(
+                        row,
+                        remove_button("Remove from the queue", move || {
+                            cl.borrow_mut().push(ChatClick::RemoveQueued(k))
+                        }),
+                    );
+                }
+            });
+            c.shown_extra.0 = queue;
+        }
+        let chips: Vec<String> = c.attachments.iter().map(Attachment::label).collect();
+        if chips != c.shown_extra.1 {
+            rebuild(tree, c.chips, |tree, parent| {
+                // A chip: the name on a rounded tint, then remove.
+                for (k, label) in chips.iter().enumerate() {
+                    let chip = tree.add_child(
+                        parent,
+                        Panel::new(Style {
+                            padding: oxide_ui::kit::taffy::Rect {
+                                left: LengthPercentage::length(8.0),
+                                right: LengthPercentage::length(0.0),
+                                top: LengthPercentage::length(0.0),
+                                bottom: LengthPercentage::length(0.0),
+                            },
+                            ..row_style(2.0)
+                        })
+                        .background(Color::hex(0x393b40))
+                        .rounded(6.0),
+                    );
+                    tree.add_child(chip, Label::new(label.clone()).color(theme::UI_TEXT));
+                    let cl = c.clicks.clone();
+                    tree.add_child(
+                        chip,
+                        remove_button("Remove", move || {
+                            cl.borrow_mut().push(ChatClick::RemoveChip(k))
+                        }),
+                    );
+                }
+            });
+            c.shown_extra.1 = chips;
+        }
+        // Slash commands matching what's typed (`/` and no space yet).
+        let typed = tree
+            .get_mut_quiet::<EditorView>(c.composer)
+            .filter(|e| e.buffer.len_chars() <= 64)
+            .map(|e| e.buffer.text())
+            .unwrap_or_default();
+        let hints: Vec<(String, String)> = match typed.strip_prefix('/') {
+            Some(p) if !p.contains(char::is_whitespace) => c
+                .commands
+                .iter()
+                .filter(|(n, _)| n.starts_with(p) && n.as_str() != p)
+                .take(8)
+                .cloned()
+                .collect(),
+            _ => Vec::new(),
+        };
+        if hints != c.shown_extra.2 {
+            rebuild(tree, c.hints, |tree, parent| {
+                for (name, about) in &hints {
+                    let row = tree.add_child(parent, Panel::new(row_style(8.0)));
+                    let (cl, n) = (c.clicks.clone(), name.clone());
+                    tree.add_child(
+                        row,
+                        Button::new(format!("/{name}")).on_click(move |_| {
+                            cl.borrow_mut().push(ChatClick::Complete(n.clone()))
+                        }),
+                    );
+                    tree.add_child(
+                        row,
+                        Label::new(about.clone())
+                            .color(theme::TEXT_MUTED)
+                            .size(12.0),
+                    );
+                }
+            });
+            c.shown_extra.2 = hints;
+        }
+        if c.changes_text != c.shown_extra.3 {
+            tree.set_hidden(c.changes_bar, c.changes.is_empty());
+            if let Some(l) = tree.get_mut::<Label>(c.changes_label) {
+                l.set_text(c.changes_text.clone());
+            }
+            c.shown_extra.3 = c.changes_text.clone();
+            tree.set_needs_layout();
+        }
+        let usage = match c.usage {
+            Some((used, size)) if size > 0 => {
+                format!("{}% of context", (used * 100 / size).min(100))
+            }
+            _ => String::new(),
+        };
+        if let Some(l) = tree.get_mut_quiet::<Label>(c.usage_label)
+            && l.text() != usage
+        {
+            l.set_text(usage);
+            let f = tree.frame(c.usage_label);
+            tree.invalidate(f);
+            tree.set_needs_layout();
+        }
+    }
+
     /// Answer an agent's file request (from the workbench): the text read,
     /// or what it was before a write (`Ok(None)`: a new file), or why not.
     pub fn answer(&mut self, effect: &Effect, result: Result<Option<String>, String>) {
@@ -1172,15 +1775,12 @@ impl Agents {
                         Err(e) => c.respond_error(id, e),
                     }
                 }
-                // Kept for Review and Undo: what it was the first time.
+                // Among the session's changes, for Review and Undo.
                 if let (Ok(before), Some(i)) = (result, chat)
                     && let Some(chat) = self.chats.get_mut(*i)
-                    && !chat.edits.iter().any(|e| e.path == *path)
+                    && let Effect::Write { content, .. } = effect
                 {
-                    chat.edits.push(Edit {
-                        path: path.clone(),
-                        before,
-                    });
+                    add_step(chat, path, (before, content.clone()));
                 }
             }
             _ => {}
@@ -1201,6 +1801,9 @@ impl Agents {
             tree.remove(c);
         }
         for (i, a) in self.agents.iter().enumerate() {
+            if !self.enabled[i] {
+                continue;
+            }
             let row = tree.add_child(
                 agents,
                 Panel::new(Style {
@@ -1233,6 +1836,13 @@ impl Agents {
                 );
             }
         }
+        // Which agents are on, and the custom one's command, in Settings.
+        let c = self.panel_clicks.clone();
+        tree.add_child(
+            agents,
+            Button::new("Configure Agents…")
+                .on_click(move |_| c.borrow_mut().push(PanelClick::Configure)),
+        );
         // Sessions: a heading row, then one a session.
         let records = self.sorted_records();
         let mut nodes = vec![root_node(std::iter::once(1).collect())];
@@ -1289,6 +1899,102 @@ fn ago(t: u64) -> String {
         60..3600 => format!("{} min ago", d / 60),
         3600..86_400 => format!("{} h ago", d / 3600),
         _ => format!("{} d ago", d / 86_400),
+    }
+}
+
+/// A finished tool call's diffs among the chat's changes.
+fn note_changes(c: &mut Chat, call: &ToolCall) {
+    if call.status != "completed" {
+        return;
+    }
+    for content in &call.content {
+        if let ToolContent::Diff { path, old, new } = content {
+            add_step(c, path, (old.clone(), new.clone()));
+        }
+    }
+}
+
+/// An edit among the chat's changes (not twice: an update repeating its
+/// call, or a write the agent also reports as a diff).
+fn add_step(c: &mut Chat, path: &Path, step: Step) {
+    match c.changes.iter_mut().find(|ch| ch.path == path) {
+        Some(ch) if ch.steps.last().is_some_and(|s| s.1 == step.1) => return,
+        Some(ch) => ch.steps.push(step),
+        None => c.changes.push(Change {
+            path: path.to_path_buf(),
+            steps: vec![step],
+        }),
+    }
+    c.changes_text = changes_text(&c.changes);
+}
+
+/// "2 files changed  +14 −3" (lines, over each edit).
+fn changes_text(changes: &[Change]) -> String {
+    if changes.is_empty() {
+        return String::new();
+    }
+    let (mut added, mut removed) = (0, 0);
+    for (old, new) in changes.iter().flat_map(|c| &c.steps) {
+        let old = old.as_deref().unwrap_or("");
+        for ch in oxide_git::line_changes(old, new) {
+            removed += ch.old.len();
+            added += ch.new.len();
+        }
+    }
+    let n = changes.len();
+    let files = if n == 1 { "file" } else { "files" };
+    format!("{n} {files} changed  +{added} −{removed}")
+}
+
+/// The composer's text set (its caret at the end), not an edit to save.
+fn set_composer(tree: &mut WidgetTree, composer: WidgetId, text: &str) {
+    if let Some(e) = tree.get_mut::<EditorView>(composer) {
+        let n = e.buffer.len_chars();
+        e.apply_edits_keeping_caret(vec![(0..n, text.to_string())]);
+        let end = e.buffer.len_chars();
+        e.select_range(end..end);
+        e.buffer.mark_saved();
+    }
+}
+
+/// `parent`'s children made anew by `build`; hidden when it makes none.
+fn rebuild(tree: &mut WidgetTree, parent: WidgetId, build: impl FnOnce(&mut WidgetTree, WidgetId)) {
+    for c in tree.children(parent).to_vec() {
+        tree.remove(c);
+    }
+    build(tree, parent);
+    let empty = tree.children(parent).is_empty();
+    tree.set_hidden(parent, empty);
+    tree.set_needs_layout();
+}
+
+/// A small ✕ button (`title` its tooltip).
+fn remove_button(title: &str, mut f: impl FnMut() + 'static) -> IconBar {
+    IconBar::new(vec![(
+        oxide_ui::icons::close_small().clone(),
+        title.to_string(),
+    )])
+    .on_click(move |_, _| f())
+}
+
+/// Space taking what's left in a row.
+fn spacer() -> Style {
+    Style {
+        flex_grow: 1.0,
+        ..Default::default()
+    }
+}
+
+/// A row, its items `gap` apart and centred.
+fn row_style(gap: f32) -> Style {
+    Style {
+        flex_direction: FlexDirection::Row,
+        align_items: AlignItems::CENTER,
+        gap: oxide_ui::kit::taffy::Size {
+            width: LengthPercentage::length(gap),
+            height: LengthPercentage::length(0.0),
+        },
+        ..Default::default()
     }
 }
 
@@ -1378,9 +2084,18 @@ struct ChatWidgets {
     mode: WidgetId,
     model: WidgetId,
     status: WidgetId,
+    queue_box: WidgetId,
+    chips: WidgetId,
+    hints: WidgetId,
+    changes_bar: WidgetId,
+    changes_label: WidgetId,
+    usage_label: WidgetId,
+    add: WidgetId,
 }
 
-/// A chat tab: the transcript (following its end) over the composer.
+/// A chat tab: the transcript (following its end), the session's changes
+/// and the queued prompts, over the composer (chips, slash hints, the
+/// field, then Add, the mode, the model, the context used, Send).
 fn chat_widgets(tree: &mut WidgetTree, clicks: &Rc<RefCell<Vec<ChatClick>>>) -> ChatWidgets {
     let container = tree.add(Panel::new(fill(FlexDirection::Column)).background(theme::BG));
     let pad = |v: f32| LengthPercentage::length(v);
@@ -1405,6 +2120,44 @@ fn chat_widgets(tree: &mut WidgetTree, clicks: &Rc<RefCell<Vec<ChatClick>>>) -> 
     };
     let doc = tree.add_child(scroll, Panel::new(doc_style));
     let _ = scroll_view;
+    let side = |v: f32| LengthPercentageAuto::length(v);
+    let strip = |top: f32| Style {
+        flex_shrink: 0.0,
+        margin: oxide_ui::kit::taffy::Rect {
+            left: side(16.0),
+            right: side(16.0),
+            top: side(0.0),
+            bottom: side(top),
+        },
+        ..row_style(6.0)
+    };
+    // "2 files changed +14 −3"  Review  Undo All (Air's Review Code).
+    let changes_bar = tree.add_child(container, Panel::new(strip(8.0)));
+    let changes_label = tree.add_child(changes_bar, Label::new("").color(theme::UI_TEXT));
+    tree.add_child(changes_bar, Panel::new(spacer()));
+    let (rc, uc) = (clicks.clone(), clicks.clone());
+    tree.add_child(
+        changes_bar,
+        Button::new("Review Changes").on_click(move |_| rc.borrow_mut().push(ChatClick::ReviewAll)),
+    );
+    tree.add_child(
+        changes_bar,
+        Button::new("Undo All").on_click(move |_| uc.borrow_mut().push(ChatClick::UndoAll)),
+    );
+    tree.set_hidden(changes_bar, true);
+    let queue_box = tree.add_child(
+        container,
+        Panel::new(Style {
+            flex_direction: FlexDirection::Column,
+            align_items: AlignItems::STRETCH,
+            gap: oxide_ui::kit::taffy::Size {
+                width: pad(0.0),
+                height: pad(4.0),
+            },
+            ..strip(8.0)
+        }),
+    );
+    tree.set_hidden(queue_box, true);
     // The composer: a field, then the mode and model, the status, Send.
     let composer_box = tree.add_child(
         container,
@@ -1433,6 +2186,26 @@ fn chat_widgets(tree: &mut WidgetTree, clicks: &Rc<RefCell<Vec<ChatClick>>>) -> 
         .border(1.0, theme::BORDER)
         .rounded(8.0),
     );
+    let chips = tree.add_child(
+        composer_box,
+        Panel::new(Style {
+            flex_wrap: oxide_ui::kit::taffy::FlexWrap::Wrap,
+            ..row_style(6.0)
+        }),
+    );
+    tree.set_hidden(chips, true);
+    let hints = tree.add_child(
+        composer_box,
+        Panel::new(Style {
+            flex_direction: FlexDirection::Column,
+            gap: oxide_ui::kit::taffy::Size {
+                width: pad(0.0),
+                height: pad(2.0),
+            },
+            ..Default::default()
+        }),
+    );
+    tree.set_hidden(hints, true);
     let field = tree.add_child(
         composer_box,
         Panel::new(Style {
@@ -1462,6 +2235,11 @@ fn chat_widgets(tree: &mut WidgetTree, clicks: &Rc<RefCell<Vec<ChatClick>>>) -> 
             ..Default::default()
         }),
     );
+    let ac = clicks.clone();
+    let add = tree.add_child(
+        row,
+        Button::new("Add…").on_click(move |_| ac.borrow_mut().push(ChatClick::Attach)),
+    );
     let (mc, oc) = (clicks.clone(), clicks.clone());
     let mode = tree.add_child(
         row,
@@ -1476,6 +2254,7 @@ fn chat_widgets(tree: &mut WidgetTree, clicks: &Rc<RefCell<Vec<ChatClick>>>) -> 
     );
     tree.set_hidden(model, true);
     tree.add_child(row, Panel::new(fill(FlexDirection::Row)));
+    let usage_label = tree.add_child(row, Label::new("").color(theme::TEXT_MUTED).size(12.0));
     let status = tree.add_child(row, Label::new("").color(theme::TEXT_MUTED).size(12.0));
     let c = clicks.clone();
     let send = tree.add_child(
@@ -1492,6 +2271,13 @@ fn chat_widgets(tree: &mut WidgetTree, clicks: &Rc<RefCell<Vec<ChatClick>>>) -> 
         mode,
         model,
         status,
+        queue_box,
+        chips,
+        hints,
+        changes_bar,
+        changes_label,
+        usage_label,
+        add,
     }
 }
 
@@ -1622,24 +2408,28 @@ fn tool_card(
                 );
                 let (r, u) = (clicks.clone(), clicks.clone());
                 let (pr, pu) = (path.clone(), path.clone());
-                let (or, ou) = (old.clone(), old.clone());
+                let step: Step = (old.clone(), new.clone());
+                let (sr, su) = (step.clone(), step);
                 tree.add_child(
                     row,
                     Button::new("Review").on_click(move |_| {
                         r.borrow_mut()
-                            .push(ChatClick::Review(pr.clone(), or.clone()))
+                            .push(ChatClick::Review(pr.clone(), sr.clone()))
                     }),
                 );
                 tree.add_child(
                     row,
                     Button::new("Undo").on_click(move |_| {
-                        u.borrow_mut().push(ChatClick::Undo(pu.clone(), ou.clone()))
+                        u.borrow_mut().push(ChatClick::Undo(pu.clone(), su.clone()))
                     }),
                 );
             }
             ToolContent::Text(t) if !t.trim().is_empty() => {
                 // Its first lines: as they come if already Markdown with
                 // a code block, else as code.
+                // Line numbers come with a tab or "→" after them, which
+                // the code font doesn't draw.
+                let t = t.replace(['\t', '\u{2192}'], "  ");
                 let lines: Vec<&str> = t.lines().take(12).collect();
                 let more = t.lines().count() > 12;
                 let mut md = if t.trim_start().starts_with("```") {
@@ -1874,5 +2664,213 @@ mod tests {
         assert_eq!(title_of("\n  Fix the build\nplease"), "Fix the build");
         assert_eq!(title_of(&"x".repeat(80)).chars().count(), 61);
         assert_eq!(title_of("  "), "New session");
+    }
+
+    /// Undo and Review (D-261): a whole file's edit gives back what it
+    /// was; a part (Claude Code's Edit) is swapped back where it's found
+    /// once; edits undo last first; a file the agent made goes; a file
+    /// changed since can't be.
+    #[test]
+    fn reverts_whole_files_and_parts() {
+        let s = |o: Option<&str>, n: &str| (o.map(str::to_string), n.to_string());
+        assert_eq!(
+            revert(Some("b\n"), &[s(Some("a\n"), "b\n")]),
+            Ok(Some("a\n".into()))
+        );
+        let steps = [s(Some("one"), "two"), s(Some("x = 1"), "x = 2")];
+        assert_eq!(
+            revert(Some("fn f() { two; x = 2 }"), &steps),
+            Ok(Some("fn f() { one; x = 1 }".into()))
+        );
+        assert_eq!(revert(Some("new"), &[s(None, "new")]), Ok(None));
+        assert!(revert(Some("two two"), &[s(Some("one"), "two")]).is_err());
+        assert!(revert(Some("edited"), &[s(None, "new")]).is_err());
+        assert!(revert(None, &[s(Some("a"), "b")]).is_err());
+    }
+
+    /// A custom agent's command: the program and its arguments, quotes
+    /// grouping words; none set says where to set it.
+    #[test]
+    fn custom_commands_split_into_words() {
+        let c = custom_command(r#"/bin/sh -c "echo hi" --acp"#).unwrap();
+        assert_eq!(c.program, "/bin/sh");
+        assert_eq!(c.args, ["-c", "echo hi", "--acp"]);
+        assert!(custom_command("  ").unwrap_err().contains("Settings"));
+        assert!(
+            custom_command("/no/such/agent").is_ok(),
+            "a path is taken as given"
+        );
+    }
+
+    /// Attachments' chips and blocks: a file is a link; a selection is
+    /// embedded where the agent takes that, else quoted.
+    #[test]
+    fn attachments_as_chips_and_blocks() {
+        let f = Attachment::File("/p/src/main.rs".into());
+        assert_eq!(f.label(), "main.rs");
+        assert_eq!(f.block(true)["type"], "resource_link");
+        let sel = Attachment::Selection {
+            path: "/p/src/main.rs".into(),
+            lines: (3, 9),
+            text: "fn main() {}".into(),
+        };
+        assert_eq!(sel.label(), "main.rs:3-9");
+        let b = sel.block(true);
+        assert_eq!(b["type"], "resource");
+        assert_eq!(b["resource"]["text"], "fn main() {}");
+        assert!(b["resource"]["uri"].as_str().unwrap().ends_with("#L3-L9"));
+        let t = sel.block(false);
+        assert_eq!(t["type"], "text");
+        assert!(t["text"].as_str().unwrap().contains("lines 3-9"));
+    }
+
+    /// A session end to end with a stand-in agent (a shell script): a
+    /// prompt typed while the session starts and one while the agent works
+    /// wait in the queue and go in turn; a selection goes with the first
+    /// as embedded text; the agent's usage, commands and a finished edit
+    /// show (its changes bar); the session can be renamed and deleted.
+    #[cfg(unix)]
+    #[test]
+    fn a_session_queues_prompts_and_keeps_its_changes() {
+        let dir = std::env::temp_dir().join(format!("oxide-agents-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("prompts.log");
+        let script = format!(
+            r#"say() {{ printf '%s\n' "$1"; }}
+up() {{ say '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s1","update":'"$1"'}}}}'; }}
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"initialize"'*) say '{{"jsonrpc":"2.0","id":'$id',"result":{{"protocolVersion":1,"agentCapabilities":{{"loadSession":false,"promptCapabilities":{{"embeddedContext":true}},"sessionCapabilities":{{"delete":{{}}}}}},"agentInfo":{{"name":"fake"}}}}}}' ;;
+    *'"session/new"'*) say '{{"jsonrpc":"2.0","id":'$id',"result":{{"sessionId":"s1"}}}}'
+      up '{{"sessionUpdate":"available_commands_update","availableCommands":[{{"name":"review","description":"Review the code"}},{{"name":"init","description":"Start"}}]}}' ;;
+    *'"session/prompt"'*) printf '%s\n' "$line" >> '{log}'
+      up '{{"sessionUpdate":"usage_update","used":50000,"size":200000}}'
+      up '{{"sessionUpdate":"tool_call","toolCallId":"c'$id'","title":"Edit","kind":"edit","status":"completed","content":[{{"type":"diff","path":"{root}/a.rs","oldText":"one","newText":"two\nthree"}}]}}'
+      sleep 0.3
+      say '{{"jsonrpc":"2.0","id":'$id',"result":{{"stopReason":"end_turn"}}}}' ;;
+  esac
+done"#,
+            log = log.display(),
+            root = dir.display(),
+        );
+        let agent = AgentContribution {
+            id: "fake",
+            name: "Fake".into(),
+            icon: None,
+            command: Ok(AgentCommand {
+                program: "sh".into(),
+                args: vec!["-c".into(), script],
+                env: Vec::new(),
+            }),
+            default_enabled: true,
+        };
+        let mut tree = WidgetTree::new();
+        let mut agents = Agents::new(dir.clone(), vec![agent], None);
+        let wake: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(|| {});
+        agents.new_session(&mut tree, Some(0));
+        let type_and_send = |agents: &mut Agents, tree: &mut WidgetTree, text: &str| {
+            set_composer(tree, agents.chats[0].composer, text);
+            agents.chats[0].clicks.borrow_mut().push(ChatClick::Send);
+        };
+        agents.attach(
+            0,
+            Attachment::Selection {
+                path: dir.join("a.rs"),
+                lines: (1, 1),
+                text: "one".into(),
+            },
+        );
+        // Typed while the session starts: queued, the chip with it.
+        type_and_send(&mut agents, &mut tree, "first");
+        agents.poll(&mut tree, Some(wake.clone()));
+        assert_eq!(agents.chats[0].queued.len(), 1);
+        assert!(agents.chats[0].attachments.is_empty());
+        let until = |agents: &mut Agents, tree: &mut WidgetTree, f: &dyn Fn(&Agents) -> bool| {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !f(agents) && std::time::Instant::now() < end {
+                agents.poll(tree, Some(wake.clone()));
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert!(f(agents), "timed out");
+        };
+        until(&mut agents, &mut tree, &|a| a.chats[0].turn.is_some());
+        assert!(agents.chats[0].queued.is_empty());
+        // Typed while it works: queued behind it.
+        type_and_send(&mut agents, &mut tree, "second");
+        agents.poll(&mut tree, Some(wake.clone()));
+        assert_eq!(agents.chats[0].queued.len(), 1);
+        until(&mut agents, &mut tree, &|a| {
+            a.chats[0].queued.is_empty() && a.chats[0].turn.is_none()
+        });
+        let prompts = std::fs::read_to_string(&log).unwrap();
+        let lines: Vec<&str> = prompts.lines().collect();
+        assert_eq!(lines.len(), 2, "{prompts}");
+        assert!(lines[0].contains("\"first\"") && lines[0].contains("\"type\":\"resource\""));
+        assert!(lines[1].contains("\"second\"") && !lines[1].contains("resource"));
+        let c = &agents.chats[0];
+        assert_eq!(c.usage, Some((50_000, 200_000)));
+        assert_eq!(c.commands.len(), 2);
+        // One file: the same edit reported by both turns is kept once.
+        assert_eq!(c.changes.len(), 1);
+        assert_eq!(c.changes_text, "1 file changed  +2 −1");
+        assert!(!tree.is_hidden(c.changes_bar));
+        // Slash hints for what's typed.
+        set_composer(&mut tree, agents.chats[0].composer, "/re");
+        agents.poll(&mut tree, Some(wake.clone()));
+        assert_eq!(agents.chats[0].shown_extra.2.len(), 1);
+        agents.chats[0]
+            .clicks
+            .borrow_mut()
+            .push(ChatClick::Complete("review".into()));
+        agents.poll(&mut tree, Some(wake.clone()));
+        let typed = tree
+            .get_mut_quiet::<EditorView>(agents.chats[0].composer)
+            .map(|e| e.buffer.text());
+        assert_eq!(typed.as_deref(), Some("/review "));
+        // Undo All: an undo of the file's edits.
+        agents.chats[0].clicks.borrow_mut().push(ChatClick::UndoAll);
+        let out = agents.poll(&mut tree, Some(wake.clone()));
+        assert!(matches!(&out[..], [Effect::Undo { steps, .. }] if steps.len() == 1));
+        assert!(agents.chats[0].changes.is_empty());
+        // Rename and delete: the record follows; the open tab closes.
+        agents.rename("s1", "Renamed");
+        assert_eq!(agents.records[0].title, "Renamed");
+        assert_eq!(agents.chats[0].record.title, "Renamed");
+        let out = agents.delete("s1");
+        assert!(agents.records.is_empty());
+        assert!(matches!(&out[..], [Effect::CloseTab(_)]));
+        if let Some(rt) = agents.runtimes[0].take() {
+            rt.client.shutdown();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Agents turned off leave the panel and New Session; the custom
+    /// agent takes its command from Settings.
+    #[test]
+    fn agents_turn_on_and_off() {
+        let agent = |id: &'static str, on| AgentContribution {
+            id,
+            name: id.into(),
+            icon: None,
+            command: custom_command(""),
+            default_enabled: on,
+        };
+        let mut a = Agents::new(
+            "/p".into(),
+            vec![agent("one", true), agent(CUSTOM, false)],
+            None,
+        );
+        assert!(a.has_agents());
+        a.set_enabled(|id| id == CUSTOM);
+        assert_eq!(a.enabled, [false, true]);
+        assert_eq!(a.first_ready(), None, "no command yet");
+        a.set_command(CUSTOM, "Mine", custom_command("/bin/sh -c x"));
+        assert_eq!(a.first_ready(), Some(1));
+        assert_eq!(a.agents[1].name, "Mine");
+        a.set_enabled(|_| false);
+        assert!(!a.has_agents());
     }
 }

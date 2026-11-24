@@ -18,3 +18,6 @@ oxide-lang-rust.workspace = true
 oxide-lang-markdown.workspace = true
 oxide-profile-rust.workspace = true
 oxide-agent-claude.workspace = true
+oxide-agent-codex.workspace = true
+oxide-agent-gemini.workspace = true
+oxide-agent-opencode.workspace = true

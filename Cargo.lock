@@ -3996,10 +3996,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxide-agent-codex"
+version = "0.0.0"
+dependencies = [
+ "oxide-acp",
+ "oxide-render",
+ "oxide-workbench",
+]
+
+[[package]]
+name = "oxide-agent-gemini"
+version = "0.0.0"
+dependencies = [
+ "oxide-acp",
+ "oxide-render",
+ "oxide-workbench",
+]
+
+[[package]]
+name = "oxide-agent-opencode"
+version = "0.0.0"
+dependencies = [
+ "oxide-acp",
+ "oxide-render",
+ "oxide-workbench",
+]
+
+[[package]]
 name = "oxide-app"
 version = "0.0.0"
 dependencies = [
  "oxide-agent-claude",
+ "oxide-agent-codex",
+ "oxide-agent-gemini",
+ "oxide-agent-opencode",
  "oxide-editor",
  "oxide-lang-markdown",
  "oxide-lang-rust",
