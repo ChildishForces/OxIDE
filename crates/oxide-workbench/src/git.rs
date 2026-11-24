@@ -112,6 +112,11 @@ pub enum Done {
         req: CheckoutReq,
         result: Result<oxide_git::branch_ops::Checkout, String>,
     },
+    /// A list for the commits popup (D-320): what it's for, its rows.
+    List {
+        kind: ListKind,
+        result: Result<Vec<crate::branches::commits::Item>, String>,
+    },
     /// A local branch deleted (D-319): whether forced, and its tip.
     Deleted {
         name: String,
@@ -123,6 +128,18 @@ pub enum Done {
         path: PathBuf,
         conflict: Result<oxide_git::merge::Conflict, String>,
     },
+}
+
+/// What a commits popup lists (D-320).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ListKind {
+    /// The current branch against its upstream.
+    Sync { upstream: String },
+    /// A ref against the current branch.
+    Compare { name: String, current: String },
+    /// The files that differ between a ref (its commit) and the working
+    /// tree.
+    WorkingTree { rev: String, commit: String },
 }
 
 /// A checkout asked for (D-319): the branch, tag or revision; how.

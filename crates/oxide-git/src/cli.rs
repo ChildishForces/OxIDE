@@ -277,6 +277,32 @@ fn parse_log(out: &str) -> Vec<crate::Commit> {
         .collect()
 }
 
+/// The commits of `range` (`a..b`), newest first, at most `limit`: a
+/// branch's incoming or outgoing commits, or what one ref has that
+/// another hasn't (D-320).
+pub fn log_range(root: &Path, range: &str, limit: usize) -> Result<Vec<crate::Commit>, String> {
+    let format =
+        format!("--format=%H{FIELD}%P{FIELD}%an{FIELD}%ae{FIELD}%at{FIELD}%ai{FIELD}%B{RECORD}");
+    let n = format!("-n{limit}");
+    Ok(parse_log(&git_raw(
+        root,
+        &["log", &format, &n, range, "--"],
+    )?))
+}
+
+/// The files that differ between `rev` and the working tree: (status
+/// letter, path relative to the repository).
+pub fn diff_files(root: &Path, rev: &str) -> Result<Vec<(char, String)>, String> {
+    let out = git(root, &["diff", "--name-status", "--no-renames", rev, "--"])?;
+    Ok(out
+        .lines()
+        .filter_map(|l| {
+            let (s, p) = l.split_once('\t')?;
+            Some((s.chars().next()?, p.to_string()))
+        })
+        .collect())
+}
+
 /// The commits `q` finds, newest first, at most `limit`.
 pub fn log_query(root: &Path, q: &LogQuery, limit: usize) -> Result<Vec<crate::Commit>, String> {
     let format =

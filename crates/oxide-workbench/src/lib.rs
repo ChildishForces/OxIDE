@@ -835,6 +835,8 @@ pub struct Workbench {
     /// The Branches popup's name dialog (D-319), and a question it asked:
     /// its dialog, answer, and what each button does.
     name_dialog: Option<branches::dialogs::NameDialog>,
+    /// The commits popup (D-320) and what it lists.
+    commits_popup: Option<(branches::commits::CommitsPopup, git::ListKind)>,
     branch_ask: Option<BranchAsk>,
     /// The branches popup and the new branch prompt (D-156).
     branch_prompt: status::GoToLine,
@@ -1582,6 +1584,7 @@ impl Workbench {
             branches_popup: None,
             branch_memory: Default::default(),
             name_dialog: None,
+            commits_popup: None,
             branch_ask: None,
             branch_prompt: status::GoToLine::default(),
             diffs: Vec::new(),
@@ -7538,6 +7541,7 @@ impl Workbench {
                     }
                 }
                 git::Done::Checkout { req, result } => self.checkout_done(tree, req, result),
+                git::Done::List { kind, result } => self.list_done(tree, kind, result),
                 git::Done::Deleted { name, result } => {
                     self.notice = Some(match result {
                         Ok((true, _)) => {
@@ -8344,9 +8348,30 @@ impl Workbench {
                 }
                 Op::Compare(name) => self.compare_branch(tree, &name),
                 Op::DiffWorkingTree(name) => {
-                    self.notice = Some(format!(
-                        "Show Diff with Working Tree ({name}) isn't in OxIDE yet"
-                    ));
+                    self.git.spawn(move |root| {
+                        let commit = oxide_git::cli::git(
+                            root,
+                            &["rev-parse", &format!("{name}^{{commit}}")],
+                        )
+                        .map(|c| c.trim().to_string());
+                        let result = commit.clone().and_then(|_| {
+                            oxide_git::cli::diff_files(root, &name).map(|f| {
+                                f.into_iter()
+                                    .map(|(status, path)| branches::commits::Item::File {
+                                        status,
+                                        path,
+                                    })
+                                    .collect()
+                            })
+                        });
+                        git::Done::List {
+                            kind: git::ListKind::WorkingTree {
+                                rev: name,
+                                commit: commit.unwrap_or_default(),
+                            },
+                            result,
+                        }
+                    });
                 }
             },
         }
@@ -8568,49 +8593,47 @@ impl Workbench {
         }
     }
 
-    /// Compare with the current branch (D-319): the commits each has that
-    /// the other hasn't, in a dialog.
-    fn compare_branch(&mut self, tree: &mut WidgetTree, name: &str) {
-        let Some(root) = self.git.repo.as_ref().map(|r| r.root().to_path_buf()) else {
-            return;
-        };
-        let cur = self
+    /// Compare with the current branch (D-320): the commits each has that
+    /// the other hasn't, read off the UI thread.
+    fn compare_branch(&mut self, _tree: &mut WidgetTree, name: &str) {
+        let current = self
             .git
             .branches
             .current
             .clone()
             .unwrap_or_else(|| "HEAD".into());
-        let ins = oxide_git::branch_ops::commits_between(&root, "HEAD", name).unwrap_or_default();
-        let outs = oxide_git::branch_ops::commits_between(&root, name, "HEAD").unwrap_or_default();
-        let list = |v: &[String]| -> String {
-            if v.is_empty() {
-                "  (none)".into()
-            } else {
-                let mut l: Vec<String> = v.iter().take(12).map(|c| format!("  {c}")).collect();
-                if v.len() > 12 {
-                    l.push(format!("  … {} more", v.len() - 12));
-                }
-                l.join("\n")
+        let name = name.to_string();
+        self.git.spawn(move |root| {
+            let get = |range: String| oxide_git::cli::log_range(root, &range, 2000);
+            let result = get(format!("HEAD..{name}")).and_then(|ins| {
+                let outs = get(format!("{name}..HEAD"))?;
+                use branches::commits::Item;
+                let mut items = vec![Item::Section {
+                    incoming: Some(true),
+                    title: format!("In {name}, not in {current}"),
+                    count: ins.len(),
+                }];
+                items.extend(ins.into_iter().map(Item::Commit));
+                items.push(Item::Section {
+                    incoming: Some(false),
+                    title: format!("In {current}, not in {name}"),
+                    count: outs.len(),
+                });
+                items.extend(outs.into_iter().map(Item::Commit));
+                Ok(items)
+            });
+            git::Done::List {
+                kind: git::ListKind::Compare {
+                    name,
+                    current: current.clone(),
+                },
+                result,
             }
-        };
-        let message = format!(
-            "In {name}, not in {cur} ({}):\n{}\n\nIn {cur}, not in {name} ({}):\n{}",
-            ins.len(),
-            list(&ins),
-            outs.len(),
-            list(&outs)
-        );
-        self.ask_branch(
-            tree,
-            &format!("Compare {cur} with {name}"),
-            &message,
-            &["Close"],
-            vec![BranchAnswer::Nothing],
-        );
+        });
     }
 
-    /// Incoming and outgoing commits (D-319): the current branch against
-    /// its upstream.
+    /// Incoming and outgoing commits (D-320, OpenIDEA's Sync Commits): the
+    /// current branch against its upstream, read off the UI thread.
     fn show_sync_commits(&mut self, tree: &mut WidgetTree) {
         let b = self.git.branches.clone();
         let Some(c) = b.current_ref().cloned() else {
@@ -8618,53 +8641,159 @@ impl Workbench {
             return;
         };
         let Some(up) = c.upstream.clone() else {
-            self.ask_branch(
+            self.list_done(
                 tree,
-                "Incoming and outgoing commits",
-                "This branch has no upstream. Push it to compare with a remote branch.",
-                &["Close"],
-                vec![BranchAnswer::Nothing],
+                git::ListKind::Sync {
+                    upstream: String::new(),
+                },
+                Ok(Vec::new()),
             );
             return;
         };
-        let Some(root) = self.git.repo.as_ref().map(|r| r.root().to_path_buf()) else {
+        let name = c.name.clone();
+        self.git.spawn(move |root| {
+            use branches::commits::Item;
+            let get = |range: String| oxide_git::cli::log_range(root, &range, 2000);
+            let result = get(format!("{name}..{up}")).and_then(|ins| {
+                let outs = get(format!("{up}..{name}"))?;
+                let both = !ins.is_empty() && !outs.is_empty();
+                let mut items = Vec::new();
+                for (incoming, list) in [(true, ins), (false, outs)] {
+                    if list.is_empty() {
+                        continue;
+                    }
+                    if both {
+                        items.push(Item::Section {
+                            incoming: Some(incoming),
+                            title: if incoming {
+                                "Incoming commits"
+                            } else {
+                                "Outgoing commits"
+                            }
+                            .into(),
+                            count: list.len(),
+                        });
+                    }
+                    items.extend(list.into_iter().map(Item::Commit));
+                }
+                Ok(items)
+            });
+            git::Done::List {
+                kind: git::ListKind::Sync { upstream: up },
+                result,
+            }
+        });
+    }
+
+    /// A list arrived: the commits popup under the branch widget.
+    fn list_done(
+        &mut self,
+        tree: &mut WidgetTree,
+        kind: git::ListKind,
+        result: Result<Vec<branches::commits::Item>, String>,
+    ) {
+        use branches::commits::{CommitsPopup, Item};
+        let items = match result {
+            Ok(i) => i,
+            Err(e) => {
+                self.notice = Some(first_line(&e).to_string());
+                return;
+            }
+        };
+        if let Some((p, _)) = self.commits_popup.take() {
+            tree.close_overlay(p.overlay);
+        }
+        let (title, empty, width, footer) = match &kind {
+            git::ListKind::Sync { upstream } => {
+                let ins = items.iter().any(|i| {
+                    matches!(
+                        i,
+                        Item::Section {
+                            incoming: Some(true),
+                            ..
+                        }
+                    )
+                });
+                let outs = items.iter().any(|i| {
+                    matches!(
+                        i,
+                        Item::Section {
+                            incoming: Some(false),
+                            ..
+                        }
+                    )
+                });
+                let b = &self.git.branches;
+                let (behind, ahead) = b.current_ref().map_or((0, 0), |r| (r.behind, r.ahead));
+                let title = match (ins || behind > 0, outs || ahead > 0) {
+                    (true, false) => "Incoming commits",
+                    (false, true) => "Outgoing commits",
+                    _ => "Incoming and outgoing commits",
+                };
+                let empty = if upstream.is_empty() {
+                    "This branch has no upstream. Push it to compare with a remote branch."
+                        .to_string()
+                } else {
+                    format!("Up to date with {upstream}")
+                };
+                (title.to_string(), empty, 560.0, Some("Open in Git Log"))
+            }
+            git::ListKind::Compare { name, current } => (
+                format!("Compare {current} with {name}"),
+                "No commits".to_string(),
+                640.0,
+                Some("Open in Git Log"),
+            ),
+            git::ListKind::WorkingTree { rev, .. } => (
+                format!("Difference between {rev} and the working tree"),
+                "No differences".to_string(),
+                560.0,
+                None,
+            ),
+        };
+        let f = tree.frame(self.branch_widget);
+        let anchor = oxide_render::Rect::new(f.x, f.y, f.w.max(1.0), f.h);
+        let p = CommitsPopup::open(tree, anchor, width, &title, items, &empty, footer);
+        self.commits_popup = Some((p, kind));
+    }
+
+    /// The commits popup each frame: a commit chosen shows in the Git
+    /// window; a file, its diff against the ref.
+    fn run_commits_popup(&mut self, tree: &mut WidgetTree) {
+        use branches::commits::{Item, Outcome};
+        let Some((p, _)) = self.commits_popup.as_mut() else {
             return;
         };
-        let ins = oxide_git::branch_ops::commits_between(&root, &c.name, &up).unwrap_or_default();
-        let outs = oxide_git::branch_ops::commits_between(&root, &up, &c.name).unwrap_or_default();
-        let message = if ins.is_empty() && outs.is_empty() {
-            format!("Up to date with {up}")
-        } else {
-            let mut m = String::new();
-            if !ins.is_empty() {
-                m.push_str(&format!("Incoming commits ({}):\n", ins.len()));
-                for l in ins.iter().take(15) {
-                    m.push_str(&format!("  {l}\n"));
-                }
-            }
-            if !outs.is_empty() {
-                if !m.is_empty() {
-                    m.push('\n');
-                }
-                m.push_str(&format!("Outgoing commits ({}):\n", outs.len()));
-                for l in outs.iter().take(15) {
-                    m.push_str(&format!("  {l}\n"));
-                }
-            }
-            m
+        let out = p.sync(tree);
+        let open = p.is_open(tree);
+        let chosen = match out {
+            Some(Outcome::Chosen(i)) | Some(Outcome::Footer(Some(i))) => p.item(i),
+            _ => None,
         };
-        let title = match (ins.is_empty(), outs.is_empty()) {
-            (false, true) => "Incoming commits",
-            (true, false) => "Outgoing commits",
-            _ => "Incoming and outgoing commits",
-        };
-        self.ask_branch(
-            tree,
-            title,
-            message.trim_end(),
-            &["Close"],
-            vec![BranchAnswer::Nothing],
-        );
+        let kind = self.commits_popup.as_ref().map(|(_, k)| k.clone());
+        if !open {
+            self.commits_popup = None;
+        }
+        match (chosen, kind) {
+            (Some(Item::Commit(c)), _) => {
+                self.git_log.select(tree, &c.id);
+                self.show_tool_window(tree, &Action(String::from("toolwindow.git").into()), false);
+            }
+            (Some(Item::File { path, .. }), Some(git::ListKind::WorkingTree { rev, commit })) => {
+                let path = self
+                    .git
+                    .repo
+                    .as_ref()
+                    .map_or_else(|| std::path::PathBuf::from(&path), |r| r.root().join(&path));
+                self.diff_wanted.push((
+                    path.clone(),
+                    Some(commit.clone()),
+                    format!("{rev} (Read-only)"),
+                ));
+                self.git.text(&path, Some(commit));
+            }
+            _ => {}
+        }
     }
 
     /// Status colours on the Project tree's names and the editor tabs.
@@ -9689,6 +9818,7 @@ impl WindowDelegate for Workbench {
         self.run_branch_widget(tree);
         self.run_branches_popup(tree);
         self.run_branch_dialogs(tree);
+        self.run_commits_popup(tree);
         step.done("run_title_widget");
         self.run_crumbs(tree);
         step.done("run_crumbs");
