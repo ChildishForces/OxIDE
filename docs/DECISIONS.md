@@ -3613,6 +3613,10 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Verified:** a decode test; a test feeding a turn's updates (your message, a reply, the compaction in progress, the summary as your message, completed, a reply): one line, its status updated, only your message as yours, and the line shown when the turn folds; a snapshot with a stand-in agent doing that (the earlier message in the fold, the line, the reply, no summary bubble). The shimmering state isn't caught by the headless snapshot (it renders until its wait ends); the test covers it. Not verified against a real compaction (one takes a full context).
 - **Revisit:** if other agents report compactions differently, or the adapter stops sending the summary as your message.
 
+### D-306 · `a_session_in_a_worktree` no longer flaky
+- **What:** the test failed in about two of three full runs of `oxide-workbench`'s tests (never alone), at `!git(["branch"]).contains("oxide/agent-")`. Deleting a session removes its worktree off the UI thread: the folder first, then `worktree prune`, then `branch -D` (`oxide_git::worktree::remove`). The test waited only for the folder to go, so under a loaded parallel run it looked at the branch in between. The code was right; the test now waits (up to 10 s, as before) for both.
+- **Verified:** 8 full runs of the crate's tests, all passing (before: 4 failures in 6); `cargo test --workspace` passes as a whole again, so `--no-fail-fast` (D-277) is no longer needed to see every binary's results.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

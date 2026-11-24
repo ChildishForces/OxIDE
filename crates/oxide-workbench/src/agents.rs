@@ -5384,7 +5384,10 @@ done"#,
         agents.records.push(agents.chats[0].record.clone());
         agents.delete(&id);
         let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while w.tree.path.exists() && std::time::Instant::now() < end {
+        // (Removed off the UI thread: the folder, then the branch, so wait
+        // for both; D-306.)
+        let gone = || !w.tree.path.exists() && !git(&["branch"]).contains("oxide/agent-");
+        while !gone() && std::time::Instant::now() < end {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert!(!w.tree.path.exists());
