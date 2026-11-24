@@ -3022,6 +3022,10 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Kept:** the status bar's "Git: branch" button. RustRover's New UI has only the title bar's; whether to drop the status bar's is Chris's call.
 - **Verified:** snapshots in a temporary Git repository (the widget showing `main`; a click opening the popup under it with New Branch…, `feature/agents` and `main (current)`); fmt, clippy, all tests, the three verifiers.
 
+### D-258 · The Build window's steps padded above and below (user)
+- **What (Chris: "add vertical padding to the item list in build pane to match the horizontal padding"):** a selected row's highlight sat 4 px in from the tree's sides but 1 px under the hairline above. The tree's rows are now inset 3 px at the top and bottom (`set_inset_top`/`set_inset_bottom`), so with the highlight's own 1 px it's 4 px all round.
+- **Verified:** a snapshot (the selected headline's highlight 4 px below the hairline, as from the toolbar's hairline beside it); fmt, clippy, all tests, the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

@@ -549,6 +549,10 @@ fn view_widgets(
     })
     .expanding();
     view.set_hide_root(true);
+    // As much room above and below the rows as beside a selected one's
+    // highlight (4 px; the highlight's own 1 px inset included, D-258).
+    view.set_inset_top(3.0);
+    view.set_inset_bottom(3.0);
     let list = tree.add_child(left_list, view);
     let right = tree.add(Panel::new(fill(FlexDirection::Row)));
     let styles = Rc::new(ConsoleStyles::new(doc.clone(), Default::default()));
