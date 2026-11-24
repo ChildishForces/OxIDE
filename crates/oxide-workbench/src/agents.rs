@@ -38,6 +38,11 @@ use serde_json::{Value, json};
 
 use crate::{Anchor, ToolWindow};
 
+mod log;
+mod panes;
+use log::{Entry, Log};
+use oxide_ui::kit::widgets::split;
+
 /// An agent a crate contributes (Claude Code from `oxide-agent-claude`).
 pub struct AgentContribution {
     /// Its id in remembered sessions (`claude`).
@@ -48,6 +53,23 @@ pub struct AgentContribution {
     pub command: Result<AgentCommand, String>,
     /// On until turned off in Settings ▸ Tools ▸ AI Agents (D-261).
     pub default_enabled: bool,
+    /// The account's limits from a `usage_update`'s `_meta`, if this agent
+    /// reports them there (D-264); `None` from it: none in that update.
+    pub limits: Option<LimitsReader>,
+}
+
+/// Reads an agent's account limits from a `usage_update`'s `_meta`.
+pub type LimitsReader = fn(&Value) -> Option<Vec<Limit>>;
+
+/// An account limit an agent reports (D-264): its short name ("5h"), its
+/// name ("5-hour limit"), how much is used (percent) and when it resets
+/// (seconds since the epoch).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Limit {
+    pub short: String,
+    pub name: String,
+    pub used: f32,
+    pub resets: Option<u64>,
 }
 
 /// Something attached to a prompt (D-261): a file, or lines of one.
@@ -335,6 +357,25 @@ pub enum Effect {
     },
     /// A chat's changes' ▾ (Review Code, Undo All), at a point.
     ChangesMenu { chat: usize, at: (f32, f32) },
+    /// A chat's references or artifacts, as a menu at a point (D-264).
+    AssetsMenu {
+        chat: usize,
+        at: (f32, f32),
+        items: Vec<AssetItem>,
+    },
+    /// A changed file's menu in the Changes sidebar (D-264).
+    ChangeMenu {
+        chat: usize,
+        path: PathBuf,
+        at: (f32, f32),
+    },
+    /// Confirm rolling back a chat's changes: one file's, or (`None`) all
+    /// `files` of them.
+    ConfirmRollback {
+        chat: usize,
+        path: Option<PathBuf>,
+        files: usize,
+    },
     /// Close a chat's tab (its session deleted).
     CloseTab(WidgetId),
     /// A session's menu in the Agents window (D-261): its id and title.
@@ -383,6 +424,23 @@ pub fn revert(text: Option<&str>, steps: &[Step]) -> Result<Option<String>, Stri
 struct Change {
     path: PathBuf,
     steps: Vec<Step>,
+    /// Each edit's turn (how many messages you'd sent then; D-264).
+    turns: Vec<usize>,
+}
+
+/// A row of a references or artifacts menu (D-264).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AssetItem {
+    /// "Issues", "Pull Requests", "Commits", "Websites", "Files"…
+    pub section: String,
+    pub label: String,
+    pub target: AssetTarget,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum AssetTarget {
+    Url(String),
+    File(PathBuf),
 }
 
 /// A click in a chat.
@@ -407,37 +465,22 @@ enum ChatClick {
     UndoAll,
     /// The changes' ▾.
     ChangesMenu,
-}
-
-/// What's in a transcript, with the widget showing it.
-enum Item {
-    User,
-    Agent {
-        widget: WidgetId,
-        text: String,
-    },
-    Thought {
-        widget: WidgetId,
-        text: String,
-    },
-    Tool {
-        card: WidgetId,
-        call: ToolCall,
-    },
-    Permission {
-        card: WidgetId,
-        id: Value,
-        answered: Option<String>,
-    },
-    Plan(WidgetId),
-    Note,
-}
-
-impl Item {
-    /// A note's item (its widget stays in the transcript).
-    fn noted(_widget: WidgetId) -> Self {
-        Item::Note
-    }
+    /// A fold in the log opened or closed (its key).
+    Fold(String),
+    /// The References (true) or Artifacts pill.
+    Assets(bool),
+    /// The Changes sidebar's Rollback All, its Hide (or Review Code).
+    RollbackAll,
+    TogglePane,
+    /// Whole Session (false) or Last Turn.
+    ChangesMode(bool),
+    /// A file in the sidebar opened (its row), or its menu asked for.
+    ReviewFile(usize),
+    FileMenu((f32, f32)),
+    /// One file's edits undone (the sidebar's Rollback, confirmed).
+    UndoFile(PathBuf),
+    /// One file's edits shown as a diff.
+    ReviewPath(PathBuf),
 }
 
 /// An open session.
@@ -465,7 +508,22 @@ struct Chat {
     queue_box: WidgetId,
     chips: WidgetId,
     hints: WidgetId,
-    usage_label: WidgetId,
+    /// The meters' row (D-264) and what it shows.
+    meters: WidgetId,
+    shown_meters: Vec<String>,
+    /// What the session has cost, if the agent says.
+    cost: Option<(f64, String)>,
+    /// The references and artifacts pills, what they list, and the log's
+    /// version they were found in.
+    pills: WidgetId,
+    assets: Vec<log::Asset>,
+    assets_seen: u64,
+    /// The Changes sidebar; hidden by you; showing the last turn only;
+    /// what it shows.
+    pane: panes::ChangesPane,
+    pane_hidden: bool,
+    last_turn: bool,
+    shown_pane: u64,
     add: WidgetId,
     header: WidgetId,
     branch_label: WidgetId,
@@ -494,7 +552,8 @@ struct Chat {
     mode: WidgetId,
     model: WidgetId,
     status: WidgetId,
-    items: Vec<Item>,
+    /// Its log (D-264).
+    log: Log,
     modes: Option<Modes>,
     config: Vec<ConfigOption>,
     clicks: Rc<RefCell<Vec<ChatClick>>>,
@@ -549,6 +608,8 @@ pub struct Agents {
     last_chat: Option<WidgetId>,
     /// The project's Git branch (chats' headers).
     branch: Option<String>,
+    /// Each agent's account limits, as it last reported them (D-264).
+    limits: Vec<Option<Vec<Limit>>>,
     /// New Session's button in the panel (its icon follows the default
     /// agent's).
     new_button: Rc<RefCell<Option<WidgetId>>>,
@@ -586,6 +647,7 @@ impl Agents {
             root,
             agents,
             enabled,
+            limits: vec![None; n],
             runtimes: (0..n).map(|_| None).collect(),
             records,
             store,
@@ -622,6 +684,39 @@ impl Agents {
             .iter()
             .map(|c| (c.container, c.turn.is_some() || c.opening.is_some()))
             .collect()
+    }
+
+    /// Text added to a chat's prompt (a reference's Add to Message).
+    pub fn insert_text(&mut self, tree: &mut WidgetTree, chat: usize, text: &str) {
+        let Some(c) = self.chats.get(chat) else {
+            return;
+        };
+        let composer = c.composer;
+        let now = tree
+            .get_mut_quiet::<EditorView>(composer)
+            .map(|e| e.buffer.text())
+            .unwrap_or_default();
+        let joined = if now.trim().is_empty() {
+            format!("{text} ")
+        } else {
+            format!("{} {text} ", now.trim_end())
+        };
+        set_composer(tree, composer, &joined);
+        tree.set_focus(Some(composer));
+    }
+
+    /// One file's edits shown as a diff (the Changes sidebar's menu).
+    pub fn review_file(&mut self, chat: usize, path: PathBuf) {
+        if let Some(c) = self.chats.get(chat) {
+            c.clicks.borrow_mut().push(ChatClick::ReviewPath(path));
+        }
+    }
+
+    /// One file's edits undone (the Changes sidebar's Rollback).
+    pub fn undo_file(&mut self, chat: usize, path: PathBuf) {
+        if let Some(c) = self.chats.get(chat) {
+            c.clicks.borrow_mut().push(ChatClick::UndoFile(path));
+        }
     }
 
     /// A chat's changes reviewed or undone (its ▾ menu's rows).
@@ -974,7 +1069,16 @@ impl Agents {
             queue_box: w.queue_box,
             chips: w.chips,
             hints: w.hints,
-            usage_label: w.usage_label,
+            meters: w.meters,
+            shown_meters: Vec::new(),
+            cost: None,
+            pills: w.pills,
+            assets: Vec::new(),
+            assets_seen: 0,
+            pane: w.pane,
+            pane_hidden: false,
+            last_turn: false,
+            shown_pane: 0,
             add: w.add,
             header: w.header,
             branch_label: w.branch_label,
@@ -998,7 +1102,7 @@ impl Agents {
             mode: w.mode,
             model: w.model,
             status: w.status,
-            items: Vec::new(),
+            log: Log::default(),
             modes: None,
             config: Vec::new(),
             clicks,
@@ -1007,7 +1111,10 @@ impl Agents {
         };
         if let Err(e) = &self.agents[agent].command {
             let e = format!("{} can't start: {e}", self.agents[agent].name);
-            chat.items.push(Item::noted(note(tree, chat.doc, &e, true)));
+            chat.log.push(Entry::Note {
+                text: e,
+                error: true,
+            });
         }
         self.chats.push(chat);
         self.chats.len() - 1
@@ -1088,7 +1195,10 @@ impl Agents {
                             Err(e) => {
                                 let msg = format!("Can't start {}: {e}", self.agents[i].name);
                                 for c in self.chats.iter_mut().filter(|c| c.agent == i) {
-                                    c.items.push(Item::noted(note(tree, c.doc, &msg, true)));
+                                    c.log.push(Entry::Note {
+                                        text: msg.clone(),
+                                        error: true,
+                                    });
                                 }
                                 continue;
                             }
@@ -1104,7 +1214,7 @@ impl Agents {
                 None => continue,
             };
             for e in events {
-                out.extend(self.event(tree, a, e));
+                out.extend(self.event(a, e));
             }
         }
         // Sessions to open on a ready agent.
@@ -1132,7 +1242,7 @@ impl Agents {
                 && !c.queued.is_empty()
             {
                 let (text, att) = self.chats[i].queued.remove(0);
-                self.send_now(tree, i, text, att);
+                self.send_now(i, text, att);
             }
         }
         // Chats' clicks and typing; their tabs' titles.
@@ -1190,7 +1300,7 @@ impl Agents {
     }
 
     /// An agent's event.
-    fn event(&mut self, tree: &mut WidgetTree, a: usize, e: AcpEvent) -> Vec<Effect> {
+    fn event(&mut self, a: usize, e: AcpEvent) -> Vec<Effect> {
         let mut out = Vec::new();
         match e {
             AcpEvent::Initialized {
@@ -1239,7 +1349,7 @@ impl Agents {
             }
             AcpEvent::Update { session_id, update } => {
                 if let Some(i) = self.chat_of(a, &session_id) {
-                    self.update(tree, i, update);
+                    self.update(i, update);
                 }
             }
             AcpEvent::PromptDone {
@@ -1248,6 +1358,7 @@ impl Agents {
             } => {
                 if let Some(i) = self.chats.iter().position(|c| c.turn == Some(request)) {
                     self.chats[i].turn = None;
+                    self.chats[i].log.end_turn();
                     let why = match stop_reason.as_str() {
                         "end_turn" => None,
                         "cancelled" => Some("Stopped"),
@@ -1257,20 +1368,25 @@ impl Agents {
                         _ => None,
                     };
                     if let Some(w) = why {
-                        let c = &mut self.chats[i];
-                        c.items.push(Item::noted(note(tree, c.doc, w, false)));
+                        self.chats[i].log.push(Entry::Note {
+                            text: w.into(),
+                            error: false,
+                        });
                     }
                     // Unanswered permission requests: cancelled.
-                    let pending: Vec<Value> = self.chats[i]
-                        .items
-                        .iter()
-                        .filter_map(|it| match it {
-                            Item::Permission {
-                                id, answered: None, ..
-                            } => Some(id.clone()),
-                            _ => None,
-                        })
-                        .collect();
+                    let mut pending: Vec<Value> = Vec::new();
+                    for e in &mut self.chats[i].log.entries {
+                        if let Entry::Permission {
+                            id,
+                            answered: answered @ None,
+                            ..
+                        } = e
+                        {
+                            pending.push(id.clone());
+                            *answered = Some("Cancelled".into());
+                        }
+                    }
+                    self.chats[i].log.dirty = true;
                     if let Some(c) = self.client(a) {
                         for id in pending {
                             c.respond_permission(&id, None);
@@ -1298,21 +1414,23 @@ impl Agents {
                         // a new one.
                         if c.loading {
                             c.loading = false;
-                            c.items.push(Item::noted(note(
-                                tree,
-                                c.doc,
-                                &format!(
+                            c.log.push(Entry::Note {
+                                text: format!(
                                     "Couldn't load this session ({message}); a new one starts"
                                 ),
-                                true,
-                            )));
+                                error: true,
+                            });
                             return out;
                         }
                     }
                     if c.turn == Some(request) {
                         c.turn = None;
+                        c.log.end_turn();
                     }
-                    c.items.push(Item::noted(note(tree, c.doc, &message, true)));
+                    c.log.push(Entry::Note {
+                        text: message,
+                        error: true,
+                    });
                 }
             }
             AcpEvent::Permission {
@@ -1326,20 +1444,18 @@ impl Agents {
                         .title
                         .clone()
                         .or_else(|| {
-                            self.chats[i].items.iter().find_map(|it| match it {
-                                Item::Tool { call, .. } if call.id == tool_call.id => {
+                            self.chats[i].log.entries.iter().find_map(|it| match it {
+                                Entry::Tool { call, .. } if call.id == tool_call.id => {
                                     Some(call.title.clone())
                                 }
                                 _ => None,
                             })
                         })
                         .unwrap_or_else(|| "a tool".into());
-                    let c = &mut self.chats[i];
-                    let n = c.items.len();
-                    let card = permission_card(tree, c.doc, &title, &options, n, &c.clicks);
-                    c.items.push(Item::Permission {
-                        card,
+                    self.chats[i].log.push(Entry::Permission {
                         id,
+                        title,
+                        options,
                         answered: None,
                     });
                 }
@@ -1398,7 +1514,11 @@ impl Agents {
                     c.session = None;
                     c.opening = None;
                     c.loading = !c.record.id.is_empty();
-                    c.items.push(Item::noted(note(tree, c.doc, &msg, true)));
+                    c.log.end_turn();
+                    c.log.push(Entry::Note {
+                        text: msg.clone(),
+                        error: true,
+                    });
                 }
                 self.runtimes[a] = None;
                 self.panel_dirty = true;
@@ -1417,82 +1537,71 @@ impl Agents {
     }
 
     /// A session's update into its transcript.
-    fn update(&mut self, tree: &mut WidgetTree, i: usize, u: SessionUpdate) {
+    fn update(&mut self, i: usize, u: SessionUpdate) {
         let c = &mut self.chats[i];
         match u {
             SessionUpdate::UserChunk(t) => {
                 if c.loading && c.record.title == "New Session" {
                     c.record.title = title_of(&t);
                 }
-                match c.items.last_mut() {
-                    Some(Item::User) => {}
+                // A replayed message: its chunks are one entry.
+                match c.log.entries.last_mut() {
+                    Some(Entry::User { text, .. }) if c.loading => text.push_str(&t),
                     _ => {
-                        user_message(tree, c.doc, &t);
-                        c.items.push(Item::User);
+                        // Replayed history has no times (0: unknown).
+                        let at = if c.loading { 0 } else { log::now_ms() };
+                        c.log.end_turn();
+                        c.log.push(Entry::User {
+                            text: t,
+                            at,
+                            done: c.loading.then_some(0),
+                        });
                     }
                 }
             }
-            SessionUpdate::AgentChunk(t) => match c.items.last_mut() {
-                Some(Item::Agent { widget, text }) => {
-                    text.push_str(&t);
-                    if let Some(d) = tree.get_mut::<DocPopup>(*widget) {
-                        d.set_markdown(text, None);
-                    }
-                    tree.set_needs_layout();
-                }
-                _ => {
-                    let widget = tree.add_child(c.doc, DocPopup::embedded(&t, None));
-                    c.items.push(Item::Agent { widget, text: t });
-                }
-            },
-            SessionUpdate::ThoughtChunk(t) => match c.items.last_mut() {
-                Some(Item::Thought { widget, text }) => {
-                    text.push_str(&t);
-                    if let Some(l) = tree.get_mut::<DocPopup>(*widget) {
-                        l.set_markdown(&thought_markdown(text), None);
-                    }
-                    tree.set_needs_layout();
-                }
-                _ => {
-                    let widget =
-                        tree.add_child(c.doc, DocPopup::embedded(&thought_markdown(&t), None));
-                    c.items.push(Item::Thought { widget, text: t });
-                }
-            },
+            SessionUpdate::AgentChunk(t) => c.log.stream(true, &t),
+            SessionUpdate::ThoughtChunk(t) => c.log.stream(false, &t),
             SessionUpdate::ToolCall(call) => {
-                let n = c.items.len();
-                let card = tool_card(tree, c.doc, &call, n, &c.clicks);
                 note_changes(c, &call);
-                c.items.push(Item::Tool { card, call });
+                let done =
+                    (call.status == "completed" || call.status == "failed").then(log::now_ms);
+                c.log.push(Entry::Tool {
+                    call,
+                    at: log::now_ms(),
+                    done,
+                });
             }
             SessionUpdate::ToolCallUpdate(p) => {
-                let at = c
-                    .items
-                    .iter()
-                    .position(|it| matches!(it, Item::Tool { call, .. } if call.id == p.id));
-                if let Some(k) = at
-                    && let Item::Tool { card, call } = &mut c.items[k]
-                {
-                    call.apply(&p);
-                    let new = tool_card(tree, c.doc, call, k, &c.clicks);
-                    replace_child(tree, c.doc, *card, new);
-                    *card = new;
-                    let call = call.clone();
+                let mut finished = None;
+                for e in c.log.entries.iter_mut().rev() {
+                    if let Entry::Tool { call, done, .. } = e
+                        && call.id == p.id
+                    {
+                        call.apply(&p);
+                        if done.is_none() && (call.status == "completed" || call.status == "failed")
+                        {
+                            *done = Some(log::now_ms());
+                        }
+                        finished = Some(call.clone());
+                        break;
+                    }
+                }
+                if let Some(call) = finished {
                     note_changes(c, &call);
+                    c.log.dirty = true;
                 }
             }
             SessionUpdate::Plan(entries) => {
-                let at = c.items.iter().position(|it| matches!(it, Item::Plan(_)));
-                let new = plan_card(tree, c.doc, &entries);
-                match at {
-                    Some(k) => {
-                        if let Item::Plan(old) = &mut c.items[k] {
-                            replace_child(tree, c.doc, *old, new);
-                            *old = new;
-                        }
-                    }
-                    None => c.items.push(Item::Plan(new)),
+                match c
+                    .log
+                    .entries
+                    .iter_mut()
+                    .find(|e| matches!(e, Entry::Plan(_)))
+                {
+                    Some(plan) => *plan = Entry::Plan(entries),
+                    None => c.log.push(Entry::Plan(entries)),
                 }
+                c.log.dirty = true;
             }
             SessionUpdate::ModeChanged(m) => {
                 if let Some(modes) = &mut c.modes {
@@ -1510,7 +1619,23 @@ impl Agents {
                 }
                 self.panel_dirty = true;
             }
-            SessionUpdate::Usage { used, size } => c.usage = Some((used, size)),
+            SessionUpdate::Usage {
+                used,
+                size,
+                cost,
+                meta,
+            } => {
+                c.usage = Some((used, size));
+                if cost.is_some() {
+                    c.cost = cost;
+                }
+                let a = c.agent;
+                if let Some(read) = self.agents[a].limits
+                    && let Some(l) = read(&meta)
+                {
+                    self.limits[a] = Some(l);
+                }
+            }
             SessionUpdate::Commands(list) => c.commands = list,
             SessionUpdate::Title(None) | SessionUpdate::Other(_) => {}
         }
@@ -1518,7 +1643,7 @@ impl Agents {
 
     /// Send `text` with its attachments in chat `i` now (the session is
     /// ready and free).
-    fn send_now(&mut self, tree: &mut WidgetTree, i: usize, text: String, att: Vec<Attachment>) {
+    fn send_now(&mut self, i: usize, text: String, att: Vec<Attachment>) {
         let embedded = self.runtimes[self.chats[i].agent]
             .as_ref()
             .is_some_and(|r| r.embedded_context);
@@ -1532,8 +1657,11 @@ impl Agents {
             let names: Vec<String> = att.iter().map(|a| format!("`{}`", a.label())).collect();
             shown.push_str(&format!("\n\n📎 {}", names.join(", ")));
         }
-        user_message(tree, c.doc, &shown);
-        c.items.push(Item::User);
+        c.log.push(Entry::User {
+            text: shown,
+            at: log::now_ms(),
+            done: None,
+        });
         let Some(session) = c.session.clone() else {
             return;
         };
@@ -1588,7 +1716,7 @@ impl Agents {
                     let att = std::mem::take(&mut self.chats[i].attachments);
                     let c = &mut self.chats[i];
                     if c.session.is_some() && c.turn.is_none() && c.queued.is_empty() {
-                        self.send_now(tree, i, text, att);
+                        self.send_now(i, text, att);
                     } else {
                         c.queued.push((text, att));
                     }
@@ -1625,6 +1753,85 @@ impl Agents {
                         .collect();
                     out.push(Effect::ReviewAll(all));
                 }
+                ChatClick::Assets(refs) => {
+                    let c = &self.chats[i];
+                    let items = panes::asset_items(&c.assets, refs, &self.root);
+                    let f = tree.frame(c.pills);
+                    out.push(Effect::AssetsMenu {
+                        chat: i,
+                        at: (f.x, f.y - 4.0 - 28.0 * (items.len() as f32 + 1.0).min(8.0)),
+                        items,
+                    });
+                }
+                ChatClick::RollbackAll => {
+                    let n = self.chats[i].changes.len();
+                    if n > 0 {
+                        out.push(Effect::ConfirmRollback {
+                            chat: i,
+                            path: None,
+                            files: n,
+                        });
+                    }
+                }
+                ChatClick::TogglePane => {
+                    let c = &mut self.chats[i];
+                    c.pane_hidden = oxide_ui::kit::widgets::is_pane_visible(tree, c.pane.split);
+                    let show = !c.pane_hidden;
+                    panes::show_pane(tree, &c.pane, show);
+                }
+                ChatClick::ChangesMode(last) => {
+                    let c = &mut self.chats[i];
+                    c.last_turn = last;
+                    c.shown_pane = 0;
+                }
+                ChatClick::ReviewFile(k) => {
+                    let c = &self.chats[i];
+                    if let Some((path, steps)) =
+                        panes::listed(&c.changes, c.last_turn).into_iter().nth(k)
+                    {
+                        out.push(Effect::Review { path, steps });
+                    }
+                }
+                ChatClick::FileMenu(at) => {
+                    let c = &self.chats[i];
+                    let node = tree
+                        .get_mut_quiet::<TreeView>(c.pane.list)
+                        .map(|v| v.selected_node())
+                        .filter(|&n| n > 0);
+                    if let Some(n) = node
+                        && let Some((path, _)) = panes::listed(&c.changes, c.last_turn)
+                            .into_iter()
+                            .nth(n as usize - 1)
+                    {
+                        out.push(Effect::ChangeMenu { chat: i, path, at });
+                    }
+                }
+                ChatClick::ReviewPath(path) => {
+                    if let Some(ch) = self.chats[i].changes.iter().find(|ch| ch.path == path) {
+                        out.push(Effect::Review {
+                            path,
+                            steps: ch.steps.clone(),
+                        });
+                    }
+                }
+                ChatClick::UndoFile(path) => {
+                    let c = &mut self.chats[i];
+                    if let Some(k) = c.changes.iter().position(|ch| ch.path == path) {
+                        let ch = c.changes.remove(k);
+                        c.changes_text = changes_text(&c.changes);
+                        out.push(Effect::Undo {
+                            path: ch.path,
+                            steps: ch.steps,
+                        });
+                    }
+                }
+                ChatClick::Fold(key) => {
+                    let log = &mut self.chats[i].log;
+                    if !log.open.remove(&key) {
+                        log.open.insert(key);
+                    }
+                    log.dirty = true;
+                }
                 ChatClick::ChangesMenu => {
                     let f = tree.frame(self.chats[i].changes_menu);
                     out.push(Effect::ChangesMenu {
@@ -1648,22 +1855,30 @@ impl Agents {
                     }
                 }
                 ChatClick::Permission(k, option, name) => {
-                    if let Some(Item::Permission { card, id, answered }) =
-                        self.chats[i].items.get_mut(k)
+                    if let Some(Entry::Permission {
+                        id,
+                        options,
+                        answered,
+                        ..
+                    }) = self.chats[i].log.entries.get_mut(k)
                         && answered.is_none()
                     {
                         if let Some(c) = self.runtimes[a].as_ref().map(|r| &r.client) {
                             c.respond_permission(id, Some(&option));
                         }
-                        *answered = Some(option.clone());
-                        let card = *card;
-                        let doc = self.chats[i].doc;
-                        let new = note(tree, doc, &format!("Answered: {name}"), false);
-                        replace_child(tree, doc, card, new);
-                        if let Some(Item::Permission { card, .. }) = self.chats[i].items.get_mut(k)
-                        {
-                            *card = new;
-                        }
+                        // "Allowed: git push", as OpenIDEA keeps it.
+                        let kind = options
+                            .iter()
+                            .find(|o| o.id == option)
+                            .map_or("", |o| o.kind.as_str());
+                        *answered = Some(if kind.starts_with("reject") {
+                            "Rejected".into()
+                        } else if kind.starts_with("allow") {
+                            "Allowed".into()
+                        } else {
+                            name
+                        });
+                        self.chats[i].log.dirty = true;
                     }
                 }
                 // From the diff the agent reported (it may have written the
@@ -1677,8 +1892,11 @@ impl Agents {
                 // That edit no longer among the session's changes.
                 ChatClick::Undo(path, step) => {
                     let c = &mut self.chats[i];
-                    if let Some(ch) = c.changes.iter_mut().find(|ch| ch.path == path) {
-                        ch.steps.retain(|s| *s != step);
+                    if let Some(ch) = c.changes.iter_mut().find(|ch| ch.path == path)
+                        && let Some(k) = ch.steps.iter().position(|s| *s == step)
+                    {
+                        ch.steps.remove(k);
+                        ch.turns.remove(k);
                     }
                     c.changes.retain(|ch| !ch.steps.is_empty());
                     c.changes_text = changes_text(&c.changes);
@@ -1719,7 +1937,13 @@ impl Agents {
 
     /// A chat's pickers, button and status kept current.
     fn sync_chat(&mut self, tree: &mut WidgetTree, i: usize) {
+        {
+            let c = &mut self.chats[i];
+            let busy = c.turn.is_some();
+            c.log.sync(tree, c.doc, &c.clicks, busy, &self.root);
+        }
         self.sync_extras(tree, i);
+        self.sync_around(tree, i);
         let c = &mut self.chats[i];
         let (modes, mode) = match &c.modes {
             Some(m) => (
@@ -1762,12 +1986,16 @@ impl Agents {
         }
         let working = c.turn.is_some();
         let status = if c.opening.is_some()
-            || (c.session.is_none() && c.items.iter().all(|i| !matches!(i, Item::Note)))
+            || (c.session.is_none()
+                && !c
+                    .log
+                    .entries
+                    .iter()
+                    .any(|e| matches!(e, Entry::Note { .. })))
         {
             "Starting…"
-        } else if working {
-            "Working…"
         } else {
+            // While working, the log's last line says what's going on.
             ""
         };
         if let Some(l) = tree.get_mut_quiet::<Label>(c.status)
@@ -1788,7 +2016,7 @@ impl Agents {
         }
         // Empty: the composer centred, Air's new session; else the header
         // over the transcript and the composer at the bottom.
-        let empty = c.items.is_empty() && c.queued.is_empty() && !c.loading;
+        let empty = c.log.is_empty() && c.queued.is_empty() && !c.loading;
         let focused = tree.focused() == Some(c.composer);
         if c.shown_layout != Some((empty, focused)) {
             if c.shown_layout.is_none_or(|(e, _)| e != empty) {
@@ -1951,19 +2179,58 @@ impl Agents {
             c.shown_extra.3 = c.changes_text.clone();
             tree.set_needs_layout();
         }
-        let usage = match c.usage {
-            Some((used, size)) if size > 0 => {
-                format!("{}% of context", (used * 100 / size).min(100))
+    }
+
+    /// The meters, the pills and the Changes sidebar kept current (D-264).
+    fn sync_around(&mut self, tree: &mut WidgetTree, i: usize) {
+        let limits = self.limits[self.chats[i].agent].clone();
+        let root = self.root.clone();
+        let c = &mut self.chats[i];
+        let m = panes::meters(c.usage, limits.as_ref(), c.cost.as_ref(), c.log.work_ms());
+        let shown: Vec<String> = m
+            .iter()
+            .map(|x| format!("{}{}{:?}", x.0, x.2, x.1))
+            .collect();
+        if shown != c.shown_meters {
+            for w in tree.children(c.meters).to_vec() {
+                tree.remove(w);
             }
-            _ => String::new(),
-        };
-        if let Some(l) = tree.get_mut_quiet::<Label>(c.usage_label)
-            && l.text() != usage
-        {
-            l.set_text(usage);
-            let f = tree.frame(c.usage_label);
-            tree.invalidate(f);
+            for (label, fraction, value, what) in &m {
+                tree.add_child(c.meters, panes::Meter::new(label, *fraction, value, what));
+            }
+            c.shown_meters = shown;
             tree.set_needs_layout();
+        }
+        if c.assets_seen != c.log.version {
+            c.assets_seen = c.log.version;
+            let assets = log::assets(&c.log.entries, &root);
+            if assets != c.assets {
+                c.assets = assets;
+                panes::sync_pills(tree, c.pills, &c.assets, &c.clicks);
+            }
+        }
+        // The sidebar: shown once there are changes, unless you hid it.
+        let files = panes::listed(&c.changes, c.last_turn);
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        std::hash::Hash::hash(&(c.last_turn, c.changes.len(), &c.changes_text), &mut h);
+        for (p, steps) in &files {
+            std::hash::Hash::hash(&(p, steps.len()), &mut h);
+        }
+        let sig = std::hash::Hasher::finish(&h) | 1;
+        if sig != c.shown_pane {
+            c.shown_pane = sig;
+            panes::sync_changes(
+                tree,
+                &c.pane,
+                &files,
+                c.changes.len(),
+                c.last_turn,
+                &root,
+                &c.clicks,
+            );
+            if !c.pane_hidden {
+                panes::show_pane(tree, &c.pane, !c.changes.is_empty());
+            }
         }
     }
 
@@ -2095,12 +2362,22 @@ fn note_changes(c: &mut Chat, call: &ToolCall) {
 /// An edit among the chat's changes (not twice: an update repeating its
 /// call, or a write the agent also reports as a diff).
 fn add_step(c: &mut Chat, path: &Path, step: Step) {
+    let turn = c
+        .log
+        .entries
+        .iter()
+        .filter(|e| matches!(e, Entry::User { .. }))
+        .count();
     match c.changes.iter_mut().find(|ch| ch.path == path) {
         Some(ch) if ch.steps.last().is_some_and(|s| s.1 == step.1) => return,
-        Some(ch) => ch.steps.push(step),
+        Some(ch) => {
+            ch.steps.push(step);
+            ch.turns.push(turn);
+        }
         None => c.changes.push(Change {
             path: path.to_path_buf(),
             steps: vec![step],
+            turns: vec![turn],
         }),
     }
     c.changes_text = changes_text(&c.changes);
@@ -2185,15 +2462,6 @@ fn row_style(gap: f32) -> Style {
     }
 }
 
-fn thought_markdown(t: &str) -> String {
-    let t = t.trim();
-    if t.is_empty() {
-        String::new()
-    } else {
-        format!("*Thinking:* {t}")
-    }
-}
-
 fn fill(dir: FlexDirection) -> Style {
     Style {
         flex_direction: dir,
@@ -2260,7 +2528,9 @@ struct ChatWidgets {
     queue_box: WidgetId,
     chips: WidgetId,
     hints: WidgetId,
-    usage_label: WidgetId,
+    meters: WidgetId,
+    pills: WidgetId,
+    pane: panes::ChangesPane,
     add: WidgetId,
     header: WidgetId,
     branch_label: WidgetId,
@@ -2287,12 +2557,14 @@ fn chat_widgets(
     project: &str,
     agent: &AgentContribution,
 ) -> ChatWidgets {
-    let container = tree.add(Panel::new(fill(FlexDirection::Column)).background(theme::BG));
+    // The conversation, beside the Changes sidebar (D-264).
+    let container = tree.add(Panel::new(fill(FlexDirection::Row)).background(theme::BG));
+    let conv = tree.add(Panel::new(fill(FlexDirection::Column)).background(theme::BG));
     let pad = |v: f32| LengthPercentage::length(v);
     let side = |v: f32| LengthPercentageAuto::length(v);
     // The header.
     let header = tree.add_child(
-        container,
+        conv,
         Panel::new(Style {
             flex_shrink: 0.0,
             size: oxide_ui::kit::taffy::Size {
@@ -2323,7 +2595,7 @@ fn chat_widgets(
         FlatButton::new(
             Some(oxide_ui::icons::vcs_diff().clone()),
             vec![("Review Code".into(), theme::UI_TEXT)],
-            move || rc.borrow_mut().push(ChatClick::ReviewAll),
+            move || rc.borrow_mut().push(ChatClick::TogglePane),
         ),
     );
     let mc = clicks.clone();
@@ -2339,7 +2611,7 @@ fn chat_widgets(
     tree.set_hidden(review, true);
     tree.set_hidden(changes_menu, true);
     // The transcript.
-    let scroll = tree.add_child(container, ScrollView::new().follows_end());
+    let scroll = tree.add_child(conv, ScrollView::new().follows_end());
     let doc_style = Style {
         flex_direction: FlexDirection::Column,
         padding: oxide_ui::kit::taffy::Rect {
@@ -2358,11 +2630,29 @@ fn chat_widgets(
         },
         ..Default::default()
     };
+    // A column at most 900 px wide, centred (OpenIDEA's).
+    let doc_style = Style {
+        max_size: oxide_ui::kit::taffy::Size {
+            width: LengthPercentageAuto::length(960.0),
+            height: LengthPercentageAuto::auto(),
+        },
+        margin: oxide_ui::kit::taffy::Rect {
+            left: LengthPercentageAuto::auto(),
+            right: LengthPercentageAuto::auto(),
+            top: LengthPercentageAuto::length(0.0),
+            bottom: LengthPercentageAuto::length(0.0),
+        },
+        gap: oxide_ui::kit::taffy::Size {
+            width: pad(0.0),
+            height: pad(16.0),
+        },
+        ..doc_style
+    };
     let doc = tree.add_child(scroll, Panel::new(doc_style));
     let _ = scroll_view;
     let space = |tree: &mut WidgetTree| {
         tree.add_child(
-            container,
+            conv,
             Panel::new(Style {
                 flex_grow: 1.0,
                 ..Default::default()
@@ -2372,7 +2662,7 @@ fn chat_widgets(
     let top_space = space(tree);
     // The dock: the project (empty), the queue, the composer, its pickers.
     let dock = tree.add_child(
-        container,
+        conv,
         Panel::new(Style {
             flex_direction: FlexDirection::Column,
             flex_shrink: 0.0,
@@ -2417,6 +2707,9 @@ fn chat_widgets(
         }),
     );
     tree.set_hidden(queue_box, true);
+    // References and artifacts (D-264).
+    let pills = tree.add_child(dock, Panel::new(row_style(6.0)));
+    tree.set_hidden(pills, true);
     let composer_box = tree.add_child(
         dock,
         Panel::new(Style {
@@ -2515,6 +2808,8 @@ fn chat_widgets(
                 top: side(0.0),
                 bottom: side(0.0),
             },
+            // Meters that don't fit go to a line of their own.
+            flex_wrap: oxide_ui::kit::taffy::FlexWrap::Wrap,
             ..row_style(2.0)
         }),
     );
@@ -2553,8 +2848,17 @@ fn chat_widgets(
     );
     tree.set_hidden(mode, true);
     tree.add_child(below, Panel::new(spacer()));
-    let usage_label = tree.add_child(below, Label::new("").color(theme::TEXT_MUTED).size(12.0));
+    // The meters (D-264): context, limits, cost, time worked; wrapping
+    // under the pickers when the chat is narrow.
+    let meters = tree.add_child(
+        below,
+        Panel::new(Style {
+            flex_wrap: oxide_ui::kit::taffy::FlexWrap::Wrap,
+            ..row_style(10.0)
+        }),
+    );
     let bottom_space = space(tree);
+    let pane = panes::changes_pane(tree, container, conv, clicks);
     ChatWidgets {
         container,
         doc,
@@ -2567,7 +2871,9 @@ fn chat_widgets(
         queue_box,
         chips,
         hints,
-        usage_label,
+        meters,
+        pills,
+        pane,
         add,
         header,
         branch_label,
@@ -2751,13 +3057,6 @@ fn card_on(tree: &mut WidgetTree, parent: WidgetId, edge: Color, fill: Option<Co
     )
 }
 
-/// The user's message: Markdown on a tinted card.
-fn user_message(tree: &mut WidgetTree, doc: WidgetId, text: &str) -> WidgetId {
-    let c = card_on(tree, doc, Color::hex(0x2b2d30), Some(Color::hex(0x2b2d30)));
-    tree.add_child(c, DocPopup::embedded(text, None));
-    c
-}
-
 /// A line of the agent's own (stopped, failed…), red if an error.
 fn note(tree: &mut WidgetTree, doc: WidgetId, text: &str, error: bool) -> WidgetId {
     let color = if error {
@@ -2807,87 +3106,6 @@ fn status_icon(status: &str) -> &'static Icon {
         "failed" => oxide_ui::icons::test_error(),
         _ => oxide_ui::icons::test_not_run(),
     }
-}
-
-/// A tool call: its status and title (and kind); then its diffs, each
-/// compact with Review and Undo, or its text output (a few lines).
-fn tool_card(
-    tree: &mut WidgetTree,
-    doc: WidgetId,
-    call: &ToolCall,
-    item: usize,
-    clicks: &Rc<RefCell<Vec<ChatClick>>>,
-) -> WidgetId {
-    let _ = item;
-    let c = card(tree, doc, theme::SHELL);
-    let kind = match call.kind.as_str() {
-        "other" | "" => None,
-        k => Some(k),
-    };
-    icon_row(tree, c, status_icon(&call.status), &call.title, kind);
-    for content in &call.content {
-        match content {
-            ToolContent::Diff { path, old, new } => {
-                tree.add_child(c, DiffView::new(path, old.as_deref().unwrap_or(""), new));
-                // Review and Undo once the edit is made.
-                if call.status != "completed" {
-                    continue;
-                }
-                let row = tree.add_child(
-                    c,
-                    Panel::new(Style {
-                        flex_direction: FlexDirection::Row,
-                        gap: oxide_ui::kit::taffy::Size {
-                            width: LengthPercentage::length(6.0),
-                            height: LengthPercentage::length(0.0),
-                        },
-                        ..Default::default()
-                    }),
-                );
-                let (r, u) = (clicks.clone(), clicks.clone());
-                let (pr, pu) = (path.clone(), path.clone());
-                let step: Step = (old.clone(), new.clone());
-                let (sr, su) = (step.clone(), step);
-                tree.add_child(
-                    row,
-                    Button::new("Review").on_click(move |_| {
-                        r.borrow_mut()
-                            .push(ChatClick::Review(pr.clone(), sr.clone()))
-                    }),
-                );
-                tree.add_child(
-                    row,
-                    Button::new("Undo").on_click(move |_| {
-                        u.borrow_mut().push(ChatClick::Undo(pu.clone(), su.clone()))
-                    }),
-                );
-            }
-            ToolContent::Text(t) if !t.trim().is_empty() => {
-                // Its first lines: as they come if already Markdown with
-                // a code block, else as code.
-                // Line numbers come with a tab or "→" after them, which
-                // the code font doesn't draw.
-                let t = t.replace(['\t', '\u{2192}'], "  ");
-                let lines: Vec<&str> = t.lines().take(12).collect();
-                let more = t.lines().count() > 12;
-                let mut md = if t.trim_start().starts_with("```") {
-                    let mut m = lines.join("\n");
-                    if more {
-                        m.push_str("\n```");
-                    }
-                    m
-                } else {
-                    format!("```\n{}\n```", lines.join("\n"))
-                };
-                if more {
-                    md.push_str("\n\n…");
-                }
-                tree.add_child(c, DocPopup::embedded(&md, None));
-            }
-            _ => {}
-        }
-    }
-    c
 }
 
 /// A permission request: what for, and a button per option.
@@ -2941,18 +3159,6 @@ fn plan_card(tree: &mut WidgetTree, doc: WidgetId, entries: &[PlanEntry]) -> Wid
         icon_row(tree, c, status_icon(&e.status), &e.content, None);
     }
     c
-}
-
-/// Put `new` (just added at the end of `parent`) where `old` is, and
-/// remove `old`.
-fn replace_child(tree: &mut WidgetTree, parent: WidgetId, old: WidgetId, new: WidgetId) {
-    let Some(at) = tree.children(parent).iter().position(|&c| c == old) else {
-        return;
-    };
-    tree.detach(new);
-    tree.insert_at(parent, at, new);
-    tree.remove(old);
-    tree.set_needs_layout();
 }
 
 /// A compact diff: the file's name, then its changed lines (removed in
@@ -3208,6 +3414,7 @@ done"#,
                 env: Vec::new(),
             }),
             default_enabled: true,
+            limits: None,
         };
         let mut tree = WidgetTree::new();
         let mut agents = Agents::new(dir.clone(), vec![agent], None);
@@ -3268,6 +3475,18 @@ done"#,
         assert_eq!(c.changes.len(), 1);
         assert_eq!(c.changes_text, "1 file changed  +2 −1");
         assert!(!tree.is_hidden(c.review), "Review Code in the header");
+        // The Changes sidebar shows with the file (D-264); the log holds
+        // both messages, each sent when its turn came.
+        let split = c.pane.split;
+        assert!(oxide_ui::kit::widgets::is_pane_visible(&mut tree, split));
+        let c = &agents.chats[0];
+        let users = c
+            .log
+            .entries
+            .iter()
+            .filter(|e| matches!(e, Entry::User { done: Some(_), .. }))
+            .count();
+        assert_eq!(users, 2, "both turns ended");
         // Slash hints for what's typed.
         set_composer(&mut tree, agents.chats[0].composer, "/re");
         agents.poll(&mut tree, Some(wake.clone()));
@@ -3309,6 +3528,7 @@ done"#,
             icon: None,
             command: custom_command(""),
             default_enabled: on,
+            limits: None,
         };
         let mut a = Agents::new(
             "/p".into(),

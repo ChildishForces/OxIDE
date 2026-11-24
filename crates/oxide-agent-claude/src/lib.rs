@@ -11,7 +11,8 @@
 use std::path::PathBuf;
 
 use oxide_acp::AgentCommand;
-use oxide_workbench::agents::{self, AgentContribution};
+use oxide_workbench::agents::{self, AgentContribution, Limit};
+use serde_json::Value;
 
 /// The adapter's npm package.
 pub const ADAPTER: &str = "@agentclientprotocol/claude-agent-acp";
@@ -24,7 +25,48 @@ pub fn agent() -> AgentContribution {
         icon: oxide_render::Icon::from_svg(include_bytes!("../icons/agent.svg")),
         command: command(&agents::program_dirs()),
         default_enabled: true,
+        limits: Some(limits),
     }
+}
+
+/// The account's limits (D-264): the adapter passes on each of Claude
+/// Code's `rate_limit_event`s in a `usage_update`'s
+/// `_meta["_claude/rateLimit"]`: `unifiedWindows` (each window's
+/// `utilization`, 0 to 1, and `resetsAt`, seconds since the epoch) or, from
+/// older versions, one window (`rateLimitType`, `utilization`, `resetsAt`).
+/// The 5-hour window first, then the weekly ones.
+pub fn limits(meta: &Value) -> Option<Vec<Limit>> {
+    let info = meta.get("_claude/rateLimit")?;
+    let mut windows: Vec<(String, &Value)> = match info["unifiedWindows"].as_object() {
+        Some(w) => w.iter().map(|(k, v)| (k.clone(), v)).collect(),
+        None => vec![(info["rateLimitType"].as_str()?.to_string(), info)],
+    };
+    let rank = |k: &str| match k {
+        "five_hour" => 0,
+        "seven_day" => 1,
+        _ => 2,
+    };
+    windows.sort_by_key(|(k, _)| rank(k));
+    let out: Vec<Limit> = windows
+        .into_iter()
+        .filter_map(|(k, w)| {
+            let used = w["utilization"].as_f64()?;
+            let (short, name) = match k.as_str() {
+                "five_hour" => ("5h".to_string(), "5-hour limit".to_string()),
+                "seven_day" => ("7d".into(), "Weekly limit".into()),
+                "seven_day_opus" => ("7d Opus".into(), "Weekly Opus limit".into()),
+                "seven_day_sonnet" => ("7d Sonnet".into(), "Weekly Sonnet limit".into()),
+                other => (other.replace('_', " "), other.replace('_', " ")),
+            };
+            Some(Limit {
+                short,
+                name,
+                used: (used * 100.0).clamp(0.0, 100.0) as f32,
+                resets: w["resetsAt"].as_f64().map(|s| s as u64),
+            })
+        })
+        .collect();
+    (!out.is_empty()).then_some(out)
 }
 
 /// How to start the adapter from what's in `dirs`.
@@ -35,6 +77,29 @@ pub fn command(dirs: &[PathBuf]) -> Result<AgentCommand, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Limits from the adapter's `_meta` (both shapes), the 5-hour first.
+    #[test]
+    fn reads_the_accounts_limits() {
+        let meta: Value = serde_json::from_str(
+            r#"{"_claude/rateLimit":{"status":"allowed","resetsAt":1795496400,
+            "rateLimitType":"five_hour","unifiedWindows":{
+              "seven_day":{"utilization":0.12,"resetsAt":1796083200},
+              "five_hour":{"utilization":0.46,"resetsAt":1795496400}}}}"#,
+        )
+        .unwrap();
+        let l = limits(&meta).unwrap();
+        assert_eq!(l[0].short, "5h");
+        assert!((l[0].used - 46.0).abs() < 0.01);
+        assert_eq!(l[0].resets, Some(1_795_496_400));
+        assert_eq!(l[1].name, "Weekly limit");
+        let old: Value = serde_json::from_str(
+            r#"{"_claude/rateLimit":{"rateLimitType":"seven_day","utilization":0.5}}"#,
+        )
+        .unwrap();
+        assert_eq!(limits(&old).unwrap()[0].short, "7d");
+        assert_eq!(limits(&serde_json::json!({"_claude/model":"x"})), None);
+    }
 
     /// An installed adapter first, else `npx` running it, else why not;
     /// the folder found goes on its `PATH`.

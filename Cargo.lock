@@ -3993,6 +3993,7 @@ dependencies = [
  "oxide-acp",
  "oxide-render",
  "oxide-workbench",
+ "serde_json",
 ]
 
 [[package]]

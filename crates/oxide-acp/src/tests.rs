@@ -116,6 +116,23 @@ fn decodes_session_updates() {
         u(r#"{"sessionUpdate":"session_info_update","title":"Fix it"}"#),
         SessionUpdate::Title(Some("Fix it".into()))
     );
+    // Usage with its cost and an agent's own `_meta`, kept whole.
+    let SessionUpdate::Usage {
+        used,
+        size,
+        cost,
+        meta,
+    } = u(
+        r#"{"sessionUpdate":"usage_update","used":24200,"size":1000000,
+        "cost":{"amount":0.42,"currency":"USD"},
+        "_meta":{"x/limits":{"five_hour":{"utilization":0.46}}}}"#,
+    )
+    else {
+        panic!("usage");
+    };
+    assert_eq!((used, size), (24_200, 1_000_000));
+    assert_eq!(cost, Some((0.42, "USD".into())));
+    assert_eq!(meta["x/limits"]["five_hour"]["utilization"], 0.46);
     assert_eq!(
         u(r#"{"sessionUpdate":"something_new"}"#),
         SessionUpdate::Other("something_new".into())

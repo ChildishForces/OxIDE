@@ -181,10 +181,14 @@ pub enum SessionUpdate {
     ConfigChanged(Vec<ConfigOption>),
     /// The session's title (`None`: cleared).
     Title(Option<String>),
-    /// Context used and its size, in tokens.
+    /// Context used and its size, in tokens; what the session has cost
+    /// (amount, currency) if it says; and its `_meta` (agents' own
+    /// extras, such as account limits, read by their contribution).
     Usage {
         used: u64,
         size: u64,
+        cost: Option<(f64, String)>,
+        meta: Value,
     },
     /// Slash commands: (name, description).
     Commands(Vec<(String, String)>),
@@ -418,6 +422,13 @@ pub fn session_update(u: &Value) -> SessionUpdate {
         "usage_update" => SessionUpdate::Usage {
             used: u["used"].as_u64().unwrap_or(0),
             size: u["size"].as_u64().unwrap_or(0),
+            cost: u["cost"]["amount"].as_f64().map(|a| {
+                (
+                    a,
+                    u["cost"]["currency"].as_str().unwrap_or("USD").to_string(),
+                )
+            }),
+            meta: u.get("_meta").cloned().unwrap_or(Value::Null),
         },
         "available_commands_update" => SessionUpdate::Commands(
             u["availableCommands"]

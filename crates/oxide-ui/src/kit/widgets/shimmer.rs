@@ -1,0 +1,252 @@
+//! Shimmering text (D-264): text whose glow sweeps across it while
+//! something is under way ("Thinking", a running command), as OpenIDEA's
+//! `.shimmer` does: a band brighter than the text, peaking in its middle,
+//! crossing left to right every 2 s and starting again.
+//!
+//! The band is drawn as narrow clipped strips of the line in colours
+//! between the base and the glow, so no new primitive is needed.
+//! [`ShimmerText`] paints it for any widget (a summary row shimmers part of
+//! its text); [`Shimmer`] is a label of it. Either redraws on a timer only
+//! while active, about 30 times a second, and only its own bounds.
+
+use std::time::{Duration, Instant};
+
+use oxide_render::{Color, Rect, ShapedLine, TextStyle};
+use taffy::Style;
+
+use super::basic::ui_style;
+use crate::kit::{AccessCx, DrawCx, MeasureCx, Widget};
+use crate::theme;
+
+/// One sweep, start to end (OpenIDEA's 2 s).
+pub const PERIOD: f32 = 2.0;
+/// Strips the band is drawn in, each side of its centre.
+const STRIPS: usize = 6;
+/// Between frames while it shimmers.
+pub const FRAME: Duration = Duration::from_millis(33);
+/// The base colour and the glow (OpenIDEA's `--fg-muted` and `--fg`).
+pub const BASE: Color = Color::hex(0x8c8f95);
+pub const GLOW: Color = Color::hex(0xd1d3d9);
+
+/// The band's half width for a line `w` wide: OpenIDEA's gradient is three
+/// times the text with a band a fifth of it, so 0.3 of the text each side
+/// (kept between 16 and 60 px).
+pub fn half_width(w: f32) -> f32 {
+    (0.3 * w).clamp(16.0, 60.0)
+}
+
+/// Where the band's centre is at `t` seconds, across a line `w` wide: it
+/// enters from the left and leaves at the right, then starts again.
+pub fn band_center(t: f32, w: f32) -> f32 {
+    let half = half_width(w);
+    let p = (t / PERIOD).fract();
+    -half + p * (w + 2.0 * half)
+}
+
+fn mix(a: Color, b: Color, k: f32) -> Color {
+    Color::rgba(
+        a.r + (b.r - a.r) * k,
+        a.g + (b.g - a.g) * k,
+        a.b + (b.b - a.b) * k,
+        a.a + (b.a - a.a) * k,
+    )
+}
+
+/// Strip `j`'s brightness (0 at the band's edge, `STRIPS - 1` at its
+/// centre), eased so the band has soft edges.
+fn level(j: usize) -> f32 {
+    let k = (j as f32 + 0.5) / STRIPS as f32;
+    k * k * (3.0 - 2.0 * k)
+}
+
+/// A line of text that can shimmer, shaped once per scale.
+pub struct ShimmerText {
+    text: String,
+    color: Color,
+    glow: Color,
+    style: TextStyle,
+    /// The base line, then one a brightness level, for a scale.
+    shaped: Option<(f32, ShapedLine, Vec<ShapedLine>)>,
+}
+
+impl ShimmerText {
+    pub fn new(text: impl Into<String>, color: Color, glow: Color, style: TextStyle) -> Self {
+        Self {
+            text: text.into(),
+            color,
+            glow,
+            style,
+            shaped: None,
+        }
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Returns whether it changed (re-measure and repaint then).
+    pub fn set_text(&mut self, text: impl Into<String>) -> bool {
+        let text = text.into();
+        if text == self.text {
+            return false;
+        }
+        self.text = text;
+        self.shaped = None;
+        true
+    }
+
+    fn shape(&mut self, text: &mut oxide_render::TextSystem, s: f32) {
+        if self.shaped.as_ref().is_none_or(|(sc, ..)| *sc != s) {
+            let base = text.shape_line(&self.text, &[], self.color, &self.style, s);
+            let levels = (0..STRIPS)
+                .map(|j| {
+                    let color = mix(self.color, self.glow, level(j));
+                    text.shape_line(&self.text, &[], color, &self.style, s)
+                })
+                .collect();
+            self.shaped = Some((s, base, levels));
+        }
+    }
+
+    /// Its size (logical px).
+    pub fn size(&mut self, text: &mut oxide_render::TextSystem, s: f32) -> (f32, f32) {
+        self.shape(text, s);
+        let line = &self.shaped.as_ref().unwrap().1;
+        (line.width / s, line.height / s)
+    }
+
+    /// Paint it with its top-left at `at`; shimmering if `t` (seconds since
+    /// it started) is given, else still in its base colour.
+    pub fn paint(&mut self, cx: &mut DrawCx, at: (f32, f32), t: Option<f32>) {
+        let s = cx.scale;
+        self.shape(cx.text, s);
+        let (_, base, levels) = self.shaped.as_ref().unwrap();
+        let (x, y) = (at.0, (at.1 * s).round() / s);
+        let Some(t) = t else {
+            cx.text.paint_line(cx.scene, base, (x, y));
+            return;
+        };
+        let (w, h) = (base.width / s, base.height / s);
+        let half = half_width(w);
+        let c = x + band_center(t, w);
+        let strip = half / STRIPS as f32;
+        // The base outside the band.
+        for clip in [
+            Rect::new(x - 2.0, y, (c - half - x + 2.0).max(0.0), h),
+            Rect::new(c + half, y, (x + w + 2.0 - c - half).max(0.0), h),
+        ] {
+            if clip.w > 0.0 {
+                cx.scene.push_clip(clip);
+                cx.text.paint_line(cx.scene, base, (x, y));
+                cx.scene.pop_clip();
+            }
+        }
+        // The band's strips, brightest at its centre.
+        for i in 0..2 * STRIPS {
+            let x0 = c - half + i as f32 * strip;
+            if x0 + strip < x - 2.0 || x0 > x + w + 2.0 {
+                continue;
+            }
+            let j = if i < STRIPS { i } else { 2 * STRIPS - 1 - i };
+            cx.scene.push_clip(Rect::new(x0, y, strip, h));
+            cx.text.paint_line(cx.scene, &levels[j], (x, y));
+            cx.scene.pop_clip();
+        }
+    }
+}
+
+/// A label that shimmers while active.
+pub struct Shimmer {
+    line: ShimmerText,
+    active: bool,
+    epoch: Instant,
+}
+
+impl Shimmer {
+    pub fn new(text: impl Into<String>) -> Self {
+        Self {
+            line: ShimmerText::new(text, BASE, GLOW, ui_style(theme::UI_FONT_SIZE)),
+            active: true,
+            epoch: Instant::now(),
+        }
+    }
+
+    /// A smaller one (12 px, a summary's size).
+    pub fn small(text: impl Into<String>) -> Self {
+        Self {
+            line: ShimmerText::new(text, BASE, GLOW, ui_style(12.0)),
+            active: true,
+            epoch: Instant::now(),
+        }
+    }
+
+    pub fn text(&self) -> &str {
+        self.line.text()
+    }
+
+    /// Through `tree.get_mut` (re-measures and repaints it).
+    pub fn set_text(&mut self, text: impl Into<String>) {
+        self.line.set_text(text);
+    }
+
+    /// Shimmering or still. Through `tree.get_mut`.
+    pub fn set_active(&mut self, active: bool) {
+        if active && !self.active {
+            self.epoch = Instant::now();
+        }
+        self.active = active;
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+}
+
+impl Widget for Shimmer {
+    fn style(&self) -> Style {
+        Style {
+            flex_shrink: 0.0,
+            ..Default::default()
+        }
+    }
+
+    fn measure(&mut self, cx: &mut MeasureCx, _w: Option<f32>) -> (f32, f32) {
+        self.line.size(cx.text, cx.scale)
+    }
+
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        let (_, h) = self.line.size(cx.text, cx.scale);
+        let t = self.active.then(|| self.epoch.elapsed().as_secs_f32());
+        self.line.paint(cx, (b.x, b.y + (b.h - h) / 2.0), t);
+        if self.active {
+            cx.set_needs_display_in_at(b, Instant::now() + FRAME);
+        }
+    }
+
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::Label);
+        cx.node.set_value(self.line.text());
+    }
+
+    crate::impl_as_any!();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The band starts off the left edge and ends off the right, then
+    /// starts again; it's 0.3 of the text each side.
+    #[test]
+    fn the_band_sweeps_across_and_repeats() {
+        let half = half_width(100.0);
+        assert!((half - 30.0).abs() < 1e-4);
+        assert_eq!(band_center(0.0, 100.0), -half);
+        let mid = band_center(PERIOD / 2.0, 100.0);
+        assert!((mid - 50.0).abs() < 0.01);
+        assert!(band_center(PERIOD * 0.999, 100.0) > 100.0 + half - 1.0);
+        assert_eq!(band_center(PERIOD, 100.0), -half);
+        assert_eq!(half_width(10.0), 16.0);
+    }
+}

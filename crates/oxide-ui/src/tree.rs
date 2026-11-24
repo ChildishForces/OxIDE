@@ -349,6 +349,8 @@ pub struct TreeView {
     /// text (measured once, then cached), right-aligned; labels stop
     /// short of them.
     node_details: Vec<Option<Vec<String>>>,
+    /// The detail columns' colours (muted where not given; D-264).
+    detail_colors: Vec<Option<oxide_render::Color>>,
     detail_widths: Vec<f32>,
 }
 
@@ -464,6 +466,7 @@ impl TreeView {
             node_spans: Vec::new(),
             node_marks: Vec::new(),
             node_details: Vec::new(),
+            detail_colors: Vec::new(),
             detail_widths: Vec::new(),
         };
         view.root_path = shown_path(&view.tree.root);
@@ -766,6 +769,12 @@ impl TreeView {
     pub fn set_node_details(&mut self, details: Vec<Option<Vec<String>>>) {
         self.node_details = details;
         self.detail_widths.clear();
+    }
+
+    /// Each detail column's colour (`None`: muted), e.g. a change's added
+    /// lines in green and removed in red (D-264).
+    pub fn set_detail_colors(&mut self, colors: Vec<Option<oxide_render::Color>>) {
+        self.detail_colors = colors;
     }
 
     /// The rows' detail columns, by node.
@@ -1708,9 +1717,13 @@ impl Widget for TreeView {
                 let mut col_x = dl;
                 for (k, text) in cols.iter().enumerate() {
                     let w = self.detail_widths.get(k).copied().unwrap_or(0.0);
-                    let shaped = cx
-                        .text
-                        .shape_line(text, &[], theme::TEXT_MUTED, &self.style, s);
+                    let color = self
+                        .detail_colors
+                        .get(k)
+                        .copied()
+                        .flatten()
+                        .unwrap_or(theme::TEXT_MUTED);
+                    let shaped = cx.text.shape_line(text, &[], color, &self.style, s);
                     let tx = ((col_x + w - shaped.width / s) * s).round() / s;
                     let ty = y + (row_height() - shaped.height / s) / 2.0;
                     cx.text.paint_line(cx.scene, &shaped, (tx, ty));

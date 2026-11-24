@@ -20,6 +20,7 @@ pub fn agent() -> AgentContribution {
         icon: oxide_render::Icon::from_svg(include_bytes!("../icons/agent.svg")),
         command: command(&dirs),
         default_enabled: false,
+        limits: None,
     }
 }
 

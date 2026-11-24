@@ -1,0 +1,643 @@
+//! Around a session's log (D-264), after OpenIDEA's:
+//!
+//! - **The Changes sidebar** at the chat's right: "Changes · N files",
+//!   Rollback All and Hide; Whole Session or Last Turn; "Since the session
+//!   started +a −r"; then each file changed, its name coloured by what
+//!   happened to it (added green, modified blue), its folder muted, its
+//!   lines added and removed at the right. Double-click shows its diff, the
+//!   menu also rolls it back. It shows once there are changes, unless
+//!   hidden; Review Code in the header shows or hides it. Its width is the
+//!   split's, dragged.
+//! - **The meters** under the composer: the context used ("24k/1M", a bar,
+//!   "2%"), the account's limits the agent reports ("5h", a bar, "46%"),
+//!   the session's cost if given, and the time the agent has worked.
+//! - **The pills** above the composer: "2 References", "1 Artifact", each
+//!   opening a menu of what the session pointed at.
+
+use oxide_render::Quad;
+use oxide_ui::kit::widgets::{SplitOptions, set_pane_visible};
+
+use super::log::{Asset, MUTED, SUBTLE};
+use super::*;
+
+/// The sidebar's width when it first shows (OpenIDEA's 280 px).
+const PANE_WIDTH: f32 = 280.0;
+/// A file's name, by what happened to it (OpenIDEA's VCS colours).
+const NEW_FILE: Color = Color::hex(0x73bd79);
+const MODIFIED: Color = Color::hex(0x70aeff);
+
+/// The sidebar's widgets.
+pub(super) struct ChangesPane {
+    pub split: WidgetId,
+    pub count: WidgetId,
+    pub modes: WidgetId,
+    pub summary: WidgetId,
+    pub list: WidgetId,
+    pub empty: WidgetId,
+}
+
+/// The chat's conversation (`conv`) beside the Changes sidebar, in
+/// `container`; the sidebar hidden until there are changes.
+pub(super) fn changes_pane(
+    tree: &mut WidgetTree,
+    container: WidgetId,
+    conv: WidgetId,
+    clicks: &Rc<RefCell<Vec<ChatClick>>>,
+) -> ChangesPane {
+    let pane = tree.add(
+        Panel::new(Style {
+            flex_direction: FlexDirection::Column,
+            size: oxide_ui::kit::taffy::Size {
+                width: Dimension::percent(1.0),
+                height: Dimension::percent(1.0),
+            },
+            ..Default::default()
+        })
+        .background(theme::BG),
+    );
+    let pad = LengthPercentage::length;
+    let header = tree.add_child(
+        pane,
+        Panel::new(Style {
+            flex_shrink: 0.0,
+            size: oxide_ui::kit::taffy::Size {
+                width: Dimension::percent(1.0),
+                height: Dimension::length(32.0),
+            },
+            padding: oxide_ui::kit::taffy::Rect {
+                left: pad(10.0),
+                right: pad(4.0),
+                top: pad(0.0),
+                bottom: pad(0.0),
+            },
+            ..row_style(6.0)
+        }),
+    );
+    tree.add_child(header, Label::new("Changes").color(theme::UI_TEXT).bold());
+    let count = tree.add_child(header, Label::new("").color(MUTED));
+    tree.add_child(header, Panel::new(spacer()));
+    let c = clicks.clone();
+    tree.add_child(
+        header,
+        IconBar::new(vec![
+            (
+                oxide_ui::icons::vcs_revert().clone(),
+                "Rollback All Changes…".into(),
+            ),
+            (oxide_ui::icons::hide().clone(), "Hide Changes".into()),
+        ])
+        .on_click(move |_, i| {
+            c.borrow_mut().push(if i == 0 {
+                ChatClick::RollbackAll
+            } else {
+                ChatClick::TogglePane
+            })
+        }),
+    );
+    let modes = tree.add_child(
+        pane,
+        Panel::new(Style {
+            flex_shrink: 0.0,
+            padding: oxide_ui::kit::taffy::Rect {
+                left: pad(8.0),
+                right: pad(8.0),
+                top: pad(2.0),
+                bottom: pad(2.0),
+            },
+            ..row_style(2.0)
+        }),
+    );
+    let summary = tree.add_child(
+        pane,
+        Label::new("").color(SUBTLE).size(12.0).with_style(Style {
+            margin: oxide_ui::kit::taffy::Rect {
+                left: LengthPercentageAuto::length(10.0),
+                right: LengthPercentageAuto::length(10.0),
+                top: LengthPercentageAuto::length(4.0),
+                bottom: LengthPercentageAuto::length(4.0),
+            },
+            ..Default::default()
+        }),
+    );
+    let (o, m) = (clicks.clone(), clicks.clone());
+    let mut list = TreeView::new(FileTree {
+        root: Default::default(),
+        nodes: vec![root_node(Vec::new())],
+    })
+    .on_open_node(move |_, n| {
+        if n > 0 {
+            o.borrow_mut().push(ChatClick::ReviewFile(n as usize - 1));
+        }
+    })
+    .on_menu(move |_, _, at| m.borrow_mut().push(ChatClick::FileMenu(at)));
+    list.set_hide_root(true);
+    list.set_detail_colors(vec![Some(ADDED), Some(REMOVED)]);
+    let list = tree.add_child(pane, list);
+    let empty = tree.add_child(
+        pane,
+        Label::new("No changes yet")
+            .color(SUBTLE)
+            .size(12.0)
+            .with_style(Style {
+                margin: oxide_ui::kit::taffy::Rect {
+                    left: LengthPercentageAuto::length(10.0),
+                    right: LengthPercentageAuto::length(10.0),
+                    top: LengthPercentageAuto::length(8.0),
+                    bottom: LengthPercentageAuto::length(0.0),
+                },
+                ..Default::default()
+            }),
+    );
+    let split = split(
+        tree,
+        container,
+        conv,
+        pane,
+        SplitOptions {
+            line: theme::SHELL,
+            grab: 6.0,
+            min: 200.0,
+            ..SplitOptions::new(
+                oxide_ui::kit::widgets::Axis::Horizontal,
+                oxide_ui::kit::widgets::Side::Trailing,
+                PANE_WIDTH,
+            )
+        },
+    );
+    set_pane_visible(tree, split, false, false);
+    ChangesPane {
+        split,
+        count,
+        modes,
+        summary,
+        list,
+        empty,
+    }
+}
+
+/// The changes the sidebar lists: the whole session's, or only the last
+/// turn's (edits made since its message), each file with its edits.
+pub(super) fn listed(changes: &[Change], last_turn: bool) -> Vec<(PathBuf, Vec<Step>)> {
+    let latest = changes
+        .iter()
+        .flat_map(|c| c.turns.iter().copied())
+        .max()
+        .unwrap_or(0);
+    changes
+        .iter()
+        .filter_map(|c| {
+            let steps: Vec<Step> = c
+                .steps
+                .iter()
+                .zip(&c.turns)
+                .filter(|(_, t)| !last_turn || **t == latest)
+                .map(|(s, _)| s.clone())
+                .collect();
+            (!steps.is_empty()).then(|| (c.path.clone(), steps))
+        })
+        .collect()
+}
+
+/// A file's lines added and removed over its edits.
+pub(super) fn step_counts(steps: &[Step]) -> (usize, usize) {
+    steps.iter().fold((0, 0), |(a, r), (old, new)| {
+        let (x, y) = log::diff_counts(old.as_deref().unwrap_or(""), new);
+        (a + x, r + y)
+    })
+}
+
+/// The sidebar kept current: its count, its mode buttons, its summary and
+/// its list. `sig` is what it shows (rebuilt only when that changes).
+pub(super) fn sync_changes(
+    tree: &mut WidgetTree,
+    p: &ChangesPane,
+    files: &[(PathBuf, Vec<Step>)],
+    total_files: usize,
+    last_turn: bool,
+    root: &Path,
+    clicks: &Rc<RefCell<Vec<ChatClick>>>,
+) {
+    if let Some(l) = tree.get_mut::<Label>(p.count) {
+        l.set_text(match total_files {
+            1 => "1 file".to_string(),
+            n => format!("{n} files"),
+        });
+    }
+    // Whole Session | Last Turn, the chosen one tinted.
+    for w in tree.children(p.modes).to_vec() {
+        tree.remove(w);
+    }
+    for (k, title) in ["Whole Session", "Last Turn"].into_iter().enumerate() {
+        let chosen = (k == 1) == last_turn;
+        let holder = tree.add_child(p.modes, Panel::new(Style::default()).rounded(4.0));
+        if chosen && let Some(h) = tree.get_mut_quiet::<Panel>(holder) {
+            h.background = Some(Color::hex(0x393b40));
+        }
+        let c = clicks.clone();
+        tree.add_child(
+            holder,
+            FlatButton::new(
+                None,
+                vec![(title.into(), if chosen { theme::UI_TEXT } else { MUTED })],
+                move || c.borrow_mut().push(ChatClick::ChangesMode(k == 1)),
+            ),
+        );
+    }
+    let (added, removed) = files.iter().fold((0, 0), |(a, r), (_, steps)| {
+        let (x, y) = step_counts(steps);
+        (a + x, r + y)
+    });
+    if let Some(l) = tree.get_mut::<Label>(p.summary) {
+        let since = if last_turn {
+            "Since the last turn started"
+        } else {
+            "Since the session started"
+        };
+        l.set_text(format!("{since}  +{added} \u{2212}{removed}"));
+    }
+    tree.set_hidden(p.empty, !files.is_empty());
+    if let Some(l) = tree.get_mut::<Label>(p.empty) {
+        l.set_text(if last_turn {
+            "The last turn changed no files"
+        } else {
+            "No changes yet"
+        });
+    }
+    // One row a file: its name (coloured), its folder (muted); its lines.
+    let mut nodes = vec![root_node((1..=files.len() as u32).collect())];
+    let mut spans = vec![None];
+    let mut details = vec![None];
+    let mut icons = vec![None];
+    for (path, steps) in files {
+        let name = path
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let folder = path
+            .parent()
+            .and_then(|d| d.strip_prefix(root).ok())
+            .map(|d| d.display().to_string())
+            .unwrap_or_default();
+        let made = steps.first().is_some_and(|s| s.0.is_none());
+        let color = if made { NEW_FILE } else { MODIFIED };
+        let label = if folder.is_empty() {
+            name.clone()
+        } else {
+            format!("{name}  {folder}")
+        };
+        spans.push(Some(vec![
+            (
+                0..name.len(),
+                oxide_render::SpanStyle {
+                    color,
+                    ..Default::default()
+                },
+            ),
+            (
+                name.len()..label.len(),
+                oxide_render::SpanStyle {
+                    color: SUBTLE,
+                    ..Default::default()
+                },
+            ),
+        ]));
+        nodes.push(Node {
+            name: label.into(),
+            parent: 0,
+            children: Vec::new(),
+            is_dir: false,
+            depth: 1,
+        });
+        let (a, r) = step_counts(steps);
+        details.push(Some(vec![format!("+{a}"), format!("\u{2212}{r}")]));
+        icons.push(Some(oxide_ui::icons::for_file(&name).clone()));
+    }
+    if let Some(v) = tree.get_mut::<TreeView>(p.list) {
+        v.set_tree(FileTree {
+            root: root.to_path_buf(),
+            nodes,
+        });
+        v.set_node_icons(icons);
+        v.set_node_spans(spans);
+        v.set_node_details(details);
+        v.expand_all();
+    }
+    tree.set_needs_layout();
+}
+
+/// Show or hide the sidebar (sliding).
+pub(super) fn show_pane(tree: &mut WidgetTree, p: &ChangesPane, show: bool) {
+    if oxide_ui::kit::widgets::is_pane_visible(tree, p.split) != show {
+        set_pane_visible(tree, p.split, show, true);
+    }
+}
+
+// ── Meters ───────────────────────────────────────────────────────────
+
+/// A meter under the composer: a label, a 36×4 bar (if it has a
+/// fraction) and a value (OpenIDEA's: muted, no colour thresholds).
+pub(super) struct Meter {
+    label: String,
+    fraction: Option<f32>,
+    value: String,
+    what: String,
+}
+
+const BAR_W: f32 = 36.0;
+const BAR_H: f32 = 4.0;
+const GAP: f32 = 5.0;
+
+impl Meter {
+    pub fn new(label: &str, fraction: Option<f32>, value: &str, what: &str) -> Self {
+        Self {
+            label: label.into(),
+            fraction,
+            value: value.into(),
+            what: what.into(),
+        }
+    }
+
+    fn parts(&self) -> Vec<&str> {
+        [self.label.as_str(), self.value.as_str()]
+            .into_iter()
+            .filter(|t| !t.is_empty())
+            .collect()
+    }
+}
+
+impl Widget for Meter {
+    fn style(&self) -> Style {
+        Style {
+            flex_shrink: 0.0,
+            ..Default::default()
+        }
+    }
+
+    fn measure(&mut self, cx: &mut MeasureCx, _w: Option<f32>) -> (f32, f32) {
+        let style = oxide_ui::kit::widgets::ui_style(12.0);
+        let texts: f32 = self
+            .parts()
+            .iter()
+            .map(|t| cx.text.shape_line(t, &[], MUTED, &style, cx.scale).width / cx.scale)
+            .sum();
+        let n = self.parts().len() + usize::from(self.fraction.is_some());
+        let bar = if self.fraction.is_some() { BAR_W } else { 0.0 };
+        (texts + bar + GAP * n.saturating_sub(1) as f32, 22.0)
+    }
+
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        let s = cx.scale;
+        let style = oxide_ui::kit::widgets::ui_style(12.0);
+        let mut x = b.x;
+        let text = |cx: &mut DrawCx, t: &str, x: &mut f32| {
+            if t.is_empty() {
+                return;
+            }
+            let l = cx.text.shape_line(t, &[], SUBTLE, &style, s);
+            let y = ((b.y + (b.h - l.height / s) / 2.0) * s).round() / s;
+            cx.text.paint_line(cx.scene, &l, (*x, y));
+            *x += l.width / s + GAP;
+        };
+        text(cx, &self.label.clone(), &mut x);
+        if let Some(f) = self.fraction {
+            let y = (b.y + (b.h - BAR_H) / 2.0).round();
+            let track = Rect::new(x, y, BAR_W, BAR_H);
+            cx.scene
+                .quad(Quad::fill(track, Color::hex(0x393b40)).rounded(BAR_H / 2.0));
+            let w = (BAR_W * f.clamp(0.0, 1.0)).max(if f > 0.0 { BAR_H } else { 0.0 });
+            if w > 0.0 {
+                cx.scene
+                    .quad(Quad::fill(Rect::new(x, y, w, BAR_H), MUTED).rounded(BAR_H / 2.0));
+            }
+            x += BAR_W + GAP;
+        }
+        text(cx, &self.value.clone(), &mut x);
+    }
+
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::Meter);
+        cx.node.set_label(self.what.clone());
+        cx.node.set_value(self.value.clone());
+        if let Some(f) = self.fraction {
+            cx.node.set_numeric_value(f64::from(f * 100.0));
+        }
+    }
+
+    oxide_ui::impl_as_any!();
+}
+
+/// Tokens as OpenIDEA shows them: 850, 83.1k, 167k, 1M, 1.5M.
+pub(super) fn tokens(n: u64) -> String {
+    let trim = |v: f64| {
+        let s = format!("{v:.1}");
+        s.strip_suffix(".0").map(str::to_string).unwrap_or(s)
+    };
+    match n {
+        0..1000 => n.to_string(),
+        1000..100_000 => format!("{}k", trim(n as f64 / 1000.0)),
+        100_000..1_000_000 => format!("{}k", n / 1000),
+        _ => format!("{}M", trim(n as f64 / 1_000_000.0)),
+    }
+}
+
+/// The meters to show: (label, fraction, value, what it measures).
+pub(super) fn meters(
+    usage: Option<(u64, u64)>,
+    limits: Option<&Vec<Limit>>,
+    cost: Option<&(f64, String)>,
+    work_ms: u64,
+) -> Vec<(String, Option<f32>, String, String)> {
+    let mut out = Vec::new();
+    if let Some((used, size)) = usage.filter(|u| u.1 > 0) {
+        let pct = (used * 100 / size).min(100);
+        out.push((
+            format!("{}/{}", tokens(used), tokens(size)),
+            Some(used as f32 / size as f32),
+            format!("{pct}%"),
+            "Context window".to_string(),
+        ));
+    }
+    for l in limits.into_iter().flatten() {
+        out.push((
+            l.short.clone(),
+            Some(l.used / 100.0),
+            format!("{}%", l.used.round() as u32),
+            l.name.clone(),
+        ));
+    }
+    if let Some((amount, currency)) = cost {
+        let sign = if currency == "USD" { "$" } else { "" };
+        out.push((
+            String::new(),
+            None,
+            format!("{sign}{amount:.2}"),
+            "Cost".to_string(),
+        ));
+    }
+    if work_ms >= 1000 {
+        out.push((
+            String::new(),
+            None,
+            log::duration(work_ms / 1000 * 1000),
+            "Time the agent spent on this session".to_string(),
+        ));
+    }
+    out
+}
+
+// ── Pills ────────────────────────────────────────────────────────────
+
+/// "2 References" and "1 Artifact" pills (each opening its menu), rebuilt
+/// into `row`; hidden with none.
+pub(super) fn sync_pills(
+    tree: &mut WidgetTree,
+    row: WidgetId,
+    assets: &[Asset],
+    clicks: &Rc<RefCell<Vec<ChatClick>>>,
+) {
+    for w in tree.children(row).to_vec() {
+        tree.remove(w);
+    }
+    let refs = assets.iter().filter(|a| a.is_reference()).count();
+    let arts = assets.len() - refs;
+    for (refs_pill, n, one, many, icon) in [
+        (
+            true,
+            refs,
+            "1 Reference",
+            "References",
+            oxide_ui::icons::bookmark(),
+        ),
+        (
+            false,
+            arts,
+            "1 Artifact",
+            "Artifacts",
+            oxide_ui::icons::archive(),
+        ),
+    ] {
+        if n == 0 {
+            continue;
+        }
+        let pill = tree.add_child(
+            row,
+            Panel::new(Style::default())
+                .background(Color::hex(0x212326))
+                .border(1.0, Color::hex(0x33353b))
+                .rounded(4.0),
+        );
+        let title = if n == 1 {
+            one.to_string()
+        } else {
+            format!("{n} {many}")
+        };
+        let c = clicks.clone();
+        tree.add_child(
+            pill,
+            FlatButton::new(Some(icon.clone()), vec![(title, MUTED)], move || {
+                c.borrow_mut().push(ChatClick::Assets(refs_pill))
+            }),
+        );
+    }
+    tree.set_hidden(row, refs + arts == 0);
+    tree.set_needs_layout();
+}
+
+/// The menu's rows for the references or the artifacts: sections ("Issues",
+/// "Websites", "Files"…) and their items.
+pub(super) fn asset_items(assets: &[Asset], refs: bool, root: &Path) -> Vec<AssetItem> {
+    let mut out: Vec<AssetItem> = assets
+        .iter()
+        .filter(|a| a.is_reference() == refs)
+        .map(|a| match a {
+            Asset::Reference { kind, label, url } => AssetItem {
+                section: match *kind {
+                    "Issue" => "Issues",
+                    "Commit" => "Commits",
+                    "Discussion" => "Discussions",
+                    _ => "Pull Requests",
+                }
+                .to_string(),
+                label: format!("{kind} {label}"),
+                target: AssetTarget::Url(url.clone()),
+            },
+            Asset::Website { label, url } => AssetItem {
+                section: "Websites".into(),
+                label: label.clone(),
+                target: AssetTarget::Url(url.clone()),
+            },
+            Asset::File(p) => AssetItem {
+                section: "Files".into(),
+                label: p.strip_prefix(root).unwrap_or(p).display().to_string(),
+                target: AssetTarget::File(p.clone()),
+            },
+        })
+        .collect();
+    out.sort_by_key(|i| i.section.clone());
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tokens_read_as_openidea_shows_them() {
+        assert_eq!(tokens(850), "850");
+        assert_eq!(tokens(83_100), "83.1k");
+        assert_eq!(tokens(24_000), "24k");
+        assert_eq!(tokens(167_400), "167k");
+        assert_eq!(tokens(1_000_000), "1M");
+        assert_eq!(tokens(1_500_000), "1.5M");
+    }
+
+    /// The meters: context, each limit, cost, work time (from a second).
+    #[test]
+    fn meters_show_what_is_known() {
+        let limits = vec![Limit {
+            short: "5h".into(),
+            name: "5-hour limit".into(),
+            used: 46.0,
+            resets: None,
+        }];
+        let m = meters(
+            Some((24_200, 1_000_000)),
+            Some(&limits),
+            Some(&(0.42, "USD".into())),
+            185_400,
+        );
+        let shown: Vec<(&str, &str)> = m.iter().map(|x| (x.0.as_str(), x.2.as_str())).collect();
+        assert_eq!(
+            shown,
+            [
+                ("24.2k/1M", "2%"),
+                ("5h", "46%"),
+                ("", "$0.42"),
+                ("", "3m 05s")
+            ]
+        );
+        assert!(meters(None, None, None, 500).is_empty());
+    }
+
+    /// Last Turn lists only the latest turn's edits.
+    #[test]
+    fn the_last_turn_lists_its_own_edits() {
+        let s = |n: &str| (Some("a".to_string()), n.to_string());
+        let changes = vec![
+            Change {
+                path: "/p/a.rs".into(),
+                steps: vec![s("b"), s("c")],
+                turns: vec![1, 2],
+            },
+            Change {
+                path: "/p/b.rs".into(),
+                steps: vec![s("x")],
+                turns: vec![1],
+            },
+        ];
+        assert_eq!(listed(&changes, false).len(), 2);
+        let last = listed(&changes, true);
+        assert_eq!(last.len(), 1);
+        assert_eq!(last[0].1, [s("c")]);
+    }
+}

@@ -347,6 +347,15 @@ enum CtxAct {
     AgentSettings,
     /// A chat's changes reviewed (false) or undone (true).
     AgentChanges(usize, bool),
+    /// References and artifacts (D-264): a link opened or copied, a file
+    /// opened, text put in a chat's prompt.
+    OpenUrl(String),
+    CopyText(String),
+    OpenFile(PathBuf),
+    AgentInsert(usize, String),
+    /// A changed file's diff, or its rollback (confirmed first).
+    AgentFileDiff(usize, PathBuf),
+    AgentRollback(usize, Option<PathBuf>, usize),
 }
 
 /// A name being asked for (D-244): a new file or folder in a folder, or
@@ -464,6 +473,13 @@ type DeleteConfirm = (WidgetId, Rc<std::cell::Cell<Option<usize>>>, Vec<PathBuf>
 /// Delete's confirmation for an agent session (D-261): its dialog, the
 /// button chosen, the session's id.
 type SessionDelete = (WidgetId, Rc<std::cell::Cell<Option<usize>>>, String);
+/// Rollback's confirmation (D-264).
+type RollbackConfirm = (
+    WidgetId,
+    Rc<std::cell::Cell<Option<usize>>>,
+    usize,
+    Option<PathBuf>,
+);
 /// Right-clicks in the project tree (D-244): the file and where.
 type MenuQueue = Rc<RefCell<Vec<(PathBuf, (f32, f32))>>>;
 /// Recent Files' or Bookmarks' open popup (D-251), and each row's file
@@ -688,6 +704,9 @@ pub struct Workbench {
     delete_confirm: Option<DeleteConfirm>,
     /// Delete's confirmation for an agent session (its id, D-261).
     session_delete: Option<SessionDelete>,
+    /// Rollback's confirmation for a chat's changes (D-264): its dialog,
+    /// the button chosen, the chat, the file (`None`: all).
+    rollback_confirm: Option<RollbackConfirm>,
     /// The project tree's cut or copied files (D-248, D-251), and whether
     /// they're cut.
     file_clipboard: Option<(Vec<PathBuf>, bool)>,
@@ -1447,6 +1466,7 @@ impl Workbench {
             file_prompt_for: None,
             delete_confirm: None,
             session_delete: None,
+            rollback_confirm: None,
             file_clipboard: None,
             file_move: None,
             terminal,
@@ -2276,6 +2296,23 @@ impl Workbench {
         {
             self.run_file_prompt(tree, what, name.trim());
         }
+        if let Some((dialog, choice, chat, path)) = self.rollback_confirm.take() {
+            match choice.get() {
+                Some(c) => {
+                    tree.close_overlay(dialog);
+                    if c == 0 {
+                        match path {
+                            Some(p) => self.agents.undo_file(chat, p),
+                            None => self.agents.changes_action(chat, true),
+                        }
+                    }
+                }
+                None if tree.is_overlay(dialog) => {
+                    self.rollback_confirm = Some((dialog, choice, chat, path))
+                }
+                None => {}
+            }
+        }
         if let Some((dialog, choice, id)) = self.session_delete.take() {
             match choice.get() {
                 Some(c) => {
@@ -2671,6 +2708,35 @@ impl Workbench {
             }
             CtxAct::AgentSettings => self.agent_effect(tree, agents::Effect::OpenSettings),
             CtxAct::AgentChanges(chat, undo) => self.agents.changes_action(chat, undo),
+            CtxAct::OpenUrl(url) => {
+                if !oxide_ui::open_url(&url) {
+                    self.notice = Some(format!("Can't open {url}"));
+                }
+            }
+            CtxAct::CopyText(t) => oxide_ui::clipboard::set(&t),
+            CtxAct::OpenFile(p) => {
+                if let Err(e) = self.open(tree, &p) {
+                    self.notice = Some(format!("Can't open {}: {e}", p.display()));
+                }
+            }
+            CtxAct::AgentInsert(chat, t) => self.agents.insert_text(tree, chat, &t),
+            CtxAct::AgentFileDiff(chat, p) => self.agents.review_file(chat, p),
+            CtxAct::AgentRollback(chat, path, files) => {
+                let what = match &path {
+                    Some(p) => format!("Undo the agent's changes to {}?", file_name(p)),
+                    None if files == 1 => "Undo the agent's changes to 1 file?".to_string(),
+                    None => format!("Undo the agent's changes to {files} files?"),
+                };
+                let (dialog, choice) = oxide_ui::kit::widgets::Dialog::show(
+                    tree,
+                    "Rollback",
+                    &[what.as_str(), "Local History keeps what they are now."],
+                    &["Rollback", "Cancel"],
+                    0,
+                    1,
+                );
+                self.rollback_confirm = Some((dialog, choice, chat, path));
+            }
             CtxAct::RenameSession(id, title) => {
                 let at = anchor();
                 let n = title.chars().count();
@@ -4981,6 +5047,7 @@ impl Workbench {
             icon: Some(oxide_ui::icons::tool_window_agents().clone()),
             command: agents::custom_command(""),
             default_enabled: false,
+            limits: None,
         });
         // Keys live as long as the settings (declared once a run).
         let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
@@ -5109,6 +5176,68 @@ impl Workbench {
                 acts.push(CtxAct::AgentSettings);
                 entries.push(MenuRow::new("Configure Agents…", acts.len() - 1).into());
                 self.show_ctx_menu(tree, entries, acts, *at);
+            }
+            agents::Effect::AssetsMenu { chat, at, items } => {
+                use oxide_ui::kit::widgets::{MenuEntry, MenuRow};
+                let mut acts: Vec<CtxAct> = Vec::new();
+                let mut entries: Vec<MenuEntry> = Vec::new();
+                let mut section = "";
+                for item in items {
+                    if item.section != section {
+                        section = &item.section;
+                        if !entries.is_empty() {
+                            entries.push(MenuEntry::Separator);
+                        }
+                        acts.push(CtxAct::CopyText(String::new()));
+                        entries.push(
+                            MenuRow::new(section.to_string(), acts.len() - 1)
+                                .enabled(false)
+                                .into(),
+                        );
+                    }
+                    let (open, copy, insert) = match &item.target {
+                        agents::AssetTarget::Url(u) => (
+                            CtxAct::OpenUrl(u.clone()),
+                            ("Copy Link", u.clone()),
+                            u.clone(),
+                        ),
+                        agents::AssetTarget::File(p) => (
+                            CtxAct::OpenFile(p.clone()),
+                            ("Copy Path", p.display().to_string()),
+                            format!(
+                                "`{}`",
+                                p.strip_prefix(&self.root_dir).unwrap_or(p).display()
+                            ),
+                        ),
+                    };
+                    let mut sub: Vec<MenuEntry> = Vec::new();
+                    acts.push(open);
+                    sub.push(MenuRow::new("Open", acts.len() - 1).into());
+                    acts.push(CtxAct::CopyText(copy.1));
+                    sub.push(MenuRow::new(copy.0, acts.len() - 1).into());
+                    acts.push(CtxAct::AgentInsert(*chat, insert));
+                    sub.push(MenuRow::new("Add to Message", acts.len() - 1).into());
+                    entries.push(MenuRow::submenu(&item.label, sub).into());
+                }
+                self.show_ctx_menu(tree, entries, acts, *at);
+            }
+            agents::Effect::ChangeMenu { chat, path, at } => {
+                use oxide_ui::kit::widgets::{MenuEntry, MenuRow};
+                let acts = vec![
+                    CtxAct::AgentFileDiff(*chat, path.clone()),
+                    CtxAct::OpenFile(path.clone()),
+                    CtxAct::AgentRollback(*chat, Some(path.clone()), 1),
+                ];
+                let entries: Vec<MenuEntry> = vec![
+                    MenuRow::new("Show Diff", 0).into(),
+                    MenuRow::new("Open File", 1).into(),
+                    MenuEntry::Separator,
+                    MenuRow::new("Rollback…", 2).into(),
+                ];
+                self.show_ctx_menu(tree, entries, acts, *at);
+            }
+            agents::Effect::ConfirmRollback { chat, path, files } => {
+                self.run_ctx_act(tree, CtxAct::AgentRollback(*chat, path.clone(), *files));
             }
             agents::Effect::ChangesMenu { chat, at } => {
                 use oxide_ui::kit::widgets::{MenuEntry, MenuRow};

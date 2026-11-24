@@ -1,0 +1,1812 @@
+//! A session's log, laid out as OpenIDEA's (D-264): the conversation stays
+//! readable because the work is folded away.
+//!
+//! - **Runs:** two or more steps in a row (thinking, tool calls) are one
+//!   line, "Edited 2 files · Ran 3 commands · Read 4 files  +12 −3",
+//!   folded; while the agent works it shimmers, with what it's doing now
+//!   ("Read src/main.rs", "Thinking"). Open, the steps are listed under a
+//!   rule, each a line of its own that opens to its diffs or output.
+//! - **Turns:** a finished turn folds everything between your message and
+//!   its last reply into one line ("… · 2 messages  +40 −3  1m 12s"), so it
+//!   reads *your message → what was done → the answer*. Not while running,
+//!   nor when something in it went wrong or still waits on you.
+//! - Your messages are bubbles at the right; the agent's are plain
+//!   Markdown, the final reply of a turn signed with its time and how long
+//!   the turn took. The working line at the end says what's happening and
+//!   for how long.
+//!
+//! The log is a model ([`Entry`]) and rows worked out from it
+//! ([`rows`]); [`Log::sync`] keeps the widgets matching, rebuilding only
+//! rows that changed (a streaming reply is updated in place). It also finds
+//! the session's references and artifacts ([`assets`]).
+
+use std::collections::HashSet;
+use std::hash::{Hash, Hasher};
+use std::ops::Range;
+use std::time::Instant;
+
+use oxide_ui::kit::widgets::ShimmerText;
+use oxide_ui::kit::{Event, EventCx};
+
+use super::*;
+
+/// Now, in milliseconds since the epoch.
+pub(super) fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// What a log holds.
+#[derive(Clone, Debug)]
+pub(super) enum Entry {
+    /// Your message: sent, and when its turn ended.
+    User {
+        text: String,
+        at: u64,
+        done: Option<u64>,
+    },
+    Agent {
+        text: String,
+    },
+    /// The agent's thinking, until the next entry came.
+    Thought {
+        text: String,
+        at: u64,
+        done: Option<u64>,
+    },
+    Tool {
+        call: ToolCall,
+        at: u64,
+        done: Option<u64>,
+    },
+    /// A permission request; answered with the option's name.
+    Permission {
+        id: Value,
+        title: String,
+        options: Vec<PermissionOption>,
+        answered: Option<String>,
+    },
+    Plan(Vec<PlanEntry>),
+    Note {
+        text: String,
+        error: bool,
+    },
+}
+
+impl Entry {
+    fn is_step(&self) -> bool {
+        matches!(self, Entry::Thought { .. } | Entry::Tool { .. })
+    }
+
+    /// Whether a turn holding it stays unfolded: a failure, or a question
+    /// still waiting.
+    fn keeps_turn_open(&self) -> bool {
+        matches!(
+            self,
+            Entry::Note { error: true, .. } | Entry::Permission { answered: None, .. }
+        )
+    }
+}
+
+/// A line of the log.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Row {
+    Entry(usize),
+    /// Steps `first..=last`, folded into one line.
+    Run(usize, usize),
+    /// A finished turn's work: its message, and `first..=last` folded.
+    Turn(usize, usize, usize),
+}
+
+/// Entries in `range` as rows: runs of two or more steps folded.
+pub(super) fn group(entries: &[Entry], range: Range<usize>) -> Vec<Row> {
+    let mut out = Vec::new();
+    let mut i = range.start;
+    while i < range.end {
+        if entries[i].is_step() {
+            let mut j = i;
+            while j + 1 < range.end && entries[j + 1].is_step() {
+                j += 1;
+            }
+            out.push(if j > i { Row::Run(i, j) } else { Row::Entry(i) });
+            i = j + 1;
+        } else {
+            out.push(Row::Entry(i));
+            i += 1;
+        }
+    }
+    out
+}
+
+/// A finished turn's last reply, if its work folds: there's work before
+/// it, and nothing in the turn failed or waits.
+fn folds(entries: &[Entry], user: usize, end: usize) -> Option<usize> {
+    let reply = (user + 1..end)
+        .rev()
+        .find(|&i| matches!(&entries[i], Entry::Agent { text, .. } if !text.trim().is_empty()))?;
+    if reply == user + 1 || entries[user + 1..end].iter().any(Entry::keeps_turn_open) {
+        return None;
+    }
+    Some(reply)
+}
+
+/// The log's rows: each turn your message, then (finished and foldable)
+/// its work folded and its answer, else its entries with runs folded.
+/// `busy`: the last turn is still running.
+pub(super) fn rows(entries: &[Entry], busy: bool) -> Vec<Row> {
+    let users: Vec<usize> = (0..entries.len())
+        .filter(|&i| matches!(entries[i], Entry::User { .. }))
+        .collect();
+    let mut out = group(entries, 0..users.first().copied().unwrap_or(entries.len()));
+    for (k, &u) in users.iter().enumerate() {
+        let end = users.get(k + 1).copied().unwrap_or(entries.len());
+        let running = busy && k + 1 == users.len();
+        out.push(Row::Entry(u));
+        match (!running).then(|| folds(entries, u, end)).flatten() {
+            Some(reply) => {
+                out.push(Row::Turn(u, u + 1, reply - 1));
+                out.extend(group(entries, reply..end));
+            }
+            None => out.extend(group(entries, u + 1..end)),
+        }
+    }
+    out
+}
+
+/// What steps did, counted (OpenIDEA's summary).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Work {
+    pub edited: usize,
+    pub run: usize,
+    pub read: usize,
+    pub search: usize,
+    pub fetch: usize,
+    pub other: usize,
+    pub thoughts: usize,
+    pub messages: usize,
+    pub added: usize,
+    pub removed: usize,
+}
+
+/// The work in `entries`: tools by kind; files edited (by path, from diffs
+/// or else locations) with their lines added and removed.
+pub(super) fn work(entries: &[Entry]) -> Work {
+    let mut w = Work::default();
+    let mut edited: HashSet<PathBuf> = HashSet::new();
+    for e in entries {
+        match e {
+            Entry::Thought { .. } => w.thoughts += 1,
+            Entry::Agent { text, .. } if !text.trim().is_empty() => w.messages += 1,
+            Entry::Tool { call, .. } => match call.kind.as_str() {
+                "read" => w.read += 1,
+                "search" => w.search += 1,
+                "execute" => w.run += 1,
+                "fetch" => w.fetch += 1,
+                "think" => {}
+                "edit" | "delete" | "move" => {
+                    let mut any = false;
+                    for c in &call.content {
+                        if let ToolContent::Diff { path, old, new } = c {
+                            any = true;
+                            edited.insert(path.clone());
+                            let (a, r) = diff_counts(old.as_deref().unwrap_or(""), new);
+                            w.added += a;
+                            w.removed += r;
+                        }
+                    }
+                    if !any {
+                        edited.extend(call.locations.iter().map(|l| l.0.clone()));
+                    }
+                }
+                _ => w.other += 1,
+            },
+            _ => {}
+        }
+    }
+    w.edited = edited.len();
+    w
+}
+
+/// Lines added and removed from `old` to `new`.
+pub(super) fn diff_counts(old: &str, new: &str) -> (usize, usize) {
+    oxide_git::line_changes(old, new)
+        .iter()
+        .fold((0, 0), |(a, r), c| (a + c.new.len(), r + c.old.len()))
+}
+
+/// "Edited 2 files · Ran 3 commands · Read 4 files" (`messages`: and the
+/// replies, for a folded turn); "Reasoning" for thinking only.
+pub(super) fn summary(w: &Work, messages: bool) -> String {
+    let plural = |n: usize, one: &str, many: &str| {
+        (n > 0).then(|| {
+            if n == 1 {
+                one.to_string()
+            } else {
+                many.replace("{}", &n.to_string())
+            }
+        })
+    };
+    let parts: Vec<String> = [
+        plural(w.edited, "Edited 1 file", "Edited {} files"),
+        plural(w.run, "Ran 1 command", "Ran {} commands"),
+        plural(w.read, "Read 1 file", "Read {} files"),
+        plural(w.search, "Searched once", "Searched {} times"),
+        plural(w.fetch, "Fetched 1 page", "Fetched {} pages"),
+        plural(w.other, "1 other tool call", "{} other tool calls"),
+        if messages {
+            plural(w.messages, "1 message", "{} messages")
+        } else {
+            None
+        },
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if parts.is_empty() {
+        return if w.thoughts > 0 {
+            "Reasoning".into()
+        } else {
+            "No tool calls".into()
+        };
+    }
+    parts.join(" · ")
+}
+
+/// A duration as OpenIDEA's: "450ms", "12s", "3m 05s", "1h 02m".
+pub(super) fn duration(ms: u64) -> String {
+    let s = ms / 1000;
+    match s {
+        0 => format!("{ms}ms"),
+        1..60 => format!("{s}s"),
+        60..3600 => format!("{}m {:02}s", s / 60, s % 60),
+        _ => format!("{}h {:02}m", s / 3600, s % 3600 / 60),
+    }
+}
+
+/// A time of day, local: "14:05".
+pub(super) fn clock(ms: u64) -> String {
+    let offset = oxide_ui::local_utc_offset() as i64;
+    let secs = ((ms / 1000) as i64 + offset).rem_euclid(86_400);
+    format!("{:02}:{:02}", secs / 3600, secs % 3600 / 60)
+}
+
+/// A tool's title for a line, without the project's path in it.
+fn short_title(call: &ToolCall, root: &Path) -> String {
+    let root = format!("{}/", root.display());
+    call.title.replace(&root, "")
+}
+
+/// What's happening now in `entries` (a run, the log's end): the last
+/// running tool's title, or "Thinking".
+fn current(entries: &[Entry], root: &Path) -> Option<String> {
+    match entries.last()? {
+        Entry::Thought { .. } => Some("Thinking".into()),
+        Entry::Tool { call, .. } if call.status != "completed" && call.status != "failed" => {
+            Some(short_title(call, root))
+        }
+        _ => None,
+    }
+}
+
+/// The working line's text: what the last entry says is going on.
+fn working_label(entries: &[Entry]) -> &'static str {
+    match entries.last() {
+        Some(Entry::Thought { .. }) => "Thinking…",
+        Some(Entry::Agent { .. }) => "Writing…",
+        Some(Entry::Tool { call, .. }) => match call.kind.as_str() {
+            "read" => "Reading…",
+            "edit" | "delete" | "move" => "Editing…",
+            "search" => "Searching…",
+            "execute" => "Running a command…",
+            "fetch" => "Fetching…",
+            _ => "Working…",
+        },
+        _ => "Thinking…",
+    }
+}
+
+// ── References and artifacts ─────────────────────────────────────────
+
+/// Something the session points at (OpenIDEA's pills above the prompt).
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Asset {
+    /// An issue, pull request, commit or discussion (GitHub, GitLab):
+    /// what it is, its short name ("owner/repo#12"), its URL.
+    Reference {
+        kind: &'static str,
+        label: String,
+        url: String,
+    },
+    Website {
+        label: String,
+        url: String,
+    },
+    File(PathBuf),
+}
+
+impl Asset {
+    pub fn is_reference(&self) -> bool {
+        matches!(self, Asset::Reference { .. })
+    }
+}
+
+/// The URLs in `text`.
+pub(super) fn urls(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for (i, _) in text.match_indices("http") {
+        let rest = &text[i..];
+        if !(rest.starts_with("https://") || rest.starts_with("http://")) {
+            continue;
+        }
+        let end = rest
+            .find(|c: char| c.is_whitespace() || "<>\"'`()[]{}|".contains(c))
+            .unwrap_or(rest.len());
+        let url = rest[..end].trim_end_matches(['.', ',', ';', ':', '!', '?']);
+        if url.len() > 10 && !out.iter().any(|u| u == url) {
+            out.push(url.to_string());
+        }
+    }
+    out
+}
+
+/// A URL as a reference, if it's an issue, pull request, commit or
+/// discussion on GitHub or GitLab.
+pub(super) fn reference(url: &str) -> Option<Asset> {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))?;
+    let rest = rest.split(['#', '?']).next()?;
+    let parts: Vec<&str> = rest.split('/').filter(|p| !p.is_empty()).collect();
+    let (host, owner, repo) = (*parts.first()?, *parts.get(1)?, *parts.get(2)?);
+    let repo_name = format!("{owner}/{repo}");
+    let (kind, id) = match host {
+        "github.com" => match (parts.get(3).copied(), parts.get(4).copied()) {
+            (Some("issues"), Some(n)) => ("Issue", format!("#{n}")),
+            (Some("pull"), Some(n)) => ("Pull request", format!("#{n}")),
+            (Some("commit"), Some(sha)) => ("Commit", format!("@{}", &sha[..sha.len().min(7)])),
+            (Some("discussions"), Some(n)) => ("Discussion", format!("#{n}")),
+            _ => return None,
+        },
+        h if h.starts_with("gitlab.") => {
+            let dash = parts.iter().position(|p| *p == "-")?;
+            let repo_name = parts[1..dash].join("/");
+            let (k, id) = match (parts.get(dash + 1).copied(), parts.get(dash + 2).copied()) {
+                (Some("issues"), Some(n)) => ("Issue", format!("#{n}")),
+                (Some("merge_requests"), Some(n)) => ("Merge request", format!("!{n}")),
+                (Some("commit"), Some(sha)) => ("Commit", format!("@{}", &sha[..sha.len().min(7)])),
+                _ => return None,
+            };
+            return Some(Asset::Reference {
+                kind: k,
+                label: format!("{repo_name}{id}"),
+                url: url.to_string(),
+            });
+        }
+        _ => return None,
+    };
+    Some(Asset::Reference {
+        kind,
+        label: format!("{repo_name}{id}"),
+        url: url.to_string(),
+    })
+}
+
+/// Hosts never worth listing (badges, specs, package registries, APIs).
+const NOISE_HOSTS: &[&str] = &[
+    "w3.org",
+    "www.w3.org",
+    "shields.io",
+    "img.shields.io",
+    "raw.githubusercontent.com",
+    "crates.io",
+    "docs.rs",
+    "api.github.com",
+    "npmjs.com",
+    "www.npmjs.com",
+    "registry.npmjs.org",
+    "schema.org",
+    "json-schema.org",
+    "example.com",
+];
+
+/// Hosts whose links count even from tool output: dashboards and docs.
+const DASHBOARD_HOSTS: &[&str] = &[
+    "datadoghq",
+    "grafana",
+    "kibana",
+    "sentry.io",
+    "notion.so",
+    "figma.com",
+    "docs.google.com",
+    "atlassian.net",
+    "slack.com",
+    "linear.app",
+];
+
+fn host(url: &str) -> &str {
+    url.split("://")
+        .nth(1)
+        .unwrap_or("")
+        .split(['/', '?', '#', ':'])
+        .next()
+        .unwrap_or("")
+}
+
+/// A website's name for its row: its host and path, cut at 48 characters.
+fn website_label(url: &str) -> String {
+    let rest = url.split("://").nth(1).unwrap_or(url);
+    let rest = rest
+        .strip_prefix("www.")
+        .unwrap_or(rest)
+        .trim_end_matches('/');
+    if rest.chars().count() > 48 {
+        format!("{}…", rest.chars().take(47).collect::<String>())
+    } else {
+        rest.to_string()
+    }
+}
+
+/// Files that count as artifacts: documents, images, notebooks, archives
+/// (source code edits are changes, not artifacts).
+const ARTIFACT_EXTENSIONS: &[&str] = &[
+    "md",
+    "mdx",
+    "rst",
+    "txt",
+    "pdf",
+    "docx",
+    "xlsx",
+    "pptx",
+    "csv",
+    "ipynb",
+    "svg",
+    "png",
+    "jpg",
+    "jpeg",
+    "gif",
+    "webp",
+    "mp4",
+    "html",
+    "zip",
+    "excalidraw",
+];
+/// Of those, what counts even when only read.
+const STANDALONE: &[&str] = &["pdf", "docx", "xlsx", "pptx", "ipynb", "excalidraw"];
+fn extension(p: &Path) -> String {
+    p.extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default()
+}
+
+/// Whether a file can be an artifact: not a project's own boilerplate
+/// (a Markdown file named in capitals: README, CHANGELOG, agents'
+/// instruction files), a licence, or anything in a hidden folder or a
+/// dependency or build folder.
+fn plain_file(p: &Path) -> bool {
+    let stem = p
+        .file_stem()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let shouting = !stem.is_empty()
+        && stem
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c == '_' || c == '-');
+    let licence = stem.eq_ignore_ascii_case("license") || stem.eq_ignore_ascii_case("licence");
+    let hidden = p.components().any(|c| {
+        let c = c.as_os_str().to_string_lossy();
+        (c.starts_with('.') && c.len() > 1 && c != "..")
+            || matches!(c.as_ref(), "node_modules" | "target" | "dist" | "build")
+    });
+    !(shouting && extension(p) == "md") && !licence && !hidden
+}
+
+/// Paths in backticks in `text` (as agents name files).
+fn backticked(text: &str) -> Vec<String> {
+    text.split('`')
+        .skip(1)
+        .step_by(2)
+        .filter(|t| !t.contains(char::is_whitespace) && t.contains('.'))
+        .map(str::to_string)
+        .collect()
+}
+
+/// The session's references (newest first) and artifacts: issues, pull
+/// requests and commits linked anywhere; websites from your and the
+/// agent's words (and dashboards from tool output); documents the agent
+/// wrote or edited, read (standalone ones) or named, that exist.
+pub(super) fn assets(entries: &[Entry], root: &Path) -> Vec<Asset> {
+    let mut out: Vec<Asset> = Vec::new();
+    let push = |a: Asset, out: &mut Vec<Asset>| {
+        if !out.contains(&a) {
+            out.push(a);
+        }
+    };
+    let from_url = |url: &str, prose: bool, out: &mut Vec<Asset>| {
+        if let Some(r) = reference(url) {
+            push(r, out);
+            return;
+        }
+        let h = host(url);
+        let local = h == "localhost" || h.starts_with("127.");
+        if NOISE_HOSTS.contains(&h)
+            || h.ends_with("github.com")
+            || (local && !prose)
+            || (!prose && !DASHBOARD_HOSTS.iter().any(|d| h.contains(d)))
+        {
+            return;
+        }
+        push(
+            Asset::Website {
+                label: website_label(url),
+                url: url.to_string(),
+            },
+            out,
+        );
+    };
+    let resolve = |p: &str| {
+        let path = Path::new(p);
+        if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            root.join(path)
+        }
+    };
+    for e in entries {
+        match e {
+            Entry::User { text, .. } | Entry::Agent { text, .. } => {
+                for u in urls(text) {
+                    from_url(&u, true, &mut out);
+                }
+                if let Entry::Agent { text, .. } = e {
+                    for t in backticked(text) {
+                        let p = resolve(&t);
+                        if ARTIFACT_EXTENSIONS.contains(&extension(&p).as_str())
+                            && plain_file(&p)
+                            && p.is_file()
+                        {
+                            push(Asset::File(p), &mut out);
+                        }
+                    }
+                }
+            }
+            Entry::Tool { call, .. } => {
+                if call.kind == "fetch" {
+                    for u in urls(&call.title) {
+                        from_url(&u, true, &mut out);
+                    }
+                }
+                for c in &call.content {
+                    match c {
+                        ToolContent::Text(t) => {
+                            for u in urls(t) {
+                                from_url(&u, false, &mut out);
+                            }
+                        }
+                        ToolContent::Diff { path, .. }
+                            if ARTIFACT_EXTENSIONS.contains(&extension(path).as_str())
+                                && plain_file(path) =>
+                        {
+                            push(Asset::File(path.clone()), &mut out);
+                        }
+                        _ => {}
+                    }
+                }
+                let wrote = matches!(call.kind.as_str(), "edit" | "move");
+                for (p, _) in &call.locations {
+                    let ext = extension(p);
+                    let counts = if wrote {
+                        ARTIFACT_EXTENSIONS.contains(&ext.as_str())
+                    } else {
+                        call.kind == "read" && STANDALONE.contains(&ext.as_str())
+                    };
+                    if counts && plain_file(p) {
+                        push(Asset::File(p.clone()), &mut out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    // References newest first, as OpenIDEA lists them.
+    let (mut refs, rest): (Vec<Asset>, Vec<Asset>) = out.into_iter().partition(Asset::is_reference);
+    refs.reverse();
+    refs.extend(rest);
+    refs
+}
+
+// ── The widgets ──────────────────────────────────────────────────────
+
+/// Kind colours of a step's icon and texts (OpenIDEA's dark tokens).
+pub(super) const FG: Color = Color::hex(0xd1d3d9);
+pub(super) const MUTED: Color = Color::hex(0x8c8f95);
+pub(super) const SUBTLE: Color = Color::hex(0x73767c);
+const HOVER: Color = Color::hex(0x2e2f30);
+const RULE: Color = Color::hex(0x393b40);
+const ROW_H: f32 = 24.0;
+
+/// A part of a line: its text, and whether it shimmers while the line is
+/// live.
+struct Part {
+    text: ShimmerText,
+    shimmers: bool,
+}
+
+/// A folded line (OpenIDEA's summaries, step lines): a chevron if it
+/// opens, an icon, its parts, and at the right a muted note (a duration)
+/// and a status icon. Hovered, it's tinted; a click opens or closes it.
+pub(super) struct FoldLine {
+    open: Option<bool>,
+    icon: Option<Icon>,
+    parts: Vec<Part>,
+    right: Option<ShimmerText>,
+    status: Option<Icon>,
+    /// Shimmering since (its parts that shimmer do).
+    live: Option<Instant>,
+    on_click: Box<dyn FnMut()>,
+    label: String,
+}
+
+impl FoldLine {
+    pub fn new(open: Option<bool>, f: impl FnMut() + 'static) -> Self {
+        Self {
+            open,
+            icon: None,
+            parts: Vec::new(),
+            right: None,
+            status: None,
+            live: None,
+            on_click: Box::new(f),
+            label: String::new(),
+        }
+    }
+
+    pub fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// A part in `color` (12 px); `shimmers`: while the line is live.
+    pub fn part(mut self, text: &str, color: Color, shimmers: bool) -> Self {
+        if text.is_empty() {
+            return self;
+        }
+        if !self.label.is_empty() {
+            self.label.push(' ');
+        }
+        self.label.push_str(text);
+        self.parts.push(Part {
+            text: ShimmerText::new(
+                text,
+                color,
+                oxide_ui::kit::widgets::shimmer::GLOW,
+                oxide_ui::kit::widgets::ui_style(12.0),
+            ),
+            shimmers,
+        });
+        self
+    }
+
+    pub fn right(mut self, text: &str) -> Self {
+        if !text.is_empty() {
+            self.right = Some(ShimmerText::new(
+                text,
+                SUBTLE,
+                SUBTLE,
+                oxide_ui::kit::widgets::ui_style(12.0),
+            ));
+        }
+        self
+    }
+
+    pub fn status(mut self, icon: Option<&Icon>) -> Self {
+        self.status = icon.cloned();
+        self
+    }
+
+    pub fn live(mut self, live: bool) -> Self {
+        self.live = live.then(Instant::now);
+        self
+    }
+}
+
+impl Widget for FoldLine {
+    fn style(&self) -> Style {
+        Style {
+            flex_shrink: 0.0,
+            size: oxide_ui::kit::taffy::Size {
+                width: Dimension::percent(1.0),
+                height: Dimension::length(ROW_H),
+            },
+            ..Default::default()
+        }
+    }
+
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        let s = cx.scale;
+        if cx.is_hovered() && self.open.is_some() {
+            cx.scene
+                .quad(oxide_render::Quad::fill(b, HOVER).rounded(4.0));
+        }
+        let mid = |h: f32| b.y + (b.h - h) / 2.0;
+        let mut right = b.x + b.w - 4.0;
+        if let Some(icon) = &self.status {
+            right -= 14.0;
+            cx.text
+                .paint_icon(cx.scene, icon, (right, mid(14.0)), 14.0, 1.0);
+            right -= 6.0;
+        }
+        if let Some(r) = &mut self.right {
+            let (w, h) = r.size(cx.text, s);
+            right -= w;
+            r.paint(cx, (right, mid(h)), None);
+            right -= 8.0;
+        }
+        let mut x = b.x + 4.0;
+        if let Some(open) = self.open {
+            let chevron = if open {
+                oxide_ui::icons::chevron_down()
+            } else {
+                oxide_ui::icons::chevron_right()
+            };
+            cx.text
+                .paint_icon(cx.scene, chevron, (x, mid(14.0)), 14.0, 0.8);
+            x += 18.0;
+        }
+        if let Some(icon) = &self.icon {
+            cx.text
+                .paint_icon(cx.scene, icon, (x, mid(14.0)), 14.0, 1.0);
+            x += 20.0;
+        }
+        let t = self.live.map(|t| t.elapsed().as_secs_f32());
+        cx.scene
+            .push_clip(Rect::new(b.x, b.y, (right - b.x).max(0.0), b.h));
+        for p in &mut self.parts {
+            let (w, h) = p.text.size(cx.text, s);
+            p.text
+                .paint(cx, (x, mid(h)), if p.shimmers { t } else { None });
+            x += w + 8.0;
+        }
+        cx.scene.pop_clip();
+        if self.live.is_some() && self.parts.iter().any(|p| p.shimmers) {
+            cx.set_needs_display_in_at(b, Instant::now() + oxide_ui::kit::widgets::shimmer::FRAME);
+        }
+    }
+
+    fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
+        if self.open.is_none() {
+            return false;
+        }
+        match event {
+            Event::MouseEntered | Event::MouseExited => {
+                cx.set_needs_display();
+                false
+            }
+            Event::MouseDown { .. } => {
+                (self.on_click)();
+                true
+            }
+            Event::MouseUp { .. } => true,
+            _ => false,
+        }
+    }
+
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(if self.open.is_some() {
+            accesskit::Role::Button
+        } else {
+            accesskit::Role::Label
+        });
+        cx.node.set_label(self.label.clone());
+        if let Some(open) = self.open {
+            cx.node.set_expanded(open);
+            cx.node.add_action(accesskit::Action::Click);
+        }
+    }
+
+    oxide_ui::impl_as_any!();
+}
+
+/// The working line at the log's end: what's going on, shimmering, and
+/// for how long (ticking each second).
+pub(super) struct WorkingLine {
+    label: ShimmerText,
+    since: u64,
+    epoch: Instant,
+}
+
+impl WorkingLine {
+    fn new(label: &str, since: u64) -> Self {
+        Self {
+            label: ShimmerText::new(
+                label,
+                MUTED,
+                oxide_ui::kit::widgets::shimmer::GLOW,
+                oxide_ui::kit::widgets::ui_style(12.0),
+            ),
+            since,
+            epoch: Instant::now(),
+        }
+    }
+}
+
+impl Widget for WorkingLine {
+    fn style(&self) -> Style {
+        Style {
+            flex_shrink: 0.0,
+            size: oxide_ui::kit::taffy::Size {
+                width: Dimension::percent(1.0),
+                height: Dimension::length(ROW_H),
+            },
+            ..Default::default()
+        }
+    }
+
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        let s = cx.scale;
+        let (w, h) = self.label.size(cx.text, s);
+        let y = b.y + (b.h - h) / 2.0;
+        let t = self.epoch.elapsed().as_secs_f32();
+        self.label.paint(cx, (b.x + 4.0, y), Some(t));
+        let elapsed = duration(now_ms().saturating_sub(self.since) / 1000 * 1000);
+        let mut e = ShimmerText::new(
+            elapsed,
+            SUBTLE,
+            SUBTLE,
+            oxide_ui::kit::widgets::ui_style(12.0),
+        );
+        e.paint(cx, (b.x + 4.0 + w + 8.0, y), None);
+        cx.set_needs_display_in_at(b, Instant::now() + oxide_ui::kit::widgets::shimmer::FRAME);
+    }
+
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::Status);
+        cx.node.set_value(self.label.text());
+    }
+
+    oxide_ui::impl_as_any!();
+}
+
+/// A step's icon by its kind.
+fn kind_icon(kind: &str) -> &'static Icon {
+    match kind {
+        "read" => oxide_ui::icons::doc_read(),
+        "edit" | "delete" | "move" => oxide_ui::icons::doc_edit(),
+        "search" => oxide_ui::icons::general_search(),
+        "execute" => oxide_ui::icons::shell(),
+        "fetch" => oxide_ui::icons::inline_browse(),
+        _ => oxide_ui::icons::config(),
+    }
+}
+
+/// A step's status at the right: done, failed, or nothing while running.
+fn step_status(call: &ToolCall) -> Option<&'static Icon> {
+    match call.status.as_str() {
+        "completed" => Some(oxide_ui::icons::test_passed()),
+        "failed" => Some(oxide_ui::icons::test_error()),
+        _ => None,
+    }
+}
+
+/// A shown row: its key, what it was built from, its streamed text's
+/// hash (a reply updated in place), its widget.
+struct Shown {
+    key: String,
+    sig: u64,
+    text: u64,
+    widget: WidgetId,
+}
+
+/// A row to show.
+struct Spec {
+    key: String,
+    sig: u64,
+    text: u64,
+    row: Row,
+}
+
+fn hash(h: &impl Hash) -> u64 {
+    let mut s = std::collections::hash_map::DefaultHasher::new();
+    h.hash(&mut s);
+    s.finish()
+}
+
+/// What an entry's widget is built from (not a reply's text: that's
+/// updated in place).
+fn entry_sig(e: &Entry, h: &mut std::collections::hash_map::DefaultHasher) {
+    match e {
+        Entry::User { text, .. } => (0, text).hash(h),
+        Entry::Agent { .. } => 1.hash(h),
+        Entry::Thought { text, done, .. } => (2, text, done.is_some()).hash(h),
+        Entry::Tool { call, done, .. } => {
+            (3, &call.title, &call.status, &call.kind, done.is_some()).hash(h);
+            for c in &call.content {
+                match c {
+                    ToolContent::Text(t) => t.hash(h),
+                    ToolContent::Diff { path, old, new } => (path, old, new).hash(h),
+                    ToolContent::Terminal(t) => t.hash(h),
+                }
+            }
+        }
+        Entry::Permission {
+            title, answered, ..
+        } => (4, title, answered).hash(h),
+        Entry::Plan(p) => {
+            5.hash(h);
+            for e in p {
+                (&e.content, &e.status).hash(h);
+            }
+        }
+        Entry::Note { text, error } => (6, text, error).hash(h),
+    }
+}
+
+/// A session's log and its widgets.
+#[derive(Default)]
+pub(super) struct Log {
+    pub entries: Vec<Entry>,
+    /// Folds opened (by row key: `run:3`, `turn:0`, `step:3`).
+    pub open: HashSet<String>,
+    /// The model changed since the widgets were last made to match.
+    pub dirty: bool,
+    /// Bumped each time the widgets are made to match a changed model
+    /// (what's derived from it, the pills, follows).
+    pub version: u64,
+    shown: Vec<Shown>,
+    /// The working line, if shown (its label).
+    working: Option<(WidgetId, &'static str)>,
+}
+
+impl Log {
+    pub fn push(&mut self, e: Entry) {
+        // Thinking ends when anything else comes.
+        if let Some(Entry::Thought { done, .. }) = self.entries.last_mut()
+            && done.is_none()
+        {
+            *done = Some(now_ms());
+        }
+        self.entries.push(e);
+        self.dirty = true;
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// A reply's or thought's text streamed on: added to the last one if
+    /// it's of that kind, else a new one.
+    pub fn stream(&mut self, agent: bool, chunk: &str) {
+        match self.entries.last_mut() {
+            Some(Entry::Agent { text, .. }) if agent => text.push_str(chunk),
+            Some(Entry::Thought {
+                text, done: None, ..
+            }) if !agent => text.push_str(chunk),
+            _ => {
+                let at = now_ms();
+                self.push(if agent {
+                    Entry::Agent {
+                        text: chunk.to_string(),
+                    }
+                } else {
+                    Entry::Thought {
+                        text: chunk.to_string(),
+                        at,
+                        done: None,
+                    }
+                });
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// The turn running ends now.
+    pub fn end_turn(&mut self) {
+        let t = now_ms();
+        if let Some(Entry::User { done, .. }) = self
+            .entries
+            .iter_mut()
+            .rev()
+            .find(|e| matches!(e, Entry::User { .. }))
+            && done.is_none()
+        {
+            *done = Some(t);
+        }
+        // (A replayed message is done already, its time unknown.)
+        if let Some(Entry::Thought { done, .. }) = self.entries.last_mut()
+            && done.is_none()
+        {
+            *done = Some(t);
+        }
+        self.dirty = true;
+    }
+
+    /// Time spent on turns, the running one up to now (OpenIDEA's work
+    /// time).
+    pub fn work_ms(&self) -> u64 {
+        let now = now_ms();
+        self.entries
+            .iter()
+            .map(|e| match e {
+                Entry::User { at, done, .. } => done.unwrap_or(now).saturating_sub(*at),
+                _ => 0,
+            })
+            .sum()
+    }
+
+    /// The rows to show, each with what it's built from.
+    fn specs(&self, busy: bool, root: &Path) -> Vec<Spec> {
+        let e = &self.entries;
+        let rows = rows(e, busy);
+        // The final replies of finished turns, signed.
+        let mut footers: Vec<(usize, String)> = Vec::new();
+        let users: Vec<usize> = (0..e.len())
+            .filter(|&i| matches!(e[i], Entry::User { .. }))
+            .collect();
+        for (k, &u) in users.iter().enumerate() {
+            let end = users.get(k + 1).copied().unwrap_or(e.len());
+            if let Entry::User {
+                at,
+                done: Some(done),
+                ..
+            } = e[u]
+                && at > 0
+                && let Some(reply) = (u + 1..end).rev().find(
+                    |&i| matches!(&e[i], Entry::Agent { text, .. } if !text.trim().is_empty()),
+                )
+            {
+                footers.push((reply, format!("{} · {}", clock(done), duration(done - at))));
+            }
+        }
+        let last = e.len().saturating_sub(1);
+        rows.into_iter()
+            .map(|row| {
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                let mut text = 0;
+                let key = match &row {
+                    Row::Entry(i) => {
+                        entry_sig(&e[*i], &mut h);
+                        if let Entry::Agent { text: t, .. } = &e[*i] {
+                            text = hash(t);
+                            footers
+                                .iter()
+                                .find(|f| f.0 == *i)
+                                .map(|f| &f.1)
+                                .hash(&mut h);
+                        }
+                        let key = format!("step:{i}");
+                        self.open.contains(&key).hash(&mut h);
+                        format!("e:{i}")
+                    }
+                    Row::Run(a, b) => {
+                        for x in &e[*a..=*b] {
+                            entry_sig(x, &mut h);
+                        }
+                        let key = format!("run:{a}");
+                        let working = busy && *b == last;
+                        (self.open.contains(&key), working).hash(&mut h);
+                        if self.open.contains(&key) {
+                            for i in *a..=*b {
+                                self.open.contains(&format!("step:{i}")).hash(&mut h);
+                            }
+                        }
+                        current(&e[*a..=*b], root).hash(&mut h);
+                        key
+                    }
+                    Row::Turn(u, a, b) => {
+                        let key = format!("turn:{u}");
+                        let open = self.open.contains(&key);
+                        open.hash(&mut h);
+                        for x in &e[*a..=*b] {
+                            entry_sig(x, &mut h);
+                            if let Entry::Agent { text: t, .. } = x {
+                                t.len().hash(&mut h);
+                            }
+                        }
+                        if open {
+                            for k in self.open.iter().filter(|k| !k.starts_with("turn:")) {
+                                k.hash(&mut h);
+                            }
+                        }
+                        key
+                    }
+                };
+                Spec {
+                    key,
+                    sig: h.finish(),
+                    text,
+                    row,
+                }
+            })
+            .collect()
+    }
+
+    /// Make the widgets in `doc` match the log: rows whose inputs changed
+    /// are rebuilt in place, a streaming reply has its text replaced, and
+    /// the working line follows while `busy`.
+    pub fn sync(
+        &mut self,
+        tree: &mut WidgetTree,
+        doc: WidgetId,
+        clicks: &Rc<RefCell<Vec<ChatClick>>>,
+        busy: bool,
+        root: &Path,
+    ) {
+        if self.dirty {
+            self.dirty = false;
+            self.version += 1;
+            // The working line goes while rows are matched (it's last).
+            if let Some((w, _)) = self.working.take() {
+                tree.remove(w);
+            }
+            let specs = self.specs(busy, root);
+            let mut next: Vec<Shown> = Vec::with_capacity(specs.len());
+            for (pos, spec) in specs.into_iter().enumerate() {
+                if let Some(old) = self.shown.get(pos)
+                    && old.key == spec.key
+                    && old.sig == spec.sig
+                {
+                    if old.text != spec.text
+                        && let Row::Entry(i) = spec.row
+                        && let Entry::Agent { text, .. } = &self.entries[i]
+                        && let Some(&md) = tree.children(old.widget).first()
+                        && let Some(d) = tree.get_mut::<DocPopup>(md)
+                    {
+                        d.set_markdown(text, None);
+                        tree.set_needs_layout();
+                    }
+                    next.push(Shown {
+                        widget: old.widget,
+                        text: spec.text,
+                        key: spec.key,
+                        sig: spec.sig,
+                    });
+                    continue;
+                }
+                let w = self.build(tree, doc, &spec.row, clicks, busy, root);
+                // Built at the end: into place, the old row out.
+                if let Some(old) = self.shown.get(pos) {
+                    tree.detach(w);
+                    tree.insert_at(doc, pos, w);
+                    tree.remove(old.widget);
+                }
+                next.push(Shown {
+                    widget: w,
+                    text: spec.text,
+                    key: spec.key,
+                    sig: spec.sig,
+                });
+            }
+            // Rows past the new end go.
+            for old in self.shown.iter().skip(next.len()) {
+                tree.remove(old.widget);
+            }
+            self.shown = next;
+            tree.set_needs_layout();
+        }
+        // The working line, last while the turn runs.
+        let label = working_label(&self.entries);
+        match (&self.working, busy) {
+            (Some((_, l)), true) if *l == label => {}
+            (Some((w, _)), _) => {
+                tree.remove(*w);
+                self.working = None;
+                tree.set_needs_layout();
+            }
+            _ => {}
+        }
+        if busy && self.working.is_none() {
+            let since = self
+                .entries
+                .iter()
+                .rev()
+                .find_map(|e| match e {
+                    Entry::User { at, .. } => Some(*at),
+                    _ => None,
+                })
+                .unwrap_or_else(now_ms);
+            let w = tree.add_child(doc, WorkingLine::new(label, since));
+            self.working = Some((w, label));
+            tree.set_needs_layout();
+        }
+    }
+
+    /// A row's widget, added at the end of `parent`.
+    fn build(
+        &self,
+        tree: &mut WidgetTree,
+        parent: WidgetId,
+        row: &Row,
+        clicks: &Rc<RefCell<Vec<ChatClick>>>,
+        busy: bool,
+        root: &Path,
+    ) -> WidgetId {
+        let e = &self.entries;
+        let fold = |key: String| {
+            let c = clicks.clone();
+            move || c.borrow_mut().push(ChatClick::Fold(key.clone()))
+        };
+        match *row {
+            Row::Entry(i) => self.build_entry(tree, parent, i, clicks, busy, root),
+            Row::Run(a, b) => {
+                let key = format!("run:{a}");
+                let open = self.open.contains(&key);
+                let w = work(&e[a..=b]);
+                let working = busy && b + 1 == e.len();
+                let now = if working {
+                    current(&e[a..=b], root)
+                } else {
+                    None
+                };
+                let column = tree.add_child(parent, Panel::new(column_style(2.0)));
+                tree.add_child(
+                    column,
+                    changes_line(FoldLine::new(Some(open), fold(key)), &w, false)
+                        .part(now.as_deref().unwrap_or(""), SUBTLE, true)
+                        .live(working),
+                );
+                if open {
+                    let body = ruled_body(tree, column);
+                    for i in a..=b {
+                        self.build_entry(tree, body, i, clicks, busy, root);
+                    }
+                }
+                column
+            }
+            Row::Turn(u, a, b) => {
+                let key = format!("turn:{u}");
+                let open = self.open.contains(&key);
+                let w = work(&e[a..=b]);
+                let took = match e[u] {
+                    Entry::User {
+                        at, done: Some(d), ..
+                    } if at > 0 => duration(d - at),
+                    _ => String::new(),
+                };
+                let column = tree.add_child(parent, Panel::new(column_style(2.0)));
+                tree.add_child(
+                    column,
+                    changes_line(FoldLine::new(Some(open), fold(key)), &w, true).right(&took),
+                );
+                if open {
+                    let body = ruled_body(tree, column);
+                    // A body that's one run shows its steps (its summary
+                    // would repeat the turn's).
+                    let rows = match group(e, a..b + 1).as_slice() {
+                        [Row::Run(x, y)] => (*x..=*y).map(Row::Entry).collect(),
+                        rows => rows.to_vec(),
+                    };
+                    for r in rows {
+                        self.build(tree, body, &r, clicks, busy, root);
+                    }
+                }
+                column
+            }
+        }
+    }
+
+    fn build_entry(
+        &self,
+        tree: &mut WidgetTree,
+        parent: WidgetId,
+        i: usize,
+        clicks: &Rc<RefCell<Vec<ChatClick>>>,
+        busy: bool,
+        root: &Path,
+    ) -> WidgetId {
+        let key = format!("step:{i}");
+        let open = self.open.contains(&key);
+        let c = clicks.clone();
+        let k = key.clone();
+        let toggle = move || c.borrow_mut().push(ChatClick::Fold(k.clone()));
+        match &self.entries[i] {
+            Entry::User { text, .. } => user_bubble(tree, parent, text),
+            Entry::Agent { text, .. } => {
+                let column = tree.add_child(parent, Panel::new(column_style(4.0)));
+                tree.add_child(column, DocPopup::embedded(text, None));
+                if let Some(footer) = self.footer(i) {
+                    tree.add_child(column, Label::new(footer).color(SUBTLE).size(12.0));
+                }
+                column
+            }
+            Entry::Thought { text, at, done } => {
+                let live = done.is_none() && busy;
+                let first = text
+                    .lines()
+                    .map(|l| l.trim().trim_matches(['*', '_', '#']))
+                    .find(|l| !l.is_empty())
+                    .unwrap_or("Thinking");
+                let label = if live { "Thinking" } else { first };
+                let took = done.map(|d| d.saturating_sub(*at)).filter(|&ms| ms >= 1000);
+                let column = tree.add_child(parent, Panel::new(column_style(2.0)));
+                tree.add_child(
+                    column,
+                    FoldLine::new(Some(open), toggle)
+                        .part(label, MUTED, true)
+                        .right(&took.map(duration).unwrap_or_default())
+                        .live(live),
+                );
+                if open {
+                    let body = ruled_body(tree, column);
+                    tree.add_child(
+                        body,
+                        DocPopup::embedded(&format!("*{}*", text.trim()), None),
+                    );
+                }
+                column
+            }
+            Entry::Tool { call, at, done } => {
+                let running = call.status != "completed" && call.status != "failed";
+                let (mut added, mut removed) = (0, 0);
+                for c in &call.content {
+                    if let ToolContent::Diff { old, new, .. } = c {
+                        let (a, r) = diff_counts(old.as_deref().unwrap_or(""), new);
+                        added += a;
+                        removed += r;
+                    }
+                }
+                let has_body = call
+                    .content
+                    .iter()
+                    .any(|c| !matches!(c, ToolContent::Text(t) if t.trim().is_empty()));
+                let took = done
+                    .map(|d| d.saturating_sub(*at))
+                    .filter(|&ms| ms >= 1000)
+                    .map(duration)
+                    .unwrap_or_default();
+                let mut line = FoldLine::new(has_body.then_some(open), toggle)
+                    .icon(kind_icon(&call.kind).clone())
+                    .part(&short_title(call, root), FG, true);
+                if added + removed > 0 {
+                    line = line.part(&format!("+{added}"), ADDED, false).part(
+                        &format!("\u{2212}{removed}"),
+                        REMOVED,
+                        false,
+                    );
+                }
+                let column = tree.add_child(parent, Panel::new(column_style(2.0)));
+                tree.add_child(
+                    column,
+                    line.right(&took)
+                        .status(step_status(call))
+                        .live(running && busy),
+                );
+                if open && has_body {
+                    let body = ruled_body(tree, column);
+                    tool_body(tree, body, call, clicks);
+                }
+                column
+            }
+            Entry::Permission {
+                title,
+                options,
+                answered,
+                ..
+            } => match answered {
+                None => permission_card(tree, parent, title, options, i, clicks),
+                Some(a) => note(tree, parent, &format!("{a}: {title}"), false),
+            },
+            Entry::Plan(entries) => plan_card(tree, parent, entries),
+            Entry::Note { text, error } => note(tree, parent, text, *error),
+        }
+    }
+
+    /// The footer of a finished turn's final reply: "14:05 · 1m 12s".
+    fn footer(&self, reply: usize) -> Option<String> {
+        let e = &self.entries;
+        let u = (0..reply)
+            .rev()
+            .find(|&i| matches!(e[i], Entry::User { .. }))?;
+        let end = (reply + 1..e.len())
+            .find(|&i| matches!(e[i], Entry::User { .. }))
+            .unwrap_or(e.len());
+        let last = (u + 1..end)
+            .rev()
+            .find(|&i| matches!(&e[i], Entry::Agent { text, .. } if !text.trim().is_empty()))?;
+        match e[u] {
+            Entry::User {
+                at, done: Some(d), ..
+            } if last == reply && at > 0 => Some(format!("{} · {}", clock(d), duration(d - at))),
+            _ => None,
+        }
+    }
+}
+
+fn column_style(gap: f32) -> Style {
+    Style {
+        flex_direction: FlexDirection::Column,
+        flex_shrink: 0.0,
+        gap: oxide_ui::kit::taffy::Size {
+            width: LengthPercentage::length(0.0),
+            height: LengthPercentage::length(gap),
+        },
+        size: oxide_ui::kit::taffy::Size {
+            width: Dimension::percent(1.0),
+            height: Dimension::auto(),
+        },
+        ..Default::default()
+    }
+}
+
+/// A summary line: the work's counts, then its lines added and removed.
+fn changes_line(line: FoldLine, w: &Work, messages: bool) -> FoldLine {
+    let mut line = line.part(&summary(w, messages), MUTED, true);
+    if w.added + w.removed > 0 {
+        line = line.part(&format!("+{}", w.added), ADDED, false).part(
+            &format!("\u{2212}{}", w.removed),
+            REMOVED,
+            false,
+        );
+    }
+    line
+}
+
+/// An opened fold's body: indented, a rule down its left.
+fn ruled_body(tree: &mut WidgetTree, parent: WidgetId) -> WidgetId {
+    let row = tree.add_child(
+        parent,
+        Panel::new(Style {
+            flex_direction: FlexDirection::Row,
+            flex_shrink: 0.0,
+            align_items: AlignItems::STRETCH,
+            margin: oxide_ui::kit::taffy::Rect {
+                left: LengthPercentageAuto::length(10.0),
+                right: LengthPercentageAuto::length(0.0),
+                top: LengthPercentageAuto::length(0.0),
+                bottom: LengthPercentageAuto::length(4.0),
+            },
+            gap: oxide_ui::kit::taffy::Size {
+                width: LengthPercentage::length(11.0),
+                height: LengthPercentage::length(0.0),
+            },
+            ..Default::default()
+        }),
+    );
+    tree.add_child(
+        row,
+        Panel::new(Style {
+            flex_shrink: 0.0,
+            size: oxide_ui::kit::taffy::Size {
+                width: Dimension::length(1.0),
+                height: Dimension::auto(),
+            },
+            ..Default::default()
+        })
+        .background(RULE),
+    );
+    tree.add_child(
+        row,
+        Panel::new(Style {
+            flex_grow: 1.0,
+            flex_basis: Dimension::length(0.0),
+            min_size: oxide_ui::kit::taffy::Size {
+                width: LengthPercentageAuto::length(0.0),
+                height: LengthPercentageAuto::length(0.0),
+            },
+            // The rest of the row (not 100 %: the rule and gap beside it).
+            size: oxide_ui::kit::taffy::Size {
+                width: Dimension::auto(),
+                height: Dimension::auto(),
+            },
+            ..column_style(2.0)
+        }),
+    )
+}
+
+/// Your message: a bubble at the right, at most 80 % of the width.
+fn user_bubble(tree: &mut WidgetTree, parent: WidgetId, text: &str) -> WidgetId {
+    let row = tree.add_child(
+        parent,
+        Panel::new(Style {
+            flex_direction: FlexDirection::Row,
+            flex_shrink: 0.0,
+            justify_content: oxide_ui::kit::taffy::JustifyContent::FLEX_END,
+            size: oxide_ui::kit::taffy::Size {
+                width: Dimension::percent(1.0),
+                height: Dimension::auto(),
+            },
+            ..Default::default()
+        }),
+    );
+    let bubble = tree.add_child(
+        row,
+        Panel::new(Style {
+            flex_direction: FlexDirection::Column,
+            flex_shrink: 1.0,
+            max_size: oxide_ui::kit::taffy::Size {
+                width: LengthPercentageAuto::percent(0.8),
+                height: LengthPercentageAuto::auto(),
+            },
+            padding: oxide_ui::kit::taffy::Rect {
+                left: LengthPercentage::length(10.0),
+                right: LengthPercentage::length(10.0),
+                top: LengthPercentage::length(6.0),
+                bottom: LengthPercentage::length(6.0),
+            },
+            ..Default::default()
+        })
+        .background(HOVER)
+        .rounded(6.0),
+    );
+    tree.add_child(bubble, DocPopup::embedded(text, None));
+    row
+}
+
+/// An opened step: its diffs (compact, with Review and Undo once done) and
+/// its output (a few lines, as code).
+fn tool_body(
+    tree: &mut WidgetTree,
+    body: WidgetId,
+    call: &ToolCall,
+    clicks: &Rc<RefCell<Vec<ChatClick>>>,
+) {
+    for content in &call.content {
+        match content {
+            ToolContent::Diff { path, old, new } => {
+                tree.add_child(body, DiffView::new(path, old.as_deref().unwrap_or(""), new));
+                if call.status != "completed" {
+                    continue;
+                }
+                let row = tree.add_child(body, Panel::new(row_style(6.0)));
+                let (r, u) = (clicks.clone(), clicks.clone());
+                let step: Step = (old.clone(), new.clone());
+                let (pr, pu, sr, su) = (path.clone(), path.clone(), step.clone(), step);
+                tree.add_child(
+                    row,
+                    FlatButton::new(None, vec![("Review".into(), theme::UI_TEXT)], move || {
+                        r.borrow_mut()
+                            .push(ChatClick::Review(pr.clone(), sr.clone()))
+                    }),
+                );
+                tree.add_child(
+                    row,
+                    FlatButton::new(None, vec![("Undo".into(), theme::UI_TEXT)], move || {
+                        u.borrow_mut().push(ChatClick::Undo(pu.clone(), su.clone()))
+                    }),
+                );
+            }
+            ToolContent::Text(t) if !t.trim().is_empty() => {
+                tree.add_child(body, DocPopup::embedded(&output_markdown(t), None));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A tool's output as Markdown: its first lines as code (as they come if
+/// already fenced), tabs and "→" after line numbers as spaces.
+pub(super) fn output_markdown(t: &str) -> String {
+    let t = t.replace(['\t', '\u{2192}'], "  ");
+    let lines: Vec<&str> = t.lines().take(12).collect();
+    let more = t.lines().count() > 12;
+    let mut md = if t.trim_start().starts_with("```") {
+        let mut m = lines.join("\n");
+        if more {
+            m.push_str("\n```");
+        }
+        m
+    } else {
+        format!("```\n{}\n```", lines.join("\n"))
+    };
+    if more {
+        md.push_str("\n\n…");
+    }
+    md
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tool(kind: &str, status: &str) -> Entry {
+        Entry::Tool {
+            call: ToolCall {
+                id: "t".into(),
+                title: format!("{kind} it"),
+                kind: kind.into(),
+                status: status.into(),
+                content: Vec::new(),
+                locations: Vec::new(),
+                raw_input: None,
+            },
+            at: 0,
+            done: None,
+        }
+    }
+    fn user() -> Entry {
+        Entry::User {
+            text: "do it".into(),
+            at: 1_000,
+            done: Some(73_000),
+        }
+    }
+    fn agent(t: &str) -> Entry {
+        Entry::Agent { text: t.into() }
+    }
+    fn thought() -> Entry {
+        Entry::Thought {
+            text: "hmm".into(),
+            at: 0,
+            done: Some(0),
+        }
+    }
+
+    /// Two or more steps in a row are one run; one alone stays a line.
+    #[test]
+    fn steps_in_a_row_are_one_run() {
+        let e = vec![
+            thought(),
+            tool("read", "completed"),
+            agent("a"),
+            tool("execute", "completed"),
+        ];
+        assert_eq!(
+            group(&e, 0..4),
+            [Row::Run(0, 1), Row::Entry(2), Row::Entry(3)]
+        );
+    }
+
+    /// A finished turn folds its work before the last reply; a running
+    /// one, or one with a failure or an open question, doesn't.
+    #[test]
+    fn finished_turns_fold_their_work() {
+        let e = vec![
+            user(),
+            tool("read", "completed"),
+            agent("looking"),
+            tool("edit", "completed"),
+            agent("done"),
+        ];
+        assert_eq!(
+            rows(&e, false),
+            [Row::Entry(0), Row::Turn(0, 1, 3), Row::Entry(4)]
+        );
+        assert_eq!(
+            rows(&e, true),
+            [
+                Row::Entry(0),
+                Row::Entry(1),
+                Row::Entry(2),
+                Row::Entry(3),
+                Row::Entry(4)
+            ],
+            "running"
+        );
+        let mut failed = e.clone();
+        failed.insert(
+            2,
+            Entry::Note {
+                text: "no".into(),
+                error: true,
+            },
+        );
+        assert!(
+            !rows(&failed, false)
+                .iter()
+                .any(|r| matches!(r, Row::Turn(..)))
+        );
+        // A reply right after the message: nothing to fold.
+        let quick = vec![user(), agent("hi")];
+        assert_eq!(rows(&quick, false), [Row::Entry(0), Row::Entry(1)]);
+    }
+
+    /// The summary counts by kind, files edited once each with their
+    /// lines, in OpenIDEA's order and words.
+    #[test]
+    fn work_is_summarised() {
+        let mut edit = tool("edit", "completed");
+        if let Entry::Tool { call, .. } = &mut edit {
+            call.content = vec![
+                ToolContent::Diff {
+                    path: "/p/a.rs".into(),
+                    old: Some("a\n".into()),
+                    new: "a\nb\nc\n".into(),
+                },
+                ToolContent::Diff {
+                    path: "/p/a.rs".into(),
+                    old: Some("x\n".into()),
+                    new: "y\n".into(),
+                },
+            ];
+        }
+        let e = vec![
+            edit,
+            tool("execute", "completed"),
+            tool("execute", "completed"),
+            tool("read", "completed"),
+            tool("search", "completed"),
+            agent("one"),
+        ];
+        let w = work(&e);
+        assert_eq!((w.edited, w.added, w.removed), (1, 3, 1));
+        assert_eq!(
+            summary(&w, false),
+            "Edited 1 file · Ran 2 commands · Read 1 file · Searched once"
+        );
+        assert!(summary(&w, true).ends_with("· 1 message"));
+        assert_eq!(summary(&work(&[thought()]), false), "Reasoning");
+        assert_eq!(duration(450), "450ms");
+        assert_eq!(duration(12_000), "12s");
+        assert_eq!(duration(185_000), "3m 05s");
+        assert_eq!(duration(3_720_000), "1h 02m");
+    }
+
+    /// References from GitHub and GitLab links; websites from words, but
+    /// from tool output only dashboards; noise left out.
+    #[test]
+    fn references_and_artifacts_are_found() {
+        assert_eq!(
+            urls("see https://github.com/a/b/pull/12, and (http://x.io/y)."),
+            ["https://github.com/a/b/pull/12", "http://x.io/y"]
+        );
+        let r = |u: &str| match reference(u) {
+            Some(Asset::Reference { kind, label, .. }) => Some((kind, label)),
+            _ => None,
+        };
+        assert_eq!(
+            r("https://github.com/a/b/issues/3"),
+            Some(("Issue", "a/b#3".into()))
+        );
+        assert_eq!(
+            r("https://github.com/a/b/commit/0123456789abc"),
+            Some(("Commit", "a/b@0123456".into()))
+        );
+        assert_eq!(
+            r("https://gitlab.com/g/sub/p/-/merge_requests/9"),
+            Some(("Merge request", "g/sub/p!9".into()))
+        );
+        assert_eq!(r("https://github.com/a/b"), None);
+        let mut fetched = tool("execute", "completed");
+        if let Entry::Tool { call, .. } = &mut fetched {
+            call.content = vec![ToolContent::Text(
+                "https://docs.rs/x https://acme.grafana.net/d/1 https://random.dev/z".into(),
+            )];
+        }
+        let e = vec![
+            Entry::User {
+                text: "fix https://github.com/a/b/issues/3 like https://blog.dev/post".into(),
+                at: 0,
+                done: None,
+            },
+            fetched,
+        ];
+        let a = assets(&e, Path::new("/p"));
+        assert!(matches!(&a[0], Asset::Reference { label, .. } if label == "a/b#3"));
+        let sites: Vec<&str> = a
+            .iter()
+            .filter_map(|x| match x {
+                Asset::Website { label, .. } => Some(label.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sites, ["blog.dev/post", "acme.grafana.net/d/1"]);
+    }
+
+    /// Edited documents are artifacts; source files and boilerplate are
+    /// not.
+    #[test]
+    fn edited_documents_are_artifacts() {
+        let mut edit = tool("edit", "completed");
+        if let Entry::Tool { call, .. } = &mut edit {
+            call.content = [
+                "/p/docs/plan.md",
+                "/p/src/main.rs",
+                "/p/README.md",
+                "/p/AGENTS.md",
+                "/p/.github/notes.md",
+            ]
+            .iter()
+            .map(|p| ToolContent::Diff {
+                path: p.into(),
+                old: None,
+                new: "x".into(),
+            })
+            .collect();
+        }
+        assert_eq!(
+            assets(&[edit], Path::new("/p")),
+            [Asset::File("/p/docs/plan.md".into())]
+        );
+    }
+}
