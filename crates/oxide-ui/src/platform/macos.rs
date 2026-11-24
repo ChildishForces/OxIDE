@@ -63,10 +63,21 @@ fn title_bar(ns_window: &objc2_app_kit::NSWindow, height: f64) -> f32 {
         return 0.0;
     };
     if height <= 0.0 {
-        // AppKit's layout again (its constraints were only ours).
-        let frame = ns_window.frame();
-        let layout = ns_window.contentLayoutRect();
-        return (frame.size.height - layout.size.height).max(0.0) as f32;
+        // AppKit's layout again, as JBR's `resetCustomTitleBar` does: our
+        // constraints went above, and the views take their frames from
+        // AppKit again. Left without either, the bar had no layout in
+        // full screen: no traffic lights when it slid down, and the
+        // content kept clear of a bar ~265 px tall (D-284). In full screen
+        // macOS hides the bar and slides it over the content, so there's
+        // nothing to keep clear.
+        for v in [&*container, &*titlebar] {
+            v.setTranslatesAutoresizingMaskIntoConstraints(true);
+        }
+        for b in [&close, &mini, &zoom] {
+            b.setTranslatesAutoresizingMaskIntoConstraints(true);
+        }
+        container.setNeedsLayout(true);
+        return 0.0;
     }
     let mut all: Vec<objc2::rc::Retained<NSLayoutConstraint>> = Vec::new();
     container.setTranslatesAutoresizingMaskIntoConstraints(false);

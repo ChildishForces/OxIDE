@@ -3412,6 +3412,15 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Options, not yet chosen:** (1) `[profile.dev]` `opt-level = 1` with `[profile.dev.package."*"]` `opt-level = 2`: debug resizes near release, at the cost of a slower first build (Chris's call: it changes every debug build). (2) Streaming: keep each block's parse and shaping when its text is unchanged, so a chunk re-does only the last block or two. (3) Resize: skip re-wrapping messages far off screen (estimate their heights until they come into view); worth it only for much longer logs than measured.
 - **Seen, not explained:** once, a 1.5 s input → present stall as the 14 replies arrived at once; it didn't recur in the next runs.
 
+### D-284 · Full screen's title bar; queued prompts' icon buttons and Edit (user)
+- **Full screen (Chris, a screenshot: the header ~265 px tall with its controls floating in the middle, and "I cannot get the traffic lights to show again"):**
+  - **Cause:** going full screen, `title_bar` (D-190) deactivated OxIDE's constraints on the title bar's container, the title bar and the traffic lights, but left them out of AppKit's autoresizing (`translatesAutoresizingMaskIntoConstraints` false). So they had no layout at all. The traffic lights didn't come back when the bar slid down, and the height measured from it (frame − `contentLayoutRect`), which the workbench keeps clear, came out at about 265 px.
+  - **Now:** as JBR's `resetCustomTitleBar`, those views take their frames from AppKit again. In full screen the host reports the header's own height (40, compact 32), since macOS slides its bar over the content rather than beside it. Leaving full screen re-applies D-190's layout as before.
+  - **Not verified:** entering full screen live. It would have moved Chris's screen to a new Space mid-session, and this terminal can't click the window (no Accessibility permission). It builds; Chris to check with ⌃⌘F (the header 40 px, the traffic lights showing when the mouse is at the top, and back to normal on leaving). The branch widget still starts 78 px in (the traffic lights' room) in full screen, where they aren't.
+- **Queued prompts (Chris: "the queued message has a literal \"Interrupt\" button, it should be an icon button with an upwards arrow. We also don't have the means to edit a queued message."):** each queued row ends with three icon buttons, each with its tooltip: **Edit** (a pencil; new `edit.svg`, OxIDE's own), **Interrupt** (↑, while the agent works; D-279's behaviour) and **Remove** (✕).
+  - **Edit** takes the prompt out of the queue and puts it in the prompt box, its attachments back as chips, the field focused. Text already typed there stays, after it, so nothing is lost.
+- **Verified:** tests (Edit: the queue, chips, text and focus; the session test: three icon buttons on each queued row); a snapshot of two queued rows with pencil, ↑ and ✕; fmt, clippy, all tests (`--no-fail-fast`), the three verifiers (0 differing pixels).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

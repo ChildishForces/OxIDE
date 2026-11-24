@@ -368,7 +368,15 @@ fn sync_title_bar(options: &HostOptions, title_bar: &mut f32, cx: &mut Cx) {
     };
     if options.transparent_titlebar && want != *title_bar {
         *title_bar = want;
-        cx.titlebar_height = crate::platform::set_title_bar(&cx.window, want);
+        let made = crate::platform::set_title_bar(&cx.window, want);
+        // Full screen: AppKit's bar slides over the content when the
+        // mouse is at the top; the app's header keeps its own height
+        // (D-284).
+        cx.titlebar_height = if want > 0.0 {
+            made
+        } else {
+            crate::theme::metrics().header
+        };
         cx.window.request_redraw();
     }
 }

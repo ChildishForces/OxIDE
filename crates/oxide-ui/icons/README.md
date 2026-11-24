@@ -43,6 +43,8 @@ filled Rerun and Stop buttons while a configuration runs.
 
 `help.svg` (a question mark in a circle: help links in empty states, D-239) is OxIDE's own.
 
+`edit.svg` (a pencil: Edit on a queued prompt, D-284) is OxIDE's own, in the same style.
+
 `moreVertical.svg`, `hide.svg` and `locate.svg` (a tool window header's Options ⋮, Hide — and the Project tree's Select Opened File ◎, D-241) are OxIDE's own, in IntelliJ's style.
 
 `toolWindowAgents.svg` (a speech bubble with a sparkle, 20×20: the Agents tool window's stripe icon, D-260) is OxIDE's own, in IntelliJ's style.

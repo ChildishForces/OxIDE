@@ -558,6 +558,8 @@ enum ChatClick {
     RemoveQueued(usize),
     /// Stop the agent's turn and send this queued prompt next (D-279).
     Interrupt(usize),
+    /// A queued prompt back in the prompt box to edit (D-284).
+    EditQueued(usize),
     /// A slash command chosen (its name).
     Complete(String),
     ReviewAll,
@@ -2236,6 +2238,28 @@ impl Agents {
                         c.queued.remove(k);
                     }
                 }
+                // Out of the queue into the prompt box with its
+                // attachments; anything typed there stays, after it (D-284).
+                ChatClick::EditQueued(k) => {
+                    if k < self.chats[i].queued.len() {
+                        let (text, att) = self.chats[i].queued.remove(k);
+                        let composer = self.chats[i].composer;
+                        let typed = tree
+                            .get_mut_quiet::<EditorView>(composer)
+                            .map(|e| e.buffer.text())
+                            .unwrap_or_default();
+                        let joined = if typed.trim().is_empty() {
+                            text
+                        } else {
+                            format!("{text}\n\n{typed}")
+                        };
+                        set_composer(tree, composer, &joined);
+                        for a in att {
+                            self.attach(i, a);
+                        }
+                        tree.set_focus(Some(composer));
+                    }
+                }
                 // To the front of the queue, the turn cancelled: once it
                 // ends, the queue sends it (D-279).
                 ChatClick::Interrupt(k) => {
@@ -2785,16 +2809,24 @@ impl Agents {
                     );
                     tree.add_child(row, Label::new(q.clone()).color(theme::UI_TEXT));
                     tree.add_child(row, Panel::new(spacer()));
+                    // Edit, Interrupt (↑, while it works) and remove, as
+                    // icons (D-284).
+                    let cl = c.clicks.clone();
+                    tree.add_child(
+                        row,
+                        icon_button(oxide_ui::icons::edit(), "Edit", move || {
+                            cl.borrow_mut().push(ChatClick::EditQueued(k))
+                        }),
+                    );
                     if working {
                         let cl = c.clicks.clone();
                         tree.add_child(
                             row,
-                            FlatButton::new(
-                                None,
-                                vec![("Interrupt".into(), theme::UI_TEXT_SECONDARY)],
+                            icon_button(
+                                oxide_ui::icons::arrow_up(),
+                                "Interrupt: stop the agent and send this now",
                                 move || cl.borrow_mut().push(ChatClick::Interrupt(k)),
-                            )
-                            .tip("Stop the agent and send this now"),
+                            ),
                         );
                     }
                     let cl = c.clicks.clone();
@@ -3418,12 +3450,13 @@ fn rebuild(tree: &mut WidgetTree, parent: WidgetId, build: impl FnOnce(&mut Widg
 /// A queued prompt's tint: a step up from the chat's background.
 const QUEUED_BG: Color = Color::hex(0x2b2d30);
 
-fn remove_button(title: &str, mut f: impl FnMut() + 'static) -> IconBar {
-    IconBar::new(vec![(
-        oxide_ui::icons::close_small().clone(),
-        title.to_string(),
-    )])
-    .on_click(move |_, _| f())
+fn remove_button(title: &str, f: impl FnMut() + 'static) -> IconBar {
+    icon_button(oxide_ui::icons::close_small(), title, f)
+}
+
+/// One icon button, its title as its tooltip.
+fn icon_button(icon: &Icon, title: &str, mut f: impl FnMut() + 'static) -> IconBar {
+    IconBar::new(vec![(icon.clone(), title.to_string())]).on_click(move |_, _| f())
 }
 
 /// Space taking what's left in a row.
@@ -4655,7 +4688,7 @@ done"#,
         until(&mut agents, &mut tree, &|a| a.chats[0].turn.is_some());
         assert!(agents.chats[0].queued.is_empty());
         // Typed while it works: queued behind it, each on a tint with
-        // Interrupt (D-279).
+        // Edit, Interrupt and remove as icons (D-279, D-284).
         type_and_send(&mut agents, &mut tree, "second");
         agents.poll(&mut tree, Some(wake.clone()));
         type_and_send(&mut agents, &mut tree, "third");
@@ -4668,9 +4701,9 @@ done"#,
                 .children(r)
                 .to_vec()
                 .into_iter()
-                .filter(|&w| tree.get_mut_quiet::<FlatButton>(w).is_some())
+                .filter(|&w| tree.get_mut_quiet::<IconBar>(w).is_some())
                 .count();
-            assert_eq!(buttons, 1, "Interrupt on each");
+            assert_eq!(buttons, 3, "Edit, Interrupt and remove on each");
         }
         // ■ beside ↑ while it works, ↑ queueing (D-280).
         let (send, stop) = (agents.chats[0].send, agents.chats[0].stop);
@@ -4980,6 +5013,44 @@ done"#,
         agents.chats[0].cost = Some((0.5, "USD".into()));
         agents.sync_chat(&mut tree, 0);
         assert_eq!(tree.children(meters).len(), 2, "a new meter");
+    }
+
+    /// Edit on a queued prompt puts it back in the prompt box with its
+    /// attachments, out of the queue; what was typed there stays after it
+    /// (D-284).
+    #[test]
+    fn a_queued_prompt_goes_back_to_the_prompt_to_edit() {
+        let agent = AgentContribution {
+            id: "x",
+            name: "X".into(),
+            icon: None,
+            command: Err("none".into()),
+            default_enabled: true,
+            limits: None,
+        };
+        let mut agents = Agents::new("/p".into(), vec![agent], None);
+        let mut tree = WidgetTree::new();
+        agents.new_session(&mut tree, Some(0));
+        let file = Attachment::File("/p/a.rs".into());
+        agents.chats[0].queued = vec![
+            ("first".into(), Vec::new()),
+            ("second".into(), vec![file.clone()]),
+        ];
+        set_composer(&mut tree, agents.chats[0].composer, "typed");
+        agents.chats[0]
+            .clicks
+            .borrow_mut()
+            .push(ChatClick::EditQueued(1));
+        agents.poll(&mut tree, None);
+        let c = &agents.chats[0];
+        assert_eq!(c.queued.len(), 1);
+        assert_eq!(c.queued[0].0, "first");
+        assert_eq!(c.attachments, [file]);
+        let text = tree
+            .get_mut_quiet::<EditorView>(c.composer)
+            .map(|e| e.buffer.text());
+        assert_eq!(text.as_deref(), Some("second\n\ntyped"));
+        assert_eq!(tree.focused(), Some(c.composer));
     }
 
     /// A file dropped on a chat shown (D-277) is attached to its prompt,
