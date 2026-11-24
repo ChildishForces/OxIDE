@@ -1,0 +1,827 @@
+//! A client for the Agent Client Protocol (ACP, ADR 0014): an editor's
+//! side of a conversation with a coding agent run as a child process.
+//!
+//! - **Transport:** JSON-RPC 2.0 over the agent's stdin and stdout, one
+//!   message a line. A writer thread owns stdin (callers never block on
+//!   the pipe); a reader thread decodes messages into [`AcpEvent`]s,
+//!   queued for the UI thread with a wake-up. The agent's standard error is
+//!   kept (its last lines) to explain a failed start.
+//! - **Requests** (`initialize`, `session/new`, `session/load`,
+//!   `session/prompt`, `session/set_mode`, `session/set_config_option`)
+//!   return their id; their answers arrive as events with it.
+//! - **The agent's requests** (`session/request_permission`,
+//!   `fs/read_text_file`, `fs/write_text_file`) arrive as events carrying
+//!   the request's id; the owner answers with [`AcpClient::respond`] or
+//!   [`AcpClient::respond_error`]. Terminals aren't offered, so the agent
+//!   runs commands itself.
+//!
+//! It names no agent: the command comes from the agent's contribution.
+
+use std::collections::{HashMap, VecDeque};
+use std::io::{self, BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+
+use serde_json::{Value, json};
+
+pub type RequestId = i64;
+
+/// How to start an agent.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AgentCommand {
+    pub program: String,
+    pub args: Vec<String>,
+    /// Added to the environment it inherits.
+    pub env: Vec<(String, String)>,
+}
+
+/// The agent's name and version, from `initialize`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AgentInfo {
+    pub name: String,
+    pub title: Option<String>,
+    pub version: Option<String>,
+}
+
+/// A way to sign in the agent offers (`authMethods`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AuthMethod {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+}
+
+/// A mode the agent can work in (`availableModes`), e.g. "Plan".
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mode {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+}
+
+/// A session's modes: the one in use and the others.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Modes {
+    pub current: String,
+    pub available: Vec<Mode>,
+}
+
+/// A setting of the session (`configOptions`), e.g. the model.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ConfigOption {
+    pub id: String,
+    pub name: String,
+    /// `model`, `mode`, `thought_level`, … (not to be relied on).
+    pub category: Option<String>,
+    pub current: String,
+    /// (value, name, description) for a `select`.
+    pub choices: Vec<(String, String, Option<String>)>,
+}
+
+/// What a tool call carries.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ToolContent {
+    /// Text (Markdown), or another content block shown as text.
+    Text(String),
+    /// A file changed: its path, the text before (none: a new file) and
+    /// after.
+    Diff {
+        path: PathBuf,
+        old: Option<String>,
+        new: String,
+    },
+    /// A terminal's output (not offered, so not expected).
+    Terminal(String),
+}
+
+/// A tool the agent runs (`tool_call`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToolCall {
+    pub id: String,
+    pub title: String,
+    /// `read`, `edit`, `delete`, `move`, `search`, `execute`, `think`,
+    /// `fetch`, `switch_mode`, `other`.
+    pub kind: String,
+    /// `pending`, `in_progress`, `completed`, `failed` (others kept).
+    pub status: String,
+    pub content: Vec<ToolContent>,
+    /// Files it touches, with a line (1-based) if it says.
+    pub locations: Vec<(PathBuf, Option<u32>)>,
+    pub raw_input: Option<Value>,
+}
+
+/// What changed in a tool call (`tool_call_update`): only what's given.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ToolCallPatch {
+    pub id: String,
+    pub title: Option<String>,
+    pub kind: Option<String>,
+    pub status: Option<String>,
+    pub content: Option<Vec<ToolContent>>,
+    pub locations: Option<Vec<(PathBuf, Option<u32>)>>,
+    pub raw_input: Option<Value>,
+}
+
+impl ToolCall {
+    /// Apply an update.
+    pub fn apply(&mut self, p: &ToolCallPatch) {
+        if let Some(t) = &p.title {
+            self.title = t.clone();
+        }
+        if let Some(k) = &p.kind {
+            self.kind = k.clone();
+        }
+        if let Some(s) = &p.status {
+            self.status = s.clone();
+        }
+        if let Some(c) = &p.content {
+            self.content = c.clone();
+        }
+        if let Some(l) = &p.locations {
+            self.locations = l.clone();
+        }
+        if p.raw_input.is_some() {
+            self.raw_input = p.raw_input.clone();
+        }
+    }
+}
+
+/// A step of the agent's plan.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlanEntry {
+    pub content: String,
+    /// `high`, `medium`, `low`.
+    pub priority: String,
+    /// `pending`, `in_progress`, `completed`.
+    pub status: String,
+}
+
+/// A choice in a permission request.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PermissionOption {
+    pub id: String,
+    pub name: String,
+    /// `allow_once`, `allow_always`, `reject_once`, `reject_always`.
+    pub kind: String,
+}
+
+/// What a session reports as it works (`session/update`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum SessionUpdate {
+    UserChunk(String),
+    AgentChunk(String),
+    ThoughtChunk(String),
+    ToolCall(ToolCall),
+    ToolCallUpdate(ToolCallPatch),
+    Plan(Vec<PlanEntry>),
+    ModeChanged(String),
+    ConfigChanged(Vec<ConfigOption>),
+    /// The session's title (`None`: cleared).
+    Title(Option<String>),
+    /// Context used and its size, in tokens.
+    Usage {
+        used: u64,
+        size: u64,
+    },
+    /// Slash commands: (name, description).
+    Commands(Vec<(String, String)>),
+    /// Anything else, by its `sessionUpdate`.
+    Other(String),
+}
+
+/// What the client hears.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AcpEvent {
+    Initialized {
+        agent: AgentInfo,
+        load_session: bool,
+        auth_methods: Vec<AuthMethod>,
+    },
+    /// `session/new` or `session/load` answered.
+    Session {
+        request: RequestId,
+        session_id: Option<String>,
+        modes: Option<Modes>,
+        config: Vec<ConfigOption>,
+    },
+    Update {
+        session_id: String,
+        update: SessionUpdate,
+    },
+    /// A prompt's turn ended: `end_turn`, `max_tokens`,
+    /// `max_turn_requests`, `refusal`, `cancelled`.
+    PromptDone {
+        request: RequestId,
+        stop_reason: String,
+    },
+    /// Another request answered without anything to report (a mode set).
+    Done {
+        request: RequestId,
+        result: Value,
+    },
+    RequestFailed {
+        request: RequestId,
+        message: String,
+    },
+    /// The agent asks before running a tool: answer with
+    /// [`AcpClient::respond_permission`].
+    Permission {
+        id: Value,
+        session_id: String,
+        tool_call: ToolCallPatch,
+        options: Vec<PermissionOption>,
+    },
+    /// The agent reads a file (from an editor's text if it's open; line
+    /// 1-based, and a number of lines): answer `{"content": …}`.
+    ReadFile {
+        id: Value,
+        session_id: String,
+        path: PathBuf,
+        line: Option<u32>,
+        limit: Option<u32>,
+    },
+    /// The agent writes a file (all of it): answer `{}`.
+    WriteFile {
+        id: Value,
+        session_id: String,
+        path: PathBuf,
+        content: String,
+    },
+    /// The agent ended (or couldn't start): the end of what it printed.
+    Exited {
+        stderr: String,
+    },
+}
+
+/// The text of a content block (Markdown for text; a link or a mark for
+/// others).
+pub fn content_text(v: &Value) -> String {
+    match v["type"].as_str().unwrap_or("") {
+        "text" => v["text"].as_str().unwrap_or("").to_string(),
+        "resource_link" => format!(
+            "[{}]({})",
+            v["name"].as_str().or(v["uri"].as_str()).unwrap_or(""),
+            v["uri"].as_str().unwrap_or("")
+        ),
+        "resource" => v["resource"]["text"]
+            .as_str()
+            .map(str::to_string)
+            .unwrap_or_else(|| v["resource"]["uri"].as_str().unwrap_or("").to_string()),
+        "image" => "[image]".into(),
+        "audio" => "[audio]".into(),
+        other => format!("[{other}]"),
+    }
+}
+
+fn opt_str(v: &Value) -> Option<String> {
+    v.as_str().map(str::to_string)
+}
+
+fn locations(v: &Value) -> Vec<(PathBuf, Option<u32>)> {
+    v.as_array().map_or_else(Vec::new, |a| {
+        a.iter()
+            .filter_map(|l| {
+                Some((
+                    PathBuf::from(l["path"].as_str()?),
+                    l["line"].as_u64().map(|n| n as u32),
+                ))
+            })
+            .collect()
+    })
+}
+
+fn tool_content(v: &Value) -> Vec<ToolContent> {
+    v.as_array().map_or_else(Vec::new, |a| {
+        a.iter()
+            .filter_map(|c| match c["type"].as_str()? {
+                "content" => Some(ToolContent::Text(content_text(&c["content"]))),
+                "diff" => Some(ToolContent::Diff {
+                    path: PathBuf::from(c["path"].as_str()?),
+                    old: opt_str(&c["oldText"]),
+                    new: c["newText"].as_str().unwrap_or("").to_string(),
+                }),
+                "terminal" => Some(ToolContent::Terminal(
+                    c["terminalId"].as_str().unwrap_or("").to_string(),
+                )),
+                _ => None,
+            })
+            .collect()
+    })
+}
+
+fn patch(v: &Value) -> ToolCallPatch {
+    ToolCallPatch {
+        id: v["toolCallId"].as_str().unwrap_or("").to_string(),
+        title: opt_str(&v["title"]),
+        kind: opt_str(&v["kind"]),
+        status: opt_str(&v["status"]),
+        content: v.get("content").filter(|c| !c.is_null()).map(tool_content),
+        locations: v.get("locations").filter(|c| !c.is_null()).map(locations),
+        raw_input: v.get("rawInput").filter(|c| !c.is_null()).cloned(),
+    }
+}
+
+/// A session's modes from `{currentModeId, availableModes}`.
+pub fn modes(v: &Value) -> Option<Modes> {
+    Some(Modes {
+        current: v["currentModeId"].as_str()?.to_string(),
+        available: v["availableModes"].as_array().map_or_else(Vec::new, |a| {
+            a.iter()
+                .filter_map(|m| {
+                    Some(Mode {
+                        id: m["id"].as_str()?.to_string(),
+                        name: m["name"].as_str().unwrap_or("").to_string(),
+                        description: opt_str(&m["description"]),
+                    })
+                })
+                .collect()
+        }),
+    })
+}
+
+/// A session's settings from `configOptions` (flat or grouped choices).
+pub fn config_options(v: &Value) -> Vec<ConfigOption> {
+    v.as_array().map_or_else(Vec::new, |a| {
+        a.iter()
+            .filter_map(|o| {
+                let choice = |c: &Value| {
+                    Some((
+                        c["value"].as_str()?.to_string(),
+                        c["name"].as_str().unwrap_or("").to_string(),
+                        opt_str(&c["description"]),
+                    ))
+                };
+                let choices = o["options"].as_array().map_or_else(Vec::new, |opts| {
+                    opts.iter()
+                        .flat_map(|c| match c["options"].as_array() {
+                            Some(group) => group.iter().filter_map(choice).collect::<Vec<_>>(),
+                            None => choice(c).into_iter().collect(),
+                        })
+                        .collect()
+                });
+                Some(ConfigOption {
+                    id: o["id"].as_str()?.to_string(),
+                    name: o["name"].as_str().unwrap_or("").to_string(),
+                    category: opt_str(&o["category"]),
+                    current: match &o["currentValue"] {
+                        Value::String(s) => s.clone(),
+                        other => other.to_string(),
+                    },
+                    choices,
+                })
+            })
+            .collect()
+    })
+}
+
+/// Decode a `session/update`'s `update`.
+pub fn session_update(u: &Value) -> SessionUpdate {
+    let kind = u["sessionUpdate"].as_str().unwrap_or("");
+    match kind {
+        "user_message_chunk" => SessionUpdate::UserChunk(content_text(&u["content"])),
+        "agent_message_chunk" => SessionUpdate::AgentChunk(content_text(&u["content"])),
+        "agent_thought_chunk" => SessionUpdate::ThoughtChunk(content_text(&u["content"])),
+        "tool_call" => {
+            let p = patch(u);
+            SessionUpdate::ToolCall(ToolCall {
+                id: p.id,
+                title: p.title.unwrap_or_default(),
+                kind: p.kind.unwrap_or_else(|| "other".into()),
+                status: p.status.unwrap_or_else(|| "pending".into()),
+                content: p.content.unwrap_or_default(),
+                locations: p.locations.unwrap_or_default(),
+                raw_input: p.raw_input,
+            })
+        }
+        "tool_call_update" => SessionUpdate::ToolCallUpdate(patch(u)),
+        "plan" => SessionUpdate::Plan(u["entries"].as_array().map_or_else(Vec::new, |a| {
+            a.iter()
+                .map(|e| PlanEntry {
+                    content: e["content"].as_str().unwrap_or("").to_string(),
+                    priority: e["priority"].as_str().unwrap_or("medium").to_string(),
+                    status: e["status"].as_str().unwrap_or("pending").to_string(),
+                })
+                .collect()
+        })),
+        "current_mode_update" => {
+            SessionUpdate::ModeChanged(u["currentModeId"].as_str().unwrap_or("").to_string())
+        }
+        "config_option_update" => SessionUpdate::ConfigChanged(config_options(&u["configOptions"])),
+        "session_info_update" => SessionUpdate::Title(opt_str(&u["title"])),
+        "usage_update" => SessionUpdate::Usage {
+            used: u["used"].as_u64().unwrap_or(0),
+            size: u["size"].as_u64().unwrap_or(0),
+        },
+        "available_commands_update" => SessionUpdate::Commands(
+            u["availableCommands"]
+                .as_array()
+                .map_or_else(Vec::new, |a| {
+                    a.iter()
+                        .filter_map(|c| {
+                            Some((
+                                c["name"].as_str()?.to_string(),
+                                c["description"].as_str().unwrap_or("").to_string(),
+                            ))
+                        })
+                        .collect()
+                }),
+        ),
+        other => SessionUpdate::Other(other.to_string()),
+    }
+}
+
+/// What a request was, to decode its answer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Pending {
+    Initialize,
+    Session,
+    Prompt,
+    Other,
+}
+
+struct Shared {
+    pending: Mutex<HashMap<RequestId, Pending>>,
+    next_id: AtomicI64,
+}
+
+/// Decode one message from the agent; `None` for what isn't reported.
+fn handle(msg: &Value, shared: &Shared) -> Option<AcpEvent> {
+    let method = msg["method"].as_str();
+    match (method, msg.get("id")) {
+        // A request from the agent.
+        (Some(method), Some(id)) => {
+            let p = &msg["params"];
+            let session_id = p["sessionId"].as_str().unwrap_or("").to_string();
+            match method {
+                "session/request_permission" => Some(AcpEvent::Permission {
+                    id: id.clone(),
+                    session_id,
+                    tool_call: patch(&p["toolCall"]),
+                    options: p["options"].as_array().map_or_else(Vec::new, |a| {
+                        a.iter()
+                            .filter_map(|o| {
+                                Some(PermissionOption {
+                                    id: o["optionId"].as_str()?.to_string(),
+                                    name: o["name"].as_str().unwrap_or("").to_string(),
+                                    kind: o["kind"].as_str().unwrap_or("").to_string(),
+                                })
+                            })
+                            .collect()
+                    }),
+                }),
+                "fs/read_text_file" => Some(AcpEvent::ReadFile {
+                    id: id.clone(),
+                    session_id,
+                    path: PathBuf::from(p["path"].as_str().unwrap_or("")),
+                    line: p["line"].as_u64().map(|n| n as u32),
+                    limit: p["limit"].as_u64().map(|n| n as u32),
+                }),
+                "fs/write_text_file" => Some(AcpEvent::WriteFile {
+                    id: id.clone(),
+                    session_id,
+                    path: PathBuf::from(p["path"].as_str().unwrap_or("")),
+                    content: p["content"].as_str().unwrap_or("").to_string(),
+                }),
+                _ => None,
+            }
+        }
+        // A notification.
+        (Some("session/update"), None) => {
+            let p = &msg["params"];
+            Some(AcpEvent::Update {
+                session_id: p["sessionId"].as_str().unwrap_or("").to_string(),
+                update: session_update(&p["update"]),
+            })
+        }
+        (Some(_), None) => None,
+        // An answer to one of ours.
+        (None, Some(id)) => {
+            let id = id.as_i64()?;
+            let kind = shared.pending.lock().unwrap().remove(&id)?;
+            if let Some(e) = msg.get("error") {
+                return Some(AcpEvent::RequestFailed {
+                    request: id,
+                    message: e["message"].as_str().unwrap_or("error").to_string(),
+                });
+            }
+            let r = &msg["result"];
+            Some(match kind {
+                Pending::Initialize => AcpEvent::Initialized {
+                    agent: AgentInfo {
+                        name: r["agentInfo"]["name"]
+                            .as_str()
+                            .unwrap_or("agent")
+                            .to_string(),
+                        title: opt_str(&r["agentInfo"]["title"]),
+                        version: opt_str(&r["agentInfo"]["version"]),
+                    },
+                    load_session: r["agentCapabilities"]["loadSession"]
+                        .as_bool()
+                        .unwrap_or(false),
+                    auth_methods: r["authMethods"].as_array().map_or_else(Vec::new, |a| {
+                        a.iter()
+                            .filter_map(|m| {
+                                Some(AuthMethod {
+                                    id: m["id"].as_str()?.to_string(),
+                                    name: m["name"].as_str().unwrap_or("").to_string(),
+                                    description: opt_str(&m["description"]),
+                                })
+                            })
+                            .collect()
+                    }),
+                },
+                Pending::Session => AcpEvent::Session {
+                    request: id,
+                    session_id: opt_str(&r["sessionId"]),
+                    modes: modes(&r["modes"]),
+                    config: config_options(&r["configOptions"]),
+                },
+                Pending::Prompt => AcpEvent::PromptDone {
+                    request: id,
+                    stop_reason: r["stopReason"].as_str().unwrap_or("end_turn").to_string(),
+                },
+                Pending::Other => AcpEvent::Done {
+                    request: id,
+                    result: r.clone(),
+                },
+            })
+        }
+        (None, None) => None,
+    }
+}
+
+fn trace() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("OXIDE_ACP_TRACE").is_some())
+}
+
+/// A running agent.
+pub struct AcpClient {
+    out: Sender<Value>,
+    events: Receiver<AcpEvent>,
+    shared: Arc<Shared>,
+    child: Mutex<Child>,
+}
+
+impl AcpClient {
+    /// Start the agent in `cwd` and send `initialize` (offering to read and
+    /// write files; no terminals), naming the client `(name, version)`.
+    /// `wake` is called (on the reader thread) whenever events are queued.
+    pub fn spawn(
+        cmd: &AgentCommand,
+        cwd: &Path,
+        (client_name, client_version): (&str, &str),
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> io::Result<Self> {
+        let mut child = Command::new(&cmd.program)
+            .args(&cmd.args)
+            .envs(cmd.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+            .current_dir(cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let mut stdin = child.stdin.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let stderr = child.stderr.take().unwrap();
+        let (out, out_rx) = channel::<Value>();
+        let (events_tx, events) = channel();
+        let shared = Arc::new(Shared {
+            pending: Mutex::new(HashMap::new()),
+            next_id: AtomicI64::new(0),
+        });
+        let wake = Arc::new(wake);
+
+        // Writer: owns stdin, one message a line.
+        std::thread::Builder::new()
+            .name("acp-writer".into())
+            .spawn(move || {
+                for msg in out_rx {
+                    let line = msg.to_string();
+                    if trace() {
+                        eprintln!("acp -> {}", &line[..line.len().min(400)]);
+                    }
+                    if writeln!(stdin, "{line}")
+                        .and_then(|_| stdin.flush())
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })?;
+
+        // Standard error: its last lines, for a failed start.
+        let tail: Arc<Mutex<VecDeque<String>>> = Arc::default();
+        let tail_w = tail.clone();
+        std::thread::Builder::new()
+            .name("acp-stderr".into())
+            .spawn(move || {
+                for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                    if trace() {
+                        eprintln!("acp ! {line}");
+                    }
+                    let mut t = tail_w.lock().unwrap();
+                    t.push_back(line);
+                    if t.len() > 20 {
+                        t.pop_front();
+                    }
+                }
+            })?;
+
+        // Reader: one message a line.
+        let reader_shared = shared.clone();
+        let reader_wake = wake.clone();
+        std::thread::Builder::new()
+            .name("acp-reader".into())
+            .spawn(move || {
+                let mut r = BufReader::new(stdout);
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    match r.read_line(&mut line) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {}
+                    }
+                    let text = line.trim();
+                    if text.is_empty() {
+                        continue;
+                    }
+                    if trace() {
+                        eprintln!("acp <- {}", &text[..text.len().min(400)]);
+                    }
+                    let Ok(msg) = serde_json::from_str::<Value>(text) else {
+                        continue;
+                    };
+                    if let Some(e) = handle(&msg, &reader_shared) {
+                        let _ = events_tx.send(e);
+                        reader_wake();
+                    }
+                }
+                // Give its last words a moment to arrive.
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                let stderr = tail
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let _ = events_tx.send(AcpEvent::Exited { stderr });
+                reader_wake();
+            })?;
+
+        let client = Self {
+            out,
+            events,
+            shared,
+            child: Mutex::new(child),
+        };
+        let id = client.next_id(Pending::Initialize);
+        client.send(json!({
+            "jsonrpc": "2.0", "id": id, "method": "initialize",
+            "params": {
+                "protocolVersion": 1,
+                "clientCapabilities": {
+                    "fs": { "readTextFile": true, "writeTextFile": true },
+                    "terminal": false,
+                },
+                "clientInfo": { "name": client_name, "version": client_version },
+            },
+        }));
+        Ok(client)
+    }
+
+    fn next_id(&self, kind: Pending) -> RequestId {
+        let id = self.shared.next_id.fetch_add(1, Ordering::Relaxed);
+        self.shared.pending.lock().unwrap().insert(id, kind);
+        id
+    }
+
+    fn send(&self, msg: Value) {
+        let _ = self.out.send(msg);
+    }
+
+    fn request(&self, kind: Pending, method: &str, params: Value) -> RequestId {
+        let id = self.next_id(kind);
+        self.send(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
+        id
+    }
+
+    /// Start a session working in `cwd` (answered as [`AcpEvent::Session`]).
+    pub fn new_session(&self, cwd: &Path) -> RequestId {
+        self.request(
+            Pending::Session,
+            "session/new",
+            json!({ "cwd": cwd.to_string_lossy(), "mcpServers": [] }),
+        )
+    }
+
+    /// Open a session again: the agent replays it as updates, then
+    /// answers ([`AcpEvent::Session`]).
+    pub fn load_session(&self, session_id: &str, cwd: &Path) -> RequestId {
+        self.request(
+            Pending::Session,
+            "session/load",
+            json!({ "sessionId": session_id, "cwd": cwd.to_string_lossy(), "mcpServers": [] }),
+        )
+    }
+
+    /// Send a message (Markdown text); the turn ends with
+    /// [`AcpEvent::PromptDone`].
+    pub fn prompt(&self, session_id: &str, text: &str) -> RequestId {
+        self.request(
+            Pending::Prompt,
+            "session/prompt",
+            json!({ "sessionId": session_id, "prompt": [{ "type": "text", "text": text }] }),
+        )
+    }
+
+    /// Stop the turn under way (a notification: the prompt then ends
+    /// `cancelled`).
+    pub fn cancel(&self, session_id: &str) {
+        self.send(json!({
+            "jsonrpc": "2.0", "method": "session/cancel",
+            "params": { "sessionId": session_id },
+        }));
+    }
+
+    pub fn set_mode(&self, session_id: &str, mode: &str) -> RequestId {
+        self.request(
+            Pending::Other,
+            "session/set_mode",
+            json!({ "sessionId": session_id, "modeId": mode }),
+        )
+    }
+
+    /// Set a session setting (the model); answered with the settings'
+    /// new state as [`AcpEvent::Done`]'s `result.configOptions`.
+    pub fn set_config_option(&self, session_id: &str, id: &str, value: &str) -> RequestId {
+        self.request(
+            Pending::Other,
+            "session/set_config_option",
+            json!({ "sessionId": session_id, "configId": id, "value": value }),
+        )
+    }
+
+    /// Answer one of the agent's requests.
+    pub fn respond(&self, id: &Value, result: Value) {
+        self.send(json!({ "jsonrpc": "2.0", "id": id, "result": result }));
+    }
+
+    /// Refuse one of the agent's requests.
+    pub fn respond_error(&self, id: &Value, message: &str) {
+        self.send(json!({
+            "jsonrpc": "2.0", "id": id,
+            "error": { "code": -32603, "message": message },
+        }));
+    }
+
+    /// Answer a permission request: an option chosen, or `None` (the turn
+    /// was cancelled).
+    pub fn respond_permission(&self, id: &Value, option: Option<&str>) {
+        let outcome = match option {
+            Some(o) => json!({ "outcome": "selected", "optionId": o }),
+            None => json!({ "outcome": "cancelled" }),
+        };
+        self.respond(id, json!({ "outcome": outcome }));
+    }
+
+    /// What arrived since the last call.
+    pub fn events(&self) -> Vec<AcpEvent> {
+        self.events.try_iter().collect()
+    }
+
+    /// Stop the agent.
+    pub fn shutdown(&self) {
+        if let Ok(mut c) = self.child.lock() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+
+impl Drop for AcpClient {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+/// The lines `line` (1-based) on, at most `limit` of them, of `text`
+/// (`fs/read_text_file`).
+pub fn slice_lines(text: &str, line: Option<u32>, limit: Option<u32>) -> String {
+    if line.is_none() && limit.is_none() {
+        return text.to_string();
+    }
+    let start = line.unwrap_or(1).max(1) as usize - 1;
+    let lines = text.split_inclusive('\n').skip(start);
+    match limit {
+        Some(n) => lines.take(n as usize).collect(),
+        None => lines.collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests;

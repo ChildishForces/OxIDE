@@ -573,6 +573,10 @@ pub struct DocPopup {
     content_h: f32,
     scroll: f32,
     bounds: Rect,
+    /// Shown in place (a chat message, D-259) rather than as a popup: no
+    /// frame or padding, as wide as it's given, as tall as its content,
+    /// scrolled by what holds it.
+    embedded: bool,
 }
 
 /// Show `markdown` as a popup next to `anchor` (below it, or above if
@@ -651,7 +655,27 @@ impl DocPopup {
             content_h: 0.0,
             scroll: 0.0,
             bounds: Rect::default(),
+            embedded: false,
         }
+    }
+
+    /// Markdown shown in place (D-259): no frame, padding or height limit;
+    /// it wraps to the width it's given, and its holder scrolls it.
+    pub fn embedded(markdown: &str, styler: Option<&CodeStyler>) -> Self {
+        let mut p = Self::new(markdown, styler);
+        p.embedded = true;
+        p
+    }
+
+    /// Replace the text (a message streaming in); re-measure it then.
+    pub fn set_markdown(&mut self, markdown: &str, styler: Option<&CodeStyler>) {
+        self.blocks = parse(markdown, styler);
+        self.laid.clear();
+    }
+
+    /// Its padding: none in place.
+    fn pad(&self) -> f32 {
+        if self.embedded { 0.0 } else { PAD }
     }
 
     /// Signatures for Parameter Info, one per line in code font,
@@ -711,7 +735,7 @@ impl DocPopup {
             cell_grid: false,
             weight: 400.0,
         };
-        let inner = self.max_w - 2.0 * PAD;
+        let inner = self.max_w - 2.0 * self.pad();
         let (mut y, mut w) = (0.0f32, 120.0f32);
         for (i, b) in self.blocks.iter().enumerate() {
             if i > 0 {
@@ -778,16 +802,22 @@ impl DocPopup {
     }
 
     fn size(&self) -> (f32, f32) {
+        if self.embedded {
+            return (self.max_w, self.content_h.ceil());
+        }
         (
-            (self.content_w + 2.0 * PAD).ceil(),
-            (self.content_h + 2.0 * PAD).min(MAX_HEIGHT).ceil(),
+            (self.content_w + 2.0 * self.pad()).ceil(),
+            (self.content_h + 2.0 * self.pad()).min(MAX_HEIGHT).ceil(),
         )
     }
 
     /// The link target at a window point, if any.
     pub fn link_at(&self, pos: (f32, f32)) -> Option<&str> {
         let s = self.laid_scale;
-        let (ox, oy) = (self.bounds.x + PAD, self.bounds.y + PAD - self.scroll);
+        let (ox, oy) = (
+            self.bounds.x + self.pad(),
+            self.bounds.y + self.pad() - self.scroll,
+        );
         for l in &self.laid {
             let Laid::Text { y, x, line, block } = l else {
                 continue;
@@ -812,7 +842,10 @@ impl DocPopup {
     /// only inside inline code (so plain words aren't links).
     fn word_at(&self, pos: (f32, f32)) -> Option<WordAt> {
         let s = self.laid_scale;
-        let (ox, oy) = (self.bounds.x + PAD, self.bounds.y + PAD - self.scroll);
+        let (ox, oy) = (
+            self.bounds.x + self.pad(),
+            self.bounds.y + self.pad() - self.scroll,
+        );
         for (i, l) in self.laid.iter().enumerate() {
             match l {
                 Laid::Text { y, x, line, block } => {
@@ -867,7 +900,10 @@ impl DocPopup {
     /// underline.
     fn word_row(&self, (i, n, r): &WordAt) -> Rect {
         let s = self.laid_scale;
-        let (ox, oy) = (self.bounds.x + PAD, self.bounds.y + PAD - self.scroll);
+        let (ox, oy) = (
+            self.bounds.x + self.pad(),
+            self.bounds.y + self.pad() - self.scroll,
+        );
         let row = match (&self.laid[*i], n) {
             (Laid::Text { y, line, .. }, None) => {
                 let (top, bottom) = line.line_box(r.start);
@@ -906,6 +942,9 @@ impl DocPopup {
     /// scrolls with the content, so it runs right to the edges.
     fn clip_rect(&self) -> Rect {
         let b = self.bounds;
+        if self.embedded {
+            return b;
+        }
         Rect::new(b.x + 1.0, b.y + 1.0, b.w - 2.0, b.h - 2.0)
     }
 
@@ -928,7 +967,10 @@ impl DocPopup {
 
     /// A code block's background (window px), from its laid `y` and `h`.
     fn code_rect(&self, y: f32, h: f32) -> Rect {
-        let (ox, oy) = (self.bounds.x + PAD, self.bounds.y + PAD - self.scroll);
+        let (ox, oy) = (
+            self.bounds.x + self.pad(),
+            self.bounds.y + self.pad() - self.scroll,
+        );
         Rect::new(ox - 2.0, oy + y, self.content_w + 4.0, h)
     }
 
@@ -1002,7 +1044,10 @@ impl Widget for DocPopup {
 
     fn measure(&mut self, cx: &mut MeasureCx, width: Option<f32>) -> (f32, f32) {
         // Given less room than usual (beside a wide lookup): wrap to it.
-        let max_w = width.map_or(MAX_WIDTH, |w| w.clamp(240.0, MAX_WIDTH));
+        let max_w = match width {
+            Some(w) if self.embedded => w.max(80.0),
+            _ => width.map_or(MAX_WIDTH, |w| w.clamp(240.0, MAX_WIDTH)),
+        };
         if max_w != self.max_w {
             self.max_w = max_w;
             self.laid.clear();
@@ -1016,18 +1061,20 @@ impl Widget for DocPopup {
         self.bounds = b;
         let s = cx.scale;
         self.lay_out(cx.text, s);
-        cx.scene.quad(
-            Quad::fill(
-                Rect::new(b.x, b.y + 3.0, b.w, b.h),
-                Color::rgba(0.0, 0.0, 0.0, 0.45),
-            )
-            .rounded(RADIUS)
-            .blur(SHADOW * 0.6),
-        );
-        cx.scene
-            .quad(Quad::fill(b, BG).rounded(RADIUS).border(1.0, theme::BORDER));
+        if !self.embedded {
+            cx.scene.quad(
+                Quad::fill(
+                    Rect::new(b.x, b.y + 3.0, b.w, b.h),
+                    Color::rgba(0.0, 0.0, 0.0, 0.45),
+                )
+                .rounded(RADIUS)
+                .blur(SHADOW * 0.6),
+            );
+            cx.scene
+                .quad(Quad::fill(b, BG).rounded(RADIUS).border(1.0, theme::BORDER));
+        }
         cx.scene.push_clip(self.clip_rect());
-        let (ox, oy) = (b.x + PAD, b.y + PAD - self.scroll);
+        let (ox, oy) = (b.x + self.pad(), b.y + self.pad() - self.scroll);
         for l in &self.laid {
             match l {
                 Laid::Text { y, x, line, .. } => {
@@ -1105,11 +1152,18 @@ impl Widget for DocPopup {
     fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
         self.bounds = cx.bounds();
         match event {
+            // In place, its holder scrolls it (sideways, a code block).
+            Event::Scroll { dx, .. } if self.embedded => {
+                if *dx != 0.0 {
+                    self.scroll_code(cx, *dx);
+                }
+                false
+            }
             Event::Scroll { dx, dy, .. } => {
                 if *dx != 0.0 {
                     self.scroll_code(cx, *dx);
                 }
-                let max = (self.content_h + 2.0 * PAD - self.bounds.h).max(0.0);
+                let max = (self.content_h + 2.0 * self.pad() - self.bounds.h).max(0.0);
                 let s = cx.scale();
                 let target = ((self.scroll + dy) * s).round() / s;
                 let target = target.clamp(0.0, max);
@@ -1161,7 +1215,7 @@ impl Widget for DocPopup {
     }
 
     fn perform(&mut self, cx: &mut EventCx, action: &Action) -> bool {
-        if *action == actions::CANCEL {
+        if *action == actions::CANCEL && !self.embedded {
             cx.close_overlay(cx.id());
             return true;
         }
@@ -1169,15 +1223,15 @@ impl Widget for DocPopup {
     }
 
     fn validate(&self, action: &Action) -> bool {
-        *action == actions::CANCEL
+        *action == actions::CANCEL && !self.embedded
     }
 
     fn clips_to_bounds(&self) -> bool {
-        false
+        self.embedded
     }
 
     fn overdraw(&self) -> f32 {
-        SHADOW + 4.0
+        if self.embedded { 0.0 } else { SHADOW + 4.0 }
     }
 
     fn accessibility(&mut self, cx: &mut AccessCx) {

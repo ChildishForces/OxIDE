@@ -18,6 +18,7 @@ const PLATFORM: &[&str] = &[
     "oxide-text",
     "oxide-editor",
     "oxide-lsp",
+    "oxide-acp",
     "oxide-syntax",
     "oxide-git",
     "oxide-dap",
@@ -28,6 +29,8 @@ const FORBIDDEN: &[&str] = &[
     "cargo",
     "Cargo.toml",
     "rust-analyzer",
+    // Coding agents are contributions too (ADR 0014).
+    "claude",
     "rust_like",
     "rustfmt",
     "tsserver",

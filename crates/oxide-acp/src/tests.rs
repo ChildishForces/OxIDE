@@ -1,0 +1,209 @@
+use super::*;
+
+fn shared_with(pending: &[(RequestId, Pending)]) -> Shared {
+    Shared {
+        pending: Mutex::new(pending.iter().copied().collect()),
+        next_id: AtomicI64::new(10),
+    }
+}
+
+/// An agent's real answers (`initialize`, `session/new`), trimmed: its
+/// name, that it loads sessions, its modes and its model setting.
+#[test]
+fn decodes_initialize_and_a_new_session() {
+    let s = shared_with(&[(0, Pending::Initialize), (1, Pending::Session)]);
+    let init: Value = serde_json::from_str(
+        r#"{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1,
+        "agentCapabilities":{"promptCapabilities":{"image":true},"loadSession":true},
+        "agentInfo":{"name":"some-agent","title":"Some Agent","version":"0.110.1"},
+        "authMethods":[]}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        handle(&init, &s),
+        Some(AcpEvent::Initialized {
+            agent: AgentInfo {
+                name: "some-agent".into(),
+                title: Some("Some Agent".into()),
+                version: Some("0.110.1".into()),
+            },
+            load_session: true,
+            auth_methods: Vec::new(),
+        })
+    );
+    let new: Value = serde_json::from_str(
+        r#"{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s1",
+        "modes":{"currentModeId":"auto","availableModes":[
+          {"id":"default","name":"Manual","description":"Always ask before making changes"},
+          {"id":"plan","name":"Plan"}]},
+        "configOptions":[{"id":"model","name":"Model","category":"model","type":"select",
+          "currentValue":"opus","options":[{"value":"opus","name":"Opus"},
+          {"group":"older","name":"Older","options":[{"value":"haiku","name":"Haiku"}]}]}]}}"#,
+    )
+    .unwrap();
+    let Some(AcpEvent::Session {
+        request,
+        session_id,
+        modes,
+        config,
+    }) = handle(&new, &s)
+    else {
+        panic!("a session");
+    };
+    assert_eq!((request, session_id.as_deref()), (1, Some("s1")));
+    let modes = modes.unwrap();
+    assert_eq!(modes.current, "auto");
+    assert_eq!(modes.available[1].name, "Plan");
+    assert_eq!(config[0].current, "opus");
+    assert_eq!(config[0].choices.len(), 2, "groups flattened");
+    // Answered once: a second answer with that id is dropped.
+    assert_eq!(handle(&new, &s), None);
+}
+
+/// Updates: message chunks, a tool call with a diff and where it is, an
+/// update to it, the plan, the mode, the title.
+#[test]
+fn decodes_session_updates() {
+    let u = |json: &str| session_update(&serde_json::from_str::<Value>(json).unwrap());
+    assert_eq!(
+        u(r#"{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Hi"}}"#),
+        SessionUpdate::AgentChunk("Hi".into())
+    );
+    let SessionUpdate::ToolCall(t) = u(r#"{"sessionUpdate":"tool_call","toolCallId":"c1",
+        "title":"Edit main.rs","kind":"edit",
+        "content":[{"type":"diff","path":"/p/main.rs","oldText":"a","newText":"b"},
+                   {"type":"content","content":{"type":"text","text":"done"}}],
+        "locations":[{"path":"/p/main.rs","line":3}]}"#)
+    else {
+        panic!("a tool call");
+    };
+    assert_eq!((t.kind.as_str(), t.status.as_str()), ("edit", "pending"));
+    assert_eq!(
+        t.content[0],
+        ToolContent::Diff {
+            path: "/p/main.rs".into(),
+            old: Some("a".into()),
+            new: "b".into()
+        }
+    );
+    assert_eq!(t.locations, [(PathBuf::from("/p/main.rs"), Some(3))]);
+    let SessionUpdate::ToolCallUpdate(p) =
+        u(r#"{"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"completed"}"#)
+    else {
+        panic!("an update");
+    };
+    let mut t = t;
+    t.apply(&p);
+    assert_eq!(t.status, "completed");
+    assert_eq!(t.content.len(), 2, "content kept when not sent");
+    assert_eq!(
+        u(
+            r#"{"sessionUpdate":"plan","entries":[{"content":"Read","priority":"high","status":"completed"}]}"#
+        ),
+        SessionUpdate::Plan(vec![PlanEntry {
+            content: "Read".into(),
+            priority: "high".into(),
+            status: "completed".into()
+        }])
+    );
+    assert_eq!(
+        u(r#"{"sessionUpdate":"current_mode_update","currentModeId":"plan"}"#),
+        SessionUpdate::ModeChanged("plan".into())
+    );
+    assert_eq!(
+        u(r#"{"sessionUpdate":"session_info_update","title":"Fix it"}"#),
+        SessionUpdate::Title(Some("Fix it".into()))
+    );
+    assert_eq!(
+        u(r#"{"sessionUpdate":"something_new"}"#),
+        SessionUpdate::Other("something_new".into())
+    );
+}
+
+/// The agent's requests: permission (its options), reading and writing
+/// files; and an error answer to ours.
+#[test]
+fn decodes_the_agents_requests() {
+    let s = shared_with(&[(4, Pending::Prompt)]);
+    let perm: Value = serde_json::from_str(
+        r#"{"jsonrpc":"2.0","id":"p7","method":"session/request_permission","params":{
+        "sessionId":"s1","toolCall":{"toolCallId":"c1","title":"Run tests"},
+        "options":[{"optionId":"allow","name":"Allow","kind":"allow_once"},
+                   {"optionId":"no","name":"Reject","kind":"reject_once"}]}}"#,
+    )
+    .unwrap();
+    let Some(AcpEvent::Permission {
+        id,
+        tool_call,
+        options,
+        ..
+    }) = handle(&perm, &s)
+    else {
+        panic!("a permission request");
+    };
+    assert_eq!(id, json!("p7"), "ids kept as sent");
+    assert_eq!(tool_call.title.as_deref(), Some("Run tests"));
+    assert_eq!(options[1].kind, "reject_once");
+    let read: Value = serde_json::from_str(
+        r#"{"jsonrpc":"2.0","id":8,"method":"fs/read_text_file","params":{"sessionId":"s1","path":"/p/a.rs","line":2,"limit":1}}"#,
+    )
+    .unwrap();
+    assert!(matches!(
+        handle(&read, &s),
+        Some(AcpEvent::ReadFile {
+            line: Some(2),
+            limit: Some(1),
+            ..
+        })
+    ));
+    let failed: Value =
+        serde_json::from_str(r#"{"jsonrpc":"2.0","id":4,"error":{"code":-32603,"message":"no"}}"#)
+            .unwrap();
+    assert_eq!(
+        handle(&failed, &s),
+        Some(AcpEvent::RequestFailed {
+            request: 4,
+            message: "no".into()
+        })
+    );
+    assert_eq!(slice_lines("a\nb\nc\n", Some(2), Some(1)), "b\n");
+    assert_eq!(slice_lines("a\nb\n", None, None), "a\nb\n");
+}
+
+/// The transport, end to end, with a stand-in agent (a shell script): it
+/// answers `initialize`, sends an update, then quits; the client hears
+/// each, one message a line, then that it ended.
+#[cfg(unix)]
+#[test]
+fn talks_to_an_agent_one_message_a_line() {
+    let script = r#"read line
+printf '%s\n' '{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":false},"agentInfo":{"name":"fake"}}}'
+printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hello"}}}}'
+echo "bye" >&2"#;
+    let cmd = AgentCommand {
+        program: "sh".into(),
+        args: vec!["-c".into(), script.into()],
+        env: Vec::new(),
+    };
+    let client = AcpClient::spawn(&cmd, Path::new("/"), ("test", "0"), || {}).unwrap();
+    let mut events = Vec::new();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < end
+        && !events.iter().any(|e| matches!(e, AcpEvent::Exited { .. }))
+    {
+        events.extend(client.events());
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(matches!(&events[0], AcpEvent::Initialized { agent, .. } if agent.name == "fake"));
+    assert_eq!(
+        events[1],
+        AcpEvent::Update {
+            session_id: "s".into(),
+            update: SessionUpdate::AgentChunk("hello".into())
+        }
+    );
+    assert!(
+        matches!(&events[2], AcpEvent::Exited { stderr } if stderr == "bye"),
+        "{events:?}"
+    );
+}

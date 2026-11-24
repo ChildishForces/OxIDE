@@ -3980,6 +3980,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxide-acp"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "oxide-app"
 version = "0.0.0"
 dependencies = [
