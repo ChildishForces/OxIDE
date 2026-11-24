@@ -254,7 +254,10 @@ impl PlanCard {
                 ..Default::default()
             })
             .background(DOC_BG)
-            .rounded(4.0),
+            // Rounded edges over what scrolls (D-325): an island's corners
+            // are drawn over its content, in the card's colour, and
+            // repainted after a scroll's blit (D-108).
+            .island(8.0, CARD_BG),
         );
         let scroll = tree.add_child(room, ScrollView::new());
         let doc = tree.add_child(

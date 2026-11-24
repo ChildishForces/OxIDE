@@ -3781,6 +3781,10 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - fmt, clippy, all tests, `kit-spike` and `ui-spike --verify-partial` (all binaries rebuilt).
 - **Not verified:** the native traffic lights (headless snapshots don't draw them; the screen was in use, so no live capture): their centring in the 40 px header and the greyed zoom button.
 
+### D-325 · The plan card's document with rounded edges (user)
+- **What (Chris: "add rounded edges to the scrollable content in the plan skill view"):** the plan's scrolling area in the plan card (D-323) is an island (`Panel::island`, 8 px, on the card's `#212326`) instead of a 4 px rounded background: its corners are drawn over what scrolls, so the plan is clipped to the rounded shape, and `scroll_rect` repaints them after a blit (D-108), so scrolling never carries a corner along.
+- **Verified:** a snapshot with a stand-in agent sending a plan taller than the card's 360 px: the four corners rounded, the last line clipped by the shape. fmt, clippy, all tests, `kit-spike --verify-partial` (islands under scrolling are its D-108 case).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
