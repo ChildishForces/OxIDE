@@ -214,6 +214,14 @@ pub enum SessionUpdate {
     },
     /// Slash commands.
     Commands(Vec<SlashCommand>),
+    /// The agent compacting the session's context (`compaction_update`):
+    /// `in_progress`, then `completed`, `failed` or `cancelled`; a failure's
+    /// error if it gave one. A loaded session replays each as `completed`.
+    Compaction {
+        id: String,
+        status: String,
+        error: Option<String>,
+    },
     /// Anything else, by its `sessionUpdate`.
     Other(String),
 }
@@ -418,6 +426,11 @@ pub fn session_update(u: &Value) -> SessionUpdate {
     let kind = u["sessionUpdate"].as_str().unwrap_or("");
     match kind {
         "user_message_chunk" => SessionUpdate::UserChunk(content_text(&u["content"])),
+        "compaction_update" => SessionUpdate::Compaction {
+            id: u["compactionId"].as_str().unwrap_or("").to_string(),
+            status: u["status"].as_str().unwrap_or("in_progress").to_string(),
+            error: opt_str(&u["error"]),
+        },
         "agent_message_chunk" => SessionUpdate::AgentChunk(content_text(&u["content"])),
         "agent_thought_chunk" => SessionUpdate::ThoughtChunk(content_text(&u["content"])),
         "tool_call" => {
@@ -740,6 +753,9 @@ impl AcpClient {
                 "clientCapabilities": {
                     "fs": { "readTextFile": true, "writeTextFile": true },
                     "terminal": false,
+                    // Compactions as `compaction_update`s, not as a tool
+                    // call and your message holding the summary (D-305).
+                    "session": { "compaction": {} },
                     // Commands' output and exit codes in tool calls' `_meta`
                     // (the terminal extension Zed's agents use; D-265).
                     "_meta": { "terminal_output": true },

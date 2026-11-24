@@ -1965,6 +1965,12 @@ impl Agents {
     fn update(&mut self, i: usize, u: SessionUpdate) {
         let c = &mut self.chats[i];
         match u {
+            // A compaction's line; the summary agents then send as your
+            // message isn't shown (D-305).
+            SessionUpdate::Compaction { id, status, error } => {
+                c.log.compaction(&id, &status, error);
+            }
+            SessionUpdate::UserChunk(_) if !c.loading && c.log.after_compaction() => {}
             SessionUpdate::UserChunk(t) => {
                 if c.loading && c.record.title == "New Session" {
                     c.record.title = title_of(&t);
@@ -4927,6 +4933,82 @@ mod tests {
         let t = sel.block(false);
         assert_eq!(t["type"], "text");
         assert!(t["text"].as_str().unwrap().contains("lines 3-9"));
+    }
+
+    /// A compaction mid-turn (D-305): one line that follows its status,
+    /// the summary sent after it as your message not shown, every earlier
+    /// message kept; your next message shows again.
+    #[test]
+    fn a_compaction_is_a_line_not_your_message() {
+        let agent = AgentContribution {
+            id: "fake",
+            name: "Fake".into(),
+            icon: None,
+            command: Err("not run".into()),
+            default_enabled: true,
+            limits: None,
+        };
+        let mut tree = WidgetTree::new();
+        let mut agents = Agents::new(std::env::temp_dir(), vec![agent], None);
+        agents.new_session(&mut tree, Some(0));
+        let users = |a: &Agents| -> Vec<String> {
+            a.chats[0]
+                .log
+                .entries
+                .iter()
+                .filter_map(|e| match e {
+                    Entry::User { text, .. } => Some(text.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        agents.update(0, SessionUpdate::UserChunk("first".into()));
+        agents.update(0, SessionUpdate::AgentChunk("ok".into()));
+        let compaction = |status: &str| SessionUpdate::Compaction {
+            id: "k1".into(),
+            status: status.into(),
+            error: None,
+        };
+        agents.update(0, compaction("in_progress"));
+        agents.update(
+            0,
+            SessionUpdate::UserChunk("This session is being continued…".into()),
+        );
+        agents.update(0, compaction("completed"));
+        agents.update(0, SessionUpdate::AgentChunk("done".into()));
+        assert_eq!(users(&agents), ["first"], "the summary isn't yours");
+        let lines: Vec<&str> = agents.chats[0]
+            .log
+            .entries
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Compaction { status, .. } => Some(status.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lines, ["completed"], "one line, its status updated");
+        agents.update(0, SessionUpdate::UserChunk("second".into()));
+        agents.chats[0].log.push(Entry::User {
+            text: "third".into(),
+            at: 0,
+            done: None,
+        });
+        agents.update(0, SessionUpdate::UserChunk(" more".into()));
+        assert_eq!(users(&agents), ["first", "third", " more"]);
+        // Shown when the turn's work folds too.
+        let e = &agents.chats[0].log.entries;
+        // (After the note that the agent can't start.)
+        assert!(matches!(e[3], Entry::Compaction { .. }), "{e:#?}");
+        assert_eq!(
+            log::rows(&e[..5], false),
+            [
+                log::Row::Entry(0),
+                log::Row::Entry(1),
+                log::Row::Turn(1, 2, 3),
+                log::Row::Entry(3),
+                log::Row::Entry(4)
+            ]
+        );
     }
 
     /// A session end to end with a stand-in agent (a shell script): a

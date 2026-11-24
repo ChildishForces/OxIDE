@@ -3605,6 +3605,14 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **What (Chris: "remove the one under the traffic lights"):** D-301's hairline between the window's header and the editors is gone; the islands' gap separates them, as before. The chat header's hairline (D-276) and the Changes sidebar's (D-302) stay.
 - **Verified:** a snapshot (no line under the title row); fmt, clippy, all tests (`--no-fail-fast`; `a_session_in_a_worktree` failed as before, D-277).
 
+### D-305 · A compaction is a line in the chat, not your message (user)
+- **What (Chris: the conversation got compacted and the chat showed "a message from me that is just the compact prompt"; keep the messages, hide the prompt, show "Conversation was compacted"):** OxIDE's chat log is its own (live messages stay), but when Claude Code compacts, the adapter sends the summary it continues from as a `user_message_chunk`, so it showed as a bubble of yours. Now:
+  - **OxIDE asks for compaction updates** (`clientCapabilities.session.compaction`, ACP's compaction RFD; `oxide-acp` decodes `compaction_update` as `SessionUpdate::Compaction { id, status, error }`). With it, claude-agent-acp (0.112, read from its source) reports each compaction as `in_progress` → `completed`/`failed`/`cancelled` instead of a "Compact conversation" tool call, and a reloaded session replays the summary as a completed compaction in place (its messages from before the compaction are replayed too, `readHistoryAcrossCompactions`).
+  - **The log has a `Compaction` entry:** a line across it between two hairlines, "Compacting conversation" shimmering, then "Conversation was compacted" (muted), "Compaction failed: …" (red) or "Compaction stopped". It stays in sight when its turn's work folds.
+  - **The summary isn't shown:** live, the adapter still sends it as your message after the compaction starts. A user chunk while a compaction is the latest of the compactions and your messages is dropped (the adapter echoes none of your own prompts, so only another client's message, e.g. Remote Control's, could be dropped wrongly there; acceptable).
+- **Verified:** a decode test; a test feeding a turn's updates (your message, a reply, the compaction in progress, the summary as your message, completed, a reply): one line, its status updated, only your message as yours, and the line shown when the turn folds; a snapshot with a stand-in agent doing that (the earlier message in the fold, the line, the reply, no summary bubble). The shimmering state isn't caught by the headless snapshot (it renders until its wait ends); the test covers it. Not verified against a real compaction (one takes a full context).
+- **Revisit:** if other agents report compactions differently, or the adapter stops sending the summary as your message.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

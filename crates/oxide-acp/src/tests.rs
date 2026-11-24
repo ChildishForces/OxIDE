@@ -72,6 +72,17 @@ fn decodes_session_updates() {
         u(r#"{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Hi"}}"#),
         SessionUpdate::AgentChunk("Hi".into())
     );
+    assert_eq!(
+        u(
+            r#"{"sessionUpdate":"compaction_update","compactionId":"k1","status":"failed",
+            "error":"too big"}"#
+        ),
+        SessionUpdate::Compaction {
+            id: "k1".into(),
+            status: "failed".into(),
+            error: Some("too big".into())
+        }
+    );
     let SessionUpdate::ToolCall(t) = u(r#"{"sessionUpdate":"tool_call","toolCallId":"c1",
         "title":"Edit main.rs","kind":"edit",
         "content":[{"type":"diff","path":"/p/main.rs","oldText":"a","newText":"b"},

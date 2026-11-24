@@ -73,6 +73,14 @@ pub(super) enum Entry {
         text: String,
         error: bool,
     },
+    /// The agent compacted its context (D-305): a line in the log instead
+    /// of the summary it sends as your message. Its status as ACP gives
+    /// it (`in_progress`, `completed`, `failed`, `cancelled`).
+    Compaction {
+        id: String,
+        status: String,
+        error: Option<String>,
+    },
 }
 
 impl Entry {
@@ -151,6 +159,12 @@ pub(super) fn rows(entries: &[Entry], busy: bool) -> Vec<Row> {
         match (!running).then(|| folds(entries, u, end)).flatten() {
             Some(reply) => {
                 out.push(Row::Turn(u, u + 1, reply - 1));
+                // A compaction stays in sight when the turn's work folds.
+                out.extend(
+                    (u + 1..reply)
+                        .filter(|&i| matches!(entries[i], Entry::Compaction { .. }))
+                        .map(Row::Entry),
+                );
                 out.extend(group(entries, reply..end));
             }
             None => out.extend(group(entries, u + 1..end)),
@@ -1011,6 +1025,7 @@ fn entry_sig(e: &Entry, h: &mut std::collections::hash_map::DefaultHasher) {
             }
         }
         Entry::Note { text, error } => (6, text, error).hash(h),
+        Entry::Compaction { status, error, .. } => (7, status, error).hash(h),
     }
 }
 
@@ -1070,6 +1085,45 @@ impl Log {
 
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
+    }
+
+    /// A compaction's progress: its line updated, else a new one.
+    pub fn compaction(&mut self, id: &str, status: &str, error: Option<String>) {
+        let found = self.entries.iter_mut().rev().find_map(|e| match e {
+            Entry::Compaction {
+                id: i,
+                status,
+                error,
+            } if i == id => Some((status, error)),
+            _ => None,
+        });
+        match found {
+            Some((s, e)) => {
+                *s = status.to_string();
+                if error.is_some() {
+                    *e = error;
+                }
+                self.dirty = true;
+            }
+            None => self.push(Entry::Compaction {
+                id: id.to_string(),
+                status: status.to_string(),
+                error,
+            }),
+        }
+    }
+
+    /// Whether a message of yours that comes now is a compaction's summary
+    /// (agents send it as one; D-305): a compaction is the latest of
+    /// those and your messages.
+    pub fn after_compaction(&self) -> bool {
+        matches!(
+            self.entries
+                .iter()
+                .rev()
+                .find(|e| matches!(e, Entry::User { .. } | Entry::Compaction { .. })),
+            Some(Entry::Compaction { .. })
+        )
     }
 
     /// A reply's or thought's text streamed on: added to the last one if
@@ -1596,6 +1650,9 @@ impl Log {
             },
             Entry::Plan(entries) => plan_card(tree, parent, entries),
             Entry::Note { text, error } => note(tree, parent, text, *error),
+            Entry::Compaction { status, error, .. } => {
+                compaction_line(tree, parent, status, error.as_deref())
+            }
         }
     }
 
@@ -2012,6 +2069,70 @@ pub(super) fn output_markdown(t: &str) -> String {
         md.push_str("\n\n…");
     }
     md
+}
+
+/// A compaction's line (D-305): its words centred between two hairlines,
+/// shimmering while it runs.
+fn compaction_line(
+    tree: &mut WidgetTree,
+    parent: WidgetId,
+    status: &str,
+    error: Option<&str>,
+) -> WidgetId {
+    let row = tree.add_child(
+        parent,
+        Panel::new(Style {
+            flex_direction: FlexDirection::Row,
+            align_items: AlignItems::CENTER,
+            gap: oxide_ui::kit::taffy::Size {
+                width: LengthPercentage::length(10.0),
+                height: LengthPercentage::length(0.0),
+            },
+            padding: oxide_ui::kit::taffy::Rect {
+                left: LengthPercentage::length(0.0),
+                right: LengthPercentage::length(0.0),
+                top: LengthPercentage::length(4.0),
+                bottom: LengthPercentage::length(4.0),
+            },
+            ..Default::default()
+        }),
+    );
+    let rule = |tree: &mut WidgetTree| {
+        let side = tree.add_child(
+            row,
+            Panel::new(Style {
+                flex_grow: 1.0,
+                flex_basis: Dimension::length(0.0),
+                ..Default::default()
+            }),
+        );
+        tree.add_child(side, oxide_ui::kit::widgets::Hairline(theme::BORDER));
+    };
+    rule(tree);
+    match status {
+        "in_progress" => {
+            tree.add_child(
+                row,
+                oxide_ui::kit::widgets::Shimmer::small("Compacting conversation"),
+            );
+        }
+        _ => {
+            let (text, color) = match status {
+                "failed" => (
+                    match error {
+                        Some(e) => format!("Compaction failed: {e}"),
+                        None => "Compaction failed".to_string(),
+                    },
+                    Color::hex(0xdb5c5c),
+                ),
+                "cancelled" => ("Compaction stopped".to_string(), theme::TEXT_MUTED),
+                _ => ("Conversation was compacted".to_string(), theme::TEXT_MUTED),
+            };
+            tree.add_child(row, Label::new(text).color(color).size(12.0));
+        }
+    }
+    rule(tree);
+    row
 }
 
 #[cfg(test)]
