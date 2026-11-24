@@ -2278,6 +2278,77 @@ mod tests {
         assert!(tree.overlays().is_empty());
     }
 
+    /// At the window's foot a tooltip shows above the cursor, reaching
+    /// 2 px below it, and a long one is pushed left over it. Moving over
+    /// the same widget, onto the tooltip too, keeps it, the same overlay
+    /// where it was (D-278), until the mouse is on something else.
+    #[test]
+    fn a_tooltip_over_the_cursor_stays_put_as_the_mouse_moves() {
+        struct Tipped;
+        impl Widget for Tipped {
+            fn style(&self) -> Style {
+                Style {
+                    size: taffy::Size {
+                        width: Dimension::percent(1.0),
+                        height: Dimension::percent(1.0),
+                    },
+                    ..Default::default()
+                }
+            }
+            fn draw(&mut self, _cx: &mut DrawCx) {}
+            fn tooltip(&self, _pos: (f32, f32)) -> Option<String> {
+                Some("5-hour limit: 46% used, resets in 3h 12m, a long tooltip".into())
+            }
+            crate::impl_as_any!();
+        }
+        let mut tree = WidgetTree::new();
+        let root = tree.add(crate::kit::widgets::Panel::new(Style {
+            flex_direction: FlexDirection::Row,
+            justify_content: taffy::JustifyContent::FLEX_END,
+            align_items: taffy::AlignItems::FLEX_END,
+            size: taffy::Size {
+                width: Dimension::percent(1.0),
+                height: Dimension::percent(1.0),
+            },
+            ..Default::default()
+        }));
+        let corner = tree.add_child(
+            root,
+            crate::kit::widgets::Panel::new(Style {
+                size: taffy::Size {
+                    width: Dimension::length(40.0),
+                    height: Dimension::length(20.0),
+                },
+                ..Default::default()
+            }),
+        );
+        let tipped = tree.add_child(corner, Tipped);
+        tree.set_root(root);
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((300.0, 200.0), 1.0, &mut text);
+        tree.mouse_moved((280.0, 190.0));
+        std::thread::sleep(WidgetTree::TOOLTIP_DELAY + std::time::Duration::from_millis(30));
+        tree.update(0.0);
+        tree.layout((300.0, 200.0), 1.0, &mut text);
+        let shown = tree.overlays();
+        assert_eq!(shown.len(), 1);
+        let f = tree.frame(shown[0]);
+        for k in 1..=6 {
+            // Up and right over the widget, into the tooltip's rect.
+            let pos = (280.0 + k as f32, 190.0 - k as f32);
+            let inside =
+                |(x, y): (f32, f32)| x >= f.x && x < f.x + f.w && y >= f.y && y < f.y + f.h;
+            assert!(k < 3 || inside(pos), "over the tooltip: {f:?}");
+            tree.mouse_moved(pos);
+            tree.layout((300.0, 200.0), 1.0, &mut text);
+            assert_eq!(tree.hovered(), Some(tipped), "the mouse goes through it");
+            assert_eq!(tree.overlays(), shown, "the same tooltip");
+            assert_eq!(tree.frame(shown[0]), f, "where it was");
+        }
+        tree.mouse_moved((10.0, 10.0));
+        assert!(tree.overlays().is_empty(), "off it: closed");
+    }
+
     #[test]
     fn the_next_tooltip_shows_at_once_soon_after_one_was_showing() {
         // Two buttons side by side with a gap between them.

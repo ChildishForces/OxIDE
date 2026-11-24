@@ -42,6 +42,14 @@ impl Widget for Tooltip {
         Style::default()
     }
 
+    /// The mouse goes through to what's under it, as AppKit's tooltips
+    /// do: one pushed under the cursor (at the window's edge) would
+    /// otherwise take the hover from its trigger and close, then show
+    /// again on the next move (D-278).
+    fn hit_testable(&self) -> bool {
+        false
+    }
+
     fn measure(&mut self, cx: &mut MeasureCx, _width: Option<f32>) -> (f32, f32) {
         let l = self.shaped(cx.text, cx.scale);
         (
@@ -116,6 +124,14 @@ impl RailTooltip {
 impl Widget for RailTooltip {
     fn style(&self) -> Style {
         Style::default()
+    }
+
+    /// The mouse goes through to what's under it, as AppKit's tooltips
+    /// do: one pushed under the cursor (at the window's edge) would
+    /// otherwise take the hover from its trigger and close, then show
+    /// again on the next move (D-278).
+    fn hit_testable(&self) -> bool {
+        false
     }
 
     fn measure(&mut self, cx: &mut MeasureCx, _width: Option<f32>) -> (f32, f32) {

@@ -2931,8 +2931,30 @@ impl Agents {
             .iter()
             .map(|x| format!("{}{}{:?}{}", x.0, x.2, x.1, x.3))
             .collect();
-        if shown != c.shown_meters {
-            for w in tree.children(c.meters).to_vec() {
+        // The same meters with new readings (the time worked ticks every
+        // second while the agent works): updated in place, so a tooltip
+        // showing for one stays where it is (D-278).
+        let existing = tree.children(c.meters).to_vec();
+        let in_place = shown != c.shown_meters
+            && existing.len() == m.len()
+            && existing.iter().enumerate().all(|(k, &w)| {
+                tree.get_mut_quiet::<panes::Meter>(w)
+                    .is_some_and(|x| x.clickable() == (k == 0 && c.usage.is_some()))
+            });
+        if in_place {
+            for (&w, (label, fraction, value, what)) in existing.iter().zip(&m) {
+                let changed = tree
+                    .get_mut_quiet::<panes::Meter>(w)
+                    .is_some_and(|x| x.set(label, *fraction, value, what));
+                if changed {
+                    let f = tree.frame(w);
+                    tree.invalidate(f);
+                }
+            }
+            c.shown_meters = shown;
+            tree.set_needs_layout();
+        } else if shown != c.shown_meters {
+            for w in existing {
                 tree.remove(w);
             }
             for (k, (label, fraction, value, what)) in m.iter().enumerate() {
@@ -4798,6 +4820,35 @@ done"#,
             rt.client.shutdown();
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// New readings update the meters in place (D-278): the same widgets,
+    /// so a tooltip showing for one isn't closed and shown again; a meter
+    /// coming or going rebuilds them.
+    #[test]
+    fn meters_take_new_readings_in_place() {
+        let agent = AgentContribution {
+            id: "x",
+            name: "X".into(),
+            icon: None,
+            command: Err("none".into()),
+            default_enabled: true,
+            limits: None,
+        };
+        let mut agents = Agents::new("/p".into(), vec![agent], None);
+        let mut tree = WidgetTree::new();
+        agents.new_session(&mut tree, Some(0));
+        let meters = agents.chats[0].meters;
+        agents.chats[0].usage = Some((10_000, 200_000));
+        agents.sync_chat(&mut tree, 0);
+        let before = tree.children(meters).to_vec();
+        assert_eq!(before.len(), 1);
+        agents.chats[0].usage = Some((50_000, 200_000));
+        agents.sync_chat(&mut tree, 0);
+        assert_eq!(tree.children(meters), before, "the same widget");
+        agents.chats[0].cost = Some((0.5, "USD".into()));
+        agents.sync_chat(&mut tree, 0);
+        assert_eq!(tree.children(meters).len(), 2, "a new meter");
     }
 
     /// A file dropped on a chat shown (D-277) is attached to its prompt,

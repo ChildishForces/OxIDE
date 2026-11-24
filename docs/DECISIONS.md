@@ -3337,6 +3337,17 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - fmt, clippy, the three verifiers (0 differing pixels);
   - all tests but `agents::tests::a_session_in_a_worktree`, which fails in the full workbench run (it passes alone) and fails the same way without this change.
 
+### D-278 · A tooltip stays where it is while the mouse moves over its trigger (user)
+- **What (Chris: "when hovering over one of the usage progress bars, a tooltip shows, but if you move the mouse it rapidly rerenders. I'd just keep it where it is until it hovers a new element."):** two causes.
+  - **The tooltip took the hover.** Tooltips were hit-testable. At the window's foot (the meters), a tooltip goes above the pointer with its bottom edge 2 px below it, and a long one is pushed left over it. Moving up, or across a pushed one, put the mouse on the tooltip: the meter lost the hover, so the tooltip closed, and the next move found the meter again and, within the 250 ms grace (D-169), showed it at once at the new pointer. So it was redrawn on almost every move. `Tooltip` and `RailTooltip` now aren't hit-testable (as `ExpansionView`, D-230; AppKit's tooltips let the mouse through too). The tree already kept a tooltip while the hovered widget and its text stay the same, so it now stays put until the mouse is on something else.
+  - **The meters were rebuilt.** Any new reading (the time worked ticks every second while the agent works) removed and re-added every meter, and a new widget closes the old one's tooltip. Now the same meters with new readings are updated in place (`Meter::set`), only those that changed repainted; a meter coming or going still rebuilds them.
+- **Not changed:** a tooltip's text that changes while it shows (a limit's "resets in 3h 12m" ticking over a minute) still re-shows it. It's at most once a minute, and only on a mouse move.
+- **Verified:**
+  - unit tests: at the window's bottom-right corner, moving up and right over the trigger and into the tooltip's rect keeps the hover on the trigger and the same overlay in the same place, and leaving closes it (without the fix the hover goes to the tooltip); new meter readings keep the same widget, and a new meter rebuilds them;
+  - fmt, clippy, the three verifiers (0 differing pixels);
+  - all tests but `agents::tests::a_session_in_a_worktree`, which fails in the full workbench run as before this change (D-277).
+- **Not verified live:** hovering the meters in a running chat.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

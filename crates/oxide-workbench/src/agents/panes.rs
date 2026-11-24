@@ -592,6 +592,28 @@ impl Meter {
         self
     }
 
+    /// Whether a click does something (the context meter).
+    pub fn clickable(&self) -> bool {
+        self.on_click.is_some()
+    }
+
+    /// New readings, in place (D-278): the same widget, so a tooltip
+    /// showing for it stays put. True if anything changed.
+    pub fn set(&mut self, label: &str, fraction: Option<f32>, value: &str, what: &str) -> bool {
+        if self.label == label
+            && self.fraction == fraction
+            && self.value == value
+            && self.what == what
+        {
+            return false;
+        }
+        self.label = label.into();
+        self.fraction = fraction;
+        self.value = value.into();
+        self.what = what.into();
+        true
+    }
+
     fn parts(&self) -> Vec<&str> {
         [self.label.as_str(), self.value.as_str()]
             .into_iter()
