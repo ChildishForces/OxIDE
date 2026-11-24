@@ -29,9 +29,12 @@ use oxide_ui::kit::taffy::{
     AlignItems, Dimension, FlexDirection, LengthPercentage, LengthPercentageAuto, Style,
 };
 use oxide_ui::kit::widgets::{
-    Button, DocPopup, IconBar, Label, Panel, PopUpButton, ScrollView, scroll_view,
+    Button, DocPopup, IconBar, Label, Panel, PopUpButton, Popup, PopupItem, PopupList, ScrollView,
+    scroll_view,
 };
-use oxide_ui::kit::{AccessCx, Action, DrawCx, MeasureCx, Widget, WidgetId, WidgetTree};
+use oxide_ui::kit::{
+    AccessCx, Action, DrawCx, MeasureCx, OverlayOptions, Placement, Widget, WidgetId, WidgetTree,
+};
 use oxide_ui::theme;
 use oxide_ui::tree::{FileTree, Node, TreeView};
 use serde_json::{Value, json};
@@ -616,7 +619,12 @@ struct Chat {
     changes_text: String,
     queue_box: WidgetId,
     chips: WidgetId,
-    hints: WidgetId,
+    /// The slash commands' lookup above the prompt (D-270): its overlay
+    /// and list, the commands it lists, and the text it was dismissed at
+    /// (Escape; it stays away until the text changes).
+    hint_popup: Option<(WidgetId, WidgetId)>,
+    hint_names: Rc<RefCell<Vec<String>>>,
+    hint_dismissed: Option<String>,
     /// The meters' row (D-264) and what it shows.
     meters: WidgetId,
     shown_meters: Vec<String>,
@@ -1340,7 +1348,9 @@ impl Agents {
             usage: None,
             queue_box: w.queue_box,
             chips: w.chips,
-            hints: w.hints,
+            hint_popup: None,
+            hint_names: Rc::default(),
+            hint_dismissed: None,
             meters: w.meters,
             shown_meters: Vec::new(),
             cost: None,
@@ -2711,41 +2721,88 @@ impl Agents {
             });
             c.shown_extra.1 = chips;
         }
-        // Slash commands matching what's typed (`/` and no space yet).
+        // Slash commands matching what's typed (`/` and no space yet): a
+        // lookup above the prompt, as the editor's completion (D-270).
         let typed = tree
             .get_mut_quiet::<EditorView>(c.composer)
             .filter(|e| e.buffer.len_chars() <= 64)
             .map(|e| e.buffer.text())
             .unwrap_or_default();
-        let hints: Vec<(String, String)> = match typed.strip_prefix('/') {
-            Some(p) if !p.contains(char::is_whitespace) => c
-                .commands
+        let focused = tree.focused() == Some(c.composer);
+        let hints = slash_matches(&c.commands, &typed);
+        // Closed by Escape or a click elsewhere: away until the text changes.
+        if let Some((popup, _)) = c.hint_popup
+            && !tree.is_overlay(popup)
+        {
+            c.hint_popup = None;
+            c.hint_dismissed = Some(typed.clone());
+            c.shown_extra.2.clear();
+        }
+        if c.hint_dismissed.as_ref().is_some_and(|d| *d != typed) {
+            c.hint_dismissed = None;
+        }
+        let show = focused && !hints.is_empty() && c.hint_dismissed.is_none();
+        if !show {
+            if let Some((popup, _)) = c.hint_popup.take() {
+                tree.close_overlay(popup);
+            }
+            c.shown_extra.2.clear();
+        } else if hints != c.shown_extra.2 || c.hint_popup.is_none() {
+            let typed_len = typed.len();
+            let items: Vec<PopupItem> = hints
                 .iter()
-                .filter(|(n, _)| n.starts_with(p) && n.as_str() != p)
-                .take(8)
-                .cloned()
-                .collect(),
-            _ => Vec::new(),
-        };
-        if hints != c.shown_extra.2 {
-            rebuild(tree, c.hints, |tree, parent| {
-                for (name, about) in &hints {
-                    let row = tree.add_child(parent, Panel::new(row_style(8.0)));
-                    let (cl, n) = (c.clicks.clone(), name.clone());
-                    tree.add_child(
-                        row,
-                        Button::new(format!("/{name}")).on_click(move |_| {
-                            cl.borrow_mut().push(ChatClick::Complete(n.clone()))
-                        }),
-                    );
-                    tree.add_child(
-                        row,
-                        Label::new(about.clone())
-                            .color(theme::TEXT_MUTED)
-                            .size(12.0),
-                    );
+                .map(|(name, about)| {
+                    let label = format!("/{name}");
+                    let matched = (typed_len <= label.len() && label.starts_with(&typed))
+                        .then_some(0..typed_len)
+                        .into_iter()
+                        .collect();
+                    PopupItem {
+                        label,
+                        matches: matched,
+                        // Set off from the name (the list puts it right after).
+                        label_detail: format!("   {}", one_line(about, 72)),
+                        ..Default::default()
+                    }
+                })
+                .collect();
+            *c.hint_names.borrow_mut() = hints.iter().map(|h| h.0.clone()).collect();
+            let box_frame = tree.frame(c.composer_box);
+            let anchor = Rect::new(box_frame.x, box_frame.y, box_frame.w, 1.0);
+            match c.hint_popup {
+                Some((popup, list)) => {
+                    if let Some(l) = tree.get_mut::<PopupList>(list) {
+                        l.set_items(items, 0);
+                        l.set_selected(0);
+                    }
+                    tree.move_overlay(popup, anchor);
                 }
-            });
+                None => {
+                    let popup = tree.show_overlay(
+                        Popup::default(),
+                        anchor,
+                        OverlayOptions {
+                            placement: Placement::Above,
+                            gap: 4.0,
+                            takes_keys_first: true,
+                            dismiss_on_outside_click: true,
+                        },
+                    );
+                    let (names, clicks) = (c.hint_names.clone(), c.clicks.clone());
+                    let mut list =
+                        PopupList::new(items, 0)
+                            .ui_font()
+                            .max_rows(8)
+                            .on_accept(move |_, i| {
+                                if let Some(n) = names.borrow().get(i) {
+                                    clicks.borrow_mut().push(ChatClick::Complete(n.clone()));
+                                }
+                            });
+                    list.overlay = Some(popup);
+                    let list = tree.add_child(popup, list);
+                    c.hint_popup = Some((popup, list));
+                }
+            }
             c.shown_extra.2 = hints;
         }
         if c.changes_text != c.shown_extra.3 {
@@ -3086,6 +3143,45 @@ fn changes_counts(changes: &[Change]) -> (usize, usize, usize) {
 const ADDED: Color = Color::hex(0x5fb865);
 const REMOVED: Color = Color::hex(0xe06c6c);
 
+/// The slash commands for what's typed (`/` and a word, no space yet):
+/// names starting with it first, then names containing it, as Claude
+/// Code's own picker (D-270).
+fn slash_matches(commands: &[(String, String)], typed: &str) -> Vec<(String, String)> {
+    let Some(p) = typed.strip_prefix('/') else {
+        return Vec::new();
+    };
+    if p.contains(char::is_whitespace) {
+        return Vec::new();
+    }
+    let p = p.to_lowercase();
+    let mut first: Vec<(String, String)> = Vec::new();
+    let mut then: Vec<(String, String)> = Vec::new();
+    for (n, about) in commands {
+        let name = n.to_lowercase();
+        if name == p {
+            continue;
+        }
+        if name.starts_with(&p) {
+            first.push((n.clone(), about.clone()));
+        } else if name.contains(&p) {
+            then.push((n.clone(), about.clone()));
+        }
+    }
+    first.extend(then);
+    first
+}
+
+/// `text`'s first line, cut to `max` characters with "…".
+fn one_line(text: &str, max: usize) -> String {
+    let line = text.lines().next().unwrap_or("").trim();
+    if line.chars().count() <= max {
+        line.to_string()
+    } else {
+        let cut: String = line.chars().take(max - 1).collect();
+        format!("{}…", cut.trim_end())
+    }
+}
+
 /// The composer's text set (its caret at the end), not an edit to save.
 fn set_composer(tree: &mut WidgetTree, composer: WidgetId, text: &str) {
     if let Some(e) = tree.get_mut::<EditorView>(composer) {
@@ -3203,7 +3299,6 @@ struct ChatWidgets {
     status: WidgetId,
     queue_box: WidgetId,
     chips: WidgetId,
-    hints: WidgetId,
     meters: WidgetId,
     pills: WidgetId,
     pill_row: WidgetId,
@@ -3442,18 +3537,6 @@ fn chat_widgets(
         }),
     );
     tree.set_hidden(chips, true);
-    let hints = tree.add_child(
-        composer_box,
-        Panel::new(Style {
-            flex_direction: FlexDirection::Column,
-            gap: oxide_ui::kit::taffy::Size {
-                width: pad(0.0),
-                height: pad(2.0),
-            },
-            ..Default::default()
-        }),
-    );
-    tree.set_hidden(hints, true);
     let field = tree.add_child(
         composer_box,
         Panel::new(Style {
@@ -3573,7 +3656,6 @@ fn chat_widgets(
         status,
         queue_box,
         chips,
-        hints,
         meters,
         pills,
         pill_row,
@@ -4001,6 +4083,30 @@ impl Widget for DiffView {
 mod tests {
     use super::*;
 
+    /// Slash commands: names starting with what's typed first, then names
+    /// containing it; none past a space or for the whole name; one line of
+    /// description, cut (D-270).
+    #[test]
+    fn slash_commands_match_what_is_typed() {
+        let c = |n: &str| (n.to_string(), format!("about {n}"));
+        let cmds = [c("review"), c("code-review"), c("debug"), c("init")];
+        let names = |typed: &str| -> Vec<String> {
+            slash_matches(&cmds, typed)
+                .into_iter()
+                .map(|x| x.0)
+                .collect()
+        };
+        assert_eq!(names("/re"), ["review", "code-review"]);
+        assert_eq!(names("/"), ["review", "code-review", "debug", "init"]);
+        assert!(
+            names("/review").iter().all(|n| n != "review"),
+            "typed in full"
+        );
+        assert!(names("/re x").is_empty() && names("re").is_empty());
+        assert_eq!(one_line("Short.", 72), "Short.");
+        assert_eq!(one_line("abcdef ghij\nsecond", 8), "abcdef…");
+    }
+
     #[test]
     fn records_round_trip_and_titles_come_from_the_first_line() {
         let r = vec![Record {
@@ -4202,10 +4308,21 @@ done"#,
             .filter(|e| matches!(e, Entry::User { done: Some(_), .. }))
             .count();
         assert_eq!(users, 2, "both turns ended");
-        // Slash hints for what's typed.
+        // Slash commands for what's typed: a lookup above the prompt while
+        // it has focus (D-270).
         set_composer(&mut tree, agents.chats[0].composer, "/re");
+        tree.set_focus(Some(agents.chats[0].composer));
         agents.poll(&mut tree, Some(wake.clone()));
         assert_eq!(agents.chats[0].shown_extra.2.len(), 1);
+        let (popup, _) = agents.chats[0].hint_popup.expect("the lookup");
+        assert!(tree.is_overlay(popup));
+        // Escape closes it, and it stays away until the text changes.
+        tree.close_overlay(popup);
+        agents.poll(&mut tree, Some(wake.clone()));
+        assert!(agents.chats[0].hint_popup.is_none());
+        set_composer(&mut tree, agents.chats[0].composer, "/rev");
+        agents.poll(&mut tree, Some(wake.clone()));
+        assert!(agents.chats[0].hint_popup.is_some(), "back as you type");
         agents.chats[0]
             .clicks
             .borrow_mut()

@@ -3258,6 +3258,21 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - live, a Claude reply with a four-row table: the header bold on its tint, borders, the right-aligned Stars column;
   - fmt, clippy, all tests, the three verifiers.
 
+### D-270 · Slash commands in a lookup above the prompt (user)
+- **What (Chris, a screenshot: "the slash command preview is totally borked lol"):** D-261's hints were buttons inside the prompt's box, a row per command with its description beside it.
+  - Long names were squeezed and clipped by their buttons ("/update-confi", "/code-review" cut).
+  - Descriptions ran past the box's edge.
+  - Eight rows pushed the field down, and there was no keyboard: Enter sent the half-typed command.
+- **Now:** the editor's completion lookup (`PopupList` in an overlay that takes keys first), above the prompt's box.
+  - Each row is the command (what's typed highlighted), then its description's first line, muted and cut at 72 characters.
+  - Names starting with what's typed come first, then names containing it, as Claude Code's own picker.
+  - ↑↓ move, Enter or Tab completes the command into the prompt (`/rename `) without sending, and a click does too.
+  - Escape or a click elsewhere dismisses it until the text changes. It shows only while the prompt has focus.
+- **Verified:**
+  - live with Claude Code: "/" listing its commands above the prompt; "/re" filtered and highlighted with ↓ moving; Enter on "/ren" leaving "/rename " in the prompt, unsent;
+  - tests: the matching (starting before containing, none past a space or for a whole name, descriptions cut); the lookup shown while focused, dismissed by Escape and back as the text changes; completion;
+  - fmt, clippy, all tests, the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
