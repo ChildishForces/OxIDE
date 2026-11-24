@@ -19,6 +19,7 @@
 
 mod analysis;
 mod background;
+mod branch_widget;
 mod breadcrumbs;
 mod build;
 mod commit;
@@ -701,6 +702,9 @@ pub struct Workbench {
     /// Run…/Debug…).
     run_configs: run_configs::RunConfigs,
     run_widget: WidgetId,
+    /// The title bar's branch (D-257), and where it was clicked.
+    branch_widget: WidgetId,
+    branch_clicked: Rc<std::cell::Cell<Option<oxide_render::Rect>>>,
     run_clicks: Rc<RefCell<Vec<run_widget::Click>>>,
     run_menu: status::Choices<run_widget::Choice>,
     run_dialog: run_configs_dialog::RunConfigsDialog,
@@ -919,6 +923,12 @@ impl Workbench {
         let title_label = tree.add_child(
             title_row,
             Label::new(project_name).color(theme::TEXT).size(13.0),
+        );
+        // The Git branch, left in the title bar (D-257).
+        let branch_clicked: Rc<std::cell::Cell<Option<oxide_render::Rect>>> = Rc::default();
+        let branch_widget = tree.add_child(
+            title_row,
+            branch_widget::BranchWidget::new(branch_clicked.clone()),
         );
         // The run widget, right-aligned in the title bar (ADR 0010).
         let run_clicks: Rc<RefCell<Vec<run_widget::Click>>> = Rc::default();
@@ -1407,6 +1417,8 @@ impl Workbench {
             debug_adapters: Vec::new(),
             run_configs: run_configs::RunConfigs::default(),
             run_widget,
+            branch_widget,
+            branch_clicked,
             run_clicks,
             run_menu: status::Choices::default(),
             run_dialog: run_configs_dialog::RunConfigsDialog::default(),
@@ -4174,6 +4186,32 @@ impl Workbench {
 
     /// The title bar's run widget (ADR 0010): its clicks, the popups'
     /// choices, and showing the selected configuration.
+    /// The title bar's branch widget (D-257): the current branch (hidden
+    /// outside a repository); a click opens the branches popup under it.
+    fn run_branch_widget(&mut self, tree: &mut WidgetTree) {
+        let name = self.git.repo.as_ref().map(|_| {
+            self.git
+                .branches
+                .current
+                .clone()
+                .unwrap_or_else(|| "detached".into())
+        });
+        let changed = tree
+            .get_mut_quiet::<branch_widget::BranchWidget>(self.branch_widget)
+            .is_some_and(|w| w.set(name));
+        if changed {
+            let before = tree.frame(self.title_row);
+            tree.get_mut::<branch_widget::BranchWidget>(self.branch_widget);
+            tree.set_needs_layout();
+            tree.invalidate(before);
+        }
+        if let Some(r) = self.branch_clicked.take() {
+            // Under it, its left edge with the widget's.
+            let anchor = oxide_render::Rect::new(r.x, r.y, r.w, r.h);
+            self.show_branches(tree, anchor);
+        }
+    }
+
     fn run_title_widget(&mut self, tree: &mut WidgetTree) {
         // The project's suggested configurations (D-175).
         if !self.run_detect_started {
@@ -7986,6 +8024,7 @@ impl WindowDelegate for Workbench {
         self.run_debug(tree);
         step.done("run_debug");
         self.run_title_widget(tree);
+        self.run_branch_widget(tree);
         step.done("run_title_widget");
         self.run_crumbs(tree);
         step.done("run_crumbs");

@@ -41,6 +41,12 @@ pub fn reveal_in_file_manager(path: &std::path::Path) -> bool {
     r.is_ok()
 }
 
+/// How far into a transparent title bar its own controls reach from the
+/// left (macOS's traffic lights), for widgets put there (D-257).
+pub fn title_bar_leading_inset() -> f32 {
+    if cfg!(target_os = "macos") { 78.0 } else { 8.0 }
+}
+
 /// Move a file or folder to the Trash (D-244); false if it couldn't be
 /// (or this platform's isn't supported yet: nothing is deleted outright).
 pub fn move_to_trash(path: &std::path::Path) -> bool {

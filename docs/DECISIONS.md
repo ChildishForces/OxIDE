@@ -3017,6 +3017,11 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **What (Chris: "the build log now shows the scrollbar even though the content does not exceed the viewport"):** the output panes are read-only editors, and the editor always draws its scrollbar's thumb (D-240 kept the editor's bar). A view that doesn't scroll past its end (`no_scroll_past_end`: the Build and Run windows' consoles, D-182) now draws no thumb while all of it fits; it appears once the output outgrows the view (the console's update repaints the whole view). Editors are unchanged: they always scroll past their last line, so their thumb always has somewhere to go.
 - **Verified:** a snapshot of the Build window after a sync (four lines of output, no thumb). Not snapshotted: the thumb coming back when output overflows (the fixture's sync is too short to overflow the pane); fmt, clippy, all tests, the three verifiers.
 
+### D-257 · The Git branch in the title bar (user)
+- **What (Chris: "Add the branch selector dropdown at left hand side of title rail"):** IntelliJ's New UI widget: at the title bar's left, past the window's own controls (`oxide_ui::title_bar_leading_inset`: macOS's traffic lights, 78 px; 8 elsewhere), the current branch (a branch icon, OxIDE's own; its name; a chevron), the run widget's chooser's size and hover. A click opens the branches popup (D-156) under it. Hidden outside a repository; "detached" without a branch.
+- **Kept:** the status bar's "Git: branch" button. RustRover's New UI has only the title bar's; whether to drop the status bar's is Chris's call.
+- **Verified:** snapshots in a temporary Git repository (the widget showing `main`; a click opening the popup under it with New Branch…, `feature/agents` and `main (current)`); fmt, clippy, all tests, the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
