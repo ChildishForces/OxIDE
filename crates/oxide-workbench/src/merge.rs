@@ -37,6 +37,9 @@ const MODIFIED: Color = Color::hex(0x2b3a50);
 const ADDED: Color = Color::hex(0x294436);
 const DELETED: Color = Color::hex(0x3d3f43);
 const CONFLICT: Color = Color::hex(0x5a3434);
+/// The words that changed within a chunk's lines (D-313), brighter.
+const MODIFIED_WORD: Color = Color::hex(0x3a5378);
+const CONFLICT_WORD: Color = Color::hex(0x7a4646);
 const STRIPE_CHANGE: Color = Color::hex(0x43698d);
 const STRIPE_CONFLICT: Color = Color::hex(0xb35c5c);
 
@@ -141,6 +144,19 @@ impl Done {
             self.ours || self.theirs
         }
     }
+}
+
+/// The char offset of line `line` of `text`.
+fn line_start(text: &str, line: usize) -> usize {
+    text.split_inclusive('\n')
+        .take(line)
+        .map(|l| l.chars().count())
+        .sum()
+}
+
+/// Byte range `r` of `text` as chars, `text` starting at char `base`.
+fn to_chars(text: &str, base: usize, r: Range<usize>) -> Range<usize> {
+    base + text[..r.start].chars().count()..base + text[..r.end].chars().count()
 }
 
 /// Line `x` (fractional) of a pane where `from` are the chunks' lines, in
@@ -589,12 +605,17 @@ impl MergeTab {
     /// Each pane's tints and scrollbar marks: a side's changes while
     /// they're open, the result's unresolved chunks.
     fn paint_tints(&mut self, tree: &mut WidgetTree) {
+        let result = tree
+            .get_mut_quiet::<EditorView>(self.center)
+            .map(|e| e.buffer.text())
+            .unwrap_or_default();
         for (pane, side) in [
             (self.left, Some(Side::Ours)),
             (self.center, None),
             (self.right, Some(Side::Theirs)),
         ] {
             let mut lines = Vec::new();
+            let mut chars = Vec::new();
             let mut marks = Vec::new();
             for (k, c) in self.chunks.iter().enumerate() {
                 let done = self.done[k];
@@ -613,6 +634,54 @@ impl MergeTab {
                     _ => continue,
                 };
                 lines.push((r.clone(), tint(c, side)));
+                // What changed within the lines (D-313): a side's words
+                // against the base; in the result, the words a side would
+                // change.
+                let word = if c.is_conflict() {
+                    CONFLICT_WORD
+                } else {
+                    MODIFIED_WORD
+                };
+                let slice = oxide_git::merge::slice;
+                let base = slice(&self.sides.base, &c.base);
+                let here = match side {
+                    Some(Side::Ours) => slice(&self.sides.ours, &c.ours),
+                    Some(Side::Theirs) => slice(&self.sides.theirs, &c.theirs),
+                    None => slice(&result, &r),
+                };
+                if !base.is_empty() && !here.is_empty() {
+                    let start = line_start(
+                        match side {
+                            Some(Side::Ours) => &self.sides.ours,
+                            Some(Side::Theirs) => &self.sides.theirs,
+                            None => &result,
+                        },
+                        r.start,
+                    );
+                    let mut ranges = Vec::new();
+                    match side {
+                        Some(_) => ranges.extend(oxide_git::word_changes(&base, &here).1),
+                        None => {
+                            // The result against each side that changed it.
+                            for (s, text, range) in [
+                                (Side::Ours, &self.sides.ours, &c.ours),
+                                (Side::Theirs, &self.sides.theirs, &c.theirs),
+                            ] {
+                                if changed(c, s) {
+                                    let other = slice(text, range);
+                                    if !other.is_empty() {
+                                        ranges.extend(oxide_git::word_changes(&here, &other).0);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    for w in ranges {
+                        if !here[w.clone()].trim().is_empty() {
+                            chars.push((to_chars(&here, start, w), word));
+                        }
+                    }
+                }
                 let stripe = if c.is_conflict() {
                     STRIPE_CONFLICT
                 } else {
@@ -624,7 +693,7 @@ impl MergeTab {
                 continue;
             };
             let mut rects = Vec::new();
-            if e.set_backgrounds(lines, Vec::new()) {
+            if e.set_backgrounds(lines, chars) {
                 rects.push(tree.frame(pane));
             }
             if let Some(r) = tree
@@ -859,6 +928,45 @@ mod tests {
                 text: THEIRS.into()
             })
         );
+    }
+
+    /// Words that changed within a chunk are brighter (D-313): in yours
+    /// and theirs against the base, and in the result where a side would
+    /// change it.
+    #[test]
+    fn changed_words_are_highlighted() {
+        let mut tree = WidgetTree::new();
+        let sides = Sides {
+            base: "a\nlet x = 1;\nz\n".into(),
+            ours: "a\nlet x = 2;\nz\n".into(),
+            theirs: "a\nlet y = 1;\nz\n".into(),
+        };
+        let mut t = MergeTab::new(&mut tree, PathBuf::from("/p/f.rs"), "f.rs", sides, &|| {
+            Box::new(|_| Vec::new())
+        });
+        t.sync(&mut tree);
+        let words = |tree: &mut WidgetTree, w| -> Vec<Range<usize>> {
+            tree.get_mut_quiet::<EditorView>(w)
+                .unwrap()
+                .backgrounds()
+                .1
+                .iter()
+                .map(|(r, _)| r.clone())
+                .collect()
+        };
+        // "let x = 2;" starts at char 2: `2` is char 10, `y` char 6.
+        assert_eq!(words(&mut tree, t.left), std::slice::from_ref(&(10..11)));
+        assert_eq!(words(&mut tree, t.right), std::slice::from_ref(&(6..7)));
+        let mut center = words(&mut tree, t.center);
+        center.sort_by_key(|r| r.start);
+        assert_eq!(center, [6..7, 10..11], "x and 1, which the sides change");
+        // Taken: no highlights left for that chunk.
+        t.requests
+            .borrow_mut()
+            .chunk
+            .extend([(0, Side::Ours, false), (0, Side::Theirs, true)]);
+        t.sync(&mut tree);
+        assert!(words(&mut tree, t.left).is_empty() && words(&mut tree, t.center).is_empty());
     }
 
     #[test]

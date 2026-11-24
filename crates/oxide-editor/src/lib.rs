@@ -265,6 +265,9 @@ struct ViewState {
     rows: usize,
 }
 
+/// A background over a range (lines or chars) of a document.
+pub type Background = (Range<usize>, Color);
+
 pub struct EditorView {
     pub buffer: Buffer,
     pub path: Option<PathBuf>,
@@ -1580,6 +1583,12 @@ impl EditorView {
         self.line_bgs = lines;
         self.char_bgs = chars;
         true
+    }
+
+    /// The backgrounds set by [`set_backgrounds`](Self::set_backgrounds):
+    /// lines, then chars.
+    pub fn backgrounds(&self) -> (&[Background], &[Background]) {
+        (&self.line_bgs, &self.char_bgs)
     }
 
     pub fn change_markers(&self) -> &[ChangeMarker] {

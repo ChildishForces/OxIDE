@@ -3661,6 +3661,10 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Verified:** an `oxide-git` test on a real repository (text in any case, a hash's start, a branch, an author with brackets, a path, since a week, each as git finds them); the log filter test extended (Date at 24 hours, 7 days and 30 days; text not matching authors); snapshots of the filter row with all five, and of Paths `src/state.rs` showing the one commit `git log -- src/state.rs` lists. fmt, clippy, all tests.
 - **Not verified:** a history over 2,000 commits (the git test shows the search is git's, not the loaded list's).
 
+### D-313 · The merge view highlights the words that changed (user)
+- **What (D-308's not-done list):** within each open chunk, the words that changed are brighter, as in the diff viewer (`oxide_git::word_changes`): in yours and theirs against the base; in the result, the base's words that a side would change (both sides' for a conflict). Blue for a change, a brighter red in a conflict. Whitespace-only words aren't lit. Taken or ignored, a chunk's highlights go with its tint. `EditorView::backgrounds` (new, read-only) returns what `set_backgrounds` set, for tests.
+- **Verified:** a test (`2` lit in yours and `y` in theirs against `let x = 1;`; `x` and `1` in the result; none once the chunk is resolved); a snapshot of a real conflict (`shared_state`, `errors`, and `default`/`new`/`with_capacity` on the conflicting line). fmt, clippy, all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
