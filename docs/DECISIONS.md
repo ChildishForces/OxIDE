@@ -3719,6 +3719,13 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Verified:** a test (sections not selectable, ↓ wrapping past them, Enter choosing and closing, Escape closing an empty one); snapshots on a clone one ahead and behind: the markers opening the popup with both sections, each commit's hash, subject, author and time, and the footer; Show Diff with Working Tree from `feat/login`'s submenu listing README.md, Enter opening its diff (`feat/login (Read-only)` against yours). fmt, clippy, all tests.
 - **Still not OpenIDEA's:** Compare has no "Show Diff" of the whole tree (there's no multi-file diff view); notifications have no Restore, View Commits or Delete Tracked Branch actions; the Branches popup doesn't resize; branch rows have no tooltip of the full name.
 
+### D-321 · A skeleton while a conversation loads (user)
+- **What (Chris: "add some skeleton views whilst we are waiting for a conversation to load in AI Agent view"):** reopening a remembered session left the transcript blank under the header while the agent started and replayed it (`session/load`), then streamed the old messages in one by one. Now `agents::log::Skeleton` stands in the transcript's place for as long as the chat is `loading`: grey bars laid out as the log is (its centred column, at most 960 px, the same padding, lined up with the composer): "You" over a bubble with two lines at the right, then the agent's name, three lines, a folded step's line and two more, repeated as far down as there's room with the widths varied so it doesn't look stamped. The bars are the log's rule colour (`#393b40`) and the bubbles its bubble colour, pulsing from full to half strength and back every 1.6 s (eased).
+  - **The replay stays hidden until the load answers,** then shows whole (the scroll view following its end), rather than rows appearing under the skeleton.
+  - **No OpenIDEA counterpart:** its session view has no skeleton, so this follows the log's own look rather than a port.
+  - **Energy:** it redraws its own bounds 30 times a second only while shown (as the working line's shimmer); hidden, it draws nothing and schedules nothing.
+- **Verified:** a test with a stand-in agent that can load sessions (a remembered session reopened: the skeleton shown and the transcript hidden, still so while the replay arrives, then the transcript shown and the skeleton hidden once the load answers); a snapshot of the app with a stand-in `claude-agent-acp` on `PATH` that never finishes loading: the skeleton under the header, in the log's column above the composer, the tab spinning. fmt, clippy, all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

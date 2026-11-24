@@ -953,6 +953,173 @@ impl Widget for WorkingLine {
     oxide_ui::impl_as_any!();
 }
 
+/// What a conversation looks like while it loads (D-321): grey bars in
+/// the log's own layout, your messages as bubbles at the right under
+/// "You", the agent's as lines of text under its name, a folded step, as
+/// far down as there's room, pulsing slowly. Shown in the transcript's
+/// place while a session loads; drawn only then, so it costs nothing
+/// otherwise.
+pub(super) struct Skeleton {
+    epoch: Instant,
+}
+
+impl Skeleton {
+    pub(super) fn new() -> Self {
+        Self {
+            epoch: Instant::now(),
+        }
+    }
+
+    /// The pulse: 1.0 to 0.5 and back every 1.6 s, eased.
+    fn pulse(&self) -> f32 {
+        let t = (self.epoch.elapsed().as_secs_f32() / 1.6).fract();
+        let wave = 0.5 - 0.5 * (t * std::f32::consts::TAU).cos();
+        1.0 - 0.5 * wave
+    }
+}
+
+/// A bar of the skeleton: where (fractions of the column's width from its
+/// left, a height) and how far below the one before.
+#[derive(Clone, Copy)]
+enum Bar {
+    /// From `x` (0–1 of the width), `w` wide (0–1), `h` tall, `gap` below
+    /// the previous bar's bottom.
+    Line { x: f32, w: f32, h: f32, gap: f32 },
+    /// A bubble at the right, `w` wide (0–1), `h` tall.
+    Bubble { w: f32, h: f32, gap: f32 },
+}
+
+/// One exchange: you, then the agent (name, lines, a folded step, lines).
+/// Widths vary between the exchanges so it doesn't look stamped.
+fn exchange(n: usize) -> Vec<Bar> {
+    let v = [0.0, 0.08, -0.06, 0.04][n % 4];
+    let line = |x: f32, w: f32, gap: f32| Bar::Line { x, w, h: 9.0, gap };
+    vec![
+        // "You", then the bubble.
+        Bar::Line {
+            x: 0.96,
+            w: 0.04,
+            h: 9.0,
+            gap: if n == 0 { 4.0 } else { 26.0 },
+        },
+        Bar::Bubble {
+            w: 0.38 + v,
+            h: 34.0,
+            gap: 8.0,
+        },
+        // The agent's name, its text, a folded step, more text.
+        line(0.0, 0.07, 26.0),
+        line(0.0, 0.92 - v / 2.0, 12.0),
+        line(0.0, 0.86 + v / 2.0, 9.0),
+        line(0.0, 0.58 - v, 9.0),
+        Bar::Line {
+            x: 0.0,
+            w: 0.26 + v / 2.0,
+            h: 12.0,
+            gap: 18.0,
+        },
+        line(0.0, 0.9, 18.0),
+        line(0.0, 0.44 + v, 9.0),
+    ]
+}
+
+impl Widget for Skeleton {
+    fn style(&self) -> Style {
+        // As the log's column: at most its width, centred, padded alike.
+        let pad = LengthPercentage::length;
+        Style {
+            flex_grow: 1.0,
+            flex_shrink: 1.0,
+            min_size: oxide_ui::kit::taffy::Size {
+                width: LengthPercentageAuto::auto(),
+                height: LengthPercentageAuto::length(0.0),
+            },
+            size: oxide_ui::kit::taffy::Size {
+                width: Dimension::percent(1.0),
+                height: Dimension::auto(),
+            },
+            max_size: oxide_ui::kit::taffy::Size {
+                width: LengthPercentageAuto::length(super::LOG_WIDTH),
+                height: LengthPercentageAuto::auto(),
+            },
+            margin: oxide_ui::kit::taffy::Rect {
+                left: LengthPercentageAuto::auto(),
+                right: LengthPercentageAuto::auto(),
+                top: LengthPercentageAuto::length(0.0),
+                bottom: LengthPercentageAuto::length(0.0),
+            },
+            padding: oxide_ui::kit::taffy::Rect {
+                left: pad(30.0),
+                right: pad(30.0),
+                top: pad(16.0),
+                bottom: pad(16.0),
+            },
+            ..Default::default()
+        }
+    }
+
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        let s = cx.scale;
+        let snap = |v: f32| (v * s).round() / s;
+        // The padding (as `style`'s).
+        let (x0, w) = (b.x + 30.0, (b.w - 60.0).max(0.0));
+        let bottom = b.y + b.h - 16.0;
+        let alpha = self.pulse();
+        let bar = RULE.with_alpha(alpha);
+        let bubble = HOVER.with_alpha(alpha);
+        let mut y = b.y + 16.0;
+        'out: for n in 0.. {
+            for part in exchange(n) {
+                let (rect, color, radius) = match part {
+                    Bar::Line { x, w: bw, h, gap } => {
+                        y += gap;
+                        (Rect::new(x0 + x * w, y, bw * w, h), bar, h / 2.0)
+                    }
+                    Bar::Bubble { w: bw, h, gap } => {
+                        y += gap;
+                        (Rect::new(x0 + w * (1.0 - bw), y, bw * w, h), bubble, 6.0)
+                    }
+                };
+                if rect.y + rect.h > bottom {
+                    break 'out;
+                }
+                let r = Rect::new(snap(rect.x), snap(rect.y), snap(rect.w), snap(rect.h));
+                cx.scene
+                    .quad(oxide_render::Quad::fill(r, color).rounded(radius));
+                // A bubble's text: two bars inside it.
+                if let Bar::Bubble { .. } = part {
+                    for (i, f) in [0.8, 0.5].into_iter().enumerate() {
+                        let t = Rect::new(
+                            r.x + 10.0,
+                            r.y + 7.0 + i as f32 * 12.0,
+                            (r.w - 20.0) * f,
+                            8.0,
+                        );
+                        cx.scene.quad(
+                            oxide_render::Quad::fill(
+                                Rect::new(snap(t.x), snap(t.y), snap(t.w), snap(t.h)),
+                                bar,
+                            )
+                            .rounded(4.0),
+                        );
+                    }
+                }
+                y = rect.y + rect.h;
+            }
+        }
+        cx.set_needs_display_in_at(b, Instant::now() + oxide_ui::kit::widgets::shimmer::FRAME);
+    }
+
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::ProgressIndicator);
+        cx.node.set_label("Loading the conversation");
+        cx.node.set_busy();
+    }
+
+    oxide_ui::impl_as_any!();
+}
+
 /// A step's icon by its kind.
 fn kind_icon(kind: &str) -> &'static Icon {
     match kind {

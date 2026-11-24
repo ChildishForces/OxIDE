@@ -694,6 +694,8 @@ struct Chat {
     shown_extra: Extras,
     /// Replaying a loaded session: its messages are history.
     loading: bool,
+    /// Shown in the transcript's place while it loads (D-321).
+    skeleton: WidgetId,
     container: WidgetId,
     doc: WidgetId,
     composer: WidgetId,
@@ -1463,6 +1465,7 @@ impl Agents {
             review: w.review,
             changes_menu: w.changes_menu,
             scroll: w.scroll,
+            skeleton: w.skeleton,
             spaces: w.spaces,
             context_row: w.context_row,
             dock: w.dock,
@@ -2827,12 +2830,22 @@ impl Agents {
         // Empty: the composer centred, Air's new session; else the header
         // over the transcript and the composer at the bottom.
         let empty = c.log.is_empty() && c.queued.is_empty() && !c.loading;
+        // Loading: the skeleton in the transcript's place, the replay
+        // shown whole once it's in (D-321).
+        if tree.is_hidden(c.skeleton) == c.loading {
+            tree.set_hidden(c.skeleton, !c.loading);
+            tree.set_hidden(c.scroll, c.loading || empty);
+            let f = tree.frame(c.container);
+            tree.invalidate(f);
+            tree.set_needs_layout();
+        }
         let focused = tree.focused() == Some(c.composer);
         if c.shown_layout != Some((empty, focused)) {
             if c.shown_layout.is_none_or(|(e, _)| e != empty) {
-                for w in [c.header, c.divider, c.scroll] {
+                for w in [c.header, c.divider] {
                     tree.set_hidden(w, empty);
                 }
+                tree.set_hidden(c.scroll, empty || c.loading);
                 for w in [c.spaces[0], c.spaces[1], c.context_row] {
                     tree.set_hidden(w, !empty);
                 }
@@ -3894,6 +3907,7 @@ struct ChatWidgets {
     review: WidgetId,
     changes_menu: WidgetId,
     scroll: WidgetId,
+    skeleton: WidgetId,
     spaces: [WidgetId; 2],
     context_row: WidgetId,
     dock: WidgetId,
@@ -4011,6 +4025,9 @@ fn chat_widgets(
     };
     let doc = tree.add_child(scroll, Panel::new(doc_style));
     let _ = scroll_view;
+    // While the session loads, a skeleton in the transcript's place.
+    let skeleton = tree.add_child(conv, log::Skeleton::new());
+    tree.set_hidden(skeleton, true);
     let space = |tree: &mut WidgetTree| {
         tree.add_child(
             conv,
@@ -4326,6 +4343,7 @@ fn chat_widgets(
         review,
         changes_menu,
         scroll,
+        skeleton,
         spaces: [top_space, bottom_space],
         context_row,
         dock,
@@ -5009,6 +5027,79 @@ mod tests {
                 log::Row::Entry(4)
             ]
         );
+    }
+
+    /// A remembered session reopened (D-321): a skeleton stands in the
+    /// transcript's place while the agent loads it, the replay hidden;
+    /// once the load answers, the transcript shows with the replay and the
+    /// skeleton goes.
+    #[cfg(unix)]
+    #[test]
+    fn a_loading_session_shows_a_skeleton() {
+        let dir = std::env::temp_dir().join(format!("oxide-agents-skel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = r#"say() { printf '%s\n' "$1"; }
+up() { say '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s9","update":'"$1"'}}'; }
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"initialize"'*) say '{"jsonrpc":"2.0","id":'$id',"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"agentInfo":{"name":"fake"}}}' ;;
+    *'"session/load"'*)
+      up '{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"Earlier question"}}'
+      up '{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Earlier answer"}}'
+      sleep 0.4
+      say '{"jsonrpc":"2.0","id":'$id',"result":{}}' ;;
+  esac
+done"#;
+        let agent = AgentContribution {
+            id: "fake",
+            name: "Fake".into(),
+            icon: None,
+            command: Ok(AgentCommand {
+                program: "sh".into(),
+                args: vec!["-c".into(), script.into()],
+                env: Vec::new(),
+            }),
+            default_enabled: true,
+            limits: None,
+        };
+        let store = dir.join("agents.json");
+        std::fs::write(
+            &store,
+            serde_json::to_string(&json!([{
+                "id": "s9", "agent": "fake", "title": "Earlier", "created": 1, "updated": 1
+            }]))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut tree = WidgetTree::new();
+        let mut agents = Agents::new(dir.clone(), vec![agent], Some(store));
+        let wake: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(|| {});
+        agents.open_record(&mut tree, 0);
+        agents.poll(&mut tree, Some(wake.clone()));
+        let c = &agents.chats[0];
+        assert!(c.loading);
+        assert!(!tree.is_hidden(c.skeleton) && tree.is_hidden(c.scroll));
+        assert!(!tree.is_hidden(c.header), "the header shows over it");
+        let until = |agents: &mut Agents, tree: &mut WidgetTree, f: &dyn Fn(&Agents) -> bool| {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !f(agents) && std::time::Instant::now() < end {
+                agents.poll(tree, Some(wake.clone()));
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert!(f(agents), "timed out");
+        };
+        // The replay arrives behind the skeleton.
+        until(&mut agents, &mut tree, &|a| !a.chats[0].log.is_empty());
+        let c = &agents.chats[0];
+        assert!(c.loading && !tree.is_hidden(c.skeleton) && tree.is_hidden(c.scroll));
+        // Loaded: the transcript, the skeleton gone.
+        until(&mut agents, &mut tree, &|a| !a.chats[0].loading);
+        agents.poll(&mut tree, Some(wake.clone()));
+        let c = &agents.chats[0];
+        assert!(tree.is_hidden(c.skeleton) && !tree.is_hidden(c.scroll));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A session end to end with a stand-in agent (a shell script): a
