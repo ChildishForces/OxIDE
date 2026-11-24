@@ -398,6 +398,9 @@ pub struct Analysis {
     pub format_error: Option<String>,
     /// Bumped whenever diagnostics arrive (the Problems view follows it).
     pub diagnostics_generation: u64,
+    /// Every file's diagnostics from the server's checks (pushed), open
+    /// or not, for the Problems view's Project scope (D-309).
+    pub checked: std::collections::BTreeMap<PathBuf, Vec<oxide_lsp::Diagnostic>>,
     /// Other views of a document (splits, D-107) → the view it's
     /// registered under. Set by the workbench each frame.
     pub aliases: HashMap<WidgetId, WidgetId>,
@@ -460,6 +463,7 @@ impl Analysis {
             format_result: None,
             format_error: None,
             diagnostics_generation: 0,
+            checked: Default::default(),
             aliases: HashMap::new(),
         }
     }
@@ -1458,6 +1462,15 @@ impl Analysis {
                 items,
                 pulled,
             } => {
+                // Every file's checks, for the Project scope (D-309).
+                if !pulled && let Some(path) = oxide_lsp::uri_to_path(&uri) {
+                    if items.is_empty() {
+                        self.checked.remove(&path);
+                    } else {
+                        self.checked.insert(path, items.clone());
+                    }
+                    self.diagnostics_generation += 1;
+                }
                 let Some((&id, doc)) = self
                     .docs
                     .iter_mut()

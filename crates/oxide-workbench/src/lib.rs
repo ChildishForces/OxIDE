@@ -1196,7 +1196,15 @@ impl Workbench {
         let usages = usages::Usages::default();
         let problems = problems::Problems::default();
         let mut tool_windows = tool_windows;
-        tool_windows.push(problems.tool_window());
+        let file_icons: Rc<RefCell<Rc<Vec<language::FileIcon>>>> = Rc::default();
+        let icon_for: Rc<dyn Fn(&str) -> oxide_render::Icon> = {
+            let icons = file_icons.clone();
+            Rc::new(move |name: &str| {
+                language::file_icon(&icons.borrow(), name)
+                    .unwrap_or_else(|| oxide_ui::icons::for_file(name).clone())
+            })
+        };
+        tool_windows.push(problems.tool_window(icon_for.clone()));
         let structure = structure::Structure::default();
         tool_windows.push(structure.tool_window());
         tool_windows.push(usages.tool_window());
@@ -1217,15 +1225,9 @@ impl Workbench {
         // Commit, after Project on the left, in a repository (D-154).
         let commit = commit::Commit::new();
         let git_log = log::Log::new();
-        let file_icons: Rc<RefCell<Rc<Vec<language::FileIcon>>>> = Rc::default();
         // Always there, offering Create Git Repository… until there's one
         // (D-158).
         {
-            let icons = file_icons.clone();
-            let icon_for: Rc<dyn Fn(&str) -> oxide_render::Icon> = Rc::new(move |name: &str| {
-                language::file_icon(&icons.borrow(), name)
-                    .unwrap_or_else(|| oxide_ui::icons::for_file(name).clone())
-            });
             let at = tool_windows.len().min(1);
             tool_windows.insert(at, commit.tool_window(root_dir.clone(), icon_for.clone()));
             // The Git tool window's Log, at the bottom (D-155).
@@ -4017,12 +4019,29 @@ impl Workbench {
         let diags = active
             .as_ref()
             .map_or(&[][..], |(e, _)| self.analysis.diagnostics_of(*e));
+        // The Project scope (D-309): every file the server's checks
+        // reported, with open files' own (current) diagnostics over them.
+        let open: Vec<(WidgetId, PathBuf)> = self.all_docs();
+        let analysis = &self.analysis;
+        let project = || {
+            let mut all = analysis.checked.clone();
+            for (e, p) in &open {
+                let d = analysis.diagnostics_of(*e);
+                if d.is_empty() {
+                    all.remove(p);
+                } else {
+                    all.insert(p.clone(), d.to_vec());
+                }
+            }
+            all.into_iter().collect()
+        };
         self.problems.sync(
             tree,
             active.as_ref().map(|(_, p)| p.as_path()),
             diags,
             self.analysis.diagnostics_generation,
             &self.root_dir,
+            project,
         );
     }
 
@@ -7514,6 +7533,7 @@ impl Workbench {
         for d in &mut self.diffs {
             d.sync(tree);
         }
+        self.git_log.sync(tree);
         let mut applied = Vec::new();
         for m in &mut self.merges {
             if let Some(e) = m.sync(tree) {
