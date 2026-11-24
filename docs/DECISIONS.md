@@ -3507,6 +3507,13 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Verified:** tests (dependencies parsed with kind, path and optional, sorted; the lock read, its own `version` line ignored; versions resolved, including picking among two; the folder's count, details and children; filtering by a dependency's name; what's open kept across a filter); snapshots on OxIDE's workspace (Expand All: editor-spike's 19 dependencies with locked versions; `parley` filtered to oxide-render ▸ Dependencies ▸ parley 0.13.0); fmt, clippy, all tests (`--no-fail-fast`), the three verifiers (0 differing pixels).
 - **Seen, not changed:** long names are cut where the version column starts (the tree clips a label at its details).
 
+### D-292 · Refresh in the chat's Changes sidebar (user)
+- **What (Chris: "Let's add a refresh button in the changes section of the chat interface"):** the Changes sidebar's header has a Refresh icon (the IDE's refresh arrows) before Rollback All and Hide.
+  - **A worktree session** (D-267): its changes are git's, asked again off the UI thread (before, only when the log moved on). Commits or edits made outside the chat show.
+  - **A local session:** its changes are the agent's reported edits, which nothing re-fetches. Refresh checks them against the files and drops those undone outside the chat: a file whose text is again exactly what it was before the agent's first edit, or one the agent created that's gone again. Anything else stays listed, including files edited since and partial edits, which can't be shown undone for certain.
+- **Verified:** a test (a kept edit stays; a created-then-deleted file and a file put back to its original text go; the counts follow); a snapshot of the sidebar's header with Refresh, Rollback All and Hide; fmt, clippy, all tests (`--no-fail-fast`), the three verifiers (0 differing pixels).
+- **Not verified:** a worktree session's Refresh in the app. It sets the same flag that re-asks git when the log moves on, which `a_session_in_a_worktree` covers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

@@ -92,6 +92,9 @@ pub(super) fn changes_pane(
     tree.add_child(
         header,
         IconBar::new(vec![
+            // Refresh (D-292): git asked again for a worktree; a session's
+            // edits checked against the files.
+            (oxide_ui::icons::refresh().clone(), "Refresh".into()),
             (
                 oxide_ui::icons::vcs_revert().clone(),
                 "Rollback All Changes…".into(),
@@ -99,10 +102,10 @@ pub(super) fn changes_pane(
             (oxide_ui::icons::hide().clone(), "Hide Changes".into()),
         ])
         .on_click(move |_, i| {
-            c.borrow_mut().push(if i == 0 {
-                ChatClick::RollbackAll
-            } else {
-                ChatClick::TogglePane
+            c.borrow_mut().push(match i {
+                0 => ChatClick::RefreshChanges,
+                1 => ChatClick::RollbackAll,
+                _ => ChatClick::TogglePane,
             })
         }),
     );

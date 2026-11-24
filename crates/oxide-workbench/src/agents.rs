@@ -582,6 +582,8 @@ enum ChatClick {
     /// The Changes sidebar's Rollback All, its Hide (or Review Code).
     RollbackAll,
     TogglePane,
+    /// The Changes sidebar's Refresh (D-292).
+    RefreshChanges,
     /// Whole Session (false) or Last Turn.
     ChangesMode(bool),
     /// A file in the sidebar opened (its row), or its menu asked for.
@@ -2381,6 +2383,20 @@ impl Agents {
                 }
                 ChatClick::Place(k) => out.extend(self.choose_place(i, k)),
                 ChatClick::Accept => out.extend(self.accept(i)),
+                // A worktree's changes are git's: asked again. A session's
+                // are the agent's edits: those whose file is back as it was
+                // before them, or gone again after the agent made it, go
+                // (D-292).
+                ChatClick::RefreshChanges => {
+                    let c = &mut self.chats[i];
+                    if c.worktree.is_some() {
+                        c.git_asked = u64::MAX;
+                    } else {
+                        c.changes.retain(|ch| !undone(ch));
+                        c.changes_text = changes_text(&c.changes);
+                    }
+                    c.shown_pane = 0;
+                }
                 ChatClick::RollbackAll => {
                     let c = &self.chats[i];
                     let n = match (&c.worktree, &c.git) {
@@ -3664,6 +3680,21 @@ fn mention_at(e: &EditorView) -> Option<(std::ops::Range<usize>, String)> {
     }
     let query: String = before[at + 1..].iter().collect();
     Some((from + at..caret, query))
+}
+
+/// Whether a session's change to a file has been undone outside it
+/// (D-292): the file is gone again though the agent made it, or its text
+/// is again exactly what it was before the agent's first edit. Anything
+/// else (edited since, or a partial edit) keeps the change listed.
+fn undone(change: &Change) -> bool {
+    let Some((before, _)) = change.steps.first() else {
+        return true;
+    };
+    match (before, std::fs::read_to_string(&change.path).ok()) {
+        (None, None) => !change.path.exists(),
+        (Some(before), Some(now)) => *before == now,
+        _ => false,
+    }
 }
 
 /// A pasted image saved for the agent to read: `oxide-pasted/` in the
@@ -5356,6 +5387,56 @@ done"#,
             agents.chats[0].attachments,
             [Attachment::File("/p/src/main.rs".into())]
         );
+    }
+
+    /// Refresh in a session's Changes (D-292) drops edits undone outside
+    /// it: a file back to its text before the agent's edit, or one the
+    /// agent made that's gone again; an edit still there stays.
+    #[test]
+    fn refresh_drops_changes_undone_outside() {
+        let dir = std::env::temp_dir().join(format!("oxide-refresh-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (kept, made, reverted) = (
+            dir.join("kept.rs"),
+            dir.join("made.rs"),
+            dir.join("back.rs"),
+        );
+        std::fs::write(&kept, "new").unwrap();
+        std::fs::write(&reverted, "orig").unwrap();
+        let agent = AgentContribution {
+            id: "x",
+            name: "X".into(),
+            icon: None,
+            command: Err("none".into()),
+            default_enabled: true,
+            limits: None,
+        };
+        let mut agents = Agents::new(dir.clone(), vec![agent], None);
+        let mut tree = WidgetTree::new();
+        agents.new_session(&mut tree, Some(0));
+        let change = |path: &PathBuf, before: Option<&str>, after: &str| Change {
+            path: path.clone(),
+            steps: vec![(before.map(str::to_string), after.into())],
+            turns: vec![0],
+        };
+        agents.chats[0].changes = vec![
+            change(&kept, Some("old"), "new"),
+            change(&made, None, "made by the agent"),
+            change(&reverted, Some("orig"), "changed"),
+        ];
+        agents.chats[0]
+            .clicks
+            .borrow_mut()
+            .push(ChatClick::RefreshChanges);
+        agents.poll(&mut tree, None);
+        let left: Vec<&PathBuf> = agents.chats[0].changes.iter().map(|c| &c.path).collect();
+        assert_eq!(left, [&kept]);
+        assert_eq!(
+            agents.chats[0].changes_text,
+            changes_text(&agents.chats[0].changes)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Files pasted into the prompt attach; a pasted image is saved as a
