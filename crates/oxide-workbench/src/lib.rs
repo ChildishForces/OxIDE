@@ -43,6 +43,7 @@ mod list_popup;
 mod log;
 mod merge;
 mod navigation;
+mod notifications;
 mod params;
 mod problems;
 pub mod profile;
@@ -857,6 +858,8 @@ pub struct Workbench {
     build: build::Build,
     /// Coding agents (ADR 0014, D-260).
     agents: agents::Agents,
+    /// The Notifications tool window (D-326).
+    notifications: notifications::Notifications,
     /// Profiles' environment for the agents (D-267).
     agent_env: Vec<(String, String)>,
     debug_adapters: Vec<language::DebugAdapter>,
@@ -1285,6 +1288,10 @@ impl Workbench {
             // The Git tool window's Log, at the bottom (D-155).
             tool_windows.push(git_log.tool_window(root_dir.clone(), icon_for));
         }
+        // Notifications, first on the right stripe (D-326, OpenIDEA's
+        // order 0); only the right's order changes.
+        let notifications = notifications::Notifications::default();
+        tool_windows.insert(0, notifications.tool_window());
         let mut registered = Vec::new();
         let stripe_clicked: Rc<std::cell::Cell<bool>> = Rc::default();
         let mut bottom_buttons = Vec::new();
@@ -1595,6 +1602,7 @@ impl Workbench {
             debug,
             build,
             agents,
+            notifications,
             agent_env: Vec::new(),
             debug_adapters: Vec::new(),
             run_configs: run_configs::RunConfigs::default(),
@@ -8177,6 +8185,33 @@ impl Workbench {
         ));
     }
 
+    /// The Notifications tool window each frame (D-326): the status bar's
+    /// new notice kept, the list redrawn, all read while it shows, the
+    /// stripe button badged with the unread.
+    fn run_notifications(&mut self, tree: &mut WidgetTree) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        self.notifications.observe(self.notice.as_deref(), now);
+        let toggle = Action(format!("toolwindow.{}", notifications::ID).into());
+        let (mut shown, mut button) = (false, None);
+        for a in &self.areas {
+            if let Some(i) = a.windows.iter().position(|w| w.0 == toggle) {
+                shown = a.shown == Some(i);
+                button = Some(a.windows[i].2);
+            }
+        }
+        let unread = self.notifications.sync(tree, shown);
+        if let Some(b) = button
+            && tree
+                .get_mut_quiet::<StripeButton>(b)
+                .is_some_and(|x| x.set_badge(unread))
+        {
+            let f = tree.frame(b);
+            tree.invalidate(f);
+        }
+    }
+
     /// The Branches popup each frame (D-318): what it asks, done.
     fn run_branches_popup(&mut self, tree: &mut WidgetTree) {
         let open = self
@@ -9374,6 +9409,8 @@ impl Workbench {
                 Some(p) => self.show_merge(tree, &p),
                 None => self.notice = Some("No conflicts to resolve".into()),
             }
+        } else if *action == notifications::CLEAR_ALL {
+            self.notifications.store.borrow_mut().clear();
         } else if *action == GIT_BRANCHES {
             let f = tree.frame(self.status_right);
             let anchor = tree
@@ -9845,6 +9882,8 @@ impl WindowDelegate for Workbench {
         step.done("run_search");
         self.run_find_in_files(tree);
         step.done("run_find_in_files");
+        self.run_notifications(tree);
+        step.done("run_notifications");
         // The Find window's tabs (D-199).
         self.usages.sync(tree);
         self.run_find_window(tree);
@@ -11279,7 +11318,8 @@ mod tests {
         perform(&mut wb, &mut tree, &project);
         wb.sync_tool_controls(&mut tree);
         assert!(!tree.is_hidden(wrap), "focused inside");
-        assert!(tree.is_hidden(wb.stripes[1]), "no right stripe yet");
+        // The right stripe holds Notifications (D-326) from the start.
+        assert!(!tree.is_hidden(wb.stripes[1]));
         wb.move_tool_window(&mut tree, &project, Anchor::Right, true);
         let (a, w) = wb.find_tool_window(&project).unwrap();
         assert_eq!(a, Anchor::Right.index());
@@ -11295,9 +11335,12 @@ mod tests {
         wb.control_clicks.borrow_mut().push((i, 1));
         wb.run_tool_controls(&mut tree);
         assert!(!wb.area_visible(&mut tree, a));
-        // Back to the left: the right stripe hides again.
+        // Back to the left: its button leaves the right stripe (which
+        // keeps Notifications).
+        let button = wb.areas[a].windows[w].2;
         wb.move_tool_window(&mut tree, &project, Anchor::Left, false);
-        assert!(tree.is_hidden(wb.stripes[1]));
+        assert_ne!(tree.parent(button), Some(wb.stripes[1]));
+        assert!(!tree.is_hidden(wb.stripes[1]));
         assert_eq!(
             wb.find_tool_window(&project).unwrap().0,
             Anchor::Left.index()

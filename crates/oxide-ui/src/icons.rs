@@ -55,6 +55,10 @@ icon!(vcs_tag, "vcsTag.svg");
 icon!(general_left, "generalLeft.svg");
 icon!(general_right, "generalRight.svg");
 icon!(status_info, "statusInfo.svg");
+// The Notifications tool window (D-326): IntelliJ's expui
+// `toolwindows/notifications` (20×20) and `status/error`.
+icon!(tool_window_notifications, "toolWindowNotifications.svg");
+icon!(status_error, "statusError.svg");
 icon!(tool_window_structure, "toolWindowStructure.svg");
 icon!(text, "text.svg");
 icon!(unknown, "unknown.svg");

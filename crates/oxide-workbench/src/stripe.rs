@@ -24,6 +24,8 @@ pub struct StripeButton {
     keys: Option<String>,
     /// In the right stripe: its highlight's insets are mirrored (D-188).
     right: bool,
+    /// A count over its icon (unread notifications, D-326).
+    badge: Option<String>,
 }
 
 impl StripeButton {
@@ -37,11 +39,23 @@ impl StripeButton {
             clicked: None,
             keys: None,
             right: false,
+            badge: None,
         }
     }
 
     /// In the right stripe.
     /// On the right stripe or not (moved there, D-241); repaint after.
+    /// Show `count` over the icon (OpenIDEA's badge; "99+" past 99), or
+    /// nothing for 0. Whether it changed (repaint then).
+    pub fn set_badge(&mut self, count: usize) -> bool {
+        let badge = match count {
+            0 => None,
+            n if n > 99 => Some("99+".to_string()),
+            n => Some(n.to_string()),
+        };
+        std::mem::replace(&mut self.badge, badge.clone()) != badge
+    }
+
     pub fn set_right(&mut self, right: bool) {
         self.right = right;
     }
@@ -143,6 +157,31 @@ impl Widget for StripeButton {
             let x = ((b.x + (b.w - size) / 2.0) * s).round() / s;
             let y = ((b.y + (b.h - size) / 2.0) * s).round() / s;
             cx.text.paint_icon(cx.scene, icon, (x, y), size, opacity);
+            // OpenIDEA's badge: 13 px tall, `#40434a`, 9 px semibold
+            // `#d1d3d9`, 10 px in from the icon's left, 5 px above it.
+            if let Some(text) = &self.badge {
+                let style = oxide_render::TextStyle {
+                    weight: 600.0,
+                    ..ui_style(9.0)
+                };
+                let l = cx
+                    .text
+                    .shape_line(text, &[], Color::hex(0xd1d3d9), &style, s);
+                let w = (l.width / s + 6.0).max(13.0);
+                // Over the icon: a layer draws its quads before its icons.
+                cx.scene.push_layer();
+                let r = oxide_render::Rect::new(x + 10.0, (y - 5.0).max(b.y), w, 13.0);
+                cx.scene
+                    .quad(Quad::fill(r, Color::hex(0x40434a).with_alpha(opacity)).rounded(6.5));
+                cx.text.paint_line(
+                    cx.scene,
+                    &l,
+                    (
+                        ((r.x + (r.w - l.width / s) / 2.0) * s).round() / s,
+                        ((r.y + (r.h - l.height / s) / 2.0) * s).round() / s,
+                    ),
+                );
+            }
             return;
         }
         let color = if self.selected {
