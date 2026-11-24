@@ -1,0 +1,873 @@
+//! The merge view (D-308), as IntelliJ's Merge Revisions: a conflicted
+//! file's version on your branch at the left, theirs at the right, and the
+//! result between them, starting as the common base.
+//!
+//! - Each change either side made to the base is a **chunk**, joined to the
+//!   result by a band: blue changed, green added, grey deleted, red where
+//!   both sides changed the same lines differently (a conflict).
+//! - **»** on the left takes your change into the result, **«** on the
+//!   right theirs, **×** ignores a side's change. A conflict takes both
+//!   sides (one after the other) or one and ignores the other; any other
+//!   chunk is done with one.
+//! - The toolbar: previous and next unresolved change (⇧F7, F7), what's
+//!   left ("2 changes · 1 conflict"), Apply Non-Conflicting Changes,
+//!   Accept Left and Accept Right (the whole file), and **Apply**, which
+//!   writes the result and marks the file resolved (`git add`).
+//! - The result is an editor: type in it freely. Chunks are found in it
+//!   again after each edit by diffing it against the base, so they stay put
+//!   however it's edited.
+//! - Scrolling any pane scrolls the others so chunks stay level.
+
+use std::cell::RefCell;
+use std::ops::Range;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use oxide_editor::EditorView;
+use oxide_git::merge::{Chunk, ChunkKind, Sides};
+use oxide_render::Color;
+use oxide_ui::kit::taffy::{AlignItems, Dimension, FlexDirection, LengthPercentage, Style};
+use oxide_ui::kit::widgets::{Button, IconBar, Label, Panel};
+use oxide_ui::kit::{WidgetId, WidgetTree};
+use oxide_ui::theme;
+
+use crate::diff::{ArrowSide, Arrows, Band, Divider, y_of};
+
+const MODIFIED: Color = Color::hex(0x2b3a50);
+const ADDED: Color = Color::hex(0x294436);
+const DELETED: Color = Color::hex(0x3d3f43);
+const CONFLICT: Color = Color::hex(0x5a3434);
+const STRIPE_CHANGE: Color = Color::hex(0x43698d);
+const STRIPE_CONFLICT: Color = Color::hex(0xb35c5c);
+
+/// Yours (left) or theirs (right).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Ours,
+    Theirs,
+}
+
+/// What the toolbar and dividers asked for since the last sync.
+#[derive(Default)]
+struct Requests {
+    /// A chunk's side taken into the result, or ignored (`true`).
+    chunk: Vec<(usize, Side, bool)>,
+    next: bool,
+    prev: bool,
+    non_conflicting: bool,
+    accept: Option<Side>,
+    apply: bool,
+}
+
+/// What a chunk's sides have been through: done (taken or ignored), and
+/// whether taken (its lines in the result).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Done {
+    ours: bool,
+    theirs: bool,
+    ours_taken: bool,
+    theirs_taken: bool,
+}
+
+/// What the tab asks of the workbench.
+#[derive(Debug, PartialEq, Eq)]
+pub enum MergeEffect {
+    /// Write `text` to `path` and mark it resolved; then close the tab.
+    Apply { path: PathBuf, text: String },
+}
+
+/// An open merge.
+pub struct MergeTab {
+    pub container: WidgetId,
+    pub path: PathBuf,
+    left: WidgetId,
+    center: WidgetId,
+    right: WidgetId,
+    dividers: (WidgetId, WidgetId),
+    counter: WidgetId,
+    sides: Sides,
+    chunks: Vec<Chunk>,
+    done: Vec<Done>,
+    /// Each chunk's lines in the result now, and the result's version
+    /// they were found at.
+    in_result: Vec<Range<usize>>,
+    version: Option<u64>,
+    requests: Rc<RefCell<Requests>>,
+    /// The panes' scrolls when last synced, and the dividers' inputs then.
+    scrolls: (f32, f32, f32),
+    shown: Option<[f32; 6]>,
+    /// Whether the dividers and tints need setting again (a chunk's state
+    /// changed).
+    dirty: bool,
+    opened: bool,
+    counter_text: String,
+}
+
+fn tint(c: &Chunk, side: Option<Side>) -> Color {
+    if c.is_conflict() {
+        return CONFLICT;
+    }
+    let r = match side {
+        Some(Side::Ours) => &c.ours,
+        Some(Side::Theirs) => &c.theirs,
+        // The result's tint: the side that changed.
+        None if c.kind == ChunkKind::Theirs => &c.theirs,
+        None => &c.ours,
+    };
+    if c.base.is_empty() {
+        ADDED
+    } else if r.is_empty() {
+        DELETED
+    } else {
+        MODIFIED
+    }
+}
+
+/// Whether `side` changed chunk `c`.
+fn changed(c: &Chunk, side: Side) -> bool {
+    match side {
+        Side::Ours => c.kind != ChunkKind::Theirs,
+        Side::Theirs => c.kind != ChunkKind::Ours,
+    }
+}
+
+impl Done {
+    /// Nothing more to do: a conflict's two sides each taken or ignored;
+    /// any other chunk's one.
+    fn resolved(self, c: &Chunk) -> bool {
+        if c.is_conflict() {
+            self.ours && self.theirs
+        } else {
+            self.ours || self.theirs
+        }
+    }
+}
+
+/// Line `x` (fractional) of a pane where `from` are the chunks' lines, in
+/// another pane where they're `to`: unchanged stretches line for line,
+/// a chunk stretched to fit.
+fn map_line(from: &[Range<usize>], to: &[Range<usize>], x: f32) -> f32 {
+    let (mut fa, mut ta) = (0.0f32, 0.0f32);
+    for (f, t) in from.iter().zip(to) {
+        let (fs, fe, ts, te) = (f.start as f32, f.end as f32, t.start as f32, t.end as f32);
+        if x < fs {
+            return ta + (x - fa);
+        }
+        if x < fe {
+            return ts + (x - fs) / (fe - fs) * (te - ts);
+        }
+        fa = fe;
+        ta = te;
+    }
+    ta + (x - fa)
+}
+
+impl MergeTab {
+    /// A merge of `path` (`rel`: as titled) from its three versions; the
+    /// panes' highlighters from `highlight`.
+    pub fn new(
+        tree: &mut WidgetTree,
+        path: PathBuf,
+        rel: &str,
+        sides: Sides,
+        highlight: &dyn Fn() -> oxide_editor::Highlighter,
+    ) -> Self {
+        let requests: Rc<RefCell<Requests>> = Rc::default();
+        let container = tree.add(Panel::new(Style {
+            flex_direction: FlexDirection::Column,
+            flex_grow: 1.0,
+            size: oxide_ui::kit::taffy::Size {
+                width: Dimension::percent(1.0),
+                height: Dimension::percent(1.0),
+            },
+            ..Default::default()
+        }));
+        let pad = LengthPercentage::length(8.0);
+        let bar = tree.add_child(
+            container,
+            Panel::new(Style {
+                flex_direction: FlexDirection::Row,
+                flex_shrink: 0.0,
+                align_items: AlignItems::CENTER,
+                gap: oxide_ui::kit::taffy::Size {
+                    width: LengthPercentage::length(8.0),
+                    height: LengthPercentage::length(0.0),
+                },
+                padding: oxide_ui::kit::taffy::Rect {
+                    left: LengthPercentage::length(4.0),
+                    right: pad,
+                    top: LengthPercentage::length(4.0),
+                    bottom: LengthPercentage::length(2.0),
+                },
+                ..Default::default()
+            }),
+        );
+        let r = requests.clone();
+        tree.add_child(
+            bar,
+            IconBar::new(vec![
+                (
+                    oxide_ui::icons::arrow_up().clone(),
+                    "Previous Change  ⇧F7".into(),
+                ),
+                (
+                    oxide_ui::icons::arrow_down().clone(),
+                    "Next Change  F7".into(),
+                ),
+            ])
+            .on_click(move |_, i| {
+                let mut r = r.borrow_mut();
+                if i == 0 {
+                    r.prev = true;
+                } else {
+                    r.next = true;
+                }
+            }),
+        );
+        let counter = tree.add_child(bar, Label::new("").color(theme::UI_TEXT_SECONDARY));
+        tree.add_child(
+            bar,
+            Panel::new(Style {
+                flex_grow: 1.0,
+                ..Default::default()
+            }),
+        );
+        let button = |tree: &mut WidgetTree, title: &str, f: Box<dyn Fn(&mut Requests)>| {
+            let r = requests.clone();
+            let mut b = Button::new(title).on_click(move |_| f(&mut r.borrow_mut()));
+            if title == "Apply" {
+                b = b.default_button();
+            }
+            tree.add_child(bar, b);
+        };
+        button(
+            tree,
+            "Apply Non-Conflicting Changes",
+            Box::new(|r| r.non_conflicting = true),
+        );
+        button(
+            tree,
+            "Accept Left",
+            Box::new(|r| r.accept = Some(Side::Ours)),
+        );
+        button(
+            tree,
+            "Accept Right",
+            Box::new(|r| r.accept = Some(Side::Theirs)),
+        );
+        button(tree, "Apply", Box::new(|r| r.apply = true));
+        // The titles, over their panes.
+        let header = tree.add_child(
+            container,
+            Panel::new(Style {
+                flex_direction: FlexDirection::Row,
+                flex_shrink: 0.0,
+                padding: oxide_ui::kit::taffy::Rect {
+                    left: pad,
+                    right: pad,
+                    top: LengthPercentage::length(4.0),
+                    bottom: LengthPercentage::length(6.0),
+                },
+                ..Default::default()
+            }),
+        );
+        let third = || Style {
+            flex_grow: 1.0,
+            flex_basis: Dimension::length(0.0),
+            ..Default::default()
+        };
+        for t in [
+            format!("Your version  \u{b7}  {rel}"),
+            "Result".to_string(),
+            "Their version".to_string(),
+        ] {
+            tree.add_child(
+                header,
+                Label::new(t)
+                    .color(theme::UI_TEXT_SECONDARY)
+                    .with_style(third())
+                    .elide(),
+            );
+        }
+        let body = tree.add_child(
+            container,
+            Panel::new(Style {
+                flex_direction: FlexDirection::Row,
+                flex_grow: 1.0,
+                min_size: oxide_ui::kit::taffy::Size {
+                    width: oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0),
+                    height: oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0),
+                },
+                ..Default::default()
+            }),
+        );
+        let pane = |text: &str, read_only: bool| {
+            let mut e = EditorView::new(text, None, highlight());
+            e.buffer.set_read_only(read_only);
+            e.set_minimap(false);
+            e.set_line_backgrounds_in_gutter(true);
+            e
+        };
+        let left = tree.add_child(body, pane(&sides.ours, true));
+        let r = requests.clone();
+        let dl = tree.add_child(
+            body,
+            Divider::new(Some(Arrows {
+                side: ArrowSide::Left,
+                tip: "Accept",
+                ignore: true,
+                on_click: Rc::new(move |k, ignore| {
+                    r.borrow_mut().chunk.push((k, Side::Ours, ignore));
+                }),
+            })),
+        );
+        let center = tree.add_child(body, pane(&sides.base, false));
+        let r = requests.clone();
+        let dr = tree.add_child(
+            body,
+            Divider::new(Some(Arrows {
+                side: ArrowSide::Right,
+                tip: "Accept",
+                ignore: true,
+                on_click: Rc::new(move |k, ignore| {
+                    r.borrow_mut().chunk.push((k, Side::Theirs, ignore));
+                }),
+            })),
+        );
+        let right = tree.add_child(body, pane(&sides.theirs, true));
+        let chunks = oxide_git::merge::chunks(&sides.base, &sides.ours, &sides.theirs);
+        let in_result = chunks.iter().map(|c| c.base.clone()).collect();
+        Self {
+            container,
+            path,
+            left,
+            center,
+            right,
+            dividers: (dl, dr),
+            counter,
+            done: vec![Done::default(); chunks.len()],
+            chunks,
+            in_result,
+            sides,
+            version: None,
+            requests,
+            scrolls: (f32::NAN, f32::NAN, f32::NAN),
+            shown: None,
+            dirty: true,
+            opened: false,
+            counter_text: String::new(),
+        }
+    }
+
+    /// The three panes (for the editor settings).
+    pub fn panes(&self) -> [WidgetId; 3] {
+        [self.left, self.center, self.right]
+    }
+
+    /// Next (F7) or previous (⇧F7) unresolved change.
+    pub fn go(&mut self, forward: bool) {
+        let mut r = self.requests.borrow_mut();
+        if forward {
+            r.next = true;
+        } else {
+            r.prev = true;
+        }
+    }
+
+    /// Chunk `k`'s `side` taken into the result: in place of what's there
+    /// (its base lines), or after the other side's lines if they were
+    /// taken already (a conflict taking both). One undo step.
+    fn take(&mut self, tree: &mut WidgetTree, k: usize, side: Side) {
+        let (Some(c), Some(at)) = (self.chunks.get(k), self.in_result.get(k).cloned()) else {
+            return;
+        };
+        let (text, other) = match side {
+            Side::Ours => (
+                oxide_git::merge::slice(&self.sides.ours, &c.ours),
+                self.done[k].theirs_taken,
+            ),
+            Side::Theirs => (
+                oxide_git::merge::slice(&self.sides.theirs, &c.theirs),
+                self.done[k].ours_taken,
+            ),
+        };
+        // The other side taken already shows in the result: add after it.
+        let after = other && c.is_conflict();
+        let Some(e) = tree.get_mut::<EditorView>(self.center) else {
+            return;
+        };
+        let lines = e.buffer.line_count();
+        let len = e.buffer.len_chars();
+        let char_at = |line: usize| {
+            if line >= lines {
+                len
+            } else {
+                e.buffer.line_col_to_char(line, 0)
+            }
+        };
+        let (start, end) = if after {
+            (char_at(at.end), char_at(at.end))
+        } else {
+            (char_at(at.start), char_at(at.end))
+        };
+        // At the end of a text without a last newline, the lines need one
+        // between them.
+        let text = if after && end == len && len > 0 && !e.buffer.text().ends_with('\n') {
+            format!("\n{text}")
+        } else {
+            text
+        };
+        e.buffer.apply_edits(vec![(start..end, text)], start);
+        let f = tree.frame(self.center);
+        tree.invalidate(f);
+    }
+
+    /// Each frame: apply what was asked, find the chunks in the result
+    /// after it changes, keep the panes level, and say when to apply.
+    pub fn sync(&mut self, tree: &mut WidgetTree) -> Option<MergeEffect> {
+        let asked = std::mem::take(&mut *self.requests.borrow_mut());
+        self.locate(tree);
+        for (k, side, ignore) in asked.chunk {
+            self.resolve(tree, k, side, ignore);
+        }
+        if asked.non_conflicting {
+            for k in 0..self.chunks.len() {
+                let c = &self.chunks[k];
+                if !c.is_conflict() && !self.done[k].resolved(c) {
+                    let side = if c.kind == ChunkKind::Theirs {
+                        Side::Theirs
+                    } else {
+                        Side::Ours
+                    };
+                    self.resolve(tree, k, side, false);
+                }
+            }
+        }
+        if let Some(side) = asked.accept {
+            let text = match side {
+                Side::Ours => self.sides.ours.clone(),
+                Side::Theirs => self.sides.theirs.clone(),
+            };
+            return Some(MergeEffect::Apply {
+                path: self.path.clone(),
+                text,
+            });
+        }
+        if asked.apply {
+            let text = tree
+                .get_mut_quiet::<EditorView>(self.center)
+                .map(|e| e.buffer.text())
+                .unwrap_or_default();
+            return Some(MergeEffect::Apply {
+                path: self.path.clone(),
+                text,
+            });
+        }
+        self.locate(tree);
+        if self.dirty {
+            self.dirty = false;
+            self.paint_tints(tree);
+            self.shown = None;
+        }
+        if !self.opened {
+            self.opened = true;
+            if let Some(k) = self.unresolved().next() {
+                self.navigate(tree, k);
+            }
+        } else if (asked.next || asked.prev)
+            && let Some(k) = self.step(tree, asked.next)
+        {
+            self.navigate(tree, k);
+        }
+        self.update_counter(tree);
+        self.sync_scrolls(tree);
+        None
+    }
+
+    /// A chunk's side taken or ignored.
+    fn resolve(&mut self, tree: &mut WidgetTree, k: usize, side: Side, ignore: bool) {
+        let Some(c) = self.chunks.get(k) else { return };
+        if self.done[k].resolved(c) || !changed(c, side) {
+            return;
+        }
+        let already = match side {
+            Side::Ours => self.done[k].ours,
+            Side::Theirs => self.done[k].theirs,
+        };
+        if already {
+            return;
+        }
+        if !ignore {
+            self.take(tree, k, side);
+            self.locate(tree);
+        }
+        let d = &mut self.done[k];
+        match side {
+            Side::Ours => (d.ours, d.ours_taken) = (true, !ignore),
+            Side::Theirs => (d.theirs, d.theirs_taken) = (true, !ignore),
+        }
+        self.dirty = true;
+    }
+
+    /// Find each chunk in the result as it is now (after an edit).
+    fn locate(&mut self, tree: &mut WidgetTree) {
+        let Some(e) = tree.get_mut_quiet::<EditorView>(self.center) else {
+            return;
+        };
+        let version = e.buffer.version();
+        if self.version == Some(version) {
+            return;
+        }
+        self.version = Some(version);
+        let text = e.buffer.text();
+        let changes = oxide_git::line_changes(&self.sides.base, &text);
+        self.in_result = self
+            .chunks
+            .iter()
+            .map(|c| oxide_git::merge::side_range(&changes, &c.base))
+            .collect();
+        self.dirty = true;
+    }
+
+    fn unresolved(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.chunks.len()).filter(|&k| !self.done[k].resolved(&self.chunks[k]))
+    }
+
+    /// The next or previous unresolved chunk from the result's caret.
+    fn step(&self, tree: &mut WidgetTree, forward: bool) -> Option<usize> {
+        let line = tree
+            .get_mut_quiet::<EditorView>(self.center)
+            .map_or(0, |e| e.buffer.char_to_line_col(e.buffer.caret()).0);
+        let mut open: Vec<usize> = self.unresolved().collect();
+        if !forward {
+            open.reverse();
+        }
+        open.into_iter().find(|&k| {
+            let s = self.in_result[k].start;
+            if forward { s > line } else { s < line }
+        })
+    }
+
+    fn navigate(&self, tree: &mut WidgetTree, k: usize) {
+        let line = self.in_result[k].start;
+        if let Some(e) = tree.get_mut::<EditorView>(self.center) {
+            e.go_to(line as u32, 0);
+        }
+    }
+
+    /// "2 changes · 1 conflict", or that all are done.
+    fn update_counter(&mut self, tree: &mut WidgetTree) {
+        let (mut changes, mut conflicts) = (0, 0);
+        for k in self.unresolved() {
+            if self.chunks[k].is_conflict() {
+                conflicts += 1;
+            } else {
+                changes += 1;
+            }
+        }
+        let plural = |n: usize, one: &str| {
+            if n == 1 {
+                format!("1 {one}")
+            } else {
+                format!("{n} {one}s")
+            }
+        };
+        let text = match (changes, conflicts) {
+            (0, 0) => "All changes have been processed".to_string(),
+            (c, 0) => plural(c, "change"),
+            (0, f) => plural(f, "conflict"),
+            (c, f) => format!("{} \u{b7} {}", plural(c, "change"), plural(f, "conflict")),
+        };
+        if text != self.counter_text {
+            self.counter_text = text.clone();
+            if let Some(l) = tree.get_mut::<Label>(self.counter) {
+                l.set_text(text);
+            }
+        }
+    }
+
+    /// Each pane's tints and scrollbar marks: a side's changes while
+    /// they're open, the result's unresolved chunks.
+    fn paint_tints(&mut self, tree: &mut WidgetTree) {
+        for (pane, side) in [
+            (self.left, Some(Side::Ours)),
+            (self.center, None),
+            (self.right, Some(Side::Theirs)),
+        ] {
+            let mut lines = Vec::new();
+            let mut marks = Vec::new();
+            for (k, c) in self.chunks.iter().enumerate() {
+                let done = self.done[k];
+                let r = match side {
+                    Some(Side::Ours)
+                        if changed(c, Side::Ours) && !done.ours && !done.resolved(c) =>
+                    {
+                        c.ours.clone()
+                    }
+                    Some(Side::Theirs)
+                        if changed(c, Side::Theirs) && !done.theirs && !done.resolved(c) =>
+                    {
+                        c.theirs.clone()
+                    }
+                    None if !done.resolved(c) => self.in_result[k].clone(),
+                    _ => continue,
+                };
+                lines.push((r.clone(), tint(c, side)));
+                let stripe = if c.is_conflict() {
+                    STRIPE_CONFLICT
+                } else {
+                    STRIPE_CHANGE
+                };
+                marks.push((r.start..r.end.max(r.start + 1), stripe));
+            }
+            let Some(e) = tree.get_mut_quiet::<EditorView>(pane) else {
+                continue;
+            };
+            let mut rects = Vec::new();
+            if e.set_backgrounds(lines, Vec::new()) {
+                rects.push(tree.frame(pane));
+            }
+            if let Some(r) = tree
+                .get_mut_quiet::<EditorView>(pane)
+                .and_then(|e| e.set_stripe_marks(marks))
+            {
+                rects.push(r);
+            }
+            for r in rects {
+                tree.invalidate(r);
+            }
+        }
+    }
+
+    /// Keep the panes level: the one that moved leads (by its middle line),
+    /// the others follow through the chunks; then the dividers.
+    fn sync_scrolls(&mut self, tree: &mut WidgetTree) {
+        let scroll = |tree: &mut WidgetTree, w| {
+            tree.get_mut_quiet::<EditorView>(w)
+                .map_or(0.0, |e| e.scroll_y)
+        };
+        let line_h = tree
+            .get_mut_quiet::<EditorView>(self.center)
+            .map_or(oxide_editor::LINE_HEIGHT, |e| e.line_height());
+        let half = (tree.frame(self.center).h / line_h / 2.0).max(0.0);
+        let (l, c, r) = (
+            scroll(tree, self.left),
+            scroll(tree, self.center),
+            scroll(tree, self.right),
+        );
+        let ours: Vec<Range<usize>> = self.chunks.iter().map(|c| c.ours.clone()).collect();
+        let theirs: Vec<Range<usize>> = self.chunks.iter().map(|c| c.theirs.clone()).collect();
+        let res = &self.in_result;
+        let (pl, pc, pr) = self.scrolls;
+        // The result's middle line, from whichever pane moved.
+        let mid = if l != pl && !pl.is_nan() {
+            map_line(&ours, res, l / line_h + half)
+        } else if r != pr && !pr.is_nan() {
+            map_line(&theirs, res, r / line_h + half)
+        } else {
+            c / line_h + half
+        };
+        let to = |tree: &mut WidgetTree, w: WidgetId, line: f32| {
+            if let Some(e) = tree.get_mut_quiet::<EditorView>(w) {
+                let before = e.scroll_y;
+                e.set_scroll_y((line - half) * line_h);
+                if e.scroll_y != before {
+                    let f = tree.frame(w);
+                    tree.invalidate(f);
+                }
+            }
+        };
+        if mid.is_finite() && (l != pl || c != pc || r != pr) {
+            to(tree, self.center, mid);
+            to(tree, self.left, map_line(res, &ours, mid));
+            to(tree, self.right, map_line(res, &theirs, mid));
+        }
+        let (l, c, r) = (
+            scroll(tree, self.left),
+            scroll(tree, self.center),
+            scroll(tree, self.right),
+        );
+        self.scrolls = (l, c, r);
+        let (lt, ct, rt) = (
+            tree.frame(self.left).y,
+            tree.frame(self.center).y,
+            tree.frame(self.right).y,
+        );
+        let shown = Some([l, c, r, lt, ct, rt]);
+        if shown == self.shown {
+            return;
+        }
+        self.shown = shown;
+        let y = |tree: &mut WidgetTree, w, line: usize| y_of(tree, w, line as f32, line_h);
+        let mut left_bands: Vec<Band> = Vec::new();
+        let mut right_bands: Vec<Band> = Vec::new();
+        for (k, ch) in self.chunks.iter().enumerate() {
+            let done = self.done[k];
+            let open = !done.resolved(ch);
+            let at = self.in_result[k].clone();
+            if changed(ch, Side::Ours) && !done.ours && open {
+                left_bands.push((
+                    y(tree, self.left, ch.ours.start),
+                    y(tree, self.left, ch.ours.end),
+                    y(tree, self.center, at.start),
+                    y(tree, self.center, at.end),
+                    tint(ch, Some(Side::Ours)),
+                    true,
+                ));
+            } else {
+                left_bands.push((0.0, 0.0, 0.0, 0.0, Color::rgba(0.0, 0.0, 0.0, 0.0), false));
+            }
+            if changed(ch, Side::Theirs) && !done.theirs && open {
+                right_bands.push((
+                    y(tree, self.center, at.start),
+                    y(tree, self.center, at.end),
+                    y(tree, self.right, ch.theirs.start),
+                    y(tree, self.right, ch.theirs.end),
+                    tint(ch, Some(Side::Theirs)),
+                    true,
+                ));
+            } else {
+                right_bands.push((0.0, 0.0, 0.0, 0.0, Color::rgba(0.0, 0.0, 0.0, 0.0), false));
+            }
+        }
+        for (d, bands, a, b) in [
+            (self.dividers.0, left_bands, (l, lt), (c, ct)),
+            (self.dividers.1, right_bands, (c, ct), (r, rt)),
+        ] {
+            if let Some(div) = tree.get_mut::<Divider>(d) {
+                div.bands = bands;
+                div.left = a;
+                div.right = b;
+                div.line = line_h;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BASE: &str = "a\nb\nc\nd\ne\nf\ng\n";
+    // Yours changes b; both change d (a conflict); theirs changes f.
+    const OURS: &str = "a\nB\nc\nD1\ne\nf\ng\n";
+    const THEIRS: &str = "a\nb\nc\nD2\ne\nF\ng\n";
+
+    fn tab() -> (WidgetTree, MergeTab) {
+        let mut tree = WidgetTree::new();
+        let sides = Sides {
+            base: BASE.into(),
+            ours: OURS.into(),
+            theirs: THEIRS.into(),
+        };
+        let mut t = MergeTab::new(
+            &mut tree,
+            PathBuf::from("/p/f.txt"),
+            "f.txt",
+            sides,
+            &|| Box::new(|_| Vec::new()),
+        );
+        assert_eq!(t.sync(&mut tree), None);
+        (tree, t)
+    }
+
+    fn result(tree: &mut WidgetTree, t: &MergeTab) -> String {
+        tree.get_mut_quiet::<EditorView>(t.center)
+            .unwrap()
+            .buffer
+            .text()
+    }
+
+    fn ask(t: &MergeTab, f: impl FnOnce(&mut Requests)) {
+        f(&mut t.requests.borrow_mut());
+    }
+
+    #[test]
+    fn non_conflicting_changes_go_in_and_the_counter_follows() {
+        let (mut tree, mut t) = tab();
+        assert_eq!(t.counter_text, "2 changes \u{b7} 1 conflict");
+        assert_eq!(result(&mut tree, &t), BASE, "the result starts as the base");
+        ask(&t, |r| r.non_conflicting = true);
+        assert_eq!(t.sync(&mut tree), None);
+        assert_eq!(result(&mut tree, &t), "a\nB\nc\nd\ne\nF\ng\n");
+        assert_eq!(t.counter_text, "1 conflict");
+    }
+
+    #[test]
+    fn a_conflict_takes_both_sides_or_one() {
+        let (mut tree, mut t) = tab();
+        // Both, yours first.
+        ask(&t, |r| {
+            r.chunk.push((1, Side::Ours, false));
+            r.chunk.push((1, Side::Theirs, false));
+        });
+        t.sync(&mut tree);
+        assert_eq!(result(&mut tree, &t), "a\nb\nc\nD1\nD2\ne\nf\ng\n");
+        assert_eq!(t.counter_text, "2 changes");
+        // A side twice does nothing more.
+        ask(&t, |r| r.chunk.push((1, Side::Ours, false)));
+        t.sync(&mut tree);
+        assert_eq!(result(&mut tree, &t), "a\nb\nc\nD1\nD2\ne\nf\ng\n");
+
+        let (mut tree, mut t) = tab();
+        // Theirs, yours ignored.
+        ask(&t, |r| {
+            r.chunk.push((1, Side::Ours, true));
+            r.chunk.push((1, Side::Theirs, false));
+        });
+        t.sync(&mut tree);
+        assert_eq!(result(&mut tree, &t), "a\nb\nc\nD2\ne\nf\ng\n");
+        // A side that didn't change a chunk can't take it.
+        ask(&t, |r| r.chunk.push((0, Side::Theirs, false)));
+        t.sync(&mut tree);
+        assert_eq!(result(&mut tree, &t), "a\nb\nc\nD2\ne\nf\ng\n");
+        assert_eq!(t.counter_text, "2 changes");
+    }
+
+    #[test]
+    fn chunks_stay_put_while_the_result_is_edited() {
+        let (mut tree, mut t) = tab();
+        // Two lines typed at the top: theirs' f still lands on f.
+        tree.get_mut::<EditorView>(t.center)
+            .unwrap()
+            .buffer
+            .apply_edits(vec![(0..0, "x\ny\n".into())], 0);
+        ask(&t, |r| r.chunk.push((2, Side::Theirs, false)));
+        t.sync(&mut tree);
+        assert_eq!(result(&mut tree, &t), "x\ny\na\nb\nc\nd\ne\nF\ng\n");
+        assert_eq!(t.in_result[2], 7..8);
+    }
+
+    #[test]
+    fn apply_hands_back_the_result_and_accept_a_side() {
+        let (mut tree, mut t) = tab();
+        ask(&t, |r| r.chunk.push((0, Side::Ours, false)));
+        t.sync(&mut tree);
+        ask(&t, |r| r.apply = true);
+        assert_eq!(
+            t.sync(&mut tree),
+            Some(MergeEffect::Apply {
+                path: PathBuf::from("/p/f.txt"),
+                text: "a\nB\nc\nd\ne\nf\ng\n".into()
+            })
+        );
+        ask(&t, |r| r.accept = Some(Side::Theirs));
+        assert_eq!(
+            t.sync(&mut tree),
+            Some(MergeEffect::Apply {
+                path: PathBuf::from("/p/f.txt"),
+                text: THEIRS.into()
+            })
+        );
+    }
+
+    #[test]
+    fn lines_map_between_panes_through_the_chunks() {
+        // A chunk of 1 line on one side and 3 on the other at line 2.
+        let (f, t) = (2..3, 2..5);
+        let (from, to) = (std::slice::from_ref(&f), std::slice::from_ref(&t));
+        assert_eq!(map_line(from, to, 1.0), 1.0);
+        assert_eq!(map_line(from, to, 2.5), 3.5);
+        assert_eq!(map_line(from, to, 4.0), 6.0, "after it, shifted");
+    }
+}

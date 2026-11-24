@@ -106,23 +106,43 @@ struct Requests {
 }
 
 /// A change's lines on each side, in content px (rows × line height):
-/// (left top, left bottom, right top, right bottom), and its kind.
-type Band = (f32, f32, f32, f32, LineChangeKind);
+/// (left top, left bottom, right top, right bottom), its colour, and
+/// whether it has buttons.
+pub(crate) type Band = (f32, f32, f32, f32, Color, bool);
+
+/// Which side of a divider its buttons sit on, at each change's top: the
+/// left (», a diff's Revert or a merge taking yours) or the right (« a
+/// merge taking theirs; D-308).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ArrowSide {
+    Left,
+    Right,
+}
+
+/// A divider's buttons: where, their tooltips, whether there's an ×
+/// (ignore) under each arrow, and what a click does (the change's index,
+/// and whether it was the ×).
+pub(crate) struct Arrows {
+    pub side: ArrowSide,
+    pub tip: &'static str,
+    pub ignore: bool,
+    pub on_click: Rc<dyn Fn(usize, bool)>,
+}
 
 /// Between the panes: each change joined from its lines on the left to its
-/// lines on the right; on an editable right side, a » at each change's top
-/// on the left puts it back.
-struct Divider {
-    bands: Vec<Band>,
+/// lines on the right; with `arrows`, buttons at each change's top (a
+/// diff's » puts it back on an editable right side).
+pub(crate) struct Divider {
+    pub bands: Vec<Band>,
     /// Each pane's scroll and the y of its first line (window px).
-    left: (f32, f32),
-    right: (f32, f32),
-    line: f32,
-    editable: bool,
-    requests: Rc<RefCell<Requests>>,
-    /// The » drawn, by change, for clicks and accessibility.
-    arrows: Vec<(usize, Rect)>,
-    hover: Option<usize>,
+    pub left: (f32, f32),
+    pub right: (f32, f32),
+    pub line: f32,
+    arrows_on: Option<Arrows>,
+    /// The buttons drawn: change, whether it's the ×, where (for clicks
+    /// and accessibility).
+    arrows: Vec<(usize, bool, Rect)>,
+    hover: Option<(usize, bool)>,
     /// The left pane's line numbers, drawn here against the bands as
     /// IntelliJ's (D-300): each visible row's y (left content px), number,
     /// and tint if it's changed; the column's width and the numbers'
@@ -133,11 +153,29 @@ struct Divider {
 }
 
 impl Divider {
-    fn arrow_at(&self, pos: (f32, f32)) -> Option<usize> {
+    /// A divider with `arrows` (or none), no numbers.
+    pub(crate) fn new(arrows: Option<Arrows>) -> Self {
+        Self {
+            bands: Vec::new(),
+            left: (0.0, 0.0),
+            right: (0.0, 0.0),
+            line: oxide_editor::LINE_HEIGHT,
+            arrows_on: arrows,
+            arrows: Vec::new(),
+            hover: None,
+            numbers: Vec::new(),
+            numbers_w: 0.0,
+            number_style: None,
+        }
+    }
+
+    fn arrow_at(&self, pos: (f32, f32)) -> Option<(usize, bool)> {
         self.arrows
             .iter()
-            .find(|(_, r)| pos.0 >= r.x && pos.0 < r.x + r.w && pos.1 >= r.y && pos.1 < r.y + r.h)
-            .map(|a| a.0)
+            .find(|(_, _, r)| {
+                pos.0 >= r.x && pos.0 < r.x + r.w && pos.1 >= r.y && pos.1 < r.y + r.h
+            })
+            .map(|a| (a.0, a.1))
     }
 }
 
@@ -146,7 +184,7 @@ impl Divider {
 /// covers (four samples across the column), so the eased edges are smooth
 /// rather than stepped (D-299). `left` and `right` are the band's top and
 /// bottom at each side (window px); an empty side is a hairline.
-fn band(cx: &mut DrawCx, b: Rect, left: (f32, f32), right: (f32, f32), color: Color) {
+pub(crate) fn band(cx: &mut DrawCx, b: Rect, left: (f32, f32), right: (f32, f32), color: Color) {
     let s = cx.scale;
     let ease = |t: f32| t * t * (3.0 - 2.0 * t);
     // Top and bottom (device px) at `x` device px across.
@@ -257,47 +295,61 @@ impl Widget for Divider {
         // A change with no lines on the left (an insertion) shows as a line
         // between its neighbours, through the numbers too (D-301), as the
         // pane draws it.
-        for &(lt, lb, _, _, kind) in &self.bands {
+        for &(lt, lb, _, _, color, _) in &self.bands {
             if lb - lt < 0.5 {
                 let ly = y(self.left, lt) - 1.0;
                 if ly + 2.0 >= whole.y && ly <= whole.y + whole.h {
                     cx.scene.quad(Quad::fill(
                         Rect::new(whole.x, ly, self.numbers_w, 2.0),
-                        tint(kind),
+                        color,
                     ));
                 }
             }
         }
         let b = Rect::new(whole.x + self.numbers_w, whole.y, DIVIDER, whole.h);
         self.arrows.clear();
-        for (k, &(lt, lb, rt, rb, kind)) in self.bands.iter().enumerate() {
+        for (k, &(lt, lb, rt, rb, color, buttons)) in self.bands.iter().enumerate() {
             let (l0, l1) = (y(self.left, lt), y(self.left, lb));
             let (r0, r1) = (y(self.right, rt), y(self.right, rb));
-            if l1.max(r1) < b.y || l0.min(r0) > b.y + b.h {
+            // (A placeholder, keeping indices: a merge's chunk not shown
+            // on this side.)
+            if color.a == 0.0 || l1.max(r1) < b.y || l0.min(r0) > b.y + b.h {
                 continue;
             }
             // A band from the left's lines to the right's, eased across,
             // anti-aliased (D-299): quads are all the renderer draws.
-            band(cx, b, (l0, l1), (r0, r1), tint(kind));
-            if self.editable {
-                // » at the change's top on the left: put it back. A 16 px
-                // icon on a 20 px button (D-300; a 13 px glyph was too
-                // small).
-                let h = self.line.max(20.0);
-                let r = Rect::new(b.x + 2.0, l0 + (self.line - h) / 2.0, 20.0, h);
-                let lit = self.hover == Some(k);
+            band(cx, b, (l0, l1), (r0, r1), color);
+            let Some(a) = self.arrows_on.as_ref().filter(|_| buttons) else {
+                continue;
+            };
+            // At the change's top on its side: » (or «) and, for a merge,
+            // × under it. A 16 px icon on a 20 px button (D-300; a 13 px
+            // glyph was too small).
+            let (top, x, icon) = match a.side {
+                ArrowSide::Left => (l0, b.x + 2.0, oxide_ui::icons::revert_change()),
+                ArrowSide::Right => (r0, b.x + b.w - 22.0, oxide_ui::icons::apply_change_left()),
+            };
+            let h = self.line.max(20.0);
+            let r = Rect::new(x, top + (self.line - h) / 2.0, 20.0, h);
+            let mut buttons = vec![(false, r, icon)];
+            if a.ignore {
+                let below = Rect::new(r.x, r.y + h, r.w, h);
+                buttons.push((true, below, oxide_ui::icons::close_small()));
+            }
+            for (ignore, r, icon) in buttons {
+                let lit = self.hover == Some((k, ignore));
                 if lit {
                     cx.scene
                         .quad(Quad::fill(r, Color::hex(0x43454a)).rounded(4.0));
                 }
                 cx.text.paint_icon(
                     cx.scene,
-                    oxide_ui::icons::revert_change(),
+                    icon,
                     (r.x + 2.0, r.y + (r.h - 16.0) / 2.0),
                     16.0,
                     if lit { 1.0 } else { 0.75 },
                 );
-                self.arrows.push((k, r));
+                self.arrows.push((k, ignore, r));
             }
         }
     }
@@ -323,12 +375,12 @@ impl Widget for Divider {
                 }
                 false
             }
-            Event::MouseDown { pos, .. } => match self.arrow_at(*pos) {
-                Some(k) => {
-                    self.requests.borrow_mut().revert.push(k);
+            Event::MouseDown { pos, .. } => match (self.arrow_at(*pos), &self.arrows_on) {
+                (Some((k, ignore)), Some(a)) => {
+                    (a.on_click)(k, ignore);
                     true
                 }
-                None => false,
+                _ => false,
             },
             Event::MouseUp { .. } => self.arrow_at((0.0, 0.0)).is_some(),
             _ => false,
@@ -336,17 +388,21 @@ impl Widget for Divider {
     }
 
     fn tooltip(&self, pos: (f32, f32)) -> Option<String> {
-        self.arrow_at(pos).map(|_| "Revert this change".to_string())
+        let (_, ignore) = self.arrow_at(pos)?;
+        let a = self.arrows_on.as_ref()?;
+        Some(if ignore { "Ignore" } else { a.tip }.to_string())
     }
 
     fn accessibility(&mut self, cx: &mut AccessCx) {
         cx.node.set_role(accesskit::Role::Splitter);
-        for &(k, r) in &self.arrows {
+        let tip = self.arrows_on.as_ref().map_or("", |a| a.tip);
+        for &(k, ignore, r) in &self.arrows {
             let mut n = accesskit::Node::new(accesskit::Role::Button);
-            n.set_label(format!("Revert change {}", k + 1));
+            let what = if ignore { "Ignore" } else { tip };
+            n.set_label(format!("{what}: change {}", k + 1));
             n.set_bounds(cx.rect(r));
             n.add_action(accesskit::Action::Click);
-            cx.add_virtual_child(k as u32, n);
+            cx.add_virtual_child((2 * k + usize::from(ignore)) as u32, n);
         }
     }
 
@@ -734,21 +790,15 @@ impl DiffTab {
         new.set_line_backgrounds_in_gutter(true);
         let editable = !new.buffer.read_only();
         let left = tree.add_child(body, left_view);
+        let r = requests.clone();
         let divider = tree.add_child(
             body,
-            Divider {
-                bands: Vec::new(),
-                left: (0.0, 0.0),
-                right: (0.0, 0.0),
-                line: oxide_editor::LINE_HEIGHT,
-                editable,
-                requests: requests.clone(),
-                arrows: Vec::new(),
-                hover: None,
-                numbers: Vec::new(),
-                numbers_w: 0.0,
-                number_style: None,
-            },
+            Divider::new(editable.then(|| Arrows {
+                side: ArrowSide::Left,
+                tip: "Revert this change",
+                ignore: false,
+                on_click: Rc::new(move |k, _| r.borrow_mut().revert.push(k)),
+            })),
         );
         let right = tree.add_child(body, new);
         // The unified view, hidden until asked for.
@@ -1412,7 +1462,8 @@ impl DiffTab {
                         l(tree, c.old.end),
                         r(tree, c.new.start),
                         r(tree, c.new.end),
-                        c.kind,
+                        tint(c.kind),
+                        true,
                     )
                 })
                 .collect();
@@ -1532,7 +1583,7 @@ impl DiffTab {
 }
 
 /// Where line `line` (fractional) of `editor` is, in content px.
-fn y_of(tree: &mut WidgetTree, editor: WidgetId, line: f32, line_h: f32) -> f32 {
+pub(crate) fn y_of(tree: &mut WidgetTree, editor: WidgetId, line: f32, line_h: f32) -> f32 {
     let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
         return line * line_h;
     };

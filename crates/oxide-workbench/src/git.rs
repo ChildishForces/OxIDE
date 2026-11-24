@@ -108,6 +108,11 @@ pub enum Done {
     },
     /// An operation finished: its title and git's answer.
     Op(String, Result<String, String>),
+    /// A conflicted file's three versions, for a merge (D-308).
+    Merge {
+        path: PathBuf,
+        sides: Result<oxide_git::merge::Sides, String>,
+    },
 }
 
 /// IntelliJ's file status colours (Darcula's `FileStatus` ones).
@@ -478,6 +483,24 @@ impl Git {
                 }
             })
             .expect("spawn git-op");
+    }
+
+    /// Ask for a conflicted file's three versions (D-308), off the UI
+    /// thread (three `git show`s).
+    pub fn merge_sides(&mut self, path: &Path) {
+        let Some(repo) = &self.repo else { return };
+        let root = repo.root().to_path_buf();
+        let (done, waker, path) = (self.done_tx.clone(), self.waker.clone(), path.to_path_buf());
+        std::thread::Builder::new()
+            .name("git-merge".into())
+            .spawn(move || {
+                let sides = oxide_git::merge::sides(&root, &path);
+                let _ = done.send(Done::Merge { path, sides });
+                if let Some(w) = waker {
+                    w.wake();
+                }
+            })
+            .expect("spawn git-merge");
     }
 
     /// Each frame: start (once there's a waker), and take what's done.

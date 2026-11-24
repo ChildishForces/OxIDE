@@ -40,6 +40,7 @@ mod keymap_page;
 pub mod language;
 mod list_popup;
 mod log;
+mod merge;
 mod navigation;
 mod params;
 mod problems;
@@ -118,6 +119,9 @@ pub mod workbench_actions {
     pub const TOGGLE_COMPACT: Action = Action::new("ide.toggleCompactMode");
     /// Git ▸ Annotate with Git Blame: who last changed each line (D-156).
     pub const GIT_ANNOTATE: Action = Action::new("git.annotate");
+    /// Git ▸ Resolve Conflicts…: the merge view for the conflicted file
+    /// you're in, else the first (D-308).
+    pub const GIT_RESOLVE: Action = Action::new("git.resolveConflicts");
     /// OxIDE ▸ Settings… (⌘,; ADR 0008).
     pub const SETTINGS: Action = Action::new("ide.settings");
     /// Git ▸ Create Git Repository… (D-158).
@@ -790,6 +794,8 @@ pub struct Workbench {
     /// Open diffs (D-153), and the ones waiting for their old text: (path,
     /// the revision it's from, the title for the old side).
     diffs: Vec<diff::DiffTab>,
+    /// Open merges of conflicted files (D-308).
+    merges: Vec<merge::MergeTab>,
     diff_wanted: Vec<(PathBuf, Option<String>, String)>,
     run_markers: Vec<(Vec<&'static str>, profile::RunMarkers)>,
     /// The debugger (ADR 0009, D-167): breakpoints, the session, the Debug
@@ -1524,6 +1530,7 @@ impl Workbench {
             branch_choices: status::Choices::default(),
             branch_prompt: status::GoToLine::default(),
             diffs: Vec::new(),
+            merges: Vec::new(),
             diff_wanted: Vec::new(),
             run_markers: Vec::new(),
             debug,
@@ -6642,6 +6649,7 @@ impl Workbench {
             (GIT_FETCH, "Fetch"),
             (GIT_PULL, "Pull"),
             (GIT_ANNOTATE, "Annotate with Git Blame"),
+            (GIT_RESOLVE, "Resolve Conflicts…"),
             (GIT_BRANCHES, "Branches…"),
             (GIT_INIT, "Create Git Repository…"),
             (LOCAL_HISTORY, "Show History"),
@@ -6747,6 +6755,7 @@ impl Workbench {
                             MenuItem::Action(GIT_COMMIT),
                             MenuItem::Action(GIT_SHOW_DIFF),
                             MenuItem::Action(GIT_ANNOTATE),
+                            MenuItem::Action(GIT_RESOLVE),
                             MenuItem::Action(GIT_BRANCHES),
                             MenuItem::Separator,
                             MenuItem::Action(GIT_FETCH),
@@ -7430,6 +7439,16 @@ impl Workbench {
                         }
                     }
                 }
+                git::Done::Merge { path, sides } => match sides {
+                    Ok(sides) => self.open_merge(tree, path, sides),
+                    Err(e) => {
+                        self.notice = Some(format!(
+                            "Can't merge {}: {}",
+                            path.display(),
+                            e.lines().next().unwrap_or("")
+                        ));
+                    }
+                },
                 git::Done::Text { path, rev, text } => {
                     if let Some(i) = self
                         .diff_wanted
@@ -7490,9 +7509,19 @@ impl Workbench {
         // closed ones.
         let open: Vec<WidgetId> = self.all_docs().into_iter().map(|(e, _)| e).collect();
         self.diffs.retain(|d| open.contains(&d.container));
+        self.merges.retain(|m| open.contains(&m.container));
         self.git.retain(&open);
         for d in &mut self.diffs {
             d.sync(tree);
+        }
+        let mut applied = Vec::new();
+        for m in &mut self.merges {
+            if let Some(e) = m.sync(tree) {
+                applied.push((m.container, e));
+            }
+        }
+        for (container, merge::MergeEffect::Apply { path, text }) in applied {
+            self.apply_merge(tree, container, path, text);
         }
         if self.git.repo.is_none() {
             return;
@@ -7599,6 +7628,77 @@ impl Workbench {
         self.git.text(path, None);
     }
 
+    /// Resolve a conflicted file in the merge view (D-308): its versions
+    /// are read off the UI thread, then the tab opens (or the open one
+    /// comes forward).
+    pub fn show_merge(&mut self, tree: &mut WidgetTree, path: &Path) {
+        if let Some(m) = self.merges.iter().find(|m| m.path == path) {
+            let c = m.container;
+            if let Some(i) = self.editors.docs.iter().position(|d| d.editor == c) {
+                self.editors.select(tree, i);
+            }
+            return;
+        }
+        self.git.merge_sides(path);
+    }
+
+    fn open_merge(&mut self, tree: &mut WidgetTree, path: PathBuf, sides: oxide_git::merge::Sides) {
+        if self.merges.iter().any(|m| m.path == path) {
+            return;
+        }
+        let rel = path
+            .strip_prefix(&self.root_dir)
+            .unwrap_or(&path)
+            .display()
+            .to_string();
+        let hl = &self.highlighter_for;
+        let p = path.clone();
+        let tab = merge::MergeTab::new(tree, path.clone(), &rel, sides, &|| hl(&p));
+        let name = path
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let title = path.with_file_name(format!("Merge: {name}"));
+        let container = tab.container;
+        self.editors.add_widget(tree, &title, container);
+        self.merges.push(tab);
+    }
+
+    /// A merge applied (D-308): the result written (into the open
+    /// document, else the file), the file marked resolved, the tab closed.
+    fn apply_merge(
+        &mut self,
+        tree: &mut WidgetTree,
+        container: WidgetId,
+        path: PathBuf,
+        text: String,
+    ) {
+        let open = self
+            .all_docs()
+            .into_iter()
+            .find(|(_, p)| *p == path)
+            .map(|(e, _)| e);
+        if let Some(e) = open
+            && let Some(v) = tree.get_mut::<EditorView>(e)
+        {
+            let len = v.buffer.len_chars();
+            v.buffer.apply_edits(vec![(0..len, text.clone())], 0);
+        }
+        self.save_everything(tree);
+        if open.is_none()
+            && let Err(e) = std::fs::write(&path, &text)
+        {
+            self.notice = Some(format!("Can't write {}: {e}", path.display()));
+            return;
+        }
+        self.git.run("Resolve Conflict", move |root| {
+            oxide_git::merge::mark_resolved(root, &path).map(|_| String::new())
+        });
+        if let Some(i) = self.editors.docs.iter().position(|d| d.editor == container) {
+            self.editors.close(tree, i);
+        }
+        self.merges.retain(|m| m.container != container);
+    }
+
     /// A diff tab: `old` (titled `old_title`) against the document at
     /// `path`, opened if it isn't.
     fn open_diff(&mut self, tree: &mut WidgetTree, path: &Path, old: String, old_title: &str) {
@@ -7659,6 +7759,12 @@ impl Workbench {
             match r {
                 commit::Request::Refresh => self.git.refresh(),
                 commit::Request::Init => self.git.init(),
+                // A conflicted file opens in the merge view (D-308).
+                commit::Request::Diff(p)
+                    if self.git.status.get(&p) == Some(&oxide_git::StatusKind::Conflicted) =>
+                {
+                    self.show_merge(tree, &p);
+                }
                 commit::Request::Diff(p) => self.show_diff(tree, &p),
                 commit::Request::Rollback => {
                     let files = self.commit.for_rollback(tree);
@@ -7913,7 +8019,12 @@ impl Workbench {
         let blink = self.settings.bool("editor.caret_blink");
         let font = self.settings.int("editor.font.size") as f32;
         let line = self.settings.int("editor.font.line_height") as f32;
-        let panes: Vec<WidgetId> = self.diffs.iter().flat_map(|d| d.panes()).collect();
+        let panes: Vec<WidgetId> = self
+            .diffs
+            .iter()
+            .flat_map(|d| d.panes())
+            .chain(self.merges.iter().flat_map(|m| m.panes()))
+            .collect();
         for editor in panes {
             if let Some(e) = tree.get_mut_quiet::<EditorView>(editor)
                 && (e.set_behaviour(0, blink) | e.set_font(font, line))
@@ -8211,6 +8322,10 @@ impl Workbench {
             let Some(active) = self.editors.active().map(|d| d.editor) else {
                 return false;
             };
+            if let Some(m) = self.merges.iter_mut().find(|m| m.container == active) {
+                m.go(*action == DIFF_NEXT);
+                return true;
+            }
             let Some(d) = self.diffs.iter_mut().find(|d| d.container == active) else {
                 return false;
             };
@@ -8379,6 +8494,23 @@ impl Workbench {
             self.git.init();
         } else if *action == GIT_ANNOTATE {
             self.toggle_annotate(tree);
+        } else if *action == GIT_RESOLVE {
+            let active = self.editors.active().map(|d| d.path.clone());
+            let mut conflicted: Vec<PathBuf> = self
+                .git
+                .status
+                .iter()
+                .filter(|(_, k)| **k == oxide_git::StatusKind::Conflicted)
+                .map(|(p, _)| p.clone())
+                .collect();
+            conflicted.sort();
+            match active
+                .filter(|p| conflicted.contains(p))
+                .or_else(|| conflicted.first().cloned())
+            {
+                Some(p) => self.show_merge(tree, &p),
+                None => self.notice = Some("No conflicts to resolve".into()),
+            }
         } else if *action == GIT_BRANCHES {
             let f = tree.frame(self.status_right);
             let anchor = tree
@@ -8640,10 +8772,10 @@ impl WindowDelegate for Workbench {
 
     fn validate_action(&self, action: &Action) -> bool {
         ((*action == DIFF_NEXT || *action == DIFF_PREV)
-            && self
-                .editors
-                .active()
-                .is_some_and(|a| self.diffs.iter().any(|d| d.container == a.editor)))
+            && self.editors.active().is_some_and(|a| {
+                self.diffs.iter().any(|d| d.container == a.editor)
+                    || self.merges.iter().any(|m| m.container == a.editor)
+            }))
             || *action == terminal::NEW_SESSION
             || [
                 run::RUN,
@@ -8675,6 +8807,7 @@ impl WindowDelegate for Workbench {
             || (*action == GIT_INIT && self.git.repo.is_none())
             || (self.git.repo.is_some()
                 && [GIT_FETCH, GIT_PULL, GIT_PUSH, GIT_COMMIT, GIT_BRANCHES].contains(action))
+            || (*action == GIT_RESOLVE && self.git.repo.is_some())
             || (*action == GIT_ANNOTATE
                 && self.git.repo.is_some()
                 && self.editors.active().is_some())

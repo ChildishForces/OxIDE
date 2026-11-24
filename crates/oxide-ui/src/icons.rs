@@ -31,6 +31,8 @@ icon!(picture, "picture.svg");
 icon!(queued, "queued.svg");
 icon!(arrow_down, "arrowDown.svg");
 icon!(revert_change, "revertChange.svg");
+// « (a merge: take theirs into the result, D-308).
+icon!(apply_change_left, "applyChangeLeft.svg");
 icon!(tool_window_structure, "toolWindowStructure.svg");
 icon!(text, "text.svg");
 icon!(unknown, "unknown.svg");
