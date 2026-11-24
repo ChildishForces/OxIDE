@@ -483,6 +483,12 @@ impl WidgetTree {
         }
     }
 
+    /// The native window this tree draws in, once there is one (the
+    /// title bar gear's Full Screen; D-327).
+    pub fn native_window(&self) -> Option<&winit::window::Window> {
+        self.window.as_deref()
+    }
+
     /// This tree's id, unique among trees.
     pub fn uid(&self) -> u64 {
         self.uid

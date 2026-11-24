@@ -33,6 +33,7 @@ mod diff;
 mod editors;
 mod find;
 mod find_in_files;
+mod gear;
 mod git;
 mod history;
 mod hover;
@@ -868,6 +869,10 @@ pub struct Workbench {
     /// Run…/Debug…).
     run_configs: run_configs::RunConfigs,
     run_widget: WidgetId,
+    /// The title bar's gear (D-327), its click, and its open menu.
+    gear: WidgetId,
+    gear_clicked: Rc<std::cell::Cell<Option<oxide_render::Rect>>>,
+    gear_menu: Option<(WidgetId, Rc<std::cell::Cell<Option<usize>>>)>,
     /// The title bar's branch (D-257), and where it was clicked.
     branch_widget: WidgetId,
     branch_clicked: Rc<std::cell::Cell<Option<branch_widget::Click>>>,
@@ -1099,6 +1104,9 @@ impl Workbench {
         // The run widget, right-aligned in the title bar (ADR 0010).
         let run_clicks: Rc<RefCell<Vec<run_widget::Click>>> = Rc::default();
         let run_widget = tree.add_child(title_row, run_widget::RunWidget::new(run_clicks.clone()));
+        // The gear, at the title bar's right end (D-327).
+        let gear_clicked: Rc<std::cell::Cell<Option<oxide_render::Rect>>> = Rc::default();
+        let gear = tree.add_child(title_row, gear::Gear::new(gear_clicked.clone()));
         let main = tree.add_child(
             root,
             Panel::new(Style {
@@ -1607,6 +1615,9 @@ impl Workbench {
             debug_adapters: Vec::new(),
             run_configs: run_configs::RunConfigs::default(),
             run_widget,
+            gear,
+            gear_clicked,
+            gear_menu: None,
             branch_widget,
             branch_clicked,
             run_clicks,
@@ -8185,6 +8196,107 @@ impl Workbench {
         ));
     }
 
+    /// The title bar's gear (D-327): its menu under it, OpenIDEA's (with
+    /// what OxIDE has), and what's chosen done.
+    fn run_gear(&mut self, tree: &mut WidgetTree) {
+        use oxide_ui::kit::widgets::{ContextMenu, MenuEntry, MenuRow};
+        let open = self
+            .gear_menu
+            .as_ref()
+            .is_some_and(|(o, _)| tree.contains(*o));
+        let chosen = self.gear_menu.as_ref().and_then(|(_, c)| c.take());
+        if let Some(c) = chosen {
+            if let Some((o, _)) = self.gear_menu.take() {
+                tree.close_overlay(o);
+            }
+            match c {
+                gear::SETTINGS => self.settings_dialog.show(tree, &self.settings, true),
+                gear::APPEARANCE | gear::CONFIGURE_KEYMAP => {
+                    self.settings_dialog.show(tree, &self.settings, true);
+                    let page = if c == gear::APPEARANCE {
+                        "Appearance & Behavior/Appearance"
+                    } else {
+                        settings_dialog::KEYMAP_PAGE
+                    };
+                    self.settings_dialog.select_page(tree, page);
+                }
+                gear::FULL_SCREEN => {
+                    if let Some(w) = tree.native_window() {
+                        let on = w.fullscreen().is_none();
+                        w.set_fullscreen(on.then_some(winit::window::Fullscreen::Borderless(None)));
+                    }
+                }
+                _ => {}
+            }
+        } else if !open {
+            self.gear_menu = None;
+        }
+        let open = self.gear_menu.is_some();
+        if tree
+            .get_mut_quiet::<gear::Gear>(self.gear)
+            .is_some_and(|g| g.open != open)
+            && let Some(g) = tree.get_mut::<gear::Gear>(self.gear)
+        {
+            g.open = open;
+        }
+        let Some(r) = self.gear_clicked.take() else {
+            return;
+        };
+        // A click while it's open closes it.
+        if let Some((o, _)) = self.gear_menu.take() {
+            tree.close_overlay(o);
+            return;
+        }
+        let checked = || oxide_ui::icons::actions_checked();
+        let entries = vec![
+            MenuEntry::from(MenuRow::new("Settings…", gear::SETTINGS).keys("⌘,")),
+            MenuEntry::Separator,
+            MenuRow::submenu(
+                "Theme",
+                vec![
+                    MenuRow::new("Dark", gear::THEME_DARK)
+                        .icon(checked())
+                        .into(),
+                    MenuEntry::Separator,
+                    MenuRow::new("Appearance…", gear::APPEARANCE).into(),
+                ],
+            )
+            .into(),
+            MenuRow::submenu(
+                "Keymap",
+                vec![
+                    MenuRow::new("macOS", gear::KEYMAP_MACOS)
+                        .icon(checked())
+                        .into(),
+                    MenuEntry::Separator,
+                    MenuRow::new("Configure Keymap…", gear::CONFIGURE_KEYMAP).into(),
+                ],
+            )
+            .into(),
+            MenuRow::submenu(
+                "View Mode",
+                vec![
+                    MenuRow::new("Full Screen", gear::FULL_SCREEN)
+                        .keys("⌃⌘F")
+                        .into(),
+                ],
+            )
+            .into(),
+        ];
+        let chosen: Rc<std::cell::Cell<Option<usize>>> = Rc::default();
+        // Under it, its right edge with the gear's (kept in the window).
+        let o = ContextMenu::show(
+            tree,
+            entries,
+            (r.x + r.w - 220.0, r.y + r.h + 4.0),
+            chosen.clone(),
+        );
+        self.gear_menu = Some((o, chosen));
+        if let Some(g) = tree.get_mut::<gear::Gear>(self.gear) {
+            g.open = true;
+        }
+    }
+
     /// The Notifications tool window each frame (D-326): the status bar's
     /// new notice kept, the list redrawn, all read while it shows, the
     /// stripe button badged with the unread.
@@ -9884,6 +9996,8 @@ impl WindowDelegate for Workbench {
         step.done("run_find_in_files");
         self.run_notifications(tree);
         step.done("run_notifications");
+        self.run_gear(tree);
+        step.done("run_gear");
         // The Find window's tabs (D-199).
         self.usages.sync(tree);
         self.run_find_window(tree);
@@ -11295,10 +11409,42 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The title bar's gear (D-327): a click opens its menu, another
+    /// closes it; Configure Keymap… opens Settings on its Keymap page.
+    #[test]
+    fn the_gear_opens_its_menu_and_settings() {
+        let (mut tree, mut wb, _dir) = bench();
+        let r = oxide_render::Rect::new(1360.0, 5.0, 30.0, 30.0);
+        wb.gear_clicked.set(Some(r));
+        wb.run_gear(&mut tree);
+        assert!(wb.gear_menu.is_some(), "its menu open");
+        assert!(tree.get_mut_quiet::<gear::Gear>(wb.gear).unwrap().open);
+        // A click again closes it.
+        wb.gear_clicked.set(Some(r));
+        wb.run_gear(&mut tree);
+        assert!(wb.gear_menu.is_none());
+        // Configure Keymap…: Settings, on its Keymap page.
+        wb.gear_clicked.set(Some(r));
+        wb.run_gear(&mut tree);
+        wb.gear_menu
+            .as_ref()
+            .unwrap()
+            .1
+            .set(Some(gear::CONFIGURE_KEYMAP));
+        wb.run_gear(&mut tree);
+        assert!(wb.gear_menu.is_none());
+        assert!(wb.settings_dialog.draft().is_some(), "Settings open");
+        wb.run_settings_dialog(&mut tree);
+        assert_eq!(
+            wb.settings_dialog.page().as_deref(),
+            Some(settings_dialog::KEYMAP_PAGE)
+        );
+    }
+
     /// Tool window controls (D-241): shown while the window holds the
     /// focus; Move To another side moves its content and stripe button
-    /// (the right stripe showing, then hiding when empty again) and is
-    /// remembered; the header's — hides it.
+    /// (the right stripe always shows: Notifications is there, D-326) and
+    /// is remembered; the header's — hides it.
     #[test]
     fn tool_window_controls_show_move_and_hide() {
         let (mut tree, mut wb, dir) = bench();

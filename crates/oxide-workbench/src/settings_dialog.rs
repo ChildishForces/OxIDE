@@ -1827,6 +1827,12 @@ impl SettingsDialog {
         });
     }
 
+    /// The page shown, if open.
+    #[cfg(test)]
+    pub(crate) fn page(&self) -> Option<String> {
+        self.open.as_ref().map(|o| o.current.clone())
+    }
+
     /// The window, if open.
     #[cfg(test)]
     fn window(&self) -> Option<WinId> {
