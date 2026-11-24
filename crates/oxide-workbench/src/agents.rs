@@ -43,6 +43,7 @@ use crate::{Anchor, ToolWindow};
 
 mod log;
 mod panes;
+mod plan;
 mod question;
 pub use log::MessageAct;
 use log::{Entry, Log};
@@ -702,6 +703,10 @@ struct Chat {
     /// composer.
     asks: Vec<(Value, Vec<question::Question>)>,
     card: Option<question::QuestionCard>,
+    /// Plans waiting for review (D-323), oldest first, shown in the same
+    /// slot once no question is.
+    plans: Vec<plan::PlanAsk>,
+    plan_card: Option<plan::PlanCard>,
     question_slot: WidgetId,
     container: WidgetId,
     doc: WidgetId,
@@ -729,6 +734,22 @@ struct Chat {
     shown: (Vec<String>, usize, Vec<String>, usize),
     /// The tab's title as last given.
     tab_title: String,
+}
+
+/// The log's line for permission request `id`: answered as `record`.
+fn mark_permission(log: &mut Log, id: &Value, record: &str) {
+    for e in &mut log.entries {
+        if let Entry::Permission {
+            id: q,
+            answered: answered @ None,
+            ..
+        } = e
+            && q == id
+        {
+            *answered = Some(record.to_string());
+        }
+    }
+    log.dirty = true;
 }
 
 /// The log's line for question `id`: answered as `record`.
@@ -1510,6 +1531,8 @@ impl Agents {
             skeleton: w.skeleton,
             asks: Vec::new(),
             card: None,
+            plans: Vec::new(),
+            plan_card: None,
             question_slot: w.question_slot,
             spaces: w.spaces,
             context_row: w.context_row,
@@ -1824,6 +1847,65 @@ impl Agents {
         }
     }
 
+    /// The plan card (D-323): the oldest plan waiting, once no question
+    /// is; accepted with one of the agent's options, or changes requested
+    /// (keep planning, your words queued to go once the agent stops).
+    fn sync_plan(&mut self, tree: &mut WidgetTree, i: usize) {
+        let a = self.chats[i].agent;
+        let c = &mut self.chats[i];
+        let current = c.plans.first().map(|p| p.id.clone());
+        if c.plan_card
+            .as_ref()
+            .is_some_and(|k| Some(&k.id) != current.as_ref())
+            && let Some(k) = c.plan_card.take()
+        {
+            k.remove(tree);
+        }
+        if c.plan_card.is_none()
+            && c.card.is_none()
+            && let Some(ask) = c.plans.first()
+        {
+            let card = plan::PlanCard::build(tree, c.question_slot, ask);
+            let typing = tree
+                .get_mut_quiet::<EditorView>(c.composer)
+                .is_some_and(|e| e.buffer.len_chars() > 0);
+            if !typing && let Some(p) = card.primary() {
+                tree.set_focus(Some(p));
+            }
+            c.plan_card = Some(card);
+            tree.set_needs_layout();
+        }
+        let Some(card) = c.plan_card.as_mut() else {
+            return;
+        };
+        let Some(outcome) = card.sync(tree) else {
+            return;
+        };
+        let card = c.plan_card.take().unwrap();
+        let id = card.id.clone();
+        let slot = c.question_slot;
+        let refocus = std::iter::successors(tree.focused(), |&f| tree.parent(f)).any(|w| w == slot);
+        card.remove(tree);
+        c.plans.retain(|p| p.id != id);
+        let (option, record) = match outcome {
+            plan::Outcome::Accept { option, label } => (Some(option), label),
+            plan::Outcome::Changes { option, feedback } => {
+                // Sent first once the agent has stopped planning.
+                if !feedback.is_empty() {
+                    c.queued.insert(0, (feedback, Vec::new()));
+                }
+                (option, "Changes requested".to_string())
+            }
+        };
+        mark_permission(&mut c.log, &id, &record);
+        if refocus || tree.focused().is_none() {
+            tree.set_focus(Some(c.composer));
+        }
+        if let Some(client) = self.client(a) {
+            client.respond_permission(&id, option.as_deref());
+        }
+    }
+
     fn client(&self, agent: usize) -> Option<&AcpClient> {
         self.runtimes.get(agent)?.as_ref().map(|r| &r.client)
     }
@@ -1925,6 +2007,7 @@ impl Agents {
                         }
                     }
                     let asked = self.close_questions(i);
+                    self.chats[i].plans.clear();
                     self.chats[i].log.dirty = true;
                     if let Some(c) = self.client(a) {
                         for id in pending {
@@ -1994,11 +2077,45 @@ impl Agents {
                             })
                         })
                         .unwrap_or_else(|| "a tool".into());
+                    // A plan to review (D-323): what the request says of its
+                    // tool call over what the log has.
+                    let mut call = self.chats[i]
+                        .log
+                        .entries
+                        .iter()
+                        .find_map(|it| match it {
+                            Entry::Tool { call, .. } if call.id == tool_call.id => {
+                                Some(call.clone())
+                            }
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| oxide_acp::ToolCall {
+                            id: tool_call.id.clone(),
+                            title: String::new(),
+                            kind: String::new(),
+                            status: String::new(),
+                            content: Vec::new(),
+                            locations: Vec::new(),
+                            raw_input: None,
+                            output: None,
+                            exit_code: None,
+                        });
+                    call.apply(&tool_call);
+                    let plan = plan::plan_text(&call.kind, &call.content, call.raw_input.as_ref());
+                    if let Some(p) = &plan {
+                        self.chats[i].plans.push(plan::PlanAsk {
+                            id: id.clone(),
+                            title: title.clone(),
+                            plan: p.clone(),
+                            options: options.clone(),
+                        });
+                    }
                     self.chats[i].log.push(Entry::Permission {
                         id,
                         title,
                         options,
                         answered: None,
+                        plan: plan.is_some(),
                     });
                 }
                 None => {
@@ -2078,12 +2195,15 @@ impl Agents {
                         c.asks.remove(k);
                         mark_question(&mut c.log, &id, "Cancelled");
                     }
+                    c.plans.retain(|p| p.id != id);
+                    mark_permission(&mut c.log, &id, "Cancelled");
                 }
             }
             AcpEvent::Exited { stderr } => {
                 for i in 0..self.chats.len() {
                     if self.chats[i].agent == a {
                         self.close_questions(i);
+                        self.chats[i].plans.clear();
                     }
                 }
                 let name = self.agents[a].name.clone();
@@ -2868,6 +2988,7 @@ impl Agents {
         }
         self.sync_extras(tree, i);
         self.sync_question(tree, i);
+        self.sync_plan(tree, i);
         self.sync_around(tree, i);
         let c = &mut self.chats[i];
         let (modes, mode) = match &c.modes {
@@ -5329,6 +5450,112 @@ done"#,
                 .iter()
                 .any(|e| matches!(e, Entry::Question { answered: Some(a), .. } if a == "Skipped"))
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A plan for review (D-323): an agent leaving plan mode asks on a
+    /// `switch_mode` call that carries the plan; the card shows it, the
+    /// log waits; Request changes answers the reject option and sends what
+    /// you typed once the agent has stopped; Accept and use auto mode
+    /// answers that option.
+    #[cfg(unix)]
+    #[test]
+    fn a_plan_is_reviewed_in_a_card() {
+        let dir = std::env::temp_dir().join(format!("oxide-agents-plan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("wire.log");
+        let script = format!(
+            r##"say() {{ printf '%s\n' "$1"; }}
+up() {{ say '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s1","update":'"$1"'}}}}'; }}
+pid=
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"initialize"'*) say '{{"jsonrpc":"2.0","id":'$id',"result":{{"protocolVersion":1,"agentCapabilities":{{}},"agentInfo":{{"name":"fake"}}}}}}' ;;
+    *'"session/new"'*) say '{{"jsonrpc":"2.0","id":'$id',"result":{{"sessionId":"s1"}}}}' ;;
+    *'"session/prompt"'*) pid=$id; printf '%s\n' "$line" >> '{log}'
+      up '{{"sessionUpdate":"tool_call","toolCallId":"t'$id'","title":"Approve Plan","kind":"switch_mode","status":"pending","content":[{{"type":"content","content":{{"type":"text","text":"# Plan\n\n1. Add a SQLite store"}}}}]}}'
+      say '{{"jsonrpc":"2.0","id":"p'$id'","method":"session/request_permission","params":{{"sessionId":"s1","toolCall":{{"toolCallId":"t'$id'","title":"Ready to code?"}},"options":[{{"optionId":"exit-plan-auto","name":"Yes, and use auto mode","kind":"allow_always"}},{{"optionId":"exit-plan-default","name":"Yes, manually approve edits","kind":"allow_once"}},{{"optionId":"reject","name":"No, keep planning","kind":"reject_once"}}]}}}}' ;;
+    *'"outcome"'*) printf '%s\n' "$line" >> '{log}'
+      case "$line" in
+        *reject*) say '{{"jsonrpc":"2.0","id":'$pid',"result":{{"stopReason":"cancelled"}}}}' ;;
+        *) say '{{"jsonrpc":"2.0","id":'$pid',"result":{{"stopReason":"end_turn"}}}}' ;;
+      esac ;;
+  esac
+done"##,
+            log = log.display(),
+        );
+        let agent = AgentContribution {
+            id: "fake",
+            name: "Fake".into(),
+            icon: None,
+            command: Ok(AgentCommand {
+                program: "sh".into(),
+                args: vec!["-c".into(), script],
+                env: Vec::new(),
+            }),
+            default_enabled: true,
+            limits: None,
+        };
+        let mut tree = WidgetTree::new();
+        let mut agents = Agents::new(dir.clone(), vec![agent], None);
+        let wake: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(|| {});
+        agents.new_session(&mut tree, Some(0));
+        let until = |agents: &mut Agents, tree: &mut WidgetTree, f: &dyn Fn(&Agents) -> bool| {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !f(agents) && std::time::Instant::now() < end {
+                agents.poll(tree, Some(wake.clone()));
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert!(f(agents), "timed out");
+        };
+        let wire = || std::fs::read_to_string(&log).unwrap_or_default();
+        set_composer(&mut tree, agents.chats[0].composer, "Plan the store");
+        agents.chats[0].clicks.borrow_mut().push(ChatClick::Send);
+        until(&mut agents, &mut tree, &|a| a.chats[0].plan_card.is_some());
+        assert!(agents.chats[0].log.entries.iter().any(|e| matches!(
+            e,
+            Entry::Permission {
+                plan: true,
+                answered: None,
+                ..
+            }
+        )));
+        // Request changes: typed, sent with Enter.
+        let card = agents.chats[0].plan_card.as_mut().unwrap();
+        tree.set_focus(card.primary());
+        let request = card.request;
+        tree.get_mut::<FlatButton>(request).unwrap();
+        // (Its click, as the card's own state.)
+        card.request_changes();
+        agents.poll(&mut tree, Some(wake.clone()));
+        tree.key_event(&oxide_ui::kit::Event::Ime(winit::event::Ime::Commit(
+            "Use Postgres instead".into(),
+        )));
+        tree.perform_action(&oxide_ui::kit::actions::INSERT_NEWLINE);
+        until(&mut agents, &mut tree, &|_| {
+            wire().contains(r#""optionId":"reject""#)
+        });
+        // Stopped, then the changes go as the next prompt.
+        until(&mut agents, &mut tree, &|_| {
+            wire().contains("Use Postgres instead")
+        });
+        assert!(agents.chats[0].log.entries.iter().any(
+            |e| matches!(e, Entry::Permission { answered: Some(a), .. } if a == "Changes requested")
+        ));
+        // The new plan: accepted with auto mode (the default button).
+        until(&mut agents, &mut tree, &|a| a.chats[0].plan_card.is_some());
+        let primary = agents.chats[0].plan_card.as_ref().unwrap().primary();
+        assert_eq!(tree.focused(), primary, "Enter accepts");
+        tree.perform_action(&oxide_ui::kit::actions::INSERT_NEWLINE);
+        until(&mut agents, &mut tree, &|_| {
+            wire().contains(r#""optionId":"exit-plan-auto""#)
+        });
+        until(&mut agents, &mut tree, &|a| {
+            a.chats[0].plan_card.is_none() && a.chats[0].turn.is_none()
+        });
+        assert!(agents.chats[0].log.entries.iter().any(|e| matches!(e, Entry::Permission { answered: Some(a), .. } if a == "Accept and use auto mode")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

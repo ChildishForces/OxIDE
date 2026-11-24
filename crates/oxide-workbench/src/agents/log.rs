@@ -61,12 +61,14 @@ pub(super) enum Entry {
         at: u64,
         done: Option<u64>,
     },
-    /// A permission request; answered with the option's name.
+    /// A permission request; answered with the option's name. A plan's
+    /// (D-323) is reviewed in its card above the composer.
     Permission {
         id: Value,
         title: String,
         options: Vec<PermissionOption>,
         answered: Option<String>,
+        plan: bool,
     },
     /// The agent's questions (D-322), answered in the card above the
     /// composer: what you answered, "Skipped" or "Cancelled".
@@ -335,12 +337,24 @@ fn current(entries: &[Entry], root: &Path) -> Option<String> {
 
 /// The working line's text: what the last entry says is going on.
 fn working_label(entries: &[Entry]) -> &'static str {
-    // A question waiting on you (D-322), as OpenIDEA's.
+    // A question waiting on you (D-322), as OpenIDEA's; a plan (D-323).
     if entries
         .iter()
         .any(|e| matches!(e, Entry::Question { answered: None, .. }))
     {
         return "Waiting for your answer…";
+    }
+    if entries.iter().any(|e| {
+        matches!(
+            e,
+            Entry::Permission {
+                answered: None,
+                plan: true,
+                ..
+            }
+        )
+    }) {
+        return "Waiting for your review…";
     }
     match entries.last() {
         Some(Entry::Thought { .. }) => "Thinking…",
@@ -1199,8 +1213,11 @@ fn entry_sig(e: &Entry, h: &mut std::collections::hash_map::DefaultHasher) {
             }
         }
         Entry::Permission {
-            title, answered, ..
-        } => (4, title, answered).hash(h),
+            title,
+            answered,
+            plan,
+            ..
+        } => (4, title, answered, plan).hash(h),
         Entry::Plan(p) => {
             5.hash(h);
             for e in p {
@@ -1825,6 +1842,14 @@ impl Log {
                 }
                 column
             }
+            Entry::Permission {
+                answered,
+                plan: true,
+                ..
+            } => match answered {
+                None => note(tree, parent, "Waiting for you to review the plan", false),
+                Some(a) => note(tree, parent, &format!("Plan: {a}"), false),
+            },
             Entry::Permission {
                 title,
                 options,
