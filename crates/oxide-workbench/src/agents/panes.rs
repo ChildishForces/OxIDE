@@ -29,6 +29,8 @@ const MODIFIED: Color = Color::hex(0x70aeff);
 /// The sidebar's widgets.
 pub(super) struct ChangesPane {
     pub split: WidgetId,
+    /// Accept (a worktree's changes into your checkout, D-267).
+    pub accept: WidgetId,
     pub count: WidgetId,
     pub modes: WidgetId,
     pub summary: WidgetId,
@@ -76,6 +78,16 @@ pub(super) fn changes_pane(
     tree.add_child(header, Label::new("Changes").color(theme::UI_TEXT).bold());
     let count = tree.add_child(header, Label::new("").color(MUTED));
     tree.add_child(header, Panel::new(spacer()));
+    let a = clicks.clone();
+    let accept = tree.add_child(
+        header,
+        IconBar::new(vec![(
+            oxide_ui::icons::test_passed().clone(),
+            "Accept Changes into Your Checkout…".into(),
+        )])
+        .on_click(move |_, _| a.borrow_mut().push(ChatClick::Accept)),
+    );
+    tree.set_hidden(accept, true);
     let c = clicks.clone();
     tree.add_child(
         header,
@@ -167,6 +179,7 @@ pub(super) fn changes_pane(
     set_pane_visible(tree, split, false, false);
     ChangesPane {
         split,
+        accept,
         count,
         modes,
         summary,
@@ -322,6 +335,220 @@ pub(super) fn sync_changes(
         v.expand_all();
     }
     tree.set_needs_layout();
+}
+
+/// The sidebar for a worktree (D-267), from git, as OpenIDEA's grouped
+/// view: "Uncommitted" with its files, "Committed" with each commit and its
+/// files; each file's name coloured by its status, its folder muted, its
+/// lines at the right. Returns each row's file (by node, the root left
+/// out; `None` for a group or a commit), for its clicks.
+pub(super) fn sync_git(
+    tree: &mut WidgetTree,
+    p: &ChangesPane,
+    g: &oxide_git::worktree::Changes,
+    w: &SessionWorktree,
+    clicks: &Rc<RefCell<Vec<ChatClick>>>,
+) -> Vec<Option<PathBuf>> {
+    let _ = clicks;
+    tree.set_hidden(p.accept, false);
+    tree.set_hidden(p.modes, true);
+    tree.set_hidden(p.empty, !g.uncommitted.is_empty() || !g.commits.is_empty());
+    let files: usize = g.uncommitted.len() + g.commits.iter().map(|c| c.files.len()).sum::<usize>();
+    if let Some(l) = tree.get_mut::<Label>(p.count) {
+        l.set_text(match files {
+            1 => "1 file".to_string(),
+            n => format!("{n} files"),
+        });
+    }
+    let all = g
+        .uncommitted
+        .iter()
+        .chain(g.commits.iter().flat_map(|c| &c.files));
+    let (added, removed) = all.fold((0, 0), |(a, r), f| (a + f.added, r + f.removed));
+    let base: String = w.tree.base.chars().take(7).collect();
+    if let Some(l) = tree.get_mut::<Label>(p.summary) {
+        l.set_text(format!(
+            "{} vs {base}  +{added} \u{2212}{removed}",
+            w.tree.branch
+        ));
+    }
+    if let Some(l) = tree.get_mut::<Label>(p.empty) {
+        l.set_text("No changes yet");
+    }
+    let mut nodes = vec![root_node(Vec::new())];
+    let mut spans = vec![None];
+    let mut details = vec![None];
+    let mut icons: Vec<Option<Icon>> = vec![None];
+    let mut iconless = vec![false];
+    let mut rows: Vec<Option<PathBuf>> = Vec::new();
+    // A node, its parent and depth; returns its id.
+    let push = |nodes: &mut Vec<Node>, name: String, parent: u32, depth: u16, dir: bool| {
+        let id = nodes.len() as u32;
+        nodes.push(Node {
+            name: name.into(),
+            parent,
+            children: Vec::new(),
+            is_dir: dir,
+            depth,
+        });
+        nodes[parent as usize].children.push(id);
+        id
+    };
+    let file_row = |f: &oxide_git::worktree::FileChange| {
+        let name = f
+            .path
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let folder = f
+            .path
+            .parent()
+            .map(|d| d.display().to_string())
+            .unwrap_or_default();
+        let color = match f.status {
+            'A' => NEW_FILE,
+            'D' => Color::hex(0x6f737a),
+            _ => MODIFIED,
+        };
+        let label = if folder.is_empty() {
+            name.clone()
+        } else {
+            format!("{name}  {folder}")
+        };
+        let span = vec![
+            (
+                0..name.len(),
+                oxide_render::SpanStyle {
+                    color,
+                    ..Default::default()
+                },
+            ),
+            (
+                name.len()..label.len(),
+                oxide_render::SpanStyle {
+                    color: SUBTLE,
+                    ..Default::default()
+                },
+            ),
+        ];
+        (label, span, oxide_ui::icons::for_file(&name).clone())
+    };
+    let counts = |fs: &[oxide_git::worktree::FileChange]| {
+        let (a, r) = fs
+            .iter()
+            .fold((0, 0), |(a, r), f| (a + f.added, r + f.removed));
+        Some(vec![format!("+{a}"), format!("\u{2212}{r}")])
+    };
+    let add_files = |nodes: &mut Vec<Node>,
+                     parent: u32,
+                     depth: u16,
+                     fs: &[oxide_git::worktree::FileChange],
+                     spans: &mut Vec<_>,
+                     details: &mut Vec<_>,
+                     icons: &mut Vec<Option<Icon>>,
+                     iconless: &mut Vec<bool>,
+                     rows: &mut Vec<Option<PathBuf>>| {
+        for f in fs {
+            let (label, span, icon) = file_row(f);
+            push(nodes, label, parent, depth, false);
+            spans.push(Some(span));
+            details.push(Some(vec![
+                format!("+{}", f.added),
+                format!("\u{2212}{}", f.removed),
+            ]));
+            icons.push(Some(icon));
+            iconless.push(false);
+            rows.push(Some(f.path.clone()));
+        }
+    };
+    if !g.uncommitted.is_empty() {
+        let n = g.uncommitted.len();
+        let id = push(
+            &mut nodes,
+            format!("Uncommitted  {n} file{}", if n == 1 { "" } else { "s" }),
+            0,
+            1,
+            true,
+        );
+        let _ = id;
+        spans.push(None);
+        details.push(counts(&g.uncommitted));
+        icons.push(None);
+        iconless.push(true);
+        rows.push(None);
+        add_files(
+            &mut nodes,
+            id,
+            2,
+            &g.uncommitted,
+            &mut spans,
+            &mut details,
+            &mut icons,
+            &mut iconless,
+            &mut rows,
+        );
+    }
+    if !g.commits.is_empty() {
+        let n = g.commits.len();
+        let group = push(
+            &mut nodes,
+            format!("Committed  {n} commit{}", if n == 1 { "" } else { "s" }),
+            0,
+            1,
+            true,
+        );
+        spans.push(None);
+        let all: Vec<oxide_git::worktree::FileChange> =
+            g.commits.iter().flat_map(|c| c.files.clone()).collect();
+        details.push(counts(&all));
+        icons.push(None);
+        iconless.push(true);
+        rows.push(None);
+        for c in &g.commits {
+            let short: String = c.id.chars().take(7).collect();
+            let id = push(
+                &mut nodes,
+                format!("{short}  {}", c.summary),
+                group,
+                2,
+                true,
+            );
+            spans.push(Some(vec![(
+                0..short.len(),
+                oxide_render::SpanStyle {
+                    color: SUBTLE,
+                    ..Default::default()
+                },
+            )]));
+            details.push(counts(&c.files));
+            icons.push(Some(oxide_ui::icons::vcs_branch().clone()));
+            iconless.push(false);
+            rows.push(None);
+            add_files(
+                &mut nodes,
+                id,
+                3,
+                &c.files,
+                &mut spans,
+                &mut details,
+                &mut icons,
+                &mut iconless,
+                &mut rows,
+            );
+        }
+    }
+    if let Some(v) = tree.get_mut::<TreeView>(p.list) {
+        v.set_tree(FileTree {
+            root: w.tree.path.clone(),
+            nodes,
+        });
+        v.set_node_icons(icons);
+        v.set_node_spans(spans);
+        v.set_node_details(details);
+        v.set_iconless(iconless);
+        v.expand_all();
+    }
+    tree.set_needs_layout();
+    rows
 }
 
 /// Show or hide the sidebar (sliding).

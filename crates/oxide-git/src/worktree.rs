@@ -1,0 +1,269 @@
+//! Worktrees for coding agents (D-267): a session can run in a checkout of
+//! its own, on its own branch, so its edits stay out of yours until you
+//! accept them. Through the user's `git` (ADR 0007), as the rest of
+//! `cli`. Each call is quick but runs `git`: keep it off the UI thread
+//! where it may be slow (a big checkout).
+
+use std::path::{Path, PathBuf};
+
+use crate::cli::{git, git_raw};
+
+/// An agent's worktree: where it is, its branch, and the commit it
+/// started from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Worktree {
+    pub path: PathBuf,
+    pub branch: String,
+    pub base: String,
+}
+
+/// A file changed in a worktree: its status (`A`dded, `M`odified,
+/// `D`eleted), its path in the repository, lines added and removed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FileChange {
+    pub status: char,
+    pub path: PathBuf,
+    pub added: usize,
+    pub removed: usize,
+}
+
+/// A commit made in a worktree since it started.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CommitChange {
+    pub id: String,
+    pub summary: String,
+    pub files: Vec<FileChange>,
+}
+
+/// What a worktree changed: not yet committed, and committed (newest
+/// first).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Changes {
+    pub uncommitted: Vec<FileChange>,
+    pub commits: Vec<CommitChange>,
+}
+
+/// The repository's top folder for a folder in it.
+pub fn toplevel(dir: &Path) -> Result<PathBuf, String> {
+    git(dir, &["rev-parse", "--show-toplevel"]).map(PathBuf::from)
+}
+
+/// A new worktree at `path` on a new `branch`, from the repository's
+/// current commit.
+pub fn add(repo: &Path, path: &Path, branch: &str) -> Result<Worktree, String> {
+    let base = git(repo, &["rev-parse", "HEAD"])?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let p = path.to_string_lossy();
+    git(repo, &["worktree", "add", "-b", branch, &p, &base])?;
+    Ok(Worktree {
+        path: path.to_path_buf(),
+        branch: branch.to_string(),
+        base,
+    })
+}
+
+/// The worktree and its branch gone (its changes with them).
+pub fn remove(repo: &Path, w: &Worktree) -> Result<(), String> {
+    let p = w.path.to_string_lossy();
+    let removed = git(repo, &["worktree", "remove", "--force", &p]);
+    // Gone already (deleted by hand): forget it.
+    let _ = git(repo, &["worktree", "prune"]);
+    git(repo, &["branch", "-D", &w.branch])?;
+    removed.map(|_| ())
+}
+
+/// `git diff --numstat`'s lines: added, removed, path (binary files count
+/// nothing).
+fn numstat(out: &str) -> Vec<(usize, usize, PathBuf)> {
+    out.lines()
+        .filter_map(|l| {
+            let mut f = l.splitn(3, '\t');
+            let a = f.next()?.parse().unwrap_or(0);
+            let r = f.next()?.parse().unwrap_or(0);
+            Some((a, r, PathBuf::from(f.next()?)))
+        })
+        .collect()
+}
+
+/// `--name-status` lines: the status letter and path.
+fn name_status(out: &str) -> Vec<(char, PathBuf)> {
+    out.lines()
+        .filter_map(|l| {
+            let (s, p) = l.split_once('\t')?;
+            Some((s.chars().next()?, PathBuf::from(p)))
+        })
+        .collect()
+}
+
+/// Files changed between `from` and `to` (a commit, or `None` for the
+/// working tree), with their counts.
+fn diff(dir: &Path, from: &str, to: Option<&str>) -> Result<Vec<FileChange>, String> {
+    let mut args = vec!["diff", "--no-renames", "--numstat", from];
+    args.extend(to);
+    let counts = numstat(&git(dir, &args)?);
+    args[2] = "--name-status";
+    let statuses = name_status(&git(dir, &args)?);
+    Ok(statuses
+        .into_iter()
+        .map(|(status, path)| {
+            let (added, removed) = counts
+                .iter()
+                .find(|c| c.2 == path)
+                .map_or((0, 0), |c| (c.0, c.1));
+            FileChange {
+                status,
+                path,
+                added,
+                removed,
+            }
+        })
+        .collect())
+}
+
+/// Untracked files (not ignored), each counted as all added.
+fn untracked(dir: &Path) -> Result<Vec<FileChange>, String> {
+    Ok(git(dir, &["ls-files", "--others", "--exclude-standard"])?
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(|l| {
+            let added = std::fs::read_to_string(dir.join(l)).map_or(0, |t| t.lines().count());
+            FileChange {
+                status: 'A',
+                path: PathBuf::from(l),
+                added,
+                removed: 0,
+            }
+        })
+        .collect())
+}
+
+/// What the worktree changed since `base`: what's not committed (against
+/// its last commit, new files included), and each commit since.
+pub fn changes(w: &Worktree) -> Result<Changes, String> {
+    let mut uncommitted = diff(&w.path, "HEAD", None)?;
+    uncommitted.extend(untracked(&w.path)?);
+    let range = format!("{}..HEAD", w.base);
+    let log = git(&w.path, &["log", "--format=%H%x09%s", &range])?;
+    let mut commits = Vec::new();
+    for line in log.lines() {
+        let Some((id, summary)) = line.split_once('\t') else {
+            continue;
+        };
+        let parent = format!("{id}^");
+        commits.push(CommitChange {
+            id: id.to_string(),
+            summary: summary.to_string(),
+            files: diff(&w.path, &parent, Some(id))?,
+        });
+    }
+    Ok(Changes {
+        uncommitted,
+        commits,
+    })
+}
+
+/// Every file the worktree changed since its base (committed or not, new
+/// files included): what Accept brings over.
+pub fn changed_since_base(w: &Worktree) -> Result<Vec<FileChange>, String> {
+    let mut all = diff(&w.path, &w.base, None)?;
+    all.extend(untracked(&w.path)?);
+    Ok(all)
+}
+
+/// A file's text at a commit (`None`: it wasn't there).
+pub fn show(dir: &Path, rev: &str, path: &Path) -> Option<String> {
+    let spec = format!("{rev}:{}", path.to_string_lossy());
+    git_raw(dir, &["show", &spec]).ok()
+}
+
+/// One file back as it was at the worktree's start (gone if it was new).
+pub fn rollback_file(w: &Worktree, path: &Path) -> Result<(), String> {
+    match show(&w.path, &w.base, path) {
+        Some(_) => {
+            let p = path.to_string_lossy();
+            git(&w.path, &["checkout", &w.base, "--", &p]).map(|_| ())
+        }
+        None => std::fs::remove_file(w.path.join(path)).map_err(|e| e.to_string()),
+    }
+}
+
+/// The whole worktree back to its start: commits since undone, changes and
+/// new files gone.
+pub fn rollback_all(w: &Worktree) -> Result<(), String> {
+    git(&w.path, &["reset", "--hard", &w.base])?;
+    git(&w.path, &["clean", "-fd"]).map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A repository with one commit, a worktree from it; changes in the
+    /// worktree (an edit, a new file, a commit) seen, rolled back, and the
+    /// worktree removed with its branch.
+    #[test]
+    fn a_worktree_keeps_and_reports_its_changes() {
+        let dir = std::env::temp_dir().join(format!("oxide-wt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let g = |args: &[&str]| git(&repo, args).unwrap();
+        g(&["init", "-q", "-b", "main"]);
+        g(&["config", "user.email", "t@example.com"]);
+        g(&["config", "user.name", "T"]);
+        std::fs::write(repo.join("a.txt"), "one\ntwo\n").unwrap();
+        g(&["add", "."]);
+        g(&["commit", "-qm", "first"]);
+        assert_eq!(toplevel(&repo).unwrap().file_name(), repo.file_name());
+
+        let w = add(&repo, &dir.join("wt/agent-1"), "agent/1").unwrap();
+        assert!(w.path.join("a.txt").is_file());
+        std::fs::write(w.path.join("a.txt"), "one\nTWO\nthree\n").unwrap();
+        std::fs::write(w.path.join("new.txt"), "x\ny\n").unwrap();
+        let c = changes(&w).unwrap();
+        assert_eq!(c.uncommitted.len(), 2);
+        let a = c
+            .uncommitted
+            .iter()
+            .find(|f| f.path == Path::new("a.txt"))
+            .unwrap();
+        assert_eq!((a.status, a.added, a.removed), ('M', 2, 1));
+        let n = c
+            .uncommitted
+            .iter()
+            .find(|f| f.path == Path::new("new.txt"))
+            .unwrap();
+        assert_eq!((n.status, n.added), ('A', 2));
+        // Your checkout untouched.
+        assert_eq!(
+            std::fs::read_to_string(repo.join("a.txt")).unwrap(),
+            "one\ntwo\n"
+        );
+
+        // Committed: listed as a commit, and still changed since the base.
+        git(&w.path, &["add", "a.txt"]).unwrap();
+        git(&w.path, &["commit", "-qm", "Edit a"]).unwrap();
+        let c = changes(&w).unwrap();
+        assert_eq!(c.commits.len(), 1);
+        assert_eq!(c.commits[0].summary, "Edit a");
+        assert_eq!(c.commits[0].files[0].path, Path::new("a.txt"));
+        assert_eq!(c.uncommitted.len(), 1, "the new file only");
+        assert_eq!(changed_since_base(&w).unwrap().len(), 2);
+        assert_eq!(
+            show(&w.path, &w.base, Path::new("a.txt")).as_deref(),
+            Some("one\ntwo\n")
+        );
+
+        rollback_file(&w, Path::new("new.txt")).unwrap();
+        assert!(!w.path.join("new.txt").exists());
+        rollback_all(&w).unwrap();
+        assert_eq!(changed_since_base(&w).unwrap(), []);
+
+        remove(&repo, &w).unwrap();
+        assert!(!w.path.exists());
+        assert!(!g(&["branch"]).contains("agent/1"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -65,6 +65,13 @@ impl LanguageProfile for RustProfile {
         Contributions {
             // Cargo's build output.
             excluded_dirs: vec!["target"],
+            // Agents' worktrees build into the project's own target folder
+            // (D-267): no build from scratch per worktree. Cargo locks it,
+            // so builds in two at once take turns.
+            agent_env: vec![(
+                "CARGO_TARGET_DIR".to_string(),
+                root.join("target").display().to_string(),
+            )],
             // Clippy after every save, autosaves included (D-125, Chris's
             // choice); results are pushed per file.
             server_settings: Vec::new(),

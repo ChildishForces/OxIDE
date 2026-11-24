@@ -32,6 +32,23 @@ pub fn git(root: &Path, args: &[&str]) -> Result<String, String> {
     }
 }
 
+/// `git args…`' standard output exactly as written (a file's text, its
+/// last newline kept), or its error output.
+pub(crate) fn git_raw(root: &Path, args: &[&str]) -> Result<String, String> {
+    let out = Command::new(git_path())
+        .args(["-c", "color.ui=false", "--no-pager"])
+        .args(args)
+        .current_dir(root)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .output()
+        .map_err(|e| format!("can't run git: {e}"))?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
 fn rel(root: &Path, p: &Path) -> String {
     p.strip_prefix(root)
         .unwrap_or(p)

@@ -476,6 +476,13 @@ type DeleteConfirm = (WidgetId, Rc<std::cell::Cell<Option<usize>>>, Vec<PathBuf>
 /// Delete's confirmation for an agent session (D-261): its dialog, the
 /// button chosen, the session's id.
 type SessionDelete = (WidgetId, Rc<std::cell::Cell<Option<usize>>>, String);
+/// Accept's confirmation (D-267).
+type AcceptConfirm = (
+    WidgetId,
+    Rc<std::cell::Cell<Option<usize>>>,
+    Vec<(PathBuf, Option<String>)>,
+    Vec<PathBuf>,
+);
 /// Rollback's confirmation (D-264).
 type RollbackConfirm = (
     WidgetId,
@@ -710,6 +717,9 @@ pub struct Workbench {
     /// Rollback's confirmation for a chat's changes (D-264): its dialog,
     /// the button chosen, the chat, the file (`None`: all).
     rollback_confirm: Option<RollbackConfirm>,
+    /// Accept's confirmation for a worktree's changes (D-267): its dialog,
+    /// the button chosen, the files (new text or deleted), those left out.
+    accept_confirm: Option<AcceptConfirm>,
     /// The project tree's cut or copied files (D-248, D-251), and whether
     /// they're cut.
     file_clipboard: Option<(Vec<PathBuf>, bool)>,
@@ -771,6 +781,8 @@ pub struct Workbench {
     build: build::Build,
     /// Coding agents (ADR 0014, D-260).
     agents: agents::Agents,
+    /// Profiles' environment for the agents (D-267).
+    agent_env: Vec<(String, String)>,
     debug_adapters: Vec<language::DebugAdapter>,
     /// Run configurations (ADR 0010, D-170): the list, the title bar's run
     /// widget and its clicks, and the popups (its dropdown, a ▶'s menu,
@@ -1470,6 +1482,7 @@ impl Workbench {
             delete_confirm: None,
             session_delete: None,
             rollback_confirm: None,
+            accept_confirm: None,
             file_clipboard: None,
             file_move: None,
             terminal,
@@ -1496,6 +1509,7 @@ impl Workbench {
             debug,
             build,
             agents,
+            agent_env: Vec::new(),
             debug_adapters: Vec::new(),
             run_configs: run_configs::RunConfigs::default(),
             run_widget,
@@ -2298,6 +2312,20 @@ impl Workbench {
             && let Some(what) = self.file_prompt_for.take()
         {
             self.run_file_prompt(tree, what, name.trim());
+        }
+        if let Some((dialog, choice, files, skipped)) = self.accept_confirm.take() {
+            match choice.get() {
+                Some(c) => {
+                    tree.close_overlay(dialog);
+                    if c == 0 {
+                        self.accept_files(tree, &files, &skipped);
+                    }
+                }
+                None if tree.is_overlay(dialog) => {
+                    self.accept_confirm = Some((dialog, choice, files, skipped))
+                }
+                None => {}
+            }
         }
         if let Some((dialog, choice, chat, path)) = self.rollback_confirm.take() {
             match choice.get() {
@@ -5041,6 +5069,11 @@ impl Workbench {
     /// The coding agents contributed (ADR 0014), and a custom one (D-261):
     /// Settings ▸ Tools ▸ AI Agents turns each on or off and gives the
     /// custom one's name and command.
+    /// Environment for coding agents' processes, from profiles (D-267).
+    pub fn set_agent_env(&mut self, env: Vec<(String, String)>) {
+        self.agent_env = env;
+    }
+
     pub fn set_agents(&mut self, mut list: Vec<agents::AgentContribution>) {
         let store = self
             .persist
@@ -5086,6 +5119,7 @@ impl Workbench {
         self.settings.declare(defs);
         let panel = std::mem::take(&mut self.agents);
         self.agents = panel.with_agents(list, store);
+        self.agents.set_env(self.agent_env.clone());
         self.apply_agent_settings();
     }
 
@@ -5283,6 +5317,30 @@ impl Workbench {
                 ];
                 self.show_ctx_menu(tree, entries, acts, *at);
             }
+            agents::Effect::ReviewText { path, before } => {
+                self.open_diff(tree, path, before.clone(), "At the session's start");
+            }
+            agents::Effect::Accept { files, skipped } => {
+                let mut what = match files.len() {
+                    1 => "Copy the agent's changes to 1 file into your checkout?".to_string(),
+                    n => format!("Copy the agent's changes to {n} files into your checkout?"),
+                };
+                if !skipped.is_empty() {
+                    what.push_str(&format!(
+                        " {} you've changed since will be left as they are.",
+                        skipped.len()
+                    ));
+                }
+                let (dialog, choice) = oxide_ui::kit::widgets::Dialog::show(
+                    tree,
+                    "Accept Changes",
+                    &[what.as_str(), "Local History keeps what they are now."],
+                    &["Accept", "Cancel"],
+                    0,
+                    1,
+                );
+                self.accept_confirm = Some((dialog, choice, files.clone(), skipped.clone()));
+            }
             agents::Effect::CopyText(t) => {
                 #[cfg(not(test))]
                 oxide_ui::clipboard::set(t);
@@ -5377,6 +5435,42 @@ impl Workbench {
             }
             agents::Effect::Notice(n) => self.notice = Some(n.clone()),
         }
+    }
+
+    /// A worktree's changes written into your checkout (D-267), as an
+    /// agent's writes are: Local History keeps each file's text, open
+    /// editors take the new; deleted files go to the Trash.
+    fn accept_files(
+        &mut self,
+        tree: &mut WidgetTree,
+        files: &[(PathBuf, Option<String>)],
+        skipped: &[PathBuf],
+    ) {
+        let mut done = 0;
+        for (path, text) in files {
+            match text {
+                Some(t) => match self.agent_write(tree, path, t) {
+                    Ok(_) => done += 1,
+                    Err(e) => self.notice = Some(format!("Can't write {}: {e}", file_name(path))),
+                },
+                None => {
+                    self.delete_path(tree, path);
+                    done += 1;
+                }
+            }
+        }
+        let mut msg = match done {
+            1 => "Accepted 1 file into your checkout".to_string(),
+            n => format!("Accepted {n} files into your checkout"),
+        };
+        if !skipped.is_empty() {
+            let names: Vec<String> = skipped.iter().map(|p| file_name(p)).collect();
+            msg.push_str(&format!(
+                "; left out what you changed: {}",
+                names.join(", ")
+            ));
+        }
+        self.notice = Some(msg);
     }
 
     /// A diff of what the file was before the agent's edits against now.

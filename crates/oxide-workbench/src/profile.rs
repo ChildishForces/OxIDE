@@ -74,6 +74,9 @@ pub struct Contributions {
     /// (D-160).
     pub settings: Vec<crate::settings::SettingDef>,
     pub server_config: Vec<crate::language::ServerConfig>,
+    /// Environment variables for coding agents working on the project
+    /// (D-267): e.g. one build folder shared with their worktrees.
+    pub agent_env: Vec<(String, String)>,
 }
 
 /// A command to run: a run configuration (D-142).
@@ -239,6 +242,7 @@ pub fn activate(
         all.server_settings.extend(c.server_settings);
         all.settings.extend(c.settings);
         all.server_config.extend(c.server_config);
+        all.agent_env.extend(c.agent_env);
     }
     (ids, all)
 }

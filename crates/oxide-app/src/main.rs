@@ -178,6 +178,7 @@ fn main() {
     wb.persist = snapshot.is_none() || std::env::var_os("OXIDE_STATE_DIR").is_some();
     // Coding agents (ADR 0014), after `persist`: their sessions are
     // remembered state.
+    wb.set_agent_env(std::mem::take(&mut contributions.agent_env));
     wb.set_agents(vec![
         oxide_agent_claude::agent(),
         oxide_agent_codex::agent(),

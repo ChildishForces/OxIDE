@@ -3195,6 +3195,39 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - fmt, clippy, all tests.
 - **Not done:** the stripes' dimming (D-249) still lowers alpha by hand; it could use a group, but needs none (its parts don't overlap). Reduced-motion (the OS setting) isn't read: fades always play.
 
+### D-267 · Agent sessions in worktrees of their own (user)
+- **What (Chris: "that sounds like a good feature to pull in", on my explanation and recommendation):** OpenIDEA's worktree tasks. A session works in the project folder (Local, the default) or, chosen per session, in a git worktree of its own. An agent there can't touch your working copy, and several can work at once; its work comes over when you accept it.
+- **Choosing:** the picker above a new session's prompt, Local or New Worktree (Air's "Local" picker, left out in D-262). It's shown in a git repository only, and only until the first message.
+  - New Worktree makes `git worktree add -b oxide/agent-<time>` from your current commit, in the project's state folder (never the project), off the UI thread ("Creating worktree…").
+  - The session then starts there (ACP's `cwd`), in the project's place in the repository when the project is a subfolder of it.
+  - The header shows the worktree's branch.
+  - Back to Local removes the worktree.
+  - Sessions remember their worktree (`agents.json`) and load there again.
+- **Builds:** profiles contribute the agents' environment (`Contributions::agent_env`). The Rust profile sets `CARGO_TARGET_DIR` to the project's `target`, so a worktree doesn't build from scratch; Cargo locks it, so builds in two worktrees at once take turns. The platform names no tool, as the boundary test requires.
+- **The Changes sidebar, from git** (`oxide_git::worktree`), as OpenIDEA's grouped view:
+  - "Uncommitted" (against the worktree's last commit, new files included) and "Committed" (each commit since the start with its files); files coloured by status, +a −r per file, group and commit; "oxide/agent-… vs 60ee4d0 +a −r".
+  - It's read off the UI thread whenever the log moves on, so it catches what the agent did by shell commands too, unlike Local sessions' sidebar.
+  - Double-click: the file against the worktree's start. Rollback (confirmed): the file back to the start, or deleted if it was new. Rollback All: `reset --hard` to the start and `clean`.
+  - **Accept** (✓, confirmed): every file changed since the start is copied into your checkout through Local History (open editors take the new text; deleted files go to the Trash). Files you changed in your checkout since the worktree started are left as they are and named afterwards.
+  - Review, Rollback and Accept run git on the UI thread: they're actions you take, and quick in practice; the refresh, which runs often, doesn't.
+- **Cleanup:** deleting the session removes its worktree and branch (unless another remembered session, a fork, works in it). A worktree made for a tab closed before it was ready goes too.
+- **Found on the way:** the session's record kept the id of the session first started in the project (before New Worktree was chosen), so reopening it failed ("Resource not found"). Switching places now forgets that id. The test checks the record is the worktree session's. A record made before the fix (in the temporary state used for checking) stays unloadable.
+- **Verified live** (Claude Code, a temporary copy of `axum-service`):
+  - New Worktree made `oxide/agent-…` in the state folder, the header showed it, and Claude wrote `notes/wt.md` there by a shell command;
+  - the sidebar listed it under "Uncommitted 1 file +1 −0", and your checkout's `notes/` was untouched;
+  - after reopening, Accept copied it into the checkout ("made in a worktree");
+  - a new worktree session reopened with its history and branch.
+- **Tests:**
+  - `oxide_git::worktree` against a real repository: add, uncommitted and committed changes, counts, `show` keeping the last newline, rollback of a file and of all, removal with the branch;
+  - the agents end to end with a stand-in agent in a real repository: the worktree made in the state folder, the session's `cwd` there, the record's id the worktree session's, git's changes in the sidebar, Accept bringing two files and leaving the one you changed, deleting the session removing worktree and branch.
+  - fmt, clippy, all tests, the three verifiers.
+- **Not done:**
+  - Claude Code's own worktrees (the adapter marks them `agentWorktree`) aren't read.
+  - Last Turn isn't offered for worktrees.
+  - The grouping can't be switched off.
+  - Files opened from a worktree have no language server (rust-analyzer serves your checkout).
+  - Stale worktrees from sessions forgotten some other way aren't swept.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

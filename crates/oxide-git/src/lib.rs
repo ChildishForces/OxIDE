@@ -15,6 +15,7 @@ pub mod cli;
 pub mod diff;
 pub mod forge;
 pub mod graph;
+pub mod worktree;
 
 use std::path::{Path, PathBuf};
 

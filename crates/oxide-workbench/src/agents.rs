@@ -249,6 +249,58 @@ pub struct Record {
     /// Seconds since the epoch.
     pub created: u64,
     pub updated: u64,
+    /// The worktree it runs in, if not the project folder (D-267).
+    pub worktree: Option<SessionWorktree>,
+}
+
+/// A session's own checkout (D-267): the git worktree, the folder the
+/// agent works in there (the project's place in the repository), and the
+/// repository it's from (your checkout).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionWorktree {
+    pub tree: oxide_git::worktree::Worktree,
+    pub cwd: PathBuf,
+    pub repo: PathBuf,
+}
+
+/// A worktree for a session of the project at `root`, made in `dir` on a
+/// branch of its own (`oxide/agent-<time>`).
+fn make_worktree(root: &Path, dir: &Path) -> Result<SessionWorktree, String> {
+    // git names the repository canonically (`/private/var/…` for
+    // `/var/…`): the project's place in it from the canonical path, and the
+    // repository's folder in the project's own spelling, so paths match
+    // the editors'.
+    let top = oxide_git::worktree::toplevel(root)?;
+    let canon = root.canonicalize().map_err(|e| e.to_string())?;
+    let rel = canon
+        .strip_prefix(&top)
+        .unwrap_or(Path::new(""))
+        .to_path_buf();
+    let repo = root
+        .ancestors()
+        .nth(rel.components().count())
+        .unwrap_or(root)
+        .to_path_buf();
+    let name = format!("agent-{}", now());
+    let tree = oxide_git::worktree::add(&repo, &dir.join(&name), &format!("oxide/{name}"))?;
+    let cwd = if rel.as_os_str().is_empty() {
+        tree.path.clone()
+    } else {
+        tree.path.join(rel)
+    };
+    Ok(SessionWorktree { tree, cwd, repo })
+}
+
+/// Work done off the UI thread for chats (by their tab's container).
+enum Job {
+    Worktree {
+        chat: WidgetId,
+        made: Result<SessionWorktree, String>,
+    },
+    Changes {
+        chat: WidgetId,
+        changes: Result<oxide_git::worktree::Changes, String>,
+    },
 }
 
 fn now() -> u64 {
@@ -265,10 +317,17 @@ pub fn records_to_json(records: &[Record]) -> Value {
             .iter()
             .filter(|r| !r.id.is_empty())
             .map(|r| {
-                json!({
+                let mut v = json!({
                     "id": r.id, "agent": r.agent, "title": r.title,
                     "created": r.created, "updated": r.updated,
-                })
+                });
+                if let Some(w) = &r.worktree {
+                    v["worktree"] = json!({
+                        "path": w.tree.path, "branch": w.tree.branch, "base": w.tree.base,
+                        "cwd": w.cwd, "repo": w.repo,
+                    });
+                }
+                v
             })
             .collect(),
     )
@@ -284,6 +343,17 @@ pub fn records_from_json(v: &Value) -> Vec<Record> {
                     title: r["title"].as_str().unwrap_or("").to_string(),
                     created: r["created"].as_u64().unwrap_or(0),
                     updated: r["updated"].as_u64().unwrap_or(0),
+                    worktree: r.get("worktree").and_then(|w| {
+                        Some(SessionWorktree {
+                            tree: oxide_git::worktree::Worktree {
+                                path: PathBuf::from(w["path"].as_str()?),
+                                branch: w["branch"].as_str()?.to_string(),
+                                base: w["base"].as_str()?.to_string(),
+                            },
+                            cwd: PathBuf::from(w["cwd"].as_str()?),
+                            repo: PathBuf::from(w["repo"].as_str()?),
+                        })
+                    }),
                 })
             })
             .collect()
@@ -392,6 +462,16 @@ pub enum Effect {
     ContextMenu { chat: usize, at: (f32, f32) },
     /// Text for the clipboard (a message copied).
     CopyText(String),
+    /// A diff of a file against what it was (a worktree's at its start,
+    /// D-267).
+    ReviewText { path: PathBuf, before: String },
+    /// A worktree's changes into your checkout (D-267), once confirmed:
+    /// each file with its new text (`None`: deleted), and what's left out
+    /// because you changed it since.
+    Accept {
+        files: Vec<(PathBuf, Option<String>)>,
+        skipped: Vec<PathBuf>,
+    },
     /// A session's menu in the Agents window (D-261): its id and title.
     SessionMenu {
         id: String,
@@ -506,6 +586,10 @@ enum ChatClick {
     JumpToLatest,
     /// Text sent as a prompt (a menu's `/compact`), queued if need be.
     SendText(String),
+    /// Where the session works: the project (0) or a new worktree (1).
+    Place(usize),
+    /// A worktree's changes into your checkout.
+    Accept,
 }
 
 /// An open session.
@@ -582,6 +666,16 @@ struct Chat {
     status: WidgetId,
     /// Its log (D-264).
     log: Log,
+    /// Its worktree, if it runs in one (D-267); being made; the picker.
+    worktree: Option<SessionWorktree>,
+    preparing: bool,
+    place: WidgetId,
+    /// The worktree's changes from git, the log's version they were asked
+    /// at, whether an ask is under way, and the sidebar's rows' files.
+    git: Option<oxide_git::worktree::Changes>,
+    git_asked: u64,
+    git_busy: bool,
+    git_rows: Vec<Option<PathBuf>>,
     modes: Option<Modes>,
     config: Vec<ConfigOption>,
     clicks: Rc<RefCell<Vec<ChatClick>>>,
@@ -646,6 +740,10 @@ pub struct Agents {
     title_sender: Option<std::sync::mpsc::Sender<TitleAnswer>>,
     /// Wakes the UI thread (from `poll`), for answers from other threads.
     wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+    /// Environment for the agents' processes, from profiles (D-267).
+    env: Vec<(String, String)>,
+    /// Chats' work done off the UI thread (worktrees, their changes).
+    jobs: Option<(std::sync::mpsc::Sender<Job>, std::sync::mpsc::Receiver<Job>)>,
     /// New Session's button in the panel (its icon follows the default
     /// agent's).
     new_button: Rc<RefCell<Option<WidgetId>>>,
@@ -710,6 +808,112 @@ impl Agents {
         if let Some(a) = self.default_agent() {
             self.panel_clicks.borrow_mut().push(PanelClick::New(a));
         }
+    }
+
+    /// Environment variables for the agents' processes (profiles', D-267),
+    /// from their next start.
+    pub fn set_env(&mut self, env: Vec<(String, String)>) {
+        self.env = env;
+    }
+
+    /// The folder chat `i`'s agent works in: its worktree's, or the
+    /// project.
+    fn cwd_of(&self, i: usize) -> PathBuf {
+        self.chats[i]
+            .worktree
+            .as_ref()
+            .map_or_else(|| self.root.clone(), |w| w.cwd.clone())
+    }
+
+    /// Where sessions' worktrees go: the project's state folder, never the
+    /// project (else a temporary folder).
+    fn worktrees_dir(&self) -> PathBuf {
+        self.store.as_ref().and_then(|s| s.parent()).map_or_else(
+            || std::env::temp_dir().join("oxide-worktrees"),
+            |d| d.join("worktrees"),
+        )
+    }
+
+    /// Work for a chat off the UI thread; its result comes back in `poll`.
+    fn spawn_job(&mut self, f: impl FnOnce() -> Job + Send + 'static) {
+        let tx = self
+            .jobs
+            .get_or_insert_with(std::sync::mpsc::channel)
+            .0
+            .clone();
+        let wake = self.wake.clone();
+        std::thread::spawn(move || {
+            if tx.send(f()).is_ok()
+                && let Some(w) = wake
+            {
+                w();
+            }
+        });
+    }
+
+    /// A worktree removed, with its branch, unless another remembered
+    /// session works in it.
+    fn drop_worktree(&mut self, w: SessionWorktree) {
+        let shared = self.records.iter().any(|r| {
+            r.worktree
+                .as_ref()
+                .is_some_and(|x| x.tree.path == w.tree.path)
+        }) || self.chats.iter().any(|c| {
+            c.worktree
+                .as_ref()
+                .is_some_and(|x| x.tree.path == w.tree.path)
+        });
+        if !shared {
+            std::thread::spawn(move || {
+                let _ = oxide_git::worktree::remove(&w.repo, &w.tree);
+            });
+        }
+    }
+
+    /// A job's result for its chat.
+    fn job_done(&mut self, tree: &mut WidgetTree, job: Job) -> Vec<Effect> {
+        let id = match &job {
+            Job::Worktree { chat, .. } | Job::Changes { chat, .. } => *chat,
+        };
+        let Some(i) = self.chats.iter().position(|c| c.container == id) else {
+            // Its tab closed meanwhile: a worktree made for it goes.
+            if let Job::Worktree { made: Ok(w), .. } = job {
+                self.drop_worktree(w);
+            }
+            return Vec::new();
+        };
+        let c = &mut self.chats[i];
+        match job {
+            Job::Worktree { made, .. } => {
+                c.preparing = false;
+                match made {
+                    Ok(w) => {
+                        c.record.worktree = Some(w.clone());
+                        c.worktree = Some(w);
+                        // A session there instead of the project's (whose
+                        // id is forgotten: it's not this one's).
+                        c.record.id.clear();
+                        c.session = None;
+                        c.opening = None;
+                        c.loading = false;
+                        c.git_asked = u64::MAX;
+                        c.shown_branch = None;
+                    }
+                    Err(e) => {
+                        if let Some(p) = tree.get_mut::<PopUpButton>(c.place) {
+                            p.set_selected(0);
+                        }
+                        return vec![Effect::Notice(format!("Can't make a worktree: {e}"))];
+                    }
+                }
+            }
+            Job::Changes { changes, .. } => {
+                c.git_busy = false;
+                c.git = changes.ok();
+                c.shown_pane = 0;
+            }
+        }
+        Vec::new()
     }
 
     /// The project's Git branch, for the chats' headers.
@@ -904,6 +1108,16 @@ impl Agents {
         let r = self.records.remove(k);
         self.save();
         self.panel_dirty = true;
+        // Its worktree and branch go with it (D-267).
+        let open_here: Vec<usize> = (0..self.chats.len())
+            .filter(|&i| self.chats[i].record.id == id)
+            .collect();
+        for i in open_here {
+            self.chats[i].worktree = None;
+        }
+        if let Some(w) = r.worktree.clone() {
+            self.drop_worktree(w);
+        }
         let agent = self.agents.iter().position(|a| a.id == r.agent);
         if let Some(rt) = agent.and_then(|a| self.runtimes[a].as_ref())
             && rt.ready
@@ -1073,6 +1287,7 @@ impl Agents {
             title: "New Session".into(),
             created: now(),
             updated: now(),
+            worktree: None,
         };
         let i = self.open_chat(tree, agent, record, false);
         vec![self.show_effect(i)]
@@ -1105,6 +1320,7 @@ impl Agents {
         load: bool,
     ) -> usize {
         let clicks: Rc<RefCell<Vec<ChatClick>>> = Rc::default();
+        let worktree = record.worktree.clone();
         let project = self.root.file_name().map_or_else(
             || self.root.display().to_string(),
             |n| n.to_string_lossy().into_owned(),
@@ -1161,6 +1377,13 @@ impl Agents {
             model: w.model,
             status: w.status,
             log: Log::default(),
+            worktree,
+            preparing: false,
+            place: w.place,
+            git: None,
+            git_asked: u64::MAX,
+            git_busy: false,
+            git_rows: Vec::new(),
             modes: None,
             config: Vec::new(),
             clicks,
@@ -1194,6 +1417,15 @@ impl Agents {
             for (url, t) in rx.try_iter() {
                 self.titles.insert(url, t);
             }
+        }
+        // Work done off the UI thread (D-267).
+        let done: Vec<Job> = self
+            .jobs
+            .as_ref()
+            .map(|(_, rx)| rx.try_iter().collect())
+            .unwrap_or_default();
+        for job in done {
+            out.extend(self.job_done(tree, job));
         }
         // Chats whose tab was closed.
         self.chats.retain(|c| tree.contains(c.container));
@@ -1249,8 +1481,10 @@ impl Agents {
                     && let Ok(cmd) = &self.agents[i].command
                 {
                     let w = wake.clone();
+                    let mut cmd = cmd.clone();
+                    cmd.env.extend(self.env.iter().cloned());
                     self.runtimes[i] = Some(
-                        match AcpClient::spawn(cmd, &self.root, CLIENT, move || w()) {
+                        match AcpClient::spawn(&cmd, &self.root, CLIENT, move || w()) {
                             Ok(client) => Runtime {
                                 client,
                                 ready: false,
@@ -1288,16 +1522,18 @@ impl Agents {
         // Sessions to open on a ready agent.
         for i in 0..self.chats.len() {
             let a = self.chats[i].agent;
+            let cwd = self.cwd_of(i);
             let Some(rt) = self.runtimes[a].as_ref().filter(|r| r.ready) else {
                 continue;
             };
             let c = &mut self.chats[i];
-            if c.session.is_none() && c.opening.is_none() {
+            // In its worktree once it's made (D-267).
+            if c.session.is_none() && c.opening.is_none() && !c.preparing {
                 c.opening = Some(if c.loading && rt.load_session && !c.record.id.is_empty() {
-                    rt.client.load_session(&c.record.id, &self.root)
+                    rt.client.load_session(&c.record.id, &cwd)
                 } else {
                     c.loading = false;
-                    rt.client.new_session(&self.root)
+                    rt.client.new_session(&cwd)
                 });
             }
         }
@@ -1610,7 +1846,13 @@ impl Agents {
 
     /// Whether the agent may touch `path`: inside the project.
     fn inside(&self, path: &Path) -> bool {
-        path.is_absolute() && path.starts_with(&self.root)
+        path.is_absolute()
+            && (path.starts_with(&self.root)
+                || self
+                    .chats
+                    .iter()
+                    .filter_map(|c| c.worktree.as_ref())
+                    .any(|w| path.starts_with(&w.tree.path)))
     }
 
     /// A session's update into its transcript.
@@ -1718,6 +1960,76 @@ impl Agents {
         }
     }
 
+    /// Where a new chat's session works (D-267): the project, or a new
+    /// worktree made off the UI thread. Only before its first message.
+    fn choose_place(&mut self, i: usize, k: usize) -> Vec<Effect> {
+        let dir = self.worktrees_dir();
+        let c = &mut self.chats[i];
+        if !c.log.is_empty() || c.preparing {
+            return Vec::new();
+        }
+        match (k, c.worktree.is_some()) {
+            (1, false) => {
+                c.preparing = true;
+                let (root, chat) = (self.root.clone(), c.container);
+                self.spawn_job(move || Job::Worktree {
+                    chat,
+                    made: make_worktree(&root, &dir),
+                });
+            }
+            (0, true) => {
+                let w = c.worktree.take();
+                c.record.worktree = None;
+                c.record.id.clear();
+                c.session = None;
+                c.opening = None;
+                c.loading = false;
+                c.git = None;
+                c.shown_branch = None;
+                if let Some(w) = w {
+                    self.drop_worktree(w);
+                }
+            }
+            _ => {}
+        }
+        Vec::new()
+    }
+
+    /// A worktree's changes for your checkout (D-267): every file it
+    /// changed since it started, with its text now (`None`: deleted),
+    /// except files you changed in your checkout since then.
+    fn accept(&mut self, i: usize) -> Vec<Effect> {
+        let Some(w) = self.chats[i].worktree.clone() else {
+            return Vec::new();
+        };
+        let changed = match oxide_git::worktree::changed_since_base(&w.tree) {
+            Ok(c) => c,
+            Err(e) => return vec![Effect::Notice(format!("Can't read the worktree: {e}"))],
+        };
+        let (mut files, mut skipped) = (Vec::new(), Vec::new());
+        for f in changed {
+            let mine = w.repo.join(&f.path);
+            let base = oxide_git::worktree::show(&w.repo, &w.tree.base, &f.path);
+            let now = std::fs::read_to_string(&mine).ok();
+            let theirs = std::fs::read_to_string(w.tree.path.join(&f.path)).ok();
+            if now == theirs {
+                continue;
+            }
+            // Yours changed since the worktree started: left as it is.
+            if now != base {
+                skipped.push(mine);
+                continue;
+            }
+            files.push((mine, theirs));
+        }
+        if files.is_empty() && skipped.is_empty() {
+            return vec![Effect::Notice(
+                "Nothing to accept: your checkout has it all".into(),
+            )];
+        }
+        vec![Effect::Accept { files, skipped }]
+    }
+
     /// A prompt sent now if the session's free, else queued.
     fn submit(&mut self, i: usize, text: String, att: Vec<Attachment>) {
         let c = &mut self.chats[i];
@@ -1755,13 +2067,16 @@ impl Agents {
                 self.agents[a].name
             ))];
         }
-        let request = rt.client.fork_session(&session, &self.root);
+        let cwd = self.cwd_of(i);
+        let request = rt.client.fork_session(&session, &cwd);
         let record = Record {
             id: String::new(),
             agent: self.agents[a].id.to_string(),
             title: format!("Fork of {}", self.chats[i].record.title),
             created: now(),
             updated: now(),
+            // In the same checkout as the session it's from.
+            worktree: self.chats[i].worktree.clone(),
         };
         let k = self.open_chat(tree, a, record, false);
         let entries = self.chats[i].log.entries.clone();
@@ -1894,8 +2209,14 @@ impl Agents {
                         items,
                     });
                 }
+                ChatClick::Place(k) => out.extend(self.choose_place(i, k)),
+                ChatClick::Accept => out.extend(self.accept(i)),
                 ChatClick::RollbackAll => {
-                    let n = self.chats[i].changes.len();
+                    let c = &self.chats[i];
+                    let n = match (&c.worktree, &c.git) {
+                        (Some(_), Some(g)) => g.uncommitted.len() + g.commits.len(),
+                        _ => c.changes.len(),
+                    };
                     if n > 0 {
                         out.push(Effect::ConfirmRollback {
                             chat: i,
@@ -1915,6 +2236,18 @@ impl Agents {
                     c.last_turn = last;
                     c.shown_pane = 0;
                 }
+                // A worktree's file: against its start (D-267).
+                ChatClick::ReviewFile(k) if self.chats[i].worktree.is_some() => {
+                    let c = &self.chats[i];
+                    if let (Some(w), Some(Some(rel))) = (&c.worktree, c.git_rows.get(k)) {
+                        let before = oxide_git::worktree::show(&w.tree.path, &w.tree.base, rel)
+                            .unwrap_or_default();
+                        out.push(Effect::ReviewText {
+                            path: w.tree.path.join(rel),
+                            before,
+                        });
+                    }
+                }
                 ChatClick::ReviewFile(k) => {
                     let c = &self.chats[i];
                     if let Some((path, steps)) =
@@ -1929,12 +2262,31 @@ impl Agents {
                         .get_mut_quiet::<TreeView>(c.pane.list)
                         .map(|v| v.selected_node())
                         .filter(|&n| n > 0);
-                    if let Some(n) = node
+                    if let (Some(n), Some(w)) = (node, &c.worktree) {
+                        if let Some(Some(rel)) = c.git_rows.get(n as usize - 1) {
+                            out.push(Effect::ChangeMenu {
+                                chat: i,
+                                path: w.tree.path.join(rel),
+                                at,
+                            });
+                        }
+                    } else if let Some(n) = node
                         && let Some((path, _)) = panes::listed(&c.changes, c.last_turn)
                             .into_iter()
                             .nth(n as usize - 1)
                     {
                         out.push(Effect::ChangeMenu { chat: i, path, at });
+                    }
+                }
+                ChatClick::ReviewPath(path) if self.chats[i].worktree.is_some() => {
+                    let w = self.chats[i].worktree.clone().unwrap();
+                    if let Ok(rel) = path.strip_prefix(&w.tree.path) {
+                        let before = oxide_git::worktree::show(&w.tree.path, &w.tree.base, rel)
+                            .unwrap_or_default();
+                        out.push(Effect::ReviewText {
+                            path: path.clone(),
+                            before,
+                        });
                     }
                 }
                 ChatClick::ReviewPath(path) => {
@@ -1944,6 +2296,17 @@ impl Agents {
                             steps: ch.steps.clone(),
                         });
                     }
+                }
+                // A worktree's file back as it started (D-267).
+                ChatClick::UndoFile(path) if self.chats[i].worktree.is_some() => {
+                    let c = &mut self.chats[i];
+                    let w = c.worktree.clone().unwrap();
+                    if let Ok(rel) = path.strip_prefix(&w.tree.path)
+                        && let Err(e) = oxide_git::worktree::rollback_file(&w.tree, rel)
+                    {
+                        out.push(Effect::Notice(format!("Can't roll back: {e}")));
+                    }
+                    c.git_asked = u64::MAX;
                 }
                 ChatClick::UndoFile(path) => {
                     let c = &mut self.chats[i];
@@ -2021,6 +2384,16 @@ impl Agents {
                         chat: i,
                         at: (f.x + f.w - 180.0, f.y + f.h + 2.0),
                     });
+                }
+                ChatClick::UndoAll if self.chats[i].worktree.is_some() => {
+                    let c = &mut self.chats[i];
+                    let w = c.worktree.clone().unwrap();
+                    if let Err(e) = oxide_git::worktree::rollback_all(&w.tree) {
+                        out.push(Effect::Notice(format!("Can't roll back: {e}")));
+                    }
+                    c.changes.clear();
+                    c.changes_text = changes_text(&c.changes);
+                    c.git_asked = u64::MAX;
                 }
                 ChatClick::UndoAll => {
                     let c = &mut self.chats[i];
@@ -2175,7 +2548,9 @@ impl Agents {
             tree.set_needs_layout();
         }
         let working = c.turn.is_some();
-        let status = if c.opening.is_some()
+        let status = if c.preparing {
+            "Creating worktree…"
+        } else if c.opening.is_some()
             || (c.session.is_none()
                 && !c
                     .log
@@ -2239,9 +2614,28 @@ impl Agents {
             tree.invalidate(f);
             c.shown_layout = Some((empty, focused));
         }
-        if c.shown_branch != self.branch {
-            c.shown_branch = self.branch.clone();
-            let b = self.branch.clone().unwrap_or_default();
+        let branch = c
+            .worktree
+            .as_ref()
+            .map(|w| Some(w.tree.branch.clone()))
+            .unwrap_or_else(|| self.branch.clone());
+        // Where a new session works: Local or New Worktree (in a
+        // repository; D-267), Air's picker above the prompt.
+        let place = usize::from(c.worktree.is_some() || c.preparing);
+        if let Some(p) = tree.get_mut_quiet::<PopUpButton>(c.place)
+            && p.selected() != place
+        {
+            tree.get_mut::<PopUpButton>(c.place)
+                .unwrap()
+                .set_selected(place);
+        }
+        if tree.is_hidden(c.place) != self.branch.is_none() {
+            tree.set_hidden(c.place, self.branch.is_none());
+            tree.set_needs_layout();
+        }
+        if c.shown_branch != branch {
+            c.shown_branch = branch.clone();
+            let b = branch.unwrap_or_default();
             if let Some(l) = tree.get_mut::<Label>(c.branch_label) {
                 l.set_text(b.clone());
             }
@@ -2461,6 +2855,36 @@ impl Agents {
             self.show_earlier(tree, i);
         }
         let c = &mut self.chats[i];
+        // A worktree's sidebar is git's (D-267): asked again off the UI
+        // thread whenever the log moved on.
+        if let Some(w) = c.worktree.clone() {
+            if !c.git_busy && c.git_asked != c.log.version {
+                c.git_asked = c.log.version;
+                c.git_busy = true;
+                let (chat, tree_of) = (c.container, w.tree.clone());
+                self.spawn_job(move || Job::Changes {
+                    chat,
+                    changes: oxide_git::worktree::changes(&tree_of),
+                });
+            }
+            let c = &mut self.chats[i];
+            let sig = c.git.as_ref().map_or(1, |g| {
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                std::hash::Hash::hash(&format!("{g:?}"), &mut h);
+                std::hash::Hasher::finish(&h) | 1
+            });
+            if sig != c.shown_pane {
+                c.shown_pane = sig;
+                let empty = oxide_git::worktree::Changes::default();
+                let g = c.git.as_ref().unwrap_or(&empty);
+                c.git_rows = panes::sync_git(tree, &c.pane, g, &w, &c.clicks);
+                let any = !g.uncommitted.is_empty() || !g.commits.is_empty();
+                if !c.pane_hidden {
+                    panes::show_pane(tree, &c.pane, any);
+                }
+            }
+            return;
+        }
         // The sidebar: shown once there are changes, unless you hid it.
         let files = panes::listed(&c.changes, c.last_turn);
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -2796,6 +3220,7 @@ struct ChatWidgets {
     dock: WidgetId,
     composer_box: WidgetId,
     agent_row: WidgetId,
+    place: WidgetId,
 }
 
 /// A chat tab, as JetBrains Air's (D-262). Empty, the composer is centred
@@ -2943,6 +3368,15 @@ fn chat_widgets(
         }),
     );
     let context_row = tree.add_child(dock, Panel::new(row_style(4.0)));
+    // Where the session works (D-267): the project, or a worktree of its
+    // own (Air's "Local" picker).
+    let pc = clicks.clone();
+    let place = tree.add_child(
+        context_row,
+        PopUpButton::new(vec!["Local".into(), "New Worktree".into()], 0)
+            .flat()
+            .on_change(move |_, k| pc.borrow_mut().push(ChatClick::Place(k))),
+    );
     tree.add_child(context_row, IconView(oxide_ui::icons::folder().clone()));
     tree.add_child(
         context_row,
@@ -3156,6 +3590,7 @@ fn chat_widgets(
         dock,
         composer_box,
         agent_row,
+        place,
     }
 }
 
@@ -3574,6 +4009,15 @@ mod tests {
             title: "Fix the build".into(),
             created: 1,
             updated: 2,
+            worktree: Some(SessionWorktree {
+                tree: oxide_git::worktree::Worktree {
+                    path: "/w/agent-1".into(),
+                    branch: "oxide/agent-1".into(),
+                    base: "abc".into(),
+                },
+                cwd: "/w/agent-1/app".into(),
+                repo: "/p".into(),
+            }),
         }];
         assert_eq!(records_from_json(&records_to_json(&r)), r);
         assert_eq!(title_of("\n  Fix the build\nplease"), "Fix the build");
@@ -3808,6 +4252,144 @@ done"#,
         let out = agents.delete("s1");
         assert!(agents.records.is_empty());
         assert!(matches!(&out[..], [Effect::CloseTab(_)]));
+        if let Some(rt) = agents.runtimes[0].take() {
+            rt.client.shutdown();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A session in a worktree (D-267), end to end with a stand-in agent
+    /// in a real repository: New Worktree makes one on its own branch and
+    /// the session starts there; its git changes reach the sidebar; Accept
+    /// brings a file over but leaves one you changed; deleting the session
+    /// removes the worktree and its branch.
+    #[cfg(unix)]
+    #[test]
+    fn a_session_in_a_worktree() {
+        let dir = std::env::temp_dir().join(format!("oxide-agent-wt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let root = dir.join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let git = |args: &[&str]| oxide_git::cli::git(&root, args).unwrap();
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.email", "t@example.com"]);
+        git(&["config", "user.name", "T"]);
+        std::fs::write(root.join("a.txt"), "a\n").unwrap();
+        std::fs::write(root.join("b.txt"), "b\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "first"]);
+        let calls = dir.join("calls.log");
+        let script = format!(
+            r#"while IFS= read -r line; do
+  printf '%s\n' "$line" >> '{log}'
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"initialize"'*) printf '%s\n' '{{"jsonrpc":"2.0","id":'$id',"result":{{"protocolVersion":1,"agentCapabilities":{{}},"agentInfo":{{"name":"fake"}}}}}}' ;;
+    *'"session/new"'*) printf '%s\n' '{{"jsonrpc":"2.0","id":'$id',"result":{{"sessionId":"s'$id'"}}}}' ;;
+  esac
+done"#,
+            log = calls.display()
+        );
+        let agent = AgentContribution {
+            id: "fake",
+            name: "Fake".into(),
+            icon: None,
+            command: Ok(AgentCommand {
+                program: "sh".into(),
+                args: vec!["-c".into(), script],
+                env: Vec::new(),
+            }),
+            default_enabled: true,
+            limits: None,
+        };
+        let store = dir.join("state/agents.json");
+        let mut agents = Agents::new(root.clone(), vec![agent], Some(store));
+        let mut tree = WidgetTree::new();
+        let wake: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(|| {});
+        agents.new_session(&mut tree, Some(0));
+        agents.chats[0]
+            .clicks
+            .borrow_mut()
+            .push(ChatClick::Place(1));
+        let until = |agents: &mut Agents, tree: &mut WidgetTree, f: &dyn Fn(&Agents) -> bool| {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !f(agents) && std::time::Instant::now() < end {
+                agents.poll(tree, Some(wake.clone()));
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert!(f(agents), "timed out");
+        };
+        until(&mut agents, &mut tree, &|a| {
+            a.chats[0].worktree.is_some() && a.chats[0].session.is_some()
+        });
+        let w = agents.chats[0].worktree.clone().unwrap();
+        assert!(
+            w.tree.path.starts_with(dir.join("state/worktrees")),
+            "not in the project"
+        );
+        assert!(w.tree.branch.starts_with("oxide/agent-"));
+        // Remembered as the worktree's session, not the one first started
+        // in the project.
+        let c = &agents.chats[0];
+        assert_eq!(Some(&c.record.id), c.session.as_ref());
+        // The session the agent works in is the worktree's.
+        let log = std::fs::read_to_string(&calls).unwrap();
+        let cwd = format!("\"cwd\":\"{}\"", w.cwd.display());
+        assert!(
+            log.lines()
+                .any(|l| l.contains("session/new") && l.contains(&cwd)),
+            "{log}"
+        );
+        // The agent's edits (made in the worktree): git's view in the
+        // sidebar once the log moves on.
+        std::fs::write(w.tree.path.join("a.txt"), "a2\n").unwrap();
+        std::fs::write(w.tree.path.join("b.txt"), "b2\n").unwrap();
+        std::fs::write(w.tree.path.join("c.txt"), "c\n").unwrap();
+        agents.chats[0].log.push(Entry::Note {
+            text: "edited".into(),
+            error: false,
+        });
+        until(&mut agents, &mut tree, &|a| {
+            a.chats[0]
+                .git
+                .as_ref()
+                .is_some_and(|g| g.uncommitted.len() == 3)
+        });
+        assert_eq!(
+            std::fs::read_to_string(root.join("a.txt")).unwrap(),
+            "a\n",
+            "yours untouched"
+        );
+        // You changed b.txt meanwhile: Accept leaves it.
+        std::fs::write(root.join("b.txt"), "mine\n").unwrap();
+        let out = agents.accept(0);
+        let [Effect::Accept { files, skipped }] = &out[..] else {
+            panic!("{out:?}");
+        };
+        let mut names: Vec<String> = files
+            .iter()
+            .map(|(p, t)| {
+                format!(
+                    "{}={}",
+                    p.file_name().unwrap().to_string_lossy(),
+                    t.clone().unwrap()
+                )
+            })
+            .collect();
+        names.sort();
+        assert_eq!(names, ["a.txt=a2\n", "c.txt=c\n"]);
+        assert_eq!(skipped, &[root.join("b.txt")]);
+        // Deleted with its session: the worktree and branch go.
+        let id = agents.chats[0].session.clone().unwrap();
+        agents.chats[0].record.id = id.clone();
+        agents.records.push(agents.chats[0].record.clone());
+        agents.delete(&id);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while w.tree.path.exists() && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(!w.tree.path.exists());
+        assert!(!git(&["branch"]).contains("oxide/agent-"));
         if let Some(rt) = agents.runtimes[0].take() {
             rt.client.shutdown();
         }
