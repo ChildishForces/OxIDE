@@ -21,14 +21,26 @@ pub const FULL_SCREEN: usize = 3;
 pub const THEME_DARK: usize = 4;
 pub const KEYMAP_MACOS: usize = 5;
 
-/// From the title bar's right edge (as the run widget was), and the gap
-/// to the run widget (OpenIDEA's 12 px).
-pub const RIGHT: f32 = 10.0;
+/// The gap to the run widget (OpenIDEA's 12 px).
 pub const GAP: f32 = 12.0;
 
-/// The button's side: the toolbar's (30 px, 26 compact).
+/// The right stripe's buttons' highlight (their inset mirrored: D-188),
+/// from the window's right edge: its right inset and width.
+fn rail() -> (f32, f32) {
+    let m = theme::metrics();
+    let (_, inner, _, outer) = m.stripe_inset;
+    (inner, m.stripe_button.0 - inner - outer)
+}
+
+/// The button's side: as the right stripe's highlights (30 px, 24
+/// compact), so it lines up with the icons under it (D-327).
 pub fn size() -> f32 {
-    theme::metrics().run_widget
+    rail().1
+}
+
+/// Its right edge from the title bar's: the stripe's highlights'.
+pub fn right() -> f32 {
+    rail().0
 }
 
 pub struct Gear {
@@ -57,7 +69,7 @@ impl Widget for Gear {
             position: Position::Absolute,
             inset: oxide_ui::kit::taffy::Rect {
                 left: LengthPercentageAuto::auto(),
-                right: LengthPercentageAuto::length(RIGHT),
+                right: LengthPercentageAuto::length(right()),
                 top: LengthPercentageAuto::auto(),
                 bottom: LengthPercentageAuto::auto(),
             },
@@ -87,7 +99,7 @@ impl Widget for Gear {
         if let Some(a) = fill {
             cx.scene.quad(
                 Quad::fill(b, Color::rgba(1.0, 1.0, 1.0, a as f32 / 255.0))
-                    .rounded(theme::metrics().toolbar_radius),
+                    .rounded(theme::metrics().stripe_radius),
             );
         }
         let icon = theme::metrics().toolbar_icon;

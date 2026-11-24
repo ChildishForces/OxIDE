@@ -190,7 +190,7 @@ impl Widget for RunWidget {
                 left: LengthPercentageAuto::auto(),
                 // Left of the gear (D-327).
                 right: LengthPercentageAuto::length(
-                    crate::gear::RIGHT + crate::gear::size() + crate::gear::GAP,
+                    crate::gear::right() + crate::gear::size() + crate::gear::GAP,
                 ),
                 top: LengthPercentageAuto::length(0.0),
                 bottom: LengthPercentageAuto::length(0.0),
