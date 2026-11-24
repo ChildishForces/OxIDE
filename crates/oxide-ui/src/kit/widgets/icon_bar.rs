@@ -46,6 +46,15 @@ impl IconBar {
         }
     }
 
+    /// How many buttons it has.
+    pub fn len(&self) -> usize {
+        self.buttons.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.buttons.is_empty()
+    }
+
     /// Stack the buttons top to bottom (D-232), groups split by a short
     /// horizontal line.
     pub fn vertical(mut self) -> Self {

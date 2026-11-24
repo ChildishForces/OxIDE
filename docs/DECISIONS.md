@@ -3527,6 +3527,10 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **How:** `Label::elide()` (kit): the label measures at its text's width, may shrink to nothing (its least width 0; a flex item otherwise won't shrink below its measured width), and when drawn narrower than its text, draws it cut with "…" to fit (`popup::elide`, the lookup's, now shared). The cut line is kept for the width and scale it was made at. A label with room draws as before. Call `elide()` after `with_style`, which replaces the style.
 - **Verified:** a kit test (in a row 200 px wide beside a 60 px block, the label ends at the block and draws a cut line that fits and uses most of the room; at 900 px it draws its whole text); a snapshot of a long queued prompt cut right before its pencil and a short one whole; fmt, clippy, all tests (`--no-fail-fast`; `a_session_in_a_worktree` failed as before, D-277), the three verifiers (0 differing pixels).
 
+### D-296 · Queued prompts' buttons closer together (user)
+- **What (Chris: "reduce the gap between the buttons on the queued messages"):** Edit, Interrupt and remove were three icon bars of one button each, 6 px apart in the row (32 px from one icon to the next). They're one `IconBar` now, its 26 px buttons side by side (26 px apart), its click index mapped to the action (Interrupt only while the agent works). The prompt's text gets the room back. `IconBar` gains `len`/`is_empty`.
+- **Verified:** the session test (one bar of three buttons on each queued row while the agent works); a snapshot of a long and a short queued prompt; fmt, clippy, all tests (`--no-fail-fast`) but `a_session_in_a_worktree`, which failed as before (D-277).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

@@ -2922,30 +2922,27 @@ impl Agents {
                     tree.add_child(row, Label::new(q.clone()).color(theme::UI_TEXT).elide());
                     tree.add_child(row, Panel::new(spacer()));
                     // Edit, Interrupt (↑, while it works) and remove, as
-                    // icons (D-284).
-                    let cl = c.clicks.clone();
-                    tree.add_child(
-                        row,
-                        icon_button(oxide_ui::icons::edit(), "Edit", move || {
-                            cl.borrow_mut().push(ChatClick::EditQueued(k))
-                        }),
-                    );
+                    // icons (D-284), side by side in one bar (D-296).
+                    let mut icons = vec![(oxide_ui::icons::edit().clone(), "Edit".to_string())];
                     if working {
-                        let cl = c.clicks.clone();
-                        tree.add_child(
-                            row,
-                            icon_button(
-                                oxide_ui::icons::arrow_up(),
-                                "Interrupt: stop the agent and send this now",
-                                move || cl.borrow_mut().push(ChatClick::Interrupt(k)),
-                            ),
-                        );
+                        icons.push((
+                            oxide_ui::icons::arrow_up().clone(),
+                            "Interrupt: stop the agent and send this now".into(),
+                        ));
                     }
+                    icons.push((
+                        oxide_ui::icons::close_small().clone(),
+                        "Remove from the queue".into(),
+                    ));
                     let cl = c.clicks.clone();
                     tree.add_child(
                         row,
-                        remove_button("Remove from the queue", move || {
-                            cl.borrow_mut().push(ChatClick::RemoveQueued(k))
+                        IconBar::new(icons).on_click(move |_, b| {
+                            cl.borrow_mut().push(match (b, working) {
+                                (0, _) => ChatClick::EditQueued(k),
+                                (1, true) => ChatClick::Interrupt(k),
+                                _ => ChatClick::RemoveQueued(k),
+                            })
                         }),
                     );
                 }
@@ -5018,13 +5015,14 @@ done"#,
         let rows = tree.children(agents.chats[0].queue_box).to_vec();
         assert_eq!(rows.len(), 2);
         for &r in &rows {
-            let buttons = tree
+            // One bar, its buttons side by side (D-296).
+            let bars: Vec<usize> = tree
                 .children(r)
                 .to_vec()
                 .into_iter()
-                .filter(|&w| tree.get_mut_quiet::<IconBar>(w).is_some())
-                .count();
-            assert_eq!(buttons, 3, "Edit, Interrupt and remove on each");
+                .filter_map(|w| tree.get_mut_quiet::<IconBar>(w).map(|b| b.len()))
+                .collect();
+            assert_eq!(bars, [3], "Edit, Interrupt and remove in one bar");
         }
         // ■ beside ↑ while it works, ↑ queueing (D-280).
         let (send, stop) = (agents.chats[0].send, agents.chats[0].stop);
