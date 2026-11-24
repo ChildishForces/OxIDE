@@ -3497,6 +3497,16 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Not done:** dependencies under each package, and running or debugging a target from the window (RustRover's context menu). Both are natural next steps.
 - **Verified:** tests (every package and target with versions, kinds and sources; the filter keeping matching packages or targets, ignoring case, highlighting; clearing it restoring what was open; "Nothing matches"; Enter on a target asking for its source); snapshots on OxIDE's own workspace (30 packages: the tree with versions; Expand All with target icons and kinds, running past the window's foot; `spike` filtered and highlighted; a double-clicked target open in the editor); fmt, clippy, all tests (`--no-fail-fast`; `a_session_in_a_worktree` failed as before, D-277), the profile boundary test, the three verifiers (0 differing pixels).
 
+### D-291 · The Cargo window's dependencies (user)
+- **What (Chris: "Yes, let's do package deps"):** each package in the Cargo window (D-290) ends with a **Dependencies** folder (how many at the right) listing what it depends on: normal ones first, then build, then dev, each by name, with the crate icon.
+  - **Each one's detail:** the version `Cargo.lock` resolved it to, else its requirement (`^1.40`; `path` for a path dependency without one), then how it's used if not as a normal dependency: `· dev`, `· build`, `optional`.
+  - **Where versions come from:** `cargo metadata --no-deps` gives what's declared (name, requirement, kind, optional, a path dependency's folder), not resolved versions. Resolving would mean running metadata without `--no-deps` (a resolve, maybe the network) on every sync. `Cargo.lock`, next to the workspace's root (`workspace_root`), is read on the sync's worker instead: its `[[package]]` names and versions, line by line (`parse_lock`; no TOML parser for one thing). A name locked once gets that version. A name locked at several gets the one whose leading numbers the requirement names (`^0.8` → `0.8.5` over `0.7.3`), else the requirement is shown. Workspace members are in the lock too, so their versions show as declared.
+  - **The filter** matches dependencies as it does targets: a package with a matching dependency stays, with the folder and just that dependency, highlighted. Packages matching by name keep all of theirs.
+  - **Enter** on a path dependency opens its `Cargo.toml`.
+- **Not done:** transitive dependencies (the folder lists only what each package declares) and features.
+- **Verified:** tests (dependencies parsed with kind, path and optional, sorted; the lock read, its own `version` line ignored; versions resolved, including picking among two; the folder's count, details and children; filtering by a dependency's name; what's open kept across a filter); snapshots on OxIDE's workspace (Expand All: editor-spike's 19 dependencies with locked versions; `parley` filtered to oxide-render ▸ Dependencies ▸ parley 0.13.0); fmt, clippy, all tests (`--no-fail-fast`), the three verifiers (0 differing pixels).
+- **Seen, not changed:** long names are cut where the version column starts (the tree clips a label at its details).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

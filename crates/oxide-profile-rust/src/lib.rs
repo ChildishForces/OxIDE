@@ -170,6 +170,24 @@ pub struct Package {
     /// Its `Cargo.toml`.
     pub manifest: PathBuf,
     pub targets: Vec<Target>,
+    /// What it depends on, normal ones first, then build, then dev, each
+    /// by name (D-291).
+    pub deps: Vec<Dependency>,
+}
+
+/// A package's dependency as declared (D-291), with the version
+/// `Cargo.lock` resolved it to, if that's known.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Dependency {
+    pub name: String,
+    /// The version requirement, e.g. `^1.0`.
+    pub req: String,
+    /// `""` (normal), `"build"` or `"dev"`.
+    pub kind: String,
+    pub optional: bool,
+    /// A path dependency's folder (a workspace member, usually).
+    pub path: Option<PathBuf>,
+    pub version: Option<String>,
 }
 
 /// A package's target: its kind (`bin`, `lib`, `test`…), name and source
@@ -193,6 +211,30 @@ pub fn parse_metadata(json: &str) -> Result<Vec<Package>, String> {
             name: p["name"].as_str().unwrap_or("?").to_string(),
             version: p["version"].as_str().unwrap_or("").to_string(),
             manifest: p["manifest_path"].as_str().unwrap_or("").into(),
+            deps: {
+                let mut deps: Vec<Dependency> = p["dependencies"]
+                    .as_array()
+                    .map(|ds| {
+                        ds.iter()
+                            .map(|d| Dependency {
+                                name: d["name"].as_str().unwrap_or("?").to_string(),
+                                req: d["req"].as_str().unwrap_or("").to_string(),
+                                kind: d["kind"].as_str().unwrap_or("").to_string(),
+                                optional: d["optional"].as_bool().unwrap_or(false),
+                                path: d["path"].as_str().map(PathBuf::from),
+                                version: None,
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let rank = |k: &str| match k {
+                    "" => 0,
+                    "build" => 1,
+                    _ => 2,
+                };
+                deps.sort_by(|a, b| (rank(&a.kind), &a.name).cmp(&(rank(&b.kind), &b.name)));
+                deps
+            },
             targets: p["targets"]
                 .as_array()
                 .map(|ts| {
@@ -216,6 +258,70 @@ pub fn parse_metadata(json: &str) -> Result<Vec<Package>, String> {
         .collect();
     packages.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(packages)
+}
+
+/// `Cargo.lock`'s packages: each name's versions (D-291). Read line by
+/// line (`[[package]]`, then `name = "…"` and `version = "…"`), so no TOML
+/// parser is needed for the one thing wanted.
+pub fn parse_lock(text: &str) -> std::collections::HashMap<String, Vec<String>> {
+    let mut out: std::collections::HashMap<String, Vec<String>> = Default::default();
+    let mut name: Option<String> = None;
+    let value = |line: &str, key: &str| {
+        let rest = line
+            .strip_prefix(key)?
+            .trim_start()
+            .strip_prefix('=')?
+            .trim();
+        Some(rest.trim_matches('"').to_string())
+    };
+    for line in text.lines().map(str::trim) {
+        if line == "[[package]]" {
+            name = None;
+        } else if let Some(n) = value(line, "name") {
+            name = Some(n);
+        } else if let (Some(v), Some(n)) = (value(line, "version"), &name) {
+            out.entry(n.clone()).or_default().push(v);
+        }
+    }
+    out
+}
+
+/// Each dependency's version as locked (D-291): the only one, else the
+/// one whose leading numbers the requirement names (`^0.8` → `0.8.x`),
+/// else none (its requirement is shown).
+pub fn resolve_versions(
+    packages: &mut [Package],
+    lock: &std::collections::HashMap<String, Vec<String>>,
+) {
+    for p in packages {
+        for d in &mut p.deps {
+            let Some(versions) = lock.get(&d.name) else {
+                continue;
+            };
+            d.version = match versions.as_slice() {
+                [only] => Some(only.clone()),
+                many => {
+                    let want = d.req.trim_start_matches(['^', '~', '=', ' ']);
+                    many.iter()
+                        .filter(|v| {
+                            !want.is_empty()
+                                && (*v == want
+                                    || v.starts_with(&format!("{want}."))
+                                    || v.starts_with(want) && want.ends_with('.'))
+                        })
+                        .max_by(|a, b| version_key(a).cmp(&version_key(b)))
+                        .cloned()
+                }
+            };
+        }
+    }
+}
+
+/// A version's numbers, for comparing (`1.10.0` after `1.9.3`).
+fn version_key(v: &str) -> Vec<u64> {
+    v.split(['.', '-', '+'])
+        .map(|n| n.parse().unwrap_or(0))
+        .collect()
 }
 
 /// What the sync's worker sends: build events as it goes, then the
@@ -348,7 +454,22 @@ impl CargoSync {
                 let stopped = cancel.load(std::sync::atomic::Ordering::Relaxed);
                 let result = match metadata {
                     _ if stopped => Err("stopped".into()),
-                    Some(o) => parse_metadata(&String::from_utf8_lossy(&o.stdout)),
+                    Some(o) => {
+                        let json = String::from_utf8_lossy(&o.stdout);
+                        // Dependencies' locked versions (D-291): the lock
+                        // next to the workspace's manifest.
+                        parse_metadata(&json).map(|mut packages| {
+                            let lock = serde_json::from_str::<serde_json::Value>(&json)
+                                .ok()
+                                .and_then(|v| v["workspace_root"].as_str().map(PathBuf::from))
+                                .unwrap_or_else(|| root.clone())
+                                .join("Cargo.lock");
+                            if let Ok(text) = std::fs::read_to_string(lock) {
+                                resolve_versions(&mut packages, &parse_lock(&text));
+                            }
+                            packages
+                        })
+                    }
                     None if version.is_none() => Err("can't run cargo".into()),
                     None => Err("cargo metadata failed".into()),
                 };
@@ -586,5 +707,40 @@ mod tests {
             }]
         );
         assert!(parse_metadata("not json").is_err());
+    }
+
+    /// Dependencies come with their kind and path, normal ones first; the
+    /// lock gives their versions, the one the requirement names when it
+    /// has several (D-291).
+    #[test]
+    fn dependencies_and_their_locked_versions() {
+        let json = r#"{"packages":[{"name":"app","version":"0.1.0","targets":[],"dependencies":[
+            {"name":"rand","req":"^0.8","kind":null,"optional":false},
+            {"name":"insta","req":"^1","kind":"dev","optional":false},
+            {"name":"cc","req":"^1.2","kind":"build","optional":true},
+            {"name":"core","req":"*","kind":null,"optional":false,"path":"/w/core"},
+            {"name":"anyhow","req":"^1","kind":null,"optional":false}
+        ]}]}"#;
+        let mut p = parse_metadata(json).unwrap();
+        let names: Vec<&str> = p[0].deps.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(names, ["anyhow", "core", "rand", "cc", "insta"]);
+        assert_eq!(p[0].deps[1].path, Some("/w/core".into()));
+        assert!(p[0].deps[3].optional);
+        let lock = parse_lock(concat!(
+            "version = 4\n\n",
+            "[[package]]\nname = \"anyhow\"\nversion = \"1.0.98\"\n\n",
+            "[[package]]\nname = \"rand\"\nversion = \"0.7.3\"\n\n",
+            "[[package]]\nname = \"rand\"\nversion = \"0.8.5\"\n\n",
+            "[[package]]\nname = \"insta\"\nversion = \"1.43.1\"\n",
+            "dependencies = [\n \"console\",\n]\n",
+        ));
+        assert_eq!(lock["rand"], ["0.7.3", "0.8.5"]);
+        assert!(!lock.contains_key("version"));
+        resolve_versions(&mut p, &lock);
+        let v = |i: usize| p[0].deps[i].version.as_deref();
+        assert_eq!(v(0), Some("1.0.98"));
+        assert_eq!(v(2), Some("0.8.5"), "the one ^0.8 names");
+        assert_eq!(v(4), Some("1.43.1"));
+        assert_eq!(v(1), None, "not in the lock");
     }
 }

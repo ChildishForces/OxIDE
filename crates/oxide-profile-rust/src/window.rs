@@ -178,7 +178,15 @@ pub(crate) fn rows(packages: &[Package], query: &str, root_name: &str) -> Rows {
                 query.is_empty() || package_hit.is_some() || found(&t.name, query).is_some()
             })
             .collect();
-        if !query.is_empty() && package_hit.is_none() && targets.is_empty() {
+        // Its dependencies, filtered as its targets are (D-291).
+        let deps: Vec<_> = p
+            .deps
+            .iter()
+            .filter(|d| {
+                query.is_empty() || package_hit.is_some() || found(&d.name, query).is_some()
+            })
+            .collect();
+        if !query.is_empty() && package_hit.is_none() && targets.is_empty() && deps.is_empty() {
             continue;
         }
         let id = r.nodes.len() as u32;
@@ -201,8 +209,51 @@ pub(crate) fn rows(packages: &[Package], query: &str, root_name: &str) -> Rows {
             r.spans.push(hit(&t.name));
             r.srcs.push(Some(t.src.clone()));
         }
+        // Dependencies, in a folder after the targets (D-291).
+        if !deps.is_empty() {
+            let fid = r.nodes.len() as u32;
+            r.nodes[id as usize].children.push(fid);
+            r.nodes.push(node("Dependencies", id, 2, true));
+            r.icons.push(Some(oxide_ui::icons::folder().clone()));
+            r.details.push(Some(vec![deps.len().to_string()]));
+            r.spans.push(None);
+            r.srcs.push(None);
+            for d in deps {
+                let did = r.nodes.len() as u32;
+                r.nodes[fid as usize].children.push(did);
+                r.nodes.push(node(&d.name, fid, 3, false));
+                r.icons
+                    .push(Some(icon(include_bytes!("../icons/cargo.svg"))));
+                r.details.push(Some(vec![dep_detail(d)]));
+                r.spans.push(hit(&d.name));
+                // A path dependency's manifest opens on Enter.
+                r.srcs.push(d.path.as_ref().map(|p| p.join("Cargo.toml")));
+            }
+        }
     }
     r
+}
+
+/// A dependency's detail: its locked version (else its requirement), then
+/// how it's used if not as a normal one: `0.8.4`, `^1 · dev`,
+/// `2.0.1 · build, optional`.
+fn dep_detail(d: &crate::Dependency) -> String {
+    let version = d.version.clone().unwrap_or_else(|| match d.req.as_str() {
+        "*" | "" if d.path.is_some() => "path".into(),
+        req => req.into(),
+    });
+    let mut how: Vec<&str> = Vec::new();
+    if !d.kind.is_empty() {
+        how.push(&d.kind);
+    }
+    if d.optional {
+        how.push("optional");
+    }
+    if how.is_empty() {
+        version
+    } else {
+        format!("{version} \u{b7} {}", how.join(", "))
+    }
 }
 
 /// Matched characters: IntelliJ's search highlight's orange.
@@ -334,14 +385,31 @@ mod tests {
                 version: "1.2.0".into(),
                 manifest: "/w/app/Cargo.toml".into(),
                 targets: vec![t("bin", "app"), t("test", "smoke")],
+                deps: vec![
+                    dep("serde", "^1", "", Some("1.0.219")),
+                    dep("core", "*", "", None),
+                    dep("insta", "^1.40", "dev", None),
+                ],
             },
             Package {
                 name: "core".into(),
                 version: "0.3.1".into(),
                 manifest: PathBuf::new(),
                 targets: vec![t("lib", "core"), t("bench", "parse_speed")],
+                deps: Vec::new(),
             },
         ]
+    }
+
+    fn dep(name: &str, req: &str, kind: &str, version: Option<&str>) -> crate::Dependency {
+        crate::Dependency {
+            name: name.into(),
+            req: req.into(),
+            kind: kind.into(),
+            optional: false,
+            path: (name == "core").then(|| PathBuf::from("/w/core")),
+            version: version.map(str::to_string),
+        }
     }
 
     fn names(r: &Rows) -> Vec<String> {
@@ -355,14 +423,46 @@ mod tests {
         let r = rows(&packages(), "", "w");
         assert_eq!(
             names(&r),
-            ["app", "app", "smoke", "core", "core", "parse_speed"]
+            [
+                "app",
+                "app",
+                "smoke",
+                "Dependencies",
+                "serde",
+                "core",
+                "insta",
+                "core",
+                "core",
+                "parse_speed"
+            ]
         );
-        assert_eq!(r.details[1], Some(vec!["1.2.0".to_string()]));
-        assert_eq!(r.details[2], Some(vec!["binary".to_string()]));
-        assert_eq!(r.details[6], Some(vec!["bench".to_string()]));
+        let detail = |i: usize| r.details[i].as_ref().map(|d| d[0].as_str());
+        assert_eq!(detail(1), Some("1.2.0"));
+        assert_eq!(detail(2), Some("binary"));
+        assert_eq!(detail(10), Some("bench"));
+        // Dependencies (D-291): how many; each locked version, else its
+        // requirement ("path" for a path one), and how it's used.
+        assert_eq!(detail(4), Some("3"));
+        assert_eq!(detail(5), Some("1.0.219"));
+        assert_eq!(detail(6), Some("path"));
+        assert_eq!(detail(7), Some("^1.40 \u{b7} dev"));
+        assert_eq!(r.nodes[4].children, [5, 6, 7]);
         assert_eq!(r.srcs[3], Some("/w/smoke.rs".into()));
         assert_eq!(r.srcs[1], Some("/w/app/Cargo.toml".into()), "its manifest");
-        assert_eq!(r.srcs[4], None, "no manifest known");
+        assert_eq!(
+            r.srcs[6],
+            Some("/w/core/Cargo.toml".into()),
+            "a path dependency's"
+        );
+        assert_eq!(r.srcs[5], None, "a registry one has none here");
+        assert_eq!(r.srcs[8], None, "no manifest known");
+        assert!(
+            rows(&packages()[1..], "", "w")
+                .nodes
+                .iter()
+                .all(|n| &*n.name != "Dependencies"),
+            "no folder without dependencies"
+        );
         assert!(r.spans.iter().all(Option::is_none));
     }
 
@@ -375,8 +475,14 @@ mod tests {
         assert_eq!(names(&r), ["app", "smoke"]);
         assert_eq!(r.spans[2].as_ref().unwrap()[0].0, 0..5);
         assert!(r.spans[1].is_none(), "the package didn't match");
+        // A dependency matches too: its package and the folder stay.
         let r = rows(&packages(), "cor", "w");
-        assert_eq!(names(&r), ["core", "core", "parse_speed"]);
+        assert_eq!(
+            names(&r),
+            ["app", "Dependencies", "core", "core", "core", "parse_speed"]
+        );
+        let r = rows(&packages(), "serde", "w");
+        assert_eq!(names(&r), ["app", "Dependencies", "serde"]);
         let r = rows(&packages(), "nothing", "w");
         assert_eq!(r.nodes.len(), 1);
     }
@@ -409,7 +515,11 @@ mod tests {
         *view.query.borrow_mut() = "s".into();
         view.dirty.set(true);
         sync(&mut tree, &view);
-        assert_eq!(open(&mut tree), ["app", "core"], "all open while filtering");
+        assert_eq!(
+            open(&mut tree),
+            ["app", "Dependencies", "core"],
+            "all open while filtering"
+        );
         *view.query.borrow_mut() = "zzz".into();
         view.dirty.set(true);
         sync(&mut tree, &view);
