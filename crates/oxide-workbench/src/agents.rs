@@ -2595,7 +2595,21 @@ impl Agents {
             tree.invalidate(f);
             tree.set_needs_layout();
         }
-        // ↑ sends; ■ stops while a turn runs.
+        // ↑ sends, outlined and dimmed with nothing to send (D-273).
+        let nothing = c.attachments.is_empty()
+            && tree
+                .get_mut_quiet::<EditorView>(c.composer)
+                .is_some_and(|e| {
+                    let n = e.buffer.len_chars();
+                    n == 0 || (n <= 256 && e.buffer.text().trim().is_empty())
+                });
+        let changed = tree
+            .get_mut_quiet::<FlatButton>(c.send)
+            .is_some_and(|b| b.disabled != nothing);
+        if changed && let Some(b) = tree.get_mut::<FlatButton>(c.send) {
+            b.set_disabled(nothing);
+        }
+        // ■ stops while a turn runs.
         if tree.is_hidden(c.send) != working {
             tree.set_hidden(c.send, working);
             tree.set_hidden(c.stop, !working);
@@ -3751,6 +3765,9 @@ struct FlatButton {
     trailing: Option<Icon>,
     /// Always filled with this (the send button), else tinted on hover.
     fill: Option<Color>,
+    /// Nothing to do yet (send with nothing typed, D-273): outlined, its
+    /// icon dimmed, clicks ignored.
+    disabled: bool,
     runs: Vec<(String, Color)>,
     on_click: Box<dyn FnMut()>,
     /// Its name for accessibility and an icon-only one.
@@ -3773,6 +3790,7 @@ impl FlatButton {
             icon,
             trailing: None,
             fill: None,
+            disabled: false,
             runs,
             on_click: Box::new(f),
             title,
@@ -3784,6 +3802,11 @@ impl FlatButton {
     fn chevron(mut self) -> Self {
         self.trailing = Some(oxide_ui::icons::chevron_down().clone());
         self
+    }
+
+    /// Enabled or not; returns whether that changed (repaint it then).
+    fn set_disabled(&mut self, disabled: bool) -> bool {
+        std::mem::replace(&mut self.disabled, disabled) != disabled
     }
 
     /// Filled with `color` (rounded), whether hovered or not.
@@ -3856,6 +3879,14 @@ impl Widget for FlatButton {
         let b = cx.bounds();
         let s = cx.scale;
         match self.fill {
+            // Disabled: only an outline (Air's send with nothing typed).
+            Some(_) if self.disabled => {
+                cx.scene.quad(
+                    oxide_render::Quad::fill(b, Color::TRANSPARENT)
+                        .rounded(5.0)
+                        .border(1.0, Color::hex(0x393b40)),
+                );
+            }
             Some(c) => {
                 let c = if cx.is_hovered() {
                     Color::rgba(c.r * 1.12, c.g * 1.12, c.b * 1.12, c.a)
@@ -3877,8 +3908,9 @@ impl Widget for FlatButton {
                 FLAT_PAD
             };
         if let Some(icon) = &self.icon {
+            let alpha = if self.disabled { 0.4 } else { 1.0 };
             cx.text
-                .paint_icon(cx.scene, icon, (x, b.y + (b.h - 16.0) / 2.0), 16.0, 1.0);
+                .paint_icon(cx.scene, icon, (x, b.y + (b.h - 16.0) / 2.0), 16.0, alpha);
             x += 16.0 + FLAT_GAP;
         }
         let lines = self.lines(cx.text, s).to_vec();
@@ -3901,7 +3933,9 @@ impl Widget for FlatButton {
                 false
             }
             Event::MouseDown { .. } => {
-                (self.on_click)();
+                if !self.disabled {
+                    (self.on_click)();
+                }
                 true
             }
             Event::MouseUp { .. } => true,
@@ -4413,6 +4447,14 @@ done"#,
             .filter(|e| matches!(e, Entry::User { done: Some(_), .. }))
             .count();
         assert_eq!(users, 2, "both turns ended");
+        // Send is disabled with nothing typed (D-273), enabled with text.
+        set_composer(&mut tree, agents.chats[0].composer, "  ");
+        agents.poll(&mut tree, Some(wake.clone()));
+        let send = agents.chats[0].send;
+        assert!(tree.get_mut_quiet::<FlatButton>(send).unwrap().disabled);
+        set_composer(&mut tree, agents.chats[0].composer, "hi");
+        agents.poll(&mut tree, Some(wake.clone()));
+        assert!(!tree.get_mut_quiet::<FlatButton>(send).unwrap().disabled);
         // Slash commands for what's typed: a lookup above the prompt while
         // it has focus (D-270).
         set_composer(&mut tree, agents.chats[0].composer, "/re");

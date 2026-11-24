@@ -3289,6 +3289,10 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Not as in the picture:** the field's text is in the code font (the editor's fixed grid, D-262). Air's pull-request pill (#130) has no counterpart here yet.
 - **Verified:** snapshots (a session with an artifact and a long prompt typed: the pill above, two lines, the pickers, + and the blue send, "Claude Code ⎇ main" under the box); fmt, clippy, all tests, the three verifiers.
 
+### D-273 · Send looks disabled with nothing to send (user)
+- **What (Chris, a picture of Air's: "Send button should look like this when not possible to send"):** with the prompt empty (or only spaces) and nothing attached, the send button has no fill, only a 1 px outline (`#393b40`), and its arrow at 40 %; clicks do nothing. Once there's text or an attachment it's the filled accent blue again. Kept current every frame from the prompt's text (read only while it's short: anything longer isn't blank).
+- **Verified:** the stand-in agent's test (disabled with spaces, enabled with text); snapshots of both (cropped: outlined and dim, then filled blue); fmt, clippy, all tests, the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
