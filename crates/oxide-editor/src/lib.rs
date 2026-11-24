@@ -2522,6 +2522,12 @@ impl EditorView {
         self.track_w() + if self.minimap { MINIMAP_W } else { 0.0 }
     }
 
+    /// [`right_w`](Self::right_w), for owners placing things over the
+    /// text clear of them (a preview's view menu, D-316).
+    pub fn right_columns_w(&self) -> f32 {
+        self.right_w()
+    }
+
     /// The text area as the horizontal scrollbar sees it: the lines' width
     /// (to where scrolling stops) against the text's own (D-187).
     fn h_geometry(&self) -> Geometry {

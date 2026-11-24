@@ -5618,6 +5618,15 @@ impl Workbench {
         self.comments = comments;
     }
 
+    /// Languages' previews (D-316), for files opened from now.
+    pub fn set_previews(&mut self, previews: Vec<language::PreviewContribution>) {
+        let previews = Rc::new(previews);
+        self.editors.previews = previews.clone();
+        for g in &mut self.other_groups {
+            g.previews = previews.clone();
+        }
+    }
+
     pub fn set_file_icons(&mut self, icons: Vec<language::FileIcon>) {
         let icons = Rc::new(icons);
         *self.file_icons.borrow_mut() = icons.clone();
@@ -6012,6 +6021,7 @@ impl Workbench {
         };
         let mut group = EditorArea::new(tree);
         group.icons = self.editors.icons.clone();
+        group.previews = self.editors.previews.clone();
         group.colors = self.editors.colors.clone();
         let at = tree
             .children(self.groups_box)
@@ -9120,6 +9130,11 @@ impl WindowDelegate for Workbench {
             {
                 tree.set_focus(Some(e));
             }
+        }
+        // Previews follow their texts and view menus (D-316).
+        self.editors.sync_previews(tree);
+        for g in &mut self.other_groups {
+            g.sync_previews(tree);
         }
         self.editors.sync_modified(tree);
         for g in &mut self.other_groups {

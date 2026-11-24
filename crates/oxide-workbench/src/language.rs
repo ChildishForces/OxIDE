@@ -71,6 +71,18 @@ pub struct LanguageContributions {
     pub config_types: Vec<crate::run_configs::ConfigType>,
     /// Its comment syntax (D-251).
     pub comments: Vec<CommentContribution>,
+    /// A preview of its files beside their editor (D-316).
+    pub previews: Vec<PreviewContribution>,
+}
+
+/// A preview of a language's files (D-316): their editor tab can show it
+/// beside the text, or alone (a view menu at its top right, as
+/// IntelliJ's). `to_markup` gives the text to show as the doc renderer's
+/// markup (CommonMark, as language servers' hovers): a markup language's
+/// own text as it is, another's converted.
+pub struct PreviewContribution {
+    pub extensions: Vec<&'static str>,
+    pub to_markup: fn(&str) -> String,
 }
 
 /// A language's debug adapter (ADR 0009, D-167): the program that speaks
@@ -287,6 +299,7 @@ pub fn contributions(languages: &[Box<dyn Language>]) -> LanguageContributions {
         all.debug_adapters.extend(c.debug_adapters);
         all.config_types.extend(c.config_types);
         all.comments.extend(c.comments);
+        all.previews.extend(c.previews);
     }
     all
 }

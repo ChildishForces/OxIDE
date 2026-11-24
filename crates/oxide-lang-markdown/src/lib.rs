@@ -3,7 +3,7 @@
 //! comments, D-080). It has no tooling, so there is no Markdown profile.
 
 use oxide_workbench::language::{
-    CommentContribution, GrammarContribution, Language, LanguageContributions,
+    CommentContribution, GrammarContribution, Language, LanguageContributions, PreviewContribution,
 };
 
 const MARKDOWN_INJECTIONS: &str = include_str!("../queries/injections.scm");
@@ -37,6 +37,12 @@ impl Language for Markdown {
                 extensions: vec!["md"],
                 line: None,
                 block: Some(("<!--", "-->")),
+            }],
+            // Editor and Preview (D-316): Markdown is the renderer's own
+            // markup.
+            previews: vec![PreviewContribution {
+                extensions: vec!["md", "markdown"],
+                to_markup: str::to_string,
             }],
             ..Default::default()
         }

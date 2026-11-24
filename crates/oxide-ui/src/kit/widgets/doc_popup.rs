@@ -40,7 +40,8 @@ enum Block {
         text: String,
         spans: Vec<(Range<usize>, SpanStyle)>,
         indent: f32,
-        heading: bool,
+        /// 0, or the heading's level (1–6).
+        heading: u8,
         /// Link text (bytes) and where it goes.
         links: Vec<(Range<usize>, String)>,
     },
@@ -132,14 +133,14 @@ fn parse(markdown: &str, styler: Option<&CodeStyler>) -> Vec<Block> {
     let mut links: Vec<(Range<usize>, String)> = Vec::new();
     let mut url = String::new();
     let mut lists: Vec<Option<u64>> = Vec::new();
-    let mut heading = false;
+    let mut heading = 0u8;
     let mut code: Option<(String, String)> = None; // (language, text)
     let flush = |blocks: &mut Vec<Block>,
                  text: &mut String,
                  spans: &mut Vec<(Range<usize>, SpanStyle)>,
                  links: &mut Vec<(Range<usize>, String)>,
                  indent: f32,
-                 heading: bool| {
+                 heading: u8| {
         let t = text.trim_end().to_string();
         if !t.trim().is_empty() {
             let len = t.len();
@@ -246,7 +247,7 @@ fn parse(markdown: &str, styler: Option<&CodeStyler>) -> Vec<Block> {
                 }
             }
             Md::Text(t) if code.is_some() => code.as_mut().unwrap().1.push_str(&t),
-            Md::Start(Tag::Heading { .. }) => {
+            Md::Start(Tag::Heading { level, .. }) => {
                 flush(
                     &mut blocks,
                     &mut text,
@@ -255,7 +256,7 @@ fn parse(markdown: &str, styler: Option<&CodeStyler>) -> Vec<Block> {
                     indent(&lists),
                     heading,
                 );
-                heading = true;
+                heading = level as u8;
             }
             Md::End(TagEnd::Heading(_)) => {
                 flush(
@@ -264,9 +265,9 @@ fn parse(markdown: &str, styler: Option<&CodeStyler>) -> Vec<Block> {
                     &mut spans,
                     &mut links,
                     indent(&lists),
-                    true,
+                    heading,
                 );
-                heading = false;
+                heading = 0;
             }
             Md::Start(Tag::List(start)) => {
                 flush(
@@ -352,7 +353,7 @@ fn parse(markdown: &str, styler: Option<&CodeStyler>) -> Vec<Block> {
                     } else {
                         Color::hex(0xbcbec4)
                     },
-                    bold: bold > 0 || heading || in_head,
+                    bold: bold > 0 || heading > 0 || in_head,
                     italic: italic > 0,
                     underline: link > 0,
                     family: is_code.then_some(theme::MONO_FONT),
@@ -833,6 +834,8 @@ pub struct DocPopup {
     /// In place, only as wide as its text needs (up to what it's given):
     /// a chat bubble that fits its message (D-277).
     fit: bool,
+    /// A document (a file's preview, D-316): headings sized by level.
+    document: bool,
 }
 
 /// Show `markdown` as a popup next to `anchor` (below it, or above if
@@ -916,6 +919,7 @@ impl DocPopup {
             bounds: Rect::default(),
             embedded: false,
             fit: false,
+            document: false,
         }
     }
 
@@ -925,6 +929,14 @@ impl DocPopup {
         let mut p = Self::new(markdown, styler);
         p.embedded = true;
         p
+    }
+
+    /// [`embedded`](Self::embedded), shown as a document (a file's
+    /// preview, D-316): headings sized by their level, as a rendered page.
+    pub fn document(mut self) -> Self {
+        self.embedded = true;
+        self.document = true;
+        self
     }
 
     /// [`embedded`](Self::embedded), as wide as its widest line rather
@@ -979,7 +991,7 @@ impl DocPopup {
                     text: text.clone(),
                     spans,
                     indent: 0.0,
-                    heading: false,
+                    heading: 0,
                     links: Vec::new(),
                 }
             })
@@ -1019,7 +1031,15 @@ impl DocPopup {
         }
         let mut prepared = std::mem::take(&mut self.prepared);
         let prose = ui_style(theme::UI_FONT_SIZE);
-        let heading = ui_style(theme::UI_FONT_SIZE + 1.0);
+        // Headings: a size up in popups and chat; by level in a document.
+        let headings: [TextStyle; 6] = std::array::from_fn(|i| {
+            let up = if self.document {
+                [11.0, 7.0, 4.0, 2.0, 1.0, 0.0][i]
+            } else {
+                1.0
+            };
+            ui_style(theme::UI_FONT_SIZE + up)
+        });
         let mono = TextStyle {
             family: theme::MONO_FONT.into(),
             size: theme::UI_FONT_SIZE - 0.5,
@@ -1042,7 +1062,10 @@ impl DocPopup {
                     heading: h,
                     ..
                 } => {
-                    let style = if *h { &heading } else { &prose };
+                    let style = match *h {
+                        0 => &prose,
+                        n => &headings[usize::from(n.min(6)) - 1],
+                    };
                     // Shaped once; wrapped again only at a width its last
                     // wrap doesn't hold at (D-286).
                     let slot = &mut prepared[i];
@@ -2190,6 +2213,36 @@ mod tests {
             full.len(),
             times.len(),
             p.blocks.len()
+        );
+    }
+
+    /// A document (a file's preview, D-316) sizes headings by level; in
+    /// place (chat) they're all a size up.
+    #[test]
+    fn documents_size_headings_by_level() {
+        let md = "# One\n\n## Two\n\n### Three\n\nBody";
+        let mut text = oxide_render::TextSystem::new();
+        let heights = |p: DocPopup, text: &mut oxide_render::TextSystem| -> Vec<f32> {
+            let mut p = p;
+            p.max_w = 600.0;
+            p.lay_out(text, 1.0);
+            p.laid
+                .iter()
+                .map(|l| match l {
+                    Laid::Text { line, .. } => line.height,
+                    _ => 0.0,
+                })
+                .collect()
+        };
+        let doc = heights(DocPopup::embedded(md, None).document(), &mut text);
+        assert!(
+            doc[0] > doc[1] && doc[1] > doc[2] && doc[2] > doc[3],
+            "{doc:?}"
+        );
+        let chat = heights(DocPopup::embedded(md, None), &mut text);
+        assert!(
+            chat[0] == chat[1] && chat[1] == chat[2] && chat[2] > chat[3],
+            "{chat:?}"
         );
     }
 

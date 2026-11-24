@@ -45,6 +45,7 @@ impl Language for Rust {
                 make: rust_grammar,
             }],
             highlighters: Vec::new(),
+            previews: Vec::new(),
             comments: vec![CommentContribution {
                 extensions: vec!["rs"],
                 line: Some("//"),

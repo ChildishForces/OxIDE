@@ -171,6 +171,7 @@ fn main() {
     wb.set_run_config_types(config_types);
     wb.set_grammars(languages.grammars);
     wb.set_comments(std::mem::take(&mut languages.comments));
+    wb.set_previews(std::mem::take(&mut languages.previews));
     wb.set_symbol_icons(languages.symbol_icons);
     wb.profiles = active;
     // Headless snapshots leave the remembered state alone, unless pointed
