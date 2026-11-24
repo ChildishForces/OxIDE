@@ -262,6 +262,8 @@ pub struct DocSyntax {
     tree_version: u64,
     /// Edits made after `tree_version`, to re-apply to an older parse.
     pending: Vec<(u64, Vec<TextChange>)>,
+    /// Parses adopted so far (views restyle when it moves, D-299).
+    parses: u64,
 }
 
 impl DocSyntax {
@@ -273,7 +275,13 @@ impl DocSyntax {
             injections: Vec::new(),
             tree_version: 0,
             pending: Vec::new(),
+            parses: 0,
         }
+    }
+
+    /// How many parses it has adopted: the colours may differ after each.
+    pub fn parses(&self) -> u64 {
+        self.parses
     }
 
     pub fn grammar(&self) -> &Arc<Grammar> {
@@ -408,6 +416,7 @@ impl DocSyntax {
             std::mem::replace(&mut self.injections, injections),
         ));
         self.tree_version = version;
+        self.parses += 1;
         true
     }
 

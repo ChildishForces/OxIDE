@@ -134,6 +134,76 @@ impl Divider {
     }
 }
 
+/// One device pixel's column of a band at a time: solid where the band
+/// covers it whole, and its edge pixels at the share of them the band
+/// covers (four samples across the column), so the eased edges are smooth
+/// rather than stepped (D-299). `left` and `right` are the band's top and
+/// bottom at each side (window px); an empty side is a hairline.
+fn band(cx: &mut DrawCx, b: Rect, left: (f32, f32), right: (f32, f32), color: Color) {
+    let s = cx.scale;
+    let ease = |t: f32| t * t * (3.0 - 2.0 * t);
+    // Top and bottom (device px) at `x` device px across.
+    let width = b.w * s;
+    let at = |x: f32| {
+        let e = ease((x / width).clamp(0.0, 1.0));
+        let top = (left.0 + (right.0 - left.0) * e) * s;
+        let bottom = (left.1 + (right.1 - left.1) * e) * s;
+        // A deletion's or insertion's side is a line, a device pixel thick.
+        (top, bottom.max(top + 1.0))
+    };
+    const SAMPLES: usize = 4;
+    let cols = width.ceil() as usize;
+    for c in 0..cols {
+        let xs: [(f32, f32); SAMPLES] =
+            std::array::from_fn(|k| at(c as f32 + (k as f32 + 0.5) / SAMPLES as f32));
+        let lo = xs.iter().map(|p| p.0).fold(f32::INFINITY, f32::min);
+        let hi = xs.iter().map(|p| p.1).fold(f32::NEG_INFINITY, f32::max);
+        // Rows every sample covers whole: one solid quad.
+        let solid_top = xs
+            .iter()
+            .map(|p| p.0)
+            .fold(f32::NEG_INFINITY, f32::max)
+            .ceil();
+        let solid_bottom = xs.iter().map(|p| p.1).fold(f32::INFINITY, f32::min).floor();
+        let x = b.x + c as f32 / s;
+        if solid_bottom > solid_top {
+            cx.scene.quad(Quad::fill(
+                Rect::new(x, solid_top / s, 1.0 / s, (solid_bottom - solid_top) / s),
+                color,
+            ));
+        }
+        // The rest: each row at its coverage.
+        let mut row = |r: f32| {
+            let cover: f32 = xs
+                .iter()
+                .map(|&(t, bt)| ((r + 1.0).min(bt) - r.max(t)).max(0.0))
+                .sum::<f32>()
+                / SAMPLES as f32;
+            if cover > 0.01 {
+                cx.scene.quad(Quad::fill(
+                    Rect::new(x, r / s, 1.0 / s, 1.0 / s),
+                    color.with_alpha(color.a * cover.min(1.0)),
+                ));
+            }
+        };
+        let (top_end, bottom_start) = if solid_bottom > solid_top {
+            (solid_top, solid_bottom)
+        } else {
+            (hi.ceil(), hi.ceil())
+        };
+        let mut r = lo.floor();
+        while r < top_end {
+            row(r);
+            r += 1.0;
+        }
+        let mut r = bottom_start;
+        while r < hi.ceil() {
+            row(r);
+            r += 1.0;
+        }
+    }
+}
+
 impl Widget for Divider {
     fn style(&self) -> Style {
         Style {
@@ -162,19 +232,8 @@ impl Widget for Divider {
                 continue;
             }
             // A band from the left's lines to the right's, eased across,
-            // in one-pixel columns (quads are all the renderer draws).
-            let color = tint(kind);
-            let steps = DIVIDER as usize;
-            for i in 0..steps {
-                let t = (i as f32 + 0.5) / steps as f32;
-                let e = t * t * (3.0 - 2.0 * t);
-                let top = l0 + (r0 - l0) * e;
-                let bottom = (l1 + (r1 - l1) * e).max(top + 1.0);
-                cx.scene.quad(Quad::fill(
-                    Rect::new(b.x + i as f32, top, 1.0, bottom - top),
-                    color,
-                ));
-            }
+            // anti-aliased (D-299): quads are all the renderer draws.
+            band(cx, b, (l0, l1), (r0, r1), tint(kind));
             if self.editable {
                 // » at the change's top on the left: put it back.
                 let r = Rect::new(b.x + 1.0, l0, 14.0, self.line.min(18.0));
@@ -255,9 +314,11 @@ impl Widget for Divider {
     oxide_ui::impl_as_any!();
 }
 
-/// Text styles for a whole text, worked out by the workbench (the unified
-/// view's: its text is made here).
-pub type Styler = Box<dyn Fn(&str) -> Vec<Vec<(Range<usize>, oxide_render::SpanStyle)>>>;
+/// Parses a text on a worker (the workbench's syntax layer): what comes
+/// back colours a pane, rows styled as they're drawn (D-299). `None` when
+/// there's no grammar for it.
+pub type Parser =
+    Box<dyn Fn(ropey::Rope) -> Option<std::sync::mpsc::Receiver<oxide_syntax::SyntaxDoc>>>;
 
 /// An open diff: its widgets, its options, and the texts' state.
 pub struct DiffTab {
@@ -296,7 +357,9 @@ pub struct DiffTab {
     /// made for, and its text's styler.
     unified_lines: Vec<UnifiedLine>,
     unified_for: Option<(u64, Whitespace, Granularity)>,
-    styler: Option<Styler>,
+    parser: Option<Parser>,
+    /// Parses under way, by the pane they colour.
+    parsing: Vec<(WidgetId, std::sync::mpsc::Receiver<oxide_syntax::SyntaxDoc>)>,
     counter_text: String,
 }
 
@@ -632,7 +695,8 @@ impl DiffTab {
             opened: false,
             unified_lines: Vec::new(),
             unified_for: None,
-            styler: None,
+            parser: None,
+            parsing: Vec::new(),
             counter_text: String::new(),
         }
     }
@@ -646,9 +710,45 @@ impl DiffTab {
         [self.left, self.right]
     }
 
-    /// Text styles for the unified view's text (its syntax colours).
-    pub fn set_styler(&mut self, styler: Styler) {
-        self.styler = Some(styler);
+    /// How the tab parses texts for their colours (D-299).
+    pub fn set_parser(&mut self, parser: Parser) {
+        self.parser = Some(parser);
+    }
+
+    /// Colour `pane` from a parse of its text, on a worker; adopted when
+    /// it's done (in `sync`).
+    pub fn parse(&mut self, tree: &mut WidgetTree, pane: WidgetId) {
+        let Some(parser) = &self.parser else { return };
+        let Some(rope) = tree
+            .get_mut_quiet::<EditorView>(pane)
+            .map(|e| e.buffer.rope().clone())
+        else {
+            return;
+        };
+        self.parsing.retain(|(p, _)| *p != pane);
+        if let Some(rx) = parser(rope) {
+            self.parsing.push((pane, rx));
+        }
+    }
+
+    /// Parses that are done: their panes coloured.
+    fn adopt_parses(&mut self, tree: &mut WidgetTree) {
+        let mut done = Vec::new();
+        self.parsing.retain(|(pane, rx)| match rx.try_recv() {
+            Ok(doc) => {
+                done.push((*pane, doc));
+                false
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => true,
+            Err(_) => false,
+        });
+        for (pane, doc) in done {
+            if let Some(e) = tree.get_mut_quiet::<EditorView>(pane) {
+                e.set_line_styles(crate::syntax::static_styles(doc));
+                let f = tree.frame(pane);
+                tree.invalidate(f);
+            }
+        }
     }
 
     /// Next (F7) or previous (⇧F7) difference, as if from the toolbar.
@@ -665,6 +765,9 @@ impl DiffTab {
     /// options change, keep the sides level as either scrolls, and repaint
     /// the divider when they move.
     pub fn sync(&mut self, tree: &mut WidgetTree) {
+        if !self.parsing.is_empty() {
+            self.adopt_parses(tree);
+        }
         let asked = std::mem::take(&mut *self.requests.borrow_mut());
         let mut rediff = false;
         if let Some(ws) = asked.whitespace
@@ -714,7 +817,9 @@ impl DiffTab {
             return;
         };
         let mut rects = r.sync_shared();
-        rects.extend(r.restyle());
+        // Only when the text, the rows shown or the colours moved (D-299):
+        // querying the syntax layer each frame cost 3 ms on a big file.
+        rects.extend(r.restyle_if_changed());
         let version = r.buffer.version();
         let changed = self.version != Some(version) || rediff;
         let new = if changed || self.mode == ViewMode::Unified {
@@ -1117,16 +1222,12 @@ impl DiffTab {
         } else {
             Vec::new()
         };
-        let styles = self.styler.as_ref().map(|s| s(&text));
         if let Some(e) = tree.get_mut::<EditorView>(self.unified) {
             e.buffer.set_read_only(false);
             let all = 0..e.buffer.len_chars();
             e.buffer.apply_edits(vec![(all, text)], 0);
             e.buffer.set_read_only(true);
             e.set_line_labels(Some(Rc::new(labels)));
-            if let Some(rows) = styles.filter(|r| !r.is_empty()) {
-                e.set_line_styles(Rc::new(Precomputed(rows)));
-            }
             e.set_backgrounds(line_bg, word_bg);
             e.expand_all();
             for f in &folds {
@@ -1145,6 +1246,8 @@ impl DiffTab {
             e.set_stripe_marks(marks);
         }
         self.unified_lines = lines;
+        // Its colours from a parse of the text on a worker (D-299).
+        self.parse(tree, self.unified);
     }
 
     /// Keep the panes level: whichever side scrolled leads; the divider
@@ -1254,20 +1357,6 @@ fn y_of(tree: &mut WidgetTree, editor: WidgetId, line: f32, line_h: f32) -> f32 
         e.row_of(whole) as f32 + line.fract()
     };
     row * line_h
-}
-
-/// Styles worked out once, for a text that doesn't change (the old side).
-pub struct Precomputed(pub Vec<Vec<(Range<usize>, oxide_render::SpanStyle)>>);
-
-impl oxide_editor::LineStyles for Precomputed {
-    fn line_styles(
-        &self,
-        _rope: &ropey::Rope,
-        rows: Range<usize>,
-    ) -> Vec<Vec<(Range<usize>, oxide_render::SpanStyle)>> {
-        rows.map(|r| self.0.get(r).cloned().unwrap_or_default())
-            .collect()
-    }
 }
 
 type Backgrounds = (Vec<(Range<usize>, Color)>, Vec<(Range<usize>, Color)>);

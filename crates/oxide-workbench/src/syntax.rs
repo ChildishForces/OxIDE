@@ -44,6 +44,8 @@ const PARSE_NOW_BUDGET: std::time::Duration = std::time::Duration::from_millis(1
 struct Styles {
     syntax: Option<Rc<RefCell<DocSyntax>>>,
     semantic: Rc<RefCell<Rows>>,
+    /// Bumped with each new set of semantic tokens (D-299).
+    semantic_gen: Rc<std::cell::Cell<u64>>,
 }
 
 impl Styles {
@@ -74,6 +76,12 @@ impl LineStyles for Styles {
                     .collect()
             })
             .collect()
+    }
+
+    /// Parses adopted plus semantic token sets: either changes colours.
+    fn generation(&self) -> u64 {
+        let parses = self.syntax.as_ref().map_or(0, |s| s.borrow().parses());
+        parses.wrapping_add(self.semantic_gen.get() << 32)
     }
 }
 
@@ -117,6 +125,7 @@ struct Doc {
     /// The parse, for documents with a grammar: (service id, syntax).
     parse: Option<(u64, Rc<RefCell<DocSyntax>>)>,
     semantic: Rc<RefCell<Rows>>,
+    semantic_gen: Rc<std::cell::Cell<u64>>,
 }
 
 /// A contributed grammar, loaded the first time it's needed (on any
@@ -249,9 +258,11 @@ impl Syntax {
                 (doc_id, Rc::new(RefCell::new(syntax)))
             });
             let semantic = Rc::new(RefCell::new(Rows::new()));
+            let semantic_gen: Rc<std::cell::Cell<u64>> = Rc::default();
             editor.set_line_styles(Rc::new(Styles {
                 syntax: parse.as_ref().map(|(_, s)| s.clone()),
                 semantic: semantic.clone(),
+                semantic_gen: semantic_gen.clone(),
             }));
             if let Some((_, s)) = &parse {
                 editor.set_scopes(Rc::new(DocScopes(s.clone())));
@@ -265,7 +276,14 @@ impl Syntax {
             // Opened with the current text: this frame's changes are in it,
             // and applied again they'd put the tree a step ahead of its
             // text, which garbles every re-parse after (D-205).
-            self.docs.insert(*id, Doc { parse, semantic });
+            self.docs.insert(
+                *id,
+                Doc {
+                    parse,
+                    semantic,
+                    semantic_gen,
+                },
+            );
             opened.push(*id);
         }
         for (id, doc) in &self.docs {
@@ -406,6 +424,37 @@ impl Syntax {
         })
     }
 
+    /// [`parse_elsewhere`](Self::parse_elsewhere) as a function to keep (a
+    /// diff's, D-299): by extension, `wake` called when each parse is done;
+    /// `None` without a grammar, or past 100,000 lines.
+    #[allow(clippy::type_complexity)]
+    pub fn parser(
+        &self,
+    ) -> impl Fn(
+        &str,
+        Rope,
+        Box<dyn Fn() + Send>,
+    ) -> Option<std::sync::mpsc::Receiver<oxide_syntax::SyntaxDoc>>
+    + 'static {
+        let languages = self.languages.clone();
+        move |ext, rope, wake| {
+            if rope.len_lines() >= 100_000 {
+                return None;
+            }
+            let grammar = languages.get(ext)?;
+            let languages = languages.clone();
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::Builder::new()
+                .name("diff-parse".into())
+                .spawn(move || {
+                    let _ = tx.send(oxide_syntax::SyntaxDoc::new(grammar, &languages, &rope));
+                    wake();
+                })
+                .ok()?;
+            Some(rx)
+        }
+    }
+
     /// Parse a read-only text (Find in Files' preview) on a worker, by
     /// language name or extension; `wake` when it's done. Its styles
     /// ([`static_styles`]) are highlighted a row at a time as the editor
@@ -462,6 +511,7 @@ impl Syntax {
             return;
         };
         let old = std::mem::replace(&mut *doc.semantic.borrow_mut(), rows);
+        doc.semantic_gen.set(doc.semantic_gen.get() + 1);
         let new = doc.semantic.borrow();
         let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
             return;

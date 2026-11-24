@@ -3555,6 +3555,20 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - **Cut lines:** a step's line (`FoldLine`: the chevron, its parts, a badge, the time at the right) clipped its text at the right edge mid-letter. Now each part gets the room left. One that doesn't fit is cut with "…" to it (`ShimmerText::paint_within`, shimmering as before: the cut text is shaped once per brightness level, for that width), and nothing after it is drawn; an exit-code badge is drawn only if it fits whole.
 - **Verified:** tests (the period grows with the line at the same pace, the band at the middle halfway through its own sweep; in a 260 px line, the first part whole and the long one cut); a snapshot of a running command's very long title cut with "…" before the chat's edge, the band crossing it; fmt, clippy, all tests (`--no-fail-fast`; `a_session_in_a_worktree` failed as before, D-277), the three verifiers (0 differing pixels).
 
+### D-299 · The diff viewer's speed, and smooth bands (user)
+- **What (Chris: "Performance nose dives when we open the diff tab", "the curves are jagged - maybe need to antialias?", with a screenshot of IntelliJ's merge view):**
+- **Measured first** (a temp git copy with `agents.rs` at 25 commits ago against today: 5,765 lines, 78 changes; scrolling by trackpad steps, `OXIDE_TRACE_STALLS`; release build):
+  - Idle with a diff open: 0% CPU once settled. An earlier 9% was rust-analyzer's progress animation while it loaded, with or without the diff.
+  - **Scrolling:** the diff's sync took 2–6 ms every frame, all of it in `EditorView::restyle()` on the right pane (3.3 ms mean): it re-queried the syntax layer for every visible row, every frame, whether anything had changed or not. A split editor's second view did the same (`sync_views`).
+  - **Opening:** 119 ms on the UI thread, nearly all of it parsing and colouring the old text whole (`code_styler`) for the left pane (4,800 lines). The diff itself took 2.4 ms (0.3 to diff, 0.7 for highlights, 1.4 to fold).
+- **Fixes:**
+  - `EditorView::restyle_if_changed()` restyles only when the text or the styles' generation moved. `LineStyles::generation()` is new (default 0); the syntax layer's counts parses adopted (`DocSyntax::parses`) and new semantic token sets. Not for scrolling: drawing already styles each row it draws. Used by the diff's right pane and by split views.
+  - The old side, both sides of a commit's diff, and the unified text are parsed on a worker (`Syntax::parser`, as Find in Files' preview), their rows styled as drawn (`static_styles`). The panes show plain text for the moment a parse takes. Up to 100,000 lines (the 5,000-line limit for colouring at all is gone).
+- **After:** opening, 2.9 ms on the UI thread (was 121); scrolling, the diff's sync 0.07 ms a frame (was 2–6), a frame's CPU 2.2 ms mean, 1 frame dropped in 4 s.
+- **Smooth bands:** the divider drew each band in 1 px columns with hard edges, so eased edges stepped. Now each device pixel column is drawn solid where the band covers it whole, and its edge pixels at the share of them it covers (four samples across the column), so edges are anti-aliased with the renderer's quads.
+- **Asked, not understood:** "It seems on the right side highlights" was cut off. Checked one guess: the diff's tints don't show in the file's own tab (the right pane is a view of that document); they don't. Asked Chris what was meant.
+- **Verified:** a test (restyling queries the styles only on a new generation or an edit, not for scrolling); the measurements above before and after; snapshots (the left side coloured after its parse; an insertion's band with smooth edges, zoomed); fmt, clippy, all tests (`--no-fail-fast`; `a_session_in_a_worktree` failed as before, D-277), the three verifiers (0 differing pixels).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

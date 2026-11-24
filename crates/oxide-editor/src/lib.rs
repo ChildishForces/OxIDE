@@ -150,6 +150,13 @@ pub trait LineStyles {
         rope: &ropey::Rope,
         rows: Range<usize>,
     ) -> Vec<Vec<(Range<usize>, SpanStyle)>>;
+
+    /// Moves whenever the styles may have changed other than by an edit (a
+    /// parse adopted, new semantic tokens; D-299). Styles that never
+    /// change apart from edits keep 0.
+    fn generation(&self) -> u64 {
+        0
+    }
 }
 
 fn contains(r: &Rect, p: (f32, f32)) -> bool {
@@ -332,6 +339,9 @@ pub struct EditorView {
     /// What the gutter shows for each line instead of its number (a
     /// unified diff's "old new" numbers, D-297).
     line_labels: Option<std::rc::Rc<Vec<String>>>,
+    /// What `restyle_if_changed` last restyled for: (version, styles'
+    /// generation).
+    restyled_for: Option<(u64, u64)>,
     /// The language server's folding ranges (D-214), by first line.
     fold_ranges: Vec<(usize, usize)>,
     /// Doc comments shown rendered (D-215): markers over their lines; the
@@ -1396,6 +1406,25 @@ impl EditorView {
         rects
     }
 
+    /// [`restyle`](Self::restyle), only if the colours may have changed
+    /// under rows already drawn: the text, or the styles' generation (a
+    /// parse adopted, new semantic tokens; D-299). Not for scrolling: rows
+    /// coming into view are styled as they're drawn. Cheap to call every
+    /// frame (a view sharing a document, a diff's pane); `restyle` itself
+    /// queries the syntax layer for every visible row (3 ms a frame on a
+    /// 5,800-line file).
+    pub fn restyle_if_changed(&mut self) -> Vec<Rect> {
+        let Some(styles) = &self.styles else {
+            return Vec::new();
+        };
+        let key = (self.buffer.version(), styles.generation());
+        if !self.restyle_all && self.restyled_for.as_ref() == Some(&key) {
+            return Vec::new();
+        }
+        self.restyled_for = Some(key);
+        self.restyle()
+    }
+
     /// Take row styles from `styles` (the syntax layer) from now on.
     pub fn set_line_styles(&mut self, styles: std::rc::Rc<dyn LineStyles>) {
         self.styles = Some(styles);
@@ -1665,6 +1694,7 @@ impl EditorView {
             fold_labels: HashMap::new(),
             stripe_marks: Vec::new(),
             line_labels: None,
+            restyled_for: None,
             fold_ranges: Vec::new(),
             pending_folds: Vec::new(),
             pending_tries: 0,
@@ -5932,6 +5962,44 @@ mod tests {
         tree.layout((800.0, 600.0), 1.0, &mut oxide_render::TextSystem::new());
         tree.set_focus(Some(id));
         (tree, id)
+    }
+
+    /// `restyle_if_changed` (D-299) asks the styles for rows only when
+    /// their generation or the text moved, not for a scroll.
+    #[test]
+    fn restyling_waits_for_new_styles() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+        struct Counted(Rc<Cell<usize>>, Rc<Cell<u64>>);
+        impl LineStyles for Counted {
+            fn line_styles(
+                &self,
+                _: &ropey::Rope,
+                rows: Range<usize>,
+            ) -> Vec<Vec<(Range<usize>, SpanStyle)>> {
+                self.0.set(self.0.get() + 1);
+                vec![Vec::new(); rows.len()]
+            }
+            fn generation(&self) -> u64 {
+                self.1.get()
+            }
+        }
+        let text: String = (0..200).map(|i| format!("{i}\n")).collect();
+        let mut e = editor(&text);
+        let (calls, generation) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+        e.set_line_styles(Rc::new(Counted(calls.clone(), generation.clone())));
+        e.restyle_if_changed();
+        assert_eq!(calls.get(), 1, "first time");
+        e.restyle_if_changed();
+        e.set_scroll_y(400.0);
+        e.restyle_if_changed();
+        assert_eq!(calls.get(), 1, "nothing new, scrolling included");
+        generation.set(1);
+        e.restyle_if_changed();
+        assert_eq!(calls.get(), 2, "a new parse");
+        e.buffer.insert("x");
+        e.restyle_if_changed();
+        assert_eq!(calls.get(), 3, "an edit");
     }
 
     /// A labelled fold (a diff's unchanged lines, D-297) is one row, its

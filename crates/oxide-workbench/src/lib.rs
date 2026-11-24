@@ -6053,7 +6053,7 @@ impl Workbench {
         for v in aliases.keys().chain(aliases.values()) {
             if let Some(e) = tree.get_mut_quiet::<EditorView>(*v) {
                 let mut rects = e.sync_shared();
-                rects.extend(e.restyle());
+                rects.extend(e.restyle_if_changed());
                 for r in rects {
                     tree.invalidate(r);
                 }
@@ -7630,13 +7630,11 @@ impl Workbench {
         let name = path
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-        let lines = old.lines().count();
         let ext = path
             .extension()
             .and_then(|e| e.to_str())
             .unwrap_or("")
             .to_string();
-        let styles = (lines < 5_000).then(|| (self.syntax.code_styler())(&ext, &old));
         let rel = path
             .strip_prefix(&self.root_dir)
             .unwrap_or(path)
@@ -7644,13 +7642,11 @@ impl Workbench {
             .to_string();
         let mut tab =
             diff::DiffTab::new(tree, old, old_title, view, "Your version", &rel, highlight);
-        tab.set_styler(self.diff_styler(&ext));
-        if let Some(rows) = styles
-            && !rows.is_empty()
-            && let Some(l) = tree.get_mut_quiet::<EditorView>(tab.left())
-        {
-            l.set_line_styles(Rc::new(diff::Precomputed(rows)));
-        }
+        // The old side's colours from a parse on a worker, rows styled as
+        // they're drawn (D-299): parsing it here took 118 ms for 4,800
+        // lines, on the UI thread.
+        tab.set_parser(self.diff_parser(&ext));
+        tab.parse(tree, tab.left());
         let title = path.with_file_name(format!("Diff: {name}"));
         let container = tab.container;
         self.editors.add_widget(tree, &title, container);
@@ -7731,16 +7727,13 @@ impl Workbench {
         }
     }
 
-    /// Syntax styles for a diff's unified text (D-297), as for a file with
-    /// extension `ext`; none past 5,000 lines.
-    fn diff_styler(&self, ext: &str) -> diff::Styler {
-        let (styler, ext) = (self.syntax.code_styler(), ext.to_string());
-        Box::new(move |text: &str| {
-            if text.lines().count() < 5_000 {
-                styler(&ext, text)
-            } else {
-                Vec::new()
-            }
+    /// Parses a diff's texts (its fixed sides, its unified view) as files
+    /// with extension `ext`, on workers (D-299).
+    fn diff_parser(&self, ext: &str) -> diff::Parser {
+        let (syntax, ext, waker) = (self.syntax.parser(), ext.to_string(), self.waker.clone());
+        Box::new(move |rope| {
+            let waker = waker.clone()?;
+            syntax(&ext, rope, Box::new(move || waker.wake()))
         })
     }
 
@@ -7760,14 +7753,8 @@ impl Workbench {
             .and_then(|e| e.to_str())
             .unwrap_or("")
             .to_string();
-        let styler = self.syntax.code_styler();
-        let styles = |t: &str| (t.lines().count() < 5_000).then(|| styler(&ext, t));
-        let (old_styles, new_styles) = (styles(&old), styles(&new));
         let mut right = EditorView::new(&new, None, (self.highlighter_for)(path));
         right.buffer.set_read_only(true);
-        if let Some(rows) = new_styles.filter(|r| !r.is_empty()) {
-            right.set_line_styles(Rc::new(diff::Precomputed(rows)));
-        }
         let rel = path
             .strip_prefix(&self.root_dir)
             .unwrap_or(path)
@@ -7782,11 +7769,10 @@ impl Workbench {
             &rel,
             (self.highlighter_for)(path),
         );
-        tab.set_styler(self.diff_styler(&ext));
-        if let Some(rows) = old_styles.filter(|r| !r.is_empty())
-            && let Some(l) = tree.get_mut_quiet::<EditorView>(tab.left())
-        {
-            l.set_line_styles(Rc::new(diff::Precomputed(rows)));
+        // Both sides' colours from parses on workers (D-299).
+        tab.set_parser(self.diff_parser(&ext));
+        for pane in tab.panes() {
+            tab.parse(tree, pane);
         }
         let name = path
             .file_name()
