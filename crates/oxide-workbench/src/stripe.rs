@@ -8,6 +8,10 @@ use oxide_ui::kit::widgets::ui_style;
 use oxide_ui::kit::{AccessCx, Action, DrawCx, Event, EventCx, Widget};
 use oxide_ui::theme;
 
+/// A button's icon (or label) while the window is in the background, as
+/// RustRover's (D-249: measured 0.52–0.60 of the focused contrast).
+const INACTIVE_OPACITY: f32 = 0.55;
+
 pub struct StripeButton {
     label: String,
     icon: Option<Icon>,
@@ -112,6 +116,12 @@ impl Widget for StripeButton {
 
     fn draw(&mut self, cx: &mut DrawCx) {
         let b = self.highlight(cx.bounds());
+        // Dimmed while the window is in the background (D-249).
+        let opacity = if cx.is_window_focused() {
+            1.0
+        } else {
+            INACTIVE_OPACITY
+        };
         let m = theme::metrics();
         let bg = if self.selected {
             Some(Color::hex(0x4e5254))
@@ -121,6 +131,8 @@ impl Widget for StripeButton {
             None
         };
         if let Some(bg) = bg {
+            // The highlight dims with the icon (D-249).
+            let bg = bg.with_alpha(bg.a * opacity);
             cx.scene.quad(Quad::fill(b, bg).rounded(m.stripe_radius));
         }
         let s = cx.scale;
@@ -130,7 +142,7 @@ impl Widget for StripeButton {
             let size = m.stripe_icon.min(b.w);
             let x = ((b.x + (b.w - size) / 2.0) * s).round() / s;
             let y = ((b.y + (b.h - size) / 2.0) * s).round() / s;
-            cx.text.paint_icon(cx.scene, icon, (x, y), size, 1.0);
+            cx.text.paint_icon(cx.scene, icon, (x, y), size, opacity);
             return;
         }
         let color = if self.selected {
@@ -138,6 +150,7 @@ impl Widget for StripeButton {
         } else {
             theme::TEXT_MUTED
         };
+        let color = color.with_alpha(color.a * opacity);
         let line = cx
             .text
             .shape_line(&self.label, &[], color, &ui_style(11.0), s);

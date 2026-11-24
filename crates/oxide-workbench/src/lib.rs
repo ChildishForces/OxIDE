@@ -7545,6 +7545,11 @@ impl WindowDelegate for Workbench {
     /// IntelliJ saves when you switch to another app ("Save files when
     /// switching to a different application", on by default).
     fn window_focus_changed(&mut self, tree: &mut WidgetTree, focused: bool) {
+        // The stripes' buttons dim in the background (D-249).
+        for stripe in self.stripes {
+            let f = tree.frame(stripe);
+            tree.invalidate(f);
+        }
         if !focused {
             self.save_all(tree);
             // Tell the servers now (the next frame may be a while).
@@ -8459,6 +8464,33 @@ mod tests {
         wb.run_find_window(&mut tree);
         assert!(!tree.is_hidden(button(&wb)));
         assert!(oxide_ui::kit::WindowDelegate::validate_action(&wb, &find));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The window going to the background or coming back (D-249): both
+    /// stripes repaint, their buttons dimmed or not.
+    #[test]
+    fn stripes_repaint_when_the_window_changes_focus() {
+        use oxide_ui::kit::WindowDelegate;
+        let (mut tree, mut wb, dir) = bench();
+        let mut text = oxide_render::TextSystem::new();
+        let mut scene = oxide_render::Scene::new(1.0);
+        tree.paint(&mut scene, &mut text);
+        assert!(!tree.has_damage());
+        for focused in [false, true] {
+            tree.set_window_focused(focused);
+            wb.window_focus_changed(&mut tree, focused);
+            let left = tree.frame(wb.stripes[0]);
+            assert!(left.w > 0.0);
+            assert!(tree.has_damage(), "focused: {focused}");
+            let damage = tree
+                .paint(&mut scene, &mut text)
+                .expect("a partial repaint");
+            assert!(
+                damage.iter().any(|d| d.intersect(&left) == left),
+                "{damage:?}"
+            );
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

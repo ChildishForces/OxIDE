@@ -2957,6 +2957,13 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Not done:** Local History doesn't follow a moved file (its log is by path); several files at once (the tree selects one row); moves across volumes; a server that asks only for some files (`fileOperations` filters) is asked about all.
 - **Verified:** tests (Rename keeps the same editor, its unsaved edit saved first and moved, undo and a breakpoint moved; a new extension reopens; a drop into a folder, then the folder renamed, the tab following; not into itself; Cut then Paste; Copy then Paste, the taken name asked with a free one offered, a folder copied whole, not into itself; name stems; a tree row dragged: not for a 2 px move, onto a folder, onto a file meaning its folder, not into itself or where it is); live in a copy of `axum-service` with rust-analyzer (above); 4 new ui-spike verifier steps (press and move 2 px, over one folder, over another, dropped), 0 differing pixels, and a saved frame of the outline (ui-spike now saves frames with `OXIDE_VERIFY_PNG_DIR` too); fmt, clippy, all tests, the three verifiers.
 
+### D-249 · The stripes' buttons dim while the window is in the background (user)
+- **What (Chris, a recording of RustRover):** when the window isn't focused, the tool window stripes' icons dim, left and right, coloured icons too, and the selected button's highlight with them (Chris corrected a first version that kept the highlight). In the recording they change at once (no fade) as the window gains and loses focus.
+- **Measured:** over the stripe's background, unfocused icons show 0.52–0.60 (mean 0.54) of their focused contrast across 154 stroke pixels; the selected button's highlight goes from 62 to 48 over a background of 31, the same 0.55. OxIDE draws icons and highlight at 0.55 opacity (`stripe::INACTIVE_OPACITY`), a label-only button's text likewise.
+- **How:** `StripeButton::draw` reads `DrawCx::is_window_focused`. The window repaints only the focused widget on a focus change, so the workbench's `window_focus_changed` repaints both stripes (two narrow columns, once per focus change).
+- **Also:** `WidgetTree::set_window_focused` (the host uses it; tests too), and snapshot inputs `blur` and `focus` (the window to the background and back), so focus-dependent drawing can be checked headless.
+- **Verified:** a test (both ways, the left stripe is repainted); snapshots focused and after `blur` (the icons and the Project button's highlight dimmed on both stripes); fmt, clippy, all tests, the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

@@ -513,6 +513,12 @@ impl WidgetTree {
         self.window_focused
     }
 
+    /// Whether the window is the key window (the host sets it as it
+    /// changes; tests too). Repaints nothing by itself.
+    pub fn set_window_focused(&mut self, focused: bool) {
+        self.window_focused = focused;
+    }
+
     pub fn invalidate_all(&mut self) {
         self.full_redraw = true;
     }

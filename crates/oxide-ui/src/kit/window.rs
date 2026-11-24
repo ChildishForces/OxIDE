@@ -598,7 +598,7 @@ impl<D: WindowDelegate> View for KitWindow<D> {
                 }
             }
             WindowEvent::Focused(focused) => {
-                self.tree.window_focused = *focused;
+                self.tree.set_window_focused(*focused);
                 self.delegate.window_focus_changed(&mut self.tree, *focused);
                 if let Some(f) = self.tree.focused() {
                     let frame = self.tree.frame(f);

@@ -593,7 +593,8 @@ impl<V: View> Host<V> {
             let until = start + std::time::Duration::from_secs_f32(secs);
             // `OXIDE_SNAPSHOT_INPUT="action:ide.gotoClass;text:Todo;wait:500;action:insertNewline"`:
             // menu actions, typed text and clicks (`click:x,y`, logical
-            // px), starting halfway through the wait; `wait:ms` runs the
+            // px), `blur` and `focus` (the window to the background and
+            // back), starting halfway through the wait; `wait:ms` runs the
             // rest that much later.
             let mut script: std::collections::VecDeque<String> =
                 std::env::var("OXIDE_SNAPSHOT_INPUT")
@@ -698,6 +699,11 @@ impl<V: View> Host<V> {
                                     );
                                 }
                             }
+                        }
+                        // `blur` and `focus`: the window goes to the
+                        // background and comes back (D-249).
+                        None if step == "blur" || step == "focus" => {
+                            self.view.event(cx, &WindowEvent::Focused(step == "focus"));
                         }
                         Some(("wait", ms)) => {
                             next_at = Instant::now()
