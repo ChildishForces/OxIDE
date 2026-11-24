@@ -5080,6 +5080,129 @@ done"#,
         println!("layout median {l:.2} ms (max {lmax:.2}), paint median {p:.2} ms (max {pmax:.2})");
     }
 
+    /// Resizing a chat as a live drag does (1 px steps, where the log
+    /// re-wraps) with replies the size of a real agent's: headings,
+    /// paragraphs, lists, code and a table, 40 turns.
+    /// `cargo test --release -p oxide-workbench --lib bench_resizing_a_long_chat -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn bench_resizing_a_long_chat() {
+        let agent = AgentContribution {
+            id: "x",
+            name: "X".into(),
+            icon: None,
+            command: Err("none".into()),
+            default_enabled: true,
+            limits: None,
+        };
+        let mut agents = Agents::new("/p".into(), vec![agent], None);
+        let mut tree = WidgetTree::new();
+        agents.new_session(&mut tree, Some(0));
+        let para = "The handler takes the shared state from an `Arc<Mutex<_>>`, locks it for as short a time as it can, and clones what it needs out before awaiting anything, so a slow client never holds the lock. The router is built once in `main` and every route gets the same state, which keeps tests simple: each one builds its own router over a fresh store.";
+        let code = "```rust\nasync fn list(State(db): State<Db>) -> Json<Vec<Todo>> {\n    let todos = db.read().unwrap();\n    Json(todos.values().cloned().collect())\n}\n\nasync fn create(State(db): State<Db>, Json(input): Json<CreateTodo>) -> impl IntoResponse {\n    let todo = Todo { id: Uuid::new_v4(), text: input.text, completed: false };\n    db.write().unwrap().insert(todo.id, todo.clone());\n    (StatusCode::CREATED, Json(todo))\n}\n```";
+        let table = "| Route | Method | Handler | Notes |\n|---|---|---|---|\n| `/todos` | GET | `list` | pagination with `offset` and `limit` query parameters |\n| `/todos` | POST | `create` | validates the text isn't empty |\n| `/todos/:id` | PATCH | `update` | partial update of text and completed |\n| `/todos/:id` | DELETE | `delete` | 404 when missing |";
+        let reply = format!(
+            "## What it does\n\n{para}\n\n{para}\n\n- **Routes** live in `routes.rs`, one function each\n- **State** is a `HashMap` behind a lock\n- **Errors** map to status codes in `error.rs`, with a body explaining what went wrong\n\n{code}\n\n{table}\n\n### Next steps\n\n1. Swap the map for a real store\n2. Add tracing spans per request\n3. {para}"
+        );
+        for k in 0..40 {
+            let c = &mut agents.chats[0];
+            c.log.push(Entry::User {
+                text: format!("Question {k}: what does the service do, and where does its state live? Please go into some detail."),
+                at: 1,
+                done: Some(2),
+            });
+            c.log.stream(true, &reply);
+        }
+        let container = agents.chats[0].container;
+        tree.set_root(container);
+        agents.sync_chat(&mut tree, 0);
+        let mut text = oxide_render::TextSystem::new();
+        let mut scene = oxide_render::Scene::new(2.0);
+        tree.layout((1000.0, 900.0), 2.0, &mut text);
+        tree.paint(&mut scene, &mut text);
+        let (mut lay, mut paint) = (Vec::new(), Vec::new());
+        for step in 0..200 {
+            let w = 1000.0 - step as f32;
+            let t = std::time::Instant::now();
+            tree.layout((w, 900.0), 2.0, &mut text);
+            lay.push(t.elapsed().as_secs_f64() * 1000.0);
+            let t = std::time::Instant::now();
+            tree.invalidate_all();
+            scene.clear(2.0);
+            tree.paint(&mut scene, &mut text);
+            paint.push(t.elapsed().as_secs_f64() * 1000.0);
+        }
+        let stats = |v: &mut Vec<f64>| {
+            v.sort_by(f64::total_cmp);
+            (v[v.len() / 2], v[v.len() * 95 / 100], v[v.len() - 1])
+        };
+        let (l, l95, lmax) = stats(&mut lay);
+        let (p, p95, pmax) = stats(&mut paint);
+        println!(
+            "long chat, 1 px steps: layout median {l:.2} ms (p95 {l95:.2}, max {lmax:.2}), paint median {p:.2} ms (p95 {p95:.2}, max {pmax:.2})"
+        );
+    }
+
+    /// A long reply streaming in, 40 characters a chunk: each chunk's
+    /// sync, layout and paint, timed (the cost grows with the reply if
+    /// it's re-parsed and re-shaped whole each time).
+    /// `cargo test --release -p oxide-workbench --lib bench_streaming_a_long_reply -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn bench_streaming_a_long_reply() {
+        let agent = AgentContribution {
+            id: "x",
+            name: "X".into(),
+            icon: None,
+            command: Err("none".into()),
+            default_enabled: true,
+            limits: None,
+        };
+        let mut agents = Agents::new("/p".into(), vec![agent], None);
+        let mut tree = WidgetTree::new();
+        agents.new_session(&mut tree, Some(0));
+        let para = "The handler takes the shared state from an `Arc<Mutex<_>>`, locks it for as short a time as it can, and clones what it needs out before awaiting anything, so a slow client never holds the lock.";
+        let code = "```rust\nasync fn list(State(db): State<Db>) -> Json<Vec<Todo>> {\n    let todos = db.read().unwrap();\n    Json(todos.values().cloned().collect())\n}\n```";
+        let mut reply = String::new();
+        for k in 0..12 {
+            reply.push_str(&format!("## Part {k}\n\n{para}\n\n- **Routes** live in `routes.rs`\n- **State** is a map behind a lock\n\n{code}\n\n{para}\n\n"));
+        }
+        agents.chats[0].log.push(Entry::User {
+            text: "Explain it all".into(),
+            at: 1,
+            done: None,
+        });
+        let container = agents.chats[0].container;
+        tree.set_root(container);
+        let mut text = oxide_render::TextSystem::new();
+        let mut scene = oxide_render::Scene::new(2.0);
+        agents.sync_chat(&mut tree, 0);
+        tree.layout((1000.0, 900.0), 2.0, &mut text);
+        let chars: Vec<char> = reply.chars().collect();
+        let mut times = Vec::new();
+        for chunk in chars.chunks(40) {
+            let s: String = chunk.iter().collect();
+            agents.chats[0].log.stream(true, &s);
+            let t = std::time::Instant::now();
+            agents.sync_chat(&mut tree, 0);
+            tree.layout((1000.0, 900.0), 2.0, &mut text);
+            scene.clear(2.0);
+            tree.paint(&mut scene, &mut text);
+            times.push(t.elapsed().as_secs_f64() * 1000.0);
+        }
+        let n = times.len();
+        let (first, last) = (&times[..n / 10], &times[n - n / 10..]);
+        let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
+        let total: f64 = times.iter().sum();
+        println!(
+            "streaming {} chars in {n} chunks: first tenth {:.2} ms a chunk, last tenth {:.2} ms, total {:.0} ms",
+            reply.len(),
+            mean(first),
+            mean(last),
+            total
+        );
+    }
+
     /// Agents turned off leave the panel and New Session; the custom
     /// agent takes its command from Settings.
     #[test]

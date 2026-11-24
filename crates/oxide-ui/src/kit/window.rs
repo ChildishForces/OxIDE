@@ -246,6 +246,13 @@ struct ActionBench {
     /// Per frame, ms: [action + after_event, will_draw, layout, paint].
     phases: Vec<[f32; 4]>,
     pending_action_ms: f32,
+    /// `OXIDE_BENCH_DELAY`: seconds to wait before the first step (for
+    /// start actions to fill the window first).
+    delay: f32,
+    first: Option<Instant>,
+    /// `resize:<px>`: the width it started at and how far it's moved
+    /// (1 px a frame, back and forth over `<px>`).
+    resize: Option<(f32, f32, f32)>,
 }
 
 impl ActionBench {
@@ -260,6 +267,10 @@ impl ActionBench {
             .ok()
             .and_then(|s| s.parse().ok())
             .unwrap_or(5.0);
+        let delay = std::env::var("OXIDE_BENCH_DELAY")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0.0);
         (!actions.is_empty()).then_some(Self {
             actions,
             next: 0,
@@ -268,6 +279,9 @@ impl ActionBench {
             skip: 0,
             phases: Vec::new(),
             pending_action_ms: 0.0,
+            delay,
+            first: None,
+            resize: None,
         })
     }
 }
@@ -1041,6 +1055,20 @@ impl<D: WindowDelegate> KitWindow<D> {
         let Some(mut b) = self.bench.take() else {
             return false;
         };
+        // Waiting out the delay: frames keep coming, nothing measured.
+        if b.first
+            .get_or_insert_with(Instant::now)
+            .elapsed()
+            .as_secs_f32()
+            < b.delay
+        {
+            if b.first.is_some_and(|f| f.elapsed().as_millis() < 20) {
+                cx.window.focus_window();
+            }
+            self.bench = Some(b);
+            cx.request_redraw();
+            return true;
+        }
         let start = *b.start.get_or_insert_with(|| {
             // A window launched from a shell isn't visible until focused.
             cx.window.focus_window();
@@ -1102,13 +1130,30 @@ impl<D: WindowDelegate> KitWindow<D> {
         let t = Instant::now();
         // `scroll:<px>`: a trackpad's precise scroll at the window's
         // centre, through the event path, instead of an action.
-        let handled = match action.as_str().strip_prefix("scroll:") {
-            Some(px) => {
-                let dy = px.parse().unwrap_or(10.0);
-                let at = (cx.size.0 / 2.0, cx.size.1 / 2.0);
-                self.tree.scroll(at, 0.0, dy, true)
+        // `resize:<px>`: the window 1 px narrower each frame, then wider,
+        // over `<px>` (a live resize's steps; the Resized event follows).
+        let handled = if let Some(px) = action.as_str().strip_prefix("resize:") {
+            let range: f32 = px.parse().unwrap_or(300.0);
+            let (base, off, dir) = *b.resize.get_or_insert((cx.size.0, 0.0, 1.0));
+            let (off, dir) = match off + dir {
+                o if o > range => (range - 1.0, -1.0),
+                o if o < 0.0 => (1.0, 1.0),
+                o => (o, dir),
+            };
+            b.resize = Some((base, off, dir));
+            let _ = cx
+                .window
+                .request_inner_size(winit::dpi::LogicalSize::new(base - off, cx.size.1));
+            true
+        } else {
+            match action.as_str().strip_prefix("scroll:") {
+                Some(px) => {
+                    let dy = px.parse().unwrap_or(10.0);
+                    let at = (cx.size.0 / 2.0, cx.size.1 / 2.0);
+                    self.tree.scroll(at, 0.0, dy, true)
+                }
+                None => self.perform_action(cx, &action),
             }
-            None => self.perform_action(cx, &action),
         };
         for a in self.tree.take_pending_actions() {
             self.perform_action(cx, &a);

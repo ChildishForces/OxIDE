@@ -3394,6 +3394,24 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - fmt, clippy, the three verifiers (0 differing pixels);
   - all tests with `--no-fail-fast`, `a_session_in_a_worktree` included: it passed this time, so its failures (D-277) are intermittent, not certain in a full run.
 
+### D-283 · Resizing the chat and streaming Markdown, measured (user)
+- **What (Chris: "What can we do to improve the performance of resizing on chat interface (and therefor markdown in general)"):** measured before changing anything. New tools: the action bench's `resize:<px>` step (the window 1 px narrower then wider each frame through the real layout, paint and present) and `OXIDE_BENCH_DELAY`; benches `bench_resizing_a_long_chat` (agent-sized replies with headings, lists, code and a table, 1 px steps where the log re-wraps; D-268's bench steps 10 px from 1100, mostly above the log's 960 px cap) and `bench_streaming_a_long_reply`.
+- **Measured (M-series Mac, 2× scale; a stand-in agent filling a session with 14 long replies):**
+
+  | Build | Resize, frame CPU mean / p99 | Layout mean | Frames dropped (6 s at 120 Hz) |
+  |---|---|---|---|
+  | release | 1.79 / 3.09 ms | 1.34 ms | 8 of 1657 |
+  | debug (as is) | 19.54 / 30.77 ms | 16.53 ms | 271 of 273 |
+  | debug, dependencies `opt-level = 2` | 12.82 / 20.28 ms | 10.82 ms | 141 of 397 |
+  | debug, dependencies 2 and ours `opt-level = 1` | 2.65 / 4.21 ms | 2.08 ms | 5 of 1265 |
+
+  - Headless, the long chat's layout per 1 px step: median 1.33 ms, p95 3.52 ms; paint (scene) 0.07 ms.
+  - Streaming a 7,466-character reply in 40-character chunks: 0.34 ms a chunk at first, 2.32 ms by the end (240 ms in all). Every chunk re-parses and re-shapes the whole message (`DocPopup::set_markdown` drops what was prepared), so the cost grows with the reply and the total with its square.
+  - Builds: a full optimised debug build took 50 s (23 s plain). An incremental one after a one-line change in the workbench took 1.5–4.4 s optimised vs 1.7 s plain (single samples).
+- **Conclusion:** in release, resizing is within budget. A debug build is about 11× slower, and most of that is OxIDE's own code unoptimised (optimising only dependencies left 12.8 ms a frame). Chris's running instance was a debug build.
+- **Options, not yet chosen:** (1) `[profile.dev]` `opt-level = 1` with `[profile.dev.package."*"]` `opt-level = 2`: debug resizes near release, at the cost of a slower first build (Chris's call: it changes every debug build). (2) Streaming: keep each block's parse and shaping when its text is unchanged, so a chunk re-does only the last block or two. (3) Resize: skip re-wrapping messages far off screen (estimate their heights until they come into view); worth it only for much longer logs than measured.
+- **Seen, not explained:** once, a 1.5 s input → present stall as the 14 replies arrived at once; it didn't recur in the next runs.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
