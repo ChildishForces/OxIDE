@@ -567,6 +567,14 @@ pub trait Widget: Any {
         (0.0, 0.0)
     }
 
+    /// Layout placed this widget: its size, and its first child's (a
+    /// scroll container's document), just before `content_offset` is read
+    /// to place the children (D-260: a chat following its end as it
+    /// grows).
+    fn content_laid_out(&mut self, size: (f32, f32), content: (f32, f32)) {
+        let _ = (size, content);
+    }
+
     /// Draw *above* the children (e.g. a scroll view's overlay scrollbars).
     fn draw_over(&mut self, cx: &mut DrawCx) {
         let _ = cx;

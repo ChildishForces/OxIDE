@@ -17,6 +17,7 @@
 //! status segments are contributed: built-in generic ones (Project) by the
 //! app, language ones by Language Profiles.
 
+pub mod agents;
 mod analysis;
 mod background;
 mod branch_widget;
@@ -696,6 +697,8 @@ pub struct Workbench {
     debug: debug::Debug,
     /// The Build tool window (D-252).
     build: build::Build,
+    /// Coding agents (ADR 0014, D-260).
+    agents: agents::Agents,
     debug_adapters: Vec<language::DebugAdapter>,
     /// Run configurations (ADR 0010, D-170): the list, the title bar's run
     /// widget and its clicks, and the popups (its dropdown, a ▶'s menu,
@@ -1099,6 +1102,10 @@ impl Workbench {
         // Build (D-252): profiles' syncs and builds, at the bottom.
         let build = build::Build::default();
         tool_windows.push(build.tool_window());
+        // Coding agents (ADR 0014): their window on the right; the agents
+        // themselves come later (`set_agents`).
+        let agents = agents::Agents::new(root_dir.clone(), Vec::new(), None);
+        tool_windows.push(agents.tool_window());
         // Commit, after Project on the left, in a repository (D-154).
         let commit = commit::Commit::new();
         let git_log = log::Log::new();
@@ -1414,6 +1421,7 @@ impl Workbench {
             run_markers: Vec::new(),
             debug,
             build,
+            agents,
             debug_adapters: Vec::new(),
             run_configs: run_configs::RunConfigs::default(),
             run_widget,
@@ -1465,6 +1473,8 @@ impl Workbench {
             wb.show_tool_window(tree, &action, false);
         }
         wb.apply_density(tree);
+        // No agent yet: no Agents button (until `set_agents` gives one).
+        wb.sync_available(tree, &agents::action());
         wb
     }
 
@@ -2160,8 +2170,7 @@ impl Workbench {
         let pos = |id: WidgetId| kids.iter().position(|c| *c == id).unwrap_or(0);
         let split_empty = pos(self.stripe_spacer) == pos(self.stripe_separator) + 1;
         tree.set_hidden(self.stripe_separator, split_empty);
-        let right_empty = tree.children(right).is_empty();
-        tree.set_hidden(right, right_empty);
+        self.sync_right_stripe(tree);
         tree.set_needs_layout();
         for id in [left, right] {
             let f = tree.frame(id);
@@ -3483,8 +3492,22 @@ impl Workbench {
         // choose to show), with "Nothing to show" without runs.
         if *action == usages::Usages::action() {
             self.usages.has_tabs()
+        } else if *action == agents::action() {
+            // Agents (ADR 0014): only with an agent installed.
+            self.agents.has_agents()
         } else {
             true
+        }
+    }
+
+    /// The right stripe shows while one of its buttons does (an
+    /// unavailable window's is hidden; D-241, ADR 0014).
+    fn sync_right_stripe(&self, tree: &mut WidgetTree) {
+        let right = self.stripes[1];
+        let empty = tree.children(right).iter().all(|&b| tree.is_hidden(b));
+        if tree.is_hidden(right) != empty {
+            tree.set_hidden(right, empty);
+            tree.set_needs_layout();
         }
     }
 
@@ -3496,6 +3519,7 @@ impl Workbench {
             let button = self.areas[a].windows[w].2;
             if tree.is_hidden(button) == has {
                 tree.set_hidden(button, !has);
+                self.sync_right_stripe(tree);
             }
             if !has && self.areas[a].shown == Some(w) && self.area_visible(tree, a) {
                 self.hide_area(tree, a);
@@ -4837,6 +4861,121 @@ impl Workbench {
     }
 
     /// Profiles' file icons (D-112), for editor tabs too (D-131).
+    /// The coding agents installed (ADR 0014), for the Agents window and
+    /// new sessions. Sessions remembered for the project are kept (when
+    /// the workbench remembers state).
+    pub fn set_agents(&mut self, list: Vec<agents::AgentContribution>) {
+        let store = self
+            .persist
+            .then(|| state::project_dir(&self.root_dir).map(|d| d.join("agents.json")))
+            .flatten();
+        let panel = std::mem::take(&mut self.agents);
+        self.agents = panel.with_agents(list, store);
+    }
+
+    /// The agents' requests (ADR 0014): their tabs, files, reviews and
+    /// undos.
+    fn run_agents(&mut self, tree: &mut WidgetTree) {
+        self.sync_available(tree, &agents::action());
+        let wake = self.waker.clone().map(|w| {
+            let w: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(move || w.wake());
+            w
+        });
+        for effect in self.agents.poll(tree, wake) {
+            match &effect {
+                agents::Effect::ShowTab { container, title } => {
+                    match self
+                        .editors
+                        .docs
+                        .iter()
+                        .position(|d| d.editor == *container)
+                    {
+                        Some(i) => self.editors.select(tree, i),
+                        None => {
+                            let path = self.root_dir.join(title);
+                            self.editors.add_widget(tree, &path, *container);
+                        }
+                    }
+                }
+                agents::Effect::Read {
+                    path, line, limit, ..
+                } => {
+                    let text = self.text_now(tree, path);
+                    let r = text
+                        .map(|t| Some(oxide_acp::slice_lines(&t, *line, *limit)))
+                        .ok_or_else(|| format!("can't read {}", path.display()));
+                    self.agents.answer(&effect, r);
+                }
+                agents::Effect::Write { path, content, .. } => {
+                    let r = self.agent_write(tree, path, content);
+                    self.agents.answer(&effect, r);
+                }
+                agents::Effect::Review { path, before } => {
+                    self.open_diff(tree, path, before.clone(), "Before the agent's edit");
+                }
+                // Back as it was; Local History keeps what it is now.
+                agents::Effect::Undo { path, before } => match before {
+                    Some(text) => {
+                        if let Err(e) = self.agent_write(tree, path, text) {
+                            self.notice = Some(format!("Can't undo: {e}"));
+                        }
+                    }
+                    // The agent made it: it goes (to the Trash).
+                    None => self.delete_path(tree, path),
+                },
+                agents::Effect::Retitle { container, title } => {
+                    let path = self.root_dir.join(title);
+                    let c = *container;
+                    let docs = self.editors.docs.iter().position(|d| d.editor == c);
+                    if let Some(i) = docs {
+                        let from = self.editors.docs[i].path.clone();
+                        self.editors
+                            .retarget(tree, &|p: &Path| (p == from).then(|| path.clone()));
+                    }
+                }
+                agents::Effect::Notice(n) => self.notice = Some(n.clone()),
+            }
+        }
+    }
+
+    /// A file's text as the user sees it: an open editor's, else the
+    /// disk's.
+    fn text_now(&self, tree: &mut WidgetTree, path: &Path) -> Option<String> {
+        let open = self
+            .all_docs()
+            .into_iter()
+            .find(|(_, p)| p == path)
+            .and_then(|(e, _)| tree.get_mut_quiet::<EditorView>(e).map(|e| e.buffer.text()));
+        open.or_else(|| oxide_text::read_text(path).ok().map(|(t, _)| t))
+    }
+
+    /// An agent writes a file (D-260): Local History keeps what it was;
+    /// it's written to disk and every editor showing it takes the new text
+    /// as one undoable edit. What it was (`None`: a new file).
+    fn agent_write(
+        &mut self,
+        tree: &mut WidgetTree,
+        path: &Path,
+        content: &str,
+    ) -> Result<Option<String>, String> {
+        let before = self.text_now(tree, path);
+        if let Some(b) = &before {
+            self.history.record(path, b, "Before an agent's edit");
+        }
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(path, content).map_err(|e| e.to_string())?;
+        if let Ok((disk, format)) = oxide_text::read_text(path) {
+            for (editor, p) in self.all_docs() {
+                if p == path {
+                    Self::load_from_disk(tree, editor, &disk, format);
+                }
+            }
+        }
+        Ok(before)
+    }
+
     /// Languages' comment syntax (D-251), for editors opened from now.
     pub fn set_comments(&mut self, comments: Vec<language::CommentContribution>) {
         self.comments = comments;
@@ -5810,6 +5949,7 @@ impl Workbench {
                 self.show_tool_window(tree, &build::action(), false);
             }
             self.build.sync(tree);
+            self.run_agents(tree);
             // Rerun and Stop (D-254): the profile's actions.
             for a in self.build.take_actions() {
                 self.perform_action_without_cx(tree, &a);
@@ -5894,6 +6034,7 @@ impl Workbench {
             (SELECT_OPENED_FILE, "Select Opened File"),
             (PROJECT_NEW, "New…"),
             (LOCAL_HISTORY_REVERT, "Revert to Revision…"),
+            (agents::NEW_SESSION, "New Agent Session"),
         ] {
             if registry.title(&action).is_none() {
                 registry.register_owned(action, title.to_string());
@@ -7441,6 +7582,13 @@ impl Workbench {
             self.show_bookmarks(tree);
             return true;
         }
+        // New Agent Session (ADR 0014): opened on the next frame.
+        if *action == agents::NEW_SESSION {
+            self.agents.request_new_session();
+            let a = agents::action();
+            self.show_tool_window(tree, &a, false);
+            return true;
+        }
         // File Structure (⌘F12, D-218): the active file's symbols.
         if *action == actions::FILE_STRUCTURE {
             let Some(d) = self.editors.active() else {
@@ -7857,6 +8005,7 @@ impl WindowDelegate for Workbench {
             .contains(action)
                 && self.editors.active().is_some())
             || (*action == actions::RECENT_FILES && !self.recent_files.is_empty())
+            || (*action == agents::NEW_SESSION && self.agents.has_agents())
             || (*action == actions::SHOW_BOOKMARKS && !self.bookmarks.is_empty())
             || *action == TOGGLE_MINIMAP
             || *action == TOGGLE_COMPACT
@@ -9059,6 +9208,30 @@ mod tests {
         wb.run_find_window(&mut tree);
         assert!(!tree.is_hidden(button(&wb)));
         assert!(oxide_ui::kit::WindowDelegate::validate_action(&wb, &find));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An agent writes a file (D-260): what it was comes back (none for a
+    /// new file); Local History keeps it; the disk and an open editor have
+    /// the new text, the editor's as one undoable edit; outside the
+    /// project nothing is written by the agents' layer.
+    #[test]
+    fn an_agents_write_goes_through_history_and_open_editors() {
+        let (mut tree, mut wb, dir) = bench();
+        let a = dir.join("a.txt");
+        wb.open(&mut tree, &a).unwrap();
+        let editor = wb.editors.active().unwrap().editor;
+        let before = wb.agent_write(&mut tree, &a, "changed\n").unwrap();
+        assert_eq!(before.as_deref(), Some("alpha\n"));
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "changed\n");
+        let e = tree.get_mut_quiet::<EditorView>(editor).unwrap();
+        assert_eq!(e.buffer.text(), "changed\n");
+        assert!(e.buffer.can_undo(), "one undoable edit");
+        let revs = wb.history.revisions(&a);
+        assert_eq!(wb.history.text(&revs[0]).as_deref(), Some("alpha\n"));
+        let new = dir.join("sub/new.txt");
+        assert_eq!(wb.agent_write(&mut tree, &new, "x").unwrap(), None);
+        assert_eq!(std::fs::read_to_string(&new).unwrap(), "x");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

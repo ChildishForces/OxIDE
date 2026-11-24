@@ -3987,9 +3987,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxide-agent-claude"
+version = "0.0.0"
+dependencies = [
+ "oxide-acp",
+ "oxide-render",
+ "oxide-workbench",
+]
+
+[[package]]
 name = "oxide-app"
 version = "0.0.0"
 dependencies = [
+ "oxide-agent-claude",
  "oxide-editor",
  "oxide-lang-markdown",
  "oxide-lang-rust",
@@ -4154,6 +4164,7 @@ dependencies = [
  "accesskit",
  "libc",
  "notify 9.0.0",
+ "oxide-acp",
  "oxide-dap",
  "oxide-editor",
  "oxide-git",

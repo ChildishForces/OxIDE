@@ -360,6 +360,10 @@ pub struct EditorView {
     /// from the syntax tree by the owner (D-251): the selection (chars),
     /// or the line blocks to swap. Taken when the action comes.
     pending_selection: Option<Range<usize>>,
+    /// Enter sends rather than starting a line (a chat's composer, D-260;
+    /// ⇧Enter still starts one); `submitted` until taken.
+    submit_on_enter: bool,
+    submitted: bool,
     pending_swap: Option<(
         std::ops::RangeInclusive<usize>,
         std::ops::RangeInclusive<usize>,
@@ -1610,6 +1614,8 @@ impl EditorView {
             bookmarks: Vec::new(),
             comments: CommentTokens::default(),
             pending_selection: None,
+            submit_on_enter: false,
+            submitted: false,
             pending_swap: None,
             gutter_clicks: Vec::new(),
             read_only: false,
@@ -1919,6 +1925,18 @@ impl EditorView {
     pub fn read_only(mut self) -> Self {
         self.read_only = true;
         self
+    }
+
+    /// Enter sends (`take_submit`) and ⇧Enter starts a line: a chat's
+    /// composer (D-260).
+    pub fn submit_on_enter(mut self) -> Self {
+        self.submit_on_enter = true;
+        self
+    }
+
+    /// Whether Enter was pressed to send since the last call.
+    pub fn take_submit(&mut self) -> bool {
+        std::mem::take(&mut self.submitted)
     }
 
     /// No scrolling past the last line (a log's view, D-182).
@@ -4075,8 +4093,9 @@ impl Widget for EditorView {
                     ),
                     EXECUTION_LINE,
                 ));
-            } else if caret_rows.contains(&line) {
-                // Through the gutter too (D-242), but not its hairline.
+            } else if caret_rows.contains(&line) && !self.submit_on_enter {
+                // Through the gutter too (D-242), but not its hairline. Not
+                // in a chat's composer (D-260): a field, not a document.
                 let parts = [
                     Rect::new(bounds.x, y, (gutter - 1.0).max(0.0), self.line_h),
                     Rect::new(
@@ -5126,6 +5145,14 @@ impl Widget for EditorView {
     fn perform(&mut self, cx: &mut EventCx, action: &Action) -> bool {
         if self.preedit.is_some() {
             return false; // the input method owns the keyboard
+        }
+        // A composer: Enter sends, ⇧Enter starts a line (D-260).
+        if self.submit_on_enter
+            && *action == oxide_ui::kit::actions::INSERT_NEWLINE
+            && !cx.modifiers().shift_key()
+        {
+            self.submitted = true;
+            return true;
         }
         if self.read_only && !Self::allowed_read_only(action) {
             return false;

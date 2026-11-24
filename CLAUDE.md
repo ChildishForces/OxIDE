@@ -35,7 +35,7 @@ These rules apply to anyone (human or agent) working in this repo.
 
 ### Languages and profiles (D-070, ADR 0006)
 
-- **Platform crates never name a language or tool.** No `rust`, `cargo` or `rust-analyzer` in `oxide-ui`, `oxide-editor`, `oxide-lsp`, `oxide-syntax` or the workbench.
+- **Platform crates never name a language or tool.** No `rust`, `cargo`, `rust-analyzer` or `claude` in `oxide-ui`, `oxide-editor`, `oxide-lsp`, `oxide-acp`, `oxide-syntax` or the workbench. Coding agents are contributions too (`oxide-agent-<name>`, ADR 0014).
 - **A language is not its tooling, except to run and debug its programs.** A **language** (`oxide-lang-<name>`, `oxide_workbench::language::Language`) is always active and contributes grammars and queries, scopes and symbols, source file icons, its language server, its debug adapter, runnables and **run configuration templates** (types such as Cargo; ADR 0011). A **profile** (`oxide-profile-<name>`, `oxide_workbench::profile::LanguageProfile`) is active when it detects the project and contributes OxIDE's extensions for a tool: tool windows, project sync, actions, excluded folders, project-file icons and server settings (merged over the language's).
 - **Language crates run no tools outside their run configuration templates:** processes and build-tool commands only in `src/run.rs` (D-174); everything else stays tool-free.
 - **Registries stay dynamic:** switching profile removes one set of contributions and adds another. Rust is first, TypeScript next.
@@ -61,7 +61,7 @@ These rules apply to anyone (human or agent) working in this repo.
 
 | Path | Contents |
 |---|---|
-| `crates/` | Product crates. Platform: `oxide-render`, `oxide-ui` (incl. `kit`), `oxide-text`, `oxide-editor`, `oxide-lsp`, `oxide-syntax`, `oxide-terminal`, `oxide-git`, `oxide-dap`, `oxide-index` (Find in Files' trigram index), `oxide-workbench`. Languages: `oxide-lang-rust`, `oxide-lang-markdown`. Profiles: `oxide-profile-rust`. App: `oxide-app` (the `oxide` binary) |
+| `crates/` | Product crates. Platform: `oxide-render`, `oxide-ui` (incl. `kit`), `oxide-text`, `oxide-editor`, `oxide-lsp`, `oxide-acp` (coding agents' protocol, ADR 0014), `oxide-syntax`, `oxide-terminal`, `oxide-git`, `oxide-dap`, `oxide-index` (Find in Files' trigram index), `oxide-workbench`. Languages: `oxide-lang-rust`, `oxide-lang-markdown`. Profiles: `oxide-profile-rust`. Agents: `oxide-agent-claude`. App: `oxide-app` (the `oxide` binary) |
 | `spikes/` | Experiments that measure and verify things. Each has a README |
 | `plugins/` | WASM plugins, built for `wasm32-wasip2` in their own workspaces (excluded from the main workspace) |
 | `wit/` | The plugin interface (`oxide:plugin`) |

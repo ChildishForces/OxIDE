@@ -877,6 +877,18 @@ impl WidgetTree {
 
     /// Set absolute frames for a subtree whose root goes at `(x, y)`.
     /// Returns whether anything moved.
+    /// Tell `id` its laid-out size and its first child's (D-260).
+    fn tell_laid_out(&mut self, id: WidgetId, size: (f32, f32), children: &[WidgetId]) {
+        let content = children
+            .first()
+            .and_then(|&c| self.node(c))
+            .and_then(|c| self.taffy.layout(c.layout).ok())
+            .map_or((0.0, 0.0), |l| (l.size.width, l.size.height));
+        if let Some(w) = self.node_mut(id).and_then(|n| n.widget.as_mut()) {
+            w.content_laid_out(size, content);
+        }
+    }
+
     fn place_subtree(&mut self, root: WidgetId, x: f32, y: f32) -> bool {
         let mut changed = false;
         let mut stack = vec![(root, x, y, true)];
@@ -890,6 +902,8 @@ impl WidgetTree {
             };
             let frame = Rect::new(ox + lx, oy + ly, l.size.width, l.size.height);
             let children = node.children.clone();
+            self.tell_laid_out(id, (frame.w, frame.h), &children);
+            let node = self.node(id).unwrap();
             let off = node
                 .widget
                 .as_ref()
@@ -1100,6 +1114,8 @@ impl WidgetTree {
                 l.size.height,
             );
             let children = node.children.clone();
+            self.tell_laid_out(id, (frame.w, frame.h), &children);
+            let node = self.node(id).unwrap();
             let off = node
                 .widget
                 .as_ref()

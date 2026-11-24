@@ -28,6 +28,10 @@ pub struct ScrollView {
     pub style: Style,
     /// Its scrollbars (both shown by default where there's overflow).
     pub bars: Scrollbars,
+    /// Keep to the end as the content grows while it's there (D-260: a
+    /// chat); scrolled up, it stays put.
+    follows_end: bool,
+    at_end: bool,
 }
 
 impl Default for ScrollView {
@@ -46,6 +50,8 @@ impl ScrollView {
             bounds: Rect::default(),
             scale: 1.0,
             bars: Scrollbars::default(),
+            follows_end: false,
+            at_end: true,
             style: Style {
                 // Column: the document's height is the main axis, where it
                 // keeps its natural size (a row would stretch it to fit).
@@ -81,6 +87,13 @@ impl ScrollView {
             (self.content.0 - self.bounds.w).max(0.0),
             (self.content.1 - self.bounds.h).max(0.0),
         )
+    }
+
+    /// Keep to the end as the content grows while it's scrolled there
+    /// (D-260: a chat's transcript).
+    pub fn follows_end(mut self) -> Self {
+        self.follows_end = true;
+        self
     }
 
     /// Without one or other scrollbar (`ScrollView::new().bars(x, y)`).
@@ -136,6 +149,7 @@ impl ScrollView {
         }
         let content = self.content_rect();
         self.offset = new;
+        self.at_end = new.1 >= my - 1.0;
         cx.content_scrolled(dx, dy);
         cx.scroll_rect(content, -dx, -dy);
         // Sideways: the horizontal bar shows for a while (D-192); its row
@@ -161,6 +175,20 @@ impl Widget for ScrollView {
 
     fn content_offset(&self) -> (f32, f32) {
         self.offset
+    }
+
+    fn content_laid_out(&mut self, size: (f32, f32), content: (f32, f32)) {
+        self.content = content;
+        self.bounds.w = size.0;
+        self.bounds.h = size.1;
+        let (mx, my) = self.max_offset();
+        let s = self.scale.max(1.0);
+        let y = if self.follows_end && self.at_end {
+            my
+        } else {
+            self.offset.1.min(my)
+        };
+        self.offset = (self.offset.0.min(mx), (y * s).round() / s);
     }
 
     fn draw(&mut self, cx: &mut DrawCx) {
@@ -395,6 +423,44 @@ mod tests {
         let mut scene = oxide_render::Scene::new(1.0);
         tree.paint(&mut scene, &mut text);
         (tree, scroll, rows, field)
+    }
+
+    /// Following the end (D-260): rows added at the end keep the view at
+    /// the end; scrolled up, it stays put; back at the end, it follows
+    /// again.
+    #[test]
+    fn a_chat_follows_its_end_unless_scrolled_up() {
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Panel::new(Style {
+            flex_direction: taffy::FlexDirection::Column,
+            ..Default::default()
+        }));
+        tree.set_root(root);
+        let scroll = tree.add_child(root, ScrollView::new().follows_end());
+        let doc = tree.add_child(
+            scroll,
+            Panel::new(Style {
+                flex_direction: taffy::FlexDirection::Column,
+                ..Default::default()
+            }),
+        );
+        let mut text = oxide_render::TextSystem::new();
+        let mut scene = oxide_render::Scene::new(1.0);
+        let mut grow = |tree: &mut WidgetTree, n: usize| {
+            for _ in 0..n {
+                tree.add_child(doc, boxed(40.0));
+            }
+            tree.layout((400.0, 300.0), 1.0, &mut text);
+            tree.paint(&mut scene, &mut text);
+            tree.get_mut_quiet::<ScrollView>(scroll).unwrap().offset().1
+        };
+        assert_eq!(grow(&mut tree, 5), 0.0, "fits");
+        assert_eq!(grow(&mut tree, 5), 100.0, "400 px in 300: at the end");
+        assert_eq!(grow(&mut tree, 1), 140.0, "followed");
+        assert!(tree.scroll((100.0, 100.0), 0.0, -60.0, true));
+        assert_eq!(grow(&mut tree, 1), 80.0, "scrolled up: stays");
+        assert!(tree.scroll((100.0, 100.0), 0.0, 1000.0, true));
+        assert_eq!(grow(&mut tree, 1), 220.0, "back at the end: follows");
     }
 
     #[test]
