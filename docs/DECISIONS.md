@@ -3370,6 +3370,17 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - fmt, clippy, the three verifiers (0 differing pixels);
   - all tests but `agents::tests::a_session_in_a_worktree`, which fails in the full workbench run as before (D-277).
 
+### D-281 · A step's line is one line; finished steps aren't "running" (user)
+- **What (Chris, a screenshot: a command's line, "python3 - <<'EOF'", with the tops of a second line of text showing under it):** a command's title is the whole command, so a script run through a heredoc has several lines. `FoldLine` drew them all in a one-line row, and the next line showed cut off under it.
+- **Now:** a fold line's parts are one line each: the first line with anything in it, then " …" if more follows (`first_line`). The full command still shows when the step is opened (`$ command` and its output).
+- **Also seen in the same snapshot:** while the agent went on after a command had finished, the working line still said "Running a command…" (it named the last step's kind whatever its status). A finished or failed step now reads "Thinking…", as the agent is waiting on the model again.
+- **A slip in D-277's tests, fixed:** they named "Claude Code" in `oxide-workbench`, which `tests/profile_boundary.rs` forbids. It went unseen because `cargo test --workspace` stops at the first failing test binary, and `a_session_in_a_worktree`'s failure in the workbench's lib tests kept the boundary test from running. The names are now generic ("Stand-in", `make test`). Until that worktree test is fixed, run `cargo test --workspace --no-fail-fast` to see every binary's results.
+- **Verified:**
+  - unit tests: one line from a heredoc command, blank lines skipped, the line's label; the working label for a running and a finished command;
+  - a snapshot with a stand-in agent that runs a heredoc command and keeps working after it: `python3 - <<'EOF' …` on one line with its ✓, nothing under it (taken before the working label's fix, so it showed "Running a command…"; that fix is covered by the unit test only);
+  - fmt, clippy, the three verifiers (0 differing pixels);
+  - all tests with `--no-fail-fast` (the boundary test included), but `agents::tests::a_session_in_a_worktree`, which fails as before (D-277).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

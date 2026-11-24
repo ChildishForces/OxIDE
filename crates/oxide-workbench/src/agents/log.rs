@@ -277,6 +277,22 @@ pub(super) fn clock(ms: u64) -> String {
 }
 
 /// A tool's title for a line, without the project's path in it.
+/// `text`'s first line with anything in it, "…" after it if more follows.
+fn first_line(text: &str) -> String {
+    let mut lines = text
+        .lines()
+        .map(str::trim_end)
+        .filter(|l| !l.trim().is_empty());
+    let Some(first) = lines.next() else {
+        return String::new();
+    };
+    if lines.next().is_some() {
+        format!("{first} \u{2026}")
+    } else {
+        first.to_string()
+    }
+}
+
 fn short_title(call: &ToolCall, root: &Path) -> String {
     let root = format!("{}/", root.display());
     call.title.replace(&root, "")
@@ -299,6 +315,10 @@ fn working_label(entries: &[Entry]) -> &'static str {
     match entries.last() {
         Some(Entry::Thought { .. }) => "Thinking…",
         Some(Entry::Agent { .. }) => "Writing…",
+        // A step that's finished: the agent's thinking again (D-281).
+        Some(Entry::Tool { call, .. }) if call.status == "completed" || call.status == "failed" => {
+            "Thinking…"
+        }
         Some(Entry::Tool { call, .. }) => match call.kind.as_str() {
             "read" => "Reading…",
             "edit" | "delete" | "move" => "Editing…",
@@ -676,6 +696,9 @@ impl FoldLine {
 
     /// A part in `color` (12 px); `shimmers`: while the line is live.
     pub fn part(mut self, text: &str, color: Color, shimmers: bool) -> Self {
+        // One line: a command's title may be a whole script (a heredoc),
+        // whose next lines were drawn under the row, cut off (D-281).
+        let text = &first_line(text);
         if text.is_empty() {
             return self;
         }
@@ -2192,7 +2215,7 @@ mod tests {
         let mut tree = WidgetTree::new();
         let doc = tree.add(Panel::new(column_style(0.0)));
         let clicks: Rc<RefCell<Vec<ChatClick>>> = Rc::default();
-        let mut log = Log::for_agent("Claude Code");
+        let mut log = Log::for_agent("Stand-in");
         log.push(user());
         log.push(agent("hello"));
         log.sync(&mut tree, doc, &clicks, false, Path::new("/p"));
@@ -2203,7 +2226,7 @@ mod tests {
             "{labels:?}"
         );
         assert_eq!(
-            labels.iter().filter(|l| *l == "Claude Code").count(),
+            labels.iter().filter(|l| *l == "Stand-in").count(),
             1,
             "{labels:?}"
         );
@@ -2218,6 +2241,26 @@ mod tests {
             out.extend(all_labels(tree, c));
         }
         out
+    }
+
+    /// A step's line is one line: a command that's a script shows its
+    /// first line and "…" (D-281).
+    #[test]
+    fn a_multi_line_title_shows_its_first_line() {
+        assert_eq!(first_line("make test"), "make test");
+        assert_eq!(
+            first_line("python3 - <<'EOF'\nprint(1)\nEOF"),
+            "python3 - <<'EOF' \u{2026}"
+        );
+        assert_eq!(first_line("\n  \nls -la  \n"), "ls -la");
+        assert_eq!(first_line(" \n"), "");
+        let line = FoldLine::new(None, || {}).part("python3 - <<'EOF'\nprint(1)", FG, true);
+        assert_eq!(line.label, "python3 - <<'EOF' \u{2026}");
+        // Running, it's named; finished, the agent's thinking again.
+        let mut e = vec![user(), tool("execute", "in_progress")];
+        assert_eq!(working_label(&e), "Running a command…");
+        e[1] = tool("execute", "completed");
+        assert_eq!(working_label(&e), "Thinking…");
     }
 
     /// A long log shows its last 40 rows and a line for the rest; more
