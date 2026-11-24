@@ -556,6 +556,8 @@ enum ChatClick {
     Attach,
     RemoveChip(usize),
     RemoveQueued(usize),
+    /// Stop the agent's turn and send this queued prompt next (D-279).
+    Interrupt(usize),
     /// A slash command chosen (its name).
     Complete(String),
     ReviewAll,
@@ -2234,6 +2236,20 @@ impl Agents {
                         c.queued.remove(k);
                     }
                 }
+                // To the front of the queue, the turn cancelled: once it
+                // ends, the queue sends it (D-279).
+                ChatClick::Interrupt(k) => {
+                    let c = &mut self.chats[i];
+                    if k < c.queued.len() {
+                        let q = c.queued.remove(k);
+                        c.queued.insert(0, q);
+                        if c.turn.is_some()
+                            && let (Some(s), Some(cl)) = (&session, self.client(a))
+                        {
+                            cl.cancel(s);
+                        }
+                    }
+                }
                 ChatClick::Complete(name) => {
                     let composer = self.chats[i].composer;
                     set_composer(tree, composer, &format!("/{name} "));
@@ -2725,7 +2741,7 @@ impl Agents {
     /// context used: each rebuilt only when what it shows changed.
     fn sync_extras(&mut self, tree: &mut WidgetTree, i: usize) {
         let c = &mut self.chats[i];
-        let queue: Vec<String> = c
+        let mut queue: Vec<String> = c
             .queued
             .iter()
             .map(|(t, a)| match a.len() {
@@ -2733,16 +2749,48 @@ impl Agents {
                 n => format!("{} (+{n})", title_of(t)),
             })
             .collect();
+        // Interrupt shows while the agent works (D-279).
+        let working = c.turn.is_some();
+        if !queue.is_empty() {
+            queue.push(format!("working:{working}"));
+        }
         if queue != c.shown_extra.0 {
             rebuild(tree, c.queue_box, |tree, parent| {
-                for (k, q) in queue.iter().enumerate() {
-                    let row = tree.add_child(parent, Panel::new(row_style(6.0)));
+                for (k, q) in queue.iter().take(queue.len().saturating_sub(1)).enumerate() {
+                    // On a slight tint, as a card (D-279).
+                    let row = tree.add_child(
+                        parent,
+                        Panel::new(Style {
+                            flex_shrink: 0.0,
+                            padding: oxide_ui::kit::taffy::Rect {
+                                left: LengthPercentage::length(10.0),
+                                right: LengthPercentage::length(4.0),
+                                top: LengthPercentage::length(3.0),
+                                bottom: LengthPercentage::length(3.0),
+                            },
+                            ..row_style(6.0)
+                        })
+                        .background(QUEUED_BG)
+                        .rounded(6.0),
+                    );
                     tree.add_child(
                         row,
                         Label::new("Queued").color(theme::TEXT_MUTED).size(12.0),
                     );
                     tree.add_child(row, Label::new(q.clone()).color(theme::UI_TEXT));
                     tree.add_child(row, Panel::new(spacer()));
+                    if working {
+                        let cl = c.clicks.clone();
+                        tree.add_child(
+                            row,
+                            FlatButton::new(
+                                None,
+                                vec![("Interrupt".into(), theme::UI_TEXT_SECONDARY)],
+                                move || cl.borrow_mut().push(ChatClick::Interrupt(k)),
+                            )
+                            .titled("Stop the agent and send this now"),
+                        );
+                    }
                     let cl = c.clicks.clone();
                     tree.add_child(
                         row,
@@ -3361,6 +3409,9 @@ fn rebuild(tree: &mut WidgetTree, parent: WidgetId, build: impl FnOnce(&mut Widg
 }
 
 /// A small ✕ button (`title` its tooltip).
+/// A queued prompt's tint: a step up from the chat's background.
+const QUEUED_BG: Color = Color::hex(0x2b2d30);
+
 fn remove_button(title: &str, mut f: impl FnMut() + 'static) -> IconBar {
     IconBar::new(vec![(
         oxide_ui::icons::close_small().clone(),
@@ -4515,6 +4566,7 @@ while IFS= read -r line; do
       up '{{"sessionUpdate":"tool_call","toolCallId":"c'$id'","title":"Edit","kind":"edit","status":"completed","content":[{{"type":"diff","path":"{root}/a.rs","oldText":"one","newText":"two\nthree"}}]}}'
       sleep 0.3
       say '{{"jsonrpc":"2.0","id":'$id',"result":{{"stopReason":"end_turn"}}}}' ;;
+    *'"session/cancel"'*) printf 'cancel\n' >> '{log}' ;;
   esac
 done"#,
             log = log.display(),
@@ -4567,18 +4619,46 @@ done"#,
         };
         until(&mut agents, &mut tree, &|a| a.chats[0].turn.is_some());
         assert!(agents.chats[0].queued.is_empty());
-        // Typed while it works: queued behind it.
+        // Typed while it works: queued behind it, each on a tint with
+        // Interrupt (D-279).
         type_and_send(&mut agents, &mut tree, "second");
         agents.poll(&mut tree, Some(wake.clone()));
-        assert_eq!(agents.chats[0].queued.len(), 1);
+        type_and_send(&mut agents, &mut tree, "third");
+        agents.poll(&mut tree, Some(wake.clone()));
+        assert_eq!(agents.chats[0].queued.len(), 2);
+        let rows = tree.children(agents.chats[0].queue_box).to_vec();
+        assert_eq!(rows.len(), 2);
+        for &r in &rows {
+            let buttons = tree
+                .children(r)
+                .to_vec()
+                .into_iter()
+                .filter(|&w| tree.get_mut_quiet::<FlatButton>(w).is_some())
+                .count();
+            assert_eq!(buttons, 1, "Interrupt on each");
+        }
+        // Interrupt with the third: the turn's cancelled and it goes next.
+        agents.chats[0]
+            .clicks
+            .borrow_mut()
+            .push(ChatClick::Interrupt(1));
+        agents.poll(&mut tree, Some(wake.clone()));
+        let order: Vec<&str> = agents.chats[0]
+            .queued
+            .iter()
+            .map(|q| q.0.as_str())
+            .collect();
+        assert_eq!(order, ["third", "second"]);
         until(&mut agents, &mut tree, &|a| {
             a.chats[0].queued.is_empty() && a.chats[0].turn.is_none()
         });
         let prompts = std::fs::read_to_string(&log).unwrap();
         let lines: Vec<&str> = prompts.lines().collect();
-        assert_eq!(lines.len(), 2, "{prompts}");
+        assert_eq!(lines.len(), 4, "{prompts}");
         assert!(lines[0].contains("\"first\"") && lines[0].contains("\"type\":\"resource\""));
-        assert!(lines[1].contains("\"second\"") && !lines[1].contains("resource"));
+        assert_eq!(lines[1], "cancel");
+        assert!(lines[2].contains("\"third\""));
+        assert!(lines[3].contains("\"second\"") && !lines[3].contains("resource"));
         let c = &agents.chats[0];
         assert!(!tree.is_hidden(c.header) && tree.is_hidden(c.spaces[0]));
         // Under the header: a hairline across (D-276).
@@ -4608,7 +4688,7 @@ done"#,
             .iter()
             .filter(|e| matches!(e, Entry::User { done: Some(_), .. }))
             .count();
-        assert_eq!(users, 2, "both turns ended");
+        assert_eq!(users, 3, "every turn ended");
         // Send is disabled with nothing typed (D-273), enabled with text.
         set_composer(&mut tree, agents.chats[0].composer, "  ");
         agents.poll(&mut tree, Some(wake.clone()));
@@ -4664,8 +4744,8 @@ done"#,
         until(&mut agents, &mut tree, &|a| a.chats[0].turn.is_some());
         until(&mut agents, &mut tree, &|a| a.chats[0].turn.is_none());
         let again = std::fs::read_to_string(&log).unwrap();
-        assert_eq!(again.lines().count(), 3, "sent again");
-        assert!(again.lines().nth(2).unwrap().contains("\"first\""));
+        assert_eq!(again.lines().count(), 5, "sent again");
+        assert!(again.lines().nth(4).unwrap().contains("\"first\""));
         // Undo All: an undo of the file's edits.
         agents.chats[0].clicks.borrow_mut().push(ChatClick::UndoAll);
         let out = agents.poll(&mut tree, Some(wake.clone()));

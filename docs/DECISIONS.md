@@ -3348,6 +3348,19 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - all tests but `agents::tests::a_session_in_a_worktree`, which fails in the full workbench run as before this change (D-277).
 - **Not verified live:** hovering the meters in a running chat.
 
+### D-279 · Queued prompts on a tint, with Interrupt (user)
+- **What (Chris: "add a slight background to queued messages, and a button to interrupt with it"):**
+  - **The tint:** each queued prompt is a row on `#2b2d30` (a step up from the chat's `#1b1c1e`), rounded 6 px, padded 3 × 10 px, 4 px apart.
+  - **Interrupt:** a text button before ✕ ("Stop the agent and send this now" as its tooltip), shown while the agent works. It moves that prompt to the front of the queue and cancels the turn (`session/cancel`, as ■ does). The turn ends as "Stopped", and the queue sends it next, as it sends any queued prompt once the session is free. The rest of the queue keeps its order behind it.
+  - **Not shown while nothing runs:** a queue waiting on the session to start goes as soon as it's ready anyway.
+- **Verified:**
+  - the stand-in agent's session test: two prompts queued while it works, each row with one button; Interrupt on the second puts it first and sends `session/cancel`; the agent then gets them in that order (first, cancel, third, second);
+  - a snapshot with a stand-in agent that works for 30 s: two queued rows on their tint, Interrupt and ✕ at the right;
+  - fmt, clippy, the three verifiers (0 differing pixels);
+  - all tests but `agents::tests::a_session_in_a_worktree`, which fails in the full workbench run as before (D-277).
+- **Not verified live:** with Claude Code, that a cancelled turn ends promptly so the interrupting prompt goes at once. The stand-in ignores the cancel and ends its turn on its own.
+- **Also learnt:** a headless snapshot's scripted input runs within `OXIDE_SNAPSHOT_WAIT`, so steps past it are dropped silently. D-277's second message wasn't lost to its commas; the wait was too short.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
