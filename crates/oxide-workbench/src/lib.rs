@@ -7415,6 +7415,10 @@ impl Workbench {
                     self.git_log.set_log(tree, commits, refs, head);
                 }
                 git::Done::Log(Err(e)) => self.notice = Some(format!("Git log: {e}")),
+                git::Done::LogQuery(q, found) => match found {
+                    Ok(commits) => self.git_log.set_found(tree, &q, commits),
+                    Err(e) => self.notice = Some(format!("Git log: {e}")),
+                },
                 git::Done::CommitFiles(id, files) => self.git_log.set_details(tree, &id, files),
                 git::Done::Blame { path, result } => match result {
                     Ok(b) => {
@@ -7532,6 +7536,7 @@ impl Workbench {
             match r {
                 log::Request::Select(id) => self.git.commit_files(&id),
                 log::Request::Init => self.git.init(),
+                log::Request::Query(q) => self.git.log_query(q),
                 log::Request::Diff {
                     commit,
                     parent,

@@ -3652,6 +3652,15 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **What (D-309's not-done list):** the Problems toolbar has IntelliJ's severity choices: a menu (Errors and warnings, Errors only, Warnings only) and Group by severity (a `Toggle`), which puts an Errors and a Warnings node (their icon and count) over the files, leaving one out when it has nothing. Both apply in either scope and with the filter.
 - **Verified:** a test (errors only, warnings only, grouped with each node's count and depth, a group left out when the filter leaves it empty); snapshots of the toolbar and of the Project scope grouped (Errors 3 over two files, then Warnings). fmt, clippy, all tests.
 
+### D-312 · The Git log's filters search the whole history; Date and Paths (user)
+- **What (D-309's not-done list):** the log's filters only looked through the 2,000 commits loaded, and there were no Date or Paths filters. Now:
+  - **`oxide_git::cli::log_query`** runs `git log` (ADR 0007's git) for a `LogQuery`: a branch (else `--all`), `--author` (as `Name <`, with `-F` so names with brackets work), `--since`, the text as `-i --grep` (fixed strings), and `-- paths`; at most 2,000 matches, by date. Text that looks like a hash's start (4+ hex digits) adds that commit if git knows it.
+  - **The Git window** asks for it whenever the filter changes (`Request::Query`, the git worker keeping only the latest, so typing doesn't queue searches), and again when the history reloads; the answer shows if it's still for the filter on screen. While git looks, the loaded history filtered locally shows at once (as before), except with Paths, which needs git ("Searching…").
+  - **Date** (All, Last 24 hours, Last 7 days, Last 30 days) and **Paths** (a field, comma-separated paths relative to the repository) join Text or hash, Branch and User.
+  - **Text no longer matches authors**, so the instant local preview and git's answer agree (`--grep` searches messages; authors are the User filter's). This changes D-309.
+- **Verified:** an `oxide-git` test on a real repository (text in any case, a hash's start, a branch, an author with brackets, a path, since a week, each as git finds them); the log filter test extended (Date at 24 hours, 7 days and 30 days; text not matching authors); snapshots of the filter row with all five, and of Paths `src/state.rs` showing the one commit `git log -- src/state.rs` lists. fmt, clippy, all tests.
+- **Not verified:** a history over 2,000 commits (the git test shows the search is git's, not the loaded list's).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

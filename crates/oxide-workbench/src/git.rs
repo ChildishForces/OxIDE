@@ -54,6 +54,8 @@ enum Job {
     Status,
     /// The log: every branch's history, and the refs.
     Log,
+    /// The whole history searched (D-312).
+    LogQuery(oxide_git::cli::LogQuery),
     /// A commit's files.
     CommitFiles(String),
     /// Who last changed each line of a file at `HEAD`.
@@ -93,6 +95,11 @@ pub enum Done {
         text: Option<String>,
     },
     Log(Result<(Vec<oxide_git::Commit>, Vec<oxide_git::Ref>), String>),
+    /// What a search of the history found (D-312).
+    LogQuery(
+        oxide_git::cli::LogQuery,
+        Result<Vec<oxide_git::Commit>, String>,
+    ),
     CommitFiles(String, Vec<(char, PathBuf)>),
     /// A file's blame at `HEAD`: each `HEAD` line's commit (an index into
     /// `commits`).
@@ -221,6 +228,8 @@ impl Git {
                     let mut diffs: Vec<Job> = Vec::new();
                     let mut texts: Vec<(PathBuf, Option<String>)> = Vec::new();
                     let mut log = false;
+                    // Only the latest search: typing asks for one a key.
+                    let mut query: Option<oxide_git::cli::LogQuery> = None;
                     let mut files: Option<String> = None;
                     let mut pairs: Vec<(PathBuf, Option<String>, String)> = Vec::new();
                     let mut blames: Vec<PathBuf> = Vec::new();
@@ -228,6 +237,7 @@ impl Git {
                         match job {
                             Job::Status => status = true,
                             Job::Log => log = true,
+                            Job::LogQuery(q) => query = Some(q),
                             Job::CommitFiles(id) => files = Some(id),
                             Job::Blame(p) => blames.push(p),
                             Job::Pair { path, old, new } => pairs.push((path, old, new)),
@@ -257,6 +267,12 @@ impl Git {
                             .log(LOG_LIMIT, true)
                             .and_then(|c| Ok((c, repo.refs()?)));
                         if done.send(Done::Log(l)).is_err() {
+                            return;
+                        }
+                    }
+                    if let Some(q) = query {
+                        let found = oxide_git::cli::log_query(repo.root(), &q, LOG_LIMIT);
+                        if done.send(Done::LogQuery(q, found)).is_err() {
                             return;
                         }
                     }
@@ -417,6 +433,13 @@ impl Git {
     pub fn log(&mut self) {
         if let Some(tx) = &self.jobs {
             let _ = tx.send(Job::Log);
+        }
+    }
+
+    /// Search the whole history (D-312), off the UI thread.
+    pub fn log_query(&mut self, q: oxide_git::cli::LogQuery) {
+        if let Some(tx) = &self.jobs {
+            let _ = tx.send(Job::LogQuery(q));
         }
     }
 

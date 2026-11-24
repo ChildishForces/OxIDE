@@ -219,3 +219,180 @@ pub fn commit_files(root: &Path, id: &str) -> Result<Vec<(char, PathBuf)>, Strin
         })
         .collect())
 }
+
+/// What the log is searched for (D-312), through `git log`: the whole
+/// history, not just what's loaded.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct LogQuery {
+    /// In a commit's message (any case), or the start of its hash.
+    pub text: String,
+    /// The commits this branch reaches (else every branch's).
+    pub branch: Option<String>,
+    /// An author's name.
+    pub user: Option<String>,
+    /// Since when, as git reads it (`"1 week ago"`).
+    pub since: Option<String>,
+    /// Commits touching any of these (relative to the repository).
+    pub paths: Vec<String>,
+}
+
+const FIELD: char = '\u{1f}';
+const RECORD: char = '\u{1e}';
+
+/// Commits as `--format` below writes them.
+fn parse_log(out: &str) -> Vec<crate::Commit> {
+    out.split(RECORD)
+        .filter_map(|rec| {
+            let rec = rec.trim_start_matches('\n');
+            let f: Vec<&str> = rec.splitn(7, FIELD).collect();
+            if f.len() < 7 || f[0].is_empty() {
+                return None;
+            }
+            // `%ai`: "2026-11-24 19:01:00 +0100".
+            let tz = f[5].rsplit(' ').next().unwrap_or("+0000");
+            let sign = if tz.starts_with('-') { -1 } else { 1 };
+            let digits = tz.trim_start_matches(['+', '-']);
+            let (h, m) = (
+                digits
+                    .get(..2)
+                    .and_then(|x| x.parse::<i32>().ok())
+                    .unwrap_or(0),
+                digits
+                    .get(2..4)
+                    .and_then(|x| x.parse::<i32>().ok())
+                    .unwrap_or(0),
+            );
+            let message = f[6].trim_end().to_string();
+            Some(crate::Commit {
+                id: f[0].to_string(),
+                parents: f[1].split_whitespace().map(str::to_string).collect(),
+                author: f[2].to_string(),
+                email: f[3].to_string(),
+                time: f[4].parse().unwrap_or(0),
+                offset: sign * (h * 3600 + m * 60),
+                summary: message.lines().next().unwrap_or("").to_string(),
+                message,
+            })
+        })
+        .collect()
+}
+
+/// The commits `q` finds, newest first, at most `limit`.
+pub fn log_query(root: &Path, q: &LogQuery, limit: usize) -> Result<Vec<crate::Commit>, String> {
+    let format =
+        format!("--format=%H{FIELD}%P{FIELD}%an{FIELD}%ae{FIELD}%at{FIELD}%ai{FIELD}%B{RECORD}");
+    let n = format!("-n{limit}");
+    let mut args: Vec<String> = vec!["log".into(), format, n, "--date-order".into()];
+    match &q.branch {
+        Some(b) => args.push(b.clone()),
+        None => args.push("--all".into()),
+    }
+    // Patterns as fixed strings (`-F`: names and text with brackets);
+    // an author is "Name <email>".
+    args.push("-F".into());
+    if let Some(u) = &q.user {
+        args.push(format!("--author={u} <"));
+    }
+    if let Some(s) = &q.since {
+        args.push(format!("--since={s}"));
+    }
+    let text = q.text.trim();
+    if !text.is_empty() {
+        args.extend(["-i".into(), format!("--grep={text}")]);
+    }
+    args.push("--".into());
+    args.extend(q.paths.iter().cloned());
+    let argv: Vec<&str> = args.iter().map(String::as_str).collect();
+    let mut commits = parse_log(&git_raw(root, &argv)?);
+    // A hash's start: that commit too, first (if git knows it).
+    if text.len() >= 4 && text.chars().all(|c| c.is_ascii_hexdigit()) {
+        let spec = format!("{text}^{{commit}}");
+        let format = format!(
+            "--format=%H{FIELD}%P{FIELD}%an{FIELD}%ae{FIELD}%at{FIELD}%ai{FIELD}%B{RECORD}"
+        );
+        if let Ok(out) = git_raw(root, &["log", "-1", &format, &spec, "--"])
+            && let Some(c) = parse_log(&out).into_iter().next()
+            && !commits.iter().any(|x| x.id == c.id)
+        {
+            commits.insert(0, c);
+        }
+    }
+    Ok(commits)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// Text in messages (any case), a hash's start, a branch, a user, a
+    /// path, and since when, each as git finds them in the whole history.
+    #[test]
+    fn log_queries_search_the_whole_history() {
+        let dir = std::env::temp_dir().join(format!("oxide-logq-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let g = |args: &[&str]| git(&dir, args).unwrap();
+        g(&["init", "-q", "-b", "main"]);
+        g(&["config", "user.email", "a@example.com"]);
+        let commit = |author: &str, file: &str, msg: &str| {
+            std::fs::write(dir.join(file), msg).unwrap();
+            g(&["add", "."]);
+            g(&["-c", &format!("user.name={author}"), "commit", "-qm", msg]);
+        };
+        commit("Ann", "a.txt", "Start the parser");
+        g(&["checkout", "-qb", "side"]);
+        commit("Bob (dev)", "b.txt", "Fix the lexer");
+        g(&["checkout", "-q", "main"]);
+        commit("Ann", "a.txt", "Finish the Parser");
+        let find = |q: LogQuery| -> Vec<String> {
+            log_query(&dir, &q, 100)
+                .unwrap()
+                .into_iter()
+                .map(|c| c.summary)
+                .collect()
+        };
+        assert_eq!(find(LogQuery::default()).len(), 3);
+        let text = |t: &str| LogQuery {
+            text: t.into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            find(text("parser")),
+            ["Finish the Parser", "Start the parser"]
+        );
+        let first = log_query(&dir, &text("lexer"), 10).unwrap();
+        assert_eq!(first[0].author, "Bob (dev)");
+        assert!(first[0].offset.abs() < 15 * 3600);
+        assert_eq!(find(text(&first[0].id[..7])), ["Fix the lexer"]);
+        assert_eq!(
+            find(LogQuery {
+                branch: Some("main".into()),
+                ..Default::default()
+            }),
+            ["Finish the Parser", "Start the parser"]
+        );
+        assert_eq!(
+            find(LogQuery {
+                user: Some("Bob (dev)".into()),
+                ..Default::default()
+            }),
+            ["Fix the lexer"]
+        );
+        assert_eq!(
+            find(LogQuery {
+                paths: vec!["b.txt".into()],
+                ..Default::default()
+            }),
+            ["Fix the lexer"]
+        );
+        assert!(
+            find(LogQuery {
+                since: Some("1 week ago".into()),
+                ..Default::default()
+            })
+            .len()
+                == 3
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

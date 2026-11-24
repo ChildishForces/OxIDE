@@ -3,8 +3,10 @@
 //! labels, author and date; the selected commit's message and files on the
 //! right. Double-click a file to see what the commit changed in it.
 //!
-//! Over the log, IntelliJ's filters (D-309): text or a hash, a branch (the
-//! commits it reaches) and a user. They filter the loaded history; the
+//! Over the log, IntelliJ's filters (D-309, D-312): text or a hash, a
+//! branch (the commits it reaches), a user, a date and paths. They search
+//! the whole history through `git log`; while git looks, the loaded
+//! history filtered here shows (except for paths, which need git). The
 //! graph is drawn for what's shown.
 
 use std::cell::RefCell;
@@ -37,6 +39,8 @@ pub enum Request {
     },
     /// Create Git Repository… (D-158).
     Init,
+    /// Search the whole history (D-312).
+    Query(oxide_git::cli::LogQuery),
 }
 
 pub type Requests = Rc<RefCell<Vec<Request>>>;
@@ -80,25 +84,71 @@ fn line(cx: &mut DrawCx, (x0, y0): (f32, f32), (x1, y1): (f32, f32), color: Colo
     }
 }
 
-/// What the log is filtered by (D-309).
+/// How far back the Date filter looks (D-312).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Since {
+    Day,
+    Week,
+    Month,
+}
+
+impl Since {
+    fn secs(self) -> i64 {
+        match self {
+            Since::Day => 86_400,
+            Since::Week => 7 * 86_400,
+            Since::Month => 30 * 86_400,
+        }
+    }
+
+    /// As `git log --since` reads it.
+    fn git(self) -> &'static str {
+        match self {
+            Since::Day => "24 hours ago",
+            Since::Week => "7 days ago",
+            Since::Month => "30 days ago",
+        }
+    }
+}
+
+/// What the log is filtered by (D-309, D-312).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Filter {
-    /// Text in a commit's message or author, or the start of its hash.
+    /// Text in a commit's message, or the start of its hash.
     pub text: String,
     /// A branch's name: the commits it reaches.
     pub branch: Option<String>,
     pub user: Option<String>,
+    pub since: Option<Since>,
+    /// Commits touching any of these (relative to the repository).
+    pub paths: Vec<String>,
 }
 
 impl Filter {
     fn is_empty(&self) -> bool {
-        self.text.is_empty() && self.branch.is_none() && self.user.is_none()
+        self.text.is_empty()
+            && self.branch.is_none()
+            && self.user.is_none()
+            && self.since.is_none()
+            && self.paths.is_empty()
+    }
+
+    /// The search for git.
+    pub fn query(&self) -> oxide_git::cli::LogQuery {
+        oxide_git::cli::LogQuery {
+            text: self.text.clone(),
+            branch: self.branch.clone(),
+            user: self.user.clone(),
+            since: self.since.map(|s| s.git().to_string()),
+            paths: self.paths.clone(),
+        }
     }
 }
 
-/// The commits of `all` that `filter` keeps, in order; branches' heads
-/// from `refs`.
-pub fn filtered(all: &[Commit], refs: &[Ref], filter: &Filter) -> Vec<Commit> {
+/// The commits of `all` that `filter` keeps, in order (as git would find
+/// them, but for paths, which need git); branches' heads from `refs`;
+/// `now` for the date (seconds since the epoch).
+pub fn filtered(all: &[Commit], refs: &[Ref], filter: &Filter, now: i64) -> Vec<Commit> {
     if filter.is_empty() {
         return all.to_vec();
     }
@@ -124,11 +174,9 @@ pub fn filtered(all: &[Commit], refs: &[Ref], filter: &Filter) -> Vec<Commit> {
     all.iter()
         .filter(|c| reached.as_ref().is_none_or(|r| r.contains(c.id.as_str())))
         .filter(|c| filter.user.as_ref().is_none_or(|u| c.author == *u))
+        .filter(|c| filter.since.is_none_or(|s| c.time >= now - s.secs()))
         .filter(|c| {
-            text.is_empty()
-                || c.id.starts_with(&text)
-                || c.message.to_lowercase().contains(&text)
-                || c.author.to_lowercase().contains(&text)
+            text.is_empty() || c.id.starts_with(&text) || c.message.to_lowercase().contains(&text)
         })
         .cloned()
         .collect()
@@ -140,6 +188,8 @@ pub struct LogView {
     all: Vec<Commit>,
     all_refs: Vec<Ref>,
     filter: Filter,
+    /// What git found for a filter (D-312), shown once it's for this one.
+    found: Option<(Filter, Vec<Commit>)>,
     commits: Vec<Commit>,
     graph: Vec<GraphRow>,
     refs: HashMap<String, Vec<Ref>>,
@@ -176,7 +226,17 @@ impl LogView {
             .selected
             .and_then(|i| self.commits.get(i))
             .map(|c| c.id.clone());
-        self.commits = filtered(&self.all, &self.all_refs, &self.filter);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        self.commits = match &self.found {
+            _ if self.filter.is_empty() => self.all.clone(),
+            Some((f, found)) if *f == self.filter => found.clone(),
+            // Git hasn't answered: the loaded history, filtered here.
+            // Paths need git: nothing until it answers.
+            _ if !self.filter.paths.is_empty() => Vec::new(),
+            _ => filtered(&self.all, &self.all_refs, &self.filter, now),
+        };
         // Filtered, the graph joins only commits that show: edges to ones
         // left out would hang (D-309).
         self.graph = if self.filter.is_empty() {
@@ -245,8 +305,12 @@ impl Widget for LogView {
         let s = cx.scale;
         let clip = cx.scene.current_clip().intersect(&b);
         if self.commits.is_empty() {
+            let searching = !self.filter.is_empty()
+                && self.found.as_ref().is_none_or(|(f, _)| *f != self.filter);
             let what = if self.all.is_empty() {
                 "No commits"
+            } else if searching {
+                "Searching…"
             } else {
                 "No commits match the filters"
             };
@@ -824,6 +888,53 @@ impl Log {
                             d.set(true);
                         }),
                 );
+                let (f, d) = (filter.clone(), dirty.clone());
+                tree.add_child(
+                    bar,
+                    PopUpButton::new(
+                        vec![
+                            "Date: All".into(),
+                            "Date: Last 24 hours".into(),
+                            "Date: Last 7 days".into(),
+                            "Date: Last 30 days".into(),
+                        ],
+                        0,
+                    )
+                    .flat()
+                    .chevron()
+                    .on_change(move |_, i| {
+                        f.borrow_mut().since = match i {
+                            1 => Some(Since::Day),
+                            2 => Some(Since::Week),
+                            3 => Some(Since::Month),
+                            _ => None,
+                        };
+                        d.set(true);
+                    }),
+                );
+                let paths = tree.add_child(
+                    bar,
+                    Panel::new(Style {
+                        flex_shrink: 1.0,
+                        size: oxide_ui::kit::taffy::Size {
+                            width: Dimension::length(180.0),
+                            height: Dimension::auto(),
+                        },
+                        ..Default::default()
+                    }),
+                );
+                let (f, d) = (filter.clone(), dirty.clone());
+                tree.add_child(
+                    paths,
+                    SearchField::new("Paths (comma-separated)").on_change(move |_, text| {
+                        f.borrow_mut().paths = text
+                            .split(',')
+                            .map(|p| p.trim().trim_start_matches("./").to_string())
+                            .filter(|p| !p.is_empty())
+                            .collect();
+                        d.set(true);
+                    }),
+                );
                 let (_, doc) = scroll_view(tree, left, Style::default());
                 let view = tree.add_child(
                     doc,
@@ -831,6 +942,7 @@ impl Log {
                         all: Vec::new(),
                         all_refs: Vec::new(),
                         filter: Filter::default(),
+                        found: None,
                         commits: Vec::new(),
                         graph: Vec::new(),
                         refs: HashMap::new(),
@@ -932,6 +1044,13 @@ impl Log {
             .get_mut_quiet::<LogView>(ids.view)
             .is_some_and(|v| v.set(commits, refs, head))
         {
+            // The history changed: search it again (D-312).
+            let filter = self.filter.borrow().clone();
+            if !filter.is_empty() {
+                self.requests
+                    .borrow_mut()
+                    .push(Request::Query(filter.query()));
+            }
             let f = tree.frame(ids.view);
             tree.invalidate(f);
             tree.set_needs_layout();
@@ -975,6 +1094,27 @@ impl Log {
         }
     }
 
+    /// What git found for `q` (D-312): shown if it's still the filter.
+    pub fn set_found(
+        &self,
+        tree: &mut WidgetTree,
+        q: &oxide_git::cli::LogQuery,
+        commits: Vec<Commit>,
+    ) {
+        let Some(ids) = *self.ids.borrow() else {
+            return;
+        };
+        if let Some(v) = tree.get_mut_quiet::<LogView>(ids.view)
+            && v.filter.query() == *q
+        {
+            v.found = Some((v.filter.clone(), commits));
+            v.refilter();
+            let f = tree.frame(ids.view);
+            tree.invalidate(f);
+            tree.set_needs_layout();
+        }
+    }
+
     /// Each frame: a changed filter applied to the log (D-309).
     pub fn sync(&self, tree: &mut WidgetTree) {
         if !self.filter_dirty.replace(false) {
@@ -987,6 +1127,12 @@ impl Log {
         if let Some(v) = tree.get_mut_quiet::<LogView>(ids.view)
             && v.filter != filter
         {
+            // The whole history searched, by git (D-312).
+            if !filter.is_empty() {
+                self.requests
+                    .borrow_mut()
+                    .push(Request::Query(filter.query()));
+            }
             v.filter = filter;
             v.refilter();
             let f = tree.frame(ids.view);
@@ -1041,7 +1187,7 @@ mod tests {
             },
         ];
         let ids = |f: Filter| -> Vec<String> {
-            filtered(&all, &refs, &f)
+            filtered(&all, &refs, &f, 0)
                 .into_iter()
                 .map(|c| c.id)
                 .collect()
@@ -1053,7 +1199,21 @@ mod tests {
         };
         assert_eq!(ids(text("PARSER")), ["m2aa", "m1aa"]);
         assert_eq!(ids(text("o1")), ["o1bb"], "a hash's start");
-        assert_eq!(ids(text("bob")), ["o1bb", "m1aa"], "an author");
+        assert!(ids(text("bob")).is_empty(), "authors are the User filter's");
+        // Since when: commits at time 0 are 10 days before `now`.
+        let since = |s| -> usize {
+            filtered(
+                &all,
+                &refs,
+                &Filter {
+                    since: Some(s),
+                    ..Default::default()
+                },
+                10 * 86_400,
+            )
+            .len()
+        };
+        assert_eq!((since(Since::Week), since(Since::Month)), (0, 4));
         let branch = |b: &str| Filter {
             branch: Some(b.into()),
             ..Default::default()
@@ -1065,6 +1225,7 @@ mod tests {
                 branch: Some("main".into()),
                 user: Some("Bob".into()),
                 text: "add".into(),
+                ..Default::default()
             }),
             ["m1aa"]
         );
