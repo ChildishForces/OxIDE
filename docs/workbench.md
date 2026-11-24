@@ -433,7 +433,7 @@ The app merges every installed language's contributions, activates every profile
 - **`oxide-lang-rust`:** tree-sitter-rust with OxIDE's queries, scopes and symbols; the `.rs` icon; rust-analyzer rooted at the workspace it would load (`workspace_root`), with checking on save off; runnables from a line scan; lldb-dap; the Cargo configuration type.
 - **`oxide-lang-markdown`:** the block and inline grammars (for `.md` files and doc-comment injections).
 - **`oxide-profile-rust`** detects `Cargo.toml` and contributes:
-  - the **Cargo** tool window (right): packages and targets;
+  - the **Cargo** tool window (right; `window.rs`, D-290), as RustRover's: a filter field (packages and targets whose name contains what's typed, matches highlighted, everything open while filtering, what was open before back when it's cleared) over a scrolling tree of packages (their versions at the right) and targets (an icon and label for their kind); Sync, Expand All and Collapse All in its header; double-click or Enter on a target opens its source, Enter on a package its `Cargo.toml` (the profile asks through `BackgroundTask::take_opens`);
   - **Cargo sync** (`cargo --version`, then `cargo metadata`, on a worker thread, at start, when a manifest changes and via *Sync Cargo Project*), reported as build events in the Build window's Sync tab (D-252), not the status bar;
   - the `Cargo.toml`/`Cargo.lock` icons and the `target` folder excluded;
   - Clippy on save.

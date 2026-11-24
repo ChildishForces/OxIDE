@@ -9,17 +9,15 @@
 //! - `cargo run` / `cargo test` for the language's runnables (D-142);
 //! - Clippy on save, as rust-analyzer settings (D-125).
 
-use std::cell::Cell;
+mod window;
+
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Instant;
 
 use oxide_ui::Waker;
-use oxide_ui::kit::taffy::{Dimension, FlexDirection, LengthPercentage, Style};
-use oxide_ui::kit::widgets::{Label, Panel, scroll_view};
-use oxide_ui::kit::{Action, WidgetId, WidgetTree};
-use oxide_ui::theme;
+use oxide_ui::kit::{Action, WidgetTree};
 use oxide_workbench::language::FileIcon;
 use oxide_workbench::language::ServerConfig;
 use oxide_workbench::profile::{
@@ -60,8 +58,13 @@ impl LanguageProfile for RustProfile {
     }
 
     fn activate(&self, root: &Path) -> Contributions {
-        let list: Rc<Cell<Option<WidgetId>>> = Rc::default();
-        let slot = list.clone();
+        // The Cargo window (D-290): the sync fills it.
+        let view: Rc<window::View> = Rc::default();
+        *view.root_name.borrow_mut() = root.file_name().map_or_else(
+            || root.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        let shown = view.clone();
         Contributions {
             // Cargo's build output.
             excluded_dirs: vec!["target"],
@@ -114,7 +117,28 @@ impl LanguageProfile for RustProfile {
                 },
             ],
             tool_windows: vec![ToolWindow {
-                controls: oxide_workbench::Controls::default(),
+                // RustRover's header: Sync, Expand All, Collapse All, then
+                // Options and Hide (D-290).
+                controls: oxide_workbench::Controls {
+                    custom: vec![
+                        oxide_workbench::ToolControl {
+                            icon: oxide_ui::icons::refresh().clone(),
+                            title: "Sync Cargo Project".into(),
+                            action: SYNC,
+                        },
+                        oxide_workbench::ToolControl {
+                            icon: oxide_ui::icons::general_expand_all().clone(),
+                            title: "Expand All  ⌘=".into(),
+                            action: oxide_ui::kit::actions::EXPAND_ALL,
+                        },
+                        oxide_workbench::ToolControl {
+                            icon: oxide_ui::icons::general_collapse_all().clone(),
+                            title: "Collapse All  ⌘-".into(),
+                            action: oxide_ui::kit::actions::COLLAPSE_ALL,
+                        },
+                    ],
+                    ..Default::default()
+                },
                 id: "cargo".into(),
                 title: "Cargo".into(),
                 anchor: Anchor::Right,
@@ -124,40 +148,11 @@ impl LanguageProfile for RustProfile {
                 open: false,
                 title_accessory: None,
                 content: Box::new(move |tree: &mut WidgetTree, _| {
-                    let host = tree.add(Panel::new(Style {
-                        flex_direction: FlexDirection::Column,
-                        flex_grow: 1.0,
-                        size: oxide_ui::kit::taffy::Size {
-                            width: Dimension::percent(1.0),
-                            height: Dimension::auto(),
-                        },
-                        ..Default::default()
-                    }));
-                    let pad = LengthPercentage::length(10.0);
-                    let (_, doc) = scroll_view(
-                        tree,
-                        host,
-                        Style {
-                            padding: oxide_ui::kit::taffy::Rect {
-                                left: pad,
-                                right: pad,
-                                top: pad,
-                                bottom: pad,
-                            },
-                            gap: oxide_ui::kit::taffy::Size {
-                                width: pad,
-                                height: LengthPercentage::length(4.0),
-                            },
-                            ..Default::default()
-                        },
-                    );
-                    tree.add_child(doc, Label::new("Syncing…").color(theme::TEXT_MUTED));
-                    slot.set(Some(doc));
-                    host
+                    window::content(tree, shown.clone())
                 }),
             }],
             actions: vec![(SYNC, "Sync Cargo Project".into(), None)],
-            tasks: vec![Box::new(CargoSync::new(root.to_path_buf(), list))],
+            tasks: vec![Box::new(CargoSync::new(root.to_path_buf(), view))],
         }
     }
 }
@@ -172,8 +167,18 @@ pub fn cargo_root(file: &Path) -> Option<PathBuf> {
 pub struct Package {
     pub name: String,
     pub version: String,
-    /// `(kind, name)`, e.g. `("bin", "oxide")`.
-    pub targets: Vec<(String, String)>,
+    /// Its `Cargo.toml`.
+    pub manifest: PathBuf,
+    pub targets: Vec<Target>,
+}
+
+/// A package's target: its kind (`bin`, `lib`, `test`…), name and source
+/// file (D-290).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Target {
+    pub kind: String,
+    pub name: String,
+    pub src: PathBuf,
 }
 
 /// Parse `cargo metadata --format-version 1 --no-deps` output: the
@@ -187,6 +192,7 @@ pub fn parse_metadata(json: &str) -> Result<Vec<Package>, String> {
         .map(|p| Package {
             name: p["name"].as_str().unwrap_or("?").to_string(),
             version: p["version"].as_str().unwrap_or("").to_string(),
+            manifest: p["manifest_path"].as_str().unwrap_or("").into(),
             targets: p["targets"]
                 .as_array()
                 .map(|ts| {
@@ -197,10 +203,11 @@ pub fn parse_metadata(json: &str) -> Result<Vec<Package>, String> {
                                 .and_then(|k| k.first())
                                 .and_then(|k| k.as_str())
                                 .unwrap_or("");
-                            (
-                                kind.to_string(),
-                                t["name"].as_str().unwrap_or("").to_string(),
-                            )
+                            Target {
+                                kind: kind.to_string(),
+                                name: t["name"].as_str().unwrap_or("").to_string(),
+                                src: t["src_path"].as_str().unwrap_or("").into(),
+                            }
                         })
                         .collect()
                 })
@@ -238,7 +245,8 @@ struct CargoSync {
     /// Sync again when a manifest changes (settings).
     sync_on_change: bool,
     root: PathBuf,
-    list: Rc<Cell<Option<WidgetId>>>,
+    /// The Cargo window's state (D-290).
+    view: Rc<window::View>,
     rx: Option<Receiver<SyncMsg>>,
     /// Build events not yet taken by the Build window (D-252).
     events: Vec<BuildEvent>,
@@ -247,11 +255,11 @@ struct CargoSync {
 }
 
 impl CargoSync {
-    fn new(root: PathBuf, list: Rc<Cell<Option<WidgetId>>>) -> Self {
+    fn new(root: PathBuf, view: Rc<window::View>) -> Self {
         Self {
             sync_on_change: true,
             root,
-            list,
+            view,
             rx: None,
             events: Vec::new(),
             cancel: Default::default(),
@@ -437,34 +445,20 @@ impl BackgroundTask for CargoSync {
                 }
             }
         }
-        let result = result?;
-        let list = self.list.get()?;
-        for c in tree.children(list).to_vec() {
-            tree.remove(c);
+        // Packages (or why not) into the Cargo window, which rebuilds when
+        // they or its filter change. Nothing for the status bar: the sync
+        // reports in the Build window (D-252).
+        if let Some(r) = result {
+            *self.view.packages.borrow_mut() = Some(r);
+            self.view.dirty.set(true);
         }
-        match result {
-            Ok(packages) => {
-                for p in &packages {
-                    tree.add_child(list, Label::new(format!("{}  {}", p.name, p.version)));
-                    for (kind, name) in &p.targets {
-                        tree.add_child(
-                            list,
-                            Label::new(format!("    {kind}: {name}"))
-                                .color(theme::TEXT_MUTED)
-                                .size(12.0),
-                        );
-                    }
-                }
-                None
-            }
-            Err(e) => {
-                tree.add_child(
-                    list,
-                    Label::new(format!("Cargo sync failed: {e}")).color(theme::TEXT_MUTED),
-                );
-                None
-            }
-        }
+        window::sync(tree, &self.view);
+        None
+    }
+
+    /// Targets double-clicked in the Cargo window (D-290).
+    fn take_opens(&mut self) -> Vec<PathBuf> {
+        std::mem::take(&mut *self.view.opens.borrow_mut())
     }
 
     fn build_events(&mut self) -> Vec<BuildEvent> {
@@ -579,13 +573,17 @@ mod tests {
     fn parses_cargo_metadata() {
         let json = r#"{"packages":[
             {"name":"zeta","version":"0.1.0","targets":[{"kind":["lib"],"name":"zeta"}]},
-            {"name":"axum-service","version":"0.1.0","targets":[{"kind":["bin"],"name":"axum-service"}]}
+            {"name":"axum-service","version":"0.1.0","targets":[{"kind":["bin"],"name":"axum-service","src_path":"/w/src/main.rs"}]}
         ]}"#;
         let p = parse_metadata(json).unwrap();
         assert_eq!(p[0].name, "axum-service", "sorted");
         assert_eq!(
             p[0].targets,
-            [("bin".to_string(), "axum-service".to_string())]
+            [Target {
+                kind: "bin".into(),
+                name: "axum-service".into(),
+                src: "/w/src/main.rs".into(),
+            }]
         );
         assert!(parse_metadata("not json").is_err());
     }

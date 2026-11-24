@@ -829,6 +829,11 @@ impl TreeView {
         out
     }
 
+    /// Node `n`'s name, if there's such a node.
+    pub fn node_name(&self, n: u32) -> Option<&str> {
+        self.tree.nodes.get(n as usize).map(|node| &*node.name)
+    }
+
     pub fn is_expanded(&self, row: usize) -> bool {
         self.expanded[self.rows[row] as usize]
     }

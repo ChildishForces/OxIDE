@@ -217,6 +217,13 @@ pub trait BackgroundTask {
         let _ = settings;
     }
 
+    /// Files to open in editors, asked for since the last call (a row
+    /// double-clicked in the profile's tool window, D-290). Polled on the
+    /// UI thread.
+    fn take_opens(&mut self) -> Vec<PathBuf> {
+        Vec::new()
+    }
+
     /// Files in the project changed on disk (created, changed or removed;
     /// D-117), e.g. a manifest to re-sync from.
     fn files_changed(&mut self, paths: &[PathBuf], waker: &Waker) {

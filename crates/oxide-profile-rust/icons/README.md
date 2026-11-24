@@ -9,3 +9,7 @@ icon, as `cargoToolWindow.svg`; the Rust file icon is in
 
 **Modified:** renamed (the `_dark` suffix dropped; each file is the dark
 variant). Contents are unchanged.
+
+`targetLib.svg`, `targetBin.svg`, `targetTest.svg`, `targetBench.svg` and
+`targetExample.svg` (a Cargo target's kind in the Cargo tool window, D-290)
+are OxIDE's own, not from intellij-rust.
