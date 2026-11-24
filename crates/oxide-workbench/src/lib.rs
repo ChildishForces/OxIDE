@@ -594,6 +594,14 @@ struct Area {
 /// cell its choice lands in.
 type Conflict = (PathBuf, WidgetId, Rc<std::cell::Cell<Option<usize>>>);
 
+/// A conflict being asked about (D-310).
+struct Resolution {
+    path: PathBuf,
+    overlay: WidgetId,
+    choice: Rc<std::cell::Cell<Option<usize>>>,
+    how: [Option<oxide_git::merge::Resolution>; 3],
+}
+
 /// Chooses a highlighter for a file (contributed by languages).
 pub type HighlighterFor = Box<dyn Fn(&Path) -> Highlighter>;
 
@@ -796,6 +804,9 @@ pub struct Workbench {
     diffs: Vec<diff::DiffTab>,
     /// Open merges of conflicted files (D-308).
     merges: Vec<merge::MergeTab>,
+    /// A conflict without lines to merge, being asked about (D-310): the
+    /// file, the dialog, its answer, and what each button does.
+    resolution: Option<Resolution>,
     diff_wanted: Vec<(PathBuf, Option<String>, String)>,
     run_markers: Vec<(Vec<&'static str>, profile::RunMarkers)>,
     /// The debugger (ADR 0009, D-167): breakpoints, the session, the Debug
@@ -1533,6 +1544,7 @@ impl Workbench {
             branch_prompt: status::GoToLine::default(),
             diffs: Vec::new(),
             merges: Vec::new(),
+            resolution: None,
             diff_wanted: Vec::new(),
             run_markers: Vec::new(),
             debug,
@@ -7458,8 +7470,11 @@ impl Workbench {
                         }
                     }
                 }
-                git::Done::Merge { path, sides } => match sides {
-                    Ok(sides) => self.open_merge(tree, path, sides),
+                git::Done::Merge { path, conflict } => match conflict {
+                    Ok(oxide_git::merge::Conflict::Text(sides)) => {
+                        self.open_merge(tree, path, sides)
+                    }
+                    Ok(other) => self.ask_resolution(tree, path, &other),
                     Err(e) => {
                         self.notice = Some(format!(
                             "Can't merge {}: {}",
@@ -7534,6 +7549,7 @@ impl Workbench {
             d.sync(tree);
         }
         self.git_log.sync(tree);
+        self.run_resolution(tree);
         let mut applied = Vec::new();
         for m in &mut self.merges {
             if let Some(e) = m.sync(tree) {
@@ -7660,6 +7676,72 @@ impl Workbench {
             return;
         }
         self.git.merge_sides(path);
+    }
+
+    /// A conflict with no lines to merge (D-310): one side deleted the
+    /// file the other changed, or it's binary. Ask which to keep.
+    fn ask_resolution(
+        &mut self,
+        tree: &mut WidgetTree,
+        path: PathBuf,
+        conflict: &oxide_git::merge::Conflict,
+    ) {
+        use oxide_git::merge::{Conflict, Resolution as R};
+        if self.resolution.is_some() {
+            return;
+        }
+        let name = path
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let (message, buttons, how): (String, [&str; 3], [Option<R>; 3]) = match conflict {
+            Conflict::DeletedByUs { .. } => (
+                format!("'{name}' was deleted on your branch and changed on theirs."),
+                ["Keep Modified", "Delete", "Cancel"],
+                [Some(R::Theirs), Some(R::Delete), None],
+            ),
+            Conflict::DeletedByThem { .. } => (
+                format!("'{name}' was changed on your branch and deleted on theirs."),
+                ["Keep Modified", "Delete", "Cancel"],
+                [Some(R::Ours), Some(R::Delete), None],
+            ),
+            _ => (
+                format!("'{name}' is binary: its lines can't be merged."),
+                ["Accept Yours", "Accept Theirs", "Cancel"],
+                [Some(R::Ours), Some(R::Theirs), None],
+            ),
+        };
+        let (overlay, choice) = oxide_ui::kit::widgets::Dialog::show(
+            tree,
+            "Resolve Conflict",
+            &[&message],
+            &buttons,
+            0,
+            2,
+        );
+        self.resolution = Some(Resolution {
+            path,
+            overlay,
+            choice,
+            how,
+        });
+    }
+
+    /// The resolution dialog answered: settle the file (off the UI
+    /// thread).
+    fn run_resolution(&mut self, tree: &mut WidgetTree) {
+        let Some(r) = &self.resolution else { return };
+        let Some(c) = r.choice.take() else { return };
+        let r = self.resolution.take().unwrap();
+        tree.close_overlay(r.overlay);
+        if let Some(Some(how)) = r.how.get(c).copied() {
+            // What's open of it goes with it (kept: reloaded from disk).
+            self.save_everything(tree);
+            let path = r.path;
+            self.git.run("Resolve Conflict", move |root| {
+                oxide_git::merge::resolve(root, &path, how).map(|_| String::new())
+            });
+        }
+        self.focus_editor(tree);
     }
 
     fn open_merge(&mut self, tree: &mut WidgetTree, path: PathBuf, sides: oxide_git::merge::Sides) {

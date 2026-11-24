@@ -108,10 +108,11 @@ pub enum Done {
     },
     /// An operation finished: its title and git's answer.
     Op(String, Result<String, String>),
-    /// A conflicted file's three versions, for a merge (D-308).
+    /// A conflicted file's versions, for a merge (D-308), or why there are
+    /// no lines to merge (D-310).
     Merge {
         path: PathBuf,
-        sides: Result<oxide_git::merge::Sides, String>,
+        conflict: Result<oxide_git::merge::Conflict, String>,
     },
 }
 
@@ -494,8 +495,8 @@ impl Git {
         std::thread::Builder::new()
             .name("git-merge".into())
             .spawn(move || {
-                let sides = oxide_git::merge::sides(&root, &path);
-                let _ = done.send(Done::Merge { path, sides });
+                let conflict = oxide_git::merge::conflict(&root, &path);
+                let _ = done.send(Done::Merge { path, conflict });
                 if let Some(w) = waker {
                     w.wake();
                 }

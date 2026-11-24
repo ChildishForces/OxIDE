@@ -35,6 +35,80 @@ pub fn sides(root: &Path, path: &Path) -> Result<Sides, String> {
     })
 }
 
+/// What kind of conflict a file is in (D-310): text to merge, one side
+/// deleting what the other changed, or binary (no lines to merge).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Conflict {
+    Text(Sides),
+    /// You deleted it; theirs changed it (their text).
+    DeletedByUs {
+        theirs: String,
+    },
+    /// They deleted it; you changed it (your text).
+    DeletedByThem {
+        ours: String,
+    },
+    Binary,
+}
+
+/// The kind of conflict `path` is in, from the index's stages.
+pub fn conflict(root: &Path, path: &Path) -> Result<Conflict, String> {
+    let rel = rel(root, path);
+    let stage = |n: u8| git_raw(root, &["show", &format!(":{n}:{rel}")]).ok();
+    let (base, ours, theirs) = (stage(1), stage(2), stage(3));
+    let binary = |t: &Option<String>| t.as_ref().is_some_and(|t| t.contains('\0'));
+    if binary(&base) || binary(&ours) || binary(&theirs) {
+        return Ok(Conflict::Binary);
+    }
+    Ok(match (ours, theirs) {
+        (Some(ours), Some(theirs)) => Conflict::Text(Sides {
+            base: base.unwrap_or_default(),
+            ours,
+            theirs,
+        }),
+        (None, Some(theirs)) => Conflict::DeletedByUs { theirs },
+        (Some(ours), None) => Conflict::DeletedByThem { ours },
+        (None, None) => return Err(format!("{rel} isn't in conflict")),
+    })
+}
+
+/// How a conflict without lines to merge is settled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Resolution {
+    /// Your version (`git checkout --ours`), then `git add`.
+    Ours,
+    /// Theirs.
+    Theirs,
+    /// The file deleted (`git rm`).
+    Delete,
+}
+
+/// Settle `path`'s conflict as `how` says.
+pub fn resolve(root: &Path, path: &Path, how: Resolution) -> Result<(), String> {
+    let p = path.to_string_lossy();
+    match how {
+        Resolution::Delete => git(root, &["rm", "-q", "--", &p]).map(|_| ()),
+        Resolution::Ours | Resolution::Theirs => {
+            let side = if how == Resolution::Ours {
+                "--ours"
+            } else {
+                "--theirs"
+            };
+            git(root, &["checkout", side, "--", &p])?;
+            mark_resolved(root, path)
+        }
+    }
+}
+
+fn rel(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 /// Mark `path` resolved (`git add`), its text as written.
 pub fn mark_resolved(root: &Path, path: &Path) -> Result<(), String> {
     let p = path.to_string_lossy();
@@ -233,9 +307,31 @@ mod tests {
         let s = sides(&dir, &f).unwrap();
         assert_eq!(s.base, BASE);
         assert!(s.ours.contains("OURS") && s.theirs.contains("THEIRS"));
+        assert!(matches!(conflict(&dir, &f), Ok(Conflict::Text(_))));
         std::fs::write(&f, "a\nb\nc\nBOTH\ne\nf\ng\n").unwrap();
         mark_resolved(&dir, &f).unwrap();
         assert!(!g(&["status", "--porcelain"]).starts_with("UU"));
+        g(&["commit", "-qm", "merged"]);
+        // They delete it, you change it: kept, or deleted.
+        g(&["checkout", "-qb", "gone"]);
+        g(&["rm", "-q", "f.txt"]);
+        g(&["commit", "-qm", "delete"]);
+        g(&["checkout", "-q", "main"]);
+        std::fs::write(&f, "changed\n").unwrap();
+        g(&["commit", "-qam", "change"]);
+        assert!(git(&dir, &["merge", "gone"]).is_err());
+        assert_eq!(
+            conflict(&dir, &f),
+            Ok(Conflict::DeletedByThem {
+                ours: "changed\n".into()
+            })
+        );
+        resolve(&dir, &f, Resolution::Ours).unwrap();
+        assert!(
+            g(&["status", "--porcelain"]).is_empty()
+                || !g(&["status", "--porcelain"]).contains("UD")
+        );
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "changed\n");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
