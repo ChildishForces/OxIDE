@@ -3013,6 +3013,10 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **What (Chris: "we are missing the close button on the tab"):** its title tabs were made without a close handler, so the tab bar drew none (the Run window's have one). Now each has its ×: closing a tab drops that run and its view; the next sync makes it again. With none left, the window says "Nothing to show…", now centred (it sat in the top-left corner).
 - **Verified:** the Build window's test (a closed tab's run gone, the empty state shown); snapshots (the × on the Sync tab; after clicking it, the centred empty state); fmt, clippy, all tests, the three verifiers.
 
+### D-256 · A log's scrollbar shows only when there's something to scroll (user)
+- **What (Chris: "the build log now shows the scrollbar even though the content does not exceed the viewport"):** the output panes are read-only editors, and the editor always draws its scrollbar's thumb (D-240 kept the editor's bar). A view that doesn't scroll past its end (`no_scroll_past_end`: the Build and Run windows' consoles, D-182) now draws no thumb while all of it fits; it appears once the output outgrows the view (the console's update repaints the whole view). Editors are unchanged: they always scroll past their last line, so their thumb always has somewhere to go.
+- **Verified:** a snapshot of the Build window after a sync (four lines of output, no thumb). Not snapshotted: the thumb coming back when output overflows (the fixture's sync is too short to overflow the pane); fmt, clippy, all tests, the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

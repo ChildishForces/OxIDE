@@ -4660,7 +4660,9 @@ impl Widget for EditorView {
                 ERROR_STRIPE,
             ));
         }
-        if scrollbars::shown() {
+        // A log's view (no scrolling past its end) shows no thumb while
+        // all of it fits (D-256); an editor always can scroll.
+        if scrollbars::shown() && (self.scroll_past_end || self.max_scroll_y() > 0.0) {
             let (thumb_y, thumb_h) = self.thumb(track);
             cx.scene.quad(
                 Quad::fill(Rect::new(track.x + 3.0, thumb_y, 7.0, thumb_h), SCROLLBAR).rounded(3.5),
