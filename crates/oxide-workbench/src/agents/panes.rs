@@ -832,13 +832,6 @@ pub(super) fn sync_pills(
         if n == 0 {
             continue;
         }
-        let pill = tree.add_child(
-            row,
-            Panel::new(Style::default())
-                .background(Color::hex(0x212326))
-                .border(1.0, Color::hex(0x33353b))
-                .rounded(4.0),
-        );
         let title = if n == 1 {
             one.to_string()
         } else {
@@ -846,11 +839,10 @@ pub(super) fn sync_pills(
         };
         let c = clicks.clone();
         tree.add_child(
-            pill,
-            FlatButton::new(Some(icon.clone()), vec![(title, MUTED)], move || {
+            row,
+            Pill::new(icon.clone(), title, move || {
                 c.borrow_mut().push(ChatClick::Assets(refs_pill))
-            })
-            .chevron(),
+            }),
         );
     }
     tree.set_hidden(row, refs + arts == 0);
@@ -901,6 +893,128 @@ pub(super) fn asset_items(
         .collect();
     out.sort_by_key(|i| i.section.clone());
     out
+}
+
+/// A pill above the prompt that opens a menu ("1 Reference ▾", "71
+/// Artifacts ▾"), as Air's (D-288): at rest only a faint 1 px outline and
+/// muted text; hovered, filled, its outline lighter and its text bright.
+/// The icon and ▾ stay as they are.
+struct Pill {
+    icon: Icon,
+    title: String,
+    on_click: Box<dyn FnMut()>,
+    /// The title shaped muted (at rest) and bright (hovered), per scale.
+    shaped: Option<(f32, oxide_render::ShapedLine, oxide_render::ShapedLine)>,
+}
+
+/// A pill's outline at rest, its fill and outline hovered, its text's
+/// colours (measured from Air's).
+const PILL_EDGE: Color = Color::hex(0x2b2d30);
+const PILL_HOVER: Color = Color::hex(0x2b2d30);
+const PILL_HOVER_EDGE: Color = Color::hex(0x393b40);
+const PILL_TEXT: Color = Color::hex(0x9fa2a8);
+const PILL_PAD: f32 = 8.0;
+const PILL_GAP: f32 = 6.0;
+
+impl Pill {
+    fn new(icon: Icon, title: String, f: impl FnMut() + 'static) -> Self {
+        Self {
+            icon,
+            title,
+            on_click: Box::new(f),
+            shaped: None,
+        }
+    }
+
+    fn lines(
+        &mut self,
+        text: &mut oxide_render::TextSystem,
+        s: f32,
+    ) -> (&oxide_render::ShapedLine, &oxide_render::ShapedLine) {
+        if self.shaped.as_ref().is_none_or(|(sc, ..)| *sc != s) {
+            let style = oxide_ui::kit::widgets::ui_style(theme::UI_FONT_SIZE);
+            let rest = text.shape_line(&self.title, &[], PILL_TEXT, &style, s);
+            let lit = text.shape_line(&self.title, &[], theme::UI_TEXT, &style, s);
+            self.shaped = Some((s, rest, lit));
+        }
+        let (_, rest, lit) = self.shaped.as_ref().unwrap();
+        (rest, lit)
+    }
+}
+
+impl Widget for Pill {
+    fn style(&self) -> Style {
+        Style {
+            flex_shrink: 0.0,
+            ..Default::default()
+        }
+    }
+
+    fn measure(&mut self, cx: &mut MeasureCx, _w: Option<f32>) -> (f32, f32) {
+        let s = cx.scale;
+        let w = self.lines(cx.text, s).0.width / s;
+        (
+            PILL_PAD + 16.0 + PILL_GAP + w + PILL_GAP + 12.0 + PILL_PAD,
+            FLAT_H,
+        )
+    }
+
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        let s = cx.scale;
+        let hovered = cx.is_hovered();
+        let q = if hovered {
+            Quad::fill(b, PILL_HOVER).border(1.0, PILL_HOVER_EDGE)
+        } else {
+            Quad::fill(b, Color::TRANSPARENT).border(1.0, PILL_EDGE)
+        };
+        cx.scene.quad(q.rounded(6.0));
+        let mut x = b.x + PILL_PAD;
+        cx.text.paint_icon(
+            cx.scene,
+            &self.icon,
+            (x, b.y + (b.h - 16.0) / 2.0),
+            16.0,
+            1.0,
+        );
+        x += 16.0 + PILL_GAP;
+        let (rest, lit) = self.lines(cx.text, s);
+        let line = if hovered { lit } else { rest }.clone();
+        let y = ((b.y + (b.h - line.height / s) / 2.0) * s).round() / s;
+        cx.text.paint_line(cx.scene, &line, (x, y));
+        x += line.width / s + PILL_GAP;
+        cx.text.paint_icon(
+            cx.scene,
+            oxide_ui::icons::chevron_down(),
+            (x, b.y + (b.h - 12.0) / 2.0),
+            12.0,
+            0.8,
+        );
+    }
+
+    fn event(&mut self, cx: &mut oxide_ui::kit::EventCx, event: &oxide_ui::kit::Event) -> bool {
+        use oxide_ui::kit::Event;
+        match event {
+            Event::MouseEntered | Event::MouseExited => {
+                cx.set_needs_display();
+                false
+            }
+            Event::MouseDown { .. } => {
+                (self.on_click)();
+                true
+            }
+            Event::MouseUp { .. } => true,
+            _ => false,
+        }
+    }
+
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::Button);
+        cx.node.set_label(self.title.clone());
+        cx.node.add_action(accesskit::Action::Click);
+    }
+
+    oxide_ui::impl_as_any!();
 }
 
 #[cfg(test)]

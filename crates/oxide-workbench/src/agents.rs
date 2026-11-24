@@ -4313,12 +4313,6 @@ impl FlatButton {
         true
     }
 
-    /// A ▾ after its text.
-    fn chevron(mut self) -> Self {
-        self.trailing = Some(oxide_ui::icons::chevron_down().clone());
-        self
-    }
-
     /// Enabled or not; returns whether that changed (repaint it then).
     fn set_disabled(&mut self, disabled: bool) -> bool {
         std::mem::replace(&mut self.disabled, disabled) != disabled

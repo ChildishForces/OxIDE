@@ -3468,6 +3468,19 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Verified:** tests (the `@` token found at the start, after a space, with a path, not past a space or inside a word; Reference a File typing ` @`, focusing the prompt; choosing a file removing the token and adding the chip); snapshots (the menu with both rows and their icons; `@car` listing `Cargo.lock` and `Cargo.toml`; Enter turning it into a chip; `@tod` listing `todos.rs` with `src/routes` muted); fmt, clippy, all tests (`--no-fail-fast`), the three verifiers (0 differing pixels), all on this change alone, in a separate worktree: another session's uncommitted work on the pills above the prompt (D-288) was in the tree and is left out of this commit.
 - **Matching runs on the UI thread** on each change to the token (Go to File's own matching runs on its matcher thread). Fine for projects of thousands of files; move it there if a big project lags.
 
+### D-288 · The references and artifacts pills as Air's (user)
+- **What (Chris, a screen recording of Air's pills, "pay attention to colours + borders"):** the pills above the prompt ("1 Reference ▾", "71 Artifacts ▾") now match the recording's colours:
+
+  | | Fill | Outline (1 px) | Text |
+  |---|---|---|---|
+  | At rest | none | `#2b2d30` | `#9fa2a8` |
+  | Hovered | `#2b2d30` | `#393b40` | `#dfe1e5` |
+
+  The icon and ▾ don't change. Corners are 6 px.
+- **Before:** each pill was a filled, bordered panel (`#212326`, `#33353b`) around a flat button that laid its own `#393b40` tint inside the border on hover, with the text muted throughout.
+- **How:** a `Pill` widget in `agents/panes.rs` (its title shaped in both colours, repainted on enter and exit), so `FlatButton`'s ▾ (`chevron`) went unused and was removed. Numbered D-288 because D-287 is another session's work in progress (`@` mentions).
+- **Verified:** snapshots at rest and hovered, with pixels sampled (outline `#2b2d30` → `#393b40`, fill none → `#2b2d30`, the text's brightest pixel `#9fa2a8` → `#dfe1e5`); clippy, tests, the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
