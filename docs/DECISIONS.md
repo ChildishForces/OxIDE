@@ -3617,6 +3617,14 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **What:** the test failed in about two of three full runs of `oxide-workbench`'s tests (never alone), at `!git(["branch"]).contains("oxide/agent-")`. Deleting a session removes its worktree off the UI thread: the folder first, then `worktree prune`, then `branch -D` (`oxide_git::worktree::remove`). The test waited only for the folder to go, so under a loaded parallel run it looked at the branch in between. The code was right; the test now waits (up to 10 s, as before) for both.
 - **Verified:** 8 full runs of the crate's tests, all passing (before: 4 failures in 6); `cargo test --workspace` passes as a whole again, so `--no-fail-fast` (D-277) is no longer needed to see every binary's results.
 
+### D-307 · Streaming Markdown keeps the blocks that didn't change (user)
+- **What (Chris chose D-283's option 2 from the "what's next" list):** `DocPopup::set_markdown` dropped every block's shaping and wraps (`prepared`) on each streamed chunk, so a reply's chunks cost more as it grew and the whole stream the square of its length. Now it parses the text again (cheap) and keeps `prepared` for the leading blocks that came out equal (`Block: PartialEq`); only the block that grew, and any after a change, are shaped again. Positions and the size are still laid out afresh, as before.
+- **Measured (M-series Mac, release, 2× scale):**
+  - The widget alone (`doc_popup::tests::stream_bench`, new, ignored: a 15,630-byte reply of 260 blocks in 24-byte chunks): the last 200 chunks **2.563 → 0.082 ms** a chunk (max 3.048 → 0.115); the whole stream 997 → 44 ms.
+  - End to end (D-283's `bench_streaming_a_long_reply`: the log's sync, layout and paint, a 7,466-character reply in 187 chunks): the first tenth 0.34 → 0.26 ms a chunk, the last tenth **2.52 → 0.67 ms**, in all 268 → 81 ms. What still grows is the whole-text parse and the layout pass over every block; both are small at these lengths.
+- **Verified:** a test streams a message (paragraph, list, code block, bold) in 7-byte chunks and checks it ends as one laid out at once (blocks, size, each block's position and height), that one more chunk re-shapes only the last block, and that changing an early block re-shapes from there; fmt, clippy, all tests, the kit verifier.
+- **Revisit:** if replies get long enough for the parse or the layout pass to matter: parse from the last block's start, or estimate the heights of rows far off screen (D-283's option 3).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

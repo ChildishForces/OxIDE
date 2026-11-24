@@ -937,9 +937,19 @@ impl DocPopup {
 
     /// Replace the text (a message streaming in); re-measure it then.
     pub fn set_markdown(&mut self, markdown: &str, styler: Option<&CodeStyler>) {
-        self.blocks = parse(markdown, styler);
+        let blocks = parse(markdown, styler);
+        // Blocks that came out the same keep their shaping and wraps: a
+        // streaming reply shapes only what grew (D-307).
+        let same = self
+            .blocks
+            .iter()
+            .zip(&blocks)
+            .take_while(|(a, b)| a == b)
+            .count();
+        self.prepared.truncate(same);
+        self.prepared.resize_with(blocks.len(), || None);
+        self.blocks = blocks;
         self.laid.clear();
-        self.prepared.clear();
         self.sizes.clear();
     }
 
@@ -2096,6 +2106,91 @@ mod tests {
         // No current parameter: nothing faded.
         let spans = signature_spans(text, &colours, None);
         assert_eq!(spans[0].1.color, kw.color);
+    }
+
+    /// Streamed in chunks, a message keeps what didn't change and ends as
+    /// it would laid out at once (D-307): same blocks, same size, the same
+    /// wraps; an edit that changes an early block (a list made a heading)
+    /// re-shapes from there.
+    #[test]
+    fn streaming_keeps_unchanged_blocks_and_ends_the_same() {
+        let full = format!("{HOVER}\n\n- one\n- two\n\n```rust\nfn a() {{}}\n```\n\nEnd **bold**.");
+        let mut text = oxide_render::TextSystem::new();
+        let mut p = DocPopup::embedded("", None);
+        p.max_w = 300.0;
+        for end in (5..full.len()).step_by(7).chain([full.len()]) {
+            p.set_markdown(&full[..end], None);
+            p.lay_out(&mut text, 2.0);
+        }
+        let mut fresh = DocPopup::embedded(&full, None);
+        fresh.max_w = 300.0;
+        fresh.lay_out(&mut text, 2.0);
+        assert_eq!(p.blocks, fresh.blocks);
+        assert_eq!(p.size(), fresh.size());
+        let ys = |d: &DocPopup| -> Vec<(f32, f32)> {
+            d.laid
+                .iter()
+                .map(|l| match l {
+                    Laid::Text { y, line, .. } => (*y, line.height),
+                    Laid::Code { y, h, .. } => (*y, *h),
+                    _ => (0.0, 0.0),
+                })
+                .collect()
+        };
+        assert_eq!(ys(&p), ys(&fresh));
+        // One more chunk: only the last block is shaped again.
+        let kept = |d: &DocPopup| d.prepared.iter().filter(|x| x.is_some()).count();
+        let n = kept(&p);
+        assert!(matches!(p.prepared.last(), Some(Some(_))));
+        p.set_markdown(&format!("{full} More."), None);
+        assert_eq!(kept(&p), n - 1);
+        // An early block changed: it and everything after go.
+        p.set_markdown(&full.replacen("- one", "# one", 1), None);
+        assert!(kept(&p) < n - 2);
+    }
+
+    /// A long reply streamed 24 bytes at a time: each chunk's
+    /// `set_markdown` and layout, timed over the last 200 chunks
+    /// (D-307). `cargo test --release -p oxide-ui stream_bench -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn stream_bench() {
+        let para = "The **renderer** batches quads and glyph sprites per frame; \
+            a paragraph like this one wraps over a few lines at the chat's width, \
+            with `inline code` and a [link](https://example.com) in it.\n\n";
+        let code = "```rust\nfn main() {\n    println!(\"hello\");\n}\n```\n\n";
+        let list = "- one item that is fairly long\n- another item\n- a third\n\n";
+        let mut full = String::new();
+        for i in 0..60 {
+            full.push_str(&format!("## Section {i}\n\n"));
+            full.push_str(para);
+            full.push_str(if i % 3 == 0 { code } else { list });
+        }
+        let mut text = oxide_render::TextSystem::new();
+        let mut p = DocPopup::embedded("", None);
+        p.max_w = 700.0;
+        let chunks: Vec<usize> = (24..full.len()).step_by(24).collect();
+        let mut times = Vec::new();
+        for &end in &chunks {
+            let mut end = end;
+            while !full.is_char_boundary(end) {
+                end += 1;
+            }
+            let t = std::time::Instant::now();
+            p.set_markdown(&full[..end], None);
+            p.lay_out(&mut text, 2.0);
+            times.push(t.elapsed().as_secs_f64() * 1000.0);
+        }
+        let tail = &times[times.len() - 200..];
+        let mean = tail.iter().sum::<f64>() / tail.len() as f64;
+        let max = tail.iter().cloned().fold(0.0, f64::max);
+        let total: f64 = times.iter().sum();
+        println!(
+            "{} bytes, {} chunks, {} blocks: last 200 mean {mean:.3} ms, max {max:.3} ms; all {total:.0} ms",
+            full.len(),
+            times.len(),
+            p.blocks.len()
+        );
     }
 
     #[test]
