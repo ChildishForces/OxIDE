@@ -1,19 +1,36 @@
-//! The diff viewer (D-153), IntelliJ's side by side: the old version on the
-//! left (read-only), the new one on the right (the live document, editable,
-//! when it's the working copy), a divider joining each change on both
-//! sides. Changed lines are tinted (green added, blue modified, grey
-//! deleted) and the words that changed within modified lines brighter.
-//! Scrolling either side scrolls the other so changes stay level; the
-//! diff updates as you type.
+//! The diff viewer (D-153, D-297), as IntelliJ's.
+//!
+//! - **Side by side:** the old version on the left (read-only), the new one
+//!   on the right (the live document, editable, when it's the working
+//!   copy), a divider joining each change on both sides; or **unified**:
+//!   one read-only pane, each change's old lines then its new ones, two
+//!   columns of line numbers.
+//! - Changed lines are tinted (green added, blue modified, red removed) and
+//!   what changed within modified lines brighter: by words, characters, or
+//!   not at all (whole lines).
+//! - A **toolbar**: previous and next difference (also ⇧F7 and F7), "2 of 4
+//!   differences", the view, whitespace (compared exactly, trimmed, or
+//!   ignored) and highlighting, and Collapse Unchanged.
+//! - **Unchanged stretches collapse** to one row ("⋯ 23 unchanged lines"),
+//!   four lines of context kept round each change; a click opens one, in
+//!   both panes.
+//! - The **scrollbars** mark where the changes are; the diff opens at the
+//!   first one.
+//! - On an editable right side, the divider's **»** puts a change back as
+//!   it was (one undo step).
+//! - Scrolling either side scrolls the other so changes stay level; the
+//!   diff updates as you type.
 
+use std::cell::RefCell;
 use std::ops::Range;
+use std::rc::Rc;
 
 use oxide_editor::EditorView;
 use oxide_git::{LineChange, LineChangeKind};
 use oxide_render::{Color, Quad, Rect};
-use oxide_ui::kit::taffy::{Dimension, FlexDirection, LengthPercentage, Style};
-use oxide_ui::kit::widgets::{Label, Panel};
-use oxide_ui::kit::{AccessCx, DrawCx, Widget, WidgetId, WidgetTree};
+use oxide_ui::kit::taffy::{AlignItems, Dimension, FlexDirection, LengthPercentage, Style};
+use oxide_ui::kit::widgets::{IconBar, Label, Panel, PopUpButton, Toggle};
+use oxide_ui::kit::{AccessCx, DrawCx, Event, EventCx, Widget, WidgetId, WidgetTree};
 use oxide_ui::theme;
 
 const ADDED: Color = Color::hex(0x294436);
@@ -21,7 +38,17 @@ const MODIFIED: Color = Color::hex(0x2b3a50);
 const DELETED: Color = Color::hex(0x4b3434);
 /// The words that changed within a modified line, brighter.
 const MODIFIED_WORD: Color = Color::hex(0x3a5378);
+/// In the unified view: a modified change's old lines and new ones, and
+/// their changed words.
+const REMOVED_WORD: Color = Color::hex(0x6b3c3c);
+const ADDED_WORD: Color = Color::hex(0x2f5e44);
+/// The scrollbar's marks for each kind of change.
+const STRIPE_ADDED: Color = Color::hex(0x447152);
+const STRIPE_MODIFIED: Color = Color::hex(0x43698d);
+const STRIPE_DELETED: Color = Color::hex(0x8c5050);
 const DIVIDER: f32 = 30.0;
+/// Lines of context kept round each change when unchanged ones collapse.
+const CONTEXT: usize = 4;
 
 fn tint(kind: LineChangeKind) -> Color {
     match kind {
@@ -31,15 +58,80 @@ fn tint(kind: LineChangeKind) -> Color {
     }
 }
 
+fn stripe(kind: LineChangeKind) -> Color {
+    match kind {
+        LineChangeKind::Added => STRIPE_ADDED,
+        LineChangeKind::Modified => STRIPE_MODIFIED,
+        LineChangeKind::Deleted => STRIPE_DELETED,
+    }
+}
+
+/// Side by side or one pane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewMode {
+    SideBySide,
+    Unified,
+}
+
+/// How whitespace counts when comparing lines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Whitespace {
+    Exact,
+    /// Ignoring it at lines' ends.
+    Trim,
+    /// Ignoring all of it.
+    Ignore,
+}
+
+/// What's highlighted inside modified lines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Granularity {
+    Words,
+    Chars,
+    /// Nothing more than the lines.
+    Lines,
+}
+
+/// What the toolbar and divider asked for since the last sync.
+#[derive(Default)]
+struct Requests {
+    next: bool,
+    prev: bool,
+    /// Changes to put back (the divider's »), by index.
+    revert: Vec<usize>,
+    mode: Option<ViewMode>,
+    whitespace: Option<Whitespace>,
+    granularity: Option<Granularity>,
+    collapse: Option<bool>,
+}
+
+/// A change's lines on each side, in content px (rows × line height):
+/// (left top, left bottom, right top, right bottom), and its kind.
+type Band = (f32, f32, f32, f32, LineChangeKind);
+
 /// Between the panes: each change joined from its lines on the left to its
-/// lines on the right.
+/// lines on the right; on an editable right side, a » at each change's top
+/// on the left puts it back.
 struct Divider {
-    changes: Vec<LineChange>,
+    bands: Vec<Band>,
     /// Each pane's scroll and the y of its first line (window px).
     left: (f32, f32),
     right: (f32, f32),
-    /// The panes' line height.
     line: f32,
+    editable: bool,
+    requests: Rc<RefCell<Requests>>,
+    /// The » drawn, by change, for clicks and accessibility.
+    arrows: Vec<(usize, Rect)>,
+    hover: Option<usize>,
+}
+
+impl Divider {
+    fn arrow_at(&self, pos: (f32, f32)) -> Option<usize> {
+        self.arrows
+            .iter()
+            .find(|(_, r)| pos.0 >= r.x && pos.0 < r.x + r.w && pos.1 >= r.y && pos.1 < r.y + r.h)
+            .map(|a| a.0)
+    }
 }
 
 impl Widget for Divider {
@@ -61,17 +153,17 @@ impl Widget for Divider {
     fn draw(&mut self, cx: &mut DrawCx) {
         let b = cx.bounds();
         cx.scene.quad(Quad::fill(b, theme::BG));
-        let line_h = self.line;
-        let y = |(scroll, top): (f32, f32), line: usize| top + line as f32 * line_h - scroll;
-        for c in &self.changes {
-            let (l0, l1) = (y(self.left, c.old.start), y(self.left, c.old.end));
-            let (r0, r1) = (y(self.right, c.new.start), y(self.right, c.new.end));
+        let y = |(scroll, top): (f32, f32), at: f32| top + at - scroll;
+        self.arrows.clear();
+        for (k, &(lt, lb, rt, rb, kind)) in self.bands.iter().enumerate() {
+            let (l0, l1) = (y(self.left, lt), y(self.left, lb));
+            let (r0, r1) = (y(self.right, rt), y(self.right, rb));
             if l1.max(r1) < b.y || l0.min(r0) > b.y + b.h {
                 continue;
             }
             // A band from the left's lines to the right's, eased across,
             // in one-pixel columns (quads are all the renderer draws).
-            let color = tint(c.kind);
+            let color = tint(kind);
             let steps = DIVIDER as usize;
             for i in 0..steps {
                 let t = (i as f32 + 0.5) / steps as f32;
@@ -83,29 +175,139 @@ impl Widget for Divider {
                     color,
                 ));
             }
+            if self.editable {
+                // » at the change's top on the left: put it back.
+                let r = Rect::new(b.x + 1.0, l0, 14.0, self.line.min(18.0));
+                let lit = self.hover == Some(k);
+                if lit {
+                    cx.scene
+                        .quad(Quad::fill(r, Color::hex(0x43454a)).rounded(3.0));
+                }
+                let style = oxide_ui::kit::widgets::ui_style(13.0);
+                let s = cx.scale;
+                let glyph = cx.text.shape_line(
+                    "\u{bb}",
+                    &[],
+                    if lit {
+                        theme::UI_TEXT
+                    } else {
+                        theme::UI_TEXT_SECONDARY
+                    },
+                    &style,
+                    s,
+                );
+                let gx = r.x + (r.w - glyph.width / s) / 2.0;
+                let gy = ((r.y + (r.h - glyph.height / s) / 2.0) * s).round() / s;
+                cx.text.paint_line(cx.scene, &glyph, (gx, gy));
+                self.arrows.push((k, r));
+            }
         }
+    }
+
+    fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
+        match event {
+            Event::MouseMoved { pos } => {
+                let hover = self.arrow_at(*pos);
+                if hover != self.hover {
+                    self.hover = hover;
+                    cx.set_needs_display();
+                }
+                if hover.is_some()
+                    && let Some(w) = cx.window()
+                {
+                    w.set_cursor(winit::window::CursorIcon::Pointer);
+                }
+                hover.is_some()
+            }
+            Event::MouseExited => {
+                if self.hover.take().is_some() {
+                    cx.set_needs_display();
+                }
+                false
+            }
+            Event::MouseDown { pos, .. } => match self.arrow_at(*pos) {
+                Some(k) => {
+                    self.requests.borrow_mut().revert.push(k);
+                    true
+                }
+                None => false,
+            },
+            Event::MouseUp { .. } => self.arrow_at((0.0, 0.0)).is_some(),
+            _ => false,
+        }
+    }
+
+    fn tooltip(&self, pos: (f32, f32)) -> Option<String> {
+        self.arrow_at(pos).map(|_| "Revert this change".to_string())
     }
 
     fn accessibility(&mut self, cx: &mut AccessCx) {
         cx.node.set_role(accesskit::Role::Splitter);
+        for &(k, r) in &self.arrows {
+            let mut n = accesskit::Node::new(accesskit::Role::Button);
+            n.set_label(format!("Revert change {}", k + 1));
+            n.set_bounds(cx.rect(r));
+            n.add_action(accesskit::Action::Click);
+            cx.add_virtual_child(k as u32, n);
+        }
     }
 
     oxide_ui::impl_as_any!();
 }
 
-/// An open diff: its widgets, and the texts' state.
+/// Text styles for a whole text, worked out by the workbench (the unified
+/// view's: its text is made here).
+pub type Styler = Box<dyn Fn(&str) -> Vec<Vec<(Range<usize>, oxide_render::SpanStyle)>>>;
+
+/// An open diff: its widgets, its options, and the texts' state.
 pub struct DiffTab {
     pub container: WidgetId,
     left: WidgetId,
     right: WidgetId,
     divider: WidgetId,
+    /// The side-by-side panes' row, and the unified pane.
+    body: WidgetId,
+    unified: WidgetId,
+    counter: WidgetId,
+    titles: (WidgetId, WidgetId),
+    title_text: (String, String),
     old: String,
-    /// The right side's version when last diffed, and the scrolls synced.
+    /// The right side's version when last diffed (and the options then),
+    /// and the scrolls synced.
     version: Option<u64>,
     scrolls: (f32, f32),
     /// The divider's view of the panes as last set: scrolls and tops.
     shown: Option<(f32, f32, f32, f32)>,
     changes: Vec<LineChange>,
+    mode: ViewMode,
+    whitespace: Whitespace,
+    granularity: Granularity,
+    collapse: bool,
+    requests: Rc<RefCell<Requests>>,
+    /// The unchanged stretches collapsed: (old lines, new lines), each
+    /// pane's fold, and the folds' generations when last looked at.
+    collapsed: Vec<(Range<usize>, Range<usize>)>,
+    fold_gens: (u64, u64),
+    /// Folds to make (once there's a diff to make them from).
+    fold_pending: bool,
+    /// The diff opened at its first change.
+    opened: bool,
+    /// The unified view: its lines' origins, the version and options it was
+    /// made for, and its text's styler.
+    unified_lines: Vec<UnifiedLine>,
+    unified_for: Option<(u64, Whitespace, Granularity)>,
+    styler: Option<Styler>,
+    counter_text: String,
+}
+
+/// A line of the unified view: from the old text (removed), the new one
+/// (added), or both (unchanged); its line numbers on each side.
+#[derive(Clone, Debug, PartialEq)]
+struct UnifiedLine {
+    old: Option<usize>,
+    new: Option<usize>,
+    /// The change it's part of, if any.
+    change: Option<usize>,
 }
 
 /// Where line `line` of one side sits on the other: through the changes
@@ -130,17 +332,75 @@ fn map_line(changes: &[LineChange], line: f32, old_to_new: bool) -> f32 {
     line + shift
 }
 
+/// `text` with whitespace as `ws` says it counts, line by line (the same
+/// lines, so the diff's line numbers are the text's).
+fn normalize(text: &str, ws: Whitespace) -> String {
+    match ws {
+        Whitespace::Exact => text.to_string(),
+        Whitespace::Trim => text
+            .split_inclusive('\n')
+            .map(|l| {
+                let nl = l.ends_with('\n');
+                format!("{}{}", l.trim(), if nl { "\n" } else { "" })
+            })
+            .collect(),
+        Whitespace::Ignore => text
+            .chars()
+            .filter(|c| *c == '\n' || !c.is_whitespace())
+            .collect(),
+    }
+}
+
+/// The changes between `old` and `new`, whitespace counted as `ws` says.
+pub fn changes(old: &str, new: &str, ws: Whitespace) -> Vec<LineChange> {
+    match ws {
+        Whitespace::Exact => oxide_git::line_changes(old, new),
+        _ => oxide_git::line_changes(&normalize(old, ws), &normalize(new, ws)),
+    }
+}
+
+/// The unchanged stretches between `changes` worth collapsing: each as
+/// (old lines, new lines) to fold, `CONTEXT` lines kept next to each
+/// change, at least two lines folded.
+fn foldable(
+    changes: &[LineChange],
+    old_lines: usize,
+    new_lines: usize,
+) -> Vec<(Range<usize>, Range<usize>)> {
+    let mut out = Vec::new();
+    let (mut o, mut n) = (0usize, 0usize);
+    let mut push = |o0: usize, o1: usize, n0: usize, first: bool, last: bool| {
+        let lead = if first { 0 } else { CONTEXT };
+        let tail = if last { 0 } else { CONTEXT };
+        if o1 >= o0 + lead + tail + 2 {
+            let len = o1 - o0 - lead - tail;
+            out.push((o0 + lead..o0 + lead + len, n0 + lead..n0 + lead + len));
+        }
+    };
+    for (i, c) in changes.iter().enumerate() {
+        push(o, c.old.start, n, i == 0, false);
+        o = c.old.end;
+        n = c.new.end;
+    }
+    push(o, old_lines, n, changes.is_empty(), true);
+    let _ = new_lines;
+    out
+}
+
 impl DiffTab {
     /// A diff of `old` (titled `old_title`) against `new`, a view the tab
-    /// takes over (a shared view of the document, or a read-only one).
+    /// takes over (a shared view of the document, or a read-only one), of
+    /// `path` (shown by both titles).
     pub fn new(
         tree: &mut WidgetTree,
         old: String,
         old_title: &str,
         mut new: EditorView,
         new_title: &str,
+        path: &str,
         highlight: oxide_editor::Highlighter,
     ) -> Self {
+        let requests: Rc<RefCell<Requests>> = Rc::default();
         let container = tree.add(Panel::new(Style {
             flex_direction: FlexDirection::Column,
             flex_grow: 1.0,
@@ -151,6 +411,123 @@ impl DiffTab {
             ..Default::default()
         }));
         let pad = LengthPercentage::length(8.0);
+        // The toolbar: previous and next, the counter; the options at the
+        // right.
+        let bar = tree.add_child(
+            container,
+            Panel::new(Style {
+                flex_direction: FlexDirection::Row,
+                flex_shrink: 0.0,
+                align_items: AlignItems::CENTER,
+                gap: oxide_ui::kit::taffy::Size {
+                    width: LengthPercentage::length(8.0),
+                    height: LengthPercentage::length(0.0),
+                },
+                padding: oxide_ui::kit::taffy::Rect {
+                    left: LengthPercentage::length(4.0),
+                    right: pad,
+                    top: LengthPercentage::length(4.0),
+                    bottom: LengthPercentage::length(2.0),
+                },
+                ..Default::default()
+            }),
+        );
+        let r = requests.clone();
+        tree.add_child(
+            bar,
+            IconBar::new(vec![
+                (
+                    oxide_ui::icons::general_move_up().clone(),
+                    "Previous Difference  ⇧F7".into(),
+                ),
+                (
+                    oxide_ui::icons::general_move_down().clone(),
+                    "Next Difference  F7".into(),
+                ),
+            ])
+            .on_click(move |_, i| {
+                let mut r = r.borrow_mut();
+                if i == 0 {
+                    r.prev = true;
+                } else {
+                    r.next = true;
+                }
+            }),
+        );
+        let counter = tree.add_child(bar, Label::new("").color(theme::UI_TEXT_SECONDARY));
+        tree.add_child(
+            bar,
+            Panel::new(Style {
+                flex_grow: 1.0,
+                ..Default::default()
+            }),
+        );
+        let r = requests.clone();
+        tree.add_child(
+            bar,
+            PopUpButton::new(
+                vec!["Side-by-side viewer".into(), "Unified viewer".into()],
+                0,
+            )
+            .flat()
+            .chevron()
+            .on_change(move |_, i| {
+                r.borrow_mut().mode = Some(if i == 0 {
+                    ViewMode::SideBySide
+                } else {
+                    ViewMode::Unified
+                });
+            }),
+        );
+        let r = requests.clone();
+        tree.add_child(
+            bar,
+            PopUpButton::new(
+                vec![
+                    "Do not ignore".into(),
+                    "Trim whitespaces".into(),
+                    "Ignore whitespaces".into(),
+                ],
+                0,
+            )
+            .flat()
+            .chevron()
+            .on_change(move |_, i| {
+                r.borrow_mut().whitespace = Some(match i {
+                    0 => Whitespace::Exact,
+                    1 => Whitespace::Trim,
+                    _ => Whitespace::Ignore,
+                });
+            }),
+        );
+        let r = requests.clone();
+        tree.add_child(
+            bar,
+            PopUpButton::new(
+                vec![
+                    "Highlight words".into(),
+                    "Highlight characters".into(),
+                    "Highlight lines".into(),
+                ],
+                0,
+            )
+            .flat()
+            .chevron()
+            .on_change(move |_, i| {
+                r.borrow_mut().granularity = Some(match i {
+                    0 => Granularity::Words,
+                    1 => Granularity::Chars,
+                    _ => Granularity::Lines,
+                });
+            }),
+        );
+        let r = requests.clone();
+        tree.add_child(
+            bar,
+            Toggle::new("Collapse unchanged", true)
+                .on_change(move |_, on| r.borrow_mut().collapse = Some(on)),
+        );
+        // Each side's title.
         let header = tree.add_child(
             container,
             Panel::new(Style {
@@ -159,7 +536,7 @@ impl DiffTab {
                 padding: oxide_ui::kit::taffy::Rect {
                     left: pad,
                     right: pad,
-                    top: LengthPercentage::length(6.0),
+                    top: LengthPercentage::length(4.0),
                     bottom: LengthPercentage::length(6.0),
                 },
                 ..Default::default()
@@ -170,55 +547,93 @@ impl DiffTab {
             flex_basis: Dimension::length(0.0),
             ..Default::default()
         };
-        tree.add_child(
+        let title = |t: &str| {
+            if path.is_empty() {
+                t.to_string()
+            } else {
+                format!("{t}  \u{b7}  {path}")
+            }
+        };
+        let title_text = (title(old_title), title(new_title));
+        let lt = tree.add_child(
             header,
-            Label::new(old_title)
+            Label::new(title_text.0.clone())
                 .color(theme::UI_TEXT_SECONDARY)
-                .with_style(half()),
+                .with_style(half())
+                .elide(),
         );
-        tree.add_child(
+        let rt = tree.add_child(
             header,
-            Label::new(new_title)
+            Label::new(title_text.1.clone())
                 .color(theme::UI_TEXT_SECONDARY)
-                .with_style(half()),
+                .with_style(half())
+                .elide(),
         );
-        let body = tree.add_child(
-            container,
-            Panel::new(Style {
-                flex_direction: FlexDirection::Row,
-                flex_grow: 1.0,
-                min_size: oxide_ui::kit::taffy::Size {
-                    width: oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0),
-                    height: oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0),
-                },
-                ..Default::default()
-            }),
-        );
+        let grow = Style {
+            flex_direction: FlexDirection::Row,
+            flex_grow: 1.0,
+            min_size: oxide_ui::kit::taffy::Size {
+                width: oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0),
+                height: oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0),
+            },
+            ..Default::default()
+        };
+        let body = tree.add_child(container, Panel::new(grow.clone()));
         let mut left_view = EditorView::new(&old, None, highlight);
         left_view.buffer.set_read_only(true);
         left_view.set_minimap(false);
         new.set_minimap(false);
+        let editable = !new.buffer.read_only();
         let left = tree.add_child(body, left_view);
         let divider = tree.add_child(
             body,
             Divider {
-                changes: Vec::new(),
+                bands: Vec::new(),
                 left: (0.0, 0.0),
                 right: (0.0, 0.0),
                 line: oxide_editor::LINE_HEIGHT,
+                editable,
+                requests: requests.clone(),
+                arrows: Vec::new(),
+                hover: None,
             },
         );
         let right = tree.add_child(body, new);
+        // The unified view, hidden until asked for.
+        let mut uni = EditorView::new("", None, Box::new(|_| Vec::new()));
+        uni.buffer.set_read_only(true);
+        uni.set_minimap(false);
+        let unified_host = tree.add_child(container, Panel::new(grow));
+        let unified = tree.add_child(unified_host, uni);
+        tree.set_hidden(unified_host, true);
         Self {
             container,
             left,
             right,
             divider,
+            body,
+            unified,
+            counter,
+            titles: (lt, rt),
+            title_text,
             old,
             version: None,
             scrolls: (f32::NAN, f32::NAN),
             shown: None,
             changes: Vec::new(),
+            mode: ViewMode::SideBySide,
+            whitespace: Whitespace::Exact,
+            granularity: Granularity::Words,
+            collapse: true,
+            requests,
+            collapsed: Vec::new(),
+            fold_gens: (0, 0),
+            fold_pending: true,
+            opened: false,
+            unified_lines: Vec::new(),
+            unified_for: None,
+            styler: None,
+            counter_text: String::new(),
         }
     }
 
@@ -231,21 +646,94 @@ impl DiffTab {
         [self.left, self.right]
     }
 
-    /// Each frame: re-diff after the right side changes, keep the sides
-    /// level as either scrolls, and repaint the divider when they move.
+    /// Text styles for the unified view's text (its syntax colours).
+    pub fn set_styler(&mut self, styler: Styler) {
+        self.styler = Some(styler);
+    }
+
+    /// Next (F7) or previous (⇧F7) difference, as if from the toolbar.
+    pub fn go(&mut self, forward: bool) {
+        let mut r = self.requests.borrow_mut();
+        if forward {
+            r.next = true;
+        } else {
+            r.prev = true;
+        }
+    }
+
+    /// Each frame: apply what was asked, re-diff after the right side or the
+    /// options change, keep the sides level as either scrolls, and repaint
+    /// the divider when they move.
     pub fn sync(&mut self, tree: &mut WidgetTree) {
+        let asked = std::mem::take(&mut *self.requests.borrow_mut());
+        let mut rediff = false;
+        if let Some(ws) = asked.whitespace
+            && ws != self.whitespace
+        {
+            self.whitespace = ws;
+            rediff = true;
+            self.fold_pending = true;
+        }
+        if let Some(g) = asked.granularity
+            && g != self.granularity
+        {
+            self.granularity = g;
+            rediff = true;
+        }
+        if let Some(on) = asked.collapse
+            && on != self.collapse
+        {
+            self.collapse = on;
+            self.fold_pending = true;
+        }
+        if let Some(m) = asked.mode
+            && m != self.mode
+        {
+            self.mode = m;
+            let unified = m == ViewMode::Unified;
+            tree.set_hidden(self.body, unified);
+            if let Some(host) = tree.parent(self.unified) {
+                tree.set_hidden(host, !unified);
+            }
+            tree.set_hidden(self.titles.1, unified);
+            let t = if unified {
+                format!("{}  \u{2192}  {}", self.title_text.0, self.title_text.1)
+            } else {
+                self.title_text.0.clone()
+            };
+            if let Some(l) = tree.get_mut::<Label>(self.titles.0) {
+                l.set_text(t);
+            }
+            tree.set_needs_layout();
+            self.unified_for = None;
+        }
+        for k in asked.revert {
+            self.revert(tree, k);
+        }
         let Some(r) = tree.get_mut_quiet::<EditorView>(self.right) else {
             return;
         };
         let mut rects = r.sync_shared();
         rects.extend(r.restyle());
         let version = r.buffer.version();
-        let changed = self.version != Some(version);
+        let changed = self.version != Some(version) || rediff;
+        let new = if changed || self.mode == ViewMode::Unified {
+            Some(r.buffer.text())
+        } else {
+            None
+        };
         if changed {
             self.version = Some(version);
-            let new = r.buffer.text();
-            self.changes = oxide_git::line_changes(&self.old, &new);
-            let (old_bg, new_bg) = backgrounds(&self.old, &new, &self.changes);
+            let new = new.as_deref().unwrap_or_default();
+            self.changes = changes(&self.old, new, self.whitespace);
+            let (old_bg, new_bg) = backgrounds(
+                &self.old,
+                new,
+                &self.changes,
+                self.granularity,
+                self.whitespace,
+            );
+            let r = tree.get_mut_quiet::<EditorView>(self.right).unwrap();
             if r.set_backgrounds(new_bg.0, new_bg.1) {
                 rects.push(tree.frame(self.right));
             }
@@ -254,14 +742,417 @@ impl DiffTab {
             {
                 rects.push(tree.frame(self.left));
             }
+            // The scrollbars' marks.
+            let marks = |old_side: bool| -> Vec<(Range<usize>, Color)> {
+                self.changes
+                    .iter()
+                    .map(|c| {
+                        let r = if old_side {
+                            c.old.clone()
+                        } else {
+                            c.new.clone()
+                        };
+                        (r.start..r.end.max(r.start + 1), stripe(c.kind))
+                    })
+                    .collect()
+            };
+            let (lm, rm) = (marks(true), marks(false));
+            for (pane, m) in [(self.left, lm), (self.right, rm)] {
+                if let Some(rect) = tree
+                    .get_mut_quiet::<EditorView>(pane)
+                    .and_then(|e| e.set_stripe_marks(m))
+                {
+                    rects.push(rect);
+                }
+            }
+        }
+        if self.fold_pending && self.version.is_some() {
+            self.fold_pending = false;
+            self.refold(tree);
+            rects.push(tree.frame(self.left));
+            rects.push(tree.frame(self.right));
+        }
+        self.mirror_folds(tree);
+        if self.mode == ViewMode::Unified {
+            let key = (version, self.whitespace, self.granularity);
+            if self.unified_for != Some(key) {
+                self.unified_for = Some(key);
+                let new = new.unwrap_or_default();
+                self.build_unified(tree, &new);
+                rects.push(tree.frame(self.unified));
+            }
         }
         for rect in rects {
             tree.invalidate(rect);
         }
+        // Navigation: asked, or the first change once there's a diff.
+        if !self.opened && !self.changes.is_empty() {
+            self.opened = true;
+            self.navigate(tree, Some(0));
+        } else if asked.next || asked.prev {
+            let target = self.step(tree, asked.next);
+            if target.is_some() {
+                self.navigate(tree, target);
+            }
+        }
+        self.update_counter(tree);
+        if self.mode == ViewMode::SideBySide {
+            self.sync_scrolls(tree, changed);
+        }
+    }
+
+    /// The change the caret is in (or at, for a removal), and the caret's
+    /// line, in the view on screen.
+    fn caret_change(&self, tree: &mut WidgetTree) -> (Option<usize>, usize) {
+        if self.mode == ViewMode::Unified {
+            let line = tree
+                .get_mut_quiet::<EditorView>(self.unified)
+                .map_or(0, |e| e.buffer.char_to_line_col(e.buffer.caret()).0);
+            let k = self.unified_lines.get(line).and_then(|l| l.change);
+            return (k, line);
+        }
         let line = tree
             .get_mut_quiet::<EditorView>(self.right)
+            .map_or(0, |e| e.buffer.char_to_line_col(e.buffer.caret()).0);
+        let k = self
+            .changes
+            .iter()
+            .position(|c| c.new.contains(&line) || (c.new.is_empty() && c.new.start == line));
+        (k, line)
+    }
+
+    /// Where a change starts in the view on screen (its line).
+    fn start_line(&self, k: usize) -> usize {
+        match self.mode {
+            ViewMode::SideBySide => self.changes[k].new.start,
+            ViewMode::Unified => self
+                .unified_lines
+                .iter()
+                .position(|l| l.change == Some(k))
+                .unwrap_or(0),
+        }
+    }
+
+    /// The next or previous change from the caret, if there is one.
+    fn step(&self, tree: &mut WidgetTree, forward: bool) -> Option<usize> {
+        let n = self.changes.len();
+        let (at, line) = self.caret_change(tree);
+        match (at, forward) {
+            (Some(k), true) => (k + 1 < n).then_some(k + 1),
+            (Some(k), false) => k.checked_sub(1),
+            (None, true) => (0..n).find(|&k| self.start_line(k) > line),
+            (None, false) => (0..n).rev().find(|&k| self.start_line(k) < line),
+        }
+    }
+
+    /// The caret to change `k`'s start, its lines shown a third of the way
+    /// down (any fold over them opened).
+    fn navigate(&mut self, tree: &mut WidgetTree, k: Option<usize>) {
+        let Some(k) = k else { return };
+        let line = self.start_line(k);
+        let pane = match self.mode {
+            ViewMode::SideBySide => self.right,
+            ViewMode::Unified => self.unified,
+        };
+        if let Some(e) = tree.get_mut::<EditorView>(pane) {
+            e.go_to(line as u32, 0);
+        }
+    }
+
+    /// "2 of 4 differences", "4 differences", "No differences".
+    fn update_counter(&mut self, tree: &mut WidgetTree) {
+        let n = self.changes.len();
+        let (at, _) = self.caret_change(tree);
+        let text = match (n, at) {
+            (0, _) => "No differences".to_string(),
+            (_, Some(k)) => format!(
+                "{} of {n} difference{}",
+                k + 1,
+                if n == 1 { "" } else { "s" }
+            ),
+            (1, None) => "1 difference".to_string(),
+            (_, None) => format!("{n} differences"),
+        };
+        if text != self.counter_text {
+            self.counter_text = text.clone();
+            if let Some(l) = tree.get_mut::<Label>(self.counter) {
+                l.set_text(text);
+            }
+            tree.set_needs_layout();
+        }
+    }
+
+    /// Put change `k` back on the right as it was on the left (one undo
+    /// step).
+    fn revert(&mut self, tree: &mut WidgetTree, k: usize) {
+        let Some(c) = self.changes.get(k).cloned() else {
+            return;
+        };
+        let old_lines: Vec<&str> = self.old.split_inclusive('\n').collect();
+        // The old lines exactly, their newlines with them: at the
+        // document's end that's the old text's own ending.
+        let text: String = old_lines
+            .get(c.old.clone())
+            .map(|l| l.concat())
+            .unwrap_or_default();
+        let Some(e) = tree.get_mut::<EditorView>(self.right) else {
+            return;
+        };
+        if e.buffer.read_only() {
+            return;
+        }
+        let lines = e.buffer.line_count();
+        let char_at = |line: usize| {
+            if line >= lines {
+                e.buffer.len_chars()
+            } else {
+                e.buffer.line_col_to_char(line, 0)
+            }
+        };
+        let (start, end) = (char_at(c.new.start), char_at(c.new.end));
+        let caret = start + text.chars().count();
+        e.buffer
+            .apply_edits(vec![(start..end, text)], caret.min(start));
+        let f = tree.frame(self.right);
+        tree.invalidate(f);
+    }
+
+    /// Fold the unchanged stretches in both panes (or open them all).
+    fn refold(&mut self, tree: &mut WidgetTree) {
+        let old_lines = self.old.split_inclusive('\n').count().max(1);
+        let new_lines = tree
+            .get_mut_quiet::<EditorView>(self.right)
+            .map_or(0, |e| e.buffer.line_count());
+        self.collapsed = if self.collapse {
+            foldable(&self.changes, old_lines, new_lines)
+        } else {
+            Vec::new()
+        };
+        for (pane, old_side) in [(self.left, true), (self.right, false)] {
+            if let Some(e) = tree.get_mut_quiet::<EditorView>(pane) {
+                e.expand_all();
+                for (o, n) in &self.collapsed {
+                    let r = if old_side { o } else { n };
+                    let label = format!("{} unchanged lines", r.len());
+                    e.collapse_labeled(r.start, r.end - 1, label);
+                }
+            }
+        }
+        self.fold_gens = self.gens(tree);
+        self.shown = None;
+    }
+
+    fn gens(&self, tree: &mut WidgetTree) -> (u64, u64) {
+        let g = |tree: &mut WidgetTree, w| {
+            tree.get_mut_quiet::<EditorView>(w)
+                .map_or(0, |e| e.fold_generation())
+        };
+        (g(tree, self.left), g(tree, self.right))
+    }
+
+    /// A stretch opened in one pane opens in the other.
+    fn mirror_folds(&mut self, tree: &mut WidgetTree) {
+        if self.collapsed.is_empty() || self.gens(tree) == self.fold_gens {
+            return;
+        }
+        let firsts = |tree: &mut WidgetTree, w| -> Vec<usize> {
+            tree.get_mut_quiet::<EditorView>(w)
+                .map(|e| e.collapsed_lines().into_iter().map(|f| f.0).collect())
+                .unwrap_or_default()
+        };
+        let (lf, rf) = (firsts(tree, self.left), firsts(tree, self.right));
+        let mut keep = Vec::new();
+        for (o, n) in std::mem::take(&mut self.collapsed) {
+            let (l, r) = (lf.contains(&o.start), rf.contains(&n.start));
+            if l && r {
+                keep.push((o, n));
+                continue;
+            }
+            if l && let Some(e) = tree.get_mut::<EditorView>(self.left) {
+                e.expand(o.start);
+            }
+            if r && let Some(e) = tree.get_mut::<EditorView>(self.right) {
+                e.expand(n.start);
+            }
+        }
+        self.collapsed = keep;
+        self.fold_gens = self.gens(tree);
+        self.shown = None;
+        for w in [self.left, self.right] {
+            let f = tree.frame(w);
+            tree.invalidate(f);
+        }
+    }
+
+    /// The unified view's text, numbers and tints from the diff.
+    fn build_unified(&mut self, tree: &mut WidgetTree, new: &str) {
+        let olines: Vec<&str> = self.old.split_inclusive('\n').collect();
+        let nlines: Vec<&str> = new.split_inclusive('\n').collect();
+        let mut text = String::new();
+        let mut lines: Vec<UnifiedLine> = Vec::new();
+        let mut line_bg: Vec<(Range<usize>, Color)> = Vec::new();
+        let mut word_bg: Vec<(Range<usize>, Color)> = Vec::new();
+        let mut chars = 0usize;
+        let push = |text: &mut String, chars: &mut usize, l: &str| {
+            let l = if l.ends_with('\n') {
+                l.to_string()
+            } else {
+                format!("{l}\n")
+            };
+            *chars += l.chars().count();
+            text.push_str(&l);
+        };
+        let (mut o, mut n) = (0usize, 0usize);
+        for (k, c) in self.changes.iter().enumerate() {
+            while n < c.new.start {
+                push(&mut text, &mut chars, nlines.get(n).copied().unwrap_or(""));
+                lines.push(UnifiedLine {
+                    old: Some(o),
+                    new: Some(n),
+                    change: None,
+                });
+                o += 1;
+                n += 1;
+            }
+            let a = olines
+                .get(c.old.clone())
+                .map(|l| l.concat())
+                .unwrap_or_default();
+            let b = nlines
+                .get(c.new.clone())
+                .map(|l| l.concat())
+                .unwrap_or_default();
+            let (wa, wb) = inner_changes(&a, &b, c.kind, self.granularity, self.whitespace);
+            let removed_at = lines.len();
+            let removed_chars = chars;
+            for i in c.old.clone() {
+                push(&mut text, &mut chars, olines.get(i).copied().unwrap_or(""));
+                lines.push(UnifiedLine {
+                    old: Some(i),
+                    new: None,
+                    change: Some(k),
+                });
+            }
+            if !c.old.is_empty() {
+                line_bg.push((removed_at..lines.len(), DELETED));
+                word_bg.extend(
+                    wa.into_iter()
+                        .map(|r| (to_chars(&a, removed_chars, r), REMOVED_WORD)),
+                );
+            }
+            let added_at = lines.len();
+            let added_chars = chars;
+            for i in c.new.clone() {
+                push(&mut text, &mut chars, nlines.get(i).copied().unwrap_or(""));
+                lines.push(UnifiedLine {
+                    old: None,
+                    new: Some(i),
+                    change: Some(k),
+                });
+            }
+            if !c.new.is_empty() {
+                line_bg.push((added_at..lines.len(), ADDED));
+                word_bg.extend(
+                    wb.into_iter()
+                        .map(|r| (to_chars(&b, added_chars, r), ADDED_WORD)),
+                );
+            }
+            o = c.old.end;
+            n = c.new.end;
+        }
+        while n < nlines.len() {
+            push(&mut text, &mut chars, nlines[n]);
+            lines.push(UnifiedLine {
+                old: Some(o),
+                new: Some(n),
+                change: None,
+            });
+            o += 1;
+            n += 1;
+        }
+        if text.ends_with('\n') {
+            text.pop();
+        }
+        let width = |v: usize| v.to_string().len();
+        let wo = width(olines.len().max(1));
+        let wn = width(nlines.len().max(1));
+        let labels: Vec<String> = lines
+            .iter()
+            .map(|l| {
+                let f = |v: Option<usize>, w: usize| {
+                    v.map_or_else(|| " ".repeat(w), |v| format!("{:>w$}", v + 1))
+                };
+                format!("{} {}", f(l.old, wo), f(l.new, wn))
+            })
+            .collect();
+        // Unchanged stretches fold here too.
+        let folds: Vec<Range<usize>> = if self.collapse {
+            let mut out = Vec::new();
+            let mut start = None;
+            for (i, l) in lines
+                .iter()
+                .chain(std::iter::once(&UnifiedLine {
+                    old: None,
+                    new: None,
+                    change: Some(usize::MAX),
+                }))
+                .enumerate()
+            {
+                match (l.change, start) {
+                    (None, None) => start = Some(i),
+                    (Some(_), Some(s)) => {
+                        let first = s == 0;
+                        let last = i == lines.len();
+                        let lead = if first { 0 } else { CONTEXT };
+                        let tail = if last { 0 } else { CONTEXT };
+                        if i >= s + lead + tail + 2 {
+                            out.push(s + lead..i - tail);
+                        }
+                        start = None;
+                    }
+                    _ => {}
+                }
+            }
+            out
+        } else {
+            Vec::new()
+        };
+        let styles = self.styler.as_ref().map(|s| s(&text));
+        if let Some(e) = tree.get_mut::<EditorView>(self.unified) {
+            e.buffer.set_read_only(false);
+            let all = 0..e.buffer.len_chars();
+            e.buffer.apply_edits(vec![(all, text)], 0);
+            e.buffer.set_read_only(true);
+            e.set_line_labels(Some(Rc::new(labels)));
+            if let Some(rows) = styles.filter(|r| !r.is_empty()) {
+                e.set_line_styles(Rc::new(Precomputed(rows)));
+            }
+            e.set_backgrounds(line_bg, word_bg);
+            e.expand_all();
+            for f in &folds {
+                e.collapse_labeled(f.start, f.end - 1, format!("{} unchanged lines", f.len()));
+            }
+            let marks: Vec<(Range<usize>, Color)> = self
+                .changes
+                .iter()
+                .enumerate()
+                .filter_map(|(k, c)| {
+                    let a = lines.iter().position(|l| l.change == Some(k))?;
+                    let b = lines.iter().rposition(|l| l.change == Some(k))? + 1;
+                    Some((a..b, stripe(c.kind)))
+                })
+                .collect();
+            e.set_stripe_marks(marks);
+        }
+        self.unified_lines = lines;
+    }
+
+    /// Keep the panes level: whichever side scrolled leads; the divider
+    /// follows (through each pane's folds).
+    fn sync_scrolls(&mut self, tree: &mut WidgetTree, changed: bool) {
+        let line_h = tree
+            .get_mut_quiet::<EditorView>(self.right)
             .map_or(oxide_editor::LINE_HEIGHT, |e| e.line_height());
-        // Scrolling: whichever side moved leads.
         let ls = tree
             .get_mut_quiet::<EditorView>(self.left)
             .map_or(0.0, |e| e.scroll_y);
@@ -269,13 +1160,17 @@ impl DiffTab {
             .get_mut_quiet::<EditorView>(self.right)
             .map_or(0.0, |e| e.scroll_y);
         let (pl, pr) = self.scrolls;
-        let mut moved = changed || pl.is_nan();
+        let mut moved = changed || pl.is_nan() || self.shown.is_none();
         if rs != pr || pl.is_nan() {
-            let to = map_line(&self.changes, rs / line, false) * line;
-            moved |= self.scroll(tree, self.left, to);
+            let line = line_at(tree, self.right, rs, line_h);
+            let to = map_line(&self.changes, line, false);
+            let y = y_of(tree, self.left, to, line_h);
+            moved |= self.scroll(tree, self.left, y);
         } else if ls != pl {
-            let to = map_line(&self.changes, ls / line, true) * line;
-            moved |= self.scroll(tree, self.right, to);
+            let line = line_at(tree, self.left, ls, line_h);
+            let to = map_line(&self.changes, line, true);
+            let y = y_of(tree, self.right, to, line_h);
+            moved |= self.scroll(tree, self.right, y);
         }
         let ls = tree
             .get_mut_quiet::<EditorView>(self.left)
@@ -285,17 +1180,33 @@ impl DiffTab {
             .map_or(0.0, |e| e.scroll_y);
         self.scrolls = (ls, rs);
         // The divider follows the panes' scrolls and where they sit (they
-        // move when laid out).
+        // move when laid out), its bands through each pane's folds.
         let (lt, rt) = (tree.frame(self.left).y, tree.frame(self.right).y);
         let shown = Some((ls, rs, lt, rt));
         if moved || shown != self.shown {
             self.shown = shown;
-            let changes = self.changes.clone();
+            let bands: Vec<Band> = self
+                .changes
+                .iter()
+                .map(|c| {
+                    let l =
+                        |tree: &mut WidgetTree, line| y_of(tree, self.left, line as f32, line_h);
+                    let r =
+                        |tree: &mut WidgetTree, line| y_of(tree, self.right, line as f32, line_h);
+                    (
+                        l(tree, c.old.start),
+                        l(tree, c.old.end),
+                        r(tree, c.new.start),
+                        r(tree, c.new.end),
+                        c.kind,
+                    )
+                })
+                .collect();
             if let Some(d) = tree.get_mut::<Divider>(self.divider) {
-                d.changes = changes;
+                d.bands = bands;
                 d.left = (ls, lt);
                 d.right = (rs, rt);
-                d.line = line;
+                d.line = line_h;
             }
         }
     }
@@ -317,6 +1228,34 @@ impl DiffTab {
     }
 }
 
+/// The line (fractional) at the top of `editor` scrolled to `scroll`.
+fn line_at(tree: &mut WidgetTree, editor: WidgetId, scroll: f32, line_h: f32) -> f32 {
+    let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+        return scroll / line_h;
+    };
+    let row = scroll / line_h;
+    let whole = row.floor() as usize;
+    if whole >= e.row_count() {
+        return e.buffer.line_count() as f32 + (row - e.row_count() as f32);
+    }
+    e.line_of_row(whole) as f32 + row.fract()
+}
+
+/// Where line `line` (fractional) of `editor` is, in content px.
+fn y_of(tree: &mut WidgetTree, editor: WidgetId, line: f32, line_h: f32) -> f32 {
+    let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+        return line * line_h;
+    };
+    let n = e.buffer.line_count();
+    let whole = line.floor().max(0.0) as usize;
+    let row = if whole >= n {
+        e.row_count() as f32 + (line - n as f32)
+    } else {
+        e.row_of(whole) as f32 + line.fract()
+    };
+    row * line_h
+}
+
 /// Styles worked out once, for a text that doesn't change (the old side).
 pub struct Precomputed(pub Vec<Vec<(Range<usize>, oxide_render::SpanStyle)>>);
 
@@ -333,8 +1272,48 @@ impl oxide_editor::LineStyles for Precomputed {
 
 type Backgrounds = (Vec<(Range<usize>, Color)>, Vec<(Range<usize>, Color)>);
 
-/// Line and word backgrounds for both sides: (old, new).
-fn backgrounds(old: &str, new: &str, changes: &[LineChange]) -> (Backgrounds, Backgrounds) {
+/// Byte range `r` of `text` as chars in the document, `text` starting at
+/// char `base`.
+fn to_chars(text: &str, base: usize, r: Range<usize>) -> Range<usize> {
+    base + text[..r.start].chars().count()..base + text[..r.end].chars().count()
+}
+
+/// What changed inside a modified change's lines (bytes in each side's
+/// text), as `granularity` says; whitespace-only differences left out when
+/// whitespace is ignored.
+fn inner_changes(
+    a: &str,
+    b: &str,
+    kind: LineChangeKind,
+    granularity: Granularity,
+    ws: Whitespace,
+) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
+    if kind != LineChangeKind::Modified {
+        return (Vec::new(), Vec::new());
+    }
+    let (wa, wb) = match granularity {
+        Granularity::Words => oxide_git::word_changes(a, b),
+        Granularity::Chars => oxide_git::char_changes(a, b),
+        Granularity::Lines => return (Vec::new(), Vec::new()),
+    };
+    let blank = |t: &str, r: &Range<usize>| t[r.clone()].chars().all(char::is_whitespace);
+    match ws {
+        Whitespace::Exact => (wa, wb),
+        _ => (
+            wa.into_iter().filter(|r| !blank(a, r)).collect(),
+            wb.into_iter().filter(|r| !blank(b, r)).collect(),
+        ),
+    }
+}
+
+/// Line and inner backgrounds for both sides: (old, new).
+fn backgrounds(
+    old: &str,
+    new: &str,
+    changes: &[LineChange],
+    granularity: Granularity,
+    ws: Whitespace,
+) -> (Backgrounds, Backgrounds) {
     let line_starts = |s: &str| -> Vec<usize> {
         let mut v = vec![0];
         let mut chars = 0;
@@ -354,27 +1333,21 @@ fn backgrounds(old: &str, new: &str, changes: &[LineChange]) -> (Backgrounds, Ba
         let color = tint(c.kind);
         o.0.push((c.old.clone(), color));
         n.0.push((c.new.clone(), color));
-        if c.kind == LineChangeKind::Modified {
-            let a = olines
-                .get(c.old.clone())
-                .map(|l| l.concat())
-                .unwrap_or_default();
-            let b = nlines
-                .get(c.new.clone())
-                .map(|l| l.concat())
-                .unwrap_or_default();
-            // Bytes in the hunk's text → chars in the document.
-            let (wa, wb) = oxide_git::word_changes(&a, &b);
-            let to_chars = |text: &str, base: usize, r: Range<usize>| {
-                base + text[..r.start].chars().count()..base + text[..r.end].chars().count()
-            };
-            let (ob, nb) = (
-                os[c.old.start.min(os.len() - 1)],
-                ns[c.new.start.min(ns.len() - 1)],
-            );
-            o.1.extend(wa.into_iter().map(|r| (to_chars(&a, ob, r), MODIFIED_WORD)));
-            n.1.extend(wb.into_iter().map(|r| (to_chars(&b, nb, r), MODIFIED_WORD)));
-        }
+        let a = olines
+            .get(c.old.clone())
+            .map(|l| l.concat())
+            .unwrap_or_default();
+        let b = nlines
+            .get(c.new.clone())
+            .map(|l| l.concat())
+            .unwrap_or_default();
+        let (wa, wb) = inner_changes(&a, &b, c.kind, granularity, ws);
+        let (ob, nb) = (
+            os[c.old.start.min(os.len() - 1)],
+            ns[c.new.start.min(ns.len() - 1)],
+        );
+        o.1.extend(wa.into_iter().map(|r| (to_chars(&a, ob, r), MODIFIED_WORD)));
+        n.1.extend(wb.into_iter().map(|r| (to_chars(&b, nb, r), MODIFIED_WORD)));
     }
     (o, n)
 }
@@ -393,12 +1366,219 @@ mod tests {
         assert_eq!(map_line(&changes, 6.0, true), 7.0, "below both");
     }
 
+    /// Whitespace compared exactly, trimmed at lines' ends, or ignored
+    /// (D-297): the same lines either way.
+    #[test]
+    fn whitespace_counts_as_asked() {
+        let (old, new) = ("a\n  b\nc d\n", "a\nb  \ncd\n");
+        assert_eq!(changes(old, new, Whitespace::Exact).len(), 1);
+        let trimmed = changes(old, new, Whitespace::Trim);
+        assert_eq!(trimmed.len(), 1, "only `c d` / `cd` differ trimmed");
+        assert_eq!(trimmed[0].new, 2..3);
+        assert!(changes(old, new, Whitespace::Ignore).is_empty());
+        assert_eq!(normalize("x  y\n z \n", Whitespace::Ignore), "xy\nz\n");
+    }
+
+    /// Inside a modified line: words, characters, or nothing (D-297).
+    #[test]
+    fn modified_lines_highlight_as_asked() {
+        let (a, b) = ("let total = 10;\n", "let totals = 12;\n");
+        let m = LineChangeKind::Modified;
+        let (wa, _) = inner_changes(a, b, m, Granularity::Words, Whitespace::Exact);
+        assert_eq!(
+            wa.iter().map(|r| &a[r.clone()]).collect::<Vec<_>>(),
+            ["total", "10"]
+        );
+        let (ca, cb) = inner_changes(a, b, m, Granularity::Chars, Whitespace::Exact);
+        assert_eq!(ca.iter().map(|r| &a[r.clone()]).collect::<Vec<_>>(), ["0"]);
+        assert_eq!(
+            cb.iter().map(|r| &b[r.clone()]).collect::<Vec<_>>(),
+            ["s", "2"]
+        );
+        assert!(
+            inner_changes(a, b, m, Granularity::Lines, Whitespace::Exact)
+                .0
+                .is_empty()
+        );
+        assert!(
+            inner_changes(
+                a,
+                b,
+                LineChangeKind::Added,
+                Granularity::Words,
+                Whitespace::Exact
+            )
+            .0
+            .is_empty()
+        );
+    }
+
+    /// Unchanged stretches fold with four lines kept round each change,
+    /// none kept at the file's ends, short ones left alone (D-297).
+    #[test]
+    fn unchanged_stretches_fold_with_context() {
+        let old: String = (0..40).map(|i| format!("{i}\n")).collect();
+        let mut new = old.replace("20\n", "twenty\n");
+        new = new.replace("22\n", "22\nextra\n");
+        let c = changes(&old, &new, Whitespace::Exact);
+        assert_eq!(c.len(), 2);
+        let f = foldable(&c, 40, 41);
+        // Before line 20: 0..16 (four kept); between 20 and 22: too short;
+        // after: from 27 (four kept after 23) to the end.
+        assert_eq!(f, [(0..16, 0..16), (27..40, 28..41)]);
+        assert!(foldable(&[], 1, 1).is_empty(), "too short to fold");
+        assert_eq!(
+            foldable(&[], 10, 10),
+            [(0..10, 0..10)],
+            "no change: all of it"
+        );
+    }
+
+    fn tab(old: &str, new: &str) -> (WidgetTree, DiffTab) {
+        let mut tree = WidgetTree::new();
+        let editor = EditorView::new(new, None, Box::new(|_| Vec::new()));
+        let tab = DiffTab::new(
+            &mut tree,
+            old.to_string(),
+            "HEAD",
+            editor,
+            "Yours",
+            "src/a.rs",
+            Box::new(|_| Vec::new()),
+        );
+        tree.set_root(tab.container);
+        tree.layout((1200.0, 800.0), 2.0, &mut oxide_render::TextSystem::new());
+        (tree, tab)
+    }
+
+    fn caret_line(tree: &mut WidgetTree, w: WidgetId) -> usize {
+        let e = tree.get_mut_quiet::<EditorView>(w).unwrap();
+        e.buffer.char_to_line_col(e.buffer.caret()).0
+    }
+
+    fn counter(tree: &mut WidgetTree, t: &DiffTab) -> String {
+        tree.get_mut_quiet::<Label>(t.counter)
+            .unwrap()
+            .text()
+            .to_string()
+    }
+
+    /// A diff opens at its first change, says where it is, and F7 / ⇧F7
+    /// move between changes, stopping at the ends (D-297).
+    #[test]
+    fn it_opens_at_the_first_change_and_steps_through_them() {
+        let old: String = (0..60).map(|i| format!("line {i}\n")).collect();
+        let new = old
+            .replace("line 10\n", "line ten\n")
+            .replace("line 30\n", "")
+            .replace("line 50\n", "line 50\nadded\n");
+        let (mut tree, mut t) = tab(&old, &new);
+        t.sync(&mut tree);
+        assert_eq!(t.changes.len(), 3);
+        assert_eq!(caret_line(&mut tree, t.right), 10, "at the first change");
+        assert_eq!(counter(&mut tree, &t), "1 of 3 differences");
+        t.go(true);
+        t.sync(&mut tree);
+        assert_eq!(caret_line(&mut tree, t.right), 30, "where line 30 was");
+        assert_eq!(counter(&mut tree, &t), "2 of 3 differences");
+        t.go(true);
+        t.sync(&mut tree);
+        t.go(true);
+        t.sync(&mut tree);
+        assert_eq!(
+            counter(&mut tree, &t),
+            "3 of 3 differences",
+            "stops at the last"
+        );
+        t.go(false);
+        t.sync(&mut tree);
+        assert_eq!(counter(&mut tree, &t), "2 of 3 differences");
+        let (mut tree, mut t) = tab("same\n", "same\n");
+        t.sync(&mut tree);
+        assert_eq!(counter(&mut tree, &t), "No differences");
+    }
+
+    /// Unchanged stretches fold in both panes, labelled; one opened in
+    /// one pane opens in the other; Collapse Unchanged off opens all.
+    #[test]
+    fn unchanged_stretches_fold_in_both_panes() {
+        let old: String = (0..60).map(|i| format!("line {i}\n")).collect();
+        let new = old.replace("line 30\n", "line thirty\n");
+        let (mut tree, mut t) = tab(&old, &new);
+        t.sync(&mut tree);
+        let folds = |tree: &mut WidgetTree, w| {
+            tree.get_mut_quiet::<EditorView>(w)
+                .unwrap()
+                .collapsed_lines()
+        };
+        assert_eq!(folds(&mut tree, t.left), [(0, 25), (35, 59)]);
+        assert_eq!(folds(&mut tree, t.right), [(0, 25), (35, 59)]);
+        let e = tree.get_mut_quiet::<EditorView>(t.left).unwrap();
+        assert_eq!(e.fold_label(0), Some("26 unchanged lines"));
+        // Opened on the right: the left follows.
+        tree.get_mut::<EditorView>(t.right).unwrap().expand(35);
+        t.sync(&mut tree);
+        assert_eq!(folds(&mut tree, t.left), [(0, 25)]);
+        t.requests.borrow_mut().collapse = Some(false);
+        t.sync(&mut tree);
+        assert!(folds(&mut tree, t.left).is_empty() && folds(&mut tree, t.right).is_empty());
+    }
+
+    /// » puts a change back on the right as it was, as one undo step
+    /// (D-297).
+    #[test]
+    fn a_change_is_put_back_in_one_step() {
+        let (mut tree, mut t) = tab("a\nb\nc\n", "a\nB\nnew\nc\n");
+        t.sync(&mut tree);
+        assert_eq!(t.changes.len(), 1);
+        t.requests.borrow_mut().revert.push(0);
+        t.sync(&mut tree);
+        let e = tree.get_mut_quiet::<EditorView>(t.right).unwrap();
+        assert_eq!(e.buffer.text(), "a\nb\nc\n");
+        e.buffer.undo();
+        assert_eq!(e.buffer.text(), "a\nB\nnew\nc\n", "one undo brings it back");
+        // The last line, without a newline, put back without one.
+        let (mut tree, mut t) = tab("a\nz", "a\ny");
+        t.sync(&mut tree);
+        t.requests.borrow_mut().revert.push(0);
+        t.sync(&mut tree);
+        let e = tree.get_mut_quiet::<EditorView>(t.right).unwrap();
+        assert_eq!(e.buffer.text(), "a\nz");
+    }
+
+    /// The unified view: each change's old lines then its new ones, both
+    /// line numbers in the gutter, unchanged stretches folded (D-297).
+    #[test]
+    fn the_unified_view_interleaves_the_sides() {
+        let (mut tree, mut t) = tab("a\nb\nc\n", "a\nB\nc\nd\n");
+        t.requests.borrow_mut().mode = Some(ViewMode::Unified);
+        t.sync(&mut tree);
+        let e = tree.get_mut_quiet::<EditorView>(t.unified).unwrap();
+        assert_eq!(e.buffer.text(), "a\nb\nB\nc\nd");
+        let lines: Vec<(Option<usize>, Option<usize>)> =
+            t.unified_lines.iter().map(|l| (l.old, l.new)).collect();
+        assert_eq!(
+            lines,
+            [
+                (Some(0), Some(0)),
+                (Some(1), None),
+                (None, Some(1)),
+                (Some(2), Some(2)),
+                (None, Some(3))
+            ]
+        );
+        assert_eq!(e.number_text(1), "2  ", "an old line: no new number");
+        assert_eq!(e.number_text(2), "  2");
+        assert!(tree.is_hidden(t.body));
+    }
+
     #[test]
     fn modified_lines_get_word_highlights() {
         let old = "a\nlet x = 1;\nz\n";
         let new = "a\nlet y = 1;\nz\n";
         let changes = oxide_git::line_changes(old, new);
-        let ((ol, ow), (nl, nw)) = backgrounds(old, new, &changes);
+        let ((ol, ow), (nl, nw)) =
+            backgrounds(old, new, &changes, Granularity::Words, Whitespace::Exact);
         assert_eq!(ol, [(1..2, MODIFIED)]);
         assert_eq!(nl, [(1..2, MODIFIED)]);
         // `x` is char 6 of the old text, `y` of the new.

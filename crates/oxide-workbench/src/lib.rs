@@ -128,6 +128,9 @@ pub mod workbench_actions {
     pub const GOTO_LINE: Action = Action::new("editor.gotoLine");
     /// Git ▸ Show Diff: the active file against `HEAD` (D-153).
     pub const GIT_SHOW_DIFF: Action = Action::new("git.showDiff");
+    /// In a diff: the next and previous difference (F7, ⇧F7; D-297).
+    pub const DIFF_NEXT: Action = Action::new("diff.next");
+    pub const DIFF_PREV: Action = Action::new("diff.previous");
     /// Git ▸ Fetch, Pull, Push… (IntelliJ's ⌘⇧K; D-152).
     pub const GIT_FETCH: Action = Action::new("git.fetch");
     pub const GIT_PULL: Action = Action::new("git.pull");
@@ -6596,6 +6599,9 @@ impl Workbench {
                 "Debug Context Configuration",
             ),
             ("alt+cmd+r", debug::RESUME, "Resume Program"),
+            // A diff's own first (D-297): F7 steps into code elsewhere.
+            ("f7", DIFF_NEXT, "Next Difference"),
+            ("shift+f7", DIFF_PREV, "Previous Difference"),
             ("f8", debug::STEP_OVER, "Step Over"),
             ("f7", debug::STEP_INTO, "Step Into"),
             ("shift+f8", debug::STEP_OUT, "Step Out"),
@@ -7631,7 +7637,14 @@ impl Workbench {
             .unwrap_or("")
             .to_string();
         let styles = (lines < 5_000).then(|| (self.syntax.code_styler())(&ext, &old));
-        let tab = diff::DiffTab::new(tree, old, old_title, view, "Your version", highlight);
+        let rel = path
+            .strip_prefix(&self.root_dir)
+            .unwrap_or(path)
+            .display()
+            .to_string();
+        let mut tab =
+            diff::DiffTab::new(tree, old, old_title, view, "Your version", &rel, highlight);
+        tab.set_styler(self.diff_styler(&ext));
         if let Some(rows) = styles
             && !rows.is_empty()
             && let Some(l) = tree.get_mut_quiet::<EditorView>(tab.left())
@@ -7718,6 +7731,19 @@ impl Workbench {
         }
     }
 
+    /// Syntax styles for a diff's unified text (D-297), as for a file with
+    /// extension `ext`; none past 5,000 lines.
+    fn diff_styler(&self, ext: &str) -> diff::Styler {
+        let (styler, ext) = (self.syntax.code_styler(), ext.to_string());
+        Box::new(move |text: &str| {
+            if text.lines().count() < 5_000 {
+                styler(&ext, text)
+            } else {
+                Vec::new()
+            }
+        })
+    }
+
     /// A diff tab of two fixed texts of `path` (a commit's change), both
     /// read-only.
     fn open_diff_texts(
@@ -7742,14 +7768,21 @@ impl Workbench {
         if let Some(rows) = new_styles.filter(|r| !r.is_empty()) {
             right.set_line_styles(Rc::new(diff::Precomputed(rows)));
         }
-        let tab = diff::DiffTab::new(
+        let rel = path
+            .strip_prefix(&self.root_dir)
+            .unwrap_or(path)
+            .display()
+            .to_string();
+        let mut tab = diff::DiffTab::new(
             tree,
             old,
             old_title,
             right,
             new_title,
+            &rel,
             (self.highlighter_for)(path),
         );
+        tab.set_styler(self.diff_styler(&ext));
         if let Some(rows) = old_styles.filter(|r| !r.is_empty())
             && let Some(l) = tree.get_mut_quiet::<EditorView>(tab.left())
         {
@@ -8187,6 +8220,17 @@ impl Workbench {
             self.show_recent_files(tree);
             return true;
         }
+        // Next and previous difference in the diff on screen (D-297).
+        if *action == DIFF_NEXT || *action == DIFF_PREV {
+            let Some(active) = self.editors.active().map(|d| d.editor) else {
+                return false;
+            };
+            let Some(d) = self.diffs.iter_mut().find(|d| d.container == active) else {
+                return false;
+            };
+            d.go(*action == DIFF_NEXT);
+            return true;
+        }
         if *action == actions::SHOW_BOOKMARKS {
             self.show_bookmarks(tree);
             return true;
@@ -8609,7 +8653,12 @@ impl WindowDelegate for Workbench {
     }
 
     fn validate_action(&self, action: &Action) -> bool {
-        *action == terminal::NEW_SESSION
+        ((*action == DIFF_NEXT || *action == DIFF_PREV)
+            && self
+                .editors
+                .active()
+                .is_some_and(|a| self.diffs.iter().any(|d| d.container == a.editor)))
+            || *action == terminal::NEW_SESSION
             || [
                 run::RUN,
                 run::RUN_CONTEXT,

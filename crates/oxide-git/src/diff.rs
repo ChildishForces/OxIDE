@@ -89,7 +89,25 @@ impl<'a> imara_diff::TokenSource for Tokens<'a> {
 /// The byte ranges that differ between two versions of some lines, word by
 /// word: (in `old`, in `new`).
 pub fn word_changes(old: &str, new: &str) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
-    let (ow, nw) = (words(old), words(new));
+    token_changes(old, new, words)
+}
+
+/// As [`word_changes`], character by character (the diff viewer's
+/// "Highlight characters", D-297).
+pub fn char_changes(old: &str, new: &str) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
+    token_changes(old, new, |s| {
+        s.char_indices().map(|(i, c)| i..i + c.len_utf8()).collect()
+    })
+}
+
+/// The byte ranges that differ, token by token (`split` cuts a text into
+/// its tokens' ranges), runs of changed tokens merged.
+fn token_changes(
+    old: &str,
+    new: &str,
+    split: impl Fn(&str) -> Vec<Range<usize>>,
+) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
+    let (ow, nw) = (split(old), split(new));
     let ot: Vec<&str> = ow.iter().map(|r| &old[r.clone()]).collect();
     let nt: Vec<&str> = nw.iter().map(|r| &new[r.clone()]).collect();
     let input = InternedInput::new(Tokens(&ot), Tokens(&nt));

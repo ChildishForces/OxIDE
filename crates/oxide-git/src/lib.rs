@@ -19,7 +19,7 @@ pub mod worktree;
 
 use std::path::{Path, PathBuf};
 
-pub use diff::{LineChange, LineChangeKind, line_changes, word_changes};
+pub use diff::{LineChange, LineChangeKind, char_changes, line_changes, word_changes};
 
 /// A changed file, as Git sees it.
 #[derive(Clone, Debug, PartialEq, Eq)]

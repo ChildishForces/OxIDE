@@ -43,6 +43,8 @@ pub const LINE_HEIGHT: f32 = 20.0;
 pub const FONT_SIZE: f32 = 13.0;
 const ERROR: Color = Color::hex(0xbc3f3c);
 const ERROR_STRIPE: Color = Color::hex(0x9e2927);
+/// A labelled fold's row (a diff's collapsed unchanged lines, D-297).
+const FOLD_ROW: Color = Color::hex(0x232427);
 const SCROLLBAR: Color = Color::rgba(1.0, 1.0, 1.0, 0.12);
 /// The scrollbar thumb stays this far from the track's top and bottom.
 const SCROLLBAR_PAD: f32 = 2.0;
@@ -321,6 +323,15 @@ pub struct EditorView {
     /// for the text version and folds they were worked out for.
     folds: Vec<usize>,
     fold_generation: u64,
+    /// Collapsed folds shown as one labelled row instead of their first
+    /// line ("⋯ 23 unchanged lines" in a diff, D-297), by fold marker.
+    fold_labels: HashMap<usize, String>,
+    /// Marks on the scrollbar's track over these lines (a diff's changes,
+    /// D-297), under the error stripe's.
+    stripe_marks: Vec<(Range<usize>, Color)>,
+    /// What the gutter shows for each line instead of its number (a
+    /// unified diff's "old new" numbers, D-297).
+    line_labels: Option<std::rc::Rc<Vec<String>>>,
     /// The language server's folding ranges (D-214), by first line.
     fold_ranges: Vec<(usize, usize)>,
     /// Doc comments shown rendered (D-215): markers over their lines; the
@@ -670,7 +681,51 @@ impl EditorView {
         true
     }
 
+    /// Collapse lines `first..=last` into one row showing `label` rather
+    /// than the first line (D-297); a click on it expands it.
+    pub fn collapse_labeled(&mut self, first: usize, last: usize, label: String) {
+        self.collapse(first, last);
+        if let Some(&(m, ..)) = self.collapsed().iter().find(|f| f.1 == first) {
+            self.fold_labels.insert(m, label);
+        }
+    }
+
+    /// The labelled fold starting on `line`, if collapsed: its label.
+    pub fn fold_label(&self, line: usize) -> Option<&str> {
+        if self.fold_labels.is_empty() {
+            return None;
+        }
+        let (m, ..) = self.collapsed().into_iter().find(|f| f.1 == line)?;
+        self.fold_labels.get(&m).map(String::as_str)
+    }
+
+    /// Marks on the scrollbar's track over lines (D-297). The track's
+    /// rect to repaint if they changed.
+    pub fn set_stripe_marks(&mut self, marks: Vec<(Range<usize>, Color)>) -> Option<Rect> {
+        if marks == self.stripe_marks {
+            return None;
+        }
+        self.stripe_marks = marks;
+        Some(self.track_rect())
+    }
+
+    /// Labels the gutter shows instead of line numbers, one per line
+    /// (D-297); `None` for numbers.
+    pub fn set_line_labels(&mut self, labels: Option<std::rc::Rc<Vec<String>>>) {
+        self.line_labels = labels;
+        self.numbers.clear();
+    }
+
+    /// What the gutter shows for `line`: its label, else its number.
+    pub fn number_text(&self, line: usize) -> String {
+        match &self.line_labels {
+            Some(l) => l.get(line).cloned().unwrap_or_default(),
+            None => (line + 1).to_string(),
+        }
+    }
+
     fn drop_fold(&mut self, m: usize) {
+        self.fold_labels.remove(&m);
         self.folds.retain(|&f| f != m);
         self.buffer.remove_marker(m);
         self.fold_generation += 1;
@@ -681,6 +736,7 @@ impl EditorView {
         for m in std::mem::take(&mut self.folds) {
             self.buffer.remove_marker(m);
         }
+        self.fold_labels.clear();
         self.fold_generation += 1;
     }
 
@@ -1042,6 +1098,17 @@ impl EditorView {
     /// A press on a fold marker or a placeholder: fold or unfold there.
     /// True if it did.
     fn fold_click(&mut self, pos: (f32, f32)) -> bool {
+        // A labelled fold's row (a diff's unchanged lines, D-297): a click
+        // anywhere on it opens it.
+        if !self.fold_labels.is_empty() && contains(&self.content_rect(), pos) {
+            let row = ((pos.1 - self.bounds.y + self.scroll_y) / self.line_h).max(0.0) as usize;
+            if row < self.row_count() {
+                let line = self.line_of_row(row);
+                if self.fold_label(line).is_some() {
+                    return self.expand(line);
+                }
+            }
+        }
         let fw = self.fold_w();
         if fw == 0.0 || !contains(&self.content_rect(), pos) {
             return false;
@@ -1291,17 +1358,17 @@ impl EditorView {
     }
 
     /// The row `line` shows on (a folded line: its fold's first line's).
-    fn row_of(&self, line: usize) -> usize {
+    pub fn row_of(&self, line: usize) -> usize {
         self.folded().row(line)
     }
 
     /// The line shown on `row`.
-    fn line_of_row(&self, row: usize) -> usize {
+    pub fn line_of_row(&self, row: usize) -> usize {
         self.folded().line(row)
     }
 
     /// Rows the text takes.
-    fn row_count(&self) -> usize {
+    pub fn row_count(&self) -> usize {
         self.folded().rows(self.buffer.line_count())
     }
 
@@ -1595,6 +1662,9 @@ impl EditorView {
             column_block: None,
             folds: Vec::new(),
             fold_generation: 0,
+            fold_labels: HashMap::new(),
+            stripe_marks: Vec::new(),
+            line_labels: None,
             fold_ranges: Vec::new(),
             pending_folds: Vec::new(),
             pending_tries: 0,
@@ -2228,7 +2298,15 @@ impl EditorView {
         if !self.gutter {
             return 0.0;
         }
-        let digits = self.buffer.line_count().to_string().len().max(3) as f32;
+        let digits = match &self.line_labels {
+            Some(l) => l
+                .iter()
+                .map(|t| t.chars().count())
+                .max()
+                .unwrap_or(0)
+                .max(3),
+            None => self.buffer.line_count().to_string().len().max(3),
+        } as f32;
         digits * self.char_w + 4.0 + NUMBER_RIGHT + self.annotation_w + self.fold_w()
     }
 
@@ -3720,9 +3798,10 @@ impl EditorView {
                 ));
             }
             let style = self.number_style();
+            let number_text = self.number_text(line);
             let num = self.numbers.entry((line, false)).or_insert_with(|| {
                 cx.text
-                    .shape_line(&(line + 1).to_string(), &[], theme::LINE_NUMBER, &style, s)
+                    .shape_line(&number_text, &[], theme::LINE_NUMBER, &style, s)
             });
             let nx = b.x + gutter - fold_w - NUMBER_RIGHT - num.width / s;
             let ny = ((y + (self.line_h - num.height / s) / 2.0) * s).round() / s;
@@ -4063,6 +4142,27 @@ impl Widget for EditorView {
 
         for &(row, line, sub) in &shown {
             let y = bounds.y + row as f32 * self.line_h - self.scroll_y;
+            // A labelled fold (D-297): one quiet row across the text, its
+            // label after a "⋯", instead of the line.
+            if sub == 0
+                && let Some(label) = self.fold_label(line).map(str::to_string)
+            {
+                let content = self.content_rect();
+                let band = Rect::new(content.x, y, content.w, self.line_h);
+                cx.scene.quad(Quad::fill(band, FOLD_ROW));
+                let style = self.number_style();
+                let shaped = cx.text.shape_line(
+                    &format!("\u{22ef}  {label}"),
+                    &[],
+                    theme::LINE_NUMBER,
+                    &style,
+                    s,
+                );
+                let ty = ((y + (self.line_h - shaped.height / s) / 2.0) * s).round() / s;
+                cx.text
+                    .paint_line(cx.scene, &shaped, (content.x + 12.0, ty));
+                continue;
+            }
             if let Some(d) = docs.get(&line) {
                 // A guide bar where the comment starts, the text after it.
                 let bar = text_x + d.indent as f32 * self.char_w;
@@ -4191,7 +4291,7 @@ impl Widget for EditorView {
                 let faded;
                 let num = if fade > 0.0 {
                     faded = cx.text.shape_line(
-                        &(line + 1).to_string(),
+                        &self.number_text(line),
                         &[],
                         color.with_alpha(1.0 - fade),
                         &style,
@@ -4199,10 +4299,10 @@ impl Widget for EditorView {
                     );
                     &faded
                 } else {
-                    self.numbers.entry((line, current)).or_insert_with(|| {
-                        cx.text
-                            .shape_line(&(line + 1).to_string(), &[], color, &style, s)
-                    })
+                    let number_text = self.number_text(line);
+                    self.numbers
+                        .entry((line, current))
+                        .or_insert_with(|| cx.text.shape_line(&number_text, &[], color, &style, s))
                 };
                 let nx = numbers_end - num.width / s;
                 let ny = ((y + (self.line_h - num.height / s) / 2.0) * s).round() / s;
@@ -4692,6 +4792,16 @@ impl Widget for EditorView {
             self.draw_minimap(cx);
         }
         cx.scene.quad(Quad::fill(track, theme::BG));
+        // Marks over lines (a diff's changes, D-297), under the errors'.
+        for (lines, color) in &self.stripe_marks {
+            let a = self.stripe_mark(lines.start);
+            let b = self.stripe_mark(lines.end.max(lines.start + 1) - 1);
+            let h = (b.y + b.h - a.y).max(3.0);
+            cx.scene.quad(Quad::fill(
+                Rect::new(track.x + 2.0, a.y + 1.0, 9.0, h - 1.0),
+                *color,
+            ));
+        }
         for d in &self.diagnostics {
             let m = self.stripe_mark(d.line);
             cx.scene.quad(Quad::fill(
@@ -5822,6 +5932,43 @@ mod tests {
         tree.layout((800.0, 600.0), 1.0, &mut oxide_render::TextSystem::new());
         tree.set_focus(Some(id));
         (tree, id)
+    }
+
+    /// A labelled fold (a diff's unchanged lines, D-297) is one row, its
+    /// label instead of its first line; a click anywhere on it opens it.
+    /// Line labels replace the numbers and size the gutter; stripe marks
+    /// report the track to repaint only when they change.
+    #[test]
+    fn labelled_folds_line_labels_and_stripe_marks() {
+        let text: String = (0..20).map(|i| format!("line {i}\n")).collect();
+        let (mut tree, id) = in_tree(&text);
+        let e = tree.get_mut::<EditorView>(id).unwrap();
+        let rows = e.row_count();
+        e.collapse_labeled(2, 9, "8 unchanged lines".into());
+        assert_eq!(e.row_count(), rows - 7, "eight lines, one row");
+        assert_eq!(e.fold_label(2), Some("8 unchanged lines"));
+        assert_eq!((e.row_of(2), e.row_of(10), e.line_of_row(3)), (2, 3, 10));
+        // A click far along the row, past any text: opened.
+        let b = e.bounds;
+        let y = b.y + 2.0 * e.line_h + e.line_h / 2.0;
+        tree.mouse_down((b.x + b.w * 0.6, y), winit::event::MouseButton::Left, 1);
+        tree.mouse_up((b.x + b.w * 0.6, y), winit::event::MouseButton::Left);
+        let e = tree.get_mut::<EditorView>(id).unwrap();
+        assert_eq!(e.row_count(), rows, "opened");
+        assert_eq!(e.fold_label(2), None);
+        let narrow = e.gutter_width();
+        e.set_line_labels(Some(std::rc::Rc::new(vec!["12 130".to_string(); 21])));
+        assert_eq!(e.number_text(0), "12 130");
+        assert!(e.gutter_width() > narrow, "room for the labels");
+        assert!(
+            e.set_stripe_marks(vec![(1..3, Color::hex(0x447152))])
+                .is_some()
+        );
+        assert!(
+            e.set_stripe_marks(vec![(1..3, Color::hex(0x447152))])
+                .is_none(),
+            "unchanged"
+        );
     }
 
     /// Over a line number its breakpoint's dot fades in (D-242), and out
