@@ -134,6 +134,8 @@ fn exact(name: &str) -> Option<Option<Highlight>> {
             ..Highlight::color(Color::hex(0x9876aa))
         }),
         "attribute" | "annotation" => c(0xbbb529),
+        // Element selectors and the like (Darcula's CSS and HTML tags; D-328).
+        "tag" => c(0xe8bf6a),
         "label" | "lifetime" | "type.parameter" => c(0x20999d),
         // Unresolved references and invalid escapes (Darcula's red).
         "error" => c(0xbc3f3c),

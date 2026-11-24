@@ -4033,8 +4033,12 @@ dependencies = [
  "oxide-agent-gemini",
  "oxide-agent-opencode",
  "oxide-editor",
+ "oxide-lang-css",
+ "oxide-lang-json",
  "oxide-lang-markdown",
  "oxide-lang-rust",
+ "oxide-lang-toml",
+ "oxide-lang-yaml",
  "oxide-profile-rust",
  "oxide-ui",
  "oxide-workbench",
@@ -4081,6 +4085,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxide-lang-css"
+version = "0.0.0"
+dependencies = [
+ "oxide-syntax",
+ "oxide-workbench",
+ "tree-sitter-css",
+ "tree-sitter-scss",
+]
+
+[[package]]
+name = "oxide-lang-json"
+version = "0.0.0"
+dependencies = [
+ "oxide-syntax",
+ "oxide-workbench",
+ "tree-sitter-json",
+]
+
+[[package]]
 name = "oxide-lang-markdown"
 version = "0.0.0"
 dependencies = [
@@ -4101,6 +4124,24 @@ dependencies = [
  "oxide-workbench",
  "serde_json",
  "tree-sitter-rust",
+]
+
+[[package]]
+name = "oxide-lang-toml"
+version = "0.0.0"
+dependencies = [
+ "oxide-syntax",
+ "oxide-workbench",
+ "tree-sitter-toml-ng",
+]
+
+[[package]]
+name = "oxide-lang-yaml"
+version = "0.0.0"
+dependencies = [
+ "oxide-syntax",
+ "oxide-workbench",
+ "tree-sitter-yaml",
 ]
 
 [[package]]
@@ -6555,6 +6596,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "tree-sitter-css"
+version = "0.25.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a5cbc5e18f29a2c6d6435891f42569525cf95435a3e01c2f1947abcde178686f"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-json"
+version = "0.24.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4d727acca406c0020cffc6cf35516764f36c8e3dc4408e5ebe2cb35a947ec471"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
 name = "tree-sitter-language"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6575,6 +6636,36 @@ name = "tree-sitter-rust"
 version = "0.24.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "439e577dbe07423ec2582ac62c7531120dbfccfa6e5f92406f93dd271a120e45"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-scss"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "33909a9ca86390ebbf3461e9949c4bbe2767d2d024b486306d27616641d4ba24"
+dependencies = [
+ "cc",
+ "tree-sitter",
+]
+
+[[package]]
+name = "tree-sitter-toml-ng"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e9adc2c898ae49730e857d75be403da3f92bb81d8e37a2f918a08dd10de5ebb1"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-yaml"
+version = "0.7.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "53c223db85f05e34794f065454843b0668ebc15d240ada63e2b5939f43ce7c97"
 dependencies = [
  "cc",
  "tree-sitter-language",

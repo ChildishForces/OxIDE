@@ -22,6 +22,11 @@ fn languages() -> Vec<Box<dyn Language>> {
     vec![
         Box::new(oxide_lang_rust::Rust),
         Box::new(oxide_lang_markdown::Markdown),
+        // Languages without tooling (D-328).
+        Box::new(oxide_lang_css::Css),
+        Box::new(oxide_lang_json::Json),
+        Box::new(oxide_lang_toml::Toml),
+        Box::new(oxide_lang_yaml::Yaml),
     ]
 }
 

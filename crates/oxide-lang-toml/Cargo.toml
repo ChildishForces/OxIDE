@@ -1,0 +1,15 @@
+[package]
+name = "oxide-lang-toml"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# The TOML language (ADR 0006, D-328): its grammar, highlighting,
+# folding, outline and comments. No tooling (no profile).
+[dependencies]
+oxide-workbench.workspace = true
+oxide-syntax.workspace = true
+# Its tree-sitter grammar; C, MIT (D-072).
+tree-sitter-toml-ng = "0.7"

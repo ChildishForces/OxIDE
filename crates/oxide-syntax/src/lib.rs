@@ -581,7 +581,8 @@ fn visibility(grammar: &Grammar, n: Node, kind: &str, rope: &Rope) -> Option<Vis
     )
 }
 
-/// A symbol node's label: its name and the kind's suffix, else its
+/// A symbol node's label: its name and the kind's suffix, else its key
+/// (a data file's pair: JSON's, YAML's; its quotes off; D-328), else its
 /// header up to `{`.
 fn label(grammar: &Grammar, n: Node, rope: &Rope) -> String {
     let suffix = symbol_kind(grammar, n.kind()).map_or("", |(_, s)| s);
@@ -589,12 +590,27 @@ fn label(grammar: &Grammar, n: Node, rope: &Rope) -> String {
         rope.byte_slice(a.min(rope.len_bytes())..b.min(rope.len_bytes()))
             .to_string()
     };
+    if n.child_by_field_name("name").is_none()
+        && let Some(key) = n.child_by_field_name("key")
+    {
+        let k = text(key.start_byte(), key.end_byte());
+        let k = k.trim();
+        let k = k
+            .strip_prefix('"')
+            .and_then(|k| k.strip_suffix('"'))
+            .or_else(|| k.strip_prefix('\'').and_then(|k| k.strip_suffix('\'')))
+            .unwrap_or(k);
+        return format!("{k}{suffix}");
+    }
     match n.child_by_field_name("name") {
         Some(name) => format!("{}{suffix}", text(name.start_byte(), name.end_byte())),
         None => {
             let head = text(n.start_byte(), (n.start_byte() + 200).min(n.end_byte()));
-            let head = head.split(['{', ';']).next().unwrap_or("");
+            // Its first line, up to `{` (a TOML table's node holds its
+            // pairs; a CSS rule's first selector; D-328).
+            let head = head.split(['{', ';', '\n']).next().unwrap_or("");
             let head = head.split(" where").next().unwrap_or("");
+            let head = head.trim_end().trim_end_matches(',');
             head.split_whitespace().collect::<Vec<_>>().join(" ")
         }
     }

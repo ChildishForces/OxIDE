@@ -27,6 +27,10 @@ oxide-syntax = { path = "crates/oxide-syntax" }
 oxide-workbench = { path = "crates/oxide-workbench" }
 oxide-lang-rust = { path = "crates/oxide-lang-rust" }
 oxide-lang-markdown = { path = "crates/oxide-lang-markdown" }
+oxide-lang-css = { path = "crates/oxide-lang-css" }
+oxide-lang-json = { path = "crates/oxide-lang-json" }
+oxide-lang-toml = { path = "crates/oxide-lang-toml" }
+oxide-lang-yaml = { path = "crates/oxide-lang-yaml" }
 oxide-profile-rust = { path = "crates/oxide-profile-rust" }
 oxide-terminal = { path = "crates/oxide-terminal" }
 oxide-git = { path = "crates/oxide-git" }
