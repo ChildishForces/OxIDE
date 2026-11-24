@@ -13,7 +13,7 @@ use std::rc::Rc;
 use oxide_lsp::{Diagnostic, Severity};
 use oxide_render::{Color, Icon, SpanStyle};
 use oxide_ui::kit::taffy::{AlignItems, Dimension, FlexDirection, LengthPercentage, Style};
-use oxide_ui::kit::widgets::{Label, Panel, SearchField, SegmentedControl};
+use oxide_ui::kit::widgets::{Label, Panel, PopUpButton, SearchField, SegmentedControl, Toggle};
 use oxide_ui::kit::{WidgetId, WidgetTree};
 use oxide_ui::theme;
 use oxide_ui::tree::{FileTree, Node, NodeSpans, TreeView};
@@ -53,6 +53,7 @@ struct View {
     note: Cell<Option<WidgetId>>,
     scope: Cell<Scope>,
     query: RefCell<String>,
+    options: Cell<Options>,
     dirty: Cell<bool>,
     /// Each node's place to go: a file's start, a problem's position.
     targets: RefCell<Vec<Option<(PathBuf, u32, u32)>>>,
@@ -151,7 +152,7 @@ impl Problems {
             Some(f) => f(name),
             None => oxide_ui::icons::for_file(name).clone(),
         };
-        let r = rows(&files, &query, root, &icon);
+        let r = rows(&files, &query, root, &icon, self.view.options.get());
         let shown = r.nodes.len() > 1;
         let note = match (scope, file, shown, query.is_empty()) {
             (_, _, true, _) => None,
@@ -261,6 +262,41 @@ fn content(tree: &mut WidgetTree, view: Rc<View>, wb: crate::WorkbenchHandle) ->
                 v.dirty.set(true);
             }),
     );
+    // Which severities, and grouping by them (D-310).
+    let v = view.clone();
+    tree.add_child(
+        row,
+        PopUpButton::new(
+            vec![
+                "Errors and warnings".into(),
+                "Errors only".into(),
+                "Warnings only".into(),
+            ],
+            0,
+        )
+        .flat()
+        .chevron()
+        .on_change(move |_, i| {
+            let mut o = v.options.get();
+            o.show = match i {
+                1 => Show::Errors,
+                2 => Show::Warnings,
+                _ => Show::All,
+            };
+            v.options.set(o);
+            v.dirty.set(true);
+        }),
+    );
+    let v = view.clone();
+    tree.add_child(
+        row,
+        Toggle::new("Group by severity", false).on_change(move |_, on| {
+            let mut o = v.options.get();
+            o.group = on;
+            v.options.set(o);
+            v.dirty.set(true);
+        }),
+    );
     let note = tree.add_child(
         host,
         Label::new("").color(theme::TEXT_MUTED).with_style(Style {
@@ -356,6 +392,23 @@ fn counts(problems: &[&Problem]) -> String {
     }
 }
 
+/// Which severities show (D-310).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Show {
+    #[default]
+    All,
+    Errors,
+    Warnings,
+}
+
+/// How the tree is laid out: the severities shown, and whether files sit
+/// under an Errors and a Warnings node.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Options {
+    pub show: Show,
+    pub group: bool,
+}
+
 /// The tree for `files` filtered by `query`: a file matching keeps all its
 /// problems, else only the problems matching. Files' icons from `icon`.
 fn rows(
@@ -363,6 +416,7 @@ fn rows(
     query: &str,
     root: &Path,
     icon: &dyn Fn(&str) -> Icon,
+    opts: Options,
 ) -> Rows {
     let mut r = Rows {
         nodes: vec![node("", 0, 0, true)],
@@ -371,6 +425,65 @@ fn rows(
         spans: vec![None],
         targets: vec![None],
     };
+    let shows = |error: bool| match opts.show {
+        Show::All => true,
+        Show::Errors => error,
+        Show::Warnings => !error,
+    };
+    if !opts.group {
+        add_files(&mut r, 0, 1, files, query, root, icon, &|p| shows(p.error));
+        return r;
+    }
+    for (error, title) in [(true, "Errors"), (false, "Warnings")] {
+        if !shows(error) {
+            continue;
+        }
+        let gid = r.nodes.len() as u32;
+        r.nodes[0].children.push(gid);
+        r.nodes.push(node(title, 0, 1, true));
+        r.icons.push(Some(severity_icon(error)));
+        r.details.push(None);
+        r.spans.push(None);
+        r.targets.push(None);
+        let n = add_files(&mut r, gid, 2, files, query, root, icon, &|p| {
+            p.error == error
+        });
+        if n == 0 {
+            // No such problems: no node.
+            r.nodes.truncate(gid as usize);
+            r.icons.truncate(gid as usize);
+            r.details.truncate(gid as usize);
+            r.spans.truncate(gid as usize);
+            r.targets.truncate(gid as usize);
+            r.nodes[0].children.pop();
+        } else {
+            r.details[gid as usize] = Some(vec![n.to_string()]);
+        }
+    }
+    r
+}
+
+fn severity_icon(error: bool) -> Icon {
+    if error {
+        oxide_ui::icons::problem_error().clone()
+    } else {
+        oxide_ui::icons::problem_warning().clone()
+    }
+}
+
+/// Each of `files` with the problems `keep` and the query keep, under node
+/// `parent` at `depth`; how many problems that was.
+#[allow(clippy::too_many_arguments)]
+fn add_files(
+    r: &mut Rows,
+    parent: u32,
+    depth: u16,
+    files: &[(PathBuf, Vec<Problem>)],
+    query: &str,
+    root: &Path,
+    icon: &dyn Fn(&str) -> Icon,
+    keep: &dyn Fn(&Problem) -> bool,
+) -> usize {
     let hit = |text: &str| {
         found(text, query).map(|range| {
             let style = SpanStyle {
@@ -381,6 +494,7 @@ fn rows(
             vec![(range, style)]
         })
     };
+    let mut total = 0;
     for (path, problems) in files {
         let rel = path
             .strip_prefix(root)
@@ -390,6 +504,7 @@ fn rows(
         let file_hit = hit(&rel);
         let kept: Vec<&Problem> = problems
             .iter()
+            .filter(|p| keep(p))
             .filter(|p| {
                 query.is_empty() || file_hit.is_some() || found(&p.message, query).is_some()
             })
@@ -397,9 +512,10 @@ fn rows(
         if kept.is_empty() {
             continue;
         }
+        total += kept.len();
         let id = r.nodes.len() as u32;
-        r.nodes[0].children.push(id);
-        r.nodes.push(node(&rel, 0, 1, true));
+        r.nodes[parent as usize].children.push(id);
+        r.nodes.push(node(&rel, parent, depth, true));
         let name = path
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
@@ -410,19 +526,15 @@ fn rows(
         for p in kept {
             let pid = r.nodes.len() as u32;
             r.nodes[id as usize].children.push(pid);
-            r.nodes.push(node(&p.message, id, 2, false));
-            r.icons.push(Some(if p.error {
-                oxide_ui::icons::problem_error().clone()
-            } else {
-                oxide_ui::icons::problem_warning().clone()
-            }));
+            r.nodes.push(node(&p.message, id, depth + 1, false));
+            r.icons.push(Some(severity_icon(p.error)));
             r.details
                 .push(Some(vec![format!(":{}:{}", p.line + 1, p.col + 1)]));
             r.spans.push(hit(&p.message));
             r.targets.push(Some((path.clone(), p.line, p.col)));
         }
     }
-    r
+    total
 }
 
 #[cfg(test)]
@@ -462,7 +574,7 @@ mod tests {
             diag(1, Severity::Hint, "consider"),
         ];
         let files = vec![(PathBuf::from("/r/src/a.rs"), problems(&ds))];
-        let r = rows(&files, "", Path::new("/r"), &no_icon);
+        let r = rows(&files, "", Path::new("/r"), &no_icon, Options::default());
         assert_eq!(
             names(&r),
             [
@@ -493,7 +605,13 @@ mod tests {
                 problems(&[diag(5, Severity::Warning, "unused variable")]),
             ),
         ];
-        let r = rows(&files, "UNUSED", Path::new("/r"), &no_icon);
+        let r = rows(
+            &files,
+            "UNUSED",
+            Path::new("/r"),
+            &no_icon,
+            Options::default(),
+        );
         assert_eq!(
             names(&r),
             [
@@ -505,11 +623,91 @@ mod tests {
         );
         assert_eq!(r.spans[2].as_ref().unwrap()[0].0, 0..6, "the match lit");
         // A file's name matching keeps all its problems.
-        let r = rows(&files, "b.rs", Path::new("/r"), &no_icon);
+        let r = rows(
+            &files,
+            "b.rs",
+            Path::new("/r"),
+            &no_icon,
+            Options::default(),
+        );
         assert_eq!(names(&r), ["src/b.rs 1 warning", "unused variable :6:5"]);
         assert_eq!(
-            rows(&files, "zzz", Path::new("/r"), &no_icon).nodes.len(),
+            rows(&files, "zzz", Path::new("/r"), &no_icon, Options::default())
+                .nodes
+                .len(),
             1
+        );
+    }
+
+    /// Errors only, warnings only, and grouped by severity: an Errors and a
+    /// Warnings node over the files, each with its count, none when empty
+    /// (D-310).
+    #[test]
+    fn severities_filter_and_group() {
+        let files = vec![
+            (
+                PathBuf::from("/r/a.rs"),
+                problems(&[
+                    diag(1, Severity::Error, "bad type"),
+                    diag(2, Severity::Warning, "unused"),
+                ]),
+            ),
+            (
+                PathBuf::from("/r/b.rs"),
+                problems(&[diag(3, Severity::Warning, "dead code")]),
+            ),
+        ];
+        let opts = |show, group| Options { show, group };
+        let r = rows(
+            &files,
+            "",
+            Path::new("/r"),
+            &no_icon,
+            opts(Show::Errors, false),
+        );
+        assert_eq!(names(&r), ["a.rs 1 error", "bad type :2:5"]);
+        let r = rows(
+            &files,
+            "",
+            Path::new("/r"),
+            &no_icon,
+            opts(Show::Warnings, false),
+        );
+        assert_eq!(
+            names(&r),
+            [
+                "a.rs 1 warning",
+                "unused :3:5",
+                "b.rs 1 warning",
+                "dead code :4:5"
+            ]
+        );
+        let r = rows(&files, "", Path::new("/r"), &no_icon, opts(Show::All, true));
+        assert_eq!(
+            names(&r),
+            [
+                "Errors 1",
+                "a.rs 1 error",
+                "bad type :2:5",
+                "Warnings 2",
+                "a.rs 1 warning",
+                "unused :3:5",
+                "b.rs 1 warning",
+                "dead code :4:5",
+            ]
+        );
+        assert_eq!((r.nodes[2].depth, r.nodes[3].depth), (2, 3));
+        // Nothing to group: no node.
+        let r = rows(
+            &files,
+            "dead",
+            Path::new("/r"),
+            &no_icon,
+            opts(Show::All, true),
+        );
+        assert_eq!(
+            names(&r),
+            ["Warnings 1", "b.rs 1 warning", "dead code :4:5"]
         );
     }
 

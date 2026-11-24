@@ -3648,6 +3648,10 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **What (Chris: "let's solve all those problems", D-308's and D-309's not-done list):** a file one side deleted and the other changed, or a binary one, made D-308's merge fail with a notice (`sides` needs both stages as text). `oxide_git::merge::conflict` now says what kind of conflict it is from the stages there are: text (the merge view, as before), deleted by you, deleted by them, or binary (a NUL in any stage). The others ask in a dialog, as IntelliJ does: Keep Modified or Delete for a deletion, Accept Yours or Accept Theirs for a binary file, and Cancel. `merge::resolve` settles it off the UI thread: `git checkout --ours`/`--theirs` then `git add`, or `git rm`.
 - **Verified:** an `oxide-git` test makes a real modify/delete conflict, reads it as deleted by them with your text, and keeps yours; a snapshot of the dialog on a copy of `axum-service` whose README was deleted on the other branch; choosing Delete left it staged as deleted (`D  README.md`). fmt, clippy, all tests.
 
+### D-311 · Problems: which severities, and grouped by them (user)
+- **What (D-309's not-done list):** the Problems toolbar has IntelliJ's severity choices: a menu (Errors and warnings, Errors only, Warnings only) and Group by severity (a `Toggle`), which puts an Errors and a Warnings node (their icon and count) over the files, leaving one out when it has nothing. Both apply in either scope and with the filter.
+- **Verified:** a test (errors only, warnings only, grouped with each node's count and depth, a group left out when the filter leaves it empty); snapshots of the toolbar and of the Project scope grouped (Errors 3 over two files, then Warnings). fmt, clippy, all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
