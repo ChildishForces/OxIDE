@@ -634,7 +634,7 @@ impl Widget for Meter {
             cx.text.paint_line(cx.scene, &l, (*x, y));
             *x += l.width / s + GAP;
         };
-        text(cx, &self.label.clone(), &mut x);
+        // The bar first, then what it is and how full (D-272).
         if let Some(f) = self.fraction {
             let y = (b.y + (b.h - BAR_H) / 2.0).round();
             let track = Rect::new(x, y, BAR_W, BAR_H);
@@ -647,6 +647,7 @@ impl Widget for Meter {
             }
             x += BAR_W + GAP;
         }
+        text(cx, &self.label.clone(), &mut x);
         text(cx, &self.value.clone(), &mut x);
     }
 
@@ -729,7 +730,7 @@ pub(super) fn meters(
     if let Some((used, size)) = usage.filter(|u| u.1 > 0) {
         let pct = (used * 100 / size).min(100);
         out.push((
-            format!("{}/{}", tokens(used), tokens(size)),
+            String::new(),
             Some(used as f32 / size as f32),
             format!("{pct}%"),
             format!(
@@ -826,7 +827,8 @@ pub(super) fn sync_pills(
             pill,
             FlatButton::new(Some(icon.clone()), vec![(title, MUTED)], move || {
                 c.borrow_mut().push(ChatClick::Assets(refs_pill))
-            }),
+            })
+            .chevron(),
         );
     }
     tree.set_hidden(row, refs + arts == 0);
@@ -930,12 +932,7 @@ mod tests {
         let shown: Vec<(&str, &str)> = m.iter().map(|x| (x.0.as_str(), x.2.as_str())).collect();
         assert_eq!(
             shown,
-            [
-                ("24.2k/1M", "2%"),
-                ("5h", "46%"),
-                ("", "$0.42"),
-                ("", "3m 05s")
-            ]
+            [("", "2%"), ("5h", "46%"), ("", "$0.42"), ("", "3m 05s")]
         );
         assert!(meters(None, None, None, 500).is_empty());
     }

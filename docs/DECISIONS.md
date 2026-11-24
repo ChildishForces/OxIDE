@@ -3277,6 +3277,18 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **What (Chris: "have the composer have the same max width as the log"):** the log is a centred column at most 960 px wide, 30 px padding included (D-264), but the composer below it ran the chat's full width. Once a chat has a conversation, the composer's dock is now capped at the same width (`LOG_WIDTH`), with the same padding, so their edges line up. An empty chat keeps its narrower centred prompt (640 px, Air's).
 - **Verified:** a snapshot of a reopened chat with the tool windows hidden: the composer's left edge on the replies', its right on your message's; all tests, fmt, clippy. Layout only, so no verifier ran.
 
+### D-272 · The composer laid out as Air's (user)
+- **What (Chris, a screenshot of Air's composer: "It should basically look exactly like attached pic"):**
+  - **Above the box:** the pills sit 4 px clear of the log, each with a ▾.
+  - **The box:**
+    - the field is two lines tall (longer text scrolls in it);
+    - under the field, inside the box: the model and the permission mode as dropdowns at the left (flat, with ▾; the mode with a padlock, shut for modes that ask first (Manual, Plan) and open for the rest);
+    - at the right: the status, + (add context, moved from the left), and send, a filled accent-blue button (■ on grey while working).
+  - **Under the box:** the agent and the branch at the left (the worktree's in a worktree session); the meters at the right, each bar first then its value ("▬ 2%", "▬ 5h 46%"). The context meter dropped its "27k/1M" label; its tooltip still has it.
+- **The kit:** `PopUpButton::chevron()` and `set_icon` for flat pickers. New icons `lock.svg` and `unlock.svg`, OxIDE's own.
+- **Not as in the picture:** the field's text is in the code font (the editor's fixed grid, D-262). Air's pull-request pill (#130) has no counterpart here yet.
+- **Verified:** snapshots (a session with an artifact and a long prompt typed: the pill above, two lines, the pickers, + and the blue send, "Claude Code ⎇ main" under the box); fmt, clippy, all tests, the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

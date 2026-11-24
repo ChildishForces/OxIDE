@@ -56,3 +56,5 @@ filled Rerun and Stop buttons while a configuration runs.
 `bookmark.svg` (a ribbon, tinted blue: a line's bookmark in the editor's gutter and the Bookmarks popup, D-251) is OxIDE's own, in IntelliJ's style.
 
 `arrowUp.svg` (an upward arrow: a chat's Send, D-262) is OxIDE's own, in the same style.
+
+`lock.svg` and `unlock.svg` (a padlock, shut and open: a coding agent's permission mode, D-272) are OxIDE's own, in the same style.

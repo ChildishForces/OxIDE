@@ -95,6 +95,9 @@ icon!(general_copy, "generalCopy.svg");
 icon!(general_move_up, "generalMoveUp.svg");
 // A plain upward arrow: send a prompt (D-262).
 icon!(arrow_up, "arrowUp.svg");
+// A padlock, shut and open: an agent's permission mode (D-272).
+icon!(lock, "lock.svg");
+icon!(unlock, "unlock.svg");
 icon!(general_move_down, "generalMoveDown.svg");
 icon!(run_rerun, "runRerun.svg");
 icon!(run_rerun_on_fill, "runRerunOnFill.svg");

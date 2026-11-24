@@ -38,6 +38,9 @@ pub struct PopUpButton {
     /// Just its title, a tint behind it when hovered (JetBrains Air's
     /// pickers under a prompt, D-262).
     flat: bool,
+    /// Flat: an icon before the title, and a ▾ after it (D-272).
+    icon: Option<oxide_render::Icon>,
+    chevron: bool,
 }
 
 impl PopUpButton {
@@ -50,7 +53,27 @@ impl PopUpButton {
             shaped: None,
             width: Dimension::auto(),
             flat: false,
+            icon: None,
+            chevron: false,
         }
+    }
+
+    /// Flat: a ▾ after the title.
+    pub fn chevron(mut self) -> Self {
+        self.chevron = true;
+        self
+    }
+
+    /// Flat: an icon before the title (through `tree.get_mut`).
+    pub fn set_icon(&mut self, icon: Option<oxide_render::Icon>) {
+        self.icon = icon;
+    }
+
+    /// The extra width a flat one's icon and ▾ take.
+    fn flat_extra(&self) -> f32 {
+        let icon = if self.icon.is_some() { 16.0 + 5.0 } else { 0.0 };
+        let chevron = if self.chevron { 12.0 + 4.0 } else { 0.0 };
+        icon + chevron
     }
 
     /// Drawn as its title only (no box or chevron), tinted when hovered.
@@ -177,7 +200,7 @@ impl Widget for PopUpButton {
                 )
                 .width
                 / cx.scale;
-            return (w + 2.0 * FLAT_PAD, FLAT_H);
+            return (w + 2.0 * FLAT_PAD + self.flat_extra(), FLAT_H);
         }
         (widest + 8.0 + 8.0 + 16.0 + 6.0, H)
     }
@@ -228,8 +251,24 @@ impl Widget for PopUpButton {
         }
         let line = &self.shaped.as_ref().unwrap().2;
         if self.flat {
+            let mut x = b.x + FLAT_PAD;
+            if let Some(icon) = &self.icon {
+                cx.text
+                    .paint_icon(cx.scene, icon, (x, b.y + (b.h - 16.0) / 2.0), 16.0, 1.0);
+                x += 16.0 + 5.0;
+            }
             let y = ((b.y + (b.h - line.height / s) / 2.0) * s).round() / s;
-            cx.text.paint_line(cx.scene, line, (b.x + FLAT_PAD, y));
+            cx.text.paint_line(cx.scene, line, (x, y));
+            if self.chevron {
+                let cx0 = x + line.width / s + 4.0;
+                cx.text.paint_icon(
+                    cx.scene,
+                    crate::icons::chevron_down(),
+                    (cx0, b.y + (b.h - 12.0) / 2.0),
+                    12.0,
+                    0.8,
+                );
+            }
             return;
         }
         cx.scene

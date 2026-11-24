@@ -655,7 +655,8 @@ struct Chat {
     context_row: WidgetId,
     dock: WidgetId,
     composer_box: WidgetId,
-    agent_row: WidgetId,
+    /// The branch under the prompt (D-272).
+    below_branch: WidgetId,
     stop: WidgetId,
     /// Shown as empty (the composer centred) and with the field focused.
     shown_layout: Option<(bool, bool)>,
@@ -1373,7 +1374,7 @@ impl Agents {
             context_row: w.context_row,
             dock: w.dock,
             composer_box: w.composer_box,
-            agent_row: w.agent_row,
+            below_branch: w.below_branch,
             stop: w.stop,
             shown_layout: None,
             shown_branch: None,
@@ -2554,6 +2555,19 @@ impl Agents {
                     p.set_selected(sel);
                 }
             }
+            // The mode's padlock: shut where the agent asks first, open
+            // where it edits (or does more) on its own (D-272).
+            let asks = c
+                .modes
+                .as_ref()
+                .is_some_and(|m| matches!(m.current.as_str(), "default" | "plan"));
+            if let Some(p) = tree.get_mut::<PopUpButton>(c.mode) {
+                p.set_icon(Some(if asks {
+                    oxide_ui::icons::lock().clone()
+                } else {
+                    oxide_ui::icons::unlock().clone()
+                }));
+            }
             c.shown = shown;
             tree.set_needs_layout();
         }
@@ -2598,7 +2612,7 @@ impl Agents {
                 for w in [c.header, c.scroll] {
                     tree.set_hidden(w, empty);
                 }
-                for w in [c.spaces[0], c.spaces[1], c.context_row, c.agent_row] {
+                for w in [c.spaces[0], c.spaces[1], c.context_row] {
                     tree.set_hidden(w, !empty);
                 }
                 if let Some(p) = tree.get_mut::<Panel>(c.dock) {
@@ -2647,6 +2661,12 @@ impl Agents {
             let b = branch.unwrap_or_default();
             if let Some(l) = tree.get_mut::<Label>(c.branch_label) {
                 l.set_text(b.clone());
+            }
+            if let Some(l) = tree.get_mut::<Label>(c.below_branch) {
+                l.set_text(b.clone());
+            }
+            if let Some(row) = tree.parent(c.below_branch) {
+                tree.set_hidden(row, b.is_empty());
             }
             // Its icon with it.
             if let Some(&row) = tree.children(c.header).get(1) {
@@ -3317,8 +3337,8 @@ struct ChatWidgets {
     context_row: WidgetId,
     dock: WidgetId,
     composer_box: WidgetId,
-    agent_row: WidgetId,
     place: WidgetId,
+    below_branch: WidgetId,
 }
 
 /// A chat tab, as JetBrains Air's (D-262). Empty, the composer is centred
@@ -3496,7 +3516,19 @@ fn chat_widgets(
     // References and artifacts (D-264).
     // and Jump to Latest at the right while the log is scrolled up (D-265;
     // not floating over the log: that's blitted as it scrolls).
-    let pill_row = tree.add_child(dock, Panel::new(row_style(6.0)));
+    // A few px clear of the log above (D-272).
+    let pill_row = tree.add_child(
+        dock,
+        Panel::new(Style {
+            margin: oxide_ui::kit::taffy::Rect {
+                left: side(0.0),
+                right: side(0.0),
+                top: side(4.0),
+                bottom: side(2.0),
+            },
+            ..row_style(6.0)
+        }),
+    );
     tree.set_hidden(pill_row, true);
     let pills = tree.add_child(pill_row, Panel::new(row_style(6.0)));
     tree.set_hidden(pills, true);
@@ -3540,25 +3572,48 @@ fn chat_widgets(
         }),
     );
     tree.set_hidden(chips, true);
+    let mut editor = EditorView::new("", None, Box::new(|_| Vec::new()))
+        .plain("Describe a task, use / for commands")
+        .no_scroll_past_end()
+        .submit_on_enter();
+    editor.set_soft_wrap(true);
+    // Two lines (D-272); longer text scrolls inside.
+    let field_h = (2.0 * editor.line_height()).ceil();
     let field = tree.add_child(
         composer_box,
         Panel::new(Style {
             flex_shrink: 0.0,
             size: oxide_ui::kit::taffy::Size {
                 width: Dimension::percent(1.0),
-                height: Dimension::length(60.0),
+                height: Dimension::length(field_h),
             },
             ..Default::default()
         }),
     );
-    let mut editor = EditorView::new("", None, Box::new(|_| Vec::new()))
-        .plain("Describe a task, use / for commands")
-        .no_scroll_past_end()
-        .submit_on_enter();
-    editor.set_soft_wrap(true);
     let composer = tree.add_child(field, editor);
-    // Inside the box, under the field: + (add context), the status, ↑/■.
-    let inner = tree.add_child(composer_box, Panel::new(row_style(6.0)));
+    // Inside the box, under the field (D-272, as Air's): the model and
+    // the permission mode at the left; the status, + and send (■ while
+    // working) at the right.
+    let inner = tree.add_child(composer_box, Panel::new(row_style(4.0)));
+    let (mc, oc) = (clicks.clone(), clicks.clone());
+    let model = tree.add_child(
+        inner,
+        PopUpButton::new(Vec::new(), 0)
+            .flat()
+            .chevron()
+            .on_change(move |_, i| oc.borrow_mut().push(ChatClick::Model(i))),
+    );
+    tree.set_hidden(model, true);
+    let mode = tree.add_child(
+        inner,
+        PopUpButton::new(Vec::new(), 0)
+            .flat()
+            .chevron()
+            .on_change(move |_, i| mc.borrow_mut().push(ChatClick::Mode(i))),
+    );
+    tree.set_hidden(mode, true);
+    tree.add_child(inner, Panel::new(spacer()));
+    let status = tree.add_child(inner, Label::new("").color(theme::TEXT_MUTED).size(12.0));
     let ac = clicks.clone();
     let add = tree.add_child(
         inner,
@@ -3568,22 +3623,27 @@ fn chat_widgets(
         )])
         .on_click(move |_, _| ac.borrow_mut().push(ChatClick::Attach)),
     );
-    tree.add_child(inner, Panel::new(spacer()));
-    let status = tree.add_child(inner, Label::new("").color(theme::TEXT_MUTED).size(12.0));
     let sc = clicks.clone();
     let send = tree.add_child(
         inner,
-        IconBar::new(vec![(
-            oxide_ui::icons::arrow_up().clone(),
-            "Send (Enter)".into(),
-        )])
-        .on_click(move |_, _| sc.borrow_mut().push(ChatClick::Send)),
+        FlatButton::new(
+            Some(oxide_ui::icons::arrow_up().clone()),
+            Vec::new(),
+            move || sc.borrow_mut().push(ChatClick::Send),
+        )
+        .filled(Color::hex(0x3574f0))
+        .titled("Send (Enter)"),
     );
     let tc = clicks.clone();
     let stop = tree.add_child(
         inner,
-        IconBar::new(vec![(oxide_ui::icons::run_stop().clone(), "Stop".into())])
-            .on_click(move |_, _| tc.borrow_mut().push(ChatClick::Stop)),
+        FlatButton::new(
+            Some(oxide_ui::icons::run_stop().clone()),
+            Vec::new(),
+            move || tc.borrow_mut().push(ChatClick::Stop),
+        )
+        .filled(Color::hex(0x43454a))
+        .titled("Stop"),
     );
     tree.set_hidden(stop, true);
     // Under the box: the agent (empty), the model, the mode; the context
@@ -3619,23 +3679,27 @@ fn chat_widgets(
     }
     tree.add_child(
         agent_row,
-        Label::new(agent.name.clone()).color(theme::UI_TEXT),
+        Label::new(agent.name.clone()).color(theme::TEXT_MUTED),
     );
-    let (mc, oc) = (clicks.clone(), clicks.clone());
-    let model = tree.add_child(
+    // The branch the session works on (its worktree's, D-267).
+    let below_branch_row = tree.add_child(
         below,
-        PopUpButton::new(Vec::new(), 0)
-            .flat()
-            .on_change(move |_, i| oc.borrow_mut().push(ChatClick::Model(i))),
+        Panel::new(Style {
+            padding: oxide_ui::kit::taffy::Rect {
+                left: pad(8.0),
+                right: pad(4.0),
+                top: pad(0.0),
+                bottom: pad(0.0),
+            },
+            ..row_style(4.0)
+        }),
     );
-    tree.set_hidden(model, true);
-    let mode = tree.add_child(
-        below,
-        PopUpButton::new(Vec::new(), 0)
-            .flat()
-            .on_change(move |_, i| mc.borrow_mut().push(ChatClick::Mode(i))),
+    tree.add_child(
+        below_branch_row,
+        IconView(oxide_ui::icons::vcs_branch().clone()),
     );
-    tree.set_hidden(mode, true);
+    let below_branch = tree.add_child(below_branch_row, Label::new("").color(theme::TEXT_MUTED));
+    tree.set_hidden(below_branch_row, true);
     tree.add_child(below, Panel::new(spacer()));
     // The meters (D-264): context, limits, cost, time worked; wrapping
     // under the pickers when the chat is narrow.
@@ -3674,8 +3738,8 @@ fn chat_widgets(
         context_row,
         dock,
         composer_box,
-        agent_row,
         place,
+        below_branch,
     }
 }
 
@@ -3683,6 +3747,10 @@ fn chat_widgets(
 /// optional icon, then text runs in their colours; tinted when hovered.
 struct FlatButton {
     pub icon: Option<Icon>,
+    /// A ▾ after the text (a pill that opens a menu, D-272).
+    trailing: Option<Icon>,
+    /// Always filled with this (the send button), else tinted on hover.
+    fill: Option<Color>,
     runs: Vec<(String, Color)>,
     on_click: Box<dyn FnMut()>,
     /// Its name for accessibility and an icon-only one.
@@ -3703,11 +3771,25 @@ impl FlatButton {
             .join(" ");
         Self {
             icon,
+            trailing: None,
+            fill: None,
             runs,
             on_click: Box::new(f),
             title,
             shaped: None,
         }
+    }
+
+    /// A ▾ after its text.
+    fn chevron(mut self) -> Self {
+        self.trailing = Some(oxide_ui::icons::chevron_down().clone());
+        self
+    }
+
+    /// Filled with `color` (rounded), whether hovered or not.
+    fn filled(mut self, color: Color) -> Self {
+        self.fill = Some(color);
+        self
     }
 
     fn titled(mut self, title: &str) -> Self {
@@ -3748,7 +3830,12 @@ impl FlatButton {
         let lines = self.lines(text, s);
         let texts: f32 = lines.iter().map(|l| l.width / s).sum();
         let gaps = (lines.len() + usize::from(icon > 0.0)).saturating_sub(1) as f32 * FLAT_GAP;
-        icon + texts + gaps + 2.0 * FLAT_PAD
+        let trailing = if self.trailing.is_some() {
+            12.0 + FLAT_GAP
+        } else {
+            0.0
+        };
+        icon + texts + gaps + trailing + 2.0 * FLAT_PAD
     }
 }
 
@@ -3768,9 +3855,20 @@ impl Widget for FlatButton {
     fn draw(&mut self, cx: &mut DrawCx) {
         let b = cx.bounds();
         let s = cx.scale;
-        if cx.is_hovered() {
-            cx.scene
-                .quad(oxide_render::Quad::fill(b, Color::hex(0x393b40)).rounded(4.0));
+        match self.fill {
+            Some(c) => {
+                let c = if cx.is_hovered() {
+                    Color::rgba(c.r * 1.12, c.g * 1.12, c.b * 1.12, c.a)
+                } else {
+                    c
+                };
+                cx.scene.quad(oxide_render::Quad::fill(b, c).rounded(5.0));
+            }
+            None if cx.is_hovered() => {
+                cx.scene
+                    .quad(oxide_render::Quad::fill(b, Color::hex(0x393b40)).rounded(4.0));
+            }
+            None => {}
         }
         let mut x = b.x
             + if self.runs.is_empty() {
@@ -3788,6 +3886,10 @@ impl Widget for FlatButton {
             let y = ((b.y + (b.h - l.height / s) / 2.0) * s).round() / s;
             cx.text.paint_line(cx.scene, l, (x, y));
             x += l.width / s + FLAT_GAP;
+        }
+        if let Some(icon) = &self.trailing {
+            cx.text
+                .paint_icon(cx.scene, icon, (x, b.y + (b.h - 12.0) / 2.0), 12.0, 0.8);
         }
     }
 
