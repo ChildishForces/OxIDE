@@ -554,6 +554,12 @@ fn ident_at(text: &str, at: usize) -> Option<Range<usize>> {
 /// Called with a link's target when it's clicked.
 pub type OnLink = Rc<dyn Fn(&str)>;
 
+/// A block shaped for laying out at any width (D-268).
+enum Prepared {
+    Text(Box<oxide_render::TextBlock>),
+    Code(Vec<ShapedLine>),
+}
+
 pub struct DocPopup {
     blocks: Vec<Block>,
     on_link: Option<OnLink>,
@@ -567,6 +573,13 @@ pub struct DocPopup {
     mouse: (f32, f32),
     laid: Vec<Laid>,
     laid_scale: f32,
+    /// Each block shaped once at `prepared_scale` (D-268): prose to wrap
+    /// at any width, code as its lines; a new width only re-wraps.
+    prepared: Vec<Option<Prepared>>,
+    prepared_scale: f32,
+    /// In place: its size at widths already measured (taffy asks at more
+    /// than one width a layout).
+    sizes: Vec<(f32, (f32, f32))>,
     /// The widest it may be (the room it's given, up to `MAX_WIDTH`).
     max_w: f32,
     content_w: f32,
@@ -650,6 +663,9 @@ impl DocPopup {
             mouse: (0.0, 0.0),
             laid: Vec::new(),
             laid_scale: 0.0,
+            prepared: Vec::new(),
+            prepared_scale: 0.0,
+            sizes: Vec::new(),
             max_w: MAX_WIDTH,
             content_w: 0.0,
             content_h: 0.0,
@@ -671,6 +687,8 @@ impl DocPopup {
     pub fn set_markdown(&mut self, markdown: &str, styler: Option<&CodeStyler>) {
         self.blocks = parse(markdown, styler);
         self.laid.clear();
+        self.prepared.clear();
+        self.sizes.clear();
     }
 
     /// Its padding: none in place.
@@ -726,6 +744,12 @@ impl DocPopup {
         }
         self.laid.clear();
         self.laid_scale = scale;
+        if self.prepared_scale != scale || self.prepared.len() != self.blocks.len() {
+            self.prepared = (0..self.blocks.len()).map(|_| None).collect();
+            self.prepared_scale = scale;
+            self.sizes.clear();
+        }
+        let mut prepared = std::mem::take(&mut self.prepared);
         let prose = ui_style(theme::UI_FONT_SIZE);
         let heading = ui_style(theme::UI_FONT_SIZE + 1.0);
         let mono = TextStyle {
@@ -750,14 +774,21 @@ impl DocPopup {
                     ..
                 } => {
                     let style = if *h { &heading } else { &prose };
-                    let line = text.shape_block(
-                        t,
-                        spans,
-                        Color::hex(0xbcbec4),
-                        style,
-                        scale,
-                        inner - indent,
-                    );
+                    // Shaped once; re-wrapped at each width.
+                    let slot = &mut prepared[i];
+                    if !matches!(slot, Some(Prepared::Text(_))) {
+                        *slot = Some(Prepared::Text(Box::new(text.prepare_block(
+                            t,
+                            spans,
+                            Color::hex(0xbcbec4),
+                            style,
+                            scale,
+                        ))));
+                    }
+                    let Some(Prepared::Text(block)) = slot else {
+                        unreachable!()
+                    };
+                    let line = text.wrap_block(block, inner - indent);
                     w = w.max(line.width / scale + indent);
                     let lh = line.height / scale;
                     self.laid.push(Laid::Text {
@@ -769,14 +800,24 @@ impl DocPopup {
                     y += lh;
                 }
                 Block::Code { lines, styles } => {
-                    let shaped: Vec<ShapedLine> = lines
-                        .iter()
-                        .enumerate()
-                        .map(|(n, l)| {
-                            let spans = styles.get(n).cloned().unwrap_or_default();
-                            text.shape_line_styled(l, &spans, theme::TEXT, &mono, scale)
-                        })
-                        .collect();
+                    // Code doesn't wrap: shaped once for every width.
+                    let slot = &mut prepared[i];
+                    if !matches!(slot, Some(Prepared::Code(_))) {
+                        *slot = Some(Prepared::Code(
+                            lines
+                                .iter()
+                                .enumerate()
+                                .map(|(n, l)| {
+                                    let spans = styles.get(n).cloned().unwrap_or_default();
+                                    text.shape_line_styled(l, &spans, theme::TEXT, &mono, scale)
+                                })
+                                .collect(),
+                        ));
+                    }
+                    let Some(Prepared::Code(shaped)) = slot else {
+                        unreachable!()
+                    };
+                    let shaped = shaped.clone();
                     let lh = mono.size * mono.line_height;
                     let h = lines.len() as f32 * lh + 2.0 * CODE_PAD;
                     let text_w = shaped.iter().map(|l| l.width / scale).fold(0.0, f32::max);
@@ -797,6 +838,7 @@ impl DocPopup {
                 }
             }
         }
+        self.prepared = prepared;
         self.content_w = w.min(inner);
         self.content_h = y;
     }
@@ -1048,18 +1090,41 @@ impl Widget for DocPopup {
             Some(w) if self.embedded => w.max(80.0),
             _ => width.map_or(MAX_WIDTH, |w| w.clamp(240.0, MAX_WIDTH)),
         };
+        // In place, a width measured before (since the text or scale
+        // changed) is answered from what it was (D-268).
+        if self.embedded {
+            if self.prepared_scale != cx.scale {
+                self.sizes.clear();
+            }
+            if let Some(&(_, size)) = self.sizes.iter().find(|(w, _)| *w == max_w) {
+                return size;
+            }
+        }
         if max_w != self.max_w {
             self.max_w = max_w;
             self.laid.clear();
         }
         self.lay_out(cx.text, cx.scale);
-        self.size()
+        let size = self.size();
+        if self.embedded {
+            if self.sizes.len() >= 4 {
+                self.sizes.remove(0);
+            }
+            self.sizes.push((max_w, size));
+        }
+        size
     }
 
     fn draw(&mut self, cx: &mut DrawCx) {
         let b = cx.bounds();
         self.bounds = b;
         let s = cx.scale;
+        // In place: laid out at the width it was given, whichever width
+        // was measured last.
+        if self.embedded && b.w != self.max_w && b.w > 0.0 {
+            self.max_w = b.w;
+            self.laid.clear();
+        }
         self.lay_out(cx.text, s);
         if !self.embedded {
             cx.scene.quad(
@@ -1254,6 +1319,52 @@ mod tests {
     use super::*;
 
     const HOVER: &str = "```rust\naxum_service::models\n```\n\n```rust\npub struct Todo {\n    pub id: Uuid,\n}\n```\n\n---\n\nA **todo** item, see [`Uuid`](https://docs.rs) and `code`.\n\n- one\n- two *items*\n\n1. first\n2. second";
+
+    /// Resized in place (D-268), narrow, wide and narrow again: each
+    /// width's height and lines are what a fresh one shapes there, though
+    /// its text is shaped once and earlier widths' sizes are remembered.
+    #[test]
+    fn in_place_it_rewraps_as_a_fresh_one_does() {
+        use crate::kit::widgets::Panel;
+        let md = "A **long** paragraph that wraps over several lines when it's narrow, and fewer when it's wide.\n\n```\nfn main() {}\n```";
+        let mut text = oxide_render::TextSystem::new();
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Panel::new(taffy::Style {
+            flex_direction: taffy::FlexDirection::Column,
+            ..Default::default()
+        }));
+        tree.set_root(root);
+        let doc = tree.add_child(root, DocPopup::embedded(md, None));
+        for w in [400.0, 150.0, 600.0, 150.0, 400.0] {
+            tree.layout((w, 600.0), 2.0, &mut text);
+            let mut scene = oxide_render::Scene::new(2.0);
+            tree.invalidate_all();
+            tree.paint(&mut scene, &mut text);
+            let mut fresh_tree = WidgetTree::new();
+            let fresh_root = fresh_tree.add(Panel::new(taffy::Style {
+                flex_direction: taffy::FlexDirection::Column,
+                ..Default::default()
+            }));
+            fresh_tree.set_root(fresh_root);
+            let fresh = fresh_tree.add_child(fresh_root, DocPopup::embedded(md, None));
+            fresh_tree.layout((w, 600.0), 2.0, &mut text);
+            assert_eq!(tree.frame(doc), fresh_tree.frame(fresh), "at {w}");
+            let rows = |t: &mut WidgetTree, id| {
+                let d = t.get_mut_quiet::<DocPopup>(id).unwrap();
+                d.laid
+                    .iter()
+                    .map(|l| match l {
+                        Laid::Text { line, .. } => line.height,
+                        _ => 0.0,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let mut scene = oxide_render::Scene::new(2.0);
+            fresh_tree.invalidate_all();
+            fresh_tree.paint(&mut scene, &mut text);
+            assert_eq!(rows(&mut tree, doc), rows(&mut fresh_tree, fresh), "at {w}");
+        }
+    }
 
     #[test]
     fn markdown_renders_to_wrapped_rows() {

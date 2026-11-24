@@ -166,6 +166,22 @@ fn snap_to_grid(
     }
 }
 
+/// Text shaped once, to wrap at any width ([`TextSystem::prepare_block`],
+/// D-268).
+pub struct TextBlock {
+    layout: parley::Layout<Color>,
+    len: usize,
+    style: TextStyle,
+    scale: f32,
+}
+
+impl TextBlock {
+    /// The scale it was shaped at.
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+}
+
 /// One line of shaped text, in physical pixels at the scale it was shaped for.
 #[derive(Clone, Debug)]
 pub struct ShapedLine {
@@ -406,6 +422,33 @@ impl TextSystem {
         )
     }
 
+    /// A block of text shaped once (D-268), to wrap at any width with
+    /// [`wrap_block`](Self::wrap_block): only line breaking runs again when
+    /// the width changes, not shaping (fonts, fallback, glyphs), which is
+    /// most of the cost.
+    pub fn prepare_block(
+        &mut self,
+        text: &str,
+        spans: &[(Range<usize>, SpanStyle)],
+        default_color: Color,
+        style: &TextStyle,
+        scale: f32,
+    ) -> TextBlock {
+        TextBlock {
+            layout: self.build(text, spans, default_color, style, scale),
+            len: text.len(),
+            style: style.clone(),
+            scale,
+        }
+    }
+
+    /// A prepared block wrapped to `max_width` (logical px), as
+    /// [`shape_block`](Self::shape_block) would shape it.
+    pub fn wrap_block(&mut self, block: &mut TextBlock, max_width: f32) -> ShapedLine {
+        let w = Some(max_width * block.scale);
+        self.extract(&mut block.layout, block.len, &block.style, block.scale, w)
+    }
+
     fn shape(
         &mut self,
         text: &str,
@@ -415,6 +458,20 @@ impl TextSystem {
         scale: f32,
         max_width: Option<f32>,
     ) -> ShapedLine {
+        let mut layout = self.build(text, spans, default_color, style, scale);
+        self.extract(&mut layout, text.len(), style, scale, max_width)
+    }
+
+    /// `text` shaped with its styles: parley's layout, not yet broken
+    /// into lines.
+    fn build(
+        &mut self,
+        text: &str,
+        spans: &[(Range<usize>, SpanStyle)],
+        default_color: Color,
+        style: &TextStyle,
+        scale: f32,
+    ) -> parley::Layout<Color> {
         let mut builder = self
             .layout_cx
             .ranged_builder(&mut self.font_cx, text, scale, true);
@@ -459,7 +516,19 @@ impl TextSystem {
                 );
             }
         }
-        let mut layout = builder.build(text);
+        builder.build(text)
+    }
+
+    /// A shaped layout broken into lines at `max_width` (physical px;
+    /// `None`: one line), its glyphs, clusters and rows read out.
+    fn extract(
+        &mut self,
+        layout: &mut parley::Layout<Color>,
+        text_len: usize,
+        style: &TextStyle,
+        scale: f32,
+        max_width: Option<f32>,
+    ) -> ShapedLine {
         layout.break_all_lines(max_width);
 
         let mut glyphs = Vec::new();
@@ -549,7 +618,7 @@ impl TextSystem {
             height = layout.height();
         }
         clusters.sort_by_key(|&(byte, _)| byte);
-        clusters.push((text.len() as u32, layout.width()));
+        clusters.push((text_len as u32, layout.width()));
         if style.cell_grid && max_width.is_none() {
             snap_to_grid(&mut clusters, &mut glyphs, &mut decorations);
         }
@@ -772,6 +841,38 @@ fn fit_to_chars(text: &str, range: &Range<usize>) -> Option<Range<usize>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A block shaped once and wrapped at several widths (D-268) gives
+    /// what shaping it afresh at each width does, back and forth.
+    #[test]
+    fn a_prepared_block_wraps_as_shaping_afresh_does() {
+        let mut ts = TextSystem::new();
+        let text = "The state lives in an Arc<Mutex<_>>, shared by every handler, which is fine for a small service but would want a real store later on.";
+        let spans = [(
+            4..9,
+            SpanStyle {
+                bold: true,
+                ..Default::default()
+            },
+        )];
+        let white = Color::rgba(1.0, 1.0, 1.0, 1.0);
+        let mut block = ts.prepare_block(text, &spans, white, &style(), 2.0);
+        for w in [300.0, 120.0, 520.0, 300.0, 80.0] {
+            let fresh = ts.shape_block(text, &spans, white, &style(), 2.0, w);
+            let wrapped = ts.wrap_block(&mut block, w);
+            assert_eq!(wrapped.rows, fresh.rows, "rows at {w}");
+            assert_eq!(wrapped.clusters, fresh.clusters, "clusters at {w}");
+            assert_eq!(wrapped.glyphs.len(), fresh.glyphs.len());
+            assert!(
+                wrapped
+                    .glyphs
+                    .iter()
+                    .zip(&fresh.glyphs)
+                    .all(|(a, b)| a.id == b.id && a.x == b.x && a.y == b.y)
+            );
+            assert_eq!((wrapped.width, wrapped.height), (fresh.width, fresh.height));
+        }
+    }
 
     fn style() -> TextStyle {
         TextStyle {

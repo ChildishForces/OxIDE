@@ -3228,6 +3228,24 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - Files opened from a worktree have no language server (rust-analyzer serves your checkout).
   - Stale worktrees from sessions forgotten some other way aren't swept.
 
+### D-268 · Resizing a chat: text shaped once, re-wrapped per width (user)
+- **What (Chris: "resizing the window whilst on an AI chat tab is very sluggish and slow"):** measured headlessly (a chat tab of 20 turns, Markdown replies with code and lists, laid out and painted at widths 10 px apart):
+  - layout took **4.66 ms median** per resize step, more than half of a 120 Hz frame, before the rest of the window;
+  - **3.78 ms** of that was the Markdown views (`DocPopup`) laying themselves out again: 58 times for 40 views per step (taffy measures some at more than one width).
+  - Each time, every paragraph was shaped afresh (parley: font matching, fallback, glyphs) and every code block re-shaped, though only line breaking depends on the width and code doesn't wrap.
+- **Fix:**
+  - `TextSystem::prepare_block` shapes a paragraph once into a `TextBlock` (parley's layout); `wrap_block` only breaks it into lines at a width.
+  - `DocPopup` keeps each paragraph's prepared block and each code block's shaped lines across widths (per scale; cleared when its text changes).
+  - In place, it remembers its size at the last four widths measured, and lays out at its frame's width when drawn (not whichever width was measured last).
+- **After:** layout **0.49 ms median** (max 0.97) per step, 9.5× less; paint unchanged at 0.04 ms.
+- **Verified:**
+  - a prepared block wraps exactly as shaping afresh does (rows, clusters, glyphs, size) at several widths, back and forth;
+  - an in-place view resized narrow, wide and narrow again has the frame and lines a fresh one has at each width;
+  - the bench (`agents::tests::bench_resizing_a_chat`, ignored);
+  - a snapshot of a reopened chat;
+  - fmt, clippy, all tests, the three verifiers.
+- **Not verified:** a live resize with `OXIDE_TRACE_STALLS`, which needs a session opened in a live window and the window resized by script. The cause and fix were measured headlessly. Other tabs re-wrap less text, but popups (hover docs) benefit too.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

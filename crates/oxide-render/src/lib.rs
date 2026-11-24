@@ -18,4 +18,4 @@ pub use gpu::GpuContext;
 pub use icon::Icon;
 pub use renderer::{FrameStats, Renderer};
 pub use scene::{Backdrop, Color, Group, Quad, Rect, Scene, Sprite};
-pub use text::{GlyphRendering, ShapedLine, SpanStyle, TextStyle, TextSystem};
+pub use text::{GlyphRendering, ShapedLine, SpanStyle, TextBlock, TextStyle, TextSystem};

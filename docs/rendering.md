@@ -137,6 +137,8 @@ Only left-to-right text is supported for now.
 
 **Cost:** shaping is the most expensive step per frame, at roughly 20–25 µs for a typical 60-character code line. **Callers must cache `ShapedLine`s.** The spike caches them per line index; the real editor will key on line content and version. A `ShapedLine` is only valid for the scale it was shaped at, so clear caches on `ScaleFactorChanged`.
 
+**Shape once, wrap many times (D-268).** `prepare_block` shapes a paragraph once into parley's layout, kept in a `TextBlock`; `wrap_block` breaks it into lines at a width and reads them out. Shaping (font matching, fallback, glyph lookup) is most of the cost, so text re-wrapped at a new width, as a window resizes, costs only line breaking. A prepared block wraps exactly as `shape_block` shapes at that width (a test checks rows, clusters and glyphs at several widths).
+
 ### 3.2 Painting a line (`TextSystem::paint_line`)
 
 Glyphs wholly outside the current clip are skipped, allowing a glyph's size of ink on either side of its pen: some draw left of their pen (JetBrains Mono's `::` alternates), and a glyph culled by its pen alone left a missing colon in partial redraws (D-142).
