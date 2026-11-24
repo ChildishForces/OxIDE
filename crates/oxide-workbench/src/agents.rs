@@ -2602,11 +2602,10 @@ impl Agents {
                     tree.set_hidden(w, !empty);
                 }
                 if let Some(p) = tree.get_mut::<Panel>(c.dock) {
-                    p.style.max_size.width = if empty {
-                        LengthPercentageAuto::length(640.0)
-                    } else {
-                        LengthPercentageAuto::auto()
-                    };
+                    // Empty: Air's narrower centred prompt; else the log's
+                    // column (D-271).
+                    p.style.max_size.width =
+                        LengthPercentageAuto::length(if empty { 640.0 } else { LOG_WIDTH });
                 }
                 tree.set_needs_layout();
             }
@@ -3287,6 +3286,10 @@ impl Widget for IconView {
     oxide_ui::impl_as_any!();
 }
 
+/// The log's column at its widest, padding included (900 px of content,
+/// OpenIDEA's); the composer below keeps to it too (D-271).
+const LOG_WIDTH: f32 = 960.0;
+
 /// A chat tab's widgets.
 struct ChatWidgets {
     container: WidgetId,
@@ -3407,7 +3410,7 @@ fn chat_widgets(
     // A column at most 900 px wide, centred (OpenIDEA's).
     let doc_style = Style {
         max_size: oxide_ui::kit::taffy::Size {
-            width: LengthPercentageAuto::length(960.0),
+            width: LengthPercentageAuto::length(LOG_WIDTH),
             height: LengthPercentageAuto::auto(),
         },
         margin: oxide_ui::kit::taffy::Rect {

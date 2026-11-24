@@ -3273,6 +3273,10 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - tests: the matching (starting before containing, none past a space or for a whole name, descriptions cut); the lookup shown while focused, dismissed by Escape and back as the text changes; completion;
   - fmt, clippy, all tests, the three verifiers.
 
+### D-271 · The composer as wide as the log (user)
+- **What (Chris: "have the composer have the same max width as the log"):** the log is a centred column at most 960 px wide, 30 px padding included (D-264), but the composer below it ran the chat's full width. Once a chat has a conversation, the composer's dock is now capped at the same width (`LOG_WIDTH`), with the same padding, so their edges line up. An empty chat keeps its narrower centred prompt (640 px, Air's).
+- **Verified:** a snapshot of a reopened chat with the tool windows hidden: the composer's left edge on the replies', its right on your message's; all tests, fmt, clippy. Layout only, so no verifier ran.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
