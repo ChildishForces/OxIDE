@@ -3,7 +3,8 @@
 //! `oxide-lang-rust`; this detects Cargo projects and adds:
 //! - a **Cargo** tool window (packages and targets) on the right;
 //! - **Cargo sync**: `cargo metadata` on a worker thread, automatically on
-//!   start, when a manifest changes and on demand (Sync Cargo Project);
+//!   start, when a manifest changes and on demand (Sync Cargo Project),
+//!   its steps and output in the Build tool window's Sync tab (D-252);
 //! - Cargo's file icons and its `target` folder excluded;
 //! - `cargo run` / `cargo test` for the language's runnables (D-142);
 //! - Clippy on save, as rust-analyzer settings (D-125).
@@ -21,7 +22,9 @@ use oxide_ui::kit::{Action, WidgetId, WidgetTree};
 use oxide_ui::theme;
 use oxide_workbench::language::FileIcon;
 use oxide_workbench::language::ServerConfig;
-use oxide_workbench::profile::{BackgroundTask, Contributions, LanguageProfile, TaskProgress};
+use oxide_workbench::profile::{
+    BackgroundTask, BuildEvent, Contributions, LanguageProfile, OutputKind, TaskProgress,
+};
 use oxide_workbench::settings::{SettingDef, Settings};
 
 /// A bundled icon (our own SVGs: parsing can't fail at run time).
@@ -199,7 +202,12 @@ pub fn parse_metadata(json: &str) -> Result<Vec<Package>, String> {
     Ok(packages)
 }
 
-type SyncResult = (Result<Vec<Package>, String>, f32);
+/// What the sync's worker sends: build events as it goes, then the
+/// packages (or why not).
+enum SyncMsg {
+    Event(BuildEvent),
+    Done(Result<Vec<Package>, String>),
+}
 
 /// Runs `cargo metadata` off the UI thread and fills the Cargo tool window.
 /// The Cargo page in Settings (Languages & Frameworks).
@@ -222,7 +230,9 @@ struct CargoSync {
     sync_on_change: bool,
     root: PathBuf,
     list: Rc<Cell<Option<WidgetId>>>,
-    rx: Option<Receiver<SyncResult>>,
+    rx: Option<Receiver<SyncMsg>>,
+    /// Build events not yet taken by the Build window (D-252).
+    events: Vec<BuildEvent>,
 }
 
 impl CargoSync {
@@ -232,35 +242,103 @@ impl CargoSync {
             root,
             list,
             rx: None,
+            events: Vec::new(),
         }
     }
 
+    /// Sync on a worker, as RustRover's: the toolchain's version, then
+    /// the workspace (D-252). Each step's command, output and time go to
+    /// the Build window.
     fn spawn(&mut self, waker: Waker) {
         let (tx, rx) = channel();
         let root = self.root.clone();
+        let name = root
+            .file_name()
+            .map_or_else(|| "project".into(), |n| n.to_string_lossy().into_owned());
         std::thread::Builder::new()
-            .name("cargo-metadata".into())
+            .name("cargo-sync".into())
             .spawn(move || {
-                let t = Instant::now();
-                let out = std::process::Command::new("cargo")
-                    .args(["metadata", "--format-version", "1", "--no-deps"])
-                    .current_dir(&root)
-                    .output();
-                let result = match out {
-                    Ok(o) if o.status.success() => {
-                        parse_metadata(&String::from_utf8_lossy(&o.stdout))
-                    }
-                    Ok(o) => Err(String::from_utf8_lossy(&o.stderr)
-                        .lines()
-                        .next()
-                        .unwrap_or("cargo metadata failed")
-                        .to_string()),
-                    Err(e) => Err(format!("can't run cargo: {e}")),
+                let send = |e: BuildEvent| {
+                    let _ = tx.send(SyncMsg::Event(e));
+                    waker.wake();
                 };
-                let _ = tx.send((result, t.elapsed().as_secs_f32() * 1000.0));
+                send(BuildEvent::Started {
+                    view: "Sync".into(),
+                    title: format!("Sync {name}"),
+                });
+                // One step: run `cargo args`, its output to the console.
+                let step = |id: u32, title: &str, args: &[&str]| {
+                    send(BuildEvent::Step {
+                        id,
+                        title: title.into(),
+                    });
+                    send(BuildEvent::Output {
+                        text: format!("cargo {}\n", args.join(" ")),
+                        kind: OutputKind::Command,
+                    });
+                    let t = Instant::now();
+                    let out = std::process::Command::new("cargo")
+                        .args(args)
+                        .current_dir(&root)
+                        .output();
+                    let ok = matches!(&out, Ok(o) if o.status.success());
+                    match &out {
+                        Ok(o) => {
+                            let err = String::from_utf8_lossy(&o.stderr);
+                            if !err.is_empty() {
+                                send(BuildEvent::Output {
+                                    text: err.into_owned(),
+                                    kind: OutputKind::Err,
+                                });
+                            }
+                        }
+                        Err(e) => send(BuildEvent::Output {
+                            text: format!("can't run cargo: {e}\n"),
+                            kind: OutputKind::Err,
+                        }),
+                    }
+                    send(BuildEvent::StepDone {
+                        id,
+                        ok,
+                        ms: t.elapsed().as_secs_f32() * 1000.0,
+                    });
+                    out.ok().filter(|_| ok)
+                };
+                let version = step(1, "Getting toolchain version", &["--version"]);
+                if let Some(v) = &version {
+                    send(BuildEvent::Output {
+                        text: String::from_utf8_lossy(&v.stdout).into_owned(),
+                        kind: OutputKind::Out,
+                    });
+                }
+                let metadata = step(
+                    2,
+                    "Updating workspace info",
+                    &["metadata", "--format-version", "1", "--no-deps"],
+                );
+                let result = match metadata {
+                    Some(o) => parse_metadata(&String::from_utf8_lossy(&o.stdout)),
+                    None if version.is_none() => Err("can't run cargo".into()),
+                    None => Err("cargo metadata failed".into()),
+                };
+                if let Ok(packages) = &result {
+                    let n = packages.len();
+                    send(BuildEvent::Output {
+                        text: format!(
+                            "{n} package{} in the workspace\n",
+                            if n == 1 { "" } else { "s" }
+                        ),
+                        kind: OutputKind::Out,
+                    });
+                }
+                send(BuildEvent::Finished {
+                    ok: result.is_ok(),
+                    message: result.as_ref().err().cloned(),
+                });
+                let _ = tx.send(SyncMsg::Done(result));
                 waker.wake();
             })
-            .expect("spawn cargo-metadata");
+            .expect("spawn cargo-sync");
         self.rx = Some(rx);
     }
 }
@@ -270,9 +348,21 @@ impl BackgroundTask for CargoSync {
         self.spawn(waker);
     }
 
+    /// The sync's events into `events`; its packages, once done, into the
+    /// Cargo window. Nothing for the status bar: the sync reports in the
+    /// Build window (D-252).
     fn poll(&mut self, tree: &mut WidgetTree) -> Option<String> {
-        let (result, ms) = self.rx.as_ref()?.try_recv().ok()?;
-        self.rx = None;
+        let mut result = None;
+        while let Some(msg) = self.rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            match msg {
+                SyncMsg::Event(e) => self.events.push(e),
+                SyncMsg::Done(r) => {
+                    result = Some(r);
+                    self.rx = None;
+                }
+            }
+        }
+        let result = result?;
         let list = self.list.get()?;
         for c in tree.children(list).to_vec() {
             tree.remove(c);
@@ -290,20 +380,20 @@ impl BackgroundTask for CargoSync {
                         );
                     }
                 }
-                let n = packages.len();
-                Some(format!(
-                    "Cargo: {n} package{} synced ({ms:.0} ms)",
-                    if n == 1 { "" } else { "s" }
-                ))
+                None
             }
             Err(e) => {
                 tree.add_child(
                     list,
                     Label::new(format!("Cargo sync failed: {e}")).color(theme::TEXT_MUTED),
                 );
-                Some("Cargo sync failed".into())
+                None
             }
         }
+    }
+
+    fn build_events(&mut self) -> Vec<BuildEvent> {
+        std::mem::take(&mut self.events)
     }
 
     fn progress(&self) -> Option<TaskProgress> {

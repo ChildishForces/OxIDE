@@ -152,6 +152,33 @@ pub struct TaskProgress {
     pub fraction: Option<f32>,
 }
 
+/// What a sync or build tells the Build tool window (D-252), IntelliJ's
+/// build events: a run starts (replacing the last one of its view), its
+/// steps start and finish, its tools' output, and how it ended.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BuildEvent {
+    /// A run of `view` (its tab: "Sync", "Build Output") titled `title`
+    /// (e.g. the project's name) starts.
+    Started { view: String, title: String },
+    /// Step `id` starts ("Updating workspace info").
+    Step { id: u32, title: String },
+    /// Step `id` ended, how, and how long it took.
+    StepDone { id: u32, ok: bool, ms: f32 },
+    /// A tool's output (standard error if `err`), or a command line.
+    Output { text: String, kind: OutputKind },
+    /// The run ended: how, and a line about it if it failed.
+    Finished { ok: bool, message: Option<String> },
+}
+
+/// What a line of build output is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutputKind {
+    Out,
+    Err,
+    /// The command about to run (shown first, italic and grey).
+    Command,
+}
+
 /// Work a profile runs off the UI thread (e.g. `cargo metadata`).
 pub trait BackgroundTask {
     /// Start, on the first frame. Call `waker.wake()` when results are
@@ -169,6 +196,11 @@ pub trait BackgroundTask {
     /// indicator (D-118).
     fn progress(&self) -> Option<TaskProgress> {
         None
+    }
+    /// What happened since the last call, for the Build tool window
+    /// (D-252), e.g. a sync's steps and output. Polled on the UI thread.
+    fn build_events(&mut self) -> Vec<BuildEvent> {
+        Vec::new()
     }
     /// Settings changed (and once at start, D-160).
     fn settings_changed(&mut self, settings: &crate::settings::Settings) {

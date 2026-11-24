@@ -1119,7 +1119,7 @@ impl Run {
 /// Bring a console's editor up to its document: lines dropped from the
 /// front go, the changed lines and all after are replaced. A view at the
 /// end stays at the end (it follows the output); one scrolled up stays.
-fn show_changes(tree: &mut WidgetTree, editor: WidgetId, doc: &Rc<RefCell<ConsoleDoc>>) {
+pub(crate) fn show_changes(tree: &mut WidgetTree, editor: WidgetId, doc: &Rc<RefCell<ConsoleDoc>>) {
     let Some((dropped, from)) = doc.borrow_mut().take_change() else {
         return;
     };
@@ -1205,7 +1205,7 @@ fn find(tree: &mut WidgetTree, t: &mut RunTab, text: &str, older: bool) {
 }
 
 /// A console's read-only editor over `styles`' document.
-fn console_editor(
+pub(crate) fn console_editor(
     tree: &mut WidgetTree,
     parent: WidgetId,
     styles: Rc<dyn oxide_editor::LineStyles>,

@@ -20,6 +20,7 @@
 mod analysis;
 mod background;
 mod breadcrumbs;
+mod build;
 mod commit;
 mod completion;
 mod console;
@@ -692,6 +693,8 @@ pub struct Workbench {
     /// The debugger (ADR 0009, D-167): breakpoints, the session, the Debug
     /// window; languages' adapters.
     debug: debug::Debug,
+    /// The Build tool window (D-252).
+    build: build::Build,
     debug_adapters: Vec<language::DebugAdapter>,
     /// Run configurations (ADR 0010, D-170): the list, the title bar's run
     /// widget and its clicks, and the popups (its dropdown, a ▶'s menu,
@@ -1083,6 +1086,9 @@ impl Workbench {
         tool_windows.push(run.tool_window());
         let debug = debug::Debug::default();
         tool_windows.push(debug.tool_window());
+        // Build (D-252): profiles' syncs and builds, at the bottom.
+        let build = build::Build::default();
+        tool_windows.push(build.tool_window());
         // Commit, after Project on the left, in a repository (D-154).
         let commit = commit::Commit::new();
         let git_log = log::Log::new();
@@ -1397,6 +1403,7 @@ impl Workbench {
             diff_wanted: Vec::new(),
             run_markers: Vec::new(),
             debug,
+            build,
             debug_adapters: Vec::new(),
             run_configs: run_configs::RunConfigs::default(),
             run_widget,
@@ -5749,11 +5756,22 @@ impl Workbench {
             self.start_index();
         }
         if self.waker.is_some() {
+            let mut failed = false;
             for (t, status) in &mut self.tasks {
                 if let Some(s) = t.poll(tree) {
                     *status = Some(s);
                 }
+                // Syncs and builds in the Build window (D-252); one that
+                // fails shows it, as IntelliJ does.
+                let events = t.build_events();
+                if !events.is_empty() {
+                    failed |= self.build.apply(tree, events);
+                }
             }
+            if failed {
+                self.show_tool_window(tree, &build::action(), false);
+            }
+            self.build.sync(tree);
         }
     }
 
