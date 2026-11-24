@@ -111,6 +111,10 @@ pub struct ToolCall {
     /// Files it touches, with a line (1-based) if it says.
     pub locations: Vec<(PathBuf, Option<u32>)>,
     pub raw_input: Option<Value>,
+    /// A command's output and exit code, from the terminal extension's
+    /// `_meta` (`terminal_output`, `terminal_exit`; D-265).
+    pub output: Option<String>,
+    pub exit_code: Option<i64>,
 }
 
 /// What changed in a tool call (`tool_call_update`): only what's given.
@@ -123,6 +127,8 @@ pub struct ToolCallPatch {
     pub content: Option<Vec<ToolContent>>,
     pub locations: Option<Vec<(PathBuf, Option<u32>)>>,
     pub raw_input: Option<Value>,
+    pub output: Option<String>,
+    pub exit_code: Option<i64>,
 }
 
 impl ToolCall {
@@ -142,6 +148,12 @@ impl ToolCall {
         }
         if let Some(l) = &p.locations {
             self.locations = l.clone();
+        }
+        if p.output.is_some() {
+            self.output = p.output.clone();
+        }
+        if p.exit_code.is_some() {
+            self.exit_code = p.exit_code;
         }
         if p.raw_input.is_some() {
             self.raw_input = p.raw_input.clone();
@@ -206,6 +218,8 @@ pub enum AcpEvent {
         embedded_context: bool,
         /// Sessions can be deleted (`sessionCapabilities.delete`).
         delete_session: bool,
+        /// Sessions can be forked (`sessionCapabilities.fork`; D-265).
+        fork_session: bool,
         auth_methods: Vec<AuthMethod>,
     },
     /// `session/new` or `session/load` answered.
@@ -329,6 +343,10 @@ fn patch(v: &Value) -> ToolCallPatch {
         content: v.get("content").filter(|c| !c.is_null()).map(tool_content),
         locations: v.get("locations").filter(|c| !c.is_null()).map(locations),
         raw_input: v.get("rawInput").filter(|c| !c.is_null()).cloned(),
+        output: v["_meta"]["terminal_output"]["data"]
+            .as_str()
+            .map(str::to_string),
+        exit_code: v["_meta"]["terminal_exit"]["exit_code"].as_i64(),
     }
 }
 
@@ -402,6 +420,8 @@ pub fn session_update(u: &Value) -> SessionUpdate {
                 content: p.content.unwrap_or_default(),
                 locations: p.locations.unwrap_or_default(),
                 raw_input: p.raw_input,
+                output: p.output,
+                exit_code: p.exit_code,
             })
         }
         "tool_call_update" => SessionUpdate::ToolCallUpdate(patch(u)),
@@ -542,6 +562,7 @@ fn handle(msg: &Value, shared: &Shared) -> Option<AcpEvent> {
                             .unwrap_or(false),
                     delete_session: r["agentCapabilities"]["sessionCapabilities"]["delete"]
                         .is_object(),
+                    fork_session: r["agentCapabilities"]["sessionCapabilities"]["fork"].is_object(),
                     auth_methods: r["authMethods"].as_array().map_or_else(Vec::new, |a| {
                         a.iter()
                             .filter_map(|m| {
@@ -708,6 +729,9 @@ impl AcpClient {
                 "clientCapabilities": {
                     "fs": { "readTextFile": true, "writeTextFile": true },
                     "terminal": false,
+                    // Commands' output and exit codes in tool calls' `_meta`
+                    // (the terminal extension Zed's agents use; D-265).
+                    "_meta": { "terminal_output": true },
                 },
                 "clientInfo": { "name": client_name, "version": client_version },
             },
@@ -737,6 +761,16 @@ impl AcpClient {
             Pending::Session,
             "session/new",
             json!({ "cwd": cwd.to_string_lossy(), "mcpServers": [] }),
+        )
+    }
+
+    /// A copy of a session as a new one (`session/fork`, D-265): answered
+    /// as [`AcpEvent::Session`] with the copy's id.
+    pub fn fork_session(&self, session_id: &str, cwd: &Path) -> RequestId {
+        self.request(
+            Pending::Session,
+            "session/fork",
+            json!({ "sessionId": session_id, "cwd": cwd.to_string_lossy(), "mcpServers": [] }),
         )
     }
 

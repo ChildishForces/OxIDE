@@ -32,6 +32,9 @@ pub struct ScrollView {
     /// chat); scrolled up, it stays put.
     follows_end: bool,
     at_end: bool,
+    /// Keep this far from the end through the next layout (D-265: older
+    /// history put above what's shown, which stays where it was).
+    keep_from_end: Option<f32>,
 }
 
 impl Default for ScrollView {
@@ -52,6 +55,7 @@ impl ScrollView {
             bars: Scrollbars::default(),
             follows_end: false,
             at_end: true,
+            keep_from_end: None,
             style: Style {
                 // Column: the document's height is the main axis, where it
                 // keeps its natural size (a row would stretch it to fit).
@@ -94,6 +98,27 @@ impl ScrollView {
     pub fn follows_end(mut self) -> Self {
         self.follows_end = true;
         self
+    }
+
+    /// Whether it's scrolled to its end (or has nothing to scroll).
+    pub fn is_at_end(&self) -> bool {
+        self.at_end || self.max_offset().1 <= 0.0
+    }
+
+    /// Go to the end and keep to it again (Jump to Latest; through
+    /// `tree.get_mut`, then lay out).
+    pub fn jump_to_end(&mut self) {
+        self.at_end = true;
+        self.keep_from_end = None;
+    }
+
+    /// Keep what's shown where it is while content is added above it: the
+    /// next layout keeps the same distance from the end (through
+    /// `tree.get_mut`).
+    pub fn keep_position_from_end(&mut self) {
+        if !self.at_end {
+            self.keep_from_end = Some(self.content.1 - self.offset.1);
+        }
     }
 
     /// Without one or other scrollbar (`ScrollView::new().bars(x, y)`).
@@ -183,7 +208,9 @@ impl Widget for ScrollView {
         self.bounds.h = size.1;
         let (mx, my) = self.max_offset();
         let s = self.scale.max(1.0);
-        let y = if self.follows_end && self.at_end {
+        let y = if let Some(d) = self.keep_from_end.take() {
+            (content.1 - d).clamp(0.0, my)
+        } else if self.follows_end && self.at_end {
             my
         } else {
             self.offset.1.min(my)
@@ -461,6 +488,25 @@ mod tests {
         assert_eq!(grow(&mut tree, 1), 80.0, "scrolled up: stays");
         assert!(tree.scroll((100.0, 100.0), 0.0, 1000.0, true));
         assert_eq!(grow(&mut tree, 1), 220.0, "back at the end: follows");
+        // Scrolled up, older rows put above keep what's shown in place
+        // (D-265); Jump to Latest goes back to the end.
+        assert!(tree.scroll((100.0, 100.0), 0.0, -100.0, true));
+        let v = tree.get_mut_quiet::<ScrollView>(scroll).unwrap();
+        assert!(!v.is_at_end());
+        let before = v.offset().1;
+        v.keep_position_from_end();
+        for _ in 0..2 {
+            let w = tree.add(boxed(40.0));
+            tree.insert_at(doc, 0, w);
+        }
+        assert_eq!(grow(&mut tree, 0), before + 80.0, "kept in place");
+        tree.get_mut::<ScrollView>(scroll).unwrap().jump_to_end();
+        assert_eq!(grow(&mut tree, 0), 300.0, "at the end");
+        assert!(
+            tree.get_mut_quiet::<ScrollView>(scroll)
+                .unwrap()
+                .is_at_end()
+        );
     }
 
     #[test]

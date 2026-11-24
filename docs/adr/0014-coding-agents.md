@@ -37,6 +37,7 @@ Chris asked for an AI agent experience: a panel (right side) to configure agents
 - **More agents:** Codex (`@zed-industries/codex-acp`), Gemini CLI (`--acp`) and OpenCode (`opencode acp`) as contributions, off by default, and a custom agent (any ACP command) from Settings ▸ Tools ▸ AI Agents, which turns each on or off. Only Claude Code was tried live.
 - **The chat:** a prompt queue, attachments (files and selections, sent as ACP resources), the context used, slash commands, the session's changes with Review and Undo All, and Rename/Delete for sessions (Delete also asks the agent to delete it, when it can).
 - **The log, as OpenIDEA's (D-264):** steps fold into summary lines and finished turns into one line between your message and the answer; shimmering text while working; references and artifacts; context, 5-hour and weekly limit meters (the Claude adapter passes the CLI's `rate_limit_event` in `usage_update._meta`, read by `oxide-agent-claude`), time worked; a Changes sidebar.
+- **Message actions and more (D-265):** Copy, Quote Reply, Edit, Run Again, Fork (`session/fork`, whole sessions: the adapter's cursors for forking at a message come only over ACP v2); commands' output and exit codes through the terminal extension (`clientCapabilities._meta.terminal_output`); `/context` and `/compact` from the context meter.
 - **Edits reported in part:** Claude Code's Edit tool reports only the strings it swapped, not the whole file. Undo and Review handle both (`agents::revert`).
 
 ## Risks and open questions

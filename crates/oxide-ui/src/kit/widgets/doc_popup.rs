@@ -1177,6 +1177,12 @@ impl Widget for DocPopup {
                 }
                 true
             }
+            // In place (a chat message), a right-click is its holder's
+            // (its menu; D-265).
+            Event::MouseDown {
+                button: winit::event::MouseButton::Right,
+                ..
+            } if self.embedded => false,
             Event::MouseDown { pos, .. } => {
                 if cx.modifiers().super_key()
                     && let Some(w) = self.word_at(*pos)

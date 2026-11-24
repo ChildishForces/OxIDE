@@ -339,7 +339,10 @@ pub(super) struct Meter {
     label: String,
     fraction: Option<f32>,
     value: String,
+    /// What it measures, in full: its tooltip (D-265) and its name.
     what: String,
+    /// A click on it (the context meter's menu).
+    on_click: Option<Box<dyn FnMut()>>,
 }
 
 const BAR_W: f32 = 36.0;
@@ -353,7 +356,13 @@ impl Meter {
             fraction,
             value: value.into(),
             what: what.into(),
+            on_click: None,
         }
+    }
+
+    pub fn on_click(mut self, f: impl FnMut() + 'static) -> Self {
+        self.on_click = Some(Box::new(f));
+        self
     }
 
     fn parts(&self) -> Vec<&str> {
@@ -414,6 +423,36 @@ impl Widget for Meter {
         text(cx, &self.value.clone(), &mut x);
     }
 
+    fn tooltip(&self, _pos: (f32, f32)) -> Option<String> {
+        Some(self.what.clone())
+    }
+
+    fn event(&mut self, cx: &mut oxide_ui::kit::EventCx, event: &oxide_ui::kit::Event) -> bool {
+        let Some(f) = &mut self.on_click else {
+            return false;
+        };
+        match event {
+            oxide_ui::kit::Event::MouseDown { .. } => {
+                f();
+                true
+            }
+            oxide_ui::kit::Event::MouseUp { .. } => true,
+            oxide_ui::kit::Event::MouseEntered | oxide_ui::kit::Event::MouseMoved { .. } => {
+                if let Some(w) = cx.window() {
+                    w.set_cursor(winit::window::CursorIcon::Pointer);
+                }
+                false
+            }
+            oxide_ui::kit::Event::MouseExited => {
+                if let Some(w) = cx.window() {
+                    w.set_cursor(winit::window::CursorIcon::Default);
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
     fn accessibility(&mut self, cx: &mut AccessCx) {
         cx.node.set_role(accesskit::Role::Meter);
         cx.node.set_label(self.what.clone());
@@ -440,7 +479,19 @@ pub(super) fn tokens(n: u64) -> String {
     }
 }
 
-/// The meters to show: (label, fraction, value, what it measures).
+/// How long until `at` (seconds since the epoch), as OpenIDEA counts down:
+/// "45m", "2h 51m", "5d 3h".
+pub(super) fn until(at: u64) -> String {
+    let left = at.saturating_sub(now());
+    let (d, h, m) = (left / 86_400, left % 86_400 / 3600, left % 3600 / 60);
+    match (d, h) {
+        (0, 0) => format!("{}m", m.max(1)),
+        (0, _) => format!("{h}h {m}m"),
+        _ => format!("{d}d {h}h"),
+    }
+}
+
+/// The meters to show: (label, fraction, value, its tooltip).
 pub(super) fn meters(
     usage: Option<(u64, u64)>,
     limits: Option<&Vec<Limit>>,
@@ -454,7 +505,11 @@ pub(super) fn meters(
             format!("{}/{}", tokens(used), tokens(size)),
             Some(used as f32 / size as f32),
             format!("{pct}%"),
-            "Context window".to_string(),
+            format!(
+                "Context window: {} of {} tokens used. Click for its usage or to compact.",
+                tokens(used),
+                tokens(size)
+            ),
         ));
     }
     for l in limits.into_iter().flatten() {
@@ -462,7 +517,15 @@ pub(super) fn meters(
             l.short.clone(),
             Some(l.used / 100.0),
             format!("{}%", l.used.round() as u32),
-            l.name.clone(),
+            match l.resets {
+                Some(at) => format!(
+                    "{}: {}% used, resets in {}",
+                    l.name,
+                    l.used.round() as u32,
+                    until(at)
+                ),
+                None => format!("{}: {}% used", l.name, l.used.round() as u32),
+            },
         ));
     }
     if let Some((amount, currency)) = cost {
@@ -471,7 +534,7 @@ pub(super) fn meters(
             String::new(),
             None,
             format!("{sign}{amount:.2}"),
-            "Cost".to_string(),
+            "What this session has cost".to_string(),
         ));
     }
     if work_ms >= 1000 {
@@ -545,7 +608,12 @@ pub(super) fn sync_pills(
 
 /// The menu's rows for the references or the artifacts: sections ("Issues",
 /// "Websites", "Files"…) and their items.
-pub(super) fn asset_items(assets: &[Asset], refs: bool, root: &Path) -> Vec<AssetItem> {
+pub(super) fn asset_items(
+    assets: &[Asset],
+    refs: bool,
+    root: &Path,
+    titles: &std::collections::HashMap<String, Option<(String, String)>>,
+) -> Vec<AssetItem> {
     let mut out: Vec<AssetItem> = assets
         .iter()
         .filter(|a| a.is_reference() == refs)
@@ -558,7 +626,14 @@ pub(super) fn asset_items(assets: &[Asset], refs: bool, root: &Path) -> Vec<Asse
                     _ => "Pull Requests",
                 }
                 .to_string(),
-                label: format!("{kind} {label}"),
+                // With its title and state once `gh` told them (D-265).
+                label: match titles.get(url).cloned().flatten() {
+                    Some((title, state)) if state.is_empty() => {
+                        format!("{kind} {label} · {title}")
+                    }
+                    Some((title, state)) => format!("{kind} {label} · {title} ({state})"),
+                    None => format!("{kind} {label}"),
+                },
                 target: AssetTarget::Url(url.clone()),
             },
             Asset::Website { label, url } => AssetItem {
@@ -580,6 +655,25 @@ pub(super) fn asset_items(assets: &[Asset], refs: bool, root: &Path) -> Vec<Asse
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A limit's tooltip counts down to its reset.
+    #[test]
+    fn limits_tell_when_they_reset() {
+        let in_3h = now() + 3 * 3600 + 150;
+        let m = meters(
+            None,
+            Some(&vec![Limit {
+                short: "5h".into(),
+                name: "5-hour limit".into(),
+                used: 19.0,
+                resets: Some(in_3h),
+            }]),
+            None,
+            0,
+        );
+        assert_eq!(m[0].3, "5-hour limit: 19% used, resets in 3h 2m");
+        assert_eq!(until(now() + 5 * 86_400 + 3 * 3600 + 30), "5d 3h");
+    }
 
     #[test]
     fn tokens_read_as_openidea_shows_them() {

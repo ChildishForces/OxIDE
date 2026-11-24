@@ -13,6 +13,7 @@
 
 pub mod cli;
 pub mod diff;
+pub mod forge;
 pub mod graph;
 
 use std::path::{Path, PathBuf};

@@ -356,6 +356,9 @@ enum CtxAct {
     /// A changed file's diff, or its rollback (confirmed first).
     AgentFileDiff(usize, PathBuf),
     AgentRollback(usize, Option<PathBuf>, usize),
+    /// A message's action in a chat (D-265); a prompt sent in one.
+    AgentMessage(usize, usize, agents::MessageAct),
+    AgentSend(usize, String),
 }
 
 /// A name being asked for (D-244): a new file or folder in a folder, or
@@ -2720,6 +2723,8 @@ impl Workbench {
                 }
             }
             CtxAct::AgentInsert(chat, t) => self.agents.insert_text(tree, chat, &t),
+            CtxAct::AgentMessage(chat, entry, act) => self.agents.message_action(chat, entry, act),
+            CtxAct::AgentSend(chat, t) => self.agents.send_text(chat, &t),
             CtxAct::AgentFileDiff(chat, p) => self.agents.review_file(chat, p),
             CtxAct::AgentRollback(chat, path, files) => {
                 let what = match &path {
@@ -5235,6 +5240,54 @@ impl Workbench {
                     MenuRow::new("Rollback…", 2).into(),
                 ];
                 self.show_ctx_menu(tree, entries, acts, *at);
+            }
+            agents::Effect::MessageMenu {
+                chat,
+                entry,
+                user,
+                can_fork,
+                at,
+            } => {
+                use agents::MessageAct as M;
+                use oxide_ui::kit::widgets::{MenuEntry, MenuRow};
+                let mut rows: Vec<(&str, M)> = vec![("Copy", M::Copy)];
+                if *user {
+                    rows.push(("Edit", M::Edit));
+                    rows.push(("Run Again", M::RunAgain));
+                } else {
+                    rows.push(("Quote Reply", M::Quote));
+                }
+                if *can_fork {
+                    rows.push(("Fork Session", M::Fork));
+                }
+                let acts: Vec<CtxAct> = rows
+                    .iter()
+                    .map(|(_, a)| CtxAct::AgentMessage(*chat, *entry, *a))
+                    .collect();
+                let entries: Vec<MenuEntry> = rows
+                    .iter()
+                    .enumerate()
+                    .map(|(k, (t, _))| MenuRow::new(*t, k).into())
+                    .collect();
+                self.show_ctx_menu(tree, entries, acts, *at);
+            }
+            agents::Effect::ContextMenu { chat, at } => {
+                use oxide_ui::kit::widgets::{MenuEntry, MenuRow};
+                let acts = vec![
+                    CtxAct::AgentSend(*chat, "/context".into()),
+                    CtxAct::AgentSend(*chat, "/compact".into()),
+                ];
+                let entries: Vec<MenuEntry> = vec![
+                    MenuRow::new("Show Context Usage", 0).into(),
+                    MenuRow::new("Compact Session", 1).into(),
+                ];
+                self.show_ctx_menu(tree, entries, acts, *at);
+            }
+            agents::Effect::CopyText(t) => {
+                #[cfg(not(test))]
+                oxide_ui::clipboard::set(t);
+                #[cfg(test)]
+                let _ = t;
             }
             agents::Effect::ConfirmRollback { chat, path, files } => {
                 self.run_ctx_act(tree, CtxAct::AgentRollback(*chat, path.clone(), *files));

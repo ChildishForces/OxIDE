@@ -40,6 +40,7 @@ use crate::{Anchor, ToolWindow};
 
 mod log;
 mod panes;
+pub use log::MessageAct;
 use log::{Entry, Log};
 use oxide_ui::kit::widgets::split;
 
@@ -378,6 +379,19 @@ pub enum Effect {
     },
     /// Close a chat's tab (its session deleted).
     CloseTab(WidgetId),
+    /// A message's menu in a chat's log (D-265): its entry, whether it's
+    /// yours, whether the agent forks sessions, where.
+    MessageMenu {
+        chat: usize,
+        entry: usize,
+        user: bool,
+        can_fork: bool,
+        at: (f32, f32),
+    },
+    /// The context meter's menu (Show Context Usage, Compact Session).
+    ContextMenu { chat: usize, at: (f32, f32) },
+    /// Text for the clipboard (a message copied).
+    CopyText(String),
     /// A session's menu in the Agents window (D-261): its id and title.
     SessionMenu {
         id: String,
@@ -481,6 +495,17 @@ enum ChatClick {
     UndoFile(PathBuf),
     /// One file's edits shown as a diff.
     ReviewPath(PathBuf),
+    /// Earlier rows of a long log (D-265).
+    ShowEarlier,
+    /// A message's action (its entry), or its menu asked for, where.
+    Message(usize, MessageAct),
+    MessageMenu(usize, (f32, f32)),
+    /// The context meter clicked.
+    ContextMenu,
+    /// Jump to Latest: the log to its end, following again.
+    JumpToLatest,
+    /// Text sent as a prompt (a menu's `/compact`), queued if need be.
+    SendText(String),
 }
 
 /// An open session.
@@ -516,6 +541,9 @@ struct Chat {
     /// The references and artifacts pills, what they list, and the log's
     /// version they were found in.
     pills: WidgetId,
+    /// The row holding the pills and Jump to Latest (D-265).
+    pill_row: WidgetId,
+    jump: WidgetId,
     assets: Vec<log::Asset>,
     assets_seen: u64,
     /// The Changes sidebar; hidden by you; showing the last turn only;
@@ -573,6 +601,7 @@ struct Runtime {
     load_session: bool,
     embedded_context: bool,
     delete_session: bool,
+    fork_session: bool,
     /// Why it stopped, once it has.
     ended: Option<String>,
 }
@@ -610,10 +639,20 @@ pub struct Agents {
     branch: Option<String>,
     /// Each agent's account limits, as it last reported them (D-264).
     limits: Vec<Option<Vec<Limit>>>,
+    /// References' titles and states from the code host (D-265), by URL
+    /// (`None`: asked, or none to be had), and where answers come in.
+    titles: std::collections::HashMap<String, Option<(String, String)>>,
+    title_answers: Option<std::sync::mpsc::Receiver<TitleAnswer>>,
+    title_sender: Option<std::sync::mpsc::Sender<TitleAnswer>>,
+    /// Wakes the UI thread (from `poll`), for answers from other threads.
+    wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     /// New Session's button in the panel (its icon follows the default
     /// agent's).
     new_button: Rc<RefCell<Option<WidgetId>>>,
 }
+
+/// A reference's URL and its title and state, if the code host gave them.
+type TitleAnswer = (String, Option<(String, String)>);
 
 /// The settings key turning an agent on (`agents.<id>.enabled`).
 pub fn enabled_key(id: &str) -> String {
@@ -703,6 +742,23 @@ impl Agents {
         };
         set_composer(tree, composer, &joined);
         tree.set_focus(Some(composer));
+    }
+
+    /// A message's action, from its menu (D-265).
+    pub fn message_action(&mut self, chat: usize, entry: usize, act: MessageAct) {
+        if let Some(c) = self.chats.get(chat) {
+            c.clicks.borrow_mut().push(ChatClick::Message(entry, act));
+        }
+    }
+
+    /// A prompt sent in a chat, queued if the agent's busy (the context
+    /// meter's `/compact`).
+    pub fn send_text(&mut self, chat: usize, text: &str) {
+        if let Some(c) = self.chats.get(chat) {
+            c.clicks
+                .borrow_mut()
+                .push(ChatClick::SendText(text.to_string()));
+        }
     }
 
     /// One file's edits shown as a diff (the Changes sidebar's menu).
@@ -1073,6 +1129,8 @@ impl Agents {
             shown_meters: Vec::new(),
             cost: None,
             pills: w.pills,
+            pill_row: w.pill_row,
+            jump: w.jump,
             assets: Vec::new(),
             assets_seen: 0,
             pane: w.pane,
@@ -1128,6 +1186,15 @@ impl Agents {
         wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     ) -> Vec<Effect> {
         let mut out = Vec::new();
+        if wake.is_some() {
+            self.wake = wake.clone();
+        }
+        // References' titles that came in.
+        if let Some(rx) = &self.title_answers {
+            for (url, t) in rx.try_iter() {
+                self.titles.insert(url, t);
+            }
+        }
         // Chats whose tab was closed.
         self.chats.retain(|c| tree.contains(c.container));
         // The panel's clicks.
@@ -1190,6 +1257,7 @@ impl Agents {
                                 load_session: false,
                                 embedded_context: false,
                                 delete_session: false,
+                                fork_session: false,
                                 ended: None,
                             },
                             Err(e) => {
@@ -1307,6 +1375,7 @@ impl Agents {
                 load_session,
                 embedded_context,
                 delete_session,
+                fork_session,
                 ..
             } => {
                 if let Some(rt) = self.runtimes[a].as_mut() {
@@ -1314,6 +1383,7 @@ impl Agents {
                     rt.load_session = load_session;
                     rt.embedded_context = embedded_context;
                     rt.delete_session = delete_session;
+                    rt.fork_session = fork_session;
                 }
                 self.panel_dirty = true;
             }
@@ -1344,6 +1414,13 @@ impl Agents {
                     && let Some(id) = &c.session
                 {
                     c.record.id = id.clone();
+                    // A fork has history: remembered at once.
+                    if !c.log.is_empty() {
+                        let rec = c.record.clone();
+                        self.records.push(rec);
+                        self.save();
+                        self.panel_dirty = true;
+                    }
                 }
                 // Prompts typed while it opened go on the next poll.
             }
@@ -1641,6 +1718,61 @@ impl Agents {
         }
     }
 
+    /// A prompt sent now if the session's free, else queued.
+    fn submit(&mut self, i: usize, text: String, att: Vec<Attachment>) {
+        let c = &mut self.chats[i];
+        if c.session.is_some() && c.turn.is_none() && c.queued.is_empty() {
+            self.send_now(i, text, att);
+        } else {
+            c.queued.push((text, att));
+        }
+    }
+
+    /// Earlier rows of chat `i`'s log, what's shown staying in place.
+    fn show_earlier(&mut self, tree: &mut WidgetTree, i: usize) {
+        let c = &mut self.chats[i];
+        if !c.log.has_earlier() {
+            return;
+        }
+        if let Some(v) = tree.get_mut_quiet::<ScrollView>(c.scroll) {
+            v.keep_position_from_end();
+        }
+        c.log.limit += log::PAGE;
+        c.log.dirty = true;
+    }
+
+    /// Fork chat `i`'s session into a new tab (`session/fork`, D-265): its
+    /// log copied, the agent's copy of the session behind it.
+    fn fork(&mut self, tree: &mut WidgetTree, i: usize) -> Vec<Effect> {
+        let a = self.chats[i].agent;
+        let (Some(session), Some(rt)) = (self.chats[i].session.clone(), self.runtimes[a].as_ref())
+        else {
+            return vec![Effect::Notice("The session isn't ready to fork".into())];
+        };
+        if !rt.fork_session {
+            return vec![Effect::Notice(format!(
+                "{} can't fork sessions",
+                self.agents[a].name
+            ))];
+        }
+        let request = rt.client.fork_session(&session, &self.root);
+        let record = Record {
+            id: String::new(),
+            agent: self.agents[a].id.to_string(),
+            title: format!("Fork of {}", self.chats[i].record.title),
+            created: now(),
+            updated: now(),
+        };
+        let k = self.open_chat(tree, a, record, false);
+        let entries = self.chats[i].log.entries.clone();
+        let forked = &mut self.chats[k];
+        forked.log.entries = entries;
+        forked.log.dirty = true;
+        forked.opening = Some(request);
+        // Remembered now: it has a history already.
+        vec![self.show_effect(k)]
+    }
+
     /// Send `text` with its attachments in chat `i` now (the session is
     /// ready and free).
     fn send_now(&mut self, i: usize, text: String, att: Vec<Attachment>) {
@@ -1714,11 +1846,10 @@ impl Agents {
                     set_composer(tree, composer, "");
                     let text = text.trim_end().to_string();
                     let att = std::mem::take(&mut self.chats[i].attachments);
-                    let c = &mut self.chats[i];
-                    if c.session.is_some() && c.turn.is_none() && c.queued.is_empty() {
-                        self.send_now(i, text, att);
-                    } else {
-                        c.queued.push((text, att));
+                    self.submit(i, text, att);
+                    // Sent: back to the end of the log.
+                    if let Some(v) = tree.get_mut::<ScrollView>(self.chats[i].scroll) {
+                        v.jump_to_end();
                     }
                 }
                 ChatClick::Attach => {
@@ -1755,7 +1886,7 @@ impl Agents {
                 }
                 ChatClick::Assets(refs) => {
                     let c = &self.chats[i];
-                    let items = panes::asset_items(&c.assets, refs, &self.root);
+                    let items = panes::asset_items(&c.assets, refs, &self.root, &self.titles);
                     let f = tree.frame(c.pills);
                     out.push(Effect::AssetsMenu {
                         chat: i,
@@ -1824,6 +1955,58 @@ impl Agents {
                             steps: ch.steps,
                         });
                     }
+                }
+                ChatClick::ShowEarlier => self.show_earlier(tree, i),
+                ChatClick::MessageMenu(entry, at) => {
+                    let c = &self.chats[i];
+                    let user = matches!(c.log.entries.get(entry), Some(Entry::User { .. }));
+                    out.push(Effect::MessageMenu {
+                        chat: i,
+                        entry,
+                        user,
+                        can_fork: c.log.can_fork,
+                        at,
+                    });
+                }
+                ChatClick::Message(entry, act) => {
+                    let text = match self.chats[i].log.entries.get(entry) {
+                        Some(Entry::User { text, .. } | Entry::Agent { text }) => text.clone(),
+                        _ => continue,
+                    };
+                    match act {
+                        MessageAct::Copy => out.push(Effect::CopyText(text)),
+                        MessageAct::Quote => {
+                            let quoted: String = text.lines().map(|l| format!("> {l}\n")).collect();
+                            self.insert_text(tree, i, &format!("{quoted}\n"));
+                        }
+                        MessageAct::Edit => {
+                            let composer = self.chats[i].composer;
+                            // Without the attachments' line it was sent with.
+                            let text = text.split("\n\n📎").next().unwrap_or(&text);
+                            set_composer(tree, composer, text);
+                            tree.set_focus(Some(composer));
+                        }
+                        MessageAct::RunAgain => {
+                            let text = text.split("\n\n📎").next().unwrap_or(&text).to_string();
+                            self.submit(i, text, Vec::new());
+                        }
+                        MessageAct::Fork => out.extend(self.fork(tree, i)),
+                    }
+                }
+                ChatClick::SendText(text) => self.submit(i, text, Vec::new()),
+                ChatClick::ContextMenu => {
+                    let f = tree.frame(self.chats[i].meters);
+                    out.push(Effect::ContextMenu {
+                        chat: i,
+                        at: (f.x, f.y - 70.0),
+                    });
+                }
+                ChatClick::JumpToLatest => {
+                    let scroll = self.chats[i].scroll;
+                    if let Some(v) = tree.get_mut::<ScrollView>(scroll) {
+                        v.jump_to_end();
+                    }
+                    tree.set_needs_layout();
                 }
                 ChatClick::Fold(key) => {
                     let log = &mut self.chats[i].log;
@@ -1938,7 +2121,14 @@ impl Agents {
     /// A chat's pickers, button and status kept current.
     fn sync_chat(&mut self, tree: &mut WidgetTree, i: usize) {
         {
+            let can_fork = self.runtimes[self.chats[i].agent]
+                .as_ref()
+                .is_some_and(|r| r.fork_session);
             let c = &mut self.chats[i];
+            if c.log.can_fork != can_fork {
+                c.log.can_fork = can_fork;
+                c.log.dirty = true;
+            }
             let busy = c.turn.is_some();
             c.log.sync(tree, c.doc, &c.clicks, busy, &self.root);
         }
@@ -2189,14 +2379,20 @@ impl Agents {
         let m = panes::meters(c.usage, limits.as_ref(), c.cost.as_ref(), c.log.work_ms());
         let shown: Vec<String> = m
             .iter()
-            .map(|x| format!("{}{}{:?}", x.0, x.2, x.1))
+            .map(|x| format!("{}{}{:?}{}", x.0, x.2, x.1, x.3))
             .collect();
         if shown != c.shown_meters {
             for w in tree.children(c.meters).to_vec() {
                 tree.remove(w);
             }
-            for (label, fraction, value, what) in &m {
-                tree.add_child(c.meters, panes::Meter::new(label, *fraction, value, what));
+            for (k, (label, fraction, value, what)) in m.iter().enumerate() {
+                let mut meter = panes::Meter::new(label, *fraction, value, what);
+                // The context meter: its usage or Compact (D-265).
+                if k == 0 && c.usage.is_some() {
+                    let cl = c.clicks.clone();
+                    meter = meter.on_click(move || cl.borrow_mut().push(ChatClick::ContextMenu));
+                }
+                tree.add_child(c.meters, meter);
             }
             c.shown_meters = shown;
             tree.set_needs_layout();
@@ -2208,7 +2404,63 @@ impl Agents {
                 c.assets = assets;
                 panes::sync_pills(tree, c.pills, &c.assets, &c.clicks);
             }
+            // Titles for new references, ten at a time, off the UI thread.
+            let wanted: Vec<String> = c
+                .assets
+                .iter()
+                .filter_map(|a| match a {
+                    log::Asset::Reference { url, .. } if !self.titles.contains_key(url) => {
+                        Some(url.clone())
+                    }
+                    _ => None,
+                })
+                .take(10)
+                .collect();
+            if !wanted.is_empty() {
+                if self.title_sender.is_none() {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    self.title_sender = Some(tx);
+                    self.title_answers = Some(rx);
+                }
+                for url in &wanted {
+                    self.titles.insert(url.clone(), None);
+                }
+                if let Some(tx) = self.title_sender.clone() {
+                    let wake = self.wake.clone();
+                    std::thread::spawn(move || {
+                        for url in wanted {
+                            let t = oxide_git::forge::item(&url)
+                                .and_then(|item| oxide_git::forge::title(&item));
+                            if tx.send((url, t)).is_err() {
+                                return;
+                            }
+                        }
+                        if let Some(w) = wake {
+                            w();
+                        }
+                    });
+                }
+            }
         }
+        let c = &mut self.chats[i];
+        // Jump to Latest while scrolled away from the end; earlier rows
+        // when scrolled to the top (D-265).
+        let (at_end, top) = tree
+            .get_mut_quiet::<ScrollView>(c.scroll)
+            .map_or((true, false), |v| (v.is_at_end(), v.offset().1 < 60.0));
+        if tree.is_hidden(c.jump) != at_end {
+            tree.set_hidden(c.jump, at_end);
+            tree.set_needs_layout();
+        }
+        let pills_empty = tree.is_hidden(c.pills);
+        if tree.is_hidden(c.pill_row) != (pills_empty && at_end) {
+            tree.set_hidden(c.pill_row, pills_empty && at_end);
+            tree.set_needs_layout();
+        }
+        if top && !at_end && c.log.has_earlier() {
+            self.show_earlier(tree, i);
+        }
+        let c = &mut self.chats[i];
         // The sidebar: shown once there are changes, unless you hid it.
         let files = panes::listed(&c.changes, c.last_turn);
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -2530,6 +2782,8 @@ struct ChatWidgets {
     hints: WidgetId,
     meters: WidgetId,
     pills: WidgetId,
+    pill_row: WidgetId,
+    jump: WidgetId,
     pane: panes::ChangesPane,
     add: WidgetId,
     header: WidgetId,
@@ -2708,8 +2962,23 @@ fn chat_widgets(
     );
     tree.set_hidden(queue_box, true);
     // References and artifacts (D-264).
-    let pills = tree.add_child(dock, Panel::new(row_style(6.0)));
+    // and Jump to Latest at the right while the log is scrolled up (D-265;
+    // not floating over the log: that's blitted as it scrolls).
+    let pill_row = tree.add_child(dock, Panel::new(row_style(6.0)));
+    tree.set_hidden(pill_row, true);
+    let pills = tree.add_child(pill_row, Panel::new(row_style(6.0)));
     tree.set_hidden(pills, true);
+    tree.add_child(pill_row, Panel::new(spacer()));
+    let jc = clicks.clone();
+    let jump = tree.add_child(
+        pill_row,
+        FlatButton::new(
+            Some(oxide_ui::icons::general_scroll_down().clone()),
+            vec![("Jump to Latest".into(), theme::UI_TEXT)],
+            move || jc.borrow_mut().push(ChatClick::JumpToLatest),
+        ),
+    );
+    tree.set_hidden(jump, true);
     let composer_box = tree.add_child(
         dock,
         Panel::new(Style {
@@ -2873,6 +3142,8 @@ fn chat_widgets(
         hints,
         meters,
         pills,
+        pill_row,
+        jump,
         pane,
         add,
         header,
@@ -3500,6 +3771,31 @@ done"#,
             .get_mut_quiet::<EditorView>(agents.chats[0].composer)
             .map(|e| e.buffer.text());
         assert_eq!(typed.as_deref(), Some("/review "));
+        // Edit puts a message back in the prompt; Run Again sends it again
+        // (D-265).
+        let first = agents.chats[0]
+            .log
+            .entries
+            .iter()
+            .position(|e| matches!(e, Entry::User { .. }))
+            .unwrap();
+        agents.message_action(0, first, MessageAct::Edit);
+        agents.poll(&mut tree, Some(wake.clone()));
+        let typed = tree
+            .get_mut_quiet::<EditorView>(agents.chats[0].composer)
+            .map(|e| e.buffer.text());
+        assert_eq!(
+            typed.as_deref(),
+            Some("first"),
+            "without its attachments' line"
+        );
+        set_composer(&mut tree, agents.chats[0].composer, "");
+        agents.message_action(0, first, MessageAct::RunAgain);
+        until(&mut agents, &mut tree, &|a| a.chats[0].turn.is_some());
+        until(&mut agents, &mut tree, &|a| a.chats[0].turn.is_none());
+        let again = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(again.lines().count(), 3, "sent again");
+        assert!(again.lines().nth(2).unwrap().contains("\"first\""));
         // Undo All: an undo of the file's edits.
         agents.chats[0].clicks.borrow_mut().push(ChatClick::UndoAll);
         let out = agents.poll(&mut tree, Some(wake.clone()));

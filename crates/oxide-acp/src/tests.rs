@@ -30,6 +30,7 @@ fn decodes_initialize_and_a_new_session() {
             load_session: true,
             embedded_context: false,
             delete_session: false,
+            fork_session: false,
             auth_methods: Vec::new(),
         })
     );
@@ -97,6 +98,16 @@ fn decodes_session_updates() {
     let mut t = t;
     t.apply(&p);
     assert_eq!(t.status, "completed");
+    // A command's output and exit code (the terminal extension's `_meta`).
+    let SessionUpdate::ToolCallUpdate(done) =
+        u(r#"{"sessionUpdate":"tool_call_update","toolCallId":"c1",
+        "_meta":{"terminal_output":{"terminal_id":"c1","data":"ok\n"},
+                 "terminal_exit":{"terminal_id":"c1","exit_code":2,"signal":null}}}"#)
+    else {
+        panic!("an update");
+    };
+    t.apply(&done);
+    assert_eq!((t.output.as_deref(), t.exit_code), (Some("ok\n"), Some(2)));
     assert_eq!(t.content.len(), 2, "content kept when not sent");
     assert_eq!(
         u(

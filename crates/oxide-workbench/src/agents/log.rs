@@ -97,6 +97,8 @@ pub(super) enum Row {
     Run(usize, usize),
     /// A finished turn's work: its message, and `first..=last` folded.
     Turn(usize, usize, usize),
+    /// How many rows are left out above (a line to show them).
+    Earlier(usize),
 }
 
 /// Entries in `range` as rows: runs of two or more steps folded.
@@ -641,6 +643,8 @@ pub(super) struct FoldLine {
     parts: Vec<Part>,
     right: Option<ShimmerText>,
     status: Option<Icon>,
+    /// An exit code's badge (its text; whether it's success).
+    badge: Option<(ShimmerText, bool)>,
     /// Shimmering since (its parts that shimmer do).
     live: Option<Instant>,
     on_click: Box<dyn FnMut()>,
@@ -655,6 +659,7 @@ impl FoldLine {
             parts: Vec::new(),
             right: None,
             status: None,
+            badge: None,
             live: None,
             on_click: Box::new(f),
             label: String::new(),
@@ -696,6 +701,20 @@ impl FoldLine {
                 oxide_ui::kit::widgets::ui_style(12.0),
             ));
         }
+        self
+    }
+
+    /// A small tinted badge after the parts ("exit 0" green, else red).
+    pub fn badge(mut self, text: &str, ok: bool) -> Self {
+        self.badge = Some((
+            ShimmerText::new(
+                text,
+                if ok { ADDED } else { REMOVED },
+                FG,
+                oxide_ui::kit::widgets::ui_style(11.0),
+            ),
+            ok,
+        ));
         self
     }
 
@@ -767,6 +786,16 @@ impl Widget for FoldLine {
             p.text
                 .paint(cx, (x, mid(h)), if p.shimmers { t } else { None });
             x += w + 8.0;
+        }
+        if let Some((text, ok)) = &mut self.badge {
+            let (w, h) = text.size(cx.text, s);
+            let tint = if *ok { ADDED } else { REMOVED };
+            let pill = Rect::new(x, mid(h + 2.0), w + 8.0, h + 2.0);
+            cx.scene.quad(
+                oxide_render::Quad::fill(pill, Color::rgba(tint.r, tint.g, tint.b, 0.18))
+                    .rounded(3.0),
+            );
+            text.paint(cx, (x + 4.0, mid(h)), None);
         }
         cx.scene.pop_clip();
         if self.live.is_some() && self.parts.iter().any(|p| p.shimmers) {
@@ -922,6 +951,7 @@ fn entry_sig(e: &Entry, h: &mut std::collections::hash_map::DefaultHasher) {
         Entry::Thought { text, done, .. } => (2, text, done.is_some()).hash(h),
         Entry::Tool { call, done, .. } => {
             (3, &call.title, &call.status, &call.kind, done.is_some()).hash(h);
+            (&call.output, call.exit_code).hash(h);
             for c in &call.content {
                 match c {
                     ToolContent::Text(t) => t.hash(h),
@@ -954,12 +984,28 @@ pub(super) struct Log {
     /// Bumped each time the widgets are made to match a changed model
     /// (what's derived from it, the pills, follows).
     pub version: u64,
+    /// How many rows show, from the end (D-265: long histories load in
+    /// steps of [`PAGE`] as you scroll up); 0 before the first sync.
+    pub limit: usize,
+    /// The agent forks sessions (the final reply's Fork).
+    pub can_fork: bool,
+    /// Rows left out above, as of the last sync.
+    hidden: usize,
     shown: Vec<Shown>,
     /// The working line, if shown (its label).
     working: Option<(WidgetId, &'static str)>,
 }
 
+/// Rows shown at first, and added each time earlier ones are asked for
+/// (OpenIDEA's 40).
+pub(super) const PAGE: usize = 40;
+
 impl Log {
+    /// Whether rows are left out above (earlier history to load).
+    pub fn has_earlier(&self) -> bool {
+        self.limit > 0 && self.hidden > 0
+    }
+
     pub fn push(&mut self, e: Entry) {
         // Thinking ends when anything else comes.
         if let Some(Entry::Thought { done, .. }) = self.entries.last_mut()
@@ -1036,9 +1082,32 @@ impl Log {
     }
 
     /// The rows to show, each with what it's built from.
-    fn specs(&self, busy: bool, root: &Path) -> Vec<Spec> {
+    fn specs(&mut self, busy: bool, root: &Path) -> Vec<Spec> {
+        if self.limit == 0 {
+            self.limit = PAGE;
+        }
+        let mut rows = rows(&self.entries, busy);
+        // Long histories: the last `limit` rows, a line for the rest.
+        self.hidden = rows.len().saturating_sub(self.limit);
+        rows.drain(..self.hidden);
+        let earlier = self.hidden;
+        let mut specs = self.row_specs(rows, busy, root);
+        if earlier > 0 {
+            specs.insert(
+                0,
+                Spec {
+                    key: "earlier".into(),
+                    sig: hash(&earlier),
+                    text: 0,
+                    row: Row::Earlier(earlier),
+                },
+            );
+        }
+        specs
+    }
+
+    fn row_specs(&self, rows: Vec<Row>, busy: bool, root: &Path) -> Vec<Spec> {
         let e = &self.entries;
-        let rows = rows(e, busy);
         // The final replies of finished turns, signed.
         let mut footers: Vec<(usize, String)> = Vec::new();
         let users: Vec<usize> = (0..e.len())
@@ -1069,6 +1138,7 @@ impl Log {
                         entry_sig(&e[*i], &mut h);
                         if let Entry::Agent { text: t, .. } = &e[*i] {
                             text = hash(t);
+                            (self.latest_reply() == Some(*i), self.can_fork).hash(&mut h);
                             footers
                                 .iter()
                                 .find(|f| f.0 == *i)
@@ -1093,6 +1163,10 @@ impl Log {
                         }
                         current(&e[*a..=*b], root).hash(&mut h);
                         key
+                    }
+                    Row::Earlier(n) => {
+                        n.hash(&mut h);
+                        "earlier".to_string()
                     }
                     Row::Turn(u, a, b) => {
                         let key = format!("turn:{u}");
@@ -1228,6 +1302,26 @@ impl Log {
             move || c.borrow_mut().push(ChatClick::Fold(key.clone()))
         };
         match *row {
+            Row::Earlier(n) => {
+                let c = clicks.clone();
+                let holder = tree.add_child(parent, Panel::new(row_style(0.0)));
+                tree.add_child(
+                    holder,
+                    FlatButton::new(
+                        Some(oxide_ui::icons::chevron_right().clone()),
+                        vec![(
+                            if n == 1 {
+                                "Show 1 earlier row".into()
+                            } else {
+                                format!("Show {n} earlier rows")
+                            },
+                            MUTED,
+                        )],
+                        move || c.borrow_mut().push(ChatClick::ShowEarlier),
+                    ),
+                );
+                holder
+            }
             Row::Entry(i) => self.build_entry(tree, parent, i, clicks, busy, root),
             Row::Run(a, b) => {
                 let key = format!("run:{a}");
@@ -1301,14 +1395,52 @@ impl Log {
         let k = key.clone();
         let toggle = move || c.borrow_mut().push(ChatClick::Fold(k.clone()));
         match &self.entries[i] {
-            Entry::User { text, .. } => user_bubble(tree, parent, text),
+            Entry::User { text, .. } => {
+                let row = user_bubble(tree, parent, text);
+                with_menu(tree, row, clicks, i)
+            }
             Entry::Agent { text, .. } => {
                 let column = tree.add_child(parent, Panel::new(column_style(4.0)));
                 tree.add_child(column, DocPopup::embedded(text, None));
-                if let Some(footer) = self.footer(i) {
-                    tree.add_child(column, Label::new(footer).color(SUBTLE).size(12.0));
+                let footer = self.footer(i);
+                // The latest answer keeps its actions in sight (OpenIDEA's
+                // final reply); any message has them on right-click.
+                if footer.is_some() || self.latest_reply() == Some(i) {
+                    let row = tree.add_child(column, Panel::new(row_style(2.0)));
+                    if let Some(f) = footer {
+                        tree.add_child(
+                            row,
+                            Label::new(f).color(SUBTLE).size(12.0).with_style(Style {
+                                margin: oxide_ui::kit::taffy::Rect {
+                                    left: LengthPercentageAuto::length(0.0),
+                                    right: LengthPercentageAuto::length(6.0),
+                                    top: LengthPercentageAuto::length(0.0),
+                                    bottom: LengthPercentageAuto::length(0.0),
+                                },
+                                ..Default::default()
+                            }),
+                        );
+                    }
+                    if self.latest_reply() == Some(i) {
+                        let mut acts = vec![
+                            ("Copy", MessageAct::Copy),
+                            ("Quote Reply", MessageAct::Quote),
+                        ];
+                        if self.can_fork {
+                            acts.push(("Fork", MessageAct::Fork));
+                        }
+                        for (title, act) in acts {
+                            let c = clicks.clone();
+                            tree.add_child(
+                                row,
+                                FlatButton::new(None, vec![(title.into(), SUBTLE)], move || {
+                                    c.borrow_mut().push(ChatClick::Message(i, act))
+                                }),
+                            );
+                        }
+                    }
                 }
-                column
+                with_menu(tree, column, clicks, i)
             }
             Entry::Thought { text, at, done } => {
                 let live = done.is_none() && busy;
@@ -1333,6 +1465,10 @@ impl Log {
                         body,
                         DocPopup::embedded(&format!("*{}*", text.trim()), None),
                     );
+                } else if live {
+                    // Streaming: its last lines, fading upwards.
+                    let body = ruled_body(tree, column);
+                    tree.add_child(body, ThoughtTail::new(text));
                 }
                 column
             }
@@ -1346,10 +1482,12 @@ impl Log {
                         removed += r;
                     }
                 }
-                let has_body = call
-                    .content
-                    .iter()
-                    .any(|c| !matches!(c, ToolContent::Text(t) if t.trim().is_empty()));
+                let has_body = call.output.as_ref().is_some_and(|o| !o.trim().is_empty())
+                    || call.content.iter().any(|c| match c {
+                        ToolContent::Text(t) => !t.trim().is_empty(),
+                        ToolContent::Diff { .. } => true,
+                        ToolContent::Terminal(_) => false,
+                    });
                 let took = done
                     .map(|d| d.saturating_sub(*at))
                     .filter(|&ms| ms >= 1000)
@@ -1364,6 +1502,10 @@ impl Log {
                         REMOVED,
                         false,
                     );
+                }
+                // A command's exit code (OpenIDEA's badge).
+                if let Some(code) = call.exit_code {
+                    line = line.badge(&format!("exit {code}"), code == 0);
                 }
                 let column = tree.add_child(parent, Panel::new(column_style(2.0)));
                 tree.add_child(
@@ -1392,6 +1534,16 @@ impl Log {
         }
     }
 
+    /// The last non-empty reply, if it's the log's answer so far (no
+    /// message of yours after it).
+    fn latest_reply(&self) -> Option<usize> {
+        let e = &self.entries;
+        let i = (0..e.len())
+            .rev()
+            .find(|&i| matches!(&e[i], Entry::Agent { text, .. } if !text.trim().is_empty()))?;
+        (!e[i..].iter().any(|x| matches!(x, Entry::User { .. }))).then_some(i)
+    }
+
     /// The footer of a finished turn's final reply: "14:05 · 1m 12s".
     fn footer(&self, reply: usize) -> Option<String> {
         let e = &self.entries;
@@ -1411,6 +1563,136 @@ impl Log {
             _ => None,
         }
     }
+}
+
+/// What a message's actions do (D-265).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MessageAct {
+    /// Its Markdown to the clipboard.
+    Copy,
+    /// Quoted into the prompt.
+    Quote,
+    /// Into the prompt to change and send again (yours).
+    Edit,
+    /// Sent again as it is (yours).
+    RunAgain,
+    /// The session copied into a new one (`session/fork`).
+    Fork,
+}
+
+/// `row` with a right-click menu for entry `i` (its actions).
+fn with_menu(
+    tree: &mut WidgetTree,
+    row: WidgetId,
+    clicks: &Rc<RefCell<Vec<ChatClick>>>,
+    i: usize,
+) -> WidgetId {
+    let c = clicks.clone();
+    let parent = tree.parent(row).expect("a row has a parent");
+    let holder = tree.add_child(
+        parent,
+        MenuHolder {
+            on_menu: Box::new(move |at| c.borrow_mut().push(ChatClick::MessageMenu(i, at))),
+        },
+    );
+    tree.detach(row);
+    tree.insert_at(holder, 0, row);
+    holder
+}
+
+/// A message's holder: a right-click anywhere in it asks for its menu.
+struct MenuHolder {
+    on_menu: Box<dyn FnMut((f32, f32))>,
+}
+
+impl Widget for MenuHolder {
+    fn style(&self) -> Style {
+        column_style(0.0)
+    }
+
+    fn draw(&mut self, _cx: &mut DrawCx) {}
+
+    fn event(&mut self, _cx: &mut EventCx, event: &Event) -> bool {
+        match event {
+            Event::MouseDown {
+                pos,
+                button: winit::event::MouseButton::Right,
+                ..
+            } => {
+                (self.on_menu)(*pos);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::Article);
+    }
+
+    oxide_ui::impl_as_any!();
+}
+
+/// A streaming thought's last lines, fading upwards (OpenIDEA's: four
+/// rows at most, a mask to transparent at the top).
+struct ThoughtTail {
+    lines: Vec<String>,
+}
+
+const TAIL_LINES: usize = 4;
+const TAIL_LINE_H: f32 = 17.0;
+
+impl ThoughtTail {
+    fn new(text: &str) -> Self {
+        let lines: Vec<String> = text
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(str::to_string)
+            .collect();
+        let skip = lines.len().saturating_sub(TAIL_LINES);
+        Self {
+            lines: lines[skip..].to_vec(),
+        }
+    }
+}
+
+impl Widget for ThoughtTail {
+    fn style(&self) -> Style {
+        Style {
+            flex_shrink: 0.0,
+            size: oxide_ui::kit::taffy::Size {
+                width: Dimension::percent(1.0),
+                height: Dimension::length(self.lines.len() as f32 * TAIL_LINE_H),
+            },
+            ..Default::default()
+        }
+    }
+
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        let s = cx.scale;
+        let style = oxide_ui::kit::widgets::ui_style(12.0);
+        let n = self.lines.len();
+        cx.scene.push_clip(b);
+        for (k, line) in self.lines.iter().enumerate() {
+            // The newest line whole, older ones fainter.
+            let alpha = 1.0 - (n - 1 - k) as f32 * 0.28;
+            let color = Color::rgba(MUTED.r, MUTED.g, MUTED.b, alpha.max(0.12));
+            let shaped = cx.text.shape_line(line, &[], color, &style, s);
+            let y = b.y + k as f32 * TAIL_LINE_H + (TAIL_LINE_H - shaped.height / s) / 2.0;
+            cx.text
+                .paint_line(cx.scene, &shaped, (b.x, (y * s).round() / s));
+        }
+        cx.scene.pop_clip();
+    }
+
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::Label);
+        cx.node.set_value(self.lines.join("\n"));
+    }
+
+    oxide_ui::impl_as_any!();
 }
 
 fn column_style(gap: f32) -> Style {
@@ -1541,6 +1823,22 @@ fn tool_body(
     call: &ToolCall,
     clicks: &Rc<RefCell<Vec<ChatClick>>>,
 ) {
+    // A command: `$ command`, then its output (OpenIDEA's terminal block).
+    if let Some(out) = &call.output {
+        let command = call
+            .raw_input
+            .as_ref()
+            .and_then(|r| r["command"].as_str())
+            .unwrap_or("");
+        let text = if command.is_empty() {
+            out.clone()
+        } else {
+            format!("$ {command}\n{out}")
+        };
+        if !text.trim().is_empty() {
+            tree.add_child(body, DocPopup::embedded(&output_markdown(&text), None));
+        }
+    }
     for content in &call.content {
         match content {
             ToolContent::Diff { path, old, new } => {
@@ -1609,6 +1907,8 @@ mod tests {
                 content: Vec::new(),
                 locations: Vec::new(),
                 raw_input: None,
+                output: None,
+                exit_code: None,
             },
             at: 0,
             done: None,
@@ -1781,6 +2081,33 @@ mod tests {
             })
             .collect();
         assert_eq!(sites, ["blog.dev/post", "acme.grafana.net/d/1"]);
+    }
+
+    /// A long log shows its last 40 rows and a line for the rest; more
+    /// come 40 at a time (D-265). The latest reply is the last answer with
+    /// nothing of yours after it.
+    #[test]
+    fn long_logs_show_their_end_first() {
+        let mut log = Log::default();
+        for k in 0..50 {
+            log.entries.push(Entry::User {
+                text: format!("q{k}"),
+                at: 1,
+                done: Some(2),
+            });
+        }
+        let specs = log.specs(false, Path::new("/p"));
+        assert_eq!(specs.len(), PAGE + 1);
+        assert_eq!(specs[0].row, Row::Earlier(10));
+        assert!(log.has_earlier());
+        log.limit += PAGE;
+        assert_eq!(log.specs(false, Path::new("/p")).len(), 50);
+        assert!(!log.has_earlier());
+        assert_eq!(log.latest_reply(), None);
+        log.entries.push(agent("a"));
+        assert_eq!(log.latest_reply(), Some(50));
+        log.entries.push(user());
+        assert_eq!(log.latest_reply(), None, "a message after it");
     }
 
     /// Edited documents are artifacts; source files and boilerplate are

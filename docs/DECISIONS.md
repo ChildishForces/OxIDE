@@ -3128,6 +3128,46 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Tests:** grouping and folding; the summary's words; durations; URL, reference and artifact finding; meters and token formatting; Last Turn; the shimmer's sweep; Claude's limits (both shapes); the usage update's `_meta` and cost; the stand-in agent's session (the sidebar showing, both turns ended). fmt, clippy, all tests, the three verifiers.
 - **Not done (OpenIDEA has them):** reply and message actions (Copy, Edit, Retract, Fork); "Jump to Latest"; lazy loading of long histories; the context popover's breakdown and Compact; the thinking body's fade while it streams; per-command exit-code badges; reference titles from `gh`; tooltips on the meters (reset times); Accept for worktrees.
 
+### D-265 · The rest of OpenIDEA's chat log: message actions, fork, Jump to Latest, long histories, the context menu, meter tooltips, the thinking tail, exit codes, reference titles (user)
+- **What (Chris: "let's get the next batch of OpenIDEA features in (Not ported yet)"):** D-264's list.
+- **Message actions:**
+  - The latest answer keeps Copy, Quote Reply and Fork in sight, after its time; any message has its actions on right-click.
+  - Your messages: Copy, Edit (back into the prompt, without the attachments' line), Run Again (sent again, or queued).
+  - Replies: Copy, Quote Reply (quoted into the prompt).
+  - **Fork** sends `session/fork` (the adapter offers it, `sessionCapabilities.fork`); the copy opens in a new tab with the log carried over, and is remembered at once.
+  - **Retract, and Edit or Regenerate that rewrite history, aren't possible yet:** the adapter forks at a message only through cursors (`cursor_update`), which it sends only to ACP v2 clients; we speak v1. Edit therefore makes a new message rather than replacing the old one.
+- **Jump to Latest:** shows beside the pills, right of the composer's top, while the log is scrolled up; it scrolls to the end, which then follows again. Sending also goes back to the end. It doesn't float over the log as OpenIDEA's does: the log is blitted as it scrolls, and anything fixed over a blitted rect would move with it.
+- **Long histories:** the last 40 rows show at first, with "Show N earlier rows" above. Scrolling to the top (or that click) adds 40 more, keeping what's on screen in place (`ScrollView::keep_position_from_end`, new in the kit).
+- **The context meter** opens Show Context Usage (`/context`) and Compact Session (`/compact`), sent as prompts. OpenIDEA's popover with a category breakdown needs a CLI control request (`get_context_usage`) that the adapter doesn't offer; Claude Code's `/context` answers in the log instead.
+- **Meter tooltips:**
+  - context: "Context window: 27.2k of 1M tokens used…";
+  - each limit: "5-hour limit: 10% used, resets in 2h 51m" (from `resetsAt`);
+  - cost and time worked.
+- **The thinking tail:** a streaming thought shows its last four lines under its line, older ones fainter (OpenIDEA's top fade).
+- **Exit codes and terminal output:** OxIDE now declares the terminal extension (`clientCapabilities._meta.terminal_output`, as Zed's agents use). The adapter then reports a command's output and exit code in its tool calls' `_meta` (`terminal_output`, `terminal_exit`). A command's line has a badge ("exit 0" green, "exit 1" red), and opened shows `$ command` and the output.
+- **Reference titles:** `oxide_git::forge` asks `gh api` for an issue's or pull request's title and state, or a commit's subject, ten at a time on a worker thread. The menu shows them: "Issue a/b#3 · Title (open)". Without `gh`, a sign-in or the network there's no title.
+- **Not ported:**
+  - Accept for worktrees: OxIDE doesn't run agents in worktrees.
+  - Thinking, tool rows and replies don't animate in (OpenIDEA's 180 ms rise): the kit has no per-widget opacity.
+- **Verified live with Claude Code in a copy of `axum-service`:**
+  - the latest answer's "09:52 · 10s Copy Quote Reply Fork";
+  - `ls` "exit 0" and `false` "exit 1", opened to "$ false / Exit code 1";
+  - right-clicking a reply (Copy, Quote Reply, Fork Session);
+  - Fork opening "Fork of …" with the log, listed in Agent Sessions;
+  - the context meter's menu.
+- **Not verified live:**
+  - tooltips (a snapshot can't hover long enough);
+  - the thinking tail, Jump to Latest and loading earlier rows in the app (no long or slow enough session in the runs), though tests cover the latter two;
+  - reference titles (`gh` isn't installed here; its URL parsing and output are tested).
+- **Tests:**
+  - the terminal `_meta` decoded and applied;
+  - keeping position while rows are added above, and Jump to Latest (kit);
+  - 40 rows and "earlier", the latest reply;
+  - Edit and Run Again with the stand-in agent (a third prompt sent);
+  - limits' reset countdowns;
+  - GitHub item parsing.
+  - fmt, clippy, all tests, the three verifiers.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
