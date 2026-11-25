@@ -89,7 +89,7 @@ These rules apply to anyone (human or agent) working in this repo.
 
 The framework is AppKit-style retained widgets, chosen by Chris. A SwiftUI-style declarative layer for simple views may come later.
 
-**Colours (ADR 0016, D-335):**
+**Colours (ADR 0017, D-339):**
 - **Colours come from the theme:** draw with a token (`theme::UI_TEXT.get()`), never a `Color::hex` literal. A new colour is a new key in `theme/tokens.rs` with a value in both `themes/dark.toml` and `light.toml`.
 - **A colour a widget keeps is a `theme::Paint`** (builders take `impl Into<Paint>`; pass the token, not `.get()`), and caches of themed drawing are keyed by the colour or cleared in `Widget::theme_changed`, so a live theme switch reaches them.
 

@@ -291,7 +291,7 @@ fn default_shell() -> String {
         })
 }
 
-/// The 16 ANSI colours, the theme's (`[terminal]`, D-335).
+/// The 16 ANSI colours, the theme's (`[terminal]`, D-339).
 const ANSI: [theme::Token; 16] = theme::ANSI;
 const FOREGROUND: theme::Token = theme::TERMINAL_FOREGROUND;
 
@@ -897,7 +897,7 @@ impl TerminalView {
 }
 
 impl Widget for TerminalView {
-    /// Rows shaped in the old theme's default colour (D-335).
+    /// Rows shaped in the old theme's default colour (D-339).
     fn theme_changed(&mut self) {
         self.rows.iter_mut().for_each(|r| *r = None);
     }

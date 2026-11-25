@@ -275,7 +275,7 @@ impl LogView {
 }
 
 impl Widget for LogView {
-    /// Shaped in the old theme's colours (D-335).
+    /// Shaped in the old theme's colours (D-339).
     fn theme_changed(&mut self) {
         self.shaped.clear();
     }
@@ -528,7 +528,7 @@ impl Details {
 }
 
 impl Widget for Details {
-    /// Shaped in the old theme's colours (D-335).
+    /// Shaped in the old theme's colours (D-339).
     fn theme_changed(&mut self) {
         self.lines.clear();
     }

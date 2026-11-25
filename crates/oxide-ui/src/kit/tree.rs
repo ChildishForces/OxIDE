@@ -563,7 +563,7 @@ impl WidgetTree {
         self.full_redraw = true;
     }
 
-    /// After `theme::set_current` (D-335): tell every widget, overlays and
+    /// After `theme::set_current` (D-339): tell every widget, overlays and
     /// secondary windows included, match the window's appearance (title bar,
     /// traffic lights) to the theme, and repaint everything.
     pub fn theme_changed(&mut self) {

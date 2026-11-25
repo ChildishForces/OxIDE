@@ -1,6 +1,6 @@
-# ADR 0016: Themes in TOML, OxIDE's own keys, switched live
+# ADR 0017: Themes in TOML, OxIDE's own keys, switched live
 
-- **Status:** accepted (Chris, 2026-11-25): TOML rather than JSON; OxIDE's own key names; live switching; UI and editor colours in one file; Dark and Light built in. Each but TOML was the recommended option; TOML was Chris's own ask. Logged as D-335.
+- **Status:** accepted (Chris, 2026-11-25): TOML rather than JSON; OxIDE's own key names; live switching; UI and editor colours in one file; Dark and Light built in. Each but TOML was the recommended option; TOML was Chris's own ask. Logged as D-339.
 - **Supersedes:** PLAN §2.7's "import `.theme.json` from the JB New UI and Darcula" as the theme format. Importing IntelliJ themes stays possible as a converter into this format.
 - **Builds on:** D-119, D-188 (density as a runtime switch), D-276 (focus borders), D-077/D-079 (syntax colours by capture name), D-112 (IntelliJ's New UI icons).
 

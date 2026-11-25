@@ -431,7 +431,7 @@ pub struct RenameTarget {
 }
 
 impl Analysis {
-    /// The theme changed (D-335): semantic styles were worked out in its
+    /// The theme changed (D-339): semantic styles were worked out in its
     /// colours. Forget them and ask every server for its tokens again.
     pub fn theme_changed(&mut self) {
         for s in &mut self.servers {

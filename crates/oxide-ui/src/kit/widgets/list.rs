@@ -181,7 +181,7 @@ impl ListView {
 }
 
 impl Widget for ListView {
-    /// Shaped in the old theme's colours (D-335).
+    /// Shaped in the old theme's colours (D-339).
     fn theme_changed(&mut self) {
         self.labels.clear();
     }

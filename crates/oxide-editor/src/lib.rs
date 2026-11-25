@@ -4079,7 +4079,7 @@ impl EditorView {
 }
 
 impl Widget for EditorView {
-    /// Shaped lines and numbers are in the old theme's colours (D-335).
+    /// Shaped lines and numbers are in the old theme's colours (D-339).
     /// The owner restyles syntax (`set_styles`) for the new one.
     fn theme_changed(&mut self) {
         self.lines.clear();

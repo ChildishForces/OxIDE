@@ -643,7 +643,7 @@ pub trait Widget: Any {
         let _ = overlay;
     }
 
-    /// The theme changed (D-335): drop anything kept in its colours (text
+    /// The theme changed (D-339): drop anything kept in its colours (text
     /// shaped in them, colours worked out from them). The tree repaints
     /// everything after. Colours kept as a `theme::Paint` follow by
     /// themselves; caches keyed by the colours they used do too.

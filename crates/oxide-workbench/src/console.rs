@@ -219,7 +219,7 @@ pub const MAX_LINES: usize = 50_000;
 const ANSI: [oxide_ui::theme::Token; 16] = oxide_ui::theme::CONSOLE_ANSI;
 
 /// A run's style: kept as a theme colour, so output already shown follows a
-/// theme switch (D-335).
+/// theme switch (D-339).
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Style {
     color: Paint,

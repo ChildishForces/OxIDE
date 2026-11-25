@@ -406,7 +406,7 @@ impl PopupList {
 }
 
 impl Widget for PopupList {
-    /// Shaped in the old theme's colours (D-335).
+    /// Shaped in the old theme's colours (D-339).
     fn theme_changed(&mut self) {
         self.hints.iter_mut().for_each(|s| *s = None);
         self.elided.iter_mut().for_each(|s| *s = None);

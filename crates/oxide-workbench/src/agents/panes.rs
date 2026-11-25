@@ -962,7 +962,7 @@ impl Pill {
 }
 
 impl Widget for Pill {
-    /// Shaped in the old theme's colours (D-335).
+    /// Shaped in the old theme's colours (D-339).
     fn theme_changed(&mut self) {
         self.shaped = None;
     }

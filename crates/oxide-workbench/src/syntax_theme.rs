@@ -1,5 +1,5 @@
 //! Syntax styles by tree-sitter capture name (D-077, D-079), from the
-//! theme's `[syntax]` table (D-335). Names are the tree-sitter convention,
+//! theme's `[syntax]` table (D-339). Names are the tree-sitter convention,
 //! shared by every grammar, so this names no language. A longer name falls back to its prefix
 //! (`function.method` → `function`); unknown captures use the default text
 //! style. Semantic tokens from language servers map to the same names

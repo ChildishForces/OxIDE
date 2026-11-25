@@ -244,7 +244,7 @@ Views so far: `label`, `button`, `toggle`, `text_field`, `vstack!`/`hstack!` (le
 
 `theme::metrics()` gives the frame's sizes for the current density, IntelliJ's default or compact (`theme::set_compact`, the UI thread's; D-188): header height, stripe buttons, toolbar buttons and icons, the run widget, island gap and corners, tree rows. Size from it in `style`, `measure` and `draw`, not from constants, so a density change takes effect on the next layout. `widgets::set_split_gap` changes an island split's gap.
 
-### 8.1 Colours and themes (ADR 0016, D-335)
+### 8.1 Colours and themes (ADR 0017, D-339)
 
 Colours come from the current theme, a TOML file (`oxide-ui/themes/dark.toml` and `light.toml` are built in; `theme/file.rs` documents the format). Each colour a widget draws is a **token**: `theme::UI_TEXT` is the key `ui.text`, and `tokens.rs` lists them all.
 

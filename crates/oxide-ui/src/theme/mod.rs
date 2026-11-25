@@ -1,4 +1,4 @@
-//! Themes (D-335, ADR 0016): colours from TOML theme files, switched live,
+//! Themes (D-339, ADR 0017): colours from TOML theme files, switched live,
 //! and the frame's metrics.
 //!
 //! A colour is a [`Token`] (`theme::UI_TEXT`): an index into the current

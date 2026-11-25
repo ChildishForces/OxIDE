@@ -1,4 +1,4 @@
-//! The theme's colour tokens (D-335): one constant per key a theme file
+//! The theme's colour tokens (D-339): one constant per key a theme file
 //! sets. A token is an index; `Token::get` reads the current theme.
 //!
 //! Keys are `section.name` (a TOML table and a key in it). Every built-in

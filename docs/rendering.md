@@ -208,7 +208,7 @@ That is why sprites are in physical px while quads stay logical: quads have anal
 
 ### 4.1 Icons (D-112)
 
-`Icon::from_svg` parses an SVG once (resvg's usvg). `TextSystem::paint_icon(scene, icon, origin, size, opacity)` rasterizes it with tiny-skia at the exact device size it's drawn at (`size × scale`, rounded). The raster is un-premultiplied, since the color atlas is straight alpha, and cached in the **color atlas** by (icon, device px). It's drawn as a color sprite at a device-pixel-snapped origin: the glyph pipeline, no new primitive. An atlas reset clears the icon cache with the color glyphs. A theme's icon palette (`set_icon_palette`, D-335: `#rrggbb` → `#rrggbb` pairs) is swapped into the SVG source before it's parsed for rasterizing; the cache is keyed by the palette's generation too, so a theme switch re-rasterizes icons as they're next drawn.
+`Icon::from_svg` parses an SVG once (resvg's usvg). `TextSystem::paint_icon(scene, icon, origin, size, opacity)` rasterizes it with tiny-skia at the exact device size it's drawn at (`size × scale`, rounded). The raster is un-premultiplied, since the color atlas is straight alpha, and cached in the **color atlas** by (icon, device px). It's drawn as a color sprite at a device-pixel-snapped origin: the glyph pipeline, no new primitive. An atlas reset clears the icon cache with the color glyphs. A theme's icon palette (`set_icon_palette`, D-339: `#rrggbb` → `#rrggbb` pairs) is swapped into the SVG source before it's parsed for rasterizing; the cache is keyed by the palette's generation too, so a theme switch re-rasterizes icons as they're next drawn.
 
 ## 5. GPU side
 

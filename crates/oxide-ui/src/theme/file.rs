@@ -1,4 +1,4 @@
-//! Theme files (D-335, ADR 0016): TOML, OxIDE's own keys.
+//! Theme files (D-339, ADR 0017): TOML, OxIDE's own keys.
 //!
 //! ```toml
 //! name = "My Theme"

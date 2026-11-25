@@ -1,4 +1,4 @@
-//! The themes to choose from (D-335, ADR 0016): the built-ins (Dark, Light)
+//! The themes to choose from (D-339, ADR 0017): the built-ins (Dark, Light)
 //! and the user's TOML files in `<data dir>/themes`, read again when that
 //! folder changes. A user theme with a built-in's name replaces it.
 

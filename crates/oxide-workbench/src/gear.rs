@@ -1,7 +1,7 @@
 //! The title bar's gear (D-327), OpenIDEA's "IDE and Project Settings"
 //! (IntelliJ's main toolbar gear): at the title bar's right end, after the
 //! run widget; a click opens its menu under it: Settings…, Theme ▸ (the
-//! themes, D-335; Appearance…), Keymap ▸ (the keymaps, Configure Keymap…), View
+//! themes, D-339; Appearance…), Keymap ▸ (the keymaps, Configure Keymap…), View
 //! Mode ▸ (Full Screen).
 
 use std::cell::Cell;
@@ -19,7 +19,7 @@ pub const CONFIGURE_KEYMAP: usize = 2;
 pub const FULL_SCREEN: usize = 3;
 /// The one keymap there is: chosen already.
 pub const KEYMAP_MACOS: usize = 5;
-/// The themes (D-335): this plus their index in `themes::all()`.
+/// The themes (D-339): this plus their index in `themes::all()`.
 pub const THEME: usize = 100;
 
 /// The gap to the run widget (OpenIDEA's 12 px).

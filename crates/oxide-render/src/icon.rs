@@ -15,7 +15,7 @@ pub struct Icon {
     id: u64,
     tree: Arc<resvg::usvg::Tree>,
     /// The source, re-parsed with the theme's colours swapped in
-    /// (`set_icon_palette`, D-335).
+    /// (`set_icon_palette`, D-339).
     svg: Arc<[u8]>,
 }
 
@@ -23,7 +23,7 @@ pub struct Icon {
 static PALETTE: RwLock<Vec<(u32, u32)>> = RwLock::new(Vec::new());
 static PALETTE_GENERATION: AtomicU64 = AtomicU64::new(0);
 
-/// Swap colours in every icon (D-335): a light theme recolours the dark
+/// Swap colours in every icon (D-339): a light theme recolours the dark
 /// icon set. Icons re-rasterize when next drawn.
 pub fn set_icon_palette(palette: Vec<(u32, u32)>) {
     let mut p = PALETTE.write().unwrap_or_else(|e| e.into_inner());

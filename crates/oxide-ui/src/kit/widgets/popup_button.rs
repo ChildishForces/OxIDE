@@ -219,7 +219,7 @@ impl PopUpButton {
 }
 
 impl Widget for PopUpButton {
-    /// Shaped in the old theme's colours (D-335).
+    /// Shaped in the old theme's colours (D-339).
     fn theme_changed(&mut self) {
         self.shaped = None;
         self.flat_shaped = None;

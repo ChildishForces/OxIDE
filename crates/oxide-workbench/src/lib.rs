@@ -932,7 +932,7 @@ pub struct Workbench {
     settings_seen: u64,
     settings_watch: Option<notify::RecommendedWatcher>,
     settings_changed: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    /// The theme in use (D-335; empty until the first is applied), and
+    /// The theme in use (D-339; empty until the first is applied), and
     /// whether a file in the themes folder changed.
     theme_name: String,
     themes_changed: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -1729,7 +1729,7 @@ impl Workbench {
             let _ = std::fs::create_dir_all(dir);
             let (flag, w) = (self.settings_changed.clone(), w.clone());
             let name = file.file_name().map(|n| n.to_os_string());
-            // Theme files too (D-335): edited, added or removed.
+            // Theme files too (D-339): edited, added or removed.
             let themes_dir = themes::dir();
             let themes_flag = self.themes_changed.clone();
             if let Ok(mut watcher) =
@@ -1780,7 +1780,7 @@ impl Workbench {
         }
     }
 
-    /// Read the user's themes again (D-335); their problems as a notice.
+    /// Read the user's themes again (D-339); their problems as a notice.
     fn reload_themes(&mut self) {
         let problems = themes::reload();
         if !problems.is_empty() {
@@ -1788,7 +1788,7 @@ impl Workbench {
         }
     }
 
-    /// Use the theme the settings name (D-335): every window repaints in
+    /// Use the theme the settings name (D-339): every window repaints in
     /// it, syntax and semantic colours included. `force`: even if it's the
     /// one in use (its file changed).
     fn apply_theme(&mut self, tree: &mut WidgetTree, force: bool) {
@@ -8369,7 +8369,7 @@ impl Workbench {
             return;
         }
         let checked = || oxide_ui::icons::actions_checked();
-        // Every theme, the one in use checked (D-335).
+        // Every theme, the one in use checked (D-339).
         let mut theme_rows: Vec<MenuEntry> = themes::all()
             .into_iter()
             .enumerate()
