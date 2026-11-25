@@ -45,12 +45,24 @@ final class Canvas: NSWindow {
     /// ends editing instead: `focus`).
     override var isKeyWindow: Bool { true }
     override var isMainWindow: Bool { true }
+    // AppKit's own focus ring (D-350) also asks whether the window looks
+    // key and active (private), and whether it's visible (it's off screen).
+    @objc(hasKeyAppearance) var oxideHasKeyAppearance: Bool { true }
+    @objc(_hasKeyAppearance) var oxideHasKeyAppearance2: Bool { true }
+    @objc(_hasActiveAppearance) var oxideHasActiveAppearance: Bool { true }
+    @objc(_hasActiveAppearanceIgnoringKeyFocus) var oxideHasActiveAppearance2: Bool { true }
+    override var occlusionState: NSWindow.OcclusionState { .visible }
 }
 
-/// Likewise the app: AppKit draws focus rings (into `cacheDisplay` too)
-/// only in an active one.
+/// Likewise the app: AppKit draws focus rings only in an active one, and
+/// only round controls in its key window (`keyWindow`, not the window's
+/// own `isKeyWindow`: D-350). So it says it's active and the canvas is its
+/// key and main window, and AppKit draws its own rings, off screen too.
 final class HostApp: NSApplication {
     override var isActive: Bool { true }
+    weak var canvas: NSWindow?
+    override var keyWindow: NSWindow? { canvas ?? super.keyWindow }
+    override var mainWindow: NSWindow? { canvas ?? super.mainWindow }
 }
 
 /// `NSHostingView`'s `sizingOptions` (generic over its root view, which
@@ -274,7 +286,10 @@ final class Host {
     /// The layer taken back at once (after an event, which may have made
     /// AppKit rebuild the window's layers), before anything commits.
     func reclaim() {
-        if let v = view, let c = context { share(v, c) }
+        if let v = view, let c = context {
+            share(v, c)
+            adoptFocusRing(v)
+        }
     }
 
     func keepLayer() {
@@ -284,9 +299,41 @@ final class Host {
             MainActor.assumeIsolated {
                 guard let v = self.view, let c = self.context else { return }
                 self.share(v, c)
+                self.adoptFocusRing(v)
             }
         }
         CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+    }
+
+    /// AppKit's focus ring (D-350): it draws it as a layer of its own,
+    /// `NSAutomaticFocusRing`, in the window's root layer, which isn't in
+    /// the context. So that layer is moved into ours, in a layer that
+    /// flips as the root does (AppKit keeps placing it in the root's
+    /// coordinates, which match the view's: the view fills the window).
+    /// Moved, not copied: AppKit still draws, animates and removes it.
+    var ringHost: CALayer?
+    func adoptFocusRing(_ v: NSView) {
+        guard let root = window.contentView?.superview?.layer, let shown = v.layer else { return }
+        let rings = (root.sublayers ?? []).filter { $0.name == "NSAutomaticFocusRing" }
+        let host: CALayer
+        if let h = ringHost {
+            host = h
+        } else {
+            if rings.isEmpty { return }
+            host = CALayer()
+            host.name = "OxIDEFocusRingHost"
+            host.actions = ["position": NSNull(), "bounds": NSNull(), "sublayers": NSNull()]
+            host.zPosition = 10_000
+            ringHost = host
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if host.superlayer !== shown { shown.addSublayer(host) }
+        host.frame = shown.bounds
+        host.isGeometryFlipped = false
+        host.isGeometryFlipped = host.contentsAreFlipped() != root.contentsAreFlipped()
+        CATransaction.commit()
+        for r in rings { host.addSublayer(r) }
     }
 
     /// The view's layer in the context (again if AppKit took it back), and
@@ -305,31 +352,40 @@ final class Host {
               "h": Double(size.height)])
     }
 
-    /// The focused text field's focus ring, drawn into the frame: AppKit
-    /// draws rings on a layer of their own that `cacheDisplay` leaves out.
+    /// In frames (headless), the focused control's ring drawn in: AppKit's
+    /// own is in the control's SwiftUI-drawn layers, which `cacheDisplay`
+    /// leaves out. (Showing the layer, AppKit's own shows: D-350.)
     func drawFocusRing(in v: NSView, rep: NSBitmapImageRep) {
-        var focused = window.firstResponder as? NSView
-        if let editor = focused as? NSTextView, editor.isFieldEditor {
-            focused = editor.delegate as? NSView ?? focused
-        }
-        guard let control = focused, control !== v, control.window === window,
-              control.focusRingType != .none, !(control is NSTextView)
+        guard var (r, radius) = focusRing(in: v), let ctx = NSGraphicsContext(bitmapImageRep: rep)
         else { return }
-        var r = control.convert(control.focusRingMaskBounds, to: v)
+        // The bitmap's origin is at the bottom.
         if v.isFlipped { r.origin.y = v.bounds.height - r.maxY }
-        guard r.width > 0, r.height > 0, let ctx = NSGraphicsContext(bitmapImageRep: rep)
-        else { return }
-        let radius = max(control.layer?.cornerRadius ?? 0, 5)
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = ctx
-        let ring = NSBezierPath(
-            roundedRect: r.insetBy(dx: -1.75, dy: -1.75), xRadius: radius + 1.75,
-            yRadius: radius + 1.75)
+        let ring = NSBezierPath(roundedRect: r, xRadius: radius, yRadius: radius)
         ring.lineWidth = 3.5
         NSColor.keyboardFocusIndicatorColor.setStroke()
         ring.stroke()
         NSGraphicsContext.restoreGraphicsState()
     }
+
+    /// Where the focused control's ring goes (the middle of its 3.5 pt
+    /// stroke, in `v`'s coordinates) and its corner radius; `nil` if none
+    /// wants one.
+    func focusRing(in v: NSView) -> (NSRect, CGFloat)? {
+        var focused = window.firstResponder as? NSView
+        if let editor = focused as? NSTextView, editor.isFieldEditor {
+            focused = editor.delegate as? NSView ?? focused
+        }
+        guard let control = focused, control !== v, control.window === window,
+              control.focusRingType != .none, !(control is NSTextView), !control.isHiddenOrHasHiddenAncestor
+        else { return nil }
+        let r = control.convert(control.focusRingMaskBounds, to: v)
+        guard r.width > 0, r.height > 0 else { return nil }
+        let radius = max(control.layer?.cornerRadius ?? 0, 5)
+        return (r.insetBy(dx: -1.75, dy: -1.75), radius + 1.75)
+    }
+
 
     /// A point in the view (top-left origin) in the window (bottom-left).
     func point(_ c: [String: Any]) -> NSPoint {
@@ -460,6 +516,7 @@ struct Main {
             // No Dock icon, no menu bar, never active.
             app.setActivationPolicy(.prohibited)
             let host = Host()
+            (app as? HostApp)?.canvas = host.window
             // Commands come on a thread of their own, run on the main one.
             Thread.detachNewThread {
                 while let line = readLine() {

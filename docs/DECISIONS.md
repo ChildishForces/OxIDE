@@ -4102,6 +4102,23 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Verified (harness):** 0 blank frames in 13 runs (typing, the Add button growing the list, the clock); the text and the new note show; the clock at ~63 fps.
 - **Not done:** AppKit's own focus ring round a field doesn't show in layer mode (it's drawn outside the view's layers; the caret does). In OxIDE's live window this is for Chris to try.
 
+### D-350 · Previews: AppKit's own focus ring, and Xcode projects on a simulator
+- **What (Chris: "the missing focus ring is a real pain point… I really want the proper focus ring though, not an approximation. I think the path to victory is in tricking macOS to draw it, even offscreen"; and "I can't actually test with iOS?", which was the Xcode-project gap from D-343):**
+- **Focus ring, found:**
+  - in a really key window (a test window brought to the front once, with Chris's OK), a text field's ring is a layer AppKit adds to the window's *root* layer, named `NSAutomaticFocusRing`, not part of the field;
+  - off screen, AppKit draws it once `NSApp.keyWindow` is the window (it asks the app, not the window's `isKeyWindow`), with the window also saying it looks key and active (private `hasKeyAppearance`, `_hasKeyAppearance`, `_hasActiveAppearance`, `_hasActiveAppearanceIgnoringKeyFocus`) and visible (`occlusionState`). Notifications weren't needed;
+  - shown through the context, the ring was drawn but outside it.
+- **Focus ring, built:** `HostApp` returns the canvas as `keyWindow`/`mainWindow`; `Canvas` has those overrides; on every pass of the run loop and after each event the host moves `NSAutomaticFocusRing` layers into a layer of its own inside the shown one, flipped as the window's root is. Moved, not copied, so AppKit still draws, animates and removes the real ring. A drawn approximation tried first (a shape layer in the focus colour) is gone; headless frames still draw one (`cacheDisplay` misses SwiftUI-drawn layers).
+- **Verified (harness):** the real ring round the preview's field when clicked, while typing; gone when the canvas loses focus.
+- **iOS in Xcode projects, built:**
+  - the scheme is built for the simulator (`platform=iOS Simulator,id=…`);
+  - the file's index arguments (always this Mac's: `-showBuildSettingsForIndex` ignores `-destination` and `-sdk`) are moved over (`for_simulator`): the SDK, an iOS simulator target at the SDK's version, `Debug` → `Debug-iphonesimulator`, `MacOSX.platform` → `iPhoneSimulator.platform`, the headers' overlay folder (named `…-VFS-iphonesimulator` there), no macOS stat cache;
+  - the target's objects from that configuration, through the same bridge as packages. A scheme that can't build for iOS says so.
+  - Also fixed: the target's own objects were looked for under Rust's `aarch64`, not Xcode's `arm64`, so they were never linked.
+- **Fixture:** `fixtures/xcode-app` is multiplatform now (`SDKROOT = auto`, `SUPPORTED_PLATFORMS` with iOS, iOS 17, iPhone and iPad, its package `.iOS(.v17)`), as Xcode's app template is; it was macOS-only, so it couldn't preview on iOS at all.
+- **Verified:** a test of the argument move; snapshots of the fixture's `ContentView` preview on My Mac and on iPhone 17 (the package's title, NotesKit's bullets, iOS's field and Add).
+- **Not verified:** live in OxIDE's window (Chris to try); a real-world Xcode project with more build settings than the fixture.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

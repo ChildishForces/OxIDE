@@ -1,6 +1,7 @@
 # xcode-app
 
-A small macOS app for OxIDE's Xcode support (ADR 0016, D-336): a
+A small app for macOS and iOS (multiplatform since D-350, for previews
+on the iOS Simulator) for OxIDE's Xcode support (ADR 0016, D-336): a
 workspace around one project with an app (`Notes`, synchronized folders,
 `#Preview`), its unit tests (`NotesTests`, synchronized), a group-based
 framework (`NotesKit`, files listed in the project) and a local package

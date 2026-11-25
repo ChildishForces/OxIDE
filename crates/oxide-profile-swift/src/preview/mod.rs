@@ -381,18 +381,8 @@ fn build(
         return Err("Previews run on macOS".into());
     }
     let Some((pkg, target)) = oxide_lang_swift::run::locate(file) else {
-        // In an Xcode project (D-342).
-        if *device != Device::Mac {
-            return Err("Previews of Xcode projects show on My Mac for now".into());
-        }
-        let (lib, host) = build_xcode(root, file, text, generation, cancel)?;
-        return Ok((
-            lib,
-            Program {
-                path: host,
-                args: Vec::new(),
-            },
-        ));
+        // In an Xcode project (D-342; on a simulator, D-350).
+        return build_xcode(root, file, text, device, generation, cancel);
     };
     let swift = oxide_lang_swift::tool_for("swift", root);
     let swiftc = oxide_lang_swift::tool_for("swiftc", root);
@@ -526,16 +516,41 @@ fn build_xcode(
     root: &Path,
     file: &Path,
     text: &str,
+    device: &Device,
     generation: u64,
     cancel: &AtomicBool,
-) -> Result<(PathBuf, PathBuf), String> {
+) -> Result<(PathBuf, Program), String> {
     let project = oxide_lang_swift::xcode::project_root(file)
         .ok_or("Previews are for files in a package or an Xcode project")?;
     let container = oxide_lang_swift::xcode::active_now(&project)
         .ok_or("No Xcode workspace or project here")?;
     let dir = container.path.parent().unwrap_or(&project).to_path_buf();
     let swiftc = oxide_lang_swift::tool_for("swiftc", root);
-    let host = host_program(&swiftc, cancel)?;
+    // On a simulator (D-350): the scheme built for it, the file's
+    // arguments (the index's are this Mac's) moved to its SDK and build
+    // folders, and the bridge to show it.
+    let sim = match device {
+        Device::Mac => None,
+        Device::Simulator(udid) => Some((udid.clone(), simulator_sdk(cancel)?)),
+    };
+    let program = match &sim {
+        None => Program {
+            path: host_program(&swiftc, cancel)?,
+            args: Vec::new(),
+        },
+        Some((udid, sdk)) => {
+            let app = ios_host_app(&swiftc, sdk, cancel)?;
+            Program {
+                path: bridge_program(&swiftc, cancel)?,
+                args: vec![udid.into(), app.into_os_string(), IOS_HOST_ID.into()],
+            }
+        }
+    };
+    let config = if sim.is_some() {
+        "Debug-iphonesimulator"
+    } else {
+        "Debug"
+    };
     let index = crate::bsp::load_index(&dir, &container.path);
     let canonical = std::fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
     let (target, args) = index
@@ -550,19 +565,29 @@ fn build_xcode(
         .map(|(s, _)| s.clone())
         .ok_or("No scheme builds this file's target")?;
     let dd = oxide_lang_swift::run::derived_data(&dir);
+    let destination = match &sim {
+        None => "platform=macOS".to_string(),
+        Some((udid, _)) => format!("platform=iOS Simulator,id={udid}"),
+    };
     run(
         Command::new("xcodebuild")
             .args(crate::bsp::xcodebuild_container(&container.path))
             .args(["-scheme", &scheme, "-configuration", "Debug"])
-            .args(["-destination", "platform=macOS"])
+            .args(["-destination", &destination])
             .arg("-derivedDataPath")
             .arg(&dd)
             .args(["-quiet", "build"])
             .current_dir(&dir),
         cancel,
         "xcodebuild",
-    )?;
-    let products = dd.join("Build/Products/Debug");
+    )
+    .map_err(|e| match &sim {
+        Some(_) if e.contains("Unable to find a destination") || e.contains("does not support") => {
+            format!("\"{scheme}\" doesn't build for the iOS Simulator (its targets are for other platforms)")
+        }
+        _ => e,
+    })?;
+    let products = dd.join("Build/Products").join(config);
     let out = dd.join("OxIDEPreviews");
     std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
     let stem = file
@@ -587,7 +612,11 @@ fn build_xcode(
     // Compiled, then linked, in two steps: in one, the driver plans the
     // thunk's object under one temporary name and links another with the
     // indexer's arguments (D-342).
-    let flags = xcode_flags(&args);
+    let mut flags = xcode_flags(&args);
+    if let Some((_, sdk)) = &sim {
+        let version = sdk_version(sdk, cancel)?;
+        flags = for_simulator(&flags, sdk, &version, &dd);
+    }
     let object = out.join(format!("{stem}Preview.o"));
     let mut compile = Command::new(&swiftc);
     compile
@@ -613,7 +642,7 @@ fn build_xcode(
     link.args(["-emit-library", "-module-name", "OxidePreview"])
         .arg(&object);
     // The target's objects, and what the build made beside them.
-    link.args(target_objects(&dd, &target));
+    link.args(target_objects(&dd, &target, config));
     for e in std::fs::read_dir(&products).into_iter().flatten().flatten() {
         let p = e.path();
         match p.extension().and_then(|x| x.to_str()) {
@@ -631,6 +660,10 @@ fn build_xcode(
     link.arg("-L").arg(&products).arg("-F").arg(&products);
     link.args(["-Xlinker", "-rpath", "-Xlinker"]).arg(&products);
     link.arg("-o").arg(&lib).current_dir(&dir);
+    if let Some((_, sdk)) = &sim {
+        link.env("SDKROOT", sdk);
+        compile.env("SDKROOT", sdk);
+    }
     // The build server's prepare builds into the same DerivedData (D-341):
     // an input it rewrote while this read it is read again.
     for cmd in [&mut compile, &mut link] {
@@ -648,7 +681,102 @@ fn build_xcode(
             }
         }
     }
-    Ok((lib, host))
+    Ok((lib, program))
+}
+
+/// The simulator SDK's version ("27.2"), for the thunk's target.
+fn sdk_version(sdk: &Path, cancel: &AtomicBool) -> Result<String, String> {
+    let out = run(
+        Command::new("xcrun")
+            .args(["--sdk"])
+            .arg(sdk)
+            .arg("--show-sdk-version"),
+        cancel,
+        "xcrun",
+    )?;
+    let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if v.is_empty() {
+        return Err("Can't read the iOS Simulator SDK's version".into());
+    }
+    Ok(v)
+}
+
+/// A file's arguments for this Mac (the index's) for the simulator
+/// instead (D-350): its SDK, an iOS simulator target (the SDK's version,
+/// at least what the build was for), the build's folders for its
+/// configuration (`Debug` → `Debug-iphonesimulator`) and the platform's
+/// (`MacOSX.platform` → `iPhoneSimulator.platform`).
+fn for_simulator(flags: &[String], sdk: &Path, version: &str, dd: &Path) -> Vec<String> {
+    let dd = dd.to_string_lossy();
+    let mut out = Vec::new();
+    let mut next: Option<String> = None;
+    let mut i = 0;
+    while i < flags.len() {
+        let a = &flags[i];
+        i += 1;
+        if let Some(v) = next.take() {
+            out.push(v);
+            continue;
+        }
+        // The macOS SDK's stat cache (`-Xcc -ivfsstatcache -Xcc <file>`).
+        if a == "-Xcc" && flags.get(i).is_some_and(|f| f == "-ivfsstatcache") {
+            i += 3;
+            continue;
+        }
+        match a.as_str() {
+            "-sdk" => {
+                out.push(a.clone());
+                next = Some(sdk.to_string_lossy().into_owned());
+                continue;
+            }
+            "-target" => {
+                out.push(a.clone());
+                next = Some(format!("arm64-apple-ios{version}-simulator"));
+                continue;
+            }
+            _ => {}
+        }
+        let mut a = a.clone();
+        if a.contains(dd.as_ref()) {
+            a = a.replace("/Debug/", "/Debug-iphonesimulator/");
+            if a.ends_with("/Debug") {
+                a.push_str("-iphonesimulator");
+            }
+        }
+        if a.contains("MacOSX.platform") {
+            a = a.replace("MacOSX.platform", "iPhoneSimulator.platform");
+        }
+        // The headers' overlay folder is named with a hash per platform
+        // (`<project>-<hash>-VFS`): the simulator's, beside it.
+        if a.contains("-VFS/") && !Path::new(&a).exists() {
+            a = other_vfs(&a).unwrap_or(a);
+        }
+        out.push(a);
+    }
+    out
+}
+
+/// `…/<config>/<project>-<hash>-VFS/<file>` where the folder is named
+/// otherwise for the simulator (`…-VFS-iphonesimulator`): the folder of
+/// that kind beside it that has the file.
+fn other_vfs(path: &str) -> Option<String> {
+    let p = Path::new(path);
+    let file = p.file_name()?;
+    let vfs = p.parent()?;
+    let dir = vfs.parent()?;
+    let name = vfs.file_name()?.to_string_lossy();
+    let project = name.rsplitn(3, '-').nth(2)?.to_string();
+    std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .find(|d| {
+            d.file_name().is_some_and(|n| {
+                let n = n.to_string_lossy();
+                n.starts_with(&format!("{project}-")) && n.contains("-VFS")
+            }) && d.join(file).exists()
+        })
+        .map(|d| d.join(file).to_string_lossy().into_owned())
 }
 
 /// A file's index arguments for compiling the thunk: its module's name
@@ -697,9 +825,10 @@ fn xcode_flags(args: &[String]) -> Vec<String> {
     out
 }
 
-/// The object files `xcodebuild` compiled `target`'s sources into
-/// (`Intermediates.noindex/…/<target>.build/Debug/Objects-normal/<arch>`).
-fn target_objects(dd: &Path, target: &str) -> Vec<PathBuf> {
+/// The object files `xcodebuild` compiled `target`'s sources into for
+/// `config` (`Debug`, `Debug-iphonesimulator`):
+/// `Intermediates.noindex/…/<config>/<target>.build/Objects-normal/<arch>`.
+fn target_objects(dd: &Path, target: &str, config: &str) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut stack = vec![(dd.join("Build/Intermediates.noindex"), 0)];
     let want = format!("{target}.build");
@@ -711,8 +840,18 @@ fn target_objects(dd: &Path, target: &str) -> Vec<PathBuf> {
             }
             // The target's folder holds `Objects-normal` (a project named
             // as its target has a `<name>.build` above it too).
-            if e.file_name().to_string_lossy() == want && p.join("Objects-normal").is_dir() {
-                let objects = p.join("Objects-normal").join(std::env::consts::ARCH);
+            if e.file_name().to_string_lossy() == want
+                && p.join("Objects-normal").is_dir()
+                && p.parent()
+                    .and_then(|d| d.file_name())
+                    .is_some_and(|d| d == config)
+            {
+                // Xcode's names for the architectures.
+                let arch = match std::env::consts::ARCH {
+                    "aarch64" => "arm64",
+                    a => a,
+                };
+                let objects = p.join("Objects-normal").join(arch);
                 out.extend(
                     std::fs::read_dir(&objects)
                         .into_iter()
@@ -1117,6 +1256,61 @@ fn read_frames(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mac_arguments_move_to_the_simulator() {
+        let dd = std::env::temp_dir().join(format!("oxide-sim-flags-{}", std::process::id()));
+        let vfs = dd.join(
+            "Build/Intermediates.noindex/P.build/Debug-iphonesimulator/P-abc-VFS-iphonesimulator",
+        );
+        std::fs::create_dir_all(&vfs).unwrap();
+        std::fs::write(vfs.join("all-product-headers.yaml"), "").unwrap();
+        let d = dd.to_string_lossy();
+        let args: Vec<String> = [
+            "-sdk".to_string(),
+            "/X/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk".into(),
+            "-target".into(),
+            "arm64-apple-macos14.0".into(),
+            "-I".into(),
+            format!("{d}/Build/Products/Debug"),
+            "-Xcc".into(),
+            format!("-I{d}/Build/Intermediates.noindex/P.build/Debug/P.build/x.hmap"),
+            "-Xcc".into(),
+            "-ivfsstatcache".into(),
+            "-Xcc".into(),
+            "/cache/macosx27.2.sdkstatcache".into(),
+            "-Xcc".into(),
+            format!(
+                "{d}/Build/Intermediates.noindex/P.build/Debug/P-abc-VFS/all-product-headers.yaml"
+            ),
+            "-F".into(),
+            "/X/MacOSX.platform/Developer/Library/Frameworks".into(),
+        ]
+        .into();
+        let out = for_simulator(&args, Path::new("/SIM.sdk"), "27.2", &dd);
+        assert_eq!(
+            out,
+            [
+                "-sdk".to_string(),
+                "/SIM.sdk".into(),
+                "-target".into(),
+                "arm64-apple-ios27.2-simulator".into(),
+                "-I".into(),
+                format!("{d}/Build/Products/Debug-iphonesimulator"),
+                "-Xcc".into(),
+                format!(
+                    "-I{d}/Build/Intermediates.noindex/P.build/Debug-iphonesimulator/P.build/x.hmap"
+                ),
+                "-Xcc".into(),
+                vfs.join("all-product-headers.yaml")
+                    .to_string_lossy()
+                    .into_owned(),
+                "-F".into(),
+                "/X/iPhoneSimulator.platform/Developer/Library/Frameworks".into(),
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&dd);
+    }
 
     #[test]
     fn xcode_flags_drop_the_module() {
