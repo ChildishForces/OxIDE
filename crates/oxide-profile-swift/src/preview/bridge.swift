@@ -1,0 +1,352 @@
+// OxIDE's bridge to a preview on the iOS Simulator (D-343). The Swift
+// profile starts it in place of the macOS preview host, and talks to it
+// the same way (host.swift's protocol on standard input and output).
+//
+//   oxide-sim-bridge <udid> <host.app> <bundle id>
+//
+// It boots the device (headless: Simulator.app isn't opened), installs and
+// launches the iOS host app (host_ios.swift) with the port it listens on,
+// then:
+// - passes `load`, `show` and `dark` to the app, and the app's frames and
+//   errors back out unchanged;
+// - sends `mouse` and `scroll` to the device's screen as touches, and
+//   `key`/`text` as keyboard events, through SimulatorKit's HID client.
+//   These are Apple's private frameworks, found at run time: if they
+//   can't be, the preview shows but doesn't take input, and says so once.
+
+import AppKit
+import Foundation
+
+let args = CommandLine.arguments
+guard args.count == 4 else {
+    FileHandle.standardError.write("usage: oxide-sim-bridge <udid> <app> <bundle id>\n".data(using: .utf8)!)
+    exit(2)
+}
+let (udid, appPath, bundleID) = (args[1], args[2], args[3])
+let out = FileHandle.standardOutput
+let lock = NSLock()
+
+func emit(_ json: [String: Any], _ bytes: Data? = nil) {
+    guard var line = try? JSONSerialization.data(withJSONObject: json) else { return }
+    line.append(0x0a)
+    lock.lock()
+    out.write(line)
+    if let b = bytes { out.write(b) }
+    lock.unlock()
+}
+
+func fail(_ message: String) -> Never {
+    emit(["event": "error", "message": message])
+    // Wait for OxIDE to stop it, so the message stays the last word.
+    while readLine() != nil {}
+    exit(1)
+}
+
+/// Run `xcrun simctl …`; its status and what it said.
+@discardableResult
+func simctl(_ a: [String], env: [String: String] = [:]) -> (Int32, String) {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+    p.arguments = ["simctl"] + a
+    var e = ProcessInfo.processInfo.environment
+    for (k, v) in env { e[k] = v }
+    p.environment = e
+    let pipe = Pipe()
+    p.standardOutput = pipe
+    p.standardError = pipe
+    do { try p.run() } catch { return (-1, "\(error)") }
+    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    p.waitUntilExit()
+    return (p.terminationStatus, String(decoding: data, as: UTF8.self))
+}
+
+// MARK: The device's HID (private SimulatorKit)
+
+typealias MouseMessage = @convention(c) (
+    UnsafePointer<CGPoint>, UnsafePointer<CGPoint>?, UInt32, UInt, CGSize, UInt
+) -> UnsafeMutableRawPointer?
+typealias KeyMessage = @convention(c) (NSEvent) -> UnsafeMutableRawPointer?
+
+/// The touch screen's HID target.
+let touchTarget: UInt32 = 0x32
+
+final class HID {
+    let client: NSObject
+    let mouse: MouseMessage
+    let key: KeyMessage?
+    let send: Selector = NSSelectorFromString("sendWithMessage:freeWhenDone:completionQueue:completion:")
+
+    init?(udid: String) {
+        guard let developer = developerDir(),
+              dlopen("/Library/Developer/PrivateFrameworks/CoreSimulator.framework/CoreSimulator", RTLD_NOW) != nil,
+              let kit = dlopen(developer + "/../SharedFrameworks/SimulatorKit.framework/SimulatorKit", RTLD_NOW),
+              let mouseSym = dlsym(kit, "IndigoHIDMessageForMouseNSEvent"),
+              let contextClass = NSClassFromString("SimServiceContext") as? NSObject.Type,
+              let clientClass = NSClassFromString("SimulatorKit.SimDeviceLegacyHIDClient") as? NSObject.Type
+        else { return nil }
+        mouse = unsafeBitCast(mouseSym, to: MouseMessage.self)
+        key = dlsym(kit, "IndigoHIDMessageForKeyboardNSEvent").map { unsafeBitCast($0, to: KeyMessage.self) }
+        // SimServiceContext → its default device set → the device.
+        let shared = NSSelectorFromString("sharedServiceContextForDeveloperDir:error:")
+        guard contextClass.responds(to: shared),
+              let context = contextClass.perform(shared, with: developer, with: nil)?
+                .takeUnretainedValue() as? NSObject,
+              let set = context.perform(NSSelectorFromString("defaultDeviceSetWithError:"), with: nil)?
+                .takeUnretainedValue() as? NSObject,
+              let byID = set.value(forKey: "devicesByUDID") as? [AnyHashable: NSObject],
+              let uuid = UUID(uuidString: udid),
+              let device = byID[uuid as NSUUID] ?? byID[uuid]
+        else { return nil }
+        // -initWithDevice:error:
+        let initSel = NSSelectorFromString("initWithDevice:error:")
+        typealias Init = @convention(c) (AnyObject, Selector, AnyObject, UnsafeMutablePointer<NSError?>?) -> AnyObject?
+        guard let imp = class_getMethodImplementation(clientClass, initSel) else { return nil }
+        let make = unsafeBitCast(imp, to: Init.self)
+        var error: NSError?
+        guard let client = make(clientClass.perform(NSSelectorFromString("alloc")).takeUnretainedValue(),
+                                initSel, device, &error) as? NSObject
+        else { return nil }
+        self.client = client
+    }
+
+    func post(_ message: UnsafeMutableRawPointer?) {
+        guard let message else { return }
+        typealias Send = @convention(c) (AnyObject, Selector, UnsafeMutableRawPointer, Bool, AnyObject?, AnyObject?) -> Void
+        guard let imp = class_getMethodImplementation(type(of: client), send) else { return }
+        unsafeBitCast(imp, to: Send.self)(client, send, message, true, nil, nil)
+    }
+
+    /// A touch at `p`, as a fraction of the screen (0…1 each way).
+    func touch(_ type: NSEvent.EventType, _ p: CGPoint) {
+        var point = p
+        post(mouse(&point, nil, touchTarget, type.rawValue, CGSize(width: 1, height: 1), 0))
+    }
+
+    func keys(_ chars: String, code: UInt16, flags: NSEvent.ModifierFlags) {
+        guard let key else { return }
+        for type in [NSEvent.EventType.keyDown, .keyUp] {
+            if let e = NSEvent.keyEvent(
+                with: type, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0,
+                context: nil, characters: chars, charactersIgnoringModifiers: chars,
+                isARepeat: false, keyCode: code)
+            {
+                post(key(e))
+            }
+        }
+    }
+}
+
+func developerDir() -> String? {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/usr/bin/xcode-select")
+    p.arguments = ["-p"]
+    let pipe = Pipe()
+    p.standardOutput = pipe
+    guard (try? p.run()) != nil else { return nil }
+    let s = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    p.waitUntilExit()
+    let dir = s.trimmingCharacters(in: .whitespacesAndNewlines)
+    return dir.isEmpty ? nil : dir
+}
+
+// MARK: Starting the app
+
+// A port of our own for the app to call.
+let listener = socket(AF_INET, SOCK_STREAM, 0)
+var addr = sockaddr_in()
+addr.sin_family = sa_family_t(AF_INET)
+addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+addr.sin_port = 0
+var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+_ = withUnsafeMutablePointer(to: &addr) {
+    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { p -> Int32 in
+        bind(listener, p, len)
+        listen(listener, 1)
+        return getsockname(listener, p, &len)
+    }
+}
+let port = UInt16(bigEndian: addr.sin_port)
+
+// Booted headless (already booted is fine), the app installed and started.
+let boot = simctl(["boot", udid])
+if boot.0 != 0 && !boot.1.contains("current state: Booted") {
+    fail("Can't start the simulator: " + (boot.1.split(separator: "\n").last.map(String.init) ?? ""))
+}
+let install = simctl(["install", udid, appPath])
+if install.0 != 0 {
+    fail("Can't install the preview app: " + (install.1.split(separator: "\n").last.map(String.init) ?? ""))
+}
+let started = simctl(
+    ["launch", "--terminate-running-process", udid, bundleID],
+    env: ["SIMCTL_CHILD_OXIDE_PORT": String(port)])
+if started.0 != 0 {
+    fail("Can't start the preview app: " + (started.1.split(separator: "\n").last.map(String.init) ?? ""))
+}
+// The app calls back within 30 s.
+var waitFor = pollfd(fd: listener, events: Int16(POLLIN), revents: 0)
+if poll(&waitFor, 1, 30_000) <= 0 { fail("The preview app didn't start") }
+let app = accept(listener, nil, nil)
+if app < 0 { fail("The preview app didn't start") }
+
+func toApp(_ json: [String: Any]) {
+    guard var line = try? JSONSerialization.data(withJSONObject: json) else { return }
+    line.append(0x0a)
+    line.withUnsafeBytes { buf in
+        var at = 0
+        while at < buf.count {
+            let n = write(app, buf.baseAddress! + at, buf.count - at)
+            if n <= 0 { exit(0) }
+            at += n
+        }
+    }
+}
+
+// The last frame's size in points (touches are fractions of it).
+let sizeLock = NSLock()
+var screen = CGSize(width: 1, height: 1)
+
+// The app's frames and errors, out unchanged.
+Thread.detachNewThread {
+    let input = FileHandle(fileDescriptor: app, closeOnDealloc: false)
+    var pending = Data()
+    func fill(_ n: Int) -> Bool {
+        while pending.count < n {
+            let chunk = input.availableData
+            if chunk.isEmpty { return false }
+            pending.append(chunk)
+        }
+        return true
+    }
+    while true {
+        while pending.firstIndex(of: 0x0a) == nil {
+            let chunk = input.availableData
+            if chunk.isEmpty { fail("The preview app stopped") }
+            pending.append(chunk)
+        }
+        let nl = pending.firstIndex(of: 0x0a)!
+        let line = Data(pending[pending.startIndex..<nl])
+        pending = Data(pending[(nl + 1)...])
+        guard let v = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
+        var bytes: Data?
+        if v["event"] as? String == "frame" {
+            let n = v["bytes"] as? Int ?? 0
+            if !fill(n) { fail("The preview app stopped") }
+            bytes = Data(pending.prefix(n))
+            pending = Data(pending.dropFirst(n))
+            let s = v["scale"] as? Double ?? 2
+            sizeLock.lock()
+            screen = CGSize(width: Double(v["w"] as? Int ?? 1) / s, height: Double(v["h"] as? Int ?? 1) / s)
+            sizeLock.unlock()
+        }
+        emit(v, bytes)
+    }
+}
+
+// MARK: Commands
+
+let hid = HID(udid: udid)
+var warned = false
+
+func fraction(_ c: [String: Any]) -> CGPoint {
+    sizeLock.lock()
+    let s = screen
+    sizeLock.unlock()
+    let x = (c["x"] as? Double) ?? 0, y = (c["y"] as? Double) ?? 0
+    return CGPoint(x: min(max(x / s.width, 0), 1), y: min(max(y / s.height, 0), 1))
+}
+
+let codes: [String: UInt16] = [
+    "Enter": 36, "Tab": 48, "Space": 49, "Backspace": 51, "Escape": 53,
+    "Delete": 117, "Home": 115, "End": 119, "PageUp": 116, "PageDown": 121,
+    "ArrowLeft": 123, "ArrowRight": 124, "ArrowDown": 125, "ArrowUp": 126,
+]
+/// Key codes for letters, digits and punctuation (ANSI layout).
+let charCodes: [Character: UInt16] = {
+    let pairs: [(String, UInt16)] = [
+        ("a", 0), ("s", 1), ("d", 2), ("f", 3), ("h", 4), ("g", 5), ("z", 6), ("x", 7),
+        ("c", 8), ("v", 9), ("b", 11), ("q", 12), ("w", 13), ("e", 14), ("r", 15),
+        ("y", 16), ("t", 17), ("1", 18), ("2", 19), ("3", 20), ("4", 21), ("6", 22),
+        ("5", 23), ("=", 24), ("9", 25), ("7", 26), ("-", 27), ("8", 28), ("0", 29),
+        ("]", 30), ("o", 31), ("u", 32), ("[", 33), ("i", 34), ("p", 35), ("l", 37),
+        ("j", 38), ("'", 39), ("k", 40), (";", 41), ("\\", 42), (",", 43), ("/", 44),
+        ("n", 45), ("m", 46), (".", 47), ("`", 50), (" ", 49),
+    ]
+    var m: [Character: UInt16] = [:]
+    for (s, c) in pairs { m[Character(s)] = c }
+    return m
+}()
+
+func type(_ text: String) {
+    for ch in text {
+        let lower = Character(ch.lowercased())
+        guard let code = charCodes[lower] else { continue }
+        hid?.keys(String(ch), code: code, flags: ch.isUppercase ? .shift : [])
+    }
+}
+
+func handle(_ c: [String: Any]) {
+    let cmd = c["cmd"] as? String ?? ""
+    switch cmd {
+    case "load", "show", "dark":
+        toApp(c)
+        return
+    default: break
+    }
+    guard let hid else {
+        if !warned {
+            warned = true
+            emit(["event": "error", "message": "The simulator's input isn't available"])
+        }
+        return
+    }
+    switch cmd {
+    case "mouse":
+        // Left button only: a touch.
+        guard (c["button"] as? Int ?? 0) == 0 else { break }
+        let p = fraction(c)
+        switch c["kind"] as? String {
+        case "down": hid.touch(.leftMouseDown, p)
+        case "drag": hid.touch(.leftMouseDragged, p)
+        case "up": hid.touch(.leftMouseUp, p)
+        default: return  // Hovering means nothing to a touch screen.
+        }
+    case "scroll":
+        // A short swipe from the pointer by the scroll's distance.
+        let dx = (c["dx"] as? Double) ?? 0, dy = (c["dy"] as? Double) ?? 0
+        let p = fraction(c)
+        sizeLock.lock()
+        let s = screen
+        sizeLock.unlock()
+        let to = CGPoint(x: min(max(p.x + dx / s.width, 0), 1), y: min(max(p.y + dy / s.height, 0), 1))
+        hid.touch(.leftMouseDown, p)
+        hid.touch(.leftMouseDragged, to)
+        hid.touch(.leftMouseUp, to)
+    case "key":
+        let name = c["key"] as? String ?? ""
+        let mods = c["mods"] as? Int ?? 0
+        var flags: NSEvent.ModifierFlags = []
+        if mods & 1 != 0 { flags.insert(.shift) }
+        if mods & 2 != 0 { flags.insert(.control) }
+        if mods & 4 != 0 { flags.insert(.option) }
+        if let code = codes[name] {
+            hid.keys(name == "Space" ? " " : "", code: code, flags: flags)
+        } else if let t = c["text"] as? String {
+            type(t)
+        }
+    case "text":
+        type(c["text"] as? String ?? "")
+    default:
+        return
+    }
+    toApp(["cmd": "poke"])
+}
+
+while let line = readLine() {
+    guard let data = line.data(using: .utf8),
+          let c = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+    else { continue }
+    handle(c)
+}
+// OxIDE went away: the app goes too.
+simctl(["terminate", udid, bundleID])
+exit(0)

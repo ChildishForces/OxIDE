@@ -91,6 +91,12 @@ pub struct LivePane {
     contribution: LivePreviewContribution,
     canvas: WidgetId,
     picker: WidgetId,
+    /// The devices' picker (hidden with one place only) and its list.
+    device_picker: WidgetId,
+    devices: Vec<(String, String)>,
+    /// The device shown on (`None`: the contribution's default).
+    device: Option<String>,
+    asked_device: Rc<std::cell::Cell<Option<usize>>>,
     status: WidgetId,
     markers: Vec<PreviewMarker>,
     /// The text version the markers are for.
@@ -112,6 +118,48 @@ pub struct LivePane {
 impl LivePane {
     pub fn markers(&self) -> &[PreviewMarker] {
         &self.markers
+    }
+
+    /// The devices' picker follows the contribution's list (it grows as
+    /// the profile learns of more); choosing one starts the preview again
+    /// there, and new panes start on it too (D-343).
+    fn sync_devices(&mut self, tree: &mut WidgetTree, path: &Path) {
+        let Some(devices) = self.contribution.devices else {
+            return;
+        };
+        let list = devices(path);
+        if list != self.devices {
+            self.devices = list;
+            if self.device.is_none() {
+                self.device = crate::live_preview::chosen_device()
+                    .filter(|d| self.devices.iter().any(|(id, _)| id == d));
+            }
+            let at = self
+                .device
+                .as_ref()
+                .and_then(|d| self.devices.iter().position(|(id, _)| id == d))
+                .unwrap_or(0);
+            if let Some(b) = tree.get_mut::<oxide_ui::kit::widgets::PopUpButton>(self.device_picker)
+            {
+                b.set_options(self.devices.iter().map(|(_, l)| l.clone()).collect());
+                b.set_selected(at);
+            }
+            tree.set_hidden(self.device_picker, self.devices.len() < 2);
+            tree.set_needs_layout();
+        }
+        if let Some(i) = self.asked_device.take()
+            && let Some((id, _)) = self.devices.get(i)
+            && self.device.as_ref() != Some(id)
+        {
+            self.device = Some(id.clone());
+            crate::live_preview::choose_device(self.device.clone());
+            // Started again on it (the next sync, if shown).
+            self.session = None;
+            self.sent = None;
+            if let Some(v) = tree.get_mut::<SurfaceView>(self.canvas) {
+                v.set_surface(None);
+            }
+        }
     }
 
     fn set_status(&self, tree: &mut WidgetTree, text: &str, color: oxide_ui::theme::Token) {
@@ -164,6 +212,7 @@ impl LivePane {
                 tree.set_needs_layout();
             }
         }
+        self.sync_devices(tree, path);
         if let Some(i) = self.asked_preview.take()
             && i < self.markers.len()
             && i != self.selected
@@ -189,6 +238,7 @@ impl LivePane {
                 text: text(tree),
                 index: self.selected,
                 dark: self.dark,
+                device: self.device.clone(),
                 wake: wake.clone(),
             });
             let id = session.surface();
@@ -479,7 +529,7 @@ fn live_pane(
             },
             padding: Rect {
                 left: LengthPercentage::length(12.0),
-                right: LengthPercentage::length(160.0),
+                right: LengthPercentage::length(180.0),
                 top: LengthPercentage::length(0.0),
                 bottom: LengthPercentage::length(0.0),
             },
@@ -494,6 +544,15 @@ fn live_pane(
             .flat()
             .on_change(move |_, i| a.set(Some(i))),
     );
+    let asked_device: Rc<std::cell::Cell<Option<usize>>> = Rc::default();
+    let a = asked_device.clone();
+    let device_picker = tree.add_child(
+        bar,
+        PopUpButton::new(vec!["Device".into()], 0)
+            .flat()
+            .on_change(move |_, i| a.set(Some(i))),
+    );
+    tree.set_hidden(device_picker, true);
     let asked_dark: Rc<std::cell::Cell<Option<bool>>> = Rc::default();
     let a = asked_dark.clone();
     tree.add_child(
@@ -538,6 +597,10 @@ fn live_pane(
         contribution,
         canvas,
         picker,
+        device_picker,
+        devices: Vec::new(),
+        device: None,
+        asked_device,
         status,
         markers: Vec::new(),
         markers_for: None,
@@ -1152,6 +1215,7 @@ mod tests {
                     })
                     .collect()
             },
+            devices: None,
             start: Rc::new(move |_| Box::new(TestSession::new(l.clone(), (80, 40)))),
         }]);
         let view = |text: &str, path: &str| {
@@ -1243,5 +1307,59 @@ mod tests {
             2,
             "the session dropped (the closure keeps one)"
         );
+    }
+    #[test]
+    fn live_preview_devices_restart_the_session_there() {
+        use crate::live_preview::test_session::{Log, TestSession};
+        use crate::live_preview::{LivePreviewContribution, PreviewMarker};
+        let log: Rc<RefCell<Log>> = Rc::default();
+        let l = log.clone();
+        let asked: Rc<RefCell<Vec<Option<String>>>> = Rc::default();
+        let a = asked.clone();
+        let mut tree = WidgetTree::new();
+        let mut area = EditorArea::new(&mut tree);
+        area.live = Rc::new(vec![LivePreviewContribution {
+            extensions: vec!["pv"],
+            find: |_, _| {
+                vec![PreviewMarker {
+                    line: 0,
+                    name: "One".into(),
+                }]
+            },
+            devices: Some(|_| {
+                vec![
+                    ("here".to_string(), "Here".to_string()),
+                    ("there".to_string(), "There".to_string()),
+                ]
+            }),
+            start: Rc::new(move |req| {
+                a.borrow_mut().push(req.device.clone());
+                Box::new(TestSession::new(l.clone(), (8, 4)))
+            }),
+        }]);
+        crate::live_preview::choose_device(None);
+        let editor = EditorView::new(
+            "@preview\n",
+            Some(PathBuf::from("/p/a.pv")),
+            Box::new(|_| Vec::new()),
+        );
+        let i = area.add_view(&mut tree, Path::new("/p/a.pv"), editor);
+        let wake: crate::live_preview::Wake = std::sync::Arc::new(|| {});
+        area.sync_previews(&mut tree, Some(&wake));
+        let PreviewContent::Live(live) = &mut area.docs[i].preview.as_mut().unwrap().content
+        else {
+            panic!("a live preview");
+        };
+        assert!(!tree.is_hidden(live.device_picker), "two devices: a picker");
+        assert_eq!(*asked.borrow(), [None], "the default first");
+        live.asked_device.set(Some(1));
+        area.sync_previews(&mut tree, Some(&wake));
+        assert_eq!(*asked.borrow(), [None, Some("there".to_string())]);
+        assert_eq!(
+            crate::live_preview::chosen_device().as_deref(),
+            Some("there"),
+            "remembered for the next pane"
+        );
+        crate::live_preview::choose_device(None);
     }
 }

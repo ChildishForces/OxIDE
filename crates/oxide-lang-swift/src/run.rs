@@ -999,7 +999,7 @@ fn xcode_debug(root: &Path, values: &Values) -> Result<DebugPlan, String> {
 static SIMULATORS: std::sync::Mutex<Option<Vec<(String, String)>>> = std::sync::Mutex::new(None);
 
 /// The destinations: My Mac, then the iOS simulators (newest OS first).
-fn destinations(_: &Path) -> Vec<(String, String)> {
+pub fn destinations(_: &Path) -> Vec<(String, String)> {
     let mut out = vec![("macos".to_string(), "My Mac".to_string())];
     let mut cached = SIMULATORS.lock().unwrap();
     match cached.as_ref() {

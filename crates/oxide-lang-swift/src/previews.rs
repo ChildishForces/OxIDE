@@ -207,7 +207,12 @@ pub fn thunk(text: &str, path: &str, target: &str) -> String {
     if !copy.ends_with('\n') {
         out.push('\n');
     }
-    out.push_str("#sourceLocation()\n#if os(macOS)\nimport AppKit\n");
+    // The views are the same everywhere; the entries make the host's kind
+    // of view: an NSHostingView on macOS, a UIHostingController on iOS
+    // (the simulator's host app, D-343).
+    out.push_str(
+        "#sourceLocation()\n#if os(macOS)\nimport AppKit\n#elseif os(iOS)\nimport UIKit\n#endif\n",
+    );
     for (i, b) in blocks.iter().enumerate() {
         let mut props = String::new();
         let mut body = String::new();
@@ -235,15 +240,22 @@ pub fn thunk(text: &str, path: &str, target: &str) -> String {
             .unwrap_or_default();
         out.push_str(&format!(
             "\nprivate struct __OxidePreview{i}: View {{\n{props}    var body: some View {{\n{body}    }}\n}}\n\
+             #if os(macOS)\n\
              @MainActor @_cdecl(\"oxide_preview_{i}\")\n\
              public func __oxidePreviewEntry{i}() -> UnsafeMutableRawPointer {{\n    \
              let view = NSHostingView(rootView: __OxidePreview{i}(){frame}\n        \
              .background(Color(nsColor: .windowBackgroundColor)))\n    \
-             return Unmanaged.passRetained(view as NSView).toOpaque()\n}}\n"
+             return Unmanaged.passRetained(view as NSView).toOpaque()\n}}\n\
+             #elseif os(iOS)\n\
+             @MainActor @_cdecl(\"oxide_preview_{i}\")\n\
+             public func __oxidePreviewEntry{i}() -> UnsafeMutableRawPointer {{\n    \
+             let controller = UIHostingController(rootView: __OxidePreview{i}(){frame})\n    \
+             return Unmanaged.passRetained(controller as UIViewController).toOpaque()\n}}\n\
+             #endif\n"
         ));
     }
     out.push_str(&format!(
-        "\n@_cdecl(\"oxide_preview_count\")\npublic func __oxidePreviewCount() -> Int {{ {} }}\n#endif\n",
+        "\n@_cdecl(\"oxide_preview_count\")\npublic func __oxidePreviewCount() -> Int {{ {} }}\n",
         blocks.len()
     ));
     out

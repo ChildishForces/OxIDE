@@ -51,6 +51,9 @@ pub struct PreviewRequest {
     /// Which of the file's previews (its index among the markers).
     pub index: usize,
     pub dark: bool,
+    /// The device to show it on (one of the contribution's `devices`;
+    /// `None`: its first, or the only one).
+    pub device: Option<String>,
     /// Wake the UI when there's something to poll.
     pub wake: Wake,
 }
@@ -72,13 +75,34 @@ pub trait PreviewSession {
 
 pub type StartPreview = Rc<dyn Fn(PreviewRequest) -> Box<dyn PreviewSession>>;
 
+/// The devices a preview can show on: ids and labels, for a project.
+pub type Devices = fn(&Path) -> Vec<(String, String)>;
+
 /// A profile's live previews, for files with these extensions.
 #[derive(Clone)]
 pub struct LivePreviewContribution {
     pub extensions: Vec<&'static str>,
     /// A file's previews, in order (plain text in: cheap, any thread).
     pub find: fn(&Path, &str) -> Vec<PreviewMarker>,
+    /// The devices a preview can show on, for the pane's picker (ids and
+    /// labels; the first is the default): `None` for one place only. Cheap
+    /// (cached by the profile); the list may grow as it learns more.
+    pub devices: Option<Devices>,
     pub start: StartPreview,
+}
+
+thread_local! {
+    /// The device last chosen in a pane: new panes start on it (D-343).
+    static CHOSEN_DEVICE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The device last chosen in any pane (UI thread).
+pub fn chosen_device() -> Option<String> {
+    CHOSEN_DEVICE.with(|c| c.borrow().clone())
+}
+
+pub fn choose_device(id: Option<String>) {
+    CHOSEN_DEVICE.with(|c| *c.borrow_mut() = id);
 }
 
 impl LivePreviewContribution {

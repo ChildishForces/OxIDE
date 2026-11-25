@@ -32,6 +32,10 @@ use oxide_workbench::live_preview::{
 };
 
 const HOST_SOURCE: &str = include_str!("host.swift");
+const IOS_HOST_SOURCE: &str = include_str!("host_ios.swift");
+const BRIDGE_SOURCE: &str = include_str!("bridge.swift");
+/// The iOS host app's bundle identifier.
+const IOS_HOST_ID: &str = "dev.oxide.preview-host";
 
 /// The contribution: `.swift` files' `#Preview`s, in the package at
 /// `root`.
@@ -39,8 +43,30 @@ pub fn contribution(root: PathBuf) -> LivePreviewContribution {
     LivePreviewContribution {
         extensions: vec!["swift"],
         find: markers,
+        devices: Some(devices),
         start: std::rc::Rc::new(move |req| Box::new(SwiftPreview::start(&root, req))),
     }
+}
+
+/// Where previews show (D-343): My Mac, then the simulators, named
+/// without their OS where the name is unique (the pane's toolbar is
+/// narrow).
+fn devices(root: &Path) -> Vec<(String, String)> {
+    short_names(oxide_lang_swift::run::destinations(root))
+}
+
+fn short_names(list: Vec<(String, String)>) -> Vec<(String, String)> {
+    let short = |l: &str| l.rsplit_once(" (").map(|(n, _)| n.to_string());
+    let names: Vec<Option<String>> = list.iter().map(|(_, l)| short(l)).collect();
+    list.iter()
+        .zip(&names)
+        .map(|((id, label), name)| match name {
+            Some(n) if names.iter().filter(|m| m.as_ref() == Some(n)).count() == 1 => {
+                (id.clone(), n.clone())
+            }
+            _ => (id.clone(), label.clone()),
+        })
+        .collect()
 }
 
 fn markers(_: &Path, text: &str) -> Vec<PreviewMarker> {
@@ -67,7 +93,31 @@ struct Shared {
     dark: AtomicBool,
     /// The last build: the host program, the library and its generation
     /// (a crashed host is started again from it for another preview).
-    built: Mutex<Option<(PathBuf, PathBuf, u64)>>,
+    built: Mutex<Option<(Program, PathBuf, u64)>>,
+}
+
+/// What shows a preview library: the macOS host, or the bridge to the iOS
+/// host on a simulator (D-343). Both speak `host.swift`'s protocol.
+#[derive(Clone, Debug)]
+struct Program {
+    path: PathBuf,
+    args: Vec<std::ffi::OsString>,
+}
+
+/// Where a preview shows: on the Mac, or on a simulator (its UDID).
+#[derive(Clone, Debug, PartialEq)]
+enum Device {
+    Mac,
+    Simulator(String),
+}
+
+impl Device {
+    fn of(id: Option<&str>) -> Self {
+        match id.and_then(|d| d.strip_prefix("sim:")) {
+            Some(udid) => Device::Simulator(udid.to_string()),
+            None => Device::Mac,
+        }
+    }
 }
 
 impl Shared {
@@ -95,6 +145,7 @@ pub struct SwiftPreview {
     shared: Arc<Shared>,
     root: PathBuf,
     file: PathBuf,
+    device: Device,
     /// The build under way stops when this is set.
     cancel: Arc<AtomicBool>,
 }
@@ -115,6 +166,7 @@ impl SwiftPreview {
             shared,
             root: root.to_path_buf(),
             file: req.file.clone(),
+            device: Device::of(req.device.as_deref()),
             cancel: Arc::default(),
         };
         s.build(req.text);
@@ -134,16 +186,24 @@ impl SwiftPreview {
         self.cancel = cancel.clone();
         let generation = self.shared.generation.fetch_add(1, Ordering::Relaxed) + 1;
         let shared = self.shared.clone();
-        let (root, file) = (self.root.clone(), self.file.clone());
-        shared.event(PreviewEvent::Working("Building…".into()));
+        let (root, file, device) = (self.root.clone(), self.file.clone(), self.device.clone());
+        shared.event(PreviewEvent::Working(match device {
+            Device::Mac => "Building…".into(),
+            Device::Simulator(_) => "Building for the simulator…".into(),
+        }));
         std::thread::Builder::new()
             .name("swift-preview-build".into())
             .spawn(move || {
                 let t = Instant::now();
-                match build(&root, &file, &text, generation, &cancel) {
+                match build(&root, &file, &text, &device, generation, &cancel) {
                     Ok((lib, host)) if !cancel.load(Ordering::Relaxed) => {
                         *shared.built.lock().unwrap() =
                             Some((host.clone(), lib.clone(), generation));
+                        if let Program { args, .. } = &host
+                            && !args.is_empty()
+                        {
+                            shared.event(PreviewEvent::Working("Starting the simulator…".into()));
+                        }
                         if let Err(e) = launch(&shared, &host, &lib, generation) {
                             shared.event(PreviewEvent::Failed(e));
                         } else if std::env::var_os("OXIDE_TRACE_PREVIEW").is_some() {
@@ -290,22 +350,64 @@ fn build(
     root: &Path,
     file: &Path,
     text: &str,
+    device: &Device,
     generation: u64,
     cancel: &AtomicBool,
-) -> Result<(PathBuf, PathBuf), String> {
+) -> Result<(PathBuf, Program), String> {
     if !cfg!(target_os = "macos") {
         return Err("Previews run on macOS".into());
     }
     let Some((pkg, target)) = oxide_lang_swift::run::locate(file) else {
         // In an Xcode project (D-342).
-        return build_xcode(root, file, text, generation, cancel);
+        if *device != Device::Mac {
+            return Err("Previews of Xcode projects show on My Mac for now".into());
+        }
+        let (lib, host) = build_xcode(root, file, text, generation, cancel)?;
+        return Ok((
+            lib,
+            Program {
+                path: host,
+                args: Vec::new(),
+            },
+        ));
     };
     let swift = oxide_lang_swift::tool_for("swift", root);
     let swiftc = oxide_lang_swift::tool_for("swiftc", root);
-    let host = host_program(&swiftc, cancel)?;
+    // On a simulator: the package built for it, with its SDK (D-343).
+    let sim = match device {
+        Device::Mac => None,
+        Device::Simulator(udid) => {
+            let sdk = simulator_sdk(cancel)?;
+            let triple = format!("arm64-apple-ios{}-simulator", minimum_ios(&pkg));
+            Some((udid.clone(), sdk, triple))
+        }
+    };
+    let program = match &sim {
+        None => Program {
+            path: host_program(&swiftc, cancel)?,
+            args: Vec::new(),
+        },
+        Some((udid, sdk, _)) => {
+            let app = ios_host_app(&swiftc, sdk, cancel)?;
+            Program {
+                path: bridge_program(&swiftc, cancel)?,
+                args: vec![udid.into(), app.into_os_string(), IOS_HOST_ID.into()],
+            }
+        }
+    };
+    let platform: Vec<String> = match &sim {
+        None => Vec::new(),
+        Some((_, sdk, triple)) => vec![
+            "--triple".into(),
+            triple.clone(),
+            "--sdk".into(),
+            sdk.to_string_lossy().into_owned(),
+        ],
+    };
     run(
         Command::new(&swift)
             .args(["build", "--target", &target])
+            .args(&platform)
             .current_dir(&pkg),
         cancel,
         "swift build",
@@ -313,6 +415,7 @@ fn build(
     let bin = run(
         Command::new(&swift)
             .args(["build", "--show-bin-path"])
+            .args(&platform)
             .current_dir(&pkg),
         cancel,
         "swift build",
@@ -357,8 +460,18 @@ fn build(
         }
     }
     libs.sort();
-    let macos = minimum_macos(&pkg);
+    let target_triple = match &sim {
+        None => format!(
+            "{}-apple-macosx{}",
+            std::env::consts::ARCH,
+            minimum_macos(&pkg)
+        ),
+        Some((_, _, triple)) => triple.clone(),
+    };
     let mut cmd = Command::new(&swiftc);
+    if let Some((_, sdk, _)) = &sim {
+        cmd.env("SDKROOT", sdk).arg("-sdk").arg(sdk);
+    }
     cmd.args([
         "-emit-library",
         "-module-name",
@@ -371,16 +484,13 @@ fn build(
     .arg("-L")
     .arg(&bin)
     .args(&libs)
-    .args([
-        "-target",
-        &format!("{}-apple-macosx{macos}", std::env::consts::ARCH),
-    ])
+    .args(["-target", &target_triple])
     .arg(&thunk)
     .arg("-o")
     .arg(&lib)
     .current_dir(&pkg);
     run(&mut cmd, cancel, "swiftc")?;
-    Ok((lib, host))
+    Ok((lib, program))
 }
 
 /// Steps 1 to 3 for a file in an Xcode project (D-342): the host, the
@@ -621,9 +731,15 @@ fn programs_and_tests(swift: &str, pkg: &Path, cancel: &AtomicBool) -> Vec<Strin
 /// The package's macOS deployment target (`platforms:`), at least 14 (the
 /// thunk's SwiftUI).
 fn minimum_macos(pkg: &Path) -> String {
+    platform_version(pkg, ".macOS(", 14)
+}
+
+/// A platform's version in the package's `platforms:` (`call` is
+/// `.macOS(`), at least `least`.
+fn platform_version(pkg: &Path, call: &str, least: u32) -> String {
     let manifest = std::fs::read_to_string(pkg.join("Package.swift")).unwrap_or_default();
     let found = manifest
-        .split(".macOS(")
+        .split(call)
         .nth(1)
         .and_then(|r| r.split(')').next())
         .map(|v| {
@@ -638,34 +754,48 @@ fn minimum_macos(pkg: &Path) -> String {
             .and_then(|m| m.parse::<u32>().ok())
             .map(|m| (m, v))
     }) {
-        Some((major, v)) if major >= 14 => v,
-        _ => "14.0".into(),
+        Some((major, v)) if major >= least => v,
+        _ => format!("{least}.0"),
     }
 }
 
-/// The preview host for `swiftc`'s toolchain, built once and kept in the
-/// cache folder (keyed by the source and the compiler).
-fn host_program(swiftc: &str, cancel: &AtomicBool) -> Result<PathBuf, String> {
+/// A folder in the cache for a program built from `source` with
+/// `swiftc` (keyed by both), and whether it's there already (`made`
+/// exists in it).
+fn cache_dir(source: &str, swiftc: &str, made: &str) -> Result<(PathBuf, bool), String> {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    HOST_SOURCE.hash(&mut h);
+    source.hash(&mut h);
     swiftc.hash(&mut h);
     let home = std::env::var_os("HOME").ok_or("no home folder")?;
     let dir = PathBuf::from(home)
         .join("Library/Caches/OxIDE/preview-host")
         .join(format!("{:016x}", h.finish()));
-    let program = dir.join("oxide-preview-host");
-    if program.is_file() {
+    let ready = dir.join(made).exists();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok((dir, ready))
+}
+
+/// A macOS program from `source`, built once and kept in the cache
+/// folder.
+fn mac_program(
+    source: &str,
+    name: &str,
+    swiftc: &str,
+    cancel: &AtomicBool,
+) -> Result<PathBuf, String> {
+    let (dir, ready) = cache_dir(source, swiftc, name)?;
+    let program = dir.join(name);
+    if ready {
         return Ok(program);
     }
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let source = dir.join("host.swift");
-    std::fs::write(&source, HOST_SOURCE).map_err(|e| e.to_string())?;
-    let tmp = dir.join("oxide-preview-host.tmp");
+    let src = dir.join(format!("{name}.swift"));
+    std::fs::write(&src, source).map_err(|e| e.to_string())?;
+    let tmp = dir.join(format!("{name}.tmp"));
     run(
         Command::new(swiftc)
             .args(["-O", "-parse-as-library"])
-            .arg(&source)
+            .arg(&src)
             .arg("-o")
             .arg(&tmp),
         cancel,
@@ -675,10 +805,123 @@ fn host_program(swiftc: &str, cancel: &AtomicBool) -> Result<PathBuf, String> {
     Ok(program)
 }
 
+/// The preview host for `swiftc`'s toolchain.
+fn host_program(swiftc: &str, cancel: &AtomicBool) -> Result<PathBuf, String> {
+    mac_program(HOST_SOURCE, "oxide-preview-host", swiftc, cancel)
+}
+
+/// The bridge to the iOS host on a simulator (D-343).
+fn bridge_program(swiftc: &str, cancel: &AtomicBool) -> Result<PathBuf, String> {
+    // A script, not a library: no `-parse-as-library`.
+    let (dir, ready) = cache_dir(BRIDGE_SOURCE, swiftc, "oxide-sim-bridge")?;
+    let program = dir.join("oxide-sim-bridge");
+    if ready {
+        return Ok(program);
+    }
+    let src = dir.join("main.swift");
+    std::fs::write(&src, BRIDGE_SOURCE).map_err(|e| e.to_string())?;
+    let tmp = dir.join("oxide-sim-bridge.tmp");
+    run(
+        Command::new(swiftc).arg("-O").arg(&src).arg("-o").arg(&tmp),
+        cancel,
+        "swiftc (the simulator bridge)",
+    )?;
+    std::fs::rename(&tmp, &program).map_err(|e| e.to_string())?;
+    Ok(program)
+}
+
+/// The simulator's SDK (from the selected Xcode).
+fn simulator_sdk(cancel: &AtomicBool) -> Result<PathBuf, String> {
+    let out = run(
+        Command::new("xcrun").args(["--sdk", "iphonesimulator", "--show-sdk-path"]),
+        cancel,
+        "xcrun",
+    )
+    .map_err(|_| "No iOS Simulator SDK: install Xcode's iOS platform".to_string())?;
+    Ok(PathBuf::from(String::from_utf8_lossy(&out.stdout).trim()))
+}
+
+/// The iOS host app for the simulator (`host_ios.swift`), built once per
+/// toolchain and SDK and signed ad hoc, as the simulator wants.
+fn ios_host_app(swiftc: &str, sdk: &Path, cancel: &AtomicBool) -> Result<PathBuf, String> {
+    let key = format!("{swiftc}\n{}", sdk.display());
+    let (dir, ready) = cache_dir(IOS_HOST_SOURCE, &key, "OxidePreviewHost.app/Info.plist")?;
+    let app = dir.join("OxidePreviewHost.app");
+    if ready {
+        return Ok(app);
+    }
+    let tmp = dir.join("OxidePreviewHost.tmp.app");
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
+    let src = dir.join("host_ios.swift");
+    std::fs::write(&src, IOS_HOST_SOURCE).map_err(|e| e.to_string())?;
+    run(
+        Command::new(swiftc)
+            .env("SDKROOT", sdk)
+            .args([
+                "-O",
+                "-parse-as-library",
+                "-module-name",
+                "OxidePreviewHost",
+            ])
+            .arg("-sdk")
+            .arg(sdk)
+            .args(["-target", "arm64-apple-ios17.0-simulator"])
+            .arg(&src)
+            .arg("-o")
+            .arg(tmp.join("OxidePreviewHost")),
+        cancel,
+        "swiftc (the iOS preview host)",
+    )?;
+    std::fs::write(tmp.join("Info.plist"), ios_info_plist()).map_err(|e| e.to_string())?;
+    run(
+        Command::new("codesign")
+            .args(["-s", "-", "--force"])
+            .arg(&tmp),
+        cancel,
+        "codesign",
+    )?;
+    let _ = std::fs::remove_dir_all(&app);
+    std::fs::rename(&tmp, &app).map_err(|e| e.to_string())?;
+    Ok(app)
+}
+
+fn ios_info_plist() -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>{IOS_HOST_ID}</string>
+<key>CFBundleExecutable</key><string>OxidePreviewHost</string>
+<key>CFBundleName</key><string>OxIDE Preview</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>1.0</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>MinimumOSVersion</key><string>17.0</string>
+<key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
+<key>UILaunchScreen</key><dict/>
+<key>UIApplicationSceneManifest</key><dict><key>UIApplicationSupportsMultipleScenes</key><false/></dict>
+</dict></plist>
+"#
+    )
+}
+
+/// The package's iOS deployment target (`platforms:`), at least 17 (the
+/// host app's).
+fn minimum_ios(pkg: &Path) -> String {
+    platform_version(pkg, ".iOS(", 17)
+}
+
 /// Step 4: a host for `lib`, replacing the one showing; its frames into
 /// the surface as they come.
-fn launch(shared: &Arc<Shared>, program: &Path, lib: &Path, generation: u64) -> Result<(), String> {
-    let mut child = Command::new(program)
+fn launch(
+    shared: &Arc<Shared>,
+    program: &Program,
+    lib: &Path,
+    generation: u64,
+) -> Result<(), String> {
+    let mut child = Command::new(&program.path)
+        .args(&program.args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -849,6 +1092,31 @@ mod tests {
     }
 
     #[test]
+    fn device_names_drop_the_os_when_unique() {
+        let list = |v: &[(&str, &str)]| -> Vec<(String, String)> {
+            v.iter()
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+                .collect()
+        };
+        assert_eq!(
+            short_names(list(&[
+                ("macos", "My Mac"),
+                ("sim:A", "iPhone 18 Pro (iOS 27.2)"),
+                ("sim:B", "iPad mini (A20 Pro) (iOS 27.2)"),
+                ("sim:C", "iPhone 16 (iOS 27.2)"),
+                ("sim:D", "iPhone 16 (iOS 18.6)"),
+            ])),
+            list(&[
+                ("macos", "My Mac"),
+                ("sim:A", "iPhone 18 Pro"),
+                ("sim:B", "iPad mini (A20 Pro)"),
+                ("sim:C", "iPhone 16 (iOS 27.2)"),
+                ("sim:D", "iPhone 16 (iOS 18.6)"),
+            ])
+        );
+    }
+
+    #[test]
     fn markers_name_previews() {
         let m = markers(
             Path::new("/p/A.swift"),
@@ -885,6 +1153,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(minimum_macos(&dir), "15");
+        assert_eq!(minimum_ios(&dir), "17");
         std::fs::write(dir.join("Package.swift"), "platforms: [.macOS(.v12)]").unwrap();
         assert_eq!(minimum_macos(&dir), "14.0");
         std::fs::write(dir.join("Package.swift"), "no platforms").unwrap();

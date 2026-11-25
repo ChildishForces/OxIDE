@@ -4185,6 +4185,7 @@ name = "oxide-profile-swift"
 version = "0.0.0"
 dependencies = [
  "oxide-lang-swift",
+ "oxide-lsp",
  "oxide-render",
  "oxide-ui",
  "oxide-workbench",

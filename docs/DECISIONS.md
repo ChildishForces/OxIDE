@@ -3971,6 +3971,33 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Verified:** a unit test (the flags filter); snapshots of a fixture copy: the Notes preview (the title from the `Shared` package, the bullets from the `NotesKit` framework, a text field and Add), "Tea" typed in the preview's field and Add pressed, the list gaining "• Tea". Package previews unchanged (their path untouched). fmt, clippy, all tests.
 - **Not done:** previews of files in targets no scheme builds; iOS-only views (the iOS Simulator is the next phase); a framework target's own previews build its scheme like an app's, untested.
 
+### D-343 · Swift, phase 6: previews on the iOS Simulator (user)
+- **What (D-331's plan, phase 6; Chris chose "macOS, then iOS" and approved Apple's private simulator frameworks):** a package's `#Preview` shown on an iOS simulator in the same pane, interactive, rebuilt on save. A device picker in the pane (My Mac, then the simulators); see `workbench.md`.
+- **How:**
+  - **Display through the app, not the simulator's framebuffer.** The plan was SimulatorKit's display port (IOSurfaces). An iOS host app that renders its own window (`drawHierarchy`) and sends frames over localhost proved simpler and uses no private API for display: the same frame protocol as the macOS host, so the session's reader is unchanged. It shows what the app draws (no status bar or device chrome).
+  - **Input through SimulatorKit's private HID client**, from a Mac-side **bridge** (`bridge.swift`) that the session starts in place of the macOS host. The bridge boots the device, installs and launches the app, relays commands and frames, and turns clicks into touches. Found by probing: `SimulatorKit.SimDeviceLegacyHIDClient` is an `NSObject` with `-initWithDevice:error:` and `-sendWithMessage:freeWhenDone:completionQueue:completion:`; `IndigoHIDMessageForMouseNSEvent(CGPoint *, CGPoint *, target, NSEventType, NSSize, edge)` divides the point by the size (its disassembly), so the point goes as a fraction with a 1×1 size; target `0x32` is the touch screen. The device comes from `SimServiceContext` → `defaultDeviceSetWithError:` → `devicesByUDID`. All looked up at run time (`NSClassFromString`, `dlsym`); if a future Xcode moves them, the preview still shows and says its input isn't available.
+  - **The thunk** has both platforms' entries (`#if os(macOS)` an `NSHostingView`, `#elseif os(iOS)` a `UIHostingController`); the views are shared.
+  - **Platform (no tool named):** `LivePreviewContribution::devices`, `PreviewRequest::device`, the pane's device picker (hidden with fewer than two), and the last choice remembered for new panes. Choosing a device starts the session again.
+  - **Names:** devices are shown without their OS where the name is unique ("iPhone 18 Pro"). The full label pushed the toolbar under the view menu, whose clearance also grew from 160 to 180 px.
+- **Measured (this Mac, iPhone 18 Pro, iOS 27.2):**
+  - first frame from a shut-down device 28 s (the boot most of it); 1.1 to 1.6 s with the device booted (install, launch, connect, first frame);
+  - in OxIDE, the package's first simulator build 8.0 s, a rebuild after an edit 2.0 s;
+  - the iOS host idle 2.9 % CPU with a capture once a second, **0.3 %** with the back-off (1 s to 8 s while nothing changes);
+  - the booted simulator itself about 3 % CPU in the background (315 processes; `ps`'s decaying average).
+- **Verified:**
+  - **Spike, driven by a script:** the Card preview at 804×1748 (2×); a touch on "Be casual" at its point turned it into "Hi Chris!", "Casual", "Be polite". Simulator.app never opened.
+  - **Snapshots of temporary copies of the fixture:** the device list (My Mac, then the iOS 27.2 devices); iPhone 18 Pro chosen and the preview on it; a click in the pane on the button changing its state; typing in the `#Preview` and the simulator preview rebuilding.
+  - **Unit tests:** the thunk's iOS entries; short device names; the pane's device picker restarting the session there and remembering it; the iOS deployment target.
+  - fmt, clippy, all tests.
+- **Not done:**
+  - previews of Xcode projects on a simulator (they show on My Mac and say so);
+  - a dedicated preview device (the user's own simulator is used, and the app "OxIDE Preview" stays installed on it);
+  - the device stays booted when the preview closes (Xcode keeps its preview devices too), costing the ~3 % above until shut down;
+  - keys typed into simulator views are mapped for an ANSI layout only;
+  - scroll is a swipe, so it has momentum, unlike a trackpad;
+  - multi-touch;
+  - the app is reinstalled on every build (about 0.5 s).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
