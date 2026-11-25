@@ -428,6 +428,57 @@ impl WidgetTree {
         self.widget_mut(id)?.as_any_mut().downcast_mut::<T>()
     }
 
+    /// The native layers to show (D-347): each visible widget's, clipped
+    /// by its ancestors and with the popups above it cut out.
+    pub fn native_layers(&self) -> Vec<super::PlacedLayer> {
+        let mut found = Vec::new();
+        if let Some(root) = self.root() {
+            self.collect_native(root, Rect::UNCLIPPED, &mut found);
+        }
+        if found.is_empty() {
+            return Vec::new();
+        }
+        let holes: Vec<Rect> = self
+            .overlays
+            .iter()
+            .filter(|o| !self.is_hidden(o.id))
+            .map(|o| self.drawn_area(o.id))
+            .collect();
+        found
+            .into_iter()
+            .map(|(layer, visible)| super::PlacedLayer {
+                layer,
+                pieces: super::native::pieces(visible, &holes),
+            })
+            .collect()
+    }
+
+    fn collect_native(&self, id: WidgetId, clip: Rect, out: &mut Vec<(super::NativeLayer, Rect)>) {
+        let Some(n) = self.node(id) else { return };
+        if n.hidden {
+            return;
+        }
+        let w = n.widget.as_ref();
+        let clip = if w.is_none_or(|w| w.clips_to_bounds()) {
+            let r = clip.intersect(&self.drawn_area(id));
+            if r.w <= 0.0 || r.h <= 0.0 {
+                return;
+            }
+            r
+        } else {
+            clip
+        };
+        if let Some(layer) = w.and_then(|w| w.native_layer(n.frame, self.scale)) {
+            let visible = clip.intersect(&layer.rect);
+            if visible.w > 0.0 && visible.h > 0.0 {
+                out.push((layer, visible));
+            }
+        }
+        for c in &n.children {
+            self.collect_native(*c, clip, out);
+        }
+    }
+
     /// A widget's frame with what it draws outside it (`overdraw`).
     fn drawn_area(&self, id: WidgetId) -> Rect {
         let f = self.frame(id);
@@ -2313,6 +2364,78 @@ mod tests {
             log,
             text,
         }
+    }
+
+    /// A widget showing a native layer over all its frame (D-347).
+    struct Layered;
+
+    impl Widget for Layered {
+        fn style(&self) -> Style {
+            Style {
+                size: taffy::Size {
+                    width: Dimension::length(40.0),
+                    height: Dimension::length(40.0),
+                },
+                flex_shrink: 0.0,
+                ..Default::default()
+            }
+        }
+        fn draw(&mut self, _cx: &mut DrawCx) {}
+        fn native_layer(&self, frame: Rect, _scale: f32) -> Option<crate::kit::NativeLayer> {
+            Some(crate::kit::NativeLayer {
+                id: 9,
+                rect: frame,
+                size: (40.0, 40.0),
+                opacity: 1.0,
+            })
+        }
+        crate::impl_as_any!();
+    }
+
+    /// Native layers show where their widgets are, clipped by their
+    /// ancestors, around popups, and not at all when hidden (D-347).
+    #[test]
+    fn native_layers_are_clipped_and_cut_around_popups() {
+        use crate::kit::OverlayOptions;
+        let mut f = fixture();
+        assert!(f.tree.native_layers().is_empty());
+        // In b, after a (100 px wide): all of it shows.
+        let l = f.tree.add_child(f.b, Layered);
+        f.tree.layout((400.0, 300.0), 1.0, &mut f.text);
+        let r = f.tree.frame(l);
+        let placed = f.tree.native_layers();
+        assert_eq!(placed.len(), 1);
+        assert_eq!(placed[0].layer.rect, r);
+        assert_eq!(placed[0].pieces, vec![r]);
+        // A popup over its top left corner: the rest shows, around it.
+        let popup = f.tree.show_overlay(
+            Probe {
+                name: "popup",
+                size: Some((10.0, 10.0)),
+                focusable: false,
+                handles: false,
+                log: f.log.clone(),
+            },
+            Rect::new(r.x, r.y, 1.0, 1.0),
+            OverlayOptions::default(),
+        );
+        f.tree.layout((400.0, 300.0), 1.0, &mut f.text);
+        let hole = f.tree.frame(popup);
+        let pieces = &f.tree.native_layers()[0].pieces;
+        let area: f32 = pieces.iter().map(|p| p.w * p.h).sum();
+        let covered = r.intersect(&hole);
+        assert!(covered.w > 0.0 && covered.h > 0.0, "{hole:?} {r:?}");
+        assert_eq!(area, r.w * r.h - covered.w * covered.h);
+        assert!(
+            pieces
+                .iter()
+                .all(|p| p.intersect(&hole).w * p.intersect(&hole).h == 0.0)
+        );
+        f.tree.close_overlay(popup);
+        // Hidden with its parent: nothing.
+        f.tree.set_hidden(f.b, true);
+        f.tree.layout((400.0, 300.0), 1.0, &mut f.text);
+        assert!(f.tree.native_layers().is_empty());
     }
 
     /// A click on nothing focusable that nothing acts on resigns focus;

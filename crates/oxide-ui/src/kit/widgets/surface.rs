@@ -11,13 +11,18 @@
 //!   taken: they stay the IDE's shortcuts. Clicking focuses it.
 //! - **Redraw** only when told a frame arrived ([`SurfaceView::frame_arrived`])
 //!   or its layout changes: no polling (idle stays at 0% CPU).
+//! - **Or a native layer** ([`SurfaceView::set_layer`], D-347): the
+//!   producer's own layer, shown by the platform's compositor where the
+//!   frame would go. Every frame it draws shows, and none passes through
+//!   us; the frames are only for where that isn't possible (headless
+//!   snapshots, other platforms).
 
 use oxide_render::{Color, Quad, Rect, SurfaceId};
 use taffy::Style;
 use winit::event::MouseButton;
 use winit::keyboard::{Key, NamedKey};
 
-use crate::kit::{AccessCx, DrawCx, Event, EventCx, Ime, Widget};
+use crate::kit::{AccessCx, DrawCx, Event, EventCx, Ime, NativeLayer, Widget};
 use crate::theme;
 
 /// What the view got, in the frame's points.
@@ -72,6 +77,8 @@ pub struct SurfaceView {
     /// The frame's size in pixels and its scale.
     frame: (u32, u32),
     frame_scale: f32,
+    /// A native layer shown instead: its id and size in points.
+    layer: Option<(u32, (f32, f32))>,
     /// Dimmed (the frame is out of date: a build is under way).
     dim: bool,
     label: String,
@@ -88,6 +95,7 @@ impl SurfaceView {
             surface: None,
             frame: (0, 0),
             frame_scale: 1.0,
+            layer: None,
             dim: false,
             label: String::new(),
             on_input: None,
@@ -119,6 +127,16 @@ impl SurfaceView {
         self.frame_scale = scale.max(0.1);
     }
 
+    /// Show the native layer `id` (its size in points) instead of the
+    /// frames; `None`: the frames again. Call through `tree.get_mut`.
+    pub fn set_layer(&mut self, layer: Option<(u32, f32, f32)>) {
+        self.layer = layer.map(|(id, w, h)| (id, (w, h)));
+    }
+
+    pub fn has_layer(&self) -> bool {
+        self.layer.is_some()
+    }
+
     pub fn set_dimmed(&mut self, dim: bool) {
         self.dim = dim;
     }
@@ -129,6 +147,9 @@ impl SurfaceView {
 
     /// The frame's size in points.
     pub fn frame_points(&self) -> (f32, f32) {
+        if let Some((_, size)) = self.layer {
+            return size;
+        }
         (
             self.frame.0 as f32 / self.frame_scale,
             self.frame.1 as f32 / self.frame_scale,
@@ -232,9 +253,10 @@ impl Widget for SurfaceView {
         let b = cx.bounds();
         let r = self.frame_rect(b, cx.scale);
         self.shown = r;
-        let Some(id) = self.surface.filter(|_| r.w > 0.0 && r.h > 0.0) else {
+        let shows = r.w > 0.0 && r.h > 0.0 && (self.surface.is_some() || self.layer.is_some());
+        if !shows {
             return;
-        };
+        }
         // A hairline around it, then the frame, dimmed while out of date.
         cx.scene.quad(
             Quad::fill(
@@ -244,8 +266,22 @@ impl Widget for SurfaceView {
             .border(1.0, theme::BORDER.get())
             .rounded(4.0),
         );
-        cx.scene
-            .surface(id, r, if self.dim { 0.5 } else { 1.0 }, 3.0);
+        // A native layer goes over it (the platform's); else the frame.
+        if let (None, Some(id)) = (self.layer, self.surface) {
+            cx.scene
+                .surface(id, r, if self.dim { 0.5 } else { 1.0 }, 3.0);
+        }
+    }
+
+    fn native_layer(&self, frame: Rect, scale: f32) -> Option<NativeLayer> {
+        let (id, size) = self.layer?;
+        let rect = self.frame_rect(frame, scale);
+        (rect.w > 0.0 && rect.h > 0.0).then_some(NativeLayer {
+            id,
+            rect,
+            size,
+            opacity: if self.dim { 0.5 } else { 1.0 },
+        })
     }
 
     fn overdraw(&self) -> f32 {
@@ -381,6 +417,28 @@ mod tests {
         v.shown = Rect::new(10.0, 20.0, 195.0, 100.0);
         assert_eq!(v.to_frame((10.0 + 97.5, 20.0 + 50.0)), (195.0, 100.0));
         assert!(!v.inside((9.0, 20.0)));
+    }
+
+    #[test]
+    fn a_native_layer_goes_where_the_frame_would() {
+        let mut v = SurfaceView::new();
+        let bounds = Rect::new(0.0, 0.0, 600.0, 400.0);
+        assert_eq!(v.native_layer(bounds, 2.0), None);
+        v.set_layer(Some((7, 390.0, 200.0)));
+        v.set_dimmed(true);
+        assert_eq!(
+            v.native_layer(bounds, 2.0),
+            Some(NativeLayer {
+                id: 7,
+                rect: Rect::new(105.0, 100.0, 390.0, 200.0),
+                size: (390.0, 200.0),
+                opacity: 0.5,
+            })
+        );
+        // Input maps by its size.
+        assert_eq!(v.frame_points(), (390.0, 200.0));
+        v.set_layer(None);
+        assert_eq!(v.native_layer(bounds, 2.0), None);
     }
 
     #[test]

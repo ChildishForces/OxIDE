@@ -28,7 +28,9 @@ muda.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Same version wgpu-hal uses, so these are the same CAMetalLayer types.
-objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "CALayer", "CAMetalLayer", "objc2-core-foundation"] }
+objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "CALayer", "CAMetalLayer", "CATransaction", "objc2-core-foundation"] }
+# Native layers' geometry (D-347).
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSGeometry", "NSArray", "NSTimeZone", "NSFileManager", "NSURL", "NSError", "NSData"] }
 # The window's title bar and toolbar style (D-111); the versions muda uses.
 objc2 = "0.6"

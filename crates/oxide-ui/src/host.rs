@@ -33,6 +33,14 @@ pub fn trace_stalls() -> bool {
 /// [`started`] first; otherwise the host's first use of it.
 static STARTED: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 
+static HEADLESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether this run is headless (`--snapshot`): its window is never seen,
+/// and only what the renderer draws is in the picture.
+pub fn headless() -> bool {
+    HEADLESS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Mark the process's start, for `OXIDE_TRACE_STALLS`'s startup times
 /// (call first thing in `main`).
 pub fn started() {
@@ -428,6 +436,10 @@ struct Host<V: View> {
 
 /// Open a window and run `view` until it exits.
 pub fn run<V: View>(view: V, options: HostOptions) {
+    HEADLESS.store(
+        options.snapshot.is_some(),
+        std::sync::atomic::Ordering::Relaxed,
+    );
     if trace_stalls() {
         eprintln!("startup: host starts at {:.0} ms", since_start());
     }

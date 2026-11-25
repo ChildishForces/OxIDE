@@ -105,6 +105,15 @@ mod other {
         0.0
     }
     pub fn configure_popup(_window: &winit::window::Window) {}
+    /// Not here yet (D-347): previews send frames instead.
+    pub fn native_layers_supported() -> bool {
+        false
+    }
+    pub fn sync_native_layers(
+        _window: &winit::window::Window,
+        _layers: &[crate::kit::PlacedLayer],
+    ) {
+    }
     pub fn forget_title_bar(_window: &winit::window::Window) {}
     pub fn invalidate_shadow(_window: &winit::window::Window) {}
     pub fn order_above(_window: &winit::window::Window, _owner: &winit::window::Window) {}

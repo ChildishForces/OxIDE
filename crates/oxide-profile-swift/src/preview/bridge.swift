@@ -9,6 +9,12 @@
 // then:
 // - passes `load`, `show` and `dark` to the app, and the app's frames and
 //   errors back out unchanged;
+// - or, asked for layers (`"layers":true`, D-347), shows the device's own
+//   screen: its framebuffer (an IOSurface SimulatorKit hands out once the
+//   screen is powered on, updated in place) as the contents of a layer in
+//   a Core Animation context of its own, whose id it says
+//   (`{"event":"layer",…}`) for OxIDE to show with a `CALayerHost`. Every
+//   frame the device draws then shows, and the app sends no frames;
 // - sends `mouse` and `scroll` to the device's screen as touches, and
 //   `key`/`text` as keyboard events, through SimulatorKit's HID client.
 //   These are Apple's private frameworks, found at run time: if they
@@ -16,6 +22,7 @@
 
 import AppKit
 import Foundation
+import IOSurface
 
 let args = CommandLine.arguments
 guard args.count == 4 else {
@@ -86,17 +93,8 @@ final class HID {
         else { return nil }
         mouse = unsafeBitCast(mouseSym, to: MouseMessage.self)
         key = dlsym(kit, "IndigoHIDMessageForKeyboardNSEvent").map { unsafeBitCast($0, to: KeyMessage.self) }
-        // SimServiceContext → its default device set → the device.
-        let shared = NSSelectorFromString("sharedServiceContextForDeveloperDir:error:")
-        guard contextClass.responds(to: shared),
-              let context = contextClass.perform(shared, with: developer, with: nil)?
-                .takeUnretainedValue() as? NSObject,
-              let set = context.perform(NSSelectorFromString("defaultDeviceSetWithError:"), with: nil)?
-                .takeUnretainedValue() as? NSObject,
-              let byID = set.value(forKey: "devicesByUDID") as? [AnyHashable: NSObject],
-              let uuid = UUID(uuidString: udid),
-              let device = byID[uuid as NSUUID] ?? byID[uuid]
-        else { return nil }
+        _ = contextClass
+        guard let device = simDevice(udid) else { return nil }
         // -initWithDevice:error:
         let initSel = NSSelectorFromString("initWithDevice:error:")
         typealias Init = @convention(c) (AnyObject, Selector, AnyObject, UnsafeMutablePointer<NSError?>?) -> AnyObject?
@@ -133,6 +131,126 @@ final class HID {
                 post(key(e))
             }
         }
+    }
+}
+
+/// The device's `SimDevice` (CoreSimulator, loaded by `HID`): its service
+/// context → its default device set → the device.
+func simDevice(_ udid: String) -> NSObject? {
+    guard let developer = developerDir(),
+          let contextClass = NSClassFromString("SimServiceContext") as? NSObject.Type
+    else { return nil }
+    let shared = NSSelectorFromString("sharedServiceContextForDeveloperDir:error:")
+    guard contextClass.responds(to: shared),
+          let context = contextClass.perform(shared, with: developer, with: nil)?
+            .takeUnretainedValue() as? NSObject,
+          let set = context.perform(NSSelectorFromString("defaultDeviceSetWithError:"), with: nil)?
+            .takeUnretainedValue() as? NSObject,
+          let byID = set.value(forKey: "devicesByUDID") as? [AnyHashable: NSObject],
+          let uuid = UUID(uuidString: udid)
+    else { return nil }
+    return byID[uuid as NSUUID] ?? byID[uuid]
+}
+
+// MARK: The device's screen (private SimulatorKit, D-347)
+
+/// The device's main screen shown in a layer of a Core Animation context
+/// of our own. SimulatorKit's `SimScreen`s (one per display the device
+/// has: its own, CarPlay, external ones) give their framebuffer once
+/// powered on (`setPowerState:`; a headless device's are off), and call
+/// back for each frame drawn into it. The main one is the one the
+/// device's type says its screen is.
+final class Screen {
+    let context: NSObject
+    let layer = CALayer()
+    let id: UInt32
+    /// Its size in points, once its framebuffer came.
+    var size: CGSize?
+    var screens: [NSObject] = []
+    var main: Int?
+    let queue = DispatchQueue(label: "oxide.screen")
+    let ready = DispatchSemaphore(value: 0)
+    let pixels: CGSize
+    let scale: CGFloat
+
+    init?(device: NSObject) {
+        guard let contextClass = NSClassFromString("CAContext") as? NSObject.Type,
+              contextClass.responds(to: NSSelectorFromString("remoteContextWithOptions:")),
+              let c = contextClass.perform(
+                NSSelectorFromString("remoteContextWithOptions:"), with: [:] as NSDictionary)?
+                .takeUnretainedValue() as? NSObject,
+              let id = (c.value(forKey: "contextId") as? NSNumber)?.uint32Value,
+              let io = device.value(forKey: "io") as? NSObject,
+              let ports = io.value(forKey: "ioPorts") as? [NSObject]
+        else { return nil }
+        let type = device.value(forKey: "deviceType") as? NSObject
+        scale = CGFloat((type?.value(forKey: "mainScreenScale") as? NSNumber)?.doubleValue ?? 3)
+        pixels = (type?.value(forKey: "mainScreenSize") as? NSValue)?.sizeValue ?? .zero
+        context = c
+        self.id = id
+        layer.actions = ["contents": NSNull(), "bounds": NSNull(), "position": NSNull()]
+        layer.anchorPoint = .zero
+        layer.contentsScale = scale
+        c.setValue(layer, forKey: "layer")
+        screens = ports.compactMap {
+            $0.perform(NSSelectorFromString("descriptor"))?.takeUnretainedValue() as? NSObject
+        }.filter {
+            $0.responds(to: NSSelectorFromString("registerScreenCallbacksWithUUID:callbackQueue:frameCallback:surfacesChangedCallback:propertiesChangedCallback:"))
+                && $0.responds(to: NSSelectorFromString("setPowerState:completionQueue:completionHandler:"))
+        }
+        if screens.isEmpty { return nil }
+        typealias Register = @convention(c) (
+            AnyObject, Selector, NSUUID, DispatchQueue, AnyObject, AnyObject, AnyObject) -> Void
+        typealias Power = @convention(c) (AnyObject, Selector, Int32, DispatchQueue, AnyObject) -> Void
+        let register = NSSelectorFromString(
+            "registerScreenCallbacksWithUUID:callbackQueue:frameCallback:surfacesChangedCallback:propertiesChangedCallback:")
+        let power = NSSelectorFromString("setPowerState:completionQueue:completionHandler:")
+        for (i, screen) in screens.enumerated() {
+            let frame: @convention(block) () -> Void = { [weak self] in self?.drew(i) }
+            let surfaces: @convention(block) (AnyObject?, AnyObject?) -> Void = { [weak self] s, _ in
+                self?.surface(i, s as? IOSurface)
+            }
+            let properties: @convention(block) (AnyObject?) -> Void = { _ in }
+            guard let r = class_getMethodImplementation(object_getClass(screen), register),
+                  let p = class_getMethodImplementation(object_getClass(screen), power)
+            else { continue }
+            unsafeBitCast(r, to: Register.self)(
+                screen, register, NSUUID(), queue, frame as AnyObject, surfaces as AnyObject,
+                properties as AnyObject)
+            let done: @convention(block) (AnyObject?) -> Void = { _ in }
+            unsafeBitCast(p, to: Power.self)(screen, power, 1, queue, done as AnyObject)
+        }
+    }
+
+    /// Wait (up to `seconds`) for the main screen's framebuffer.
+    func wait(_ seconds: Double) -> Bool {
+        ready.wait(timeout: .now() + seconds) == .success
+    }
+
+    func surface(_ i: Int, _ s: IOSurface?) {
+        guard let s else { return }
+        let size = CGSize(width: s.width, height: s.height)
+        // The device's own screen: its type's size (else the first portrait one).
+        let mine = pixels == .zero ? size.height > size.width : size == pixels
+        guard mine, main == nil || main == i else { return }
+        let first = main == nil
+        main = i
+        CATransaction.begin()
+        layer.contents = s
+        layer.bounds = CGRect(x: 0, y: 0, width: size.width / scale, height: size.height / scale)
+        CATransaction.commit()
+        CATransaction.flush()
+        self.size = layer.bounds.size
+        if first { ready.signal() }
+    }
+
+    func drew(_ i: Int) {
+        guard i == main else { return }
+        // The framebuffer changed in place: the layer shows it again.
+        CATransaction.begin()
+        layer.perform(NSSelectorFromString("setContentsChanged"))
+        CATransaction.commit()
+        CATransaction.flush()
     }
 }
 
@@ -247,6 +365,20 @@ Thread.detachNewThread {
 let hid = HID(udid: udid)
 var warned = false
 
+/// The device's screen, set up the first time it's asked for (after the
+/// HID client loaded SimulatorKit); `nil` if it can't be.
+var screenTried = false
+var deviceScreenShown: Screen?
+func deviceScreen() -> Screen? {
+    if !screenTried {
+        screenTried = true
+        if hid != nil, let d = simDevice(udid), let s = Screen(device: d), s.wait(5) {
+            deviceScreenShown = s
+        }
+    }
+    return deviceScreenShown
+}
+
 func fraction(_ c: [String: Any]) -> CGPoint {
     sizeLock.lock()
     let s = screen
@@ -287,7 +419,22 @@ func type(_ text: String) {
 func handle(_ c: [String: Any]) {
     let cmd = c["cmd"] as? String ?? ""
     switch cmd {
-    case "load", "show", "dark":
+    case "load":
+        var c = c
+        // Its own screen if asked and it can be, else the app's frames.
+        if c["layers"] as? Bool == true, let s = deviceScreen(), let size = s.size {
+            sizeLock.lock()
+            screen = size
+            sizeLock.unlock()
+            c["layers"] = true
+            toApp(c)
+            emit(["event": "layer", "context": s.id, "w": Double(size.width), "h": Double(size.height)])
+        } else {
+            c["layers"] = false
+            toApp(c)
+        }
+        return
+    case "show", "dark":
         toApp(c)
         return
     default: break
@@ -341,12 +488,19 @@ func handle(_ c: [String: Any]) {
     toApp(["cmd": "poke"])
 }
 
-while let line = readLine() {
-    guard let data = line.data(using: .utf8),
-          let c = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-    else { continue }
-    handle(c)
+// Commands on a thread of their own, run on the main one (whose run loop
+// Core Animation needs).
+Thread.detachNewThread {
+    while let line = readLine() {
+        guard let data = line.data(using: .utf8),
+              let c = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { continue }
+        DispatchQueue.main.async { handle(c) }
+    }
+    // OxIDE went away: the app goes too.
+    simctl(["terminate", udid, bundleID])
+    exit(0)
 }
-// OxIDE went away: the app goes too.
-simctl(["terminate", udid, bundleID])
-exit(0)
+_ = NSApplication.shared
+NSApplication.shared.setActivationPolicy(.prohibited)
+RunLoop.main.run()

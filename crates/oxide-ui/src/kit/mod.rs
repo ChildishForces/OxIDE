@@ -14,6 +14,7 @@
 pub mod action;
 pub mod focus;
 pub mod menu;
+pub mod native;
 pub mod secondary;
 mod tree;
 pub mod view;
@@ -25,6 +26,7 @@ use std::time::Instant;
 
 pub use action::{Action, ActionInfo, ActionRegistry, Keymap, Keystroke, actions};
 pub use menu::{Menu, MenuBar, MenuItem, MenuRole, SystemItem};
+pub use native::{NativeLayer, PlacedLayer};
 pub use secondary::{SecondaryWindow, WinId, WindowFrame, WindowRequest, WindowSpec, WindowStyle};
 pub use taffy;
 pub use tree::WidgetTree;
@@ -560,6 +562,14 @@ pub trait Widget: Any {
 
     /// Where the IME candidate window should go (logical px).
     fn ime_cursor_rect(&self) -> Option<Rect> {
+        None
+    }
+
+    /// A layer another process draws, shown here by the platform's
+    /// compositor (D-347), given this widget's frame (window px) and the
+    /// display's scale. `None` (the default): nothing.
+    fn native_layer(&self, frame: Rect, scale: f32) -> Option<native::NativeLayer> {
+        let _ = (frame, scale);
         None
     }
 

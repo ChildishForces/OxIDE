@@ -4,11 +4,17 @@
 // It loads a preview library (a thunk: see oxide-lang-swift's
 // previews.rs), shows the chosen preview in an NSHostingView inside a
 // borderless window placed far off screen (real AppKit layout, focus and
-// animation, never seen), and renders it into a bitmap whenever something
-// may have changed, sending a frame only when its pixels did.
+// animation, never seen). Then either:
+// - (`"layers":true`, D-347) it moves the view's layer into a Core
+//   Animation context of its own (private `CAContext`, as Xcode's previews
+//   do) and says its id: OxIDE shows it with a `CALayerHost`, so every
+//   frame the view draws is on screen, by the compositor, and nothing is
+//   copied. Input still goes to the window: hit testing is by views.
+// - or it renders it into a bitmap whenever something may have changed,
+//   sending a frame only when its pixels did (headless snapshots).
 //
 // stdin, one JSON object a line:
-//   {"cmd":"load","lib":"/x.dylib","index":0,"dark":true}
+//   {"cmd":"load","lib":"/x.dylib","index":0,"dark":true,"layers":true}
 //   {"cmd":"show","index":1}   {"cmd":"dark","on":false}
 //   {"cmd":"mouse","kind":"down|up|drag|move","x":1,"y":2,"button":0,"clicks":1}
 //   {"cmd":"scroll","x":1,"y":2,"dx":0,"dy":-3}
@@ -16,6 +22,7 @@
 //   {"cmd":"focus","on":true}   (OxIDE's canvas has the keyboard focus)
 // stdout: a JSON line, and for a frame its RGBA bytes right after:
 //   {"event":"frame","w":264,"h":252,"scale":2,"bytes":266112}
+//   {"event":"layer","context":123456,"w":264,"h":252}   (points; again when it resizes)
 //   {"event":"error","message":"…"}
 // Points are the view's, origin at the top left.
 
@@ -56,6 +63,10 @@ final class Host {
     /// A slow check while idle (a timer or a task in the view changing it).
     var idleTimer: Timer?
     let out = FileHandle.standardOutput
+    /// The view's layer's context, when showing it that way, and the size
+    /// last said.
+    var context: NSObject?
+    var said = (layer: nil as CALayer?, size: CGSize.zero)
 
     init() {
         window = Canvas(
@@ -79,7 +90,13 @@ final class Host {
         send(["event": "error", "message": message])
     }
 
-    func load(_ lib: String, _ index: Int, _ dark: Bool) {
+    func load(_ lib: String, _ index: Int, _ dark: Bool, layers: Bool) {
+        if layers, let c = NSClassFromString("CAContext") as? NSObject.Type {
+            let make = NSSelectorFromString("remoteContextWithOptions:")
+            if c.responds(to: make) {
+                context = c.perform(make, with: [:] as NSDictionary)?.takeUnretainedValue() as? NSObject
+            }
+        }
         guard let h = dlopen(lib, RTLD_NOW) else {
             fail("Can't load the preview: " + String(cString: dlerror()))
             return
@@ -96,6 +113,7 @@ final class Host {
         }
         let entry = unsafeBitCast(sym, to: Entry.self)
         let v = Unmanaged<NSView>.fromOpaque(entry()).takeRetainedValue()
+        v.wantsLayer = true
         view = v
         window.contentView = v
         fit()
@@ -126,6 +144,7 @@ final class Host {
     }
 
     func burst() {
+        if context != nil { return }  // The compositor shows every frame.
         burstUntil = Date().addingTimeInterval(0.6)
         if burstTimer != nil { return }
         burstTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { t in
@@ -142,6 +161,10 @@ final class Host {
     func render() {
         guard let v = view else { return }
         fit()
+        if let c = context {
+            share(v, c)
+            return
+        }
         let bounds = v.bounds
         guard bounds.width >= 1, bounds.height >= 1,
               let rep = v.bitmapImageRepForCachingDisplay(in: bounds) else { return }
@@ -162,6 +185,21 @@ final class Host {
         last = bytes
         let scale = Double(w) / Double(bounds.width)
         send(["event": "frame", "w": w, "h": h, "scale": scale, "bytes": bytes.count], Data(bytes))
+    }
+
+    /// The view's layer in the context (again if AppKit took it back), and
+    /// its size said when it changes.
+    func share(_ v: NSView, _ c: NSObject) {
+        guard let layer = v.layer else { return }
+        if (c.value(forKey: "layer") as? CALayer) !== layer || layer.superlayer != nil {
+            c.setValue(layer, forKey: "layer")
+        }
+        let size = v.bounds.size
+        guard said.layer !== layer || said.size != size,
+              let id = c.value(forKey: "contextId") as? NSNumber else { return }
+        said = (layer, size)
+        send(["event": "layer", "context": id.uint32Value, "w": Double(size.width),
+              "h": Double(size.height)])
     }
 
     /// The focused text field's focus ring, drawn into the frame: AppKit
@@ -285,7 +323,8 @@ final class Host {
     func handle(_ c: [String: Any]) {
         switch c["cmd"] as? String {
         case "load":
-            load(c["lib"] as? String ?? "", c["index"] as? Int ?? 0, c["dark"] as? Bool ?? true)
+            load(c["lib"] as? String ?? "", c["index"] as? Int ?? 0, c["dark"] as? Bool ?? true,
+                 layers: c["layers"] as? Bool ?? false)
         case "show": show(c["index"] as? Int ?? 0)
         case "dark": setDark(c["on"] as? Bool ?? true); render()
         case "focus":

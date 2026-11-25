@@ -344,3 +344,158 @@ pub(super) fn trash(path: &std::path::Path) -> bool {
 pub(super) fn utc_offset() -> i32 {
     objc2_foundation::NSTimeZone::localTimeZone().secondsFromGMT() as i32
 }
+
+// MARK: Native layers (D-347)
+
+/// Whether native layers can be shown: Core Animation's `CALayerHost`
+/// (private, as Xcode's previews use) is there.
+pub fn native_layers_supported() -> bool {
+    objc2::runtime::AnyClass::get(c"CALayerHost").is_some()
+}
+
+/// One piece of a native layer on screen: a clipping layer, and in it a
+/// `CALayerHost` showing the other process's layer.
+struct Piece {
+    clip: objc2::rc::Retained<objc2_quartz_core::CALayer>,
+    host: objc2::rc::Retained<objc2_quartz_core::CALayer>,
+    id: u32,
+}
+
+struct NativeLayers {
+    /// Over the window's own drawing (the view's last sublayer).
+    container: objc2::rc::Retained<objc2_quartz_core::CALayer>,
+    pieces: Vec<Piece>,
+}
+
+thread_local! {
+    /// Each window's native layers, by its `NSWindow`.
+    static NATIVE: std::cell::RefCell<std::collections::HashMap<usize, NativeLayers>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// Show `layers` over `window`'s content, as placed (window px), and no
+/// others. Called after a frame is laid out; the change lands with Core
+/// Animation's next commit, without animating.
+pub fn sync_native_layers(window: &winit::window::Window, layers: &[crate::kit::PlacedLayer]) {
+    use objc2::msg_send;
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyClass;
+    use objc2_app_kit::NSView;
+    use objc2_core_foundation::{CGAffineTransform, CGPoint, CGRect, CGSize};
+    use objc2_quartz_core::{CALayer, CATransaction};
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let Some(host_class) = AnyClass::get(c"CALayerHost") else {
+        return;
+    };
+    let Ok(handle) = window.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::AppKit(h) = handle.as_raw() else {
+        return;
+    };
+    // SAFETY: winit's NSView for this window, alive while the window is.
+    let view: &NSView = unsafe { h.ns_view.cast().as_ref() };
+    let Some(ns_window) = view.window() else {
+        return;
+    };
+    let key = window_key(&ns_window);
+    // SAFETY: `-[NSView layer]`, the view's backing layer (wgpu made it
+    // layer-backed).
+    let root: Option<Retained<CALayer>> = unsafe { msg_send![view, layer] };
+    let Some(root) = root else { return };
+    let rect = |x: f32, y: f32, w: f32, h: f32| {
+        CGRect::new(
+            CGPoint::new(x as f64, y as f64),
+            CGSize::new(w as f64, h as f64),
+        )
+    };
+
+    CATransaction::begin();
+    CATransaction::setDisableActions(true);
+    NATIVE.with(|n| {
+        let mut all = n.borrow_mut();
+        if layers.is_empty() {
+            if let Some(old) = all.remove(&key) {
+                old.container.removeFromSuperlayer();
+            }
+            return;
+        }
+        let state = all.entry(key).or_insert_with(|| {
+            let container = CALayer::new();
+            root.addSublayer(&container);
+            NativeLayers {
+                container,
+                pieces: Vec::new(),
+            }
+        });
+        // Kept on top, the size of the view.
+        let b = root.bounds();
+        state.container.setFrame(b);
+        let height = b.size.height as f32;
+        let flipped = state.container.contentsAreFlipped();
+        // Top-left window px → the container's own coordinates.
+        let place = |r: oxide_render::Rect| {
+            if flipped {
+                rect(r.x, r.y, r.w, r.h)
+            } else {
+                rect(r.x, height - r.y - r.h, r.w, r.h)
+            }
+        };
+        let wanted: Vec<(&crate::kit::PlacedLayer, oxide_render::Rect)> = layers
+            .iter()
+            .flat_map(|l| l.pieces.iter().map(move |p| (l, *p)))
+            .collect();
+        // As many pieces as wanted, reusing those there (same layer first).
+        while state.pieces.len() > wanted.len() {
+            if let Some(p) = state.pieces.pop() {
+                p.clip.removeFromSuperlayer();
+            }
+        }
+        while state.pieces.len() < wanted.len() {
+            let clip = CALayer::new();
+            clip.setMasksToBounds(true);
+            // SAFETY: `CALayerHost` is a `CALayer` subclass; `new` gives a
+            // +1 instance.
+            let host: Retained<CALayer> = unsafe { msg_send![host_class, new] };
+            host.setAnchorPoint(CGPoint::new(0.0, 0.0));
+            clip.addSublayer(&host);
+            state.container.addSublayer(&clip);
+            state.pieces.push(Piece { clip, host, id: 0 });
+        }
+        for (piece, (placed, visible)) in state.pieces.iter_mut().zip(&wanted) {
+            let l = placed.layer;
+            if piece.id != l.id {
+                piece.id = l.id;
+                // SAFETY: `-[CALayerHost setContextId:]` takes a uint32.
+                let _: () = unsafe { msg_send![&*piece.host, setContextId: l.id] };
+            }
+            piece.clip.setFrame(place(*visible));
+            piece.clip.setOpacity(l.opacity);
+            // The content at its own size, scaled to its rect, placed
+            // relative to this piece.
+            let zoom = if l.size.0 > 0.0 {
+                l.rect.w / l.size.0
+            } else {
+                1.0
+            };
+            piece.host.setBounds(rect(0.0, 0.0, l.size.0, l.size.1));
+            let (dx, dy) = (l.rect.x - visible.x, l.rect.y - visible.y);
+            let y = if flipped {
+                dy
+            } else {
+                visible.h - dy - l.rect.h
+            };
+            piece.host.setPosition(CGPoint::new(dx as f64, y as f64));
+            piece.host.setAffineTransform(CGAffineTransform {
+                a: zoom as f64,
+                b: 0.0,
+                c: 0.0,
+                d: zoom as f64,
+                tx: 0.0,
+                ty: 0.0,
+            });
+        }
+    });
+    CATransaction::commit();
+}

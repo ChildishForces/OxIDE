@@ -11,11 +11,14 @@
 //!    target's module and static libraries;
 //! 4. a new host process loading it, on the preview chosen.
 //!
-//! The host sends frames (RGBA, its points at its scale) on its standard
-//! output; a reader thread puts them in the session's `Surface` and wakes
-//! the UI. Input goes to the host as JSON lines. The surface keeps the
-//! last frame through a rebuild, so there's no blank flash; a new host
-//! replaces the old one when it starts.
+//! In a window on macOS the host shows its preview's own layer (D-347):
+//! it puts the view's layer in a Core Animation context of its own and
+//! says its id, and the pane shows it through the compositor (every frame
+//! it draws, at no cost here). Elsewhere (headless snapshots) it sends
+//! frames (RGBA, its points at its scale) on its standard output; a reader
+//! thread puts them in the session's `Surface` and wakes the UI. Input
+//! goes to the host as JSON lines. Through a rebuild the old host stays
+//! until the new one shows something, so there's no blank flash.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -87,7 +90,12 @@ struct Shared {
     /// The host now showing, and its generation (a newer build's host
     /// replaces it).
     host: Mutex<Option<Host>>,
+    /// The host it replaced, kept showing until the new one shows (its
+    /// layer goes with its process).
+    previous: Mutex<Option<Host>>,
     generation: AtomicU64,
+    /// Whether to ask hosts for their layers rather than frames.
+    layers: bool,
     /// Where the host's previews are: index and appearance, for a new host.
     index: Mutex<usize>,
     dark: AtomicBool,
@@ -157,7 +165,9 @@ impl SwiftPreview {
             events: Mutex::default(),
             wake: req.wake.clone(),
             host: Mutex::default(),
+            previous: Mutex::default(),
             generation: AtomicU64::new(0),
+            layers: req.layers,
             index: Mutex::new(req.index),
             dark: AtomicBool::new(req.dark),
             built: Mutex::default(),
@@ -225,6 +235,7 @@ impl Drop for SwiftPreview {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
         self.shared.host.lock().unwrap().take();
+        self.shared.previous.lock().unwrap().take();
     }
 }
 
@@ -960,15 +971,21 @@ fn launch(
     });
     let index = *shared.index.lock().unwrap();
     let dark = shared.dark.load(Ordering::Relaxed);
+    let layers = shared.layers;
     let _ = tx.send(
-        serde_json::json!({ "cmd": "load", "lib": lib, "index": index, "dark": dark }).to_string(),
+        serde_json::json!({ "cmd": "load", "lib": lib, "index": index, "dark": dark, "layers": layers })
+            .to_string(),
     );
-    // It replaces the one showing (the surface keeps its frame meanwhile).
-    *shared.host.lock().unwrap() = Some(Host {
+    // It replaces the one showing, which stays until it shows something
+    // (the surface keeps its frame, a layer its process).
+    let old = shared.host.lock().unwrap().replace(Host {
         child,
         tx,
         generation,
     });
+    if let Some(old) = old {
+        *shared.previous.lock().unwrap() = Some(old);
+    }
     let shared = shared.clone();
     std::thread::Builder::new()
         .name("swift-preview-frames".into())
@@ -1022,6 +1039,7 @@ fn read_frames(
                     pixels: pixels.into(),
                     dirty: None,
                 });
+                shared.previous.lock().unwrap().take();
                 let mut ev = shared.events.lock().unwrap();
                 ev.push(PreviewEvent::Frame {
                     width: w,
@@ -1031,6 +1049,36 @@ fn read_frames(
                 ev.push(PreviewEvent::Ready);
                 drop(ev);
                 (shared.wake)();
+            }
+            Some("layer") if current(shared) => {
+                let (Some(id), Some(w), Some(h)) =
+                    (v["context"].as_u64(), v["w"].as_f64(), v["h"].as_f64())
+                else {
+                    continue;
+                };
+                if std::env::var_os("OXIDE_TRACE_PREVIEW").is_some() {
+                    eprintln!("preview: layer {id}, {w}×{h} pt");
+                }
+                {
+                    let mut ev = shared.events.lock().unwrap();
+                    ev.push(PreviewEvent::Layer {
+                        id: id as u32,
+                        width: w as f32,
+                        height: h as f32,
+                    });
+                    ev.push(PreviewEvent::Ready);
+                }
+                (shared.wake)();
+                // Shown: the old host can go (once the pane has its new
+                // layer: a little later, so the two don't flash between).
+                let shared = shared.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                    let mut p = shared.previous.lock().unwrap();
+                    if p.as_ref().is_some_and(|h| h.generation < generation) {
+                        p.take();
+                    }
+                });
             }
             Some("error") if current(shared) => {
                 shared.event(PreviewEvent::Failed(

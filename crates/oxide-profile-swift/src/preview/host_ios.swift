@@ -9,7 +9,8 @@
 // something may have changed, sending a frame only when its pixels did.
 // Touches don't come through here: the bridge sends them to the device's
 // screen (SimulatorKit's HID client), and pokes the host so it renders
-// quickly for a while.
+// quickly for a while. When the bridge shows the device's own screen
+// (`"layers":true`, D-347) it renders nothing at all.
 //
 // From the bridge, one JSON object a line:
 //   {"cmd":"load","lib":"/x.dylib","index":0,"dark":true}
@@ -41,6 +42,8 @@ final class Host {
     /// whole screen costs more here than on the Mac.
     var idleTimer: Timer?
     var idleDelay: TimeInterval = 1
+    /// The bridge shows the device's screen itself: no frames.
+    var quiet = false
 
     init(window: UIWindow, fd: Int32) {
         self.window = window
@@ -82,7 +85,12 @@ final class Host {
         send(["event": "error", "message": message])
     }
 
-    func load(_ lib: String, _ index: Int, _ dark: Bool) {
+    func load(_ lib: String, _ index: Int, _ dark: Bool, quiet: Bool) {
+        self.quiet = quiet
+        if quiet {
+            idleTimer?.invalidate()
+            idleTimer = nil
+        }
         guard let h = dlopen(lib, RTLD_NOW) else {
             fail("Can't load the preview: " + String(cString: dlerror()))
             return
@@ -112,6 +120,7 @@ final class Host {
     }
 
     func burst() {
+        if quiet { return }
         if idleDelay > 1 {
             idleDelay = 1
             scheduleIdle()
@@ -133,7 +142,7 @@ final class Host {
     /// A frame sent if the pixels changed; whether they did.
     @discardableResult
     func render() -> Bool {
-        guard window.rootViewController != nil else { return false }
+        guard !quiet, window.rootViewController != nil else { return false }
         let bounds = window.bounds
         let scale = min(frameScale, window.screen.scale)
         let w = Int((bounds.width * scale).rounded()), h = Int((bounds.height * scale).rounded())
@@ -162,7 +171,8 @@ final class Host {
     func handle(_ c: [String: Any]) {
         switch c["cmd"] as? String {
         case "load":
-            load(c["lib"] as? String ?? "", c["index"] as? Int ?? 0, c["dark"] as? Bool ?? true)
+            load(c["lib"] as? String ?? "", c["index"] as? Int ?? 0, c["dark"] as? Bool ?? true,
+                 quiet: c["layers"] as? Bool ?? false)
         case "show": show(c["index"] as? Int ?? 0)
         case "dark": setDark(c["on"] as? Bool ?? true)
         case "poke": burst()

@@ -4046,6 +4046,37 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - a snapshot in OxIDE: the field clicked in the pane, "Chris" typed, the ring and caret shown, "Hello Chris" below.
 - **Not done:** the iOS simulator's fields weren't retested (focus there is the simulator's own); the ring is drawn for any focused control that wants one, in one shape (rounded rect).
 
+### D-347 · Live previews show the preview's own layer (user)
+- **What (Chris: "the update speed of the preview is far off… I would consider the preview to have to be dirty pretty much permanently"):** previews were captured, not shown. The macOS host drew the view with `cacheDisplay` after input (60 fps for 0.6 s) and once a second otherwise; the iOS app drew with `drawHierarchy`, idle backing off to every 8 s. Each frame cost about 7 ms of CPU on the host side alone (measured: 1.7 ms draw, 3.6 ms convert, 1.3 ms compare, at 390×844 pt 2×) before the copy and upload. Anything that changed without input (timers, `TimelineView`, spinners, long animations) updated at 1 fps or slower.
+- **Spike (2026-11-25), measured:**
+  - **`CARenderer`** of the hosting view into an IOSurface: 0.9 ms a frame, but SwiftUI's text and images didn't come through (a simple view rendered blank). Dropped.
+  - **ScreenCaptureKit** of the host's own window: everything correct, 61 fps, 5.6 % host CPU animating, ~0 still; but it needs the Screen Recording permission, even for a window of your own.
+  - **A remote Core Animation context + `CALayerHost`** (private; what Xcode's previews do): the view's layer moved into a context of the host's own, shown in another process. Live at the display's rate (107–110 fps on this Mac), no capture or copy at all. Clicks still reach the view (hit testing is by views); two hosts of one context in clipping layers work.
+  - **iOS:** SimulatorKit's `SimScreen` gives the device's framebuffer (an IOSurface, 1206×2622 on iPhone 17) once its power is turned on (off on a headless device), with a callback per frame: 0 callbacks while still, ~30 a second during an app launch, 0.5 % CPU.
+- **Chris chose** the private `CALayerHost` route over ScreenCaptureKit and its permission ("worth a go").
+- **Built:**
+  - `oxide-ui`: **native layers** (`kit::native`): `Widget::native_layer`, `WidgetTree::native_layers` (clipped by ancestors, popups cut out), and on macOS `platform::sync_native_layers` (a clipping layer + `CALayerHost` per piece, above the wgpu layer, in a transaction without actions). `SurfaceView::set_layer` shows one where its frame would go. `native::supported()` is false off macOS and in headless snapshots (`host::headless()`).
+  - Workbench: `PreviewEvent::Layer`, `PreviewRequest::layers` (`OXIDE_PREVIEW_FRAMES=1` forces frames).
+  - macOS host: `"layers":true` moves the view's layer into a `CAContext` and reports `{"event":"layer","context","w","h"}` (again on resize); no frames, no bursts. The old host stays until the new one's layer is in.
+  - iOS bridge: shows the device's main screen (its type's `mainScreenSize`) as a layer of its own context, `setContentsChanged` per frame; the app renders nothing (`"layers":true` to it). Its commands now run on the main run loop (Core Animation needs it). Falls back to the app's frames if no framebuffer within 5 s.
+  - Frames stay for headless snapshots and other platforms.
+- **Verified:**
+  - tests: `native::pieces`, the tree's placement (clip, a popup's hole, hidden), `SurfaceView`'s layer rect; `kit-spike --verify-partial` 0 differing pixels; workspace tests, clippy clean;
+  - **live in OxIDE (macOS):** the GreetingCard preview with a `TimelineView` clock added (temp copy) ticked continuously in the pane (38.82 → 39.36 s between captures; the window streamed at ~98 fps), placed at the rect OxIDE computed;
+  - **iOS:** the new bridge with `"layers":true` on iPhone 17: the device's real screen (status bar, island, the ticking clock) at 60 fps through a `CALayerHost`, bridge 0.7 % CPU;
+  - headless snapshots still show frames, on My Mac and iPhone 17.
+- **Not verified:** the screen was locked during the live run, so OxIDE's own drawing wasn't presented. These weren't seen:
+  - the layer next to OxIDE's drawing (border, popups' holes);
+  - clicks through OxIDE's pane in layer mode (clicks into the host were checked in the spike);
+  - AppKit's own focus ring (the drawn one is for frames only);
+  - the old-host hand-over on rebuild;
+  - CPU with OxIDE running.
+- **Risks:**
+  - `CAContext`/`CALayerHost` and SimulatorKit's screen API are private and may change with an Xcode or macOS update. Without them, previews fall back to frames.
+  - A layer can't be covered by anything OxIDE draws: anything other than a popup over the pane (a drag image, a sliding panel) would show under it.
+  - The layer moves in the Core Animation transaction after our frame, so it may lag our drawing by a frame while the pane moves.
+- **Revisit:** if Apple changes the private classes; when other platforms get previews (frames there); if overlapping UI needs more than popup holes.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

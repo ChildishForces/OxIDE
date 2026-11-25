@@ -34,6 +34,9 @@ pub struct PreviewMarker {
 pub enum PreviewEvent {
     /// A new frame is in the surface: its size in pixels and its scale.
     Frame { width: u32, height: u32, scale: f32 },
+    /// The preview's own layer, shown by the platform (D-347): its id and
+    /// size in points. It replaces the frames until another comes.
+    Layer { id: u32, width: f32, height: f32 },
     /// Building or starting (the last frame stays, dimmed): what's
     /// happening.
     Working(String),
@@ -54,6 +57,9 @@ pub struct PreviewRequest {
     /// The device to show it on (one of the contribution's `devices`;
     /// `None`: its first, or the only one).
     pub device: Option<String>,
+    /// Whether the pane can show the preview's own layer (D-347) rather
+    /// than frames: in a window, where the platform supports it.
+    pub layers: bool,
     /// Wake the UI when there's something to poll.
     pub wake: Wake,
 }

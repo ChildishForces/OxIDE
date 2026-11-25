@@ -158,6 +158,7 @@ impl LivePane {
             self.sent = None;
             if let Some(v) = tree.get_mut::<SurfaceView>(self.canvas) {
                 v.set_surface(None);
+                v.set_layer(None);
             }
         }
     }
@@ -239,6 +240,8 @@ impl LivePane {
                 index: self.selected,
                 dark: self.dark,
                 device: self.device.clone(),
+                layers: oxide_ui::kit::native::supported()
+                    && std::env::var_os("OXIDE_PREVIEW_FRAMES").is_none(),
                 wake: wake.clone(),
             });
             let id = session.surface();
@@ -294,6 +297,11 @@ impl LivePane {
                 } => {
                     if let Some(v) = tree.get_mut::<SurfaceView>(self.canvas) {
                         v.frame_arrived(width, height, scale);
+                    }
+                }
+                PreviewEvent::Layer { id, width, height } => {
+                    if let Some(v) = tree.get_mut::<SurfaceView>(self.canvas) {
+                        v.set_layer(Some((id, width, height)));
                     }
                 }
                 PreviewEvent::Working(what) => {

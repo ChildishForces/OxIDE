@@ -230,6 +230,8 @@ pub struct KitWindow<D: WindowDelegate = ()> {
     /// the window shows (live checks without clicking), and when.
     start_actions: Vec<Action>,
     started: Option<Instant>,
+    /// The native layers shown over the window (D-347), as last synced.
+    native_layers: Vec<super::PlacedLayer>,
 }
 
 /// `OXIDE_BENCH_ACTIONS=moveRight,moveLeft OXIDE_BENCH_SECS=5`: perform
@@ -315,6 +317,7 @@ impl<D: WindowDelegate> KitWindow<D> {
                 })
                 .unwrap_or_default(),
             started: None,
+            native_layers: Vec::new(),
         }
     }
 
@@ -504,6 +507,14 @@ impl<D: WindowDelegate> View for KitWindow<D> {
         self.tree.layout(cx.size, cx.scale, cx.text);
         let t2 = Instant::now();
         let regions = self.tree.paint(cx.scene, cx.text);
+        // Native layers follow the layout just made (D-347).
+        if let Some(w) = self.tree.window.clone() {
+            let layers = self.tree.native_layers();
+            if layers != self.native_layers {
+                crate::platform::sync_native_layers(&w, &layers);
+                self.native_layers = layers;
+            }
+        }
         if crate::host::trace_stalls() {
             let ms = |a: Instant, b: Instant| (b - a).as_secs_f32() * 1000.0;
             let t3 = Instant::now();
