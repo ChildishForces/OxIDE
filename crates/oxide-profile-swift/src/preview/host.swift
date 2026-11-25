@@ -60,6 +60,41 @@ extension NSHostingView: NSHostingSizing {
     func noSizing() { sizingOptions = [] }
 }
 
+/// The preview view's parent when its layer is shown through the context
+/// (D-349). AppKit puts a view's layer back in its parent's whenever it
+/// rebuilds the window's layers (a text field starting to edit, each
+/// keystroke in it): the context would be empty, a blank in the pane,
+/// until taken back. This parent's backing layer refuses it instead, so
+/// it stays in the context.
+final class Holder: NSView {
+    let refusing = Refusing()
+    override func makeBackingLayer() -> CALayer { refusing }
+}
+
+/// A layer that won't take `kept` as a sublayer, however it's offered.
+final class Refusing: CALayer {
+    weak var kept: CALayer?
+    override func addSublayer(_ l: CALayer) {
+        if l !== kept { super.addSublayer(l) }
+    }
+    override func insertSublayer(_ l: CALayer, at i: UInt32) {
+        if l !== kept { super.insertSublayer(l, at: i) }
+    }
+    override func insertSublayer(_ l: CALayer, below s: CALayer?) {
+        if l !== kept { super.insertSublayer(l, below: s) }
+    }
+    override func insertSublayer(_ l: CALayer, above s: CALayer?) {
+        if l !== kept { super.insertSublayer(l, above: s) }
+    }
+    override func replaceSublayer(_ old: CALayer, with new: CALayer) {
+        if new === kept { old.removeFromSuperlayer() } else { super.replaceSublayer(old, with: new) }
+    }
+    override var sublayers: [CALayer]? {
+        get { super.sublayers }
+        set { super.sublayers = newValue?.filter { $0 !== kept } }
+    }
+}
+
 typealias Entry = @convention(c) () -> UnsafeMutableRawPointer
 typealias Count = @convention(c) () -> Int
 
@@ -121,6 +156,7 @@ final class Host {
                 context = c.perform(make, with: [:] as NSDictionary)?.takeUnretainedValue() as? NSObject
             }
         }
+        if context != nil { keepLayer() }
         guard let h = dlopen(lib, RTLD_NOW) else {
             fail("Can't load the preview: " + String(cString: dlerror()))
             return
@@ -142,7 +178,17 @@ final class Host {
         // view's size (`NSHostingView` makes it by default).
         if context != nil, let hosting = v as? NSHostingSizing { hosting.noSizing() }
         view = v
-        window.contentView = v
+        if context != nil {
+            let holder = Holder()
+            holder.wantsLayer = true
+            v.frame = holder.bounds
+            v.autoresizingMask = [.width, .height]
+            holder.addSubview(v)
+            window.contentView = holder
+            holder.refusing.kept = v.layer
+        } else {
+            window.contentView = v
+        }
         fit()
         last = []
         burst()
@@ -222,10 +268,32 @@ final class Host {
         send(["event": "frame", "w": w, "h": h, "scale": scale, "bytes": bytes.count], Data(bytes))
     }
 
+    /// Should the layer leave the context anyway (the view's layer replaced),
+    /// it's checked on every pass of the run loop, before Core Animation
+    /// commits (order 2000000), and after each event, and put back.
+    /// The layer taken back at once (after an event, which may have made
+    /// AppKit rebuild the window's layers), before anything commits.
+    func reclaim() {
+        if let v = view, let c = context { share(v, c) }
+    }
+
+    func keepLayer() {
+        let observer = CFRunLoopObserverCreateWithHandler(
+            nil, CFRunLoopActivity.beforeWaiting.rawValue, true, 1_999_999
+        ) { _, _ in
+            MainActor.assumeIsolated {
+                guard let v = self.view, let c = self.context else { return }
+                self.share(v, c)
+            }
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+    }
+
     /// The view's layer in the context (again if AppKit took it back), and
     /// its size said when it changes.
     func share(_ v: NSView, _ c: NSObject) {
         guard let layer = v.layer else { return }
+        if let h = window.contentView as? Holder { h.refusing.kept = layer }
         if (c.value(forKey: "layer") as? CALayer) !== layer || layer.superlayer != nil {
             c.setValue(layer, forKey: "layer")
         }
@@ -296,6 +364,7 @@ final class Host {
         {
             if kind == "down" { window.makeKey() }
             window.sendEvent(e)
+            reclaim()
         }
         burst()
         render()
@@ -310,6 +379,7 @@ final class Host {
         let top = NSScreen.screens.first?.frame.maxY ?? 0
         cg.location = CGPoint(x: p.x, y: top - p.y)
         if let e = NSEvent(cgEvent: cg) { window.sendEvent(e) }
+        reclaim()
         burst()
         render()
     }
@@ -341,6 +411,7 @@ final class Host {
                 keyCode: Host.codes[name] ?? 0)
             {
                 window.sendEvent(e)
+                reclaim()
             }
         }
         burst()
@@ -351,6 +422,7 @@ final class Host {
         if let t = c["text"] as? String, let r = window.firstResponder as? NSTextInputClient {
             r.insertText(t, replacementRange: NSRange(location: NSNotFound, length: 0))
         }
+        reclaim()
         burst()
         render()
     }

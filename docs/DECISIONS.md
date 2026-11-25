@@ -4089,6 +4089,19 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Verified (harness):** the window stays the canvas size, clicks show in ~15 ms and the card re-centres in the same frame (no intermediate positions), 0 blank frames in 8 s.
 - **Not verified:** in OxIDE's live window (I didn't open one on Chris's desktop again); Chris to try.
 
+### D-349 · Layer previews: the layer stays in the context
+- **What (Chris, after D-348, with a screen recording: "definitely improved the performance, but the problem remains"):** typing into a preview's text field blanked the whole preview, sometimes for up to a second, then it came back with the text in.
+- **Why:** AppKit puts a view's layer back in its parent's whenever it rebuilds the window's layers, and a text field does that when it starts editing and on each keystroke. The view's layer then left the host's `CAContext`, so the pane's `CALayerHost` showed nothing until the host took it back (its next command, or its one-second check).
+- **Reproduced** with the real host and a notes preview like Chris's (temp copy of the fixture: a list, a `TextField`, an Add button), shown through a `CALayerHost` in an off-screen window, captured with ScreenCaptureKit, typing "Hello there": blanks on the click and on keys.
+- **Tried:**
+  1. taking the layer back before each Core Animation commit (a run-loop observer at order 1 999 999) and after each event. Fewer blanks, but AppKit sometimes commits in its own display cycle first: about 1 blank frame in every other run;
+  2. a `CAPortalLayer` mirroring the view into the context: blank (an object reference doesn't reach across contexts);
+  3. hosting the window's own context (`layer.context`, which is `_windowLayerContext`): live (the clock at ~100 fps), but a text field's editing never showed (the field editor isn't drawn into that context);
+  4. the window's root layer in the context: AppKit re-attached it hundreds of times a run.
+- **Fix:** the preview view sits in a `Holder` view whose backing layer (`Refusing`, a `CALayer` subclass) refuses that one layer, however it's offered (`addSublayer`, the `insertSublayer` variants, `replaceSublayer`, `sublayers`). AppKit's attempts (13 per run) do nothing and the layer never leaves the context. The checks from (1) stay, in case the view's layer is replaced.
+- **Verified (harness):** 0 blank frames in 13 runs (typing, the Add button growing the list, the clock); the text and the new note show; the clock at ~63 fps.
+- **Not done:** AppKit's own focus ring round a field doesn't show in layer mode (it's drawn outside the view's layers; the caret does). In OxIDE's live window this is for Chris to try.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
