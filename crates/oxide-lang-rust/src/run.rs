@@ -385,6 +385,7 @@ pub fn config_type(icon: Option<oxide_render::Icon>) -> ConfigType {
                 v.insert("args".into(), c);
             }
         }),
+        destination: None,
     }
 }
 

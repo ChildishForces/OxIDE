@@ -16,7 +16,7 @@
 
 mod preview;
 mod window;
-pub mod xcode;
+pub use oxide_lang_swift::xcode;
 pub mod xcode_model;
 mod xcode_view;
 
@@ -692,6 +692,7 @@ impl BackgroundTask for SwiftPmSync {
     fn settings_changed(&mut self, settings: &Settings) {
         self.sync_on_change = settings.bool("swiftpm.sync_on_change");
         self.container = settings.text(xcode::CONTAINER);
+        xcode::set_setting(&self.container);
         self.refresh_xcode();
     }
 

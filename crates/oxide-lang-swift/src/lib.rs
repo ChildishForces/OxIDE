@@ -19,6 +19,7 @@ pub mod previews;
 pub mod run;
 pub mod runnables;
 pub mod toolchains;
+pub mod xcode;
 
 use std::path::{Path, PathBuf};
 
@@ -114,10 +115,17 @@ impl Language for Swift {
                 find: std::sync::Arc::new(runnables::find),
             }],
             // Its run configuration template (D-332): Swift Package.
-            config_types: vec![run::config_type(Some(
-                oxide_render::Icon::from_svg(include_bytes!("../icons/swiftFile.svg"))
-                    .expect("our own SVG"),
-            ))],
+            config_types: vec![
+                run::config_type(Some(
+                    oxide_render::Icon::from_svg(include_bytes!("../icons/swiftFile.svg"))
+                        .expect("our own SVG"),
+                )),
+                // Xcode workspaces and projects (ADR 0016, D-338).
+                run::xcode_config_type(Some(
+                    oxide_render::Icon::from_svg(include_bytes!("../icons/xcodeproj.svg"))
+                        .expect("our own SVG"),
+                )),
+            ],
             ..Default::default()
         }
     }

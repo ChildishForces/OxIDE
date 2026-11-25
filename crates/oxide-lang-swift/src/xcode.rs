@@ -1,4 +1,5 @@
-//! Xcode containers in a project folder (ADR 0016, D-336): the folder is
+//! Xcode containers in a project folder (ADR 0016, D-336; here since
+//! D-338, for the Xcode run configurations): the folder is
 //! the project; its `.xcworkspace`s and `.xcodeproj`s are build contexts,
 //! one of them active.
 //!
@@ -11,6 +12,24 @@ use std::path::{Path, PathBuf};
 
 /// The project setting naming the active container.
 pub const CONTAINER: &str = "xcode.container";
+
+/// The setting as the Swift profile last applied it (run configurations
+/// don't see settings).
+static ACTIVE: std::sync::RwLock<String> = std::sync::RwLock::new(String::new());
+
+/// The profile tells the setting's value when it changes.
+pub fn set_setting(value: &str) {
+    if let Ok(mut a) = ACTIVE.write() {
+        *a = value.to_string();
+    }
+}
+
+/// The active container for the project at `root`, by the setting as
+/// last applied.
+pub fn active_now(root: &Path) -> Option<Container> {
+    let setting = ACTIVE.read().map(|a| a.clone()).unwrap_or_default();
+    active(root, &setting)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Container {

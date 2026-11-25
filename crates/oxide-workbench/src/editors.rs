@@ -770,6 +770,12 @@ impl EditorArea {
             let (view, version_seen, to_markup) = match &mut p.content {
                 PreviewContent::Live(live) => {
                     live.sync(tree, d.editor, &d.path, shown, wake);
+                    // No previews in it, the editor alone: no view menu.
+                    let idle = live.markers().is_empty() && p.mode == PreviewMode::Editor;
+                    if tree.is_hidden(p.menu) != idle {
+                        tree.set_hidden(p.menu, idle);
+                        tree.set_needs_layout();
+                    }
                     continue;
                 }
                 PreviewContent::Markup {
