@@ -17,6 +17,8 @@
 mod preview;
 mod window;
 pub mod xcode;
+pub mod xcode_model;
+mod xcode_view;
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -89,6 +91,9 @@ impl LanguageProfile for SwiftProfile {
             |n| n.to_string_lossy().into_owned(),
         );
         let shown = view.clone();
+        // The Project tool window's Xcode view (D-337).
+        let navigator: Rc<xcode_view::View> = Rc::default();
+        let nav = navigator.clone();
         Contributions {
             // Xcode's bundles are one item each in the Project view (D-336).
             excluded_dirs: vec![".build", ".swiftpm", "*.xcodeproj", "*.xcworkspace"],
@@ -169,7 +174,21 @@ impl LanguageProfile for SwiftProfile {
                 (RESOLVE, "Resolve Package Dependencies".into(), None),
                 (UPDATE, "Update Package Dependencies".into(), None),
             ],
-            tasks: vec![Box::new(SwiftPmSync::new(root.to_path_buf(), view))],
+            tasks: vec![Box::new(SwiftPmSync::new(
+                root.to_path_buf(),
+                view,
+                navigator,
+            ))],
+            project_views: if xcode::containers(root).is_empty() {
+                Vec::new()
+            } else {
+                vec![oxide_workbench::profile::ProjectView {
+                    title: "Xcode".into(),
+                    content: Box::new(move |tree: &mut WidgetTree, _| {
+                        xcode_view::content(tree, nav.clone())
+                    }),
+                }]
+            },
             // `#Preview`s, live beside the editor (D-334).
             live_previews: vec![preview::contribution(root.to_path_buf())],
             ..Default::default()
@@ -384,6 +403,9 @@ enum Before {
 
 struct SwiftPmSync {
     sync_on_change: bool,
+    /// The Xcode view's state, and the container it shows (D-337).
+    navigator: Rc<xcode_view::View>,
+    navigator_for: Option<PathBuf>,
     /// The `xcode.container` setting (D-336).
     container: String,
     root: PathBuf,
@@ -394,10 +416,12 @@ struct SwiftPmSync {
 }
 
 impl SwiftPmSync {
-    fn new(root: PathBuf, view: Rc<window::View>) -> Self {
+    fn new(root: PathBuf, view: Rc<window::View>, navigator: Rc<xcode_view::View>) -> Self {
         view.has_package.set(root.join("Package.swift").is_file());
         let sync = Self {
             sync_on_change: true,
+            navigator,
+            navigator_for: None,
             container: "auto".into(),
             root,
             view,
@@ -405,13 +429,29 @@ impl SwiftPmSync {
             events: Vec::new(),
             cancel: Default::default(),
         };
+        let mut sync = sync;
         sync.refresh_xcode();
         sync
     }
 
+    /// The Xcode view's model, read again for the active container (or
+    /// for `force`: its project files changed).
+    fn refresh_navigator(&mut self, force: bool) {
+        let active = xcode::active(&self.root, &self.container).map(|c| c.path);
+        if !force && active == self.navigator_for {
+            return;
+        }
+        self.navigator_for = active.clone();
+        *self.navigator.projects.borrow_mut() = active
+            .map(|c| xcode_model::projects_of(&c))
+            .unwrap_or_default();
+        self.navigator.dirty.set(true);
+    }
+
     /// The folder's Xcode containers into the window, the active one
     /// marked (ADR 0016).
-    fn refresh_xcode(&self) {
+    fn refresh_xcode(&mut self) {
+        self.refresh_navigator(false);
         let active = xcode::active(&self.root, &self.container);
         let rows: Vec<window::XcodeRow> = xcode::containers(&self.root)
             .into_iter()
@@ -627,11 +667,14 @@ impl BackgroundTask for SwiftPmSync {
             self.view.dirty.set(true);
         }
         window::sync(tree, &self.view);
+        xcode_view::sync(tree, &self.navigator);
         None
     }
 
     fn take_opens(&mut self) -> Vec<PathBuf> {
-        std::mem::take(&mut *self.view.opens.borrow_mut())
+        let mut opens = std::mem::take(&mut *self.view.opens.borrow_mut());
+        opens.append(&mut self.navigator.opens.borrow_mut());
+        opens
     }
 
     fn build_events(&mut self) -> Vec<BuildEvent> {
@@ -656,6 +699,16 @@ impl BackgroundTask for SwiftPmSync {
     /// write `Package.resolved`; `resolve` and `update` do, after which
     /// their own sync is under way).
     fn files_changed(&mut self, paths: &[PathBuf], waker: &Waker) {
+        // A project file, or a file in the folder (synchronized folders
+        // list what's on disk): the Xcode view reads it again.
+        if self.navigator_for.is_some()
+            && paths.iter().any(|p| {
+                !p.components()
+                    .any(|c| c.as_os_str() == ".build" || c.as_os_str() == ".git")
+            })
+        {
+            self.refresh_navigator(true);
+        }
         if self.sync_on_change
             && self.rx.is_none()
             && paths.iter().any(|p| {

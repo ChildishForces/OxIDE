@@ -144,6 +144,17 @@ pub fn tool_for(name: &str, root: &Path) -> String {
     program_for(name, root).unwrap_or_else(|| name.to_string())
 }
 
+/// The `.swift` file icon (for views that list files themselves: the
+/// Xcode view, D-337).
+pub fn file_icon() -> oxide_render::Icon {
+    static ICON: std::sync::OnceLock<oxide_render::Icon> = std::sync::OnceLock::new();
+    ICON.get_or_init(|| {
+        oxide_render::Icon::from_svg(include_bytes!("../icons/swiftFile.svg"))
+            .expect("bundled icon is valid SVG")
+    })
+    .clone()
+}
+
 fn toolchain_choices(_: Option<&Path>) -> Vec<(String, String)> {
     toolchains::choices(&toolchains::scan(&toolchains::Places::system()))
 }

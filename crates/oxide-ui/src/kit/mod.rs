@@ -265,6 +265,13 @@ impl EventCx<'_> {
         self.tree.pending_actions.push(action);
     }
 
+    /// Show or hide another widget (a view switch choosing which of its
+    /// views shows, D-337), laid out again.
+    pub fn set_hidden(&mut self, id: WidgetId, hidden: bool) {
+        self.tree.set_hidden(id, hidden);
+        self.tree.set_needs_layout();
+    }
+
     /// The first responder (it may be this widget or a descendant).
     pub fn focused_widget(&self) -> Option<WidgetId> {
         self.tree.focused()

@@ -154,6 +154,7 @@ impl LanguageProfile for RustProfile {
             actions: vec![(SYNC, "Sync Cargo Project".into(), None)],
             tasks: vec![Box::new(CargoSync::new(root.to_path_buf(), view))],
             live_previews: Vec::new(),
+            project_views: Vec::new(),
         }
     }
 }

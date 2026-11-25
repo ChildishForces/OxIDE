@@ -108,6 +108,16 @@ pub struct Contributions {
     pub agent_env: Vec<(String, String)>,
     /// Live previews of the tool's files (D-333).
     pub live_previews: Vec<crate::live_preview::LivePreviewContribution>,
+    /// Other views of the project beside its files, in the Project tool
+    /// window's view switch (ADR 0016: Xcode's navigator).
+    pub project_views: Vec<ProjectView>,
+}
+
+/// A view of the project in the Project tool window (D-337): its title
+/// in the switch, and its content, built once.
+pub struct ProjectView {
+    pub title: String,
+    pub content: crate::ToolWindowContent,
 }
 
 /// A command to run: a run configuration (D-142).
@@ -282,6 +292,7 @@ pub fn activate(
         all.server_config.extend(c.server_config);
         all.agent_env.extend(c.agent_env);
         all.live_previews.extend(c.live_previews);
+        all.project_views.extend(c.project_views);
     }
     (ids, all)
 }

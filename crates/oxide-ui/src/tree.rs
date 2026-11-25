@@ -1712,8 +1712,14 @@ impl Widget for TreeView {
                     );
                 }
             }
-            match details_left {
-                // Labels stop short of the details (D-253).
+            // Labels stop short of the details (D-253), on rows that have
+            // some (D-337: a long name without one runs on).
+            let has_details = self
+                .node_details
+                .get(id as usize)
+                .and_then(Option::as_ref)
+                .is_some_and(|c| c.iter().any(|t| !t.is_empty()));
+            match details_left.filter(|_| has_details) {
                 Some(dl) => {
                     cx.scene.push_clip(Rect::new(
                         bounds.x,
