@@ -21,6 +21,7 @@ oxide-lang-json.workspace = true
 oxide-lang-toml.workspace = true
 oxide-lang-yaml.workspace = true
 oxide-lang-swift.workspace = true
+oxide-profile-swift.workspace = true
 oxide-profile-rust.workspace = true
 oxide-agent-claude.workspace = true
 oxide-agent-codex.workspace = true

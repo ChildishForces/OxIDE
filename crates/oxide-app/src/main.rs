@@ -33,7 +33,10 @@ fn languages() -> Vec<Box<dyn Language>> {
 
 /// Installed profiles (D-070): a language's tooling, for projects it fits.
 fn profiles() -> Vec<Box<dyn LanguageProfile>> {
-    vec![Box::new(oxide_profile_rust::RustProfile)]
+    vec![
+        Box::new(oxide_profile_rust::RustProfile),
+        Box::new(oxide_profile_swift::SwiftProfile),
+    ]
 }
 
 /// Folders left out of the project view and search whatever the profile;

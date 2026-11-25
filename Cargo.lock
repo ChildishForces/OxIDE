@@ -4041,6 +4041,7 @@ dependencies = [
  "oxide-lang-toml",
  "oxide-lang-yaml",
  "oxide-profile-rust",
+ "oxide-profile-swift",
  "oxide-ui",
  "oxide-workbench",
 ]
@@ -4173,6 +4174,17 @@ name = "oxide-profile-rust"
 version = "0.0.0"
 dependencies = [
  "oxide-lang-rust",
+ "oxide-render",
+ "oxide-ui",
+ "oxide-workbench",
+ "serde_json",
+]
+
+[[package]]
+name = "oxide-profile-swift"
+version = "0.0.0"
+dependencies = [
+ "oxide-lang-swift",
  "oxide-render",
  "oxide-ui",
  "oxide-workbench",

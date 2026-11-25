@@ -15,14 +15,16 @@
 //! SwiftPM and Xcode projects (sync, tool window, previews) are the Swift
 //! profile's (`oxide-profile-swift`).
 
+pub mod run;
+pub mod runnables;
 pub mod toolchains;
 
 use std::path::{Path, PathBuf};
 
 use oxide_workbench::language::{
     CommentContribution, DebugAdapter, FileIcon, GrammarContribution, Language,
-    LanguageContributions, LanguageServer, ServerConfig, SymbolIcons, repository_root,
-    standard_semantic_capture,
+    LanguageContributions, LanguageServer, RunnablesContribution, ServerConfig, SymbolIcons,
+    repository_root, standard_semantic_capture,
 };
 use oxide_workbench::settings::{SettingDef, Settings};
 use serde_json::json;
@@ -105,9 +107,40 @@ impl Language for Swift {
                 command: |s| tool(s, "lldb-dap"),
                 launch: |_| json!({ "sourceLanguages": ["swift"] }),
             }],
+            runnables: vec![RunnablesContribution {
+                language: "swift",
+                extensions: vec!["swift"],
+                find: std::sync::Arc::new(runnables::find),
+            }],
+            // Its run configuration template (D-332): Swift Package.
+            config_types: vec![run::config_type(Some(
+                oxide_render::Icon::from_svg(include_bytes!("../icons/swiftFile.svg"))
+                    .expect("our own SVG"),
+            ))],
             ..Default::default()
         }
     }
+}
+
+/// The toolchain setting as last applied (run configurations and the
+/// profile's sync don't see settings; the server's configuration does,
+/// whenever they change).
+static CHOSEN: std::sync::RwLock<String> = std::sync::RwLock::new(String::new());
+
+/// `name` for a package or project at `root`: the chosen toolchain's, or
+/// for Automatic, what `program_for` picks there, else the bare name.
+pub fn tool_for(name: &str, root: &Path) -> String {
+    let chosen = CHOSEN.read().map(|c| c.clone()).unwrap_or_default();
+    if !chosen.is_empty() && chosen != "auto" {
+        let all = toolchains::scan(&toolchains::Places::system());
+        if let Some(t) = toolchains::find(&all, &chosen) {
+            let p = t.bin.join(name);
+            if p.is_file() {
+                return p.to_string_lossy().into_owned();
+            }
+        }
+    }
+    program_for(name, root).unwrap_or_else(|| name.to_string())
 }
 
 fn toolchain_choices() -> Vec<(String, String)> {
@@ -134,6 +167,9 @@ pub fn tool(s: &Settings, name: &str) -> String {
 /// The chosen toolchain's sourcekit-lsp (Automatic keeps the bare name,
 /// which `program_for` resolves per project).
 fn configure(s: &Settings, server: &mut LanguageServer) {
+    if let Ok(mut c) = CHOSEN.write() {
+        *c = s.text(TOOLCHAIN);
+    }
     server.command = tool(s, "sourcekit-lsp");
 }
 
@@ -270,7 +306,7 @@ const LOCAL_SCOPES: &[&str] = &[
     "do_statement",
 ];
 
-fn grammar() -> Result<oxide_syntax::Grammar, String> {
+pub(crate) fn grammar() -> Result<oxide_syntax::Grammar, String> {
     Ok(
         oxide_syntax::Grammar::new("Swift", tree_sitter_swift::LANGUAGE.into(), HIGHLIGHTS)?
             .with_scopes(SCOPES)
