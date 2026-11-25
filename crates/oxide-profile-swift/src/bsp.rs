@@ -12,7 +12,9 @@
 //!   test target only in a scheme's test action) borrows another target's
 //!   arguments with its own module name and file, from the project model.
 //! - **Prepare** (sourcekit-lsp asks before indexing a target) builds the
-//!   target's scheme into the DerivedData folder Run uses
+//!   target's scheme for this Mac (`platform=macOS`, as Run and previews
+//!   do: a generic destination builds every architecture and rewrites
+//!   their products, D-342) into the DerivedData folder Run uses
 //!   (`oxide_lang_swift::run::derived_data`), so the modules it imports
 //!   exist.
 //! - Targets are `xcode://<target name>`.
@@ -264,76 +266,88 @@ impl Server {
     /// The index: the cache's, else asked of `xcodebuild` (each scheme's).
     fn index(&mut self) -> &Index {
         if self.index.is_none() {
-            let cache = std::env::var_os("HOME").map(|h| {
-                PathBuf::from(h)
-                    .join("Library/Caches/OxIDE/build-server")
-                    .join(format!("{}.json", cache_key(&self.container)))
-            });
-            let cached = cache
-                .as_ref()
-                .and_then(|c| std::fs::read_to_string(c).ok())
-                .and_then(|t| serde_json::from_str(&t).ok())
-                .and_then(|v| Index::from_json(&v));
-            let index = cached.unwrap_or_else(|| {
-                let index = self.read_index();
-                if let Some(c) = &cache {
-                    if let Some(dir) = c.parent() {
-                        let _ = std::fs::create_dir_all(dir);
-                    }
-                    let _ = std::fs::write(c, index.to_json().to_string());
-                }
-                index
-            });
-            self.index = Some(index);
+            self.index = Some(load_index(&self.root, &self.container));
         }
         self.index.as_ref().expect("set above")
     }
+}
 
-    fn read_index(&self) -> Index {
-        let mut index = Index::default();
-        let list = Command::new("xcodebuild")
-            .arg("-list")
-            .arg("-json")
-            .args(container_args(&self.container))
-            .current_dir(&self.root)
-            .output()
-            .ok()
-            .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok())
-            .unwrap_or_default();
-        let schemes: Vec<String> = list["workspace"]["schemes"]
-            .as_array()
-            .or_else(|| list["project"]["schemes"].as_array())
-            .into_iter()
-            .flatten()
-            .filter_map(|s| s.as_str().map(str::to_string))
-            .collect();
-        for scheme in schemes {
-            // For testing first: its test targets too (a scheme's tests
-            // are only in its test action); a scheme without tests
-            // answers only the plain question.
-            for action in [Some("build-for-testing"), None] {
-                let out = Command::new("xcodebuild")
-                    .args(container_args(&self.container))
-                    .args(["-scheme", &scheme, "-configuration", "Debug"])
-                    .args(["-destination", "generic/platform=macOS"])
-                    .arg("-derivedDataPath")
-                    .arg(oxide_lang_swift::run::derived_data(&self.root))
-                    .args(["-showBuildSettingsForIndex", "-json"])
-                    .args(action)
-                    .current_dir(&self.root)
-                    .output();
-                if let Ok(o) = out
-                    && let Ok(v) = serde_json::from_slice::<Value>(&o.stdout)
-                    && v.as_object().is_some_and(|m| !m.is_empty())
-                {
-                    index.add(&scheme, &v);
-                    break;
-                }
+/// The container's index: the cache's, else asked of `xcodebuild` and
+/// cached (the build server's, and previews', D-342).
+pub fn load_index(root: &Path, container: &Path) -> Index {
+    let cache = std::env::var_os("HOME").map(|h| {
+        PathBuf::from(h)
+            .join("Library/Caches/OxIDE/build-server")
+            .join(format!("{}.json", cache_key(container)))
+    });
+    let cached = cache
+        .as_ref()
+        .and_then(|c| std::fs::read_to_string(c).ok())
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .and_then(|v| Index::from_json(&v));
+    cached.unwrap_or_else(|| {
+        let index = read_index(root, container);
+        if let Some(c) = &cache {
+            if let Some(dir) = c.parent() {
+                let _ = std::fs::create_dir_all(dir);
             }
+            let _ = std::fs::write(c, index.to_json().to_string());
         }
         index
-    }
+    })
+}
 
+/// `container_args` for a container (for previews).
+pub fn xcodebuild_container(container: &Path) -> [String; 2] {
+    container_args(container)
+}
+
+fn read_index(root: &Path, container: &Path) -> Index {
+    let mut index = Index::default();
+    let list = Command::new("xcodebuild")
+        .arg("-list")
+        .arg("-json")
+        .args(container_args(container))
+        .current_dir(root)
+        .output()
+        .ok()
+        .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok())
+        .unwrap_or_default();
+    let schemes: Vec<String> = list["workspace"]["schemes"]
+        .as_array()
+        .or_else(|| list["project"]["schemes"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s.as_str().map(str::to_string))
+        .collect();
+    for scheme in schemes {
+        // For testing first: its test targets too (a scheme's tests
+        // are only in its test action); a scheme without tests
+        // answers only the plain question.
+        for action in [Some("build-for-testing"), None] {
+            let out = Command::new("xcodebuild")
+                .args(container_args(container))
+                .args(["-scheme", &scheme, "-configuration", "Debug"])
+                .args(["-destination", "platform=macOS"])
+                .arg("-derivedDataPath")
+                .arg(oxide_lang_swift::run::derived_data(root))
+                .args(["-showBuildSettingsForIndex", "-json"])
+                .args(action)
+                .current_dir(root)
+                .output();
+            if let Ok(o) = out
+                && let Ok(v) = serde_json::from_slice::<Value>(&o.stdout)
+                && v.as_object().is_some_and(|m| !m.is_empty())
+            {
+                index.add(&scheme, &v);
+                break;
+            }
+        }
+    }
+    index
+}
+
+impl Server {
     /// The target names: the index's, and the model's (all of them).
     fn targets(&mut self) -> Vec<String> {
         let mut names: Vec<String> = self.model.keys().cloned().collect();
@@ -379,7 +393,7 @@ impl Server {
         let _ = Command::new("xcodebuild")
             .args(container_args(&self.container))
             .args(["-scheme", &scheme, "-configuration", "Debug"])
-            .args(["-destination", "generic/platform=macOS"])
+            .args(["-destination", "platform=macOS"])
             .arg("-derivedDataPath")
             .arg(oxide_lang_swift::run::derived_data(&self.root))
             .args(["-quiet", "build"])

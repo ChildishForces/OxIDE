@@ -3960,6 +3960,17 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Not done:** Objective-C and C files' arguments (`clangASTCommandArguments` is read but untested); watching for new files in a synchronized folder (a restart picks them up; project file changes reset the index); a `prepare` of a target in no scheme builds the first scheme; the server isn't concurrent; Xcode projects' previews (step e).
 - **Verified:** unit tests (arguments own and borrowed, the cache round trip, the server's answers to initialize, targets, sources and options, the config naming this program); snapshots on a fixture copy: the question shown, nothing written until answered; Not Now: "No such module 'NotesKit'" in ContentView.swift (no build server), the answer remembered; Set Up: `buildServer.json` written naming `target/release/oxide --bsp Notes.xcworkspace`, ContentView.swift with no problems; in NotesTests.swift `XCTest` and `NotesKit` resolve and a typed `let n: Int = NoteFormatter.bullet("x")` gives "Cannot convert value of type 'String' to specified type 'Int'". `OXIDE_BSP_LOG` showed sourcekit-lsp's requests (initialize, targets, sources, prepare, options). fmt, clippy, all tests.
 
+### D-342 · Xcode projects, step 5: previews (user)
+- **What (ADR 0016's step e):** `#Preview` in an Xcode project's target, through the same thunk and host as packages (D-334); see `workbench.md`. The build server's index (D-341) gives the file's target, its scheme and its compiler arguments, so no `-showBuildSettings` round trip.
+- **Problems met and how they were solved:**
+  - the target's objects weren't found: a project named as its target has a `Notes.build` above the target's own `Notes.build`; the search now wants the folder holding `Objects-normal`;
+  - the indexer's arguments carry `-c`, `-emit-const-values`, the index store and dependency outputs, which stop the link or write elsewhere: filtered (`xcode_flags`);
+  - in one `swiftc` call with those arguments the driver compiled the thunk to `X-2.o` and linked `X-1.o` (its own plan, `-###`, showed it): compiled and linked in two calls now;
+  - **the build server built for every architecture** (`generic/platform=macOS`) while Run and previews build for this Mac, so each rewrote the shared `Shared.o` and the other's compile saw "input file … was modified during the build": the server now builds for `platform=macOS` too, and a compile that still meets a concurrent rewrite is retried (three times, half a second apart).
+- **Measured:** the fixture's ContentView preview built in 1.7 s (the scheme up to date).
+- **Verified:** a unit test (the flags filter); snapshots of a fixture copy: the Notes preview (the title from the `Shared` package, the bullets from the `NotesKit` framework, a text field and Add), "Tea" typed in the preview's field and Add pressed, the list gaining "• Tea". Package previews unchanged (their path untouched). fmt, clippy, all tests.
+- **Not done:** previews of files in targets no scheme builds; iOS-only views (the iOS Simulator is the next phase); a framework target's own previews build its scheme like an app's, untested.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

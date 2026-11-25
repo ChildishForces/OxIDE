@@ -243,11 +243,21 @@ fn run(cmd: &mut Command, cancel: &AtomicBool, what: &str) -> Result<std::proces
     if out.status.success() {
         return Ok(out);
     }
+    if std::env::var_os("OXIDE_TRACE_PREVIEW").is_some() {
+        eprintln!(
+            "preview: {what} failed: {cmd:?}\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&out.stderr),
         String::from_utf8_lossy(&out.stdout)
     );
+    // Another build rewrote an input meanwhile: said so, for a retry.
+    if text.contains("was modified during the build") {
+        return Err("An input was modified during the build".into());
+    }
     // A file's diagnostic (`path:line:col: error: …`) before a summary
     // (`error: SwiftCompile normal …`).
     let first = text
@@ -286,8 +296,10 @@ fn build(
     if !cfg!(target_os = "macos") {
         return Err("Previews run on macOS".into());
     }
-    let (pkg, target) = oxide_lang_swift::run::locate(file)
-        .ok_or("Previews are for files in a package's Sources folder")?;
+    let Some((pkg, target)) = oxide_lang_swift::run::locate(file) else {
+        // In an Xcode project (D-342).
+        return build_xcode(root, file, text, generation, cancel);
+    };
     let swift = oxide_lang_swift::tool_for("swift", root);
     let swiftc = oxide_lang_swift::tool_for("swiftc", root);
     let host = host_program(&swiftc, cancel)?;
@@ -369,6 +381,219 @@ fn build(
     .current_dir(&pkg);
     run(&mut cmd, cancel, "swiftc")?;
     Ok((lib, host))
+}
+
+/// Steps 1 to 3 for a file in an Xcode project (D-342): the host, the
+/// scheme that builds the file's target (for My Mac, into the DerivedData
+/// Run and the build server use), then the thunk compiled with the file's
+/// own arguments (the build server's index: SDK, target, search paths;
+/// its module's sources and name left out) against the target's objects
+/// and everything the build made (package objects, frameworks).
+fn build_xcode(
+    root: &Path,
+    file: &Path,
+    text: &str,
+    generation: u64,
+    cancel: &AtomicBool,
+) -> Result<(PathBuf, PathBuf), String> {
+    let project = oxide_lang_swift::xcode::project_root(file)
+        .ok_or("Previews are for files in a package or an Xcode project")?;
+    let container = oxide_lang_swift::xcode::active_now(&project)
+        .ok_or("No Xcode workspace or project here")?;
+    let dir = container.path.parent().unwrap_or(&project).to_path_buf();
+    let swiftc = oxide_lang_swift::tool_for("swiftc", root);
+    let host = host_program(&swiftc, cancel)?;
+    let index = crate::bsp::load_index(&dir, &container.path);
+    let canonical = std::fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
+    let (target, args) = index
+        .files
+        .get(&canonical)
+        .cloned()
+        .ok_or("No scheme builds this file (its target isn't in a scheme)")?;
+    let scheme = index
+        .schemes
+        .iter()
+        .find(|(_, ts)| ts.contains(&target))
+        .map(|(s, _)| s.clone())
+        .ok_or("No scheme builds this file's target")?;
+    let dd = oxide_lang_swift::run::derived_data(&dir);
+    run(
+        Command::new("xcodebuild")
+            .args(crate::bsp::xcodebuild_container(&container.path))
+            .args(["-scheme", &scheme, "-configuration", "Debug"])
+            .args(["-destination", "platform=macOS"])
+            .arg("-derivedDataPath")
+            .arg(&dd)
+            .args(["-quiet", "build"])
+            .current_dir(&dir),
+        cancel,
+        "xcodebuild",
+    )?;
+    let products = dd.join("Build/Products/Debug");
+    let out = dd.join("OxIDEPreviews");
+    std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+    let stem = file
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    // Not the file's own name: the driver names temporary objects after
+    // inputs, and the target's object of that name is linked too.
+    let thunk = out.join(format!("{stem}Preview.swift"));
+    std::fs::write(
+        &thunk,
+        oxide_lang_swift::previews::thunk(text, &file.to_string_lossy(), &target),
+    )
+    .map_err(|e| e.to_string())?;
+    for e in std::fs::read_dir(&out).into_iter().flatten().flatten() {
+        let n = e.file_name().to_string_lossy().into_owned();
+        if n.starts_with(&format!("{stem}-")) && n.ends_with(".dylib") {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+    let lib = out.join(format!("{stem}-{generation}.dylib"));
+    // Compiled, then linked, in two steps: in one, the driver plans the
+    // thunk's object under one temporary name and links another with the
+    // indexer's arguments (D-342).
+    let flags = xcode_flags(&args);
+    let object = out.join(format!("{stem}Preview.o"));
+    let mut compile = Command::new(&swiftc);
+    compile
+        .args(&flags)
+        .args([
+            "-module-name",
+            "OxidePreview",
+            "-parse-as-library",
+            "-Onone",
+            "-c",
+        ])
+        .arg(&thunk)
+        .arg("-o")
+        .arg(&object)
+        .current_dir(&dir);
+    let mut link = Command::new(&swiftc);
+    // Only what the link needs: the SDK and the target.
+    for (i, a) in flags.iter().enumerate() {
+        if (a == "-sdk" || a == "-target") && i + 1 < flags.len() {
+            link.arg(a).arg(&flags[i + 1]);
+        }
+    }
+    link.args(["-emit-library", "-module-name", "OxidePreview"])
+        .arg(&object);
+    // The target's objects, and what the build made beside them.
+    link.args(target_objects(&dd, &target));
+    for e in std::fs::read_dir(&products).into_iter().flatten().flatten() {
+        let p = e.path();
+        match p.extension().and_then(|x| x.to_str()) {
+            Some("o") => {
+                link.arg(&p);
+            }
+            Some("framework") => {
+                if let Some(name) = p.file_stem() {
+                    link.arg("-framework").arg(name);
+                }
+            }
+            _ => {}
+        }
+    }
+    link.arg("-L").arg(&products).arg("-F").arg(&products);
+    link.args(["-Xlinker", "-rpath", "-Xlinker"]).arg(&products);
+    link.arg("-o").arg(&lib).current_dir(&dir);
+    // The build server's prepare builds into the same DerivedData (D-341):
+    // an input it rewrote while this read it is read again.
+    for cmd in [&mut compile, &mut link] {
+        let mut tries = 0;
+        loop {
+            match run(cmd, cancel, "swiftc") {
+                Err(e) if e.contains("modified during the build") && tries < 3 => {
+                    tries += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                }
+                r => {
+                    r?;
+                    break;
+                }
+            }
+        }
+    }
+    Ok((lib, host))
+}
+
+/// A file's index arguments for compiling the thunk: its module's name
+/// and sources left out (the thunk is its own module, the target's code
+/// linked in), and what sets outputs or stops before linking (`-c`, index
+/// and dependency outputs), which the indexer's arguments carry.
+fn xcode_flags(args: &[String]) -> Vec<String> {
+    const WITH_VALUE: &[&str] = &[
+        "-module-name",
+        "-index-store-path",
+        "-output-file-map",
+        "-emit-module-path",
+        "-emit-objc-header-path",
+        "-emit-dependencies-path",
+        "-const-gather-protocols-file",
+    ];
+    const ALONE: &[&str] = &[
+        "-c",
+        "-emit-const-values",
+        "-emit-module",
+        "-emit-dependencies",
+        "-emit-objc-header",
+        "-incremental",
+        "-parseable-output",
+        "-index-system-modules",
+    ];
+    let mut out = Vec::new();
+    let mut skip = false;
+    for a in args {
+        if skip {
+            skip = false;
+            continue;
+        }
+        if WITH_VALUE.contains(&a.as_str()) {
+            skip = true;
+            continue;
+        }
+        if ALONE.contains(&a.as_str()) {
+            continue;
+        }
+        if a.ends_with(".swift") && Path::new(a).is_absolute() {
+            continue;
+        }
+        out.push(a.clone());
+    }
+    out
+}
+
+/// The object files `xcodebuild` compiled `target`'s sources into
+/// (`Intermediates.noindex/…/<target>.build/Debug/Objects-normal/<arch>`).
+fn target_objects(dd: &Path, target: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![(dd.join("Build/Intermediates.noindex"), 0)];
+    let want = format!("{target}.build");
+    while let Some((d, depth)) = stack.pop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let p = e.path();
+            if !p.is_dir() {
+                continue;
+            }
+            // The target's folder holds `Objects-normal` (a project named
+            // as its target has a `<name>.build` above it too).
+            if e.file_name().to_string_lossy() == want && p.join("Objects-normal").is_dir() {
+                let objects = p.join("Objects-normal").join(std::env::consts::ARCH);
+                out.extend(
+                    std::fs::read_dir(&objects)
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                        .map(|o| o.path())
+                        .filter(|o| o.extension().is_some_and(|x| x == "o")),
+                );
+            } else if depth < 4 {
+                stack.push((p, depth + 1));
+            }
+        }
+    }
+    out
 }
 
 /// The package's test and executable targets (left out of a preview's
@@ -587,6 +812,27 @@ fn read_frames(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn xcode_flags_drop_the_module() {
+        let args: Vec<String> = [
+            "-module-name",
+            "Notes",
+            "-Onone",
+            "/w/Notes/A.swift",
+            "-c",
+            "-index-store-path",
+            "/I",
+            "-sdk",
+            "/SDK",
+            "-F",
+            "/P",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(xcode_flags(&args), ["-Onone", "-sdk", "/SDK", "-F", "/P"]);
+    }
 
     #[test]
     fn errors_are_shortened() {
