@@ -144,7 +144,7 @@ pub fn tool_for(name: &str, root: &Path) -> String {
     program_for(name, root).unwrap_or_else(|| name.to_string())
 }
 
-fn toolchain_choices() -> Vec<(String, String)> {
+fn toolchain_choices(_: Option<&Path>) -> Vec<(String, String)> {
     toolchains::choices(&toolchains::scan(&toolchains::Places::system()))
 }
 

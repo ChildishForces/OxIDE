@@ -1506,6 +1506,7 @@ impl Workbench {
         for area in &areas {
             set_pane_visible(tree, area.split, false, false);
         }
+        let settings_root = root_dir.clone();
         let mut wb = Self {
             root_dir,
             editors,
@@ -1647,7 +1648,11 @@ impl Workbench {
             index: None,
             persist: true,
             minimap: true,
-            settings: settings::Settings::default(),
+            settings: {
+                let mut s = settings::Settings::default();
+                s.set_root(Some(settings_root));
+                s
+            },
             settings_seen: 0,
             settings_watch: None,
             settings_changed: Default::default(),

@@ -412,7 +412,7 @@ impl Component for Row {
                     .width(220.0)
                     .boxed(),
                     Kind::Computed(find) => {
-                        let mut options = (find.0)();
+                        let mut options = (find.0)(self.draft.0.borrow().root());
                         // A saved value no longer found stays, marked
                         // (IntelliJ's missing SDK).
                         let v = text.get();

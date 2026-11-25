@@ -124,7 +124,9 @@ fn main() {
         .first()
         .cloned()
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
-    let root = profile::project_root(&profiles(), &start);
+    // A tool's project file (an `.xcodeproj`) opens its folder (ADR 0016).
+    let opened = profile::opens_as(&profiles(), &start);
+    let root = opened.root.clone();
     // Profiles that fit this project contribute their features.
     let (active, contributions) = profile::activate(&profiles(), &root);
     let excluded: Vec<String> = EXCLUDED
@@ -197,6 +199,12 @@ fn main() {
         oxide_agent_opencode::agent(),
     ]);
     wb.restore_state(&mut tree);
+    // What opening a tool's project file chose (its Xcode project active),
+    // over what the project remembered.
+    for (key, value) in opened.settings {
+        wb.settings
+            .set(key, Some(value), oxide_workbench::settings::Scope::Project);
+    }
     for file in paths.iter().filter(|p| p.is_file()) {
         if let Err(e) = wb.open(&mut tree, file) {
             eprintln!("can't open {}: {e}", file.display());
