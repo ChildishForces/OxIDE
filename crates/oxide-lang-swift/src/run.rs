@@ -599,8 +599,11 @@ fn destination_arg(d: &str) -> String {
 
 /// A project's own DerivedData, out of the project folder (nothing to
 /// ignore in Git; products where the run script finds them).
-fn derived_data(root: &Path) -> PathBuf {
+pub fn derived_data(root: &Path) -> PathBuf {
     use std::hash::{Hash, Hasher};
+    // One folder whatever the path's spelling (`/tmp` is `/private/tmp`):
+    // Run and the build server (D-341) share it.
+    let root = &std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let mut h = std::collections::hash_map::DefaultHasher::new();
     root.hash(&mut h);
     let name = root

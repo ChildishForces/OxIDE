@@ -14,6 +14,7 @@
 //!
 //! The toolchain is the Swift language's choice (`tool_for`).
 
+pub mod bsp;
 mod preview;
 mod window;
 pub use oxide_lang_swift::xcode;
@@ -43,6 +44,8 @@ pub const SYNC: Action = Action::new("swift.sync");
 pub const SYNC_STOP: Action = Action::new("swift.syncStop");
 pub const RESOLVE: Action = Action::new("swift.resolve");
 pub const UPDATE: Action = Action::new("swift.update");
+/// Write the Xcode project's `buildServer.json` (D-341), asked or not.
+pub const SETUP_BUILD_SERVER: Action = Action::new("swift.setupBuildServer");
 
 const PAGE: &str = "Languages & Frameworks/Swift/Swift Package Manager";
 
@@ -173,6 +176,7 @@ impl LanguageProfile for SwiftProfile {
                 (SYNC, "Sync Swift Package".into(), None),
                 (RESOLVE, "Resolve Package Dependencies".into(), None),
                 (UPDATE, "Update Package Dependencies".into(), None),
+                (SETUP_BUILD_SERVER, "Set Up Xcode Code Insight".into(), None),
             ],
             tasks: vec![Box::new(SwiftPmSync::new(
                 root.to_path_buf(),
@@ -413,9 +417,82 @@ struct SwiftPmSync {
     rx: Option<Receiver<SyncMsg>>,
     events: Vec<BuildEvent>,
     cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The Xcode code-insight question (D-341): asked this run, and the
+    /// dialog showing with its answer.
+    asked: bool,
+    question: Option<(oxide_ui::kit::WidgetId, Rc<std::cell::Cell<Option<usize>>>)>,
+    /// Actions for the workbench (restart the language servers).
+    actions: Vec<Action>,
 }
 
 impl SwiftPmSync {
+    /// The active Xcode container and the folder its `buildServer.json`
+    /// goes in (where sourcekit-lsp roots).
+    fn xcode_root(&self) -> Option<(PathBuf, PathBuf)> {
+        let c = xcode::active(&self.root, &self.container)?;
+        let dir = c.path.parent()?.to_path_buf();
+        Some((dir, c.path))
+    }
+
+    /// Write `buildServer.json` and restart sourcekit-lsp to read it.
+    fn set_up_build_server(&mut self) {
+        let Some((dir, container)) = self.xcode_root() else {
+            return;
+        };
+        match bsp::write_config(&dir, &container) {
+            Ok(true) => self
+                .actions
+                .push(oxide_ui::kit::actions::RESTART_LANGUAGE_SERVERS),
+            Ok(false) => {}
+            Err(e) => self.events.push(BuildEvent::Output {
+                text: format!("Can't write {}: {e}\n", dir.join(bsp::FILE).display()),
+                kind: OutputKind::Err,
+            }),
+        }
+    }
+
+    /// Ask once whether to set up code insight (no `buildServer.json`
+    /// yet, not declined); keep OxIDE's own file current.
+    fn build_server(&mut self, tree: &mut WidgetTree) {
+        if let Some((dialog, choice)) = &self.question {
+            let Some(answer) = choice.get() else {
+                return;
+            };
+            tree.close_overlay(*dialog);
+            self.question = None;
+            if answer == 0 {
+                self.set_up_build_server();
+            } else if let Some((dir, _)) = self.xcode_root() {
+                bsp::decline(&dir);
+            }
+            return;
+        }
+        let Some((dir, _)) = self.xcode_root() else {
+            return;
+        };
+        if bsp::is_ours(&dir) {
+            // The program or the container may have moved.
+            self.set_up_build_server();
+            return;
+        }
+        if self.asked || dir.join(bsp::FILE).exists() || bsp::declined(&dir) {
+            return;
+        }
+        self.asked = true;
+        let (dialog, choice) = oxide_ui::kit::widgets::Dialog::show(
+            tree,
+            "Set up code insight for this Xcode project?",
+            &[
+                "Completion, navigation and errors across files need a build server.",
+                "OxIDE can be it: it adds buildServer.json to the project's folder, naming OxIDE.",
+                "Add it to .gitignore, or commit it if everyone uses OxIDE.",
+            ],
+            &["Set Up", "Not Now"],
+            0,
+            1,
+        );
+        self.question = Some((dialog, choice));
+    }
     fn new(root: PathBuf, view: Rc<window::View>, navigator: Rc<xcode_view::View>) -> Self {
         view.has_package.set(root.join("Package.swift").is_file());
         let sync = Self {
@@ -428,6 +505,9 @@ impl SwiftPmSync {
             rx: None,
             events: Vec::new(),
             cancel: Default::default(),
+            asked: false,
+            question: None,
+            actions: Vec::new(),
         };
         let mut sync = sync;
         sync.refresh_xcode();
@@ -651,7 +731,12 @@ impl BackgroundTask for SwiftPmSync {
         self.spawn(waker, Before::Nothing);
     }
 
+    fn take_actions(&mut self) -> Vec<Action> {
+        std::mem::take(&mut self.actions)
+    }
+
     fn poll(&mut self, tree: &mut WidgetTree) -> Option<String> {
+        self.build_server(tree);
         let mut result = None;
         while let Some(msg) = self.rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
             match msg {
@@ -722,6 +807,10 @@ impl BackgroundTask for SwiftPmSync {
     }
 
     fn perform(&mut self, action: &Action, waker: &Waker) -> bool {
+        if *action == SETUP_BUILD_SERVER {
+            self.set_up_build_server();
+            return true;
+        }
         let before = if *action == SYNC {
             Before::Nothing
         } else if *action == RESOLVE {

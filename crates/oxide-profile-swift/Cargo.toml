@@ -11,6 +11,7 @@ license.workspace = true
 [dependencies]
 oxide-ui.workspace = true
 oxide-workbench.workspace = true
+oxide-lsp.workspace = true
 oxide-lang-swift.workspace = true
 oxide-render.workspace = true
 serde_json = "1"

@@ -265,6 +265,12 @@ pub trait BackgroundTask {
         Vec::new()
     }
 
+    /// Actions it wants performed, asked for since the last call (a
+    /// language server restarted after it configured one, D-341). Polled
+    /// on the UI thread.
+    fn take_actions(&mut self) -> Vec<Action> {
+        Vec::new()
+    }
     /// Files in the project changed on disk (created, changed or removed;
     /// D-117), e.g. a manifest to re-sync from.
     fn files_changed(&mut self, paths: &[PathBuf], waker: &Waker) {

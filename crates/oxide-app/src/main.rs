@@ -159,6 +159,17 @@ fn project_tool_window(
 }
 
 fn main() {
+    // sourcekit-lsp's build server for an Xcode project (D-341), started
+    // from the project's `buildServer.json`: no window.
+    let all: Vec<String> = std::env::args().collect();
+    if all.get(1).is_some_and(|a| a == "--bsp") {
+        let root = std::env::current_dir().unwrap_or_default();
+        let container = all.get(2).cloned().unwrap_or_default();
+        if let Err(e) = oxide_profile_swift::bsp::serve(root, &container) {
+            eprintln!("oxide --bsp: {e}");
+        }
+        return;
+    }
     oxide_ui::host::started();
     let mut args = std::env::args().skip(1);
     let mut paths = Vec::new();

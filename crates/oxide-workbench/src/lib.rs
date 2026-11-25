@@ -7050,11 +7050,13 @@ impl Workbench {
         if self.waker.is_some() {
             let mut failed = false;
             let mut opens = Vec::new();
+            let mut asked = Vec::new();
             for (t, status) in &mut self.tasks {
                 if let Some(s) = t.poll(tree) {
                     *status = Some(s);
                 }
                 opens.extend(t.take_opens());
+                asked.extend(t.take_actions());
                 // Syncs and builds in the Build window (D-252); one that
                 // fails shows it, as IntelliJ does.
                 let events = t.build_events();
@@ -7064,6 +7066,10 @@ impl Workbench {
             }
             if failed {
                 self.show_tool_window(tree, &build::action(), false);
+            }
+            // Actions a profile asked for (D-341).
+            for action in asked {
+                self.perform_action_without_cx(tree, &action);
             }
             // Files a profile's window asked for (D-290).
             for path in opens {
