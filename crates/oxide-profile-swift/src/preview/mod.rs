@@ -1,0 +1,648 @@
+//! SwiftUI previews on macOS (D-334, ADR 0015): the Swift profile's
+//! `PreviewSession`.
+//!
+//! A build (on a worker thread, cancelled by a newer one):
+//! 1. the preview host, once per toolchain (`host.swift`, cached under the
+//!    user's cache folder);
+//! 2. `swift build --target <T>` for the file's target (its other files
+//!    and dependencies; about 1 s when nothing changed);
+//! 3. the thunk (`oxide_lang_swift::previews::thunk`: the file copied
+//!    beside its previews' entries) compiled as a library against the
+//!    target's module and static libraries;
+//! 4. a new host process loading it, on the preview chosen.
+//!
+//! The host sends frames (RGBA, its points at its scale) on its standard
+//! output; a reader thread puts them in the session's `Surface` and wakes
+//! the UI. Input goes to the host as JSON lines. The surface keeps the
+//! last frame through a rebuild, so there's no blank flash; a new host
+//! replaces the old one when it starts.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use oxide_render::{Frame, Surface, SurfaceId};
+use oxide_ui::kit::widgets::SurfaceInput;
+use oxide_workbench::live_preview::{
+    LivePreviewContribution, PreviewEvent, PreviewMarker, PreviewRequest, PreviewSession, Wake,
+};
+
+const HOST_SOURCE: &str = include_str!("host.swift");
+
+/// The contribution: `.swift` files' `#Preview`s, in the package at
+/// `root`.
+pub fn contribution(root: PathBuf) -> LivePreviewContribution {
+    LivePreviewContribution {
+        extensions: vec!["swift"],
+        find: markers,
+        start: std::rc::Rc::new(move |req| Box::new(SwiftPreview::start(&root, req))),
+    }
+}
+
+fn markers(_: &Path, text: &str) -> Vec<PreviewMarker> {
+    let blocks = oxide_lang_swift::previews::find(text);
+    let names = oxide_lang_swift::previews::names(&blocks);
+    blocks
+        .iter()
+        .zip(names)
+        .map(|(b, name)| PreviewMarker { line: b.line, name })
+        .collect()
+}
+
+/// What the build and reader threads share with the session.
+struct Shared {
+    surface: Surface,
+    events: Mutex<Vec<PreviewEvent>>,
+    wake: Wake,
+    /// The host now showing, and its generation (a newer build's host
+    /// replaces it).
+    host: Mutex<Option<Host>>,
+    generation: AtomicU64,
+    /// Where the host's previews are: index and appearance, for a new host.
+    index: Mutex<usize>,
+    dark: AtomicBool,
+    /// The last build: the host program, the library and its generation
+    /// (a crashed host is started again from it for another preview).
+    built: Mutex<Option<(PathBuf, PathBuf, u64)>>,
+}
+
+impl Shared {
+    fn event(&self, e: PreviewEvent) {
+        self.events.lock().unwrap().push(e);
+        (self.wake)();
+    }
+}
+
+struct Host {
+    child: Child,
+    /// Lines for its standard input, written by a thread of their own.
+    tx: Sender<String>,
+    generation: u64,
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+pub struct SwiftPreview {
+    shared: Arc<Shared>,
+    root: PathBuf,
+    file: PathBuf,
+    /// The build under way stops when this is set.
+    cancel: Arc<AtomicBool>,
+}
+
+impl SwiftPreview {
+    pub fn start(root: &Path, req: PreviewRequest) -> Self {
+        let shared = Arc::new(Shared {
+            surface: Surface::new(),
+            events: Mutex::default(),
+            wake: req.wake.clone(),
+            host: Mutex::default(),
+            generation: AtomicU64::new(0),
+            index: Mutex::new(req.index),
+            dark: AtomicBool::new(req.dark),
+            built: Mutex::default(),
+        });
+        let mut s = Self {
+            shared,
+            root: root.to_path_buf(),
+            file: req.file.clone(),
+            cancel: Arc::default(),
+        };
+        s.build(req.text);
+        s
+    }
+
+    fn send(&self, json: serde_json::Value) {
+        if let Some(h) = self.shared.host.lock().unwrap().as_ref() {
+            let _ = h.tx.send(json.to_string());
+        }
+    }
+
+    /// Build again for `text`, on a worker; a build under way stops.
+    fn build(&mut self, text: String) {
+        self.cancel.store(true, Ordering::Relaxed);
+        let cancel: Arc<AtomicBool> = Arc::default();
+        self.cancel = cancel.clone();
+        let generation = self.shared.generation.fetch_add(1, Ordering::Relaxed) + 1;
+        let shared = self.shared.clone();
+        let (root, file) = (self.root.clone(), self.file.clone());
+        shared.event(PreviewEvent::Working("Building…".into()));
+        std::thread::Builder::new()
+            .name("swift-preview-build".into())
+            .spawn(move || {
+                let t = Instant::now();
+                match build(&root, &file, &text, generation, &cancel) {
+                    Ok((lib, host)) if !cancel.load(Ordering::Relaxed) => {
+                        *shared.built.lock().unwrap() =
+                            Some((host.clone(), lib.clone(), generation));
+                        if let Err(e) = launch(&shared, &host, &lib, generation) {
+                            shared.event(PreviewEvent::Failed(e));
+                        } else if std::env::var_os("OXIDE_TRACE_PREVIEW").is_some() {
+                            eprintln!("preview: built in {} ms", t.elapsed().as_millis());
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(e) if !cancel.load(Ordering::Relaxed) => {
+                        shared.event(PreviewEvent::Failed(e));
+                    }
+                    Err(_) => {}
+                }
+            })
+            .expect("spawn swift-preview-build");
+    }
+}
+
+impl Drop for SwiftPreview {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+        self.shared.host.lock().unwrap().take();
+    }
+}
+
+impl PreviewSession for SwiftPreview {
+    fn surface(&self) -> SurfaceId {
+        self.shared.surface.id()
+    }
+
+    fn poll(&mut self) -> Vec<PreviewEvent> {
+        std::mem::take(&mut *self.shared.events.lock().unwrap())
+    }
+
+    fn input(&mut self, input: &SurfaceInput) {
+        use serde_json::json;
+        let msg = match input {
+            SurfaceInput::MouseDown {
+                x,
+                y,
+                button,
+                clicks,
+            } => {
+                json!({ "cmd": "mouse", "kind": "down", "x": x, "y": y, "button": button, "clicks": clicks })
+            }
+            SurfaceInput::MouseUp { x, y, button } => {
+                json!({ "cmd": "mouse", "kind": "up", "x": x, "y": y, "button": button })
+            }
+            SurfaceInput::MouseDragged { x, y } => {
+                json!({ "cmd": "mouse", "kind": "drag", "x": x, "y": y })
+            }
+            SurfaceInput::MouseMoved { x, y } => {
+                json!({ "cmd": "mouse", "kind": "move", "x": x, "y": y })
+            }
+            SurfaceInput::Scroll { x, y, dx, dy, .. } => {
+                json!({ "cmd": "scroll", "x": x, "y": y, "dx": dx, "dy": dy })
+            }
+            SurfaceInput::Key {
+                key,
+                text,
+                modifiers,
+            } => json!({ "cmd": "key", "key": key, "text": text, "mods": modifiers }),
+            SurfaceInput::Text(t) => json!({ "cmd": "text", "text": t }),
+            SurfaceInput::MouseExited | SurfaceInput::Focus(_) => return,
+        };
+        self.send(msg);
+    }
+
+    fn refresh(&mut self, text: &str) {
+        self.build(text.to_string());
+    }
+
+    fn select(&mut self, index: usize) {
+        *self.shared.index.lock().unwrap() = index;
+        let alive = self.shared.host.lock().unwrap().is_some();
+        let built = self.shared.built.lock().unwrap().clone();
+        match built {
+            // It crashed: a new host on the same library.
+            Some((host, lib, generation)) if !alive => {
+                if let Err(e) = launch(&self.shared, &host, &lib, generation) {
+                    self.shared.event(PreviewEvent::Failed(e));
+                }
+            }
+            _ => self.send(serde_json::json!({ "cmd": "show", "index": index })),
+        }
+    }
+
+    fn set_dark(&mut self, dark: bool) {
+        self.shared.dark.store(dark, Ordering::Relaxed);
+        self.send(serde_json::json!({ "cmd": "dark", "on": dark }));
+    }
+}
+
+/// Run `cmd`, killed if `cancel` is set; its output, or its first error
+/// line (else the end of what it said) as the failure.
+fn run(cmd: &mut Command, cancel: &AtomicBool, what: &str) -> Result<std::process::Output, String> {
+    let out = crate::run_cancellable(cmd, cancel).map_err(|e| format!("Can't run {what}: {e}"))?;
+    if out.status.success() {
+        return Ok(out);
+    }
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stderr),
+        String::from_utf8_lossy(&out.stdout)
+    );
+    // A file's diagnostic (`path:line:col: error: …`) before a summary
+    // (`error: SwiftCompile normal …`).
+    let first = text
+        .lines()
+        .find(|l| l.contains(": error: "))
+        .or_else(|| text.lines().find(|l| l.contains("error:")))
+        .or_else(|| text.lines().rev().find(|l| !l.trim().is_empty()))
+        .unwrap_or("failed")
+        .trim();
+    Err(short_error(first))
+}
+
+/// A compiler's `path:line:col: error: message` as `Line 38: message`
+/// (the pane's status has little room); else as it is.
+fn short_error(line: &str) -> String {
+    let Some((place, message)) = line.split_once(": error: ") else {
+        return line.to_string();
+    };
+    let mut parts = place.rsplitn(3, ':');
+    let (_col, row) = (parts.next(), parts.next());
+    match row.and_then(|r| r.parse::<u32>().ok()) {
+        Some(row) => format!("Line {row}: {message}"),
+        None => message.to_string(),
+    }
+}
+
+/// Steps 1 to 3: the host (cached), the target, the thunk library.
+/// Returns the library's path and the host's.
+fn build(
+    root: &Path,
+    file: &Path,
+    text: &str,
+    generation: u64,
+    cancel: &AtomicBool,
+) -> Result<(PathBuf, PathBuf), String> {
+    if !cfg!(target_os = "macos") {
+        return Err("Previews run on macOS".into());
+    }
+    let (pkg, target) = oxide_lang_swift::run::locate(file)
+        .ok_or("Previews are for files in a package's Sources folder")?;
+    let swift = oxide_lang_swift::tool_for("swift", root);
+    let swiftc = oxide_lang_swift::tool_for("swiftc", root);
+    let host = host_program(&swiftc, cancel)?;
+    run(
+        Command::new(&swift)
+            .args(["build", "--target", &target])
+            .current_dir(&pkg),
+        cancel,
+        "swift build",
+    )?;
+    let bin = run(
+        Command::new(&swift)
+            .args(["build", "--show-bin-path"])
+            .current_dir(&pkg),
+        cancel,
+        "swift build",
+    )?;
+    let bin = PathBuf::from(String::from_utf8_lossy(&bin.stdout).trim());
+    let dir = pkg.join(".build/oxide-previews");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let stem = file
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let thunk = dir.join(format!("{stem}.swift"));
+    std::fs::write(
+        &thunk,
+        oxide_lang_swift::previews::thunk(text, &file.to_string_lossy(), &target),
+    )
+    .map_err(|e| e.to_string())?;
+    // Older libraries of this file go (a host still running keeps its
+    // mapping).
+    for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        let n = e.file_name().to_string_lossy().into_owned();
+        if n.starts_with(&format!("{stem}-")) && n.ends_with(".dylib") {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+    let lib = dir.join(format!("{stem}-{generation}.dylib"));
+    // What the target is built of and depends on: every module object
+    // and static library the build made, but the package's tests and
+    // programs (their `main`, their test frameworks).
+    let skip = programs_and_tests(&swift, &pkg, cancel);
+    let mut libs: Vec<std::ffi::OsString> = Vec::new();
+    for e in std::fs::read_dir(&bin).into_iter().flatten().flatten() {
+        let n = e.file_name().to_string_lossy().into_owned();
+        if let Some(module) = n.strip_suffix(".o") {
+            if !skip.iter().any(|s| s == module) {
+                libs.push(e.path().into_os_string());
+            }
+        } else if let Some(lib) = n.strip_prefix("lib").and_then(|n| n.strip_suffix(".a"))
+            && !skip.iter().any(|s| s == lib)
+        {
+            libs.push(format!("-l{lib}").into());
+        }
+    }
+    libs.sort();
+    let macos = minimum_macos(&pkg);
+    let mut cmd = Command::new(&swiftc);
+    cmd.args([
+        "-emit-library",
+        "-module-name",
+        "OxidePreview",
+        "-parse-as-library",
+        "-Onone",
+    ])
+    .arg("-I")
+    .arg(&bin)
+    .arg("-L")
+    .arg(&bin)
+    .args(&libs)
+    .args([
+        "-target",
+        &format!("{}-apple-macosx{macos}", std::env::consts::ARCH),
+    ])
+    .arg(&thunk)
+    .arg("-o")
+    .arg(&lib)
+    .current_dir(&pkg);
+    run(&mut cmd, cancel, "swiftc")?;
+    Ok((lib, host))
+}
+
+/// The package's test and executable targets (left out of a preview's
+/// library), from `swift package describe`.
+fn programs_and_tests(swift: &str, pkg: &Path, cancel: &AtomicBool) -> Vec<String> {
+    let Ok(out) = run(
+        Command::new(swift)
+            .args(["package", "describe", "--type", "json"])
+            .current_dir(pkg),
+        cancel,
+        "swift package describe",
+    ) else {
+        return Vec::new();
+    };
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
+    v["targets"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|t| matches!(t["type"].as_str(), Some("test" | "executable" | "snippet")))
+        .filter_map(|t| t["name"].as_str().map(str::to_string))
+        .collect()
+}
+
+/// The package's macOS deployment target (`platforms:`), at least 14 (the
+/// thunk's SwiftUI).
+fn minimum_macos(pkg: &Path) -> String {
+    let manifest = std::fs::read_to_string(pkg.join("Package.swift")).unwrap_or_default();
+    let found = manifest
+        .split(".macOS(")
+        .nth(1)
+        .and_then(|r| r.split(')').next())
+        .map(|v| {
+            v.trim()
+                .trim_start_matches(".v")
+                .trim_matches('"')
+                .replace('_', ".")
+        });
+    match found.and_then(|v| {
+        v.split('.')
+            .next()
+            .and_then(|m| m.parse::<u32>().ok())
+            .map(|m| (m, v))
+    }) {
+        Some((major, v)) if major >= 14 => v,
+        _ => "14.0".into(),
+    }
+}
+
+/// The preview host for `swiftc`'s toolchain, built once and kept in the
+/// cache folder (keyed by the source and the compiler).
+fn host_program(swiftc: &str, cancel: &AtomicBool) -> Result<PathBuf, String> {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    HOST_SOURCE.hash(&mut h);
+    swiftc.hash(&mut h);
+    let home = std::env::var_os("HOME").ok_or("no home folder")?;
+    let dir = PathBuf::from(home)
+        .join("Library/Caches/OxIDE/preview-host")
+        .join(format!("{:016x}", h.finish()));
+    let program = dir.join("oxide-preview-host");
+    if program.is_file() {
+        return Ok(program);
+    }
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let source = dir.join("host.swift");
+    std::fs::write(&source, HOST_SOURCE).map_err(|e| e.to_string())?;
+    let tmp = dir.join("oxide-preview-host.tmp");
+    run(
+        Command::new(swiftc)
+            .args(["-O", "-parse-as-library"])
+            .arg(&source)
+            .arg("-o")
+            .arg(&tmp),
+        cancel,
+        "swiftc (the preview host)",
+    )?;
+    std::fs::rename(&tmp, &program).map_err(|e| e.to_string())?;
+    Ok(program)
+}
+
+/// Step 4: a host for `lib`, replacing the one showing; its frames into
+/// the surface as they come.
+fn launch(shared: &Arc<Shared>, program: &Path, lib: &Path, generation: u64) -> Result<(), String> {
+    let mut child = Command::new(program)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Can't start the preview host: {e}"))?;
+    let mut stdin: ChildStdin = child.stdin.take().ok_or("no stdin")?;
+    let stdout = child.stdout.take().ok_or("no stdout")?;
+    let mut stderr = child.stderr.take().ok_or("no stderr")?;
+    let (tx, rx) = channel::<String>();
+    std::thread::spawn(move || {
+        for line in rx {
+            if stdin.write_all(line.as_bytes()).is_err() || stdin.write_all(b"\n").is_err() {
+                break;
+            }
+            let _ = stdin.flush();
+        }
+    });
+    let err_tail: Arc<Mutex<String>> = Arc::default();
+    let tail = err_tail.clone();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        while let Ok(n) = stderr.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            let mut t = tail.lock().unwrap();
+            t.push_str(&String::from_utf8_lossy(&buf[..n]));
+            if t.len() > 4000 {
+                let cut = t.len() - 4000;
+                t.replace_range(..cut, "");
+            }
+        }
+    });
+    let index = *shared.index.lock().unwrap();
+    let dark = shared.dark.load(Ordering::Relaxed);
+    let _ = tx.send(
+        serde_json::json!({ "cmd": "load", "lib": lib, "index": index, "dark": dark }).to_string(),
+    );
+    // It replaces the one showing (the surface keeps its frame meanwhile).
+    *shared.host.lock().unwrap() = Some(Host {
+        child,
+        tx,
+        generation,
+    });
+    let shared = shared.clone();
+    std::thread::Builder::new()
+        .name("swift-preview-frames".into())
+        .spawn(move || read_frames(&shared, stdout, generation, &err_tail))
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn read_frames(
+    shared: &Arc<Shared>,
+    stdout: std::process::ChildStdout,
+    generation: u64,
+    err_tail: &Mutex<String>,
+) {
+    let mut r = BufReader::new(stdout);
+    let mut line = String::new();
+    let current = |shared: &Shared| {
+        shared
+            .host
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|h| h.generation == generation)
+    };
+    loop {
+        line.clear();
+        match r.read_line(&mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
+            continue;
+        };
+        match v["event"].as_str() {
+            Some("frame") => {
+                let (w, h) = (
+                    v["w"].as_u64().unwrap_or(0) as u32,
+                    v["h"].as_u64().unwrap_or(0) as u32,
+                );
+                let n = v["bytes"].as_u64().unwrap_or(0) as usize;
+                let mut pixels = vec![0u8; n];
+                if r.read_exact(&mut pixels).is_err() {
+                    break;
+                }
+                if !current(shared) || n != (w * h * 4) as usize || w == 0 || h == 0 {
+                    continue;
+                }
+                shared.surface.set_frame(Frame {
+                    width: w,
+                    height: h,
+                    pixels: pixels.into(),
+                    dirty: None,
+                });
+                let mut ev = shared.events.lock().unwrap();
+                ev.push(PreviewEvent::Frame {
+                    width: w,
+                    height: h,
+                    scale: v["scale"].as_f64().unwrap_or(2.0) as f32,
+                });
+                ev.push(PreviewEvent::Ready);
+                drop(ev);
+                (shared.wake)();
+            }
+            Some("error") if current(shared) => {
+                shared.event(PreviewEvent::Failed(
+                    v["message"].as_str().unwrap_or("error").to_string(),
+                ));
+            }
+            _ => {}
+        }
+    }
+    // Ended: say so if it's still the one showing (it crashed), and let
+    // it go (choosing a preview starts another).
+    if current(shared) {
+        shared.host.lock().unwrap().take();
+        let tail = err_tail.lock().unwrap().clone();
+        let why = tail
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .map(|l| format!("The preview stopped: {}", l.trim()))
+            .unwrap_or_else(|| "The preview stopped".to_string());
+        shared.event(PreviewEvent::Failed(why));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn errors_are_shortened() {
+        assert_eq!(
+            short_error(
+                "/p/Sources/A/Card.swift:38:43: error: consecutive statements on a line must be separated by ';'"
+            ),
+            "Line 38: consecutive statements on a line must be separated by ';'"
+        );
+        assert_eq!(
+            short_error("error: link command failed"),
+            "error: link command failed"
+        );
+    }
+
+    #[test]
+    fn markers_name_previews() {
+        let m = markers(
+            Path::new("/p/A.swift"),
+            "import SwiftUI\n#Preview(\"Card\") { Text(\"a\") }\n#Preview { Text(\"b\") }\n",
+        );
+        assert_eq!(
+            m,
+            [
+                PreviewMarker {
+                    line: 1,
+                    name: "Card".into()
+                },
+                PreviewMarker {
+                    line: 2,
+                    name: "Preview".into()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn deployment_target_from_the_manifest() {
+        let dir = std::env::temp_dir().join(format!(
+            "oxide-swift-macos-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("Package.swift"),
+            "platforms: [.macOS(.v15), .iOS(.v17)]",
+        )
+        .unwrap();
+        assert_eq!(minimum_macos(&dir), "15");
+        std::fs::write(dir.join("Package.swift"), "platforms: [.macOS(.v12)]").unwrap();
+        assert_eq!(minimum_macos(&dir), "14.0");
+        std::fs::write(dir.join("Package.swift"), "no platforms").unwrap();
+        assert_eq!(minimum_macos(&dir), "14.0");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

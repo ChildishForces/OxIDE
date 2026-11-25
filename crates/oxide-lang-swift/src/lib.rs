@@ -15,6 +15,7 @@
 //! SwiftPM and Xcode projects (sync, tool window, previews) are the Swift
 //! profile's (`oxide-profile-swift`).
 
+pub mod previews;
 pub mod run;
 pub mod runnables;
 pub mod toolchains;

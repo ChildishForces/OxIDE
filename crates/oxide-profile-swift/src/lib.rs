@@ -14,6 +14,7 @@
 //!
 //! The toolchain is the Swift language's choice (`tool_for`).
 
+mod preview;
 mod window;
 
 use std::path::{Path, PathBuf};
@@ -136,6 +137,8 @@ impl LanguageProfile for SwiftProfile {
                 (UPDATE, "Update Package Dependencies".into(), None),
             ],
             tasks: vec![Box::new(SwiftPmSync::new(root.to_path_buf(), view))],
+            // `#Preview`s, live beside the editor (D-334).
+            live_previews: vec![preview::contribution(root.to_path_buf())],
             ..Default::default()
         }
     }
@@ -492,7 +495,7 @@ impl SwiftPmSync {
 
 /// Run `cmd` to the end, its output collected, unless `cancel` is set
 /// first: then it's killed. As `Command::output`.
-fn run_cancellable(
+pub(crate) fn run_cancellable(
     cmd: &mut std::process::Command,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> std::io::Result<std::process::Output> {
