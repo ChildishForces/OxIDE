@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use oxide_render::{Color, Quad, Rect, ShapedLine};
+use oxide_render::{Quad, Rect, ShapedLine};
 use taffy::{Dimension, Style};
 
 use crate::kit::widgets::basic::ui_style;
@@ -114,6 +114,11 @@ impl TextField {
 }
 
 impl Widget for TextField {
+    /// Shaped in the old theme's colours (D-335).
+    fn theme_changed(&mut self) {
+        self.shaped = None;
+    }
+
     fn style(&self) -> Style {
         Style {
             size: taffy::Size {
@@ -130,8 +135,8 @@ impl Widget for TextField {
         let s = cx.scale;
         let focused = cx.is_focused() && cx.is_window_focused();
         cx.scene
-            .quad(Quad::fill(b, Color::hex(0x45494a)).rounded(4.0));
-        self.focus.draw(cx, b, 4.0, Color::hex(0x646464));
+            .quad(Quad::fill(b, theme::FIELD.get()).rounded(4.0));
+        self.focus.draw(cx, b, 4.0, theme::FIELD_BORDER.get());
         let style = ui_style(theme::UI_FONT_SIZE);
         let (display, preedit, caret) = self.input.display();
         let (ox, _) = self.text_origin(b);
@@ -140,12 +145,14 @@ impl Widget for TextField {
         let line = if display.is_empty() && !focused {
             let l = cx
                 .text
-                .shape_line(&self.placeholder, &[], theme::TEXT_MUTED, &style, s);
+                .shape_line(&self.placeholder, &[], theme::TEXT_MUTED.get(), &style, s);
             let y = b.y + (b.h - l.height / s) / 2.0;
             cx.text.paint_line(cx.scene, &l, (ox, y));
             None
         } else {
-            let l = cx.text.shape_line(&display, &[], theme::TEXT, &style, s);
+            let l = cx
+                .text
+                .shape_line(&display, &[], theme::TEXT.get(), &style, s);
             let y = b.y + (b.h - l.height / s) / 2.0;
             // The selection (D-194), behind the text.
             if preedit.is_none()
@@ -159,7 +166,7 @@ impl Widget for TextField {
                 let h = l.height / s;
                 cx.scene.quad(Quad::fill(
                     crate::text_input::selection_rect(&l, s, (ox, y), h, r),
-                    color,
+                    color.get(),
                 ));
             }
             cx.text.paint_line(cx.scene, &l, (ox, y));
@@ -168,7 +175,7 @@ impl Widget for TextField {
                 let x1 = ox + l.x_for_byte(r.end) / s;
                 cx.scene.quad(Quad::fill(
                     Rect::new(x0, b.y + b.h - 7.0, x1 - x0, 1.0),
-                    theme::TEXT,
+                    theme::TEXT.get(),
                 ));
             }
             Some(l)
@@ -182,7 +189,7 @@ impl Widget for TextField {
                 // caret at the next phase change.
                 let phase = self.blink_epoch.elapsed().as_millis() / BLINK.as_millis();
                 if phase.is_multiple_of(2) {
-                    cx.scene.quad(Quad::fill(caret_rect, theme::CARET));
+                    cx.scene.quad(Quad::fill(caret_rect, theme::CARET.get()));
                 }
                 cx.set_needs_display_at(self.blink_epoch + BLINK * (phase as u32 + 1));
             }

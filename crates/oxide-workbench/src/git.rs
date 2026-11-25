@@ -18,7 +18,6 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 
 use oxide_editor::{ChangeKind, ChangeMarker};
 use oxide_git::{Branches, FileStatus, LineChangeKind, Repo, StatusKind};
-use oxide_render::Color;
 use oxide_ui::Waker;
 use oxide_ui::kit::WidgetId;
 
@@ -156,13 +155,13 @@ pub struct CheckoutReq {
 }
 
 /// IntelliJ's file status colours (Darcula's `FileStatus` ones).
-pub fn status_color(kind: StatusKind) -> Color {
+pub fn status_color(kind: StatusKind) -> oxide_ui::theme::Token {
     match kind {
-        StatusKind::Modified | StatusKind::Renamed => Color::hex(0x6897bb),
-        StatusKind::Added => Color::hex(0x629755),
-        StatusKind::Deleted => Color::hex(0x6c6c6c),
-        StatusKind::Untracked => Color::hex(0xd1675a),
-        StatusKind::Conflicted => Color::hex(0xd5756c),
+        StatusKind::Modified | StatusKind::Renamed => oxide_ui::theme::VCS_MODIFIED,
+        StatusKind::Added => oxide_ui::theme::VCS_ADDED,
+        StatusKind::Deleted => oxide_ui::theme::VCS_DELETED,
+        StatusKind::Untracked => oxide_ui::theme::VCS_UNTRACKED,
+        StatusKind::Conflicted => oxide_ui::theme::VCS_CONFLICTED,
     }
 }
 
@@ -603,7 +602,7 @@ impl Git {
     }
 
     /// Name colours for the Project tree: by path relative to `root`.
-    pub fn tree_colors(&self, root: &Path) -> HashMap<String, Color> {
+    pub fn tree_colors(&self, root: &Path) -> HashMap<String, oxide_ui::theme::Paint> {
         self.status
             .iter()
             .filter(|(_, k)| **k != StatusKind::Deleted)
@@ -614,7 +613,7 @@ impl Git {
                     .map(|c| c.as_os_str().to_string_lossy())
                     .collect::<Vec<_>>()
                     .join("/");
-                Some((rel, status_color(*k)))
+                Some((rel, status_color(*k).into()))
             })
             .collect()
     }
@@ -769,7 +768,7 @@ impl HunkPopup {
                     },
                     ..Default::default()
                 })
-                .background(Color::hex(0x402929)),
+                .background(oxide_ui::theme::VCS_ERROR_BANNER),
             );
             let lines: Vec<&str> = hunk.old_text.lines().collect();
             for l in lines.iter().take(SHOWN_LINES) {

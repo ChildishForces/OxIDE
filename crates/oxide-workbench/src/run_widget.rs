@@ -6,7 +6,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use oxide_render::{Color, Icon, Quad, Rect, ShapedLine};
+use oxide_render::{Icon, Quad, Rect, ShapedLine};
 use oxide_ui::kit::taffy::{Dimension, LengthPercentageAuto, Position, Style};
 use oxide_ui::kit::widgets::ui_style;
 use oxide_ui::kit::{AccessCx, DrawCx, Event, EventCx, MeasureCx, Widget};
@@ -182,6 +182,11 @@ impl RunWidget {
 }
 
 impl Widget for RunWidget {
+    /// Shaped in the old theme's colours (D-335).
+    fn theme_changed(&mut self) {
+        self.shaped = None;
+    }
+
     fn style(&self) -> Style {
         // Right-aligned over the title bar, whatever else is in its row.
         Style {
@@ -205,9 +210,13 @@ impl Widget for RunWidget {
 
     fn measure(&mut self, cx: &mut MeasureCx, _w: Option<f32>) -> (f32, f32) {
         let label = self.label();
-        let line = cx
-            .text
-            .shape_line(&label, &[], theme::UI_TEXT, &ui_style(font()), cx.scale);
+        let line = cx.text.shape_line(
+            &label,
+            &[],
+            theme::UI_TEXT.get(),
+            &ui_style(font()),
+            cx.scale,
+        );
         let icon = if self.icon.is_some() { ICON + GAP } else { 0.0 };
         self.choose_w = (PAD.0 + icon + line.width / cx.scale + GAP + 12.0 + PAD.1).round();
         (self.width(), h())
@@ -242,7 +251,9 @@ impl Widget for RunWidget {
             } else {
                 theme::TEXT_MUTED
             };
-            let line = cx.text.shape_line(&label, &[], color, &ui_style(font()), s);
+            let line = cx
+                .text
+                .shape_line(&label, &[], color.get(), &ui_style(font()), s);
             self.shaped = Some(((s, font()), label, line));
         }
         let radius = theme::metrics().toolbar_radius;
@@ -251,23 +262,23 @@ impl Widget for RunWidget {
             // red (lighter when hovered), their icons white.
             let fill = match part {
                 Part::Run if self.running => Some(if self.hover == Some(part) {
-                    Color::hex(0x5fa865)
+                    oxide_ui::theme::RUN_GREEN
                 } else {
-                    Color::hex(0x4e8a53)
+                    oxide_ui::theme::RUN_GREEN_PRESSED
                 }),
                 Part::Stop => Some(if self.hover == Some(part) {
-                    Color::hex(0xe06c68)
+                    oxide_ui::theme::RUN_RED
                 } else {
-                    Color::hex(0xc94f4f)
+                    oxide_ui::theme::RUN_RED_PRESSED
                 }),
                 _ => None,
             };
             if let Some(c) = fill {
                 let f = Rect::new(r.x + 1.0, r.y, r.w - 2.0, r.h);
-                cx.scene.quad(Quad::fill(f, c).rounded(radius));
+                cx.scene.quad(Quad::fill(f, c.get()).rounded(radius));
             } else if self.hover == Some(part) {
                 cx.scene
-                    .quad(Quad::fill(r, Color::rgba(1.0, 1.0, 1.0, 0.08)).rounded(radius));
+                    .quad(Quad::fill(r, oxide_ui::theme::ICON_HOVER.get()).rounded(radius));
             }
             let size = action_icon();
             let icon_at = |r: Rect| {

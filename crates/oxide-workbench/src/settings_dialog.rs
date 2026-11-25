@@ -48,23 +48,23 @@ const MIN_SIZE: (f32, f32) = (900.0, 700.0);
 const SIDEBAR: f32 = 0.225;
 
 // OpenIDEA's dark tokens.
-const BG: Color = Color::hex(0x191a1c);
-const BORDER: Color = Color::hex(0x26282c);
-const FRAME: Color = Color::hex(0x40434a);
-const STRONG: Color = Color::hex(0xdfe1e5);
-const TEXT: Color = Color::hex(0xd1d3d9);
-const MUTED: Color = Color::hex(0x8c8f95);
-const SUBTLE: Color = Color::hex(0x73767c);
-const ACCENT: Color = Color::hex(0x3871e1);
-const SELECTED: Color = Color::hex(0x2a4371);
-const HOVER: Color = Color::rgba(1.0, 1.0, 1.0, 0x10 as f32 / 255.0);
-const LINK: Color = Color::hex(0x71a1fe);
-const LINK_HOVER: Color = Color::hex(0x92b7ff);
-const ERROR: Color = Color::hex(0xf57e84);
+const BG: oxide_ui::theme::Token = oxide_ui::theme::DIALOG;
+const BORDER: oxide_ui::theme::Token = oxide_ui::theme::SEPARATOR;
+const FRAME: oxide_ui::theme::Token = oxide_ui::theme::BORDER_STRONG;
+const STRONG: oxide_ui::theme::Token = oxide_ui::theme::UI_TEXT;
+const TEXT: oxide_ui::theme::Token = oxide_ui::theme::UI_TEXT_LABEL;
+const MUTED: oxide_ui::theme::Token = oxide_ui::theme::UI_TEXT_MUTED;
+const SUBTLE: oxide_ui::theme::Token = oxide_ui::theme::UI_TEXT_SUBTLE;
+const ACCENT: oxide_ui::theme::Token = oxide_ui::theme::ACCENT;
+const SELECTED: oxide_ui::theme::Token = oxide_ui::theme::LIST_SELECTION;
+const HOVER: oxide_ui::theme::Token = oxide_ui::theme::HOVER;
+const LINK: oxide_ui::theme::Token = oxide_ui::theme::LINK_BRIGHT;
+const LINK_HOVER: oxide_ui::theme::Token = oxide_ui::theme::LINK_BRIGHT_HOVER;
+const ERROR: oxide_ui::theme::Token = oxide_ui::theme::ERROR_TEXT;
 /// A search match: the warning colour, faint (OpenIDEA's `<mark>` and
 /// matched rows).
-const MARK: Color = Color::rgba(213.0 / 255.0, 150.0 / 255.0, 55.0 / 255.0, 0.28);
-const MATCHED_ROW: Color = Color::rgba(213.0 / 255.0, 150.0 / 255.0, 55.0 / 255.0, 0.08);
+const MARK: oxide_ui::theme::Token = oxide_ui::theme::MATCH_MARK;
+const MATCHED_ROW: oxide_ui::theme::Token = oxide_ui::theme::MATCH_ROW;
 
 fn title_bar_h() -> f32 {
     if theme::compact() { 32.0 } else { 40.0 }
@@ -480,14 +480,16 @@ impl Widget for SectionTitle {
         let s = cx.scale;
         let l = cx
             .text
-            .shape_line(&self.title, &[], STRONG, &ui_style(13.0), s);
+            .shape_line(&self.title, &[], STRONG.get(), &ui_style(13.0), s);
         let y = ((b.y + (b.h - l.height / s) / 2.0) * s).round() / s;
         cx.text.paint_line(cx.scene, &l, (b.x, y));
         let x = b.x + l.width / s + 8.0;
         let ry = ((b.y + b.h / 2.0) * s).round() / s;
         if x < b.x + b.w {
-            cx.scene
-                .quad(Quad::fill(Rect::new(x, ry, b.x + b.w - x, 1.0 / s), BORDER));
+            cx.scene.quad(Quad::fill(
+                Rect::new(x, ry, b.x + b.w - x, 1.0 / s),
+                BORDER.get(),
+            ));
         }
     }
 
@@ -570,7 +572,7 @@ impl Help {
         text.shape_block(
             &self.text,
             &[] as &[(Range<usize>, SpanStyle)],
-            SUBTLE,
+            SUBTLE.get(),
             &ui_style(12.0),
             scale,
             w.max(40.0),
@@ -664,7 +666,7 @@ impl Widget for SettingsRoot {
 
     fn draw(&mut self, cx: &mut DrawCx) {
         let b = cx.bounds();
-        cx.scene.quad(Quad::fill(b, BG));
+        cx.scene.quad(Quad::fill(b, BG.get()));
     }
 
     fn perform(&mut self, cx: &mut EventCx, action: &Action) -> bool {
@@ -725,7 +727,7 @@ impl Widget for TitleBar {
             weight: 600.0,
             ..ui_style(13.0)
         };
-        let l = cx.text.shape_line("Settings", &[], STRONG, &style, s);
+        let l = cx.text.shape_line("Settings", &[], STRONG.get(), &style, s);
         // Past the traffic lights (OpenIDEA's 82 px).
         let x = b.x + oxide_ui::title_bar_leading_inset().max(10.0) + 4.0;
         let y = ((b.y + (b.h - l.height / s) / 2.0) * s).round() / s;
@@ -793,7 +795,7 @@ impl Widget for PageTree {
         if self.rows.is_empty() {
             let l = cx
                 .text
-                .shape_line("No matches", &[], SUBTLE, &ui_style(13.0), s);
+                .shape_line("No matches", &[], SUBTLE.get(), &ui_style(13.0), s);
             cx.text.paint_line(cx.scene, &l, (b.x + 12.0, b.y + 8.0));
             return;
         }
@@ -801,9 +803,9 @@ impl Widget for PageTree {
             let y = b.y + i as f32 * h;
             let band = Rect::new(b.x, y, b.w, h);
             if self.selected == Some(i) {
-                cx.scene.quad(Quad::fill(band, SELECTED));
+                cx.scene.quad(Quad::fill(band, SELECTED.get()));
             } else if self.hover == Some(i) {
-                cx.scene.quad(Quad::fill(band, HOVER));
+                cx.scene.quad(Quad::fill(band, HOVER.get()));
             }
             let mut x = b.x + 4.0 + r.depth as f32 * 20.0;
             if r.children {
@@ -825,13 +827,14 @@ impl Widget for PageTree {
                 weight: if r.depth == 0 { 600.0 } else { 400.0 },
                 ..ui_style(13.0)
             };
-            let l = cx.text.shape_line(&r.label, &[], color, &style, s);
+            let l = cx.text.shape_line(&r.label, &[], color.get(), &style, s);
             let ly = ((y + (h - l.height / s) / 2.0) * s).round() / s;
             for m in &r.lit {
                 let a = l.x_for_byte(m.start) / s;
                 let e = l.x_for_byte(m.end) / s;
-                cx.scene
-                    .quad(Quad::fill(Rect::new(x + a, ly, e - a, l.height / s), MARK).rounded(2.0));
+                cx.scene.quad(
+                    Quad::fill(Rect::new(x + a, ly, e - a, l.height / s), MARK.get()).rounded(2.0),
+                );
             }
             cx.scene
                 .push_clip(Rect::new(x, y, (b.x + b.w - 8.0 - x).max(0.0), h));
@@ -957,7 +960,7 @@ impl Widget for Link {
     fn measure(&mut self, cx: &mut oxide_ui::kit::MeasureCx, _w: Option<f32>) -> (f32, f32) {
         let l = cx
             .text
-            .shape_line(&self.text, &[], LINK, &ui_style(self.size), cx.scale);
+            .shape_line(&self.text, &[], LINK.get(), &ui_style(self.size), cx.scale);
         (l.width / cx.scale + 2.0, 20.0)
     }
 
@@ -968,14 +971,14 @@ impl Widget for Link {
         let spans = [(
             0..self.text.len(),
             SpanStyle {
-                color: c,
+                color: c.get(),
                 underline: self.hover,
                 ..Default::default()
             },
         )];
         let l = cx
             .text
-            .shape_block(&self.text, &spans, c, &ui_style(self.size), s, 1.0e6);
+            .shape_block(&self.text, &spans, c.get(), &ui_style(self.size), s, 1.0e6);
         let y = ((b.y + (b.h - l.height / s) / 2.0) * s).round() / s;
         cx.text.paint_line(cx.scene, &l, (b.x + 1.0, y));
     }
@@ -1045,7 +1048,7 @@ impl Widget for Breadcrumb {
                 );
                 x += 12.0 + 8.0;
             }
-            let l = cx.text.shape_line(part, &[], STRONG, &style, s);
+            let l = cx.text.shape_line(part, &[], STRONG.get(), &style, s);
             let y = ((b.y + (b.h - l.height / s) / 2.0) * s).round() / s;
             cx.text.paint_line(cx.scene, &l, (x, y));
             x += l.width / s;
@@ -1085,7 +1088,9 @@ impl Widget for ScopeSwitch {
         let mut x = 2.0;
         self.segs.clear();
         for (t, _) in SCOPES {
-            let l = cx.text.shape_line(t, &[], MUTED, &ui_style(12.0), cx.scale);
+            let l = cx
+                .text
+                .shape_line(t, &[], MUTED.get(), &ui_style(12.0), cx.scale);
             let w = l.width / cx.scale + 20.0;
             self.segs.push((x, w));
             x += w;
@@ -1099,13 +1104,13 @@ impl Widget for ScopeSwitch {
         cx.scene.quad(
             Quad::fill(b, Color::rgba(0.0, 0.0, 0.0, 0.0))
                 .rounded(4.0)
-                .border(1.0, FRAME),
+                .border(1.0, FRAME.get()),
         );
         for (i, ((t, sc), (x, w))) in SCOPES.iter().zip(self.segs.clone()).enumerate() {
             let r = Rect::new(b.x + x, b.y + 2.0, w, 20.0);
             let on = *sc == self.scope;
             if on {
-                cx.scene.quad(Quad::fill(r, FRAME).rounded(3.0));
+                cx.scene.quad(Quad::fill(r, FRAME.get()).rounded(3.0));
             }
             let c = if on {
                 STRONG
@@ -1114,7 +1119,7 @@ impl Widget for ScopeSwitch {
             } else {
                 MUTED
             };
-            let l = cx.text.shape_line(t, &[], c, &ui_style(12.0), s);
+            let l = cx.text.shape_line(t, &[], c.get(), &ui_style(12.0), s);
             let y = ((r.y + (r.h - l.height / s) / 2.0) * s).round() / s;
             cx.text
                 .paint_line(cx.scene, &l, (r.x + (r.w - l.width / s) / 2.0, y));
@@ -1187,7 +1192,7 @@ impl Widget for NavButton {
         let b = cx.bounds();
         if self.hover && self.enabled {
             cx.scene
-                .quad(Quad::fill(b, Color::rgba(1.0, 1.0, 1.0, 0x17 as f32 / 255.0)).rounded(4.0));
+                .quad(Quad::fill(b, oxide_ui::theme::HOVER_STRONG.get()).rounded(4.0));
         }
         cx.text.paint_icon(
             cx.scene,
@@ -1247,7 +1252,7 @@ impl GroupPage {
             let l = text.shape_block(
                 &self.description,
                 &[] as &[(Range<usize>, SpanStyle)],
-                TEXT,
+                TEXT.get(),
                 &ui_style(13.0),
                 scale,
                 w.min(720.0),
@@ -1256,7 +1261,7 @@ impl GroupPage {
         }
         self.rects.clear();
         for (label, _) in &self.links {
-            let l = text.shape_line(label, &[], LINK, &ui_style(13.0), scale);
+            let l = text.shape_line(label, &[], LINK.get(), &ui_style(13.0), scale);
             self.rects.push(Rect::new(32.0, y, l.width / scale, 20.0));
             y += 22.0;
         }
@@ -1290,7 +1295,7 @@ impl Widget for GroupPage {
             let l = cx.text.shape_block(
                 &self.description,
                 &[] as &[(Range<usize>, SpanStyle)],
-                TEXT,
+                TEXT.get(),
                 &ui_style(13.0),
                 s,
                 b.w.min(720.0),
@@ -1303,14 +1308,14 @@ impl Widget for GroupPage {
             let spans = [(
                 0..label.len(),
                 SpanStyle {
-                    color: c,
+                    color: c.get(),
                     underline: hot,
                     ..Default::default()
                 },
             )];
             let l = cx
                 .text
-                .shape_block(label, &spans, c, &ui_style(13.0), s, 1.0e6);
+                .shape_block(label, &spans, c.get(), &ui_style(13.0), s, 1.0e6);
             let y = ((b.y + r.y + (r.h - l.height / s) / 2.0) * s).round() / s;
             cx.text.paint_line(cx.scene, &l, (b.x + r.x, y));
         }
@@ -1387,8 +1392,7 @@ impl Widget for Scrim {
 
     fn draw(&mut self, cx: &mut DrawCx) {
         let b = cx.bounds();
-        cx.scene
-            .quad(Quad::fill(b, Color::rgba(0.0, 0.0, 0.0, 0.35)));
+        cx.scene.quad(Quad::fill(b, oxide_ui::theme::SCRIM.get()));
     }
 
     fn event(&mut self, _cx: &mut EventCx, event: &Event) -> bool {
@@ -1632,7 +1636,7 @@ impl SettingsDialog {
             SplitOptions {
                 min: 160.0,
                 max_fraction: 0.4,
-                line: BORDER,
+                line: BORDER.get(),
                 ..SplitOptions::new(Axis::Horizontal, Side::Leading, width)
             },
         );

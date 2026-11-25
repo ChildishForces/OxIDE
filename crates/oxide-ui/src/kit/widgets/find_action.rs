@@ -232,15 +232,15 @@ impl Widget for FindAction {
         cx.scene.quad(
             Quad::fill(
                 Rect::new(b.x, b.y + 4.0, b.w, b.h),
-                Color::rgba(0.0, 0.0, 0.0, 0.5),
+                theme::SHADOW_STRONG.get(),
             )
             .rounded(10.0)
             .blur(SHADOW * 0.7),
         );
         cx.scene.quad(
-            Quad::fill(b, theme::POPUP)
+            Quad::fill(b, theme::POPUP.get())
                 .rounded(10.0)
-                .border(1.0, theme::BORDER),
+                .border(1.0, theme::BORDER.get()),
         );
 
         // Search field.
@@ -248,17 +248,17 @@ impl Widget for FindAction {
         let field = Rect::new(b.x, b.y, b.w, INPUT_H);
         cx.scene.quad(Quad::fill(
             Rect::new(field.x + 1.0, field.y + INPUT_H - 1.0, field.w - 2.0, 1.0),
-            theme::BORDER,
+            theme::BORDER.get(),
         ));
         let ty = field.y + 11.0;
         if self.input.text.is_empty() && self.input.preedit.is_none() {
             let hint = cx
                 .text
-                .shape_line("Find action", &[], theme::TEXT_MUTED, &style, s);
+                .shape_line("Find action", &[], theme::TEXT_MUTED.get(), &style, s);
             cx.text.paint_line(cx.scene, &hint, (field.x + 14.0, ty));
             self.input.caret_rect = Rect::new(field.x + 14.0, ty + 2.0, 1.5, 16.0);
             cx.scene
-                .quad(Quad::fill(self.input.caret_rect, theme::CARET));
+                .quad(Quad::fill(self.input.caret_rect, theme::CARET.get()));
         } else {
             self.input.paint(
                 cx.scene,
@@ -266,16 +266,16 @@ impl Widget for FindAction {
                 s,
                 (field.x + 14.0, ty),
                 &style,
-                theme::TEXT,
+                theme::TEXT.get(),
             );
         }
 
         // Results.
         let row_style = ui_style(theme::UI_FONT_SIZE);
         if self.matches.is_empty() {
-            let none = cx
-                .text
-                .shape_line("Nothing found", &[], theme::TEXT_MUTED, &row_style, s);
+            let none =
+                cx.text
+                    .shape_line("Nothing found", &[], theme::TEXT_MUTED.get(), &row_style, s);
             let r = self.row_rect(0);
             cx.text.paint_line(cx.scene, &none, (r.x + 10.0, r.y + 5.0));
         }
@@ -285,7 +285,8 @@ impl Widget for FindAction {
             let e = &self.entries[*i];
             let r = self.row_rect(row);
             if row == self.selected {
-                cx.scene.quad(Quad::fill(r, theme::SELECTION).rounded(4.0));
+                cx.scene
+                    .quad(Quad::fill(r, theme::SELECTION.get()).rounded(4.0));
             }
             let color = if e.enabled {
                 theme::TEXT
@@ -294,9 +295,11 @@ impl Widget for FindAction {
             };
             let spans: Vec<(Range<usize>, Color)> = ranges
                 .iter()
-                .map(|rg| (rg.clone(), theme::FUNCTION))
+                .map(|rg| (rg.clone(), theme::syntax_fg("function")))
                 .collect();
-            let title: ShapedLine = cx.text.shape_line(&e.title, &spans, color, &row_style, s);
+            let title: ShapedLine =
+                cx.text
+                    .shape_line(&e.title, &spans, color.get(), &row_style, s);
             let y = r.y + (ROW - title.height / s) / 2.0;
             cx.text.paint_line(cx.scene, &title, (r.x + 10.0, y));
             let detail = if e.enabled {
@@ -306,7 +309,7 @@ impl Widget for FindAction {
             };
             let sc = cx
                 .text
-                .shape_line(detail.trim(), &[], theme::TEXT_MUTED, &row_style, s);
+                .shape_line(detail.trim(), &[], theme::TEXT_MUTED.get(), &row_style, s);
             cx.text
                 .paint_line(cx.scene, &sc, (r.x + r.w - 10.0 - sc.width / s, y));
         }

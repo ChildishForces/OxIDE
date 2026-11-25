@@ -19,13 +19,13 @@ use oxide_ui::kit::{
 };
 use oxide_ui::theme;
 
-const BG: Color = Color::hex(0x26282c);
-const BORDER: Color = Color::hex(0x33353b);
-const STRONG: Color = Color::hex(0xdfe1e5);
-const MUTED: Color = Color::hex(0x8c8f95);
-const SUBTLE: Color = Color::hex(0x73767c);
-const SELECTED: Color = Color::hex(0x2a4371);
-const HOVER: Color = Color::rgba(1.0, 1.0, 1.0, 0x10 as f32 / 255.0);
+const BG: oxide_ui::theme::Token = oxide_ui::theme::MENU;
+const BORDER: oxide_ui::theme::Token = oxide_ui::theme::MENU_BORDER;
+const STRONG: oxide_ui::theme::Token = oxide_ui::theme::UI_TEXT;
+const MUTED: oxide_ui::theme::Token = oxide_ui::theme::UI_TEXT_MUTED;
+const SUBTLE: oxide_ui::theme::Token = oxide_ui::theme::UI_TEXT_SUBTLE;
+const SELECTED: oxide_ui::theme::Token = oxide_ui::theme::LIST_SELECTION;
+const HOVER: oxide_ui::theme::Token = oxide_ui::theme::HOVER;
 const LIST_MAX: f32 = 320.0;
 
 fn row_h() -> f32 {
@@ -98,13 +98,16 @@ impl Widget for CommitsBox {
         cx.scene.quad(
             Quad::fill(
                 Rect::new(b.x, b.y + 6.0, b.w, b.h),
-                Color::rgba(0.0, 0.0, 0.0, 0.45),
+                oxide_ui::theme::SHADOW.get(),
             )
             .rounded(10.0)
             .blur(14.0),
         );
-        cx.scene
-            .quad(Quad::fill(b, BG).rounded(10.0).border(1.0, BORDER));
+        cx.scene.quad(
+            Quad::fill(b, BG.get())
+                .rounded(10.0)
+                .border(1.0, BORDER.get()),
+        );
     }
 
     fn clips_to_bounds(&self) -> bool {
@@ -170,9 +173,9 @@ struct CommitList {
 
 fn status_color(c: char) -> Color {
     match c {
-        'A' => Color::hex(0x629755),
-        'D' => Color::hex(0x6c6c6c),
-        _ => Color::hex(0x6897bb),
+        'A' => oxide_ui::theme::VCS_ADDED.get(),
+        'D' => oxide_ui::theme::VCS_DELETED.get(),
+        _ => oxide_ui::theme::VCS_MODIFIED.get(),
     }
 }
 
@@ -216,9 +219,9 @@ impl Widget for CommitList {
             }
             let r = Rect::new(b.x + 6.0, y, b.w - 12.0, h);
             if s.active == Some(i) {
-                cx.scene.quad(Quad::fill(r, SELECTED).rounded(5.0));
+                cx.scene.quad(Quad::fill(r, SELECTED.get()).rounded(5.0));
             } else if self.hover == Some(i) && item.selectable() {
-                cx.scene.quad(Quad::fill(r, HOVER).rounded(5.0));
+                cx.scene.quad(Quad::fill(r, HOVER.get()).rounded(5.0));
             }
             let x0 = r.x + 8.0;
             let right = r.x + r.w - 8.0;
@@ -254,14 +257,14 @@ impl Widget for CommitList {
                             .paint_icon(cx.scene, icon, (x, mid(y, 12.0)), 12.0, 1.0);
                         x += 12.0 + 6.0;
                     }
-                    paint(cx, title, MUTED, &ui_style(12.0), x, right - x - 40.0);
+                    paint(cx, title, MUTED.get(), &ui_style(12.0), x, right - x - 40.0);
                     let small = TextStyle {
                         size: 11.0,
                         ..mono.clone()
                     };
-                    let c = cx
-                        .text
-                        .shape_line(&count.to_string(), &[], SUBTLE, &small, scale);
+                    let c =
+                        cx.text
+                            .shape_line(&count.to_string(), &[], SUBTLE.get(), &small, scale);
                     cx.text.paint_line(
                         cx.scene,
                         &c,
@@ -275,16 +278,16 @@ impl Widget for CommitList {
                     let author_w = 120.0;
                     let tx = right - time_w;
                     let ax = tx - 8.0 - author_w;
-                    paint(cx, &c.id[..c.id.len().min(8)], MUTED, &mono, x0, 64.0);
+                    paint(cx, &c.id[..c.id.len().min(8)], MUTED.get(), &mono, x0, 64.0);
                     let sx = x0 + 72.0;
                     let mut subject: String =
                         c.summary.split_whitespace().collect::<Vec<_>>().join(" ");
                     if subject.chars().count() > 72 {
                         subject = subject.chars().take(72).collect::<String>() + "…";
                     }
-                    paint(cx, &subject, STRONG, &ui, sx, ax - 8.0 - sx);
-                    paint(cx, &c.author, MUTED, &ui, ax, author_w);
-                    paint(cx, &time, MUTED, &ui, tx, time_w);
+                    paint(cx, &subject, STRONG.get(), &ui, sx, ax - 8.0 - sx);
+                    paint(cx, &c.author, MUTED.get(), &ui, ax, author_w);
+                    paint(cx, &time, MUTED.get(), &ui, tx, time_w);
                 }
                 Item::File { status, path } => {
                     paint(
@@ -295,7 +298,7 @@ impl Widget for CommitList {
                         x0,
                         12.0,
                     );
-                    paint(cx, path, STRONG, &ui, x0 + 20.0, right - x0 - 20.0);
+                    paint(cx, path, STRONG.get(), &ui, x0 + 20.0, right - x0 - 20.0);
                 }
             }
         }
@@ -404,7 +407,7 @@ impl CommitsPopup {
             }),
         );
         tree.add_child(header, Label::new(title).color(STRONG).bold());
-        tree.add_child(overlay, Hairline(BORDER));
+        tree.add_child(overlay, Hairline(BORDER.get()));
         let body = tree.add_child(
             overlay,
             Panel::new(Style {
@@ -454,7 +457,7 @@ impl CommitsPopup {
             ))
         };
         if let Some(f) = footer {
-            tree.add_child(overlay, Hairline(BORDER));
+            tree.add_child(overlay, Hairline(BORDER.get()));
             let row = tree.add_child(
                 overlay,
                 Panel::new(Style {

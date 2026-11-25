@@ -8,7 +8,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use oxide_render::{Color, Quad, Rect};
+use oxide_render::{Quad, Rect};
 use oxide_ui::kit::taffy::{
     AlignItems, Dimension, FlexDirection, LengthPercentage, LengthPercentageAuto, Style,
 };
@@ -23,11 +23,11 @@ use crate::analysis::{ServerInfo, ServerState};
 const SIZE: f32 = 26.0;
 const LIST_W: f32 = 420.0;
 
-fn state_color(state: ServerState) -> Color {
+fn state_color(state: ServerState) -> oxide_ui::theme::Token {
     match state {
-        ServerState::Ready => Color::hex(0x5fb865),
-        ServerState::Starting | ServerState::Working => Color::hex(0xd6a43c),
-        ServerState::Failed => Color::hex(0xdb5c5c),
+        ServerState::Ready => oxide_ui::theme::SUCCESS,
+        ServerState::Starting | ServerState::Working => oxide_ui::theme::WARNING,
+        ServerState::Failed => oxide_ui::theme::ERROR,
     }
 }
 
@@ -71,13 +71,13 @@ impl Widget for ServicesButton {
         if cx.is_hovered() {
             let r = Rect::new(b.x, b.y + 2.0, b.w, b.h - 4.0);
             cx.scene
-                .quad(Quad::fill(r, Color::hex(0x393b40)).rounded(4.0));
+                .quad(Quad::fill(r, oxide_ui::theme::FILL.get()).rounded(4.0));
         }
         let mut style = ui_style(12.0);
         style.family = theme::MONO_FONT.into();
         let line = cx
             .text
-            .shape_line("{}", &[], theme::UI_TEXT_SECONDARY, &style, s);
+            .shape_line("{}", &[], theme::UI_TEXT_SECONDARY.get(), &style, s);
         let x = b.x + (b.w - line.width / s) / 2.0 - 1.0;
         let y = b.y + (b.h - line.height / s) / 2.0;
         cx.text
@@ -86,7 +86,7 @@ impl Widget for ServicesButton {
             let d = 5.0;
             let dot = Rect::new(b.x + b.w - d - 3.0, b.y + b.h / 2.0 + 1.0, d, d);
             cx.scene
-                .quad(Quad::fill(dot, state_color(state)).rounded(d / 2.0));
+                .quad(Quad::fill(dot, state_color(state).get()).rounded(d / 2.0));
         }
     }
 

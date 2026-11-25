@@ -13,7 +13,7 @@
 //! the rects to repaint, so selection and hover changes repaint two tabs,
 //! not the bar.
 
-use oxide_render::{Color, Quad, Rect, ShapedLine};
+use oxide_render::{Quad, Rect, ShapedLine};
 use taffy::{Dimension, Style};
 use winit::event::MouseButton;
 
@@ -39,11 +39,11 @@ const SPACING: f32 = 4.0;
 const LEFT: f32 = 6.0;
 const RADIUS: f32 = 6.0;
 /// The selected tab (sampled from IntelliJ's New UI dark), and with focus.
-const SELECTED: Color = Color::hex(0x26282c);
-const SELECTED_BORDER: Color = Color::hex(0x40434a);
-const FOCUSED: Color = Color::hex(0x233558);
-const FOCUSED_BORDER: Color = Color::hex(0x2e4d89);
-const HOVER: Color = Color::hex(0x222327);
+const SELECTED: crate::theme::Token = theme::TAB_SELECTED;
+const SELECTED_BORDER: crate::theme::Token = theme::TAB_SELECTED_BORDER;
+const FOCUSED: crate::theme::Token = theme::TAB_FOCUSED;
+const FOCUSED_BORDER: crate::theme::Token = theme::TAB_FOCUSED_BORDER;
+const HOVER: crate::theme::Token = theme::TAB_HOVER;
 /// The spinner: dots, and how long each step shows.
 const DOTS: usize = 8;
 const STEP: std::time::Duration = std::time::Duration::from_millis(100);
@@ -57,7 +57,7 @@ pub struct TabItem {
     /// Something is running for it: a spinner before the close button.
     pub working: bool,
     /// The title's colour, if not the default (a file's VCS status).
-    pub color: Option<oxide_render::Color>,
+    pub color: Option<crate::theme::Paint>,
     /// Shown when the mouse rests on it (a file's full path, D-230).
     pub tooltip: Option<String>,
 }
@@ -336,7 +336,7 @@ impl TabBar {
             let line = match &self.shaped[i] {
                 Some((s, l)) if *s == scale => l.clone(),
                 _ => {
-                    let color = tab.color.unwrap_or(theme::UI_TEXT);
+                    let color = tab.color.map_or(theme::UI_TEXT.get(), |p| p.get());
                     let l = text.shape_line(&tab.title, &[], color, &style, scale);
                     self.shaped[i] = Some((scale, l.clone()));
                     l
@@ -382,6 +382,10 @@ fn draw_spinner(cx: &mut DrawCx, r: Rect, epoch: std::time::Instant) {
 }
 
 impl Widget for TabBar {
+    fn theme_changed(&mut self) {
+        self.shaped = vec![None; self.tabs.len()];
+    }
+
     fn style(&self) -> Style {
         if self.inline {
             // As wide as its tabs (so what follows sits after them),
@@ -425,11 +429,11 @@ impl Widget for TabBar {
         let scale = cx.scale;
         self.ensure_layout(cx.text, scale);
         if !self.inline {
-            cx.scene.quad(Quad::fill(b, theme::BG));
+            cx.scene.quad(Quad::fill(b, theme::BG.get()));
             // A plain border separates the bar from what's below.
             cx.scene.quad(Quad::fill(
                 Rect::new(b.x, b.y + b.h - 1.0, b.w, 1.0),
-                theme::SHELL,
+                theme::SHELL.get(),
             ));
         }
         for i in 0..self.tabs.len() {
@@ -445,10 +449,13 @@ impl Widget for TabBar {
                 } else {
                     (SELECTED, SELECTED_BORDER)
                 };
-                cx.scene
-                    .quad(Quad::fill(pill, fill).rounded(RADIUS).border(1.0, border));
+                cx.scene.quad(
+                    Quad::fill(pill, fill.get())
+                        .rounded(RADIUS)
+                        .border(1.0, border.get()),
+                );
             } else if self.hover == Some(i) {
-                cx.scene.quad(Quad::fill(pill, HOVER).rounded(RADIUS));
+                cx.scene.quad(Quad::fill(pill, HOVER.get()).rounded(RADIUS));
             }
             let mut x = r.x + self.pad();
             if let Some(icon) = &self.tabs[i].icon {
@@ -484,7 +491,7 @@ impl Widget for TabBar {
                 cx.scene.quad(
                     Quad::fill(
                         Rect::new(c.x + (c.w - d) / 2.0, c.y + (c.h - d) / 2.0, d, d),
-                        theme::TEXT_MUTED,
+                        theme::TEXT_MUTED.get(),
                     )
                     .rounded(d / 2.0),
                 );

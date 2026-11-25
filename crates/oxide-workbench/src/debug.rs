@@ -22,7 +22,7 @@ use std::sync::mpsc::{Receiver, channel};
 use oxide_dap::protocol::{self, SourceBreakpoint, StackFrame, Variable};
 use oxide_dap::{DapClient, DapEvent};
 use oxide_editor::{BreakpointKind, BreakpointMark, EditorView};
-use oxide_render::{Color, Icon, Quad, Rect, SpanStyle};
+use oxide_render::{Icon, Quad, Rect, SpanStyle};
 use oxide_ui::Waker;
 use oxide_ui::kit::taffy::{Dimension, FlexDirection, LengthPercentageAuto, Style};
 use oxide_ui::kit::widgets::{
@@ -600,7 +600,7 @@ impl Widget for Frames {
                 let (name, place) = frame_label(f);
                 let text = format!("{name}{place}");
                 cx.text
-                    .shape_line(&text, &[], theme::UI_TEXT, &style, cx.scale)
+                    .shape_line(&text, &[], theme::UI_TEXT.get(), &style, cx.scale)
                     .width
                     / cx.scale
             })
@@ -627,7 +627,7 @@ impl Widget for Frames {
         if self.frames.is_empty() {
             let l = cx
                 .text
-                .shape_line("Not stopped", &[], theme::TEXT_MUTED, &style, s);
+                .shape_line("Not stopped", &[], theme::TEXT_MUTED.get(), &style, s);
             cx.text.paint_line(cx.scene, &l, (b.x + 10.0, b.y + 4.0));
             return;
         }
@@ -635,8 +635,11 @@ impl Widget for Frames {
             let y = b.y + i as f32 * ROW;
             if i == self.selected {
                 cx.scene.quad(
-                    Quad::fill(Rect::new(b.x + 2.0, y, b.w - 4.0, ROW), theme::SELECTION)
-                        .rounded(4.0),
+                    Quad::fill(
+                        Rect::new(b.x + 2.0, y, b.w - 4.0, ROW),
+                        theme::SELECTION.get(),
+                    )
+                    .rounded(4.0),
                 );
             }
             let (name, place) = frame_label(f);
@@ -652,19 +655,19 @@ impl Widget for Frames {
                     (
                         0..name.len(),
                         SpanStyle {
-                            color: muted,
+                            color: muted.get(),
                             ..Default::default()
                         },
                     ),
                     (
                         name.len()..text.len(),
                         SpanStyle {
-                            color: theme::UI_TEXT_SECONDARY,
+                            color: theme::UI_TEXT_SECONDARY.get(),
                             ..Default::default()
                         },
                     ),
                 ],
-                theme::UI_TEXT,
+                theme::UI_TEXT.get(),
                 &style,
                 s,
             );
@@ -739,7 +742,13 @@ impl Widget for Vars {
             .map(|r| {
                 let w = cx
                     .text
-                    .shape_line(&var_text(&r.var), &[], theme::UI_TEXT, &style, cx.scale)
+                    .shape_line(
+                        &var_text(&r.var),
+                        &[],
+                        theme::UI_TEXT.get(),
+                        &style,
+                        cx.scale,
+                    )
                     .width
                     / cx.scale;
                 8.0 + r.depth as f32 * 16.0 + 18.0 + w
@@ -760,7 +769,7 @@ impl Widget for Vars {
         if self.rows.is_empty() {
             let l = cx
                 .text
-                .shape_line(&self.message, &[], theme::TEXT_MUTED, &style, s);
+                .shape_line(&self.message, &[], theme::TEXT_MUTED.get(), &style, s);
             cx.text.paint_line(cx.scene, &l, (b.x + 10.0, b.y + 4.0));
             return;
         }
@@ -771,8 +780,11 @@ impl Widget for Vars {
             let y = b.y + i as f32 * ROW;
             if Some(i) == self.selected {
                 cx.scene.quad(
-                    Quad::fill(Rect::new(b.x + 2.0, y, b.w - 4.0, ROW), theme::SELECTION)
-                        .rounded(4.0),
+                    Quad::fill(
+                        Rect::new(b.x + 2.0, y, b.w - 4.0, ROW),
+                        theme::SELECTION.get(),
+                    )
+                    .rounded(4.0),
                 );
             }
             let x = b.x + 8.0 + r.depth as f32 * 16.0;
@@ -787,9 +799,9 @@ impl Widget for Vars {
             }
             let name = r.var.name.clone();
             let name_color = if i < self.watches {
-                Color::hex(0xd5a35d)
+                oxide_ui::theme::DEBUG_WATCH
             } else {
-                Color::hex(0xc77dbb)
+                oxide_ui::theme::DEBUG_VARIABLE
             };
             let ty = r
                 .var
@@ -806,26 +818,26 @@ impl Widget for Vars {
                     (
                         0..name.len(),
                         SpanStyle {
-                            color: name_color,
+                            color: name_color.get(),
                             ..Default::default()
                         },
                     ),
                     (
                         value_at..ty_at,
                         SpanStyle {
-                            color: theme::UI_TEXT,
+                            color: theme::UI_TEXT.get(),
                             ..Default::default()
                         },
                     ),
                     (
                         ty_at..text.len(),
                         SpanStyle {
-                            color: theme::UI_TEXT_SECONDARY,
+                            color: theme::UI_TEXT_SECONDARY.get(),
                             ..Default::default()
                         },
                     ),
                 ],
-                theme::UI_TEXT_SECONDARY,
+                theme::UI_TEXT_SECONDARY.get(),
                 &style,
                 s,
             );

@@ -6,7 +6,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use oxide_render::{Color, Quad, Rect, ShapedLine};
+use oxide_render::{Quad, Rect, ShapedLine};
 use taffy::{Dimension, Style};
 use winit::keyboard::{Key, NamedKey};
 
@@ -166,9 +166,9 @@ impl PopUpButton {
 
 /// A flat one's tint when hovered or open, and its text's colours (Air's
 /// prompt pickers, D-274): muted at rest, bright when hovered or open.
-const FLAT_TINT: Color = Color::hex(0x393b40);
-const FLAT_MUTED: Color = Color::hex(0x9fa2a8);
-const FLAT_BRIGHT: Color = Color::hex(0xdfe1e5);
+const FLAT_TINT: crate::theme::Token = theme::POPUP_BUTTON_TINT;
+const FLAT_MUTED: crate::theme::Token = theme::POPUP_BUTTON_TEXT;
+const FLAT_BRIGHT: crate::theme::Token = theme::POPUP_BUTTON_TEXT_BRIGHT;
 
 impl PopUpButton {
     /// Flat (Air's pickers under a prompt): its icon, title and ▾, muted
@@ -179,7 +179,7 @@ impl PopUpButton {
         let s = cx.scale;
         let lit = cx.is_hovered() || self.open.is_some();
         if lit {
-            cx.scene.quad(Quad::fill(b, FLAT_TINT).rounded(6.0));
+            cx.scene.quad(Quad::fill(b, FLAT_TINT.get()).rounded(6.0));
         }
         let title = self.title().to_string();
         if self
@@ -188,8 +188,10 @@ impl PopUpButton {
             .is_none_or(|(sc, t, ..)| *sc != s || *t != title)
         {
             let style = ui_style(theme::UI_FONT_SIZE);
-            let muted = cx.text.shape_line(&title, &[], FLAT_MUTED, &style, s);
-            let bright = cx.text.shape_line(&title, &[], FLAT_BRIGHT, &style, s);
+            let muted = cx.text.shape_line(&title, &[], FLAT_MUTED.get(), &style, s);
+            let bright = cx
+                .text
+                .shape_line(&title, &[], FLAT_BRIGHT.get(), &style, s);
             self.flat_shaped = Some((s, title, muted, bright));
         }
         let (_, _, muted, bright) = self.flat_shaped.as_ref().unwrap();
@@ -217,6 +219,12 @@ impl PopUpButton {
 }
 
 impl Widget for PopUpButton {
+    /// Shaped in the old theme's colours (D-335).
+    fn theme_changed(&mut self) {
+        self.shaped = None;
+        self.flat_shaped = None;
+    }
+
     fn style(&self) -> Style {
         Style {
             size: taffy::Size {
@@ -237,7 +245,7 @@ impl Widget for PopUpButton {
                     .shape_line(
                         o,
                         &[],
-                        theme::TEXT,
+                        theme::TEXT.get(),
                         &ui_style(theme::UI_FONT_SIZE),
                         cx.scale,
                     )
@@ -251,7 +259,7 @@ impl Widget for PopUpButton {
                 .shape_line(
                     self.title(),
                     &[],
-                    theme::TEXT,
+                    theme::TEXT.get(),
                     &ui_style(theme::UI_FONT_SIZE),
                     cx.scale,
                 )
@@ -277,12 +285,12 @@ impl Widget for PopUpButton {
             return;
         }
         let bg = if cx.is_hovered() {
-            Color::hex(0x313338)
+            theme::POPUP_BUTTON_HOVER.get()
         } else {
-            Color::hex(0x2b2d30)
+            theme::POPUP_BUTTON.get()
         };
         cx.scene.quad(Quad::fill(b, bg).rounded(4.0));
-        self.focus.draw(cx, b, 4.0, theme::CONTROL_BORDER);
+        self.focus.draw(cx, b, 4.0, theme::CONTROL_BORDER.get());
         let title = self.title().to_string();
         if self
             .shaped
@@ -292,7 +300,7 @@ impl Widget for PopUpButton {
             let l = cx.text.shape_line(
                 &title,
                 &[],
-                theme::UI_TEXT,
+                theme::UI_TEXT.get(),
                 &ui_style(theme::UI_FONT_SIZE),
                 s,
             );

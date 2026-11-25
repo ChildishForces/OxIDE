@@ -2,7 +2,8 @@
 //! are drawn at, into the color atlas, and drawn as color sprites (the
 //! glyph pipeline: no new primitive).
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
 
 use crate::atlas::{AtlasKind, GlyphEntry};
 use crate::scene::{Color, Rect, Scene, Sprite};
@@ -13,6 +14,49 @@ use crate::text::TextSystem;
 pub struct Icon {
     id: u64,
     tree: Arc<resvg::usvg::Tree>,
+    /// The source, re-parsed with the theme's colours swapped in
+    /// (`set_icon_palette`, D-335).
+    svg: Arc<[u8]>,
+}
+
+/// Colour swaps for every icon (`0xRRGGBB` → `0xRRGGBB`), from the theme.
+static PALETTE: RwLock<Vec<(u32, u32)>> = RwLock::new(Vec::new());
+static PALETTE_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// Swap colours in every icon (D-335): a light theme recolours the dark
+/// icon set. Icons re-rasterize when next drawn.
+pub fn set_icon_palette(palette: Vec<(u32, u32)>) {
+    let mut p = PALETTE.write().unwrap_or_else(|e| e.into_inner());
+    if *p != palette {
+        *p = palette;
+        PALETTE_GENERATION.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+pub(crate) fn icon_palette_generation() -> u64 {
+    PALETTE_GENERATION.load(Ordering::Acquire)
+}
+
+/// `svg` with each `#rrggbb` in `palette` swapped (any case).
+fn recolor(svg: &[u8], palette: &[(u32, u32)]) -> Vec<u8> {
+    let mut out = svg.to_vec();
+    let mut i = 0;
+    while i + 7 <= out.len() {
+        if out[i] == b'#'
+            && out[i + 1..i + 7].iter().all(u8::is_ascii_hexdigit)
+            && out.get(i + 7).is_none_or(|b| !b.is_ascii_hexdigit())
+            && let Some(v) = std::str::from_utf8(&out[i + 1..i + 7])
+                .ok()
+                .and_then(|h| u32::from_str_radix(h, 16).ok())
+            && let Some((_, to)) = palette.iter().find(|(from, _)| *from == v)
+        {
+            out[i + 1..i + 7].copy_from_slice(format!("{to:06X}").as_bytes());
+            i += 7;
+        } else {
+            i += 1;
+        }
+    }
+    out
 }
 
 impl std::fmt::Debug for Icon {
@@ -41,6 +85,7 @@ impl Icon {
         Some(Self {
             id: fnv(svg),
             tree: Arc::new(tree),
+            svg: svg.into(),
         })
     }
 
@@ -53,10 +98,21 @@ impl Icon {
     /// Rasterize at `px` × `px` device pixels: straight-alpha RGBA.
     pub(crate) fn rasterize(&self, px: u32) -> Option<Vec<u8>> {
         let mut pixmap = resvg::tiny_skia::Pixmap::new(px, px)?;
-        let s = self.tree.size();
+        let palette = PALETTE.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let recolored = (!palette.is_empty())
+            .then(|| {
+                resvg::usvg::Tree::from_data(
+                    &recolor(&self.svg, &palette),
+                    &resvg::usvg::Options::default(),
+                )
+                .ok()
+            })
+            .flatten();
+        let tree = recolored.as_ref().unwrap_or(&self.tree);
+        let s = tree.size();
         let scale = px as f32 / s.width().max(s.height());
         resvg::render(
-            &self.tree,
+            tree,
             resvg::tiny_skia::Transform::from_scale(scale, scale),
             &mut pixmap.as_mut(),
         );
@@ -87,7 +143,8 @@ impl TextSystem {
     ) {
         let scale = scene.scale;
         let px = (size * scale).round().max(1.0) as u32;
-        let entry = match self.icons.get(&(icon.id, px)) {
+        let key = (icon.id, px, icon_palette_generation());
+        let entry = match self.icons.get(&key) {
             Some(e) => *e,
             None => {
                 let e = icon.rasterize(px).and_then(|data| {
@@ -101,7 +158,7 @@ impl TextSystem {
                 });
                 // Not cached when the atlas is full: retried after reset.
                 if e.is_some() || !self.color_atlas.overflowed {
-                    self.icons.insert((icon.id, px), e);
+                    self.icons.insert(key, e);
                 }
                 e
             }
@@ -131,6 +188,17 @@ impl TextSystem {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recolors_whole_hex_colours_in_any_case() {
+        let svg =
+            br##"<path fill="#CED0D6" stroke="#ced0d6"/><path fill="#CED0D6AA" stop="#548AF7"/>"##;
+        let out = recolor(svg, &[(0xced0d6, 0x6c707e)]);
+        assert_eq!(
+            std::str::from_utf8(&out).unwrap(),
+            r##"<path fill="#6C707E" stroke="#6C707E"/><path fill="#CED0D6AA" stop="#548AF7"/>"##
+        );
+    }
 
     const DOT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="#ff0000" fill-opacity="0.5"/></svg>"##;
 

@@ -643,6 +643,12 @@ pub trait Widget: Any {
         let _ = overlay;
     }
 
+    /// The theme changed (D-335): drop anything kept in its colours (text
+    /// shaped in them, colours worked out from them). The tree repaints
+    /// everything after. Colours kept as a `theme::Paint` follow by
+    /// themselves; caches keyed by the colours they used do too.
+    fn theme_changed(&mut self) {}
+
     /// Draw this widget and its children as one image, at an opacity and
     /// moved by an offset (D-266): rendered into a texture of its own and
     /// composited, so its parts fade together. `None` (the default): drawn

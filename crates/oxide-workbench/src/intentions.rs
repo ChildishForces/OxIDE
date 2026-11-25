@@ -41,13 +41,13 @@ pub fn order(mut actions: Vec<CodeAction>) -> Vec<CodeAction> {
 fn badge(a: &CodeAction) -> (char, Color) {
     let kind = a.kind.as_deref().unwrap_or("");
     if is_fix(a) {
-        ('!', Color::hex(0xdb5c5c))
+        ('!', oxide_ui::theme::ERROR.get())
     } else if kind.starts_with("refactor") {
-        ('R', Color::hex(0xd9a343))
+        ('R', oxide_ui::theme::NOTICE.get())
     } else if kind.starts_with("source") {
-        ('S', Color::hex(0x5c9bd9))
+        ('S', oxide_ui::theme::INFO.get())
     } else {
-        ('+', Color::hex(0x5fa865))
+        ('+', oxide_ui::theme::POSITIVE.get())
     }
 }
 

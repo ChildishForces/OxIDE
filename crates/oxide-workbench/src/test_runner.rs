@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Instant;
 
-use oxide_render::{Color, Icon, Quad, Rect, ShapedLine};
+use oxide_render::{Icon, Quad, Rect, ShapedLine};
 use oxide_ui::kit::taffy::{Dimension, Style};
 use oxide_ui::kit::widgets::ui_style;
 use oxide_ui::kit::{AccessCx, Action, DrawCx, Event, EventCx, MeasureCx, Widget, actions};
@@ -444,6 +444,11 @@ impl TestTreeView {
 }
 
 impl Widget for TestTreeView {
+    /// Shaped in the old theme's colours (D-335).
+    fn theme_changed(&mut self) {
+        self.shaped.clear();
+    }
+
     fn style(&self) -> Style {
         Style {
             size: oxide_ui::kit::taffy::Size {
@@ -466,7 +471,7 @@ impl Widget for TestTreeView {
                 let text = format!("{}  {time}", n.label);
                 let w = cx
                     .text
-                    .shape_line(&text, &[], theme::UI_TEXT, &ui_style(13.0), cx.scale)
+                    .shape_line(&text, &[], theme::UI_TEXT.get(), &ui_style(13.0), cx.scale)
                     .width
                     / cx.scale;
                 6.0 + depth as f32 * 16.0 + 16.0 + 22.0 + w
@@ -492,10 +497,11 @@ impl Widget for TestTreeView {
                 let c = if focused {
                     theme::SELECTION
                 } else {
-                    Color::hex(0x393b40)
+                    oxide_ui::theme::FILL
                 };
                 cx.scene.quad(
-                    Quad::fill(Rect::new(b.x + 4.0, y + 1.0, b.w - 8.0, ROW - 2.0), c).rounded(4.0),
+                    Quad::fill(Rect::new(b.x + 4.0, y + 1.0, b.w - 8.0, ROW - 2.0), c.get())
+                        .rounded(4.0),
                 );
             }
             let mut x = b.x + 6.0 + depth as f32 * 16.0;
@@ -522,7 +528,7 @@ impl Widget for TestTreeView {
                     for k in 0..8 {
                         let a = k as f32 / 8.0 * std::f32::consts::TAU;
                         let fade = ((k + 8 - step) % 8) as f32 / 8.0;
-                        let c = Color::rgba(0.8, 0.82, 0.84, 0.25 + 0.75 * (1.0 - fade));
+                        let c = theme::UI_TEXT_LABEL.with_alpha(0.25 + 0.75 * (1.0 - fade));
                         let (px, py) = (cx0 + a.sin() * 5.0, cy0 - a.cos() * 5.0);
                         cx.scene.quad(
                             Quad::fill(Rect::new(px - 1.25, py - 1.25, 2.5, 2.5), c).rounded(1.25),
@@ -547,11 +553,11 @@ impl Widget for TestTreeView {
                         &[(
                             label.len()..text.len(),
                             oxide_render::SpanStyle {
-                                color: theme::TEXT_MUTED,
+                                color: theme::TEXT_MUTED.get(),
                                 ..Default::default()
                             },
                         )],
-                        theme::UI_TEXT,
+                        theme::UI_TEXT.get(),
                         &ui_style(13.0),
                         s,
                     );

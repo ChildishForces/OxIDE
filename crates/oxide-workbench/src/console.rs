@@ -24,6 +24,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use oxide_editor::LineStyles;
 use oxide_render::{Color, SpanStyle};
 use oxide_terminal::LinkTarget;
+use oxide_ui::theme::Paint;
 
 use crate::profile::RunConfig;
 
@@ -205,23 +206,41 @@ pub enum Kind {
 }
 
 /// Standard error: a light red, sampled from Chris's reference (D-183).
-pub const RED: Color = Color::hex(0xf1888e);
-pub const GREY: Color = Color::hex(0x8c8f96);
-pub const GREEN: Color = Color::hex(0x5fb865);
-const LINK: Color = Color::hex(0x548af7);
+pub const RED: oxide_ui::theme::Token = oxide_ui::theme::CONSOLE_RED;
+pub const GREY: oxide_ui::theme::Token = oxide_ui::theme::CONSOLE_GREY;
+pub const GREEN: oxide_ui::theme::Token = oxide_ui::theme::CONSOLE_GREEN;
+const LINK: oxide_ui::theme::Token = oxide_ui::theme::CONSOLE_LINK;
 
 /// The oldest lines go beyond this many.
 pub const MAX_LINES: usize = 50_000;
 
-/// The ANSI colours (normal, then bright), IntelliJ's dark console's.
-const ANSI: [u32; 16] = [
-    0x1e1f22, 0xf0524f, 0x5c962c, 0xa68a0d, 0x3993d4, 0xa771bf, 0x00a3a3, 0xdfe1e5, 0x595b5d,
-    0xff4050, 0x4fc414, 0xe5bf00, 0x1fb0ff, 0xed7eed, 0x00e5e5, 0xffffff,
-];
+/// The ANSI colours (normal, then bright), the theme's `[console]`
+/// (IntelliJ's console's).
+const ANSI: [oxide_ui::theme::Token; 16] = oxide_ui::theme::CONSOLE_ANSI;
+
+/// A run's style: kept as a theme colour, so output already shown follows a
+/// theme switch (D-335).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Style {
+    color: Paint,
+    bold: bool,
+    italic: bool,
+}
+
+impl Style {
+    fn span(self) -> SpanStyle {
+        SpanStyle {
+            color: self.color.get(),
+            bold: self.bold,
+            italic: self.italic,
+            ..Default::default()
+        }
+    }
+}
 
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 struct Sgr {
-    fg: Option<Color>,
+    fg: Option<Paint>,
     bold: bool,
     italic: bool,
 }
@@ -242,11 +261,11 @@ impl Sgr {
                 22 => self.bold = false,
                 23 => self.italic = false,
                 39 => self.fg = None,
-                c @ 30..=37 => self.fg = Some(Color::hex(ANSI[(c - 30) as usize])),
-                c @ 90..=97 => self.fg = Some(Color::hex(ANSI[(c - 90 + 8) as usize])),
+                c @ 30..=37 => self.fg = Some(ANSI[(c - 30) as usize].into()),
+                c @ 90..=97 => self.fg = Some(ANSI[(c - 90 + 8) as usize].into()),
                 38 if codes.get(i + 1) == Some(&5) => {
                     if let Some(&n) = codes.get(i + 2) {
-                        self.fg = (n < 16).then(|| Color::hex(ANSI[n as usize]));
+                        self.fg = (n < 16).then(|| ANSI[n as usize].into());
                     }
                     i += 2;
                 }
@@ -254,7 +273,7 @@ impl Sgr {
                     if let (Some(&r), Some(&g), Some(&b)) =
                         (codes.get(i + 2), codes.get(i + 3), codes.get(i + 4))
                     {
-                        self.fg = Some(Color::hex((r << 16) | (g << 8) | b));
+                        self.fg = Some(Paint::Fixed(Color::hex((r << 16) | (g << 8) | b)));
                     }
                     i += 4;
                 }
@@ -270,7 +289,7 @@ impl Sgr {
 pub struct ConsoleDoc {
     pub lines: Vec<String>,
     /// Per line: byte ranges and their styles.
-    spans: Vec<Vec<(Range<usize>, SpanStyle)>>,
+    spans: Vec<Vec<(Range<usize>, Style)>>,
     /// The first line changed since `take_change` (`None`: nothing).
     dirty_from: Option<usize>,
     /// Lines dropped from the front since `take_change`.
@@ -285,19 +304,18 @@ pub struct ConsoleDoc {
     input: usize,
 }
 
-fn style_for(kind: Kind, sgr: Sgr) -> SpanStyle {
+fn style_for(kind: Kind, sgr: Sgr) -> Style {
     let (color, italic) = match kind {
-        Kind::Err => (RED, false),
-        Kind::Command => (GREY, true),
-        Kind::Input => (GREEN, false),
-        Kind::System => (GREY, false),
-        Kind::Out => (sgr.fg.unwrap_or(oxide_ui::theme::TEXT), false),
+        Kind::Err => (RED.into(), false),
+        Kind::Command => (GREY.into(), true),
+        Kind::Input => (GREEN.into(), false),
+        Kind::System => (GREY.into(), false),
+        Kind::Out => (sgr.fg.unwrap_or(oxide_ui::theme::TEXT.into()), false),
     };
-    SpanStyle {
+    Style {
         color,
         bold: sgr.bold,
         italic: italic || sgr.italic,
-        ..Default::default()
     }
 }
 
@@ -315,7 +333,7 @@ impl ConsoleDoc {
     }
 
     /// Text on the last line, styled (runs of the same style merge).
-    fn put(&mut self, text: &str, style: SpanStyle) {
+    fn put(&mut self, text: &str, style: Style) {
         if text.is_empty() {
             return;
         }
@@ -547,7 +565,11 @@ impl LineStyles for ConsoleStyles {
     ) -> Vec<Vec<(Range<usize>, SpanStyle)>> {
         let doc = self.doc.borrow();
         rows.map(|row| {
-            let mut spans = doc.spans.get(row).cloned().unwrap_or_default();
+            let mut spans: Vec<(Range<usize>, SpanStyle)> = doc
+                .spans
+                .get(row)
+                .map(|s| s.iter().map(|(r, s)| (r.clone(), s.span())).collect())
+                .unwrap_or_default();
             // Links: underlined, in the link colour.
             let text: String = if row < rope.len_lines() {
                 rope.line(row).chars().filter(|c| *c != '\n').collect()
@@ -559,7 +581,7 @@ impl LineStyles for ConsoleStyles {
                 spans.push((
                     byte(r.start)..byte(r.end),
                     SpanStyle {
-                        color: LINK,
+                        color: LINK.get(),
                         underline: true,
                         ..Default::default()
                     },
@@ -578,7 +600,7 @@ mod tests {
     fn colors(doc: &ConsoleDoc, line: usize) -> Vec<(String, Color)> {
         doc.spans[line]
             .iter()
-            .map(|(r, s)| (doc.lines[line][r.clone()].to_string(), s.color))
+            .map(|(r, s)| (doc.lines[line][r.clone()].to_string(), s.color.get()))
             .collect()
     }
 
@@ -604,11 +626,11 @@ mod tests {
             ]
         );
         assert!(d.spans[0][0].1.italic, "the command line is italic");
-        assert_eq!(colors(&d, 1)[0].1, RED);
+        assert_eq!(colors(&d, 1)[0].1, RED.get());
         let c = colors(&d, 2);
-        assert_eq!(c[1], ("green".into(), Color::hex(ANSI[2])));
-        assert_eq!(c[2].1, oxide_ui::theme::TEXT);
-        assert_eq!(colors(&d, 3)[1], ("red".into(), Color::hex(ANSI[1])));
+        assert_eq!(c[1], ("green".into(), ANSI[2].get()));
+        assert_eq!(c[2].1, oxide_ui::theme::TEXT.get());
+        assert_eq!(colors(&d, 3)[1], ("red".into(), ANSI[1].get()));
         assert_eq!(d.take_change(), Some((0, 0)));
         assert_eq!(d.take_change(), None);
     }

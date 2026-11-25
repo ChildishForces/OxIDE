@@ -718,8 +718,8 @@ fn build_ui(editor: EditorView, project: FileTree) -> Ui {
         v.set_foot(
             28.0,
             16.0,
-            theme::BG.with_alpha(0.6),
-            theme::BG.with_alpha(0.25),
+            theme::Paint::Faded(theme::BG, 0.6),
+            theme::Paint::Faded(theme::BG, 0.25),
         );
     }
     {
@@ -742,8 +742,8 @@ fn build_ui(editor: EditorView, project: FileTree) -> Ui {
                 padding: pad(12.0, 0.0),
                 ..Default::default()
             })
-            .backdrop_blur(16.0, theme::BG.with_alpha(0.6))
-            .backdrop_overlay(theme::BG.with_alpha(0.25)),
+            .backdrop_blur(16.0, theme::Paint::Faded(theme::BG, 0.6))
+            .backdrop_overlay(theme::Paint::Faded(theme::BG, 0.25)),
         );
         tree.add_child(header, Label::new("Project").size(13.0).bold());
     }
@@ -928,7 +928,7 @@ fn main() {
         HostOptions {
             title,
             size: (1280.0, 860.0),
-            background: theme::BG,
+            background: theme::BG.into(),
             snapshot,
             transparent_titlebar: false,
         },
@@ -1100,7 +1100,7 @@ mod verify {
             &inc_view,
             Some(&incremental),
             px,
-            Some(theme::BG),
+            Some(theme::BG.get()),
             None,
         );
 
@@ -2708,7 +2708,7 @@ mod verify {
                 let header = t.children(panel)[1];
                 if let Some(p) = t.get_mut_quiet::<oxide_ui::kit::widgets::Panel>(header) {
                     p.backdrop = None;
-                    p.background = Some(oxide_ui::theme::PANEL);
+                    p.background = Some(oxide_ui::theme::PANEL.into());
                     p.layer = true;
                 }
                 let v = t
@@ -2822,7 +2822,7 @@ mod verify {
                 &inc_view,
                 Some(&incremental),
                 px,
-                damage.is_none().then_some(theme::BG),
+                damage.is_none().then_some(theme::BG.get()),
                 scissors.as_deref(),
             );
 
@@ -2846,7 +2846,7 @@ mod verify {
                 &ref_view,
                 Some(&reference),
                 px,
-                Some(theme::BG),
+                Some(theme::BG.get()),
                 None,
             );
 

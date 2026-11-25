@@ -14,9 +14,9 @@ use crate::kit::{AccessCx, DrawCx, Event, EventCx, Widget};
 use crate::theme;
 
 /// Its outline, the chosen segment's fill, and the others' text.
-const EDGE: Color = Color::hex(0x40434a);
-const FILL: Color = Color::hex(0x2e2f30);
-const TEXT: Color = Color::hex(0x96999f);
+const EDGE: crate::theme::Token = theme::SEGMENTED_BORDER;
+const FILL: crate::theme::Token = theme::SEGMENTED_SELECTED;
+const TEXT: crate::theme::Token = theme::SEGMENTED_TEXT;
 const HEIGHT: f32 = 28.0;
 const RADIUS: f32 = 6.0;
 /// How long the fill takes to slide, and between its frames.
@@ -95,6 +95,11 @@ impl SegmentedControl {
 }
 
 impl Widget for SegmentedControl {
+    /// Shaped in the old theme's colours (D-335).
+    fn theme_changed(&mut self) {
+        self.shaped = None;
+    }
+
     fn style(&self) -> Style {
         Style {
             flex_shrink: 0.0,
@@ -113,7 +118,7 @@ impl Widget for SegmentedControl {
         cx.scene.quad(
             Quad::fill(b, Color::TRANSPARENT)
                 .rounded(RADIUS)
-                .border(1.0, EDGE),
+                .border(1.0, EDGE.get()),
         );
         // The fill, inset inside the outline, where it is (sliding or not).
         let seg = b.w / n as f32;
@@ -126,7 +131,7 @@ impl Widget for SegmentedControl {
             b.h - 2.0 * inset,
         );
         cx.scene
-            .quad(Quad::fill(fill, FILL).rounded(RADIUS - inset));
+            .quad(Quad::fill(fill, FILL.get()).rounded(RADIUS - inset));
         if self.shaped.as_ref().is_none_or(|(sc, _)| *sc != s) {
             let style = ui_style(theme::UI_FONT_SIZE);
             let lines = self
@@ -134,8 +139,8 @@ impl Widget for SegmentedControl {
                 .iter()
                 .map(|o| {
                     (
-                        cx.text.shape_line(o, &[], theme::UI_TEXT, &style, s),
-                        cx.text.shape_line(o, &[], TEXT, &style, s),
+                        cx.text.shape_line(o, &[], theme::UI_TEXT.get(), &style, s),
+                        cx.text.shape_line(o, &[], TEXT.get(), &style, s),
                     )
                 })
                 .collect();

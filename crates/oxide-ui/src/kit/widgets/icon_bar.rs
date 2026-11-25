@@ -5,10 +5,11 @@
 //! calls `on_click` with the button's index. `vertical()` stacks them (a
 //! tool window's side toolbar, D-232).
 
-use oxide_render::{Color, Icon, Quad, Rect};
+use oxide_render::{Icon, Quad, Rect};
 use taffy::{Dimension, Style};
 
 use crate::kit::{AccessCx, DrawCx, Event, EventCx, MeasureCx, Widget};
+use crate::theme;
 
 /// Called with the clicked button's index.
 pub type OnClick = Box<dyn FnMut(&mut EventCx, usize)>;
@@ -175,10 +176,10 @@ impl Widget for IconBar {
             let r = self.rect(b, i);
             if self.on.get(i).copied().unwrap_or(false) {
                 cx.scene
-                    .quad(Quad::fill(r, Color::rgba(1.0, 1.0, 1.0, 0.14)).rounded(4.0));
+                    .quad(Quad::fill(r, theme::ICON_PRESSED.get()).rounded(4.0));
             } else if *enabled && self.hover == Some(i) {
                 cx.scene
-                    .quad(Quad::fill(r, Color::rgba(1.0, 1.0, 1.0, 0.08)).rounded(4.0));
+                    .quad(Quad::fill(r, theme::ICON_HOVER.get()).rounded(4.0));
             }
             // A group's separator: a short line in the gap before it.
             if self.group_starts.contains(&i) {
@@ -189,7 +190,7 @@ impl Widget for IconBar {
                     let x = (r.x - GAP - SEP / 2.0).round();
                     Rect::new(x, r.y + 5.0, 1.0, r.h - 10.0)
                 };
-                cx.scene.quad(Quad::fill(line, Color::hex(0x43454a)));
+                cx.scene.quad(Quad::fill(line, theme::LINE.get()));
             }
             let opacity = if *enabled { 1.0 } else { 0.35 };
             cx.text.paint_icon(

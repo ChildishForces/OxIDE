@@ -7,7 +7,7 @@ use taffy::{Dimension, Style};
 use winit::keyboard::{Key, NamedKey};
 
 use crate::kit::{AccessCx, DrawCx, Event, EventCx, MeasureCx, Widget};
-use crate::theme;
+use crate::theme::{self, Paint};
 
 pub fn ui_style(size: f32) -> TextStyle {
     TextStyle {
@@ -22,8 +22,8 @@ pub fn ui_style(size: f32) -> TextStyle {
 /// A container with an optional background and border (`NSView` / `NSBox`).
 pub struct Panel {
     pub style: Style,
-    pub background: Option<Color>,
-    pub border: Option<(f32, Color)>,
+    pub background: Option<Paint>,
+    pub border: Option<(f32, Paint)>,
     pub radius: f32,
     pub label: Option<String>,
     /// Clip children to the frame. Off by default, as for `NSView`
@@ -32,11 +32,11 @@ pub struct Panel {
     /// An island (D-108): rounded corners drawn over the children in this
     /// colour (what's around the island), so content is clipped to the
     /// rounded shape.
-    pub island: Option<Color>,
+    pub island: Option<Paint>,
     /// A progressive backdrop blur instead of a background (D-138): the
     /// radius at the top edge, the tint (its alpha at the top), and a
     /// colour gradient over it (its alpha at the top, linear to none).
-    pub backdrop: Option<(f32, Color, Color)>,
+    pub backdrop: Option<(f32, Paint, Paint)>,
     /// The backdrop is upside down: strongest at the bottom edge (D-223).
     pub backdrop_from_bottom: bool,
     /// Start a new scene layer before drawing (D-227): a panel laid over
@@ -80,9 +80,9 @@ impl Panel {
 
     /// An island (IntelliJ's New UI "Islands"): rounded by `radius`, its
     /// children clipped to that shape, on a background of `outside`.
-    pub fn island(mut self, radius: f32, outside: Color) -> Self {
+    pub fn island(mut self, radius: f32, outside: impl Into<Paint>) -> Self {
         self.radius = radius;
-        self.island = Some(outside);
+        self.island = Some(outside.into());
         self.clips = true;
         self
     }
@@ -92,8 +92,8 @@ impl Panel {
     /// top edge, none at the bottom, tinted toward `tint` (its alpha at the
     /// top). Its children draw sharply over the blur. Lay it over content
     /// (e.g. absolutely positioned at the top of a scroll view).
-    pub fn backdrop_blur(mut self, radius: f32, tint: Color) -> Self {
-        self.backdrop = Some((radius, tint, Color::TRANSPARENT));
+    pub fn backdrop_blur(mut self, radius: f32, tint: impl Into<Paint>) -> Self {
+        self.backdrop = Some((radius, tint.into(), Paint::Fixed(Color::TRANSPARENT)));
         self
     }
 
@@ -108,9 +108,9 @@ impl Panel {
     /// A plain colour gradient over the backdrop blur: `color` at its
     /// alpha at the top edge, fading linearly to transparent at the bottom
     /// (e.g. the panel colour at 0.25).
-    pub fn backdrop_overlay(mut self, color: Color) -> Self {
+    pub fn backdrop_overlay(mut self, color: impl Into<Paint>) -> Self {
         if let Some(b) = &mut self.backdrop {
-            b.2 = color;
+            b.2 = color.into();
         }
         self
     }
@@ -128,13 +128,13 @@ impl Panel {
         self
     }
 
-    pub fn background(mut self, c: Color) -> Self {
-        self.background = Some(c);
+    pub fn background(mut self, c: impl Into<Paint>) -> Self {
+        self.background = Some(c.into());
         self
     }
 
-    pub fn border(mut self, width: f32, c: Color) -> Self {
-        self.border = Some((width, c));
+    pub fn border(mut self, width: f32, c: impl Into<Paint>) -> Self {
+        self.border = Some((width, c.into()));
         self
     }
 
@@ -165,8 +165,8 @@ impl Widget for Panel {
                 bounds: b,
                 clip: oxide_render::Rect::UNCLIPPED,
                 radius,
-                tint,
-                overlay,
+                tint: tint.get(),
+                overlay: overlay.get(),
                 from_bottom: self.backdrop_from_bottom,
                 strength: 1.0,
             });
@@ -174,23 +174,25 @@ impl Widget for Panel {
         }
         if let Some(focus) = &mut self.focus {
             if let Some(bg) = self.background {
-                cx.scene.quad(Quad::fill(b, bg).rounded(self.radius));
+                cx.scene.quad(Quad::fill(b, bg.get()).rounded(self.radius));
             }
-            let rest = self.border.map_or(theme::CONTROL_BORDER, |b| b.1);
+            let rest = self
+                .border
+                .map_or(theme::CONTROL_BORDER.get(), |b| b.1.get());
             focus.draw(cx, b, self.radius, rest);
             return;
         }
         if let Some(bg) = self.background {
-            let mut q = Quad::fill(b, bg).rounded(self.radius);
+            let mut q = Quad::fill(b, bg.get()).rounded(self.radius);
             if let Some((w, c)) = self.border {
-                q = q.border(w, c);
+                q = q.border(w, c.get());
             }
             cx.scene.quad(q);
         } else if let Some((w, c)) = self.border {
             cx.scene.quad(
                 Quad::fill(b, Color::TRANSPARENT)
                     .rounded(self.radius)
-                    .border(w, c),
+                    .border(w, c.get()),
             );
         }
     }
@@ -216,7 +218,7 @@ impl Widget for Panel {
                     Color::TRANSPARENT,
                 )
                 .rounded(2.0 * r)
-                .border(r, outside),
+                .border(r, outside.get()),
             );
         }
     }
@@ -242,21 +244,22 @@ impl Widget for Panel {
 /// Static text (`NSTextField` as a label).
 pub struct Label {
     text: String,
-    pub color: Color,
+    pub color: Paint,
     pub text_style: TextStyle,
     pub style: Style,
-    shaped: Option<(f32, ShapedLine)>,
+    /// Shaped at a scale, in a colour (a theme switch reshapes it).
+    shaped: Option<(f32, Color, ShapedLine)>,
     /// Cut with "…" where it's narrower than its text (`elide`, D-295),
     /// and the cut line for the width and scale it was cut at.
     elide: bool,
-    elided: Option<(f32, f32, ShapedLine)>,
+    elided: Option<(f32, f32, Color, ShapedLine)>,
 }
 
 impl Label {
     pub fn new(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
-            color: theme::TEXT,
+            color: theme::TEXT.into(),
             text_style: ui_style(theme::UI_FONT_SIZE),
             style: Style::default(),
             shaped: None,
@@ -275,8 +278,8 @@ impl Label {
         self
     }
 
-    pub fn color(mut self, c: Color) -> Self {
-        self.color = c;
+    pub fn color(mut self, c: impl Into<Paint>) -> Self {
+        self.color = c.into();
         self
     }
 
@@ -316,7 +319,8 @@ impl Label {
         }
     }
 
-    pub fn set_color(&mut self, c: Color) {
+    pub fn set_color(&mut self, c: impl Into<Paint>) {
+        let c = c.into();
         if c != self.color {
             self.color = c;
             self.shaped = None;
@@ -347,11 +351,16 @@ impl Label {
     }
 
     fn shaped(&mut self, text: &mut oxide_render::TextSystem, scale: f32) -> &ShapedLine {
-        if self.shaped.as_ref().is_none_or(|(s, _)| *s != scale) {
-            let line = text.shape_line(&self.text, &[], self.color, &self.text_style, scale);
-            self.shaped = Some((scale, line));
+        let color = self.color.get();
+        if self
+            .shaped
+            .as_ref()
+            .is_none_or(|(s, c, _)| *s != scale || *c != color)
+        {
+            let line = text.shape_line(&self.text, &[], color, &self.text_style, scale);
+            self.shaped = Some((scale, color, line));
         }
-        &self.shaped.as_ref().unwrap().1
+        &self.shaped.as_ref().unwrap().2
     }
 }
 
@@ -372,23 +381,24 @@ impl Widget for Label {
         let mut line = self.shaped(cx.text, scale).clone();
         // Narrower than its text: cut with "…" to fit (D-295).
         if self.elide && line.width / scale > b.w + 0.5 {
+            let color = self.color.get();
             let stale = self
                 .elided
                 .as_ref()
-                .is_none_or(|(w, s, _)| *w != b.w || *s != scale);
+                .is_none_or(|(w, s, c, _)| *w != b.w || *s != scale || *c != color);
             if stale {
                 let cut = super::popup::elide(
                     cx.text,
                     &self.text,
                     b.w,
-                    self.color,
+                    color,
                     false,
                     &self.text_style,
                     scale,
                 );
-                self.elided = Some((b.w, scale, cut));
+                self.elided = Some((b.w, scale, color, cut));
             }
-            line = self.elided.as_ref().unwrap().2.clone();
+            line = self.elided.as_ref().unwrap().3.clone();
         }
         let y = b.y + (b.h - line.height / scale) / 2.0;
         cx.text.paint_line(cx.scene, &line, (b.x, y));
@@ -443,7 +453,7 @@ pub struct Button {
     enabled: bool,
     on_click: Option<Callback>,
     pressed: bool,
-    shaped: Option<(f32, ShapedLine)>,
+    shaped: Option<(f32, Color, ShapedLine)>,
     /// Its focus border (D-276).
     focus: crate::kit::focus::FocusBorder,
 }
@@ -545,7 +555,7 @@ impl Widget for Button {
         let line = cx.text.shape_line(
             &self.title,
             &[],
-            theme::TEXT,
+            theme::TEXT.get(),
             &ui_style(theme::UI_FONT_SIZE),
             cx.scale,
         );
@@ -558,25 +568,35 @@ impl Widget for Button {
         let b = cx.bounds();
         let hovered = cx.is_hovered() && self.enabled;
         let (bg, border) = match (self.default, self.pressed, hovered) {
-            (_, _, _) if !self.enabled => (Color::hex(0x2b2d30), Color::hex(0x43454a)),
-            (true, true, _) => (Color::hex(0x2b4a70), Color::hex(0x4c708c)),
-            (true, false, true) => (Color::hex(0x3d6489), Color::hex(0x4c708c)),
-            (true, false, false) => (Color::hex(0x365880), Color::hex(0x4c708c)),
-            (false, true, _) => (Color::hex(0x3c3f41), Color::hex(0x5e6060)),
-            (false, false, true) => (Color::hex(0x55595b), Color::hex(0x6b6d6e)),
-            (false, false, false) => (Color::hex(0x4c5052), Color::hex(0x5e6060)),
+            (_, _, _) if !self.enabled => (theme::BUTTON_DISABLED, theme::BUTTON_DISABLED_BORDER),
+            (true, true, _) => (theme::BUTTON_DEFAULT_PRESSED, theme::BUTTON_DEFAULT_BORDER),
+            (true, false, true) => (theme::BUTTON_DEFAULT_HOVER, theme::BUTTON_DEFAULT_BORDER),
+            (true, false, false) => (theme::BUTTON_DEFAULT, theme::BUTTON_DEFAULT_BORDER),
+            (false, true, _) => (theme::BUTTON_PRESSED, theme::BUTTON_BORDER),
+            (false, false, true) => (theme::BUTTON_HOVER, theme::BUTTON_HOVER_BORDER),
+            (false, false, false) => (theme::BUTTON, theme::BUTTON_BORDER),
         };
-        cx.scene.quad(Quad::fill(b, bg).rounded(4.0));
-        self.focus.draw(cx, b, 4.0, border);
+        cx.scene.quad(Quad::fill(b, bg.get()).rounded(4.0));
+        self.focus.draw(cx, b, 4.0, border.get());
         let scale = cx.scale;
-        if self.shaped.as_ref().is_none_or(|(s, _)| *s != scale) {
+        let text_color = if self.default {
+            theme::BUTTON_DEFAULT_TEXT
+        } else {
+            theme::BUTTON_TEXT
+        }
+        .get();
+        if self
+            .shaped
+            .as_ref()
+            .is_none_or(|(s, c, _)| *s != scale || *c != text_color)
+        {
             let style = ui_style(theme::UI_FONT_SIZE);
             let line = cx
                 .text
-                .shape_line(&self.title, &[], Color::hex(0xdfe1e5), &style, scale);
-            self.shaped = Some((scale, line));
+                .shape_line(&self.title, &[], text_color, &style, scale);
+            self.shaped = Some((scale, text_color, line));
         }
-        let line = &self.shaped.as_ref().unwrap().1;
+        let line = &self.shaped.as_ref().unwrap().2;
         let icon_w = if self.icon.is_some() { 16.0 + 6.0 } else { 0.0 };
         let mut x = b.x + (b.w - line.width / scale - icon_w) / 2.0;
         let opacity = if self.enabled { 1.0 } else { 0.45 };
@@ -592,7 +612,7 @@ impl Widget for Button {
             let dim = cx.text.shape_line(
                 &self.title,
                 &[],
-                theme::TEXT_MUTED,
+                theme::TEXT_MUTED.get(),
                 &ui_style(theme::UI_FONT_SIZE),
                 scale,
             );
@@ -742,7 +762,7 @@ mod tests {
             tree.paint(&mut scene, &mut ts);
             let lab = tree.get_mut_quiet::<Label>(label).unwrap();
             match (&lab.elided, cut) {
-                (Some((w, _, line)), true) => {
+                (Some((w, _, _, line)), true) => {
                     assert_eq!(*w, l.w);
                     assert!(line.width / 2.0 <= l.w, "the cut fits");
                     assert!(line.width / 2.0 > l.w - 30.0, "most of the room used");

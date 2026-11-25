@@ -23,8 +23,8 @@ use super::*;
 /// The sidebar's width when it first shows (OpenIDEA's 280 px).
 const PANE_WIDTH: f32 = 280.0;
 /// A file's name, by what happened to it (OpenIDEA's VCS colours).
-const NEW_FILE: Color = Color::hex(0x73bd79);
-const MODIFIED: Color = Color::hex(0x70aeff);
+const NEW_FILE: oxide_ui::theme::Token = oxide_ui::theme::AGENT_FILE_NEW;
+const MODIFIED: oxide_ui::theme::Token = oxide_ui::theme::AGENT_FILE_MODIFIED;
 
 /// The sidebar's widgets.
 pub(super) struct ChangesPane {
@@ -114,7 +114,7 @@ pub(super) fn changes_pane(
     );
     // Divided from what's under it by a hairline, as the chat's header
     // (D-302).
-    tree.add_child(pane, oxide_ui::kit::widgets::Hairline(theme::SHELL));
+    tree.add_child(pane, oxide_ui::kit::widgets::Hairline(theme::SHELL.get()));
     // Whole Session | Last Turn, as Air's (D-302): a segmented control the
     // pane's width, its fill sliding to the chosen one.
     let modes = tree.add_child(
@@ -167,7 +167,7 @@ pub(super) fn changes_pane(
     })
     .on_menu(move |_, _, at| m.borrow_mut().push(ChatClick::FileMenu(at)));
     list.set_hide_root(true);
-    list.set_detail_colors(vec![Some(ADDED), Some(REMOVED)]);
+    list.set_detail_colors(vec![Some(ADDED.into()), Some(REMOVED.into())]);
     let list = tree.add_child(pane, list);
     let empty = tree.add_child(
         pane,
@@ -190,7 +190,7 @@ pub(super) fn changes_pane(
         conv,
         pane,
         SplitOptions {
-            line: theme::SHELL,
+            line: theme::SHELL.get(),
             grab: 6.0,
             min: 200.0,
             ..SplitOptions::new(
@@ -315,14 +315,14 @@ pub(super) fn sync_changes(
             (
                 0..name.len(),
                 oxide_render::SpanStyle {
-                    color,
+                    color: color.get(),
                     ..Default::default()
                 },
             ),
             (
                 name.len()..label.len(),
                 oxide_render::SpanStyle {
-                    color: SUBTLE,
+                    color: SUBTLE.get(),
                     ..Default::default()
                 },
             ),
@@ -420,7 +420,7 @@ pub(super) fn sync_git(
             .unwrap_or_default();
         let color = match f.status {
             'A' => NEW_FILE,
-            'D' => Color::hex(0x6f737a),
+            'D' => oxide_ui::theme::AGENT_FILE_DELETED,
             _ => MODIFIED,
         };
         let label = if folder.is_empty() {
@@ -432,14 +432,14 @@ pub(super) fn sync_git(
             (
                 0..name.len(),
                 oxide_render::SpanStyle {
-                    color,
+                    color: color.get(),
                     ..Default::default()
                 },
             ),
             (
                 name.len()..label.len(),
                 oxide_render::SpanStyle {
-                    color: SUBTLE,
+                    color: SUBTLE.get(),
                     ..Default::default()
                 },
             ),
@@ -529,7 +529,7 @@ pub(super) fn sync_git(
             spans.push(Some(vec![(
                 0..short.len(),
                 oxide_render::SpanStyle {
-                    color: SUBTLE,
+                    color: SUBTLE.get(),
                     ..Default::default()
                 },
             )]));
@@ -649,7 +649,12 @@ impl Widget for Meter {
         let texts: f32 = self
             .parts()
             .iter()
-            .map(|t| cx.text.shape_line(t, &[], MUTED, &style, cx.scale).width / cx.scale)
+            .map(|t| {
+                cx.text
+                    .shape_line(t, &[], MUTED.get(), &style, cx.scale)
+                    .width
+                    / cx.scale
+            })
             .sum();
         let n = self.parts().len() + usize::from(self.fraction.is_some());
         let bar = if self.fraction.is_some() { BAR_W } else { 0.0 };
@@ -665,7 +670,7 @@ impl Widget for Meter {
             if t.is_empty() {
                 return;
             }
-            let l = cx.text.shape_line(t, &[], SUBTLE, &style, s);
+            let l = cx.text.shape_line(t, &[], SUBTLE.get(), &style, s);
             let y = ((b.y + (b.h - l.height / s) / 2.0) * s).round() / s;
             cx.text.paint_line(cx.scene, &l, (*x, y));
             *x += l.width / s + GAP;
@@ -675,11 +680,11 @@ impl Widget for Meter {
             let y = (b.y + (b.h - BAR_H) / 2.0).round();
             let track = Rect::new(x, y, BAR_W, BAR_H);
             cx.scene
-                .quad(Quad::fill(track, Color::hex(0x393b40)).rounded(BAR_H / 2.0));
+                .quad(Quad::fill(track, oxide_ui::theme::FILL.get()).rounded(BAR_H / 2.0));
             let w = (BAR_W * f.clamp(0.0, 1.0)).max(if f > 0.0 { BAR_H } else { 0.0 });
             if w > 0.0 {
                 cx.scene
-                    .quad(Quad::fill(Rect::new(x, y, w, BAR_H), MUTED).rounded(BAR_H / 2.0));
+                    .quad(Quad::fill(Rect::new(x, y, w, BAR_H), MUTED.get()).rounded(BAR_H / 2.0));
             }
             x += BAR_W + GAP;
         }
@@ -923,10 +928,10 @@ struct Pill {
 
 /// A pill's outline at rest, its fill and outline hovered, its text's
 /// colours (measured from Air's).
-const PILL_EDGE: Color = Color::hex(0x2b2d30);
-const PILL_HOVER: Color = Color::hex(0x2b2d30);
-const PILL_HOVER_EDGE: Color = Color::hex(0x393b40);
-const PILL_TEXT: Color = Color::hex(0x9fa2a8);
+const PILL_EDGE: oxide_ui::theme::Token = oxide_ui::theme::POPUP;
+const PILL_HOVER: oxide_ui::theme::Token = oxide_ui::theme::POPUP;
+const PILL_HOVER_EDGE: oxide_ui::theme::Token = oxide_ui::theme::FILL;
+const PILL_TEXT: oxide_ui::theme::Token = oxide_ui::theme::UI_TEXT_DIM;
 const PILL_PAD: f32 = 8.0;
 const PILL_GAP: f32 = 6.0;
 
@@ -947,8 +952,8 @@ impl Pill {
     ) -> (&oxide_render::ShapedLine, &oxide_render::ShapedLine) {
         if self.shaped.as_ref().is_none_or(|(sc, ..)| *sc != s) {
             let style = oxide_ui::kit::widgets::ui_style(theme::UI_FONT_SIZE);
-            let rest = text.shape_line(&self.title, &[], PILL_TEXT, &style, s);
-            let lit = text.shape_line(&self.title, &[], theme::UI_TEXT, &style, s);
+            let rest = text.shape_line(&self.title, &[], PILL_TEXT.get(), &style, s);
+            let lit = text.shape_line(&self.title, &[], theme::UI_TEXT.get(), &style, s);
             self.shaped = Some((s, rest, lit));
         }
         let (_, rest, lit) = self.shaped.as_ref().unwrap();
@@ -957,6 +962,11 @@ impl Pill {
 }
 
 impl Widget for Pill {
+    /// Shaped in the old theme's colours (D-335).
+    fn theme_changed(&mut self) {
+        self.shaped = None;
+    }
+
     fn style(&self) -> Style {
         Style {
             flex_shrink: 0.0,
@@ -978,9 +988,9 @@ impl Widget for Pill {
         let s = cx.scale;
         let hovered = cx.is_hovered();
         let q = if hovered {
-            Quad::fill(b, PILL_HOVER).border(1.0, PILL_HOVER_EDGE)
+            Quad::fill(b, PILL_HOVER.get()).border(1.0, PILL_HOVER_EDGE.get())
         } else {
-            Quad::fill(b, Color::TRANSPARENT).border(1.0, PILL_EDGE)
+            Quad::fill(b, Color::TRANSPARENT).border(1.0, PILL_EDGE.get())
         };
         cx.scene.quad(q.rounded(6.0));
         let mut x = b.x + PILL_PAD;

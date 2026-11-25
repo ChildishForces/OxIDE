@@ -1,13 +1,13 @@
 //! The title bar's gear (D-327), OpenIDEA's "IDE and Project Settings"
 //! (IntelliJ's main toolbar gear): at the title bar's right end, after the
 //! run widget; a click opens its menu under it: Settings…, Theme ▸ (the
-//! themes, Appearance…), Keymap ▸ (the keymaps, Configure Keymap…), View
+//! themes, D-335; Appearance…), Keymap ▸ (the keymaps, Configure Keymap…), View
 //! Mode ▸ (Full Screen).
 
 use std::cell::Cell;
 use std::rc::Rc;
 
-use oxide_render::{Color, Quad, Rect};
+use oxide_render::{Quad, Rect};
 use oxide_ui::kit::taffy::{Dimension, LengthPercentageAuto, Position, Style};
 use oxide_ui::kit::{AccessCx, DrawCx, Event, EventCx, Widget};
 use oxide_ui::theme;
@@ -17,9 +17,10 @@ pub const SETTINGS: usize = 0;
 pub const APPEARANCE: usize = 1;
 pub const CONFIGURE_KEYMAP: usize = 2;
 pub const FULL_SCREEN: usize = 3;
-/// The one theme and keymap there are: chosen already.
-pub const THEME_DARK: usize = 4;
+/// The one keymap there is: chosen already.
 pub const KEYMAP_MACOS: usize = 5;
+/// The themes (D-335): this plus their index in `themes::all()`.
+pub const THEME: usize = 100;
 
 /// The gap to the run widget (OpenIDEA's 12 px).
 pub const GAP: f32 = 12.0;
@@ -90,17 +91,15 @@ impl Widget for Gear {
         let b = cx.bounds();
         let s = cx.scale;
         let fill = if self.pressed {
-            Some(0x29)
+            Some(theme::PRESSED)
         } else if self.hover || self.open {
-            Some(0x17)
+            Some(theme::HOVER_STRONG)
         } else {
             None
         };
-        if let Some(a) = fill {
-            cx.scene.quad(
-                Quad::fill(b, Color::rgba(1.0, 1.0, 1.0, a as f32 / 255.0))
-                    .rounded(theme::metrics().stripe_radius),
-            );
+        if let Some(fill) = fill {
+            cx.scene
+                .quad(Quad::fill(b, fill.get()).rounded(theme::metrics().stripe_radius));
         }
         let icon = theme::metrics().toolbar_icon;
         let x = ((b.x + (b.w - icon) / 2.0) * s).round() / s;

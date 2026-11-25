@@ -112,7 +112,7 @@ impl FocusBorder {
 /// The border's width and colour `p` of the way to focused.
 pub fn border_at(p: f32, rest: Color) -> (f32, Color) {
     let mix = |a: f32, b: f32| a + (b - a) * p;
-    let f = theme::FOCUS_RING;
+    let f = theme::FOCUS_RING.get();
     (
         mix(WIDTH, FOCUSED_WIDTH),
         Color::rgba(
@@ -147,8 +147,8 @@ mod tests {
         std::thread::sleep(DURATION + Duration::from_millis(10));
         assert_eq!(f.progress(), 0.0);
         assert!(!f.is_animating());
-        let (w, c) = border_at(1.0, theme::CONTROL_BORDER);
-        assert_eq!((w, c), (FOCUSED_WIDTH, theme::FOCUS_RING));
-        assert_eq!(border_at(0.0, theme::CONTROL_BORDER).0, WIDTH);
+        let (w, c) = border_at(1.0, theme::CONTROL_BORDER.get());
+        assert_eq!((w, c), (FOCUSED_WIDTH, theme::FOCUS_RING.get()));
+        assert_eq!(border_at(0.0, theme::CONTROL_BORDER.get()).0, WIDTH);
     }
 }

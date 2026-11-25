@@ -114,7 +114,7 @@ impl LivePane {
         &self.markers
     }
 
-    fn set_status(&self, tree: &mut WidgetTree, text: &str, color: oxide_render::Color) {
+    fn set_status(&self, tree: &mut WidgetTree, text: &str, color: oxide_ui::theme::Token) {
         if let Some(l) = tree.get_mut_quiet::<oxide_ui::kit::widgets::Label>(self.status)
             && (l.text() != text)
             && let Some(l) = tree.get_mut::<oxide_ui::kit::widgets::Label>(self.status)
@@ -263,7 +263,7 @@ impl LivePane {
                         v.set_dimmed(true);
                     }
                     let first = why.lines().next().unwrap_or("").to_string();
-                    self.set_status(tree, &first, oxide_render::Color::hex(0xf57e84));
+                    self.set_status(tree, &first, oxide_ui::theme::ERROR_TEXT);
                 }
             }
         }
@@ -339,7 +339,7 @@ pub struct EditorArea {
     pub live: Rc<Vec<LivePreviewContribution>>,
     /// Title colours by file (their Git status, D-152), shared by every
     /// group.
-    pub colors: Rc<RefCell<std::collections::HashMap<PathBuf, oxide_render::Color>>>,
+    pub colors: Rc<RefCell<std::collections::HashMap<PathBuf, oxide_ui::theme::Paint>>>,
 }
 
 fn fill_column() -> Style {
@@ -410,7 +410,7 @@ fn previewed(
         pane,
         SplitOptions {
             min: 120.0,
-            line: theme::BORDER,
+            line: theme::BORDER.get(),
             ..SplitOptions::new(Axis::Horizontal, Side::Trailing, 400.0)
         },
     );

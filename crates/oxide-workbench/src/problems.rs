@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use oxide_lsp::{Diagnostic, Severity};
-use oxide_render::{Color, Icon, SpanStyle};
+use oxide_render::{Icon, SpanStyle};
 use oxide_ui::kit::taffy::{AlignItems, Dimension, FlexDirection, LengthPercentage, Style};
 use oxide_ui::kit::widgets::{Label, Panel, PopUpButton, SearchField, SegmentedControl, Toggle};
 use oxide_ui::kit::{WidgetId, WidgetTree};
@@ -24,7 +24,7 @@ use crate::{Anchor, ToolWindow};
 type IconFor = Rc<dyn Fn(&str) -> Icon>;
 
 /// Matched characters: IntelliJ's search highlight's orange.
-const MATCH: Color = Color::hex(0xe5a43c);
+const MATCH: oxide_ui::theme::Token = oxide_ui::theme::MATCH_TEXT;
 
 /// Which problems show.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -487,7 +487,7 @@ fn add_files(
     let hit = |text: &str| {
         found(text, query).map(|range| {
             let style = SpanStyle {
-                color: MATCH,
+                color: MATCH.get(),
                 bold: true,
                 ..Default::default()
             };

@@ -31,26 +31,26 @@ use oxide_render::{Color, Quad, Rect};
 use oxide_ui::kit::taffy::{AlignItems, Dimension, FlexDirection, LengthPercentage, Style};
 use oxide_ui::kit::widgets::{IconBar, Label, Panel, PopUpButton, Toggle};
 use oxide_ui::kit::{AccessCx, DrawCx, Event, EventCx, Widget, WidgetId, WidgetTree};
-use oxide_ui::theme;
+use oxide_ui::theme::{self, Paint, Token};
 
-const ADDED: Color = Color::hex(0x294436);
-const MODIFIED: Color = Color::hex(0x2b3a50);
-const DELETED: Color = Color::hex(0x4b3434);
+const ADDED: oxide_ui::theme::Token = oxide_ui::theme::DIFF_ADDED;
+const MODIFIED: oxide_ui::theme::Token = oxide_ui::theme::DIFF_MODIFIED;
+const DELETED: oxide_ui::theme::Token = oxide_ui::theme::DIFF_DELETED;
 /// The words that changed within a modified line, brighter.
-const MODIFIED_WORD: Color = Color::hex(0x3a5378);
+const MODIFIED_WORD: oxide_ui::theme::Token = oxide_ui::theme::DIFF_MODIFIED_WORD;
 /// In the unified view: a modified change's old lines and new ones, and
 /// their changed words.
-const REMOVED_WORD: Color = Color::hex(0x6b3c3c);
-const ADDED_WORD: Color = Color::hex(0x2f5e44);
+const REMOVED_WORD: oxide_ui::theme::Token = oxide_ui::theme::DIFF_REMOVED_WORD;
+const ADDED_WORD: oxide_ui::theme::Token = oxide_ui::theme::DIFF_ADDED_WORD;
 /// The scrollbar's marks for each kind of change.
-const STRIPE_ADDED: Color = Color::hex(0x447152);
-const STRIPE_MODIFIED: Color = Color::hex(0x43698d);
-const STRIPE_DELETED: Color = Color::hex(0x8c5050);
+const STRIPE_ADDED: oxide_ui::theme::Token = oxide_ui::theme::DIFF_STRIPE_ADDED;
+const STRIPE_MODIFIED: oxide_ui::theme::Token = oxide_ui::theme::DIFF_STRIPE_MODIFIED;
+const STRIPE_DELETED: oxide_ui::theme::Token = oxide_ui::theme::DIFF_STRIPE_DELETED;
 const DIVIDER: f32 = 30.0;
 /// Lines of context kept round each change when unchanged ones collapse.
 const CONTEXT: usize = 4;
 
-fn tint(kind: LineChangeKind) -> Color {
+fn tint(kind: LineChangeKind) -> Token {
     match kind {
         LineChangeKind::Added => ADDED,
         LineChangeKind::Modified => MODIFIED,
@@ -58,7 +58,7 @@ fn tint(kind: LineChangeKind) -> Color {
     }
 }
 
-fn stripe(kind: LineChangeKind) -> Color {
+fn stripe(kind: LineChangeKind) -> Token {
     match kind {
         LineChangeKind::Added => STRIPE_ADDED,
         LineChangeKind::Modified => STRIPE_MODIFIED,
@@ -267,7 +267,7 @@ impl Widget for Divider {
 
     fn draw(&mut self, cx: &mut DrawCx) {
         let whole = cx.bounds();
-        cx.scene.quad(Quad::fill(whole, theme::BG));
+        cx.scene.quad(Quad::fill(whole, theme::BG.get()));
         let y = |(scroll, top): (f32, f32), at: f32| top + at - scroll;
         // The left pane's numbers (D-300), its changed lines tinted through
         // them, right-aligned against the bands.
@@ -286,7 +286,7 @@ impl Widget for Divider {
                 }
                 let l = cx
                     .text
-                    .shape_line(number, &[], theme::LINE_NUMBER, style, s);
+                    .shape_line(number, &[], theme::LINE_NUMBER.get(), style, s);
                 let nx = whole.x + self.numbers_w - 8.0 - l.width / s;
                 let ny = ((ry + (self.line - l.height / s) / 2.0) * s).round() / s;
                 cx.text.paint_line(cx.scene, &l, (nx, ny));
@@ -340,7 +340,7 @@ impl Widget for Divider {
                 let lit = self.hover == Some((k, ignore));
                 if lit {
                     cx.scene
-                        .quad(Quad::fill(r, Color::hex(0x43454a)).rounded(4.0));
+                        .quad(Quad::fill(r, oxide_ui::theme::FILL_STRONG.get()).rounded(4.0));
                 }
                 cx.text.paint_icon(
                     cx.scene,
@@ -991,7 +991,7 @@ impl DiffTab {
                 rects.push(tree.frame(self.left));
             }
             // The scrollbars' marks.
-            let marks = |old_side: bool| -> Vec<(Range<usize>, Color)> {
+            let marks = |old_side: bool| -> Vec<(Range<usize>, Paint)> {
                 self.changes
                     .iter()
                     .map(|c| {
@@ -1000,7 +1000,7 @@ impl DiffTab {
                         } else {
                             c.new.clone()
                         };
-                        (r.start..r.end.max(r.start + 1), stripe(c.kind))
+                        (r.start..r.end.max(r.start + 1), stripe(c.kind).into())
                     })
                     .collect()
             };
@@ -1238,8 +1238,8 @@ impl DiffTab {
         let nlines: Vec<&str> = new.split_inclusive('\n').collect();
         let mut text = String::new();
         let mut lines: Vec<UnifiedLine> = Vec::new();
-        let mut line_bg: Vec<(Range<usize>, Color)> = Vec::new();
-        let mut word_bg: Vec<(Range<usize>, Color)> = Vec::new();
+        let mut line_bg: Vec<(Range<usize>, Paint)> = Vec::new();
+        let mut word_bg: Vec<(Range<usize>, Paint)> = Vec::new();
         let mut chars = 0usize;
         let push = |text: &mut String, chars: &mut usize, l: &str| {
             let l = if l.ends_with('\n') {
@@ -1282,10 +1282,10 @@ impl DiffTab {
                 });
             }
             if !c.old.is_empty() {
-                line_bg.push((removed_at..lines.len(), DELETED));
+                line_bg.push((removed_at..lines.len(), DELETED.into()));
                 word_bg.extend(
                     wa.into_iter()
-                        .map(|r| (to_chars(&a, removed_chars, r), REMOVED_WORD)),
+                        .map(|r| (to_chars(&a, removed_chars, r), REMOVED_WORD.into())),
                 );
             }
             let added_at = lines.len();
@@ -1299,10 +1299,10 @@ impl DiffTab {
                 });
             }
             if !c.new.is_empty() {
-                line_bg.push((added_at..lines.len(), ADDED));
+                line_bg.push((added_at..lines.len(), ADDED.into()));
                 word_bg.extend(
                     wb.into_iter()
-                        .map(|r| (to_chars(&b, added_chars, r), ADDED_WORD)),
+                        .map(|r| (to_chars(&b, added_chars, r), ADDED_WORD.into())),
                 );
             }
             o = c.old.end;
@@ -1376,14 +1376,14 @@ impl DiffTab {
             for f in &folds {
                 e.collapse_labeled(f.start, f.end - 1, format!("{} unchanged lines", f.len()));
             }
-            let marks: Vec<(Range<usize>, Color)> = self
+            let marks: Vec<(Range<usize>, Paint)> = self
                 .changes
                 .iter()
                 .enumerate()
                 .filter_map(|(k, c)| {
                     let a = lines.iter().position(|l| l.change == Some(k))?;
                     let b = lines.iter().rposition(|l| l.change == Some(k))? + 1;
-                    Some((a..b, stripe(c.kind)))
+                    Some((a..b, stripe(c.kind).into()))
                 })
                 .collect();
             e.set_stripe_marks(marks);
@@ -1462,7 +1462,7 @@ impl DiffTab {
                         l(tree, c.old.end),
                         r(tree, c.new.start),
                         r(tree, c.new.end),
-                        tint(c.kind),
+                        tint(c.kind).get(),
                         true,
                     )
                 })
@@ -1559,7 +1559,7 @@ impl DiffTab {
                 .changes
                 .iter()
                 .find(|c| c.old.contains(&line))
-                .map(|c| tint(c.kind));
+                .map(|c| tint(c.kind).get());
             out.push((row as f32 * line_h, (line + 1).to_string(), tint));
         }
         (out, width, Some(style))
@@ -1597,7 +1597,7 @@ pub(crate) fn y_of(tree: &mut WidgetTree, editor: WidgetId, line: f32, line_h: f
     row * line_h
 }
 
-type Backgrounds = (Vec<(Range<usize>, Color)>, Vec<(Range<usize>, Color)>);
+type Backgrounds = (Vec<(Range<usize>, Paint)>, Vec<(Range<usize>, Paint)>);
 
 /// Byte range `r` of `text` as chars in the document, `text` starting at
 /// char `base`.
@@ -1658,8 +1658,8 @@ fn backgrounds(
     let (mut o, mut n): (Backgrounds, Backgrounds) = Default::default();
     for c in changes {
         let color = tint(c.kind);
-        o.0.push((c.old.clone(), color));
-        n.0.push((c.new.clone(), color));
+        o.0.push((c.old.clone(), color.into()));
+        n.0.push((c.new.clone(), color.into()));
         let a = olines
             .get(c.old.clone())
             .map(|l| l.concat())
@@ -1673,8 +1673,14 @@ fn backgrounds(
             os[c.old.start.min(os.len() - 1)],
             ns[c.new.start.min(ns.len() - 1)],
         );
-        o.1.extend(wa.into_iter().map(|r| (to_chars(&a, ob, r), MODIFIED_WORD)));
-        n.1.extend(wb.into_iter().map(|r| (to_chars(&b, nb, r), MODIFIED_WORD)));
+        o.1.extend(
+            wa.into_iter()
+                .map(|r| (to_chars(&a, ob, r), MODIFIED_WORD.into())),
+        );
+        n.1.extend(
+            wb.into_iter()
+                .map(|r| (to_chars(&b, nb, r), MODIFIED_WORD.into())),
+        );
     }
     (o, n)
 }
@@ -1975,8 +1981,8 @@ mod tests {
         let changes = oxide_git::line_changes(old, new);
         let ((ol, ow), (nl, nw)) =
             backgrounds(old, new, &changes, Granularity::Words, Whitespace::Exact);
-        assert_eq!(ol, [(1..2, MODIFIED)]);
-        assert_eq!(nl, [(1..2, MODIFIED)]);
+        assert_eq!(ol, [(1..2, Paint::from(MODIFIED))]);
+        assert_eq!(nl, [(1..2, Paint::from(MODIFIED))]);
         // `x` is char 6 of the old text, `y` of the new.
         assert_eq!(ow[0].0, 6..7);
         assert_eq!(nw[0].0, 6..7);

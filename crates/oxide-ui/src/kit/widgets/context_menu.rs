@@ -35,7 +35,7 @@ const MIN_W: f32 = 220.0;
 /// The highlight's inset from the menu's sides.
 const INSET: f32 = 6.0;
 const FONT: f32 = 13.0;
-const HIGHLIGHT: oxide_render::Color = oxide_render::Color::hex(0x2e436e);
+const HIGHLIGHT: crate::theme::Token = theme::TREE_SELECTION;
 
 /// A row or a separator.
 #[derive(Clone)]
@@ -314,15 +314,22 @@ impl ContextMenu {
             .map(|e| match e {
                 MenuEntry::Item(r) => {
                     let color = if r.enabled && r.danger {
-                        oxide_render::Color::hex(0xf57e84)
+                        theme::ERROR_TEXT
                     } else if r.enabled {
                         theme::UI_TEXT
                     } else {
                         theme::TEXT_MUTED
-                    };
+                    }
+                    .get();
                     Some((
                         text.shape_line(&r.title, &[], color, &style, scale),
-                        text.shape_line(&r.keys, &[], theme::UI_TEXT_SECONDARY, &style, scale),
+                        text.shape_line(
+                            &r.keys,
+                            &[],
+                            theme::UI_TEXT_SECONDARY.get(),
+                            &style,
+                            scale,
+                        ),
                     ))
                 }
                 MenuEntry::Separator => None,
@@ -374,7 +381,7 @@ impl Widget for ContextMenu {
                 MenuEntry::Separator => {
                     cx.scene.quad(Quad::fill(
                         Rect::new(b.x + 12.0, snap(r.y + SEP_H / 2.0), b.w - 24.0, 1.0),
-                        theme::BORDER,
+                        theme::BORDER.get(),
                     ));
                 }
                 MenuEntry::Item(row) => {
@@ -383,7 +390,7 @@ impl Widget for ContextMenu {
                         cx.scene.quad(
                             Quad::fill(
                                 Rect::new(b.x + INSET, r.y, b.w - 2.0 * INSET, r.h),
-                                HIGHLIGHT,
+                                HIGHLIGHT.get(),
                             )
                             .rounded(4.0),
                         );

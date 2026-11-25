@@ -11,7 +11,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use oxide_render::{Color, Quad};
+use oxide_render::Quad;
 use taffy::{AlignItems, FlexDirection, JustifyContent, LengthPercentage, Style};
 
 use crate::kit::widgets::{Button, Label, Panel, Popup};
@@ -195,8 +195,7 @@ impl Widget for Dialog {
 
     fn draw(&mut self, cx: &mut DrawCx) {
         let b = cx.bounds();
-        cx.scene
-            .quad(Quad::fill(b, Color::rgba(0.0, 0.0, 0.0, 0.35)));
+        cx.scene.quad(Quad::fill(b, theme::SCRIM.get()));
     }
 
     /// Clicks and scrolls outside the box stop here.

@@ -492,7 +492,7 @@ impl SearchPopup {
                     title: Some(cx.text.shape_line(
                         &self.sections[sec].title,
                         &[],
-                        theme::TEXT_MUTED,
+                        theme::TEXT_MUTED.get(),
                         &small,
                         s,
                     )),
@@ -510,19 +510,24 @@ impl SearchPopup {
                     let spans: Vec<(Range<usize>, Color)> = it
                         .matches
                         .iter()
-                        .map(|r| (r.clone(), theme::FUNCTION))
+                        .map(|r| (r.clone(), theme::syntax_fg("function")))
                         .collect();
                     let muted = |t: &str, cx: &mut DrawCx| {
-                        (!t.is_empty())
-                            .then(|| cx.text.shape_line(t, &[], theme::TEXT_MUTED, &style, s))
+                        (!t.is_empty()).then(|| {
+                            cx.text
+                                .shape_line(t, &[], theme::TEXT_MUTED.get(), &style, s)
+                        })
                     };
                     Shaped {
-                        title: Some(cx.text.shape_line(&it.title, &spans, color, &style, s)),
+                        title: Some(
+                            cx.text
+                                .shape_line(&it.title, &spans, color.get(), &style, s),
+                        ),
                         detail: muted(&it.detail, cx),
                         hint: muted(&it.hint, cx),
                         badge: it.badge.map(|(c, _)| {
                             cx.text
-                                .shape_line(&c.to_string(), &[], theme::BG, &small, s)
+                                .shape_line(&c.to_string(), &[], theme::BG.get(), &small, s)
                         }),
                     }
                 }
@@ -564,15 +569,15 @@ impl Widget for SearchPopup {
         cx.scene.quad(
             Quad::fill(
                 Rect::new(b.x, b.y + 4.0, b.w, b.h),
-                Color::rgba(0.0, 0.0, 0.0, 0.5),
+                theme::SHADOW_STRONG.get(),
             )
             .rounded(10.0)
             .blur(SHADOW * 0.7),
         );
         cx.scene.quad(
-            Quad::fill(b, theme::POPUP)
+            Quad::fill(b, theme::POPUP.get())
                 .rounded(10.0)
-                .border(1.0, theme::BORDER),
+                .border(1.0, theme::BORDER.get()),
         );
 
         // Tabs.
@@ -585,13 +590,13 @@ impl Widget for SearchPopup {
             } else {
                 theme::TEXT_MUTED
             };
-            let label = cx.text.shape_line(t, &[], color, &style, s);
+            let label = cx.text.shape_line(t, &[], color.get(), &style, s);
             let w = label.width / s + 20.0;
             let r = Rect::new(x, b.y + 4.0, w, TABS_H - 4.0);
             if i == self.tab {
                 cx.scene.quad(Quad::fill(
                     Rect::new(r.x + 4.0, b.y + TABS_H - 3.0, w - 8.0, 2.0),
-                    theme::SELECTION,
+                    theme::SELECTION.get(),
                 ));
             }
             let y = r.y + (r.h - label.height / s) / 2.0 - 1.0;
@@ -601,7 +606,7 @@ impl Widget for SearchPopup {
         }
         cx.scene.quad(Quad::fill(
             Rect::new(b.x + 1.0, b.y + TABS_H - 1.0, b.w - 2.0, 1.0),
-            theme::BORDER,
+            theme::BORDER.get(),
         ));
 
         // Query field.
@@ -617,11 +622,11 @@ impl Widget for SearchPopup {
             };
             let h = cx
                 .text
-                .shape_line(&hint, &[], theme::TEXT_MUTED, &qstyle, s);
+                .shape_line(&hint, &[], theme::TEXT_MUTED.get(), &qstyle, s);
             cx.text.paint_line(cx.scene, &h, (field.x + 14.0, ty));
             self.input.caret_rect = Rect::new(field.x + 14.0, ty + 2.0, 1.5, 16.0);
             cx.scene
-                .quad(Quad::fill(self.input.caret_rect, theme::CARET));
+                .quad(Quad::fill(self.input.caret_rect, theme::CARET.get()));
         } else {
             self.input.paint(
                 cx.scene,
@@ -629,12 +634,12 @@ impl Widget for SearchPopup {
                 s,
                 (field.x + 14.0, ty),
                 &qstyle,
-                theme::TEXT,
+                theme::TEXT.get(),
             );
         }
         cx.scene.quad(Quad::fill(
             Rect::new(b.x + 1.0, field.y + FIELD_H - 1.0, b.w - 2.0, 1.0),
-            theme::BORDER,
+            theme::BORDER.get(),
         ));
 
         // Results.
@@ -646,7 +651,9 @@ impl Widget for SearchPopup {
             } else {
                 &self.empty_text
             };
-            let l = cx.text.shape_line(t, &[], theme::TEXT_MUTED, &style, s);
+            let l = cx
+                .text
+                .shape_line(t, &[], theme::TEXT_MUTED.get(), &style, s);
             cx.text
                 .paint_line(cx.scene, &l, (list.x + 16.0, list.y + 6.0));
         }
@@ -664,14 +671,15 @@ impl Widget for SearchPopup {
                         let lx = r.x + 18.0 + t.width / s;
                         cx.scene.quad(Quad::fill(
                             Rect::new(lx, r.y + HEADER / 2.0 + 1.0, r.x + r.w - 10.0 - lx, 1.0),
-                            theme::BORDER,
+                            theme::BORDER.get(),
                         ));
                     }
                 }
                 Row::Item(sec, i) => {
                     let selected = Some(row) == self.selected;
                     if selected {
-                        cx.scene.quad(Quad::fill(r, theme::SELECTION).rounded(4.0));
+                        cx.scene
+                            .quad(Quad::fill(r, theme::SELECTION.get()).rounded(4.0));
                     }
                     // Muted text is too dim on the selection: lighter there.
                     let lit;
@@ -682,7 +690,7 @@ impl Widget for SearchPopup {
                                 cx.text.shape_line(
                                     t,
                                     &[],
-                                    theme::TEXT,
+                                    theme::TEXT.get(),
                                     &ui_style(theme::UI_FONT_SIZE),
                                     s,
                                 )

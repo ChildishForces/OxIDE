@@ -181,6 +181,11 @@ impl ListView {
 }
 
 impl Widget for ListView {
+    /// Shaped in the old theme's colours (D-335).
+    fn theme_changed(&mut self) {
+        self.labels.clear();
+    }
+
     fn style(&self) -> Style {
         Style {
             flex_grow: 1.0,
@@ -203,7 +208,7 @@ impl Widget for ListView {
             self.labels.clear();
             self.label_scale = s;
         }
-        cx.scene.quad(Quad::fill(b, theme::PANEL));
+        cx.scene.quad(Quad::fill(b, theme::PANEL.get()));
         let first = (self.scroll / ROW_HEIGHT) as usize;
         let count = (b.h / ROW_HEIGHT) as usize + 2;
         let style = ui_style(theme::UI_FONT_SIZE);
@@ -215,12 +220,9 @@ impl Widget for ListView {
                 } else {
                     theme::SELECTION_INACTIVE
                 };
-                cx.scene.quad(Quad::fill(r, color));
+                cx.scene.quad(Quad::fill(r, color.get()));
             } else if self.hover == Some(row) {
-                cx.scene.quad(Quad::fill(
-                    r,
-                    oxide_render::Color::rgba(1.0, 1.0, 1.0, 0.05),
-                ));
+                cx.scene.quad(Quad::fill(r, theme::LIST_HOVER.get()));
             }
             let (row_text, row_styled) = (&self.row_text, &self.row_styled);
             let mut indent = 0.0;
@@ -231,11 +233,11 @@ impl Widget for ListView {
                 Some(f) => {
                     let r = f(row);
                     cx.text
-                        .shape_line_styled(&r.text, &r.spans, theme::TEXT, &style, s)
+                        .shape_line_styled(&r.text, &r.spans, theme::TEXT.get(), &style, s)
                 }
                 None => cx
                     .text
-                    .shape_line(&row_text(row), &[], theme::TEXT, &style, s),
+                    .shape_line(&row_text(row), &[], theme::TEXT.get(), &style, s),
             });
             let y = r.y + (ROW_HEIGHT - line.height / s) / 2.0;
             cx.scene.push_clip(r);

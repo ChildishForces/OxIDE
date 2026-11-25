@@ -50,11 +50,11 @@ const LABEL_X: f32 = ICON_X + ICON + 6.0;
 /// What a mark after the icon adds before the label (D-233).
 const MARK_W: f32 = 14.0;
 /// The selection: a rounded highlight inset from the edges.
-const SELECTION_FOCUSED: oxide_render::Color = oxide_render::Color::hex(0x2e436e);
-const SELECTION_UNFOCUSED: oxide_render::Color = oxide_render::Color::hex(0x43454a);
+const SELECTION_FOCUSED: crate::theme::Token = theme::TREE_SELECTION;
+const SELECTION_UNFOCUSED: crate::theme::Token = theme::TREE_SELECTION_INACTIVE;
 /// A folder a dragged row would go into (D-248): IntelliJ's accent.
-const DROP_EDGE: oxide_render::Color = oxide_render::Color::hex(0x3574f0);
-const DROP_FILL: oxide_render::Color = oxide_render::Color::rgba(0.208, 0.455, 0.941, 0.16);
+const DROP_EDGE: crate::theme::Token = theme::DROP_EDGE;
+const DROP_FILL: crate::theme::Token = theme::DROP_FILL;
 /// Between detail columns, and from the last one to the view's right
 /// edge (clear of the scrollbar) (D-253).
 const DETAIL_GAP: f32 = 16.0;
@@ -313,7 +313,7 @@ pub struct TreeView {
     root_path: String,
     /// Name colours by path relative to the root (`src/main.rs`), e.g. a
     /// file's VCS status.
-    colors: HashMap<String, oxide_render::Color>,
+    colors: HashMap<String, crate::theme::Paint>,
     /// Space at the top for a header laid over it (D-223): the rows start
     /// below it and scroll up under it; the search field sits below it.
     inset_top: f32,
@@ -350,20 +350,20 @@ pub struct TreeView {
     /// short of them.
     node_details: Vec<Option<Vec<String>>>,
     /// The detail columns' colours (muted where not given; D-264).
-    detail_colors: Vec<Option<oxide_render::Color>>,
+    detail_colors: Vec<Option<crate::theme::Paint>>,
     detail_widths: Vec<f32>,
 }
 
 /// Indent guides (D-229): faint, a little above the panel.
-const INDENT_GUIDE: oxide_render::Color = oxide_render::Color::hex(0x313337);
+const INDENT_GUIDE: crate::theme::Token = theme::INDENT_GUIDE;
 
 /// A tree's foot blur: its height and look.
 #[derive(Clone, Copy, Debug)]
 struct Foot {
     height: f32,
     radius: f32,
-    tint: oxide_render::Color,
-    overlay: oxide_render::Color,
+    tint: crate::theme::Paint,
+    overlay: crate::theme::Paint,
 }
 
 /// A node's label's own styles (D-232).
@@ -509,7 +509,7 @@ impl TreeView {
 
     /// Colour names by their path relative to the root (`src/main.rs`).
     /// Returns whether anything changed (repaint the view then).
-    pub fn set_colors(&mut self, colors: HashMap<String, oxide_render::Color>) -> bool {
+    pub fn set_colors(&mut self, colors: HashMap<String, crate::theme::Paint>) -> bool {
         if colors == self.colors {
             return false;
         }
@@ -773,7 +773,7 @@ impl TreeView {
 
     /// Each detail column's colour (`None`: muted), e.g. a change's added
     /// lines in green and removed in red (D-264).
-    pub fn set_detail_colors(&mut self, colors: Vec<Option<oxide_render::Color>>) {
+    pub fn set_detail_colors(&mut self, colors: Vec<Option<crate::theme::Paint>>) {
         self.detail_colors = colors;
     }
 
@@ -933,8 +933,8 @@ impl TreeView {
         &mut self,
         height: f32,
         radius: f32,
-        tint: oxide_render::Color,
-        overlay: oxide_render::Color,
+        tint: crate::theme::Paint,
+        overlay: crate::theme::Paint,
     ) {
         self.inset_bottom = height;
         self.foot = Some(Foot {
@@ -1479,6 +1479,11 @@ impl TreeView {
 }
 
 impl Widget for TreeView {
+    /// Shaped in the old theme's colours (D-335).
+    fn theme_changed(&mut self) {
+        self.labels.clear();
+    }
+
     fn style(&self) -> taffy::Style {
         taffy::Style {
             flex_grow: 1.0,
@@ -1513,7 +1518,7 @@ impl Widget for TreeView {
         let s = cx.scale;
         let focused = cx.is_focused() && cx.is_window_focused();
         self.drawn_focused = focused;
-        cx.scene.quad(Quad::fill(bounds, theme::PANEL));
+        cx.scene.quad(Quad::fill(bounds, theme::PANEL.get()));
         // Detail columns' widths (D-253), once per set of details.
         if self.detail_widths.is_empty() && self.node_details.iter().any(Option::is_some) {
             let mut widths: Vec<f32> = Vec::new();
@@ -1521,7 +1526,7 @@ impl Widget for TreeView {
                 for (k, text) in cols.iter().enumerate() {
                     let w = cx
                         .text
-                        .shape_line(text, &[], theme::TEXT_MUTED, &self.style, s)
+                        .shape_line(text, &[], theme::TEXT_MUTED.get(), &self.style, s)
                         .width
                         / s;
                     if widths.len() <= k {
@@ -1542,18 +1547,18 @@ impl Widget for TreeView {
             cx.scene.quad(Quad::fill(
                 field,
                 if matched {
-                    theme::POPUP
+                    theme::POPUP.get()
                 } else {
-                    theme::SEARCH_NO_MATCH
+                    theme::SEARCH_NO_MATCH.get()
                 },
             ));
             cx.scene.quad(Quad::fill(
                 Rect::new(bounds.x, fy + SEARCH_HEIGHT - 1.0, bounds.w, 1.0),
-                theme::FOCUS_RING,
+                theme::FOCUS_RING.get(),
             ));
-            let label = cx
-                .text
-                .shape_line("Search for:", &[], theme::TEXT_MUTED, &self.style, s);
+            let label =
+                cx.text
+                    .shape_line("Search for:", &[], theme::TEXT_MUTED.get(), &self.style, s);
             let ty = fy + (SEARCH_HEIGHT - label.height / s) / 2.0;
             cx.text.paint_line(cx.scene, &label, (bounds.x + 8.0, ty));
             search.paint(
@@ -1562,7 +1567,7 @@ impl Widget for TreeView {
                 s,
                 (bounds.x + 16.0 + label.width / s, ty),
                 &self.style,
-                theme::TEXT,
+                theme::TEXT.get(),
             );
         }
 
@@ -1586,7 +1591,7 @@ impl Widget for TreeView {
                     let gx = (gx * s).round() / s;
                     cx.scene.quad(Quad::fill(
                         Rect::new(gx, y, 1.0, row_height()),
-                        INDENT_GUIDE,
+                        INDENT_GUIDE.get(),
                     ));
                 }
             }
@@ -1618,7 +1623,7 @@ impl Widget for TreeView {
             let line = self.labels.entry(id).or_insert_with(|| {
                 if let Some(spans) = own {
                     cx.text
-                        .shape_line_styled(&node.name, spans, theme::UI_TEXT, style, s)
+                        .shape_line_styled(&node.name, spans, theme::UI_TEXT.get(), style, s)
                 } else if id == 0 {
                     // The project: its name in bold, then where it is.
                     let text = format!("{}  {root_path}", node.name);
@@ -1627,7 +1632,7 @@ impl Widget for TreeView {
                         (
                             0..n,
                             oxide_render::SpanStyle {
-                                color: theme::UI_TEXT,
+                                color: theme::UI_TEXT.get(),
                                 bold: true,
                                 ..Default::default()
                             },
@@ -1635,21 +1640,20 @@ impl Widget for TreeView {
                         (
                             n..text.len(),
                             oxide_render::SpanStyle {
-                                color: theme::UI_TEXT_SECONDARY,
+                                color: theme::UI_TEXT_SECONDARY.get(),
                                 ..Default::default()
                             },
                         ),
                     ];
                     cx.text
-                        .shape_line_styled(&text, &spans, theme::UI_TEXT, style, s)
+                        .shape_line_styled(&text, &spans, theme::UI_TEXT.get(), style, s)
                 } else {
                     let color = if self.colors.is_empty() {
-                        theme::UI_TEXT
+                        theme::UI_TEXT.get()
                     } else {
-                        *self
-                            .colors
+                        self.colors
                             .get(&self.tree.path(id))
-                            .unwrap_or(&theme::UI_TEXT)
+                            .map_or(theme::UI_TEXT.get(), |p| p.get())
                     };
                     cx.text.shape_line(&node.name, &[], color, style, s)
                 }
@@ -1670,7 +1674,7 @@ impl Widget for TreeView {
                 cx.scene.quad(
                     Quad::fill(
                         Rect::new(left, y + 1.0, right - left, row_height() - 2.0),
-                        color,
+                        color.get(),
                     )
                     .rounded(4.0),
                 );
@@ -1682,10 +1686,10 @@ impl Widget for TreeView {
                 cx.scene.quad(
                     Quad::fill(
                         Rect::new(left, y + 1.0, right - left, row_height() - 2.0),
-                        DROP_FILL,
+                        DROP_FILL.get(),
                     )
                     .rounded(4.0)
-                    .border(1.0, DROP_EDGE),
+                    .border(1.0, DROP_EDGE.get()),
                 );
             }
             if let Some(ranges) = query.as_deref().and_then(|q| match_ranges(&node.name, q)) {
@@ -1695,7 +1699,7 @@ impl Widget for TreeView {
                     cx.scene.quad(
                         Quad::fill(
                             Rect::new(x0, y + 3.0, x1 - x0, row_height() - 6.0),
-                            theme::SEARCH_MATCH,
+                            theme::SEARCH_MATCH.get(),
                         )
                         .rounded(3.0),
                     );
@@ -1727,7 +1731,7 @@ impl Widget for TreeView {
                         .get(k)
                         .copied()
                         .flatten()
-                        .unwrap_or(theme::TEXT_MUTED);
+                        .map_or(theme::TEXT_MUTED.get(), |p| p.get());
                     let shaped = cx.text.shape_line(text, &[], color, &self.style, s);
                     let tx = ((col_x + w - shaped.width / s) * s).round() / s;
                     let ty = y + (row_height() - shaped.height / s) / 2.0;
@@ -1739,7 +1743,7 @@ impl Widget for TreeView {
         cx.scene.pop_clip();
         if let Some(line) = self.hairline_rect() {
             // As faint as the editor's gutter hairline (D-228).
-            cx.scene.quad(Quad::fill(line, theme::SHELL));
+            cx.scene.quad(Quad::fill(line, theme::SHELL.get()));
         }
         // The foot's blur, then the scrollbar sharp over it (D-224).
         let strength = self.foot_strength();
@@ -1750,8 +1754,8 @@ impl Widget for TreeView {
                 bounds: r,
                 clip: Rect::UNCLIPPED,
                 radius: f.radius,
-                tint: f.tint,
-                overlay: f.overlay,
+                tint: f.tint.get(),
+                overlay: f.overlay.get(),
                 from_bottom: true,
                 strength,
             });
@@ -2074,7 +2078,7 @@ impl Widget for TreeView {
         let h = row_height() - 2.0;
         let own = self.node_spans.get(id as usize).and_then(|s| s.clone());
         let (text, spans, color) = if let Some(spans) = own {
-            (node.name.to_string(), spans, theme::UI_TEXT)
+            (node.name.to_string(), spans, theme::UI_TEXT.get())
         } else if id == 0 {
             let text = format!("{}  {}", node.name, self.root_path);
             let n = node.name.len();
@@ -2082,7 +2086,7 @@ impl Widget for TreeView {
                 (
                     0..n,
                     oxide_render::SpanStyle {
-                        color: theme::UI_TEXT,
+                        color: theme::UI_TEXT.get(),
                         bold: true,
                         ..Default::default()
                     },
@@ -2090,33 +2094,33 @@ impl Widget for TreeView {
                 (
                     n..text.len(),
                     oxide_render::SpanStyle {
-                        color: theme::UI_TEXT_SECONDARY,
+                        color: theme::UI_TEXT_SECONDARY.get(),
                         ..Default::default()
                     },
                 ),
             ];
-            (text, spans, theme::UI_TEXT)
+            (text, spans, theme::UI_TEXT.get())
         } else {
-            let color = *self
+            let color = self
                 .colors
                 .get(&self.tree.path(id))
-                .unwrap_or(&theme::UI_TEXT);
+                .map_or(theme::UI_TEXT.get(), |p| p.get());
             (node.name.to_string(), Vec::new(), color)
         };
         Some(crate::kit::widgets::Expansion {
             key: id as u64,
             rect: Rect::new(x0, y, right - x0, h),
             background: if row == self.selected && self.drawn_focused {
-                SELECTION_FOCUSED
+                SELECTION_FOCUSED.get()
             } else if row == self.selected {
-                SELECTION_UNFOCUSED
+                SELECTION_UNFOCUSED.get()
             } else {
-                theme::PANEL
+                theme::PANEL.get()
             },
             // Rounded as the highlight; outlined past the view's edge
             // unless it's the selection (D-239).
             radius: 4.0,
-            border: (row != self.selected).then_some((b.x + b.w, theme::SHELL)),
+            border: (row != self.selected).then_some((b.x + b.w, theme::SHELL.get())),
             icon: (!iconless).then(|| {
                 (
                     self.icon(id, node),
@@ -2364,8 +2368,8 @@ mod tests {
         v.set_foot(
             20.0,
             16.0,
-            oxide_render::Color::TRANSPARENT,
-            oxide_render::Color::TRANSPARENT,
+            crate::theme::Paint::Fixed(oxide_render::Color::TRANSPARENT),
+            crate::theme::Paint::Fixed(oxide_render::Color::TRANSPARENT),
         );
         assert_eq!(v.max_scroll(), 3.0 * h);
         assert_eq!(v.foot_strength(), 1.0);

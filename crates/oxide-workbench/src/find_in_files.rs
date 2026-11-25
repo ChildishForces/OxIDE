@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 
 use oxide_editor::EditorView;
-use oxide_render::{Color, Quad, Rect, ShapedLine, TextStyle};
+use oxide_render::{Quad, Rect, ShapedLine, TextStyle};
 use oxide_ui::kit::taffy::{
     AlignItems, Dimension, FlexDirection, LengthPercentage, LengthPercentageAuto, Style,
 };
@@ -60,7 +60,7 @@ const HEIGHT: f32 = 560.0;
 /// The most recent searches kept.
 const HISTORY: usize = 20;
 /// A match in a row (IntelliJ's search result highlight).
-const MATCH_BG: Color = Color::hex(0x6b5320);
+const MATCH_BG: oxide_ui::theme::Token = oxide_ui::theme::FIND_MATCH;
 
 /// Where to look.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -384,14 +384,16 @@ impl Widget for ScopeTabs {
         let mut x = b.x;
         self.rects.clear();
         for (i, title) in TABS.iter().enumerate() {
-            let l = cx.text.shape_line(title, &[], theme::UI_TEXT, &style, s);
+            let l = cx
+                .text
+                .shape_line(title, &[], theme::UI_TEXT.get(), &style, s);
             let r = Rect::new(x, b.y, l.width / s + 14.0, b.h);
             if i == chosen {
                 cx.scene
-                    .quad(Quad::fill(r, Color::hex(0x43454a)).rounded(4.0));
+                    .quad(Quad::fill(r, oxide_ui::theme::FILL_STRONG.get()).rounded(4.0));
             } else if self.hover == Some(i) {
                 cx.scene
-                    .quad(Quad::fill(r, Color::rgba(1.0, 1.0, 1.0, 0.06)).rounded(4.0));
+                    .quad(Quad::fill(r, oxide_ui::theme::ROW_HOVER.get()).rounded(4.0));
             }
             let y = ((b.y + (b.h - l.height / s) / 2.0) * s).round() / s;
             cx.text.paint_line(cx.scene, &l, (x + 7.0, y));
@@ -471,6 +473,11 @@ impl ResultList {
 }
 
 impl Widget for ResultList {
+    /// Shaped in the old theme's colours (D-335).
+    fn theme_changed(&mut self) {
+        self.shaped.clear();
+    }
+
     fn style(&self) -> Style {
         Style {
             flex_shrink: 0.0,
@@ -526,10 +533,12 @@ impl Widget for ResultList {
             let row = Rect::new(b.x + 4.0, y, b.w - 8.0, ROW);
             if selected {
                 cx.scene
-                    .quad(Quad::fill(row, theme::SELECTION).rounded(4.0));
+                    .quad(Quad::fill(row, theme::SELECTION.get()).rounded(4.0));
             }
             let (line, detail) = self.shaped.entry(i).or_insert_with(|| {
-                let line = cx.text.shape_line(&hit.text, &[], theme::UI_TEXT, &mono, s);
+                let line = cx
+                    .text
+                    .shape_line(&hit.text, &[], theme::UI_TEXT.get(), &mono, s);
                 let name = hit
                     .path
                     .file_name()
@@ -537,7 +546,7 @@ impl Widget for ResultList {
                 let detail = cx.text.shape_line(
                     &format!("{name} {}", hit.line + 1),
                     &[],
-                    theme::UI_TEXT_SECONDARY,
+                    theme::UI_TEXT_SECONDARY.get(),
                     &detail_style,
                     s,
                 );
@@ -556,7 +565,7 @@ impl Widget for ResultList {
             cx.scene.quad(
                 Quad::fill(
                     Rect::new(row.x + 8.0 + x0, y + 3.0, x1 - x0, ROW - 6.0),
-                    MATCH_BG,
+                    MATCH_BG.get(),
                 )
                 .rounded(2.0),
             );
@@ -581,7 +590,7 @@ impl Widget for ResultList {
             };
             let l = cx
                 .text
-                .shape_line(empty, &[], theme::TEXT_MUTED, &ui_style(13.0), s);
+                .shape_line(empty, &[], theme::TEXT_MUTED.get(), &ui_style(13.0), s);
             cx.text.paint_line(
                 cx.scene,
                 &l,

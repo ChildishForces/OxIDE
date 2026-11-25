@@ -74,7 +74,7 @@ pub type Requests = Rc<RefCell<Vec<Request>>>;
 const ROW: f32 = 24.0;
 const BOX: f32 = 14.0;
 const ICON: f32 = 16.0;
-const CHECKED: Color = Color::hex(0x3574f0);
+const CHECKED: oxide_ui::theme::Token = oxide_ui::theme::CHECKED;
 
 #[derive(Clone, Debug, PartialEq)]
 struct Entry {
@@ -243,7 +243,7 @@ impl ChangesList {
                 (
                     title.to_string(),
                     format!("{n} file{}", if n == 1 { "" } else { "s" }),
-                    theme::UI_TEXT,
+                    theme::UI_TEXT.get(),
                 )
             }
             Row::File(i) => {
@@ -257,7 +257,7 @@ impl ChangesList {
                     .parent()
                     .and_then(|p| p.strip_prefix(&self.root).ok())
                     .map_or_else(String::new, |p| p.display().to_string());
-                (name, dir, crate::git::status_color(s.kind))
+                (name, dir, crate::git::status_color(s.kind).get())
             }
         }
     }
@@ -276,6 +276,11 @@ impl ChangesList {
 }
 
 impl Widget for ChangesList {
+    /// Shaped in the old theme's colours (D-335).
+    fn theme_changed(&mut self) {
+        self.shaped.iter_mut().for_each(|s| *s = None);
+    }
+
     fn style(&self) -> Style {
         Style {
             size: oxide_ui::kit::taffy::Size {
@@ -302,7 +307,7 @@ impl Widget for ChangesList {
         if self.rows.is_empty() || self.entries.is_empty() {
             let l = cx
                 .text
-                .shape_line("No changes", &[], theme::TEXT_MUTED, &style, s);
+                .shape_line("No changes", &[], theme::TEXT_MUTED.get(), &style, s);
             cx.text.paint_line(cx.scene, &l, (b.x + 12.0, b.y + 4.0));
             return;
         }
@@ -312,10 +317,11 @@ impl Widget for ChangesList {
                 let c = if focused {
                     theme::SELECTION
                 } else {
-                    Color::hex(0x393b40)
+                    oxide_ui::theme::FILL
                 };
                 cx.scene.quad(
-                    Quad::fill(Rect::new(b.x + 4.0, y + 1.0, b.w - 8.0, ROW - 2.0), c).rounded(4.0),
+                    Quad::fill(Rect::new(b.x + 4.0, y + 1.0, b.w - 8.0, ROW - 2.0), c.get())
+                        .rounded(4.0),
                 );
             }
             let mut x = b.x + self.indent(row);
@@ -344,11 +350,15 @@ impl Widget for ChangesList {
                 }
             };
             if on || partial {
-                cx.scene.quad(Quad::fill(r, CHECKED).rounded(3.0));
+                cx.scene.quad(Quad::fill(r, CHECKED.get()).rounded(3.0));
                 let mark = if on { "✓" } else { "–" };
-                let m = cx
-                    .text
-                    .shape_line(mark, &[], Color::hex(0xffffff), &ui_style(11.0), s);
+                let m = cx.text.shape_line(
+                    mark,
+                    &[],
+                    oxide_ui::theme::TEXT_ON_ACCENT.get(),
+                    &ui_style(11.0),
+                    s,
+                );
                 cx.text.paint_line(
                     cx.scene,
                     &m,
@@ -359,9 +369,9 @@ impl Widget for ChangesList {
                 );
             } else {
                 cx.scene.quad(
-                    Quad::fill(r, Color::hex(0x43494a))
+                    Quad::fill(r, oxide_ui::theme::CHECKBOX.get())
                         .rounded(3.0)
-                        .border(1.0, Color::hex(0x6b6b6b)),
+                        .border(1.0, oxide_ui::theme::CHECKBOX_BORDER.get()),
                 );
             }
             x += BOX + 6.0;
@@ -392,14 +402,14 @@ impl Widget for ChangesList {
                         (
                             name.len()..text.len(),
                             oxide_render::SpanStyle {
-                                color: theme::UI_TEXT_SECONDARY,
+                                color: theme::UI_TEXT_SECONDARY.get(),
                                 ..Default::default()
                             },
                         ),
                     ];
-                    let l = cx
-                        .text
-                        .shape_line_styled(&text, &spans, theme::UI_TEXT, &style, s);
+                    let l =
+                        cx.text
+                            .shape_line_styled(&text, &spans, theme::UI_TEXT.get(), &style, s);
                     self.shaped[row] = Some((s, l.clone()));
                     l
                 }

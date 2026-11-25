@@ -8,6 +8,8 @@ license.workspace = true
 
 [dependencies]
 oxide-render.workspace = true
+# Theme files (D-335).
+toml = "1"
 wgpu.workspace = true
 winit.workspace = true
 pollster.workspace = true

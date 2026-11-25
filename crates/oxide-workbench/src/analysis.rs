@@ -157,7 +157,7 @@ fn completion_entries(
 /// modifier).
 fn semantic_style(capture: &str, modifiers: &[&str]) -> Option<Highlight> {
     let mut h = capture_style(capture).unwrap_or_default();
-    h.color = Some(h.color.unwrap_or(oxide_ui::theme::TEXT));
+    h.color = Some(h.color.unwrap_or(oxide_ui::theme::TEXT.get()));
     h.strikethrough |= modifiers.contains(&"deprecated");
     Some(h)
 }
@@ -431,6 +431,17 @@ pub struct RenameTarget {
 }
 
 impl Analysis {
+    /// The theme changed (D-335): semantic styles were worked out in its
+    /// colours. Forget them and ask every server for its tokens again.
+    pub fn theme_changed(&mut self) {
+        for s in &mut self.servers {
+            s.captures.clear();
+        }
+        for doc in self.docs.values_mut() {
+            doc.request_tokens(&self.servers[doc.server]);
+        }
+    }
+
     pub fn new(specs: Vec<LanguageServer>) -> Self {
         Self {
             specs,

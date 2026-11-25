@@ -18,7 +18,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use oxide_render::{Color, Icon, Quad, Rect, ShapedLine};
+use oxide_render::{Icon, Quad, Rect, ShapedLine};
 use oxide_ui::kit::taffy::{
     AlignItems, Dimension, FlexDirection, JustifyContent, LengthPercentage, LengthPercentageAuto,
     Style,
@@ -283,7 +283,7 @@ impl Component for Form {
             lines.push(if ok {
                 label(l).mono().size(12.0).boxed()
             } else {
-                label(l).size(12.0).color(Color::hex(0xdb5c5c)).boxed()
+                label(l).size(12.0).color(oxide_ui::theme::ERROR).boxed()
             });
         }
         items.push(
@@ -291,7 +291,7 @@ impl Component for Form {
                 .spacing(4.0)
                 .padding(10.0)
                 .frame(Some(FORM_W), None)
-                .background(Color::hex(0x313338))
+                .background(oxide_ui::theme::FILL_CONTROL)
                 .rounded(6.0)
                 .boxed(),
         );
@@ -391,6 +391,11 @@ impl ConfigTree {
 }
 
 impl Widget for ConfigTree {
+    /// Shaped in the old theme's colours (D-335).
+    fn theme_changed(&mut self) {
+        self.shaped.iter_mut().for_each(|s| *s = None);
+    }
+
     fn style(&self) -> Style {
         Style {
             size: oxide_ui::kit::taffy::Size {
@@ -419,10 +424,11 @@ impl Widget for ConfigTree {
                 let c = if focused {
                     theme::SELECTION
                 } else {
-                    Color::hex(0x393b40)
+                    oxide_ui::theme::FILL
                 };
                 cx.scene.quad(
-                    Quad::fill(Rect::new(b.x + 4.0, y + 1.0, b.w - 8.0, ROW - 2.0), c).rounded(4.0),
+                    Quad::fill(Rect::new(b.x + 4.0, y + 1.0, b.w - 8.0, ROW - 2.0), c.get())
+                        .rounded(4.0),
                 );
             }
             let mut x = b.x + 8.0;
@@ -455,7 +461,7 @@ impl Widget for ConfigTree {
                     };
                     let l = cx
                         .text
-                        .shape_line(&row.label, &[], color, &ui_style(13.0), s);
+                        .shape_line(&row.label, &[], color.get(), &ui_style(13.0), s);
                     self.shaped[i] = Some((s, l.clone()));
                     l
                 }
@@ -645,7 +651,7 @@ fn hairline(tree: &mut WidgetTree, parent: WidgetId, vertical: bool) {
             },
             ..Default::default()
         })
-        .background(Color::hex(0x393b40)),
+        .background(oxide_ui::theme::FILL),
     );
 }
 

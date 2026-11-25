@@ -24,21 +24,21 @@ use oxide_ui::kit::{
 use serde_json::{Map, Value, json};
 
 // OpenIDEA's dark tokens, as its question card uses them.
-const CARD_BG: Color = Color::hex(0x212326);
-const CARD_BORDER: Color = Color::hex(0x40434a);
-const OPTION_BORDER: Color = Color::hex(0x26282c);
-const OPTION_FILL: Color = Color::hex(0x2e2f30);
-const ACCENT: Color = Color::hex(0x3871e1);
-const STRONG: Color = Color::hex(0xdfe1e5);
-const LABEL: Color = Color::hex(0xd1d3d9);
-const MUTED: Color = Color::hex(0x8c8f95);
-const SUBTLE: Color = Color::hex(0x73767c);
-const CONTROL_BG: Color = Color::hex(0x191a1c);
-const CONTROL_EDGE: Color = Color::hex(0x5f6269);
-const TAB_ON: Color = Color::hex(0x233558);
-const TAB_ON_EDGE: Color = Color::hex(0x2e4d89);
-const TAB_IDLE: Color = Color::hex(0x26282c);
-const TAB_HOVER: Color = Color::rgba(1.0, 1.0, 1.0, 0x17 as f32 / 255.0);
+const CARD_BG: oxide_ui::theme::Token = oxide_ui::theme::CARD;
+const CARD_BORDER: oxide_ui::theme::Token = oxide_ui::theme::BORDER_STRONG;
+const OPTION_BORDER: oxide_ui::theme::Token = oxide_ui::theme::SEPARATOR;
+const OPTION_FILL: oxide_ui::theme::Token = oxide_ui::theme::FILL_SUBTLE;
+const ACCENT: oxide_ui::theme::Token = oxide_ui::theme::ACCENT;
+const STRONG: oxide_ui::theme::Token = oxide_ui::theme::UI_TEXT;
+const LABEL: oxide_ui::theme::Token = oxide_ui::theme::UI_TEXT_LABEL;
+const MUTED: oxide_ui::theme::Token = oxide_ui::theme::UI_TEXT_MUTED;
+const SUBTLE: oxide_ui::theme::Token = oxide_ui::theme::UI_TEXT_SUBTLE;
+const CONTROL_BG: oxide_ui::theme::Token = oxide_ui::theme::DIALOG;
+const CONTROL_EDGE: oxide_ui::theme::Token = oxide_ui::theme::AGENT_CONTROL_EDGE;
+const TAB_ON: oxide_ui::theme::Token = oxide_ui::theme::TAB_FOCUSED;
+const TAB_ON_EDGE: oxide_ui::theme::Token = oxide_ui::theme::TAB_FOCUSED_BORDER;
+const TAB_IDLE: oxide_ui::theme::Token = oxide_ui::theme::TAB_SELECTED;
+const TAB_HOVER: oxide_ui::theme::Token = oxide_ui::theme::HOVER_STRONG;
 
 const TAB_H: f32 = 28.0;
 const GAP: f32 = 12.0;
@@ -423,8 +423,11 @@ impl Widget for CardFrame {
 
     fn draw(&mut self, cx: &mut DrawCx) {
         let b = cx.bounds();
-        cx.scene
-            .quad(Quad::fill(b, CARD_BG).rounded(4.0).border(1.0, CARD_BORDER));
+        cx.scene.quad(
+            Quad::fill(b, CARD_BG.get())
+                .rounded(4.0)
+                .border(1.0, CARD_BORDER.get()),
+        );
     }
 
     fn perform(&mut self, cx: &mut EventCx, action: &Action) -> bool {
@@ -498,12 +501,12 @@ impl QuestionBody {
             .header
             .as_deref()
             .filter(|h| !tabs && !h.trim().is_empty() && *h != q.text)
-            .map(|h| text.shape_line(h, &[], MUTED, &small(), scale));
+            .map(|h| text.shape_line(h, &[], MUTED.get(), &small(), scale));
         let tag_w = tag.as_ref().map_or(0.0, |t| t.width / scale + 12.0 + 8.0);
         let line = text.shape_block(
             &q.text,
             &[] as &[(std::ops::Range<usize>, SpanStyle)],
-            STRONG,
+            STRONG.get(),
             &ui_style(13.0),
             scale,
             (w - tag_w).max(40.0),
@@ -525,12 +528,12 @@ impl QuestionBody {
             Some(o) => (o.label.as_str(), o.description.as_deref(), o.recommended),
             None => ("Other", None, false),
         };
-        let rec = rec.then(|| text.shape_line("Recommended", &[], MUTED, &small(), scale));
+        let rec = rec.then(|| text.shape_line("Recommended", &[], MUTED.get(), &small(), scale));
         let rec_w = rec.as_ref().map_or(0.0, |t| t.width / scale + 12.0 + 8.0);
         let label = text.shape_block(
             label,
             &[] as &[(std::ops::Range<usize>, SpanStyle)],
-            LABEL,
+            LABEL.get(),
             &ui_style(13.0),
             scale,
             (inner - rec_w).max(40.0),
@@ -539,7 +542,7 @@ impl QuestionBody {
             text.shape_block(
                 d,
                 &[] as &[(std::ops::Range<usize>, SpanStyle)],
-                MUTED,
+                MUTED.get(),
                 &small(),
                 scale,
                 inner,
@@ -557,7 +560,7 @@ impl QuestionBody {
         if n > 1 {
             let mut x = 0.0;
             for (i, q) in form.questions.iter().enumerate() {
-                let l = text.shape_line(q.tab(), &[], STRONG, &ui_style(13.0), scale);
+                let l = text.shape_line(q.tab(), &[], STRONG.get(), &ui_style(13.0), scale);
                 let check = if form.answered(i) { 12.0 + 4.0 } else { 0.0 };
                 let tw = (l.width / scale + 20.0 + check).min(220.0);
                 g.tabs.push(Rect::new(x, 0.0, tw, TAB_H));
@@ -655,10 +658,13 @@ impl Widget for QuestionBody {
                 } else {
                     (TAB_IDLE, CARD_BORDER)
                 };
-                cx.scene
-                    .quad(Quad::fill(r, fill).rounded(6.0).border(1.0, edge));
+                cx.scene.quad(
+                    Quad::fill(r, fill.get())
+                        .rounded(6.0)
+                        .border(1.0, edge.get()),
+                );
             } else if self.hover == Some(Hit::Tab(i)) {
-                cx.scene.quad(Quad::fill(r, TAB_HOVER).rounded(6.0));
+                cx.scene.quad(Quad::fill(r, TAB_HOVER.get()).rounded(6.0));
             }
             let mut x = r.x + 10.0;
             if form.answered(i) {
@@ -671,9 +677,13 @@ impl Widget for QuestionBody {
                 );
                 x += 16.0;
             }
-            let l = cx
-                .text
-                .shape_line(form.questions[i].tab(), &[], STRONG, &ui_style(13.0), s);
+            let l = cx.text.shape_line(
+                form.questions[i].tab(),
+                &[],
+                STRONG.get(),
+                &ui_style(13.0),
+                s,
+            );
             cx.scene
                 .push_clip(Rect::new(x, r.y, r.x + r.w - 10.0 - x, r.h));
             cx.text
@@ -687,7 +697,8 @@ impl Widget for QuestionBody {
         if let Some(t) = tag {
             let th = t.height / s + 2.0;
             let tr = Rect::new(lx, ly, t.width / s + 12.0, th);
-            cx.scene.quad(Quad::fill(tr, OPTION_FILL).rounded(4.0));
+            cx.scene
+                .quad(Quad::fill(tr, OPTION_FILL.get()).rounded(4.0));
             cx.text.paint_line(cx.scene, &t, (lx + 6.0, snap(ly + 1.0)));
             lx += tr.w + 8.0;
         }
@@ -709,9 +720,9 @@ impl Widget for QuestionBody {
                 _ => (None, OPTION_BORDER),
             };
             cx.scene.quad(
-                Quad::fill(rect, fill.unwrap_or(Color::TRANSPARENT))
+                Quad::fill(rect, fill.map_or(Color::TRANSPARENT, |f| f.get()))
                     .rounded(4.0)
-                    .border(1.0, edge),
+                    .border(1.0, edge.get()),
             );
             let (label, desc, rec) = Self::row_text(cx.text, q, r, b.w, s);
             let lh = label.height / s;
@@ -722,7 +733,7 @@ impl Widget for QuestionBody {
             let multi = q.kind == Kind::Multi;
             let radius = if multi { 3.0 } else { CONTROL / 2.0 };
             if on {
-                cx.scene.quad(Quad::fill(c, ACCENT).rounded(radius));
+                cx.scene.quad(Quad::fill(c, ACCENT.get()).rounded(radius));
                 if multi {
                     cx.text.paint_icon(
                         cx.scene,
@@ -734,13 +745,13 @@ impl Widget for QuestionBody {
                 } else {
                     let d = Rect::new(c.x + 5.0, c.y + 5.0, 6.0, 6.0);
                     cx.scene
-                        .quad(Quad::fill(d, Color::hex(0xffffff)).rounded(3.0));
+                        .quad(Quad::fill(d, oxide_ui::theme::TEXT_ON_ACCENT.get()).rounded(3.0));
                 }
             } else {
                 cx.scene.quad(
-                    Quad::fill(c, CONTROL_BG)
+                    Quad::fill(c, CONTROL_BG.get())
                         .rounded(radius)
-                        .border(1.0, CONTROL_EDGE),
+                        .border(1.0, CONTROL_EDGE.get()),
                 );
             }
             let tx = c.x + CONTROL + 8.0;
@@ -755,7 +766,8 @@ impl Widget for QuestionBody {
                     t.width / s + 12.0,
                     t.height / s + 2.0,
                 );
-                cx.scene.quad(Quad::fill(tr, OPTION_FILL).rounded(4.0));
+                cx.scene
+                    .quad(Quad::fill(tr, OPTION_FILL.get()).rounded(4.0));
                 cx.text.paint_line(cx.scene, &t, (tr.x + 6.0, tr.y + 1.0));
             }
             if let Some(d) = desc {
@@ -765,7 +777,7 @@ impl Widget for QuestionBody {
             if r < 9 {
                 let k = cx
                     .text
-                    .shape_line(&(r + 1).to_string(), &[], SUBTLE, &small(), s);
+                    .shape_line(&(r + 1).to_string(), &[], SUBTLE.get(), &small(), s);
                 cx.text.paint_line(
                     cx.scene,
                     &k,
@@ -920,7 +932,7 @@ impl Widget for QuestionBody {
 
 /// The height of a line of 13 px text (the label's first line).
 fn ui_line(scale: f32, text: &mut oxide_render::TextSystem) -> f32 {
-    text.shape_line("Ag", &[], STRONG, &ui_style(13.0), scale)
+    text.shape_line("Ag", &[], STRONG.get(), &ui_style(13.0), scale)
         .height
         / scale
 }
@@ -1007,7 +1019,7 @@ impl QuestionCard {
             actions_row,
             super::FlatButton::new(
                 None,
-                vec![("Skip".into(), Color::hex(0x9fa2a8))],
+                vec![("Skip".into(), oxide_ui::theme::UI_TEXT_DIM.into())],
                 move || {
                     skip_form.borrow_mut().outcome = Some(Outcome::Skip);
                 },

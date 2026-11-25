@@ -50,19 +50,12 @@ const LANE: f32 = 12.0;
 const AUTHOR_W: f32 = 150.0;
 const DATE_W: f32 = 130.0;
 
-/// The graph's line colours (IntelliJ's log palette, approximately).
-const LANES: [Color; 7] = [
-    Color::hex(0x4c9be8),
-    Color::hex(0x61b36d),
-    Color::hex(0xe0884a),
-    Color::hex(0xb07ad6),
-    Color::hex(0xd4b44a),
-    Color::hex(0x4fb5b0),
-    Color::hex(0xe06c75),
-];
+/// The graph's line colours (IntelliJ's log palette, approximately; the
+/// theme's `vcs.graph_*`).
+const LANES: [oxide_ui::theme::Token; 7] = oxide_ui::theme::GRAPH;
 
 fn lane_color(i: usize) -> Color {
-    LANES[i % LANES.len()]
+    LANES[i % LANES.len()].get()
 }
 
 /// A line from (x0, y0) to (x1, y1), 2 px wide, as small quads (quads are
@@ -282,6 +275,11 @@ impl LogView {
 }
 
 impl Widget for LogView {
+    /// Shaped in the old theme's colours (D-335).
+    fn theme_changed(&mut self) {
+        self.shaped.clear();
+    }
+
     fn style(&self) -> Style {
         Style {
             size: oxide_ui::kit::taffy::Size {
@@ -316,7 +314,7 @@ impl Widget for LogView {
             };
             let l = cx
                 .text
-                .shape_line(what, &[], theme::TEXT_MUTED, &ui_style(12.0), s);
+                .shape_line(what, &[], theme::TEXT_MUTED.get(), &ui_style(12.0), s);
             cx.text.paint_line(cx.scene, &l, (b.x + 12.0, b.y + 4.0));
             return;
         }
@@ -330,9 +328,10 @@ impl Widget for LogView {
                 let c = if focused {
                     theme::SELECTION
                 } else {
-                    Color::hex(0x393b40)
+                    oxide_ui::theme::FILL
                 };
-                cx.scene.quad(Quad::fill(Rect::new(b.x, y, b.w, ROW), c));
+                cx.scene
+                    .quad(Quad::fill(Rect::new(b.x, y, b.w, ROW), c.get()));
             }
             // The graph.
             let g = &self.graph[i];
@@ -357,16 +356,20 @@ impl Widget for LogView {
             let (subject, author, date) = match self.shaped.get(&i) {
                 Some((sc, a, b2, d)) if *sc == s => (a.clone(), b2.clone(), d.clone()),
                 _ => {
-                    let subject = cx
-                        .text
-                        .shape_line(&c.summary, &[], theme::UI_TEXT, &style, s);
-                    let author =
+                    let subject =
                         cx.text
-                            .shape_line(&c.author, &[], theme::UI_TEXT_SECONDARY, &style, s);
+                            .shape_line(&c.summary, &[], theme::UI_TEXT.get(), &style, s);
+                    let author = cx.text.shape_line(
+                        &c.author,
+                        &[],
+                        theme::UI_TEXT_SECONDARY.get(),
+                        &style,
+                        s,
+                    );
                     let date = cx.text.shape_line(
                         &c.when(self.now),
                         &[],
-                        theme::UI_TEXT_SECONDARY,
+                        theme::UI_TEXT_SECONDARY.get(),
                         &style,
                         s,
                     );
@@ -392,21 +395,26 @@ impl Widget for LogView {
                 for r in refs.iter().rev() {
                     let current = r.kind == RefKind::Local && self.head.as_deref() == Some(&r.name);
                     let (bg, fg) = match r.kind {
-                        RefKind::Local => (Color::hex(0x3d4f36), Color::hex(0xb7d7a8)),
-                        RefKind::Remote => (Color::hex(0x47395a), Color::hex(0xcdb6e9)),
-                        RefKind::Tag => (Color::hex(0x55472c), Color::hex(0xe5cf98)),
+                        RefKind::Local => {
+                            (oxide_ui::theme::REF_LOCAL, oxide_ui::theme::REF_LOCAL_TEXT)
+                        }
+                        RefKind::Remote => (
+                            oxide_ui::theme::REF_REMOTE,
+                            oxide_ui::theme::REF_REMOTE_TEXT,
+                        ),
+                        RefKind::Tag => (oxide_ui::theme::REF_TAG, oxide_ui::theme::REF_TAG_TEXT),
                     };
                     let label = cx.text.shape_line_styled(
                         &r.name,
                         &[(
                             0..r.name.len(),
                             SpanStyle {
-                                color: fg,
+                                color: fg.get(),
                                 bold: current,
                                 ..Default::default()
                             },
                         )],
-                        fg,
+                        fg.get(),
                         &ui_style(11.0),
                         s,
                     );
@@ -415,8 +423,9 @@ impl Widget for LogView {
                     if lx < sx + 40.0 {
                         break;
                     }
-                    cx.scene
-                        .quad(Quad::fill(Rect::new(lx, y + 3.0, w, ROW - 6.0), bg).rounded(4.0));
+                    cx.scene.quad(
+                        Quad::fill(Rect::new(lx, y + 3.0, w, ROW - 6.0), bg.get()).rounded(4.0),
+                    );
                     cx.text.paint_line(
                         cx.scene,
                         &label,
@@ -519,6 +528,11 @@ impl Details {
 }
 
 impl Widget for Details {
+    /// Shaped in the old theme's colours (D-335).
+    fn theme_changed(&mut self) {
+        self.lines.clear();
+    }
+
     fn style(&self) -> Style {
         Style {
             size: oxide_ui::kit::taffy::Size {
@@ -551,7 +565,7 @@ impl Widget for Details {
             let l = cx.text.shape_line(
                 "Select a commit",
                 &[],
-                theme::TEXT_MUTED,
+                theme::TEXT_MUTED.get(),
                 &ui_style(12.0),
                 s,
             );
@@ -573,12 +587,12 @@ impl Widget for Details {
                         &[(
                             0..l.len(),
                             SpanStyle {
-                                color,
+                                color: color.get(),
                                 bold,
                                 ..Default::default()
                             },
                         )],
-                        color,
+                        color.get(),
                         &ui_style(13.0),
                         s,
                     ),
@@ -593,12 +607,17 @@ impl Widget for Details {
             out.push((
                 s,
                 cx.text
-                    .shape_line("", &[], theme::UI_TEXT, &ui_style(12.0), s),
+                    .shape_line("", &[], theme::UI_TEXT.get(), &ui_style(12.0), s),
             ));
             out.push((
                 s,
-                cx.text
-                    .shape_line(&meta, &[], theme::UI_TEXT_SECONDARY, &ui_style(12.0), s),
+                cx.text.shape_line(
+                    &meta,
+                    &[],
+                    theme::UI_TEXT_SECONDARY.get(),
+                    &ui_style(12.0),
+                    s,
+                ),
             ));
             let n = self.files.len();
             out.push((
@@ -606,7 +625,7 @@ impl Widget for Details {
                 cx.text.shape_line(
                     &format!("{n} file{} changed", if n == 1 { "" } else { "s" }),
                     &[],
-                    theme::UI_TEXT_SECONDARY,
+                    theme::UI_TEXT_SECONDARY.get(),
                     &ui_style(12.0),
                     s,
                 ),
@@ -627,10 +646,11 @@ impl Widget for Details {
                 let col = if focused {
                     theme::SELECTION
                 } else {
-                    Color::hex(0x393b40)
+                    oxide_ui::theme::FILL
                 };
                 cx.scene.quad(
-                    Quad::fill(Rect::new(b.x + 4.0, ry, b.w - 8.0, FILE_ROW), col).rounded(4.0),
+                    Quad::fill(Rect::new(b.x + 4.0, ry, b.w - 8.0, FILE_ROW), col.get())
+                        .rounded(4.0),
                 );
             }
             let name = path
@@ -655,19 +675,19 @@ impl Widget for Details {
                     (
                         0..name.len(),
                         SpanStyle {
-                            color: crate::git::status_color(kind),
+                            color: crate::git::status_color(kind).get(),
                             ..Default::default()
                         },
                     ),
                     (
                         name.len()..text.len(),
                         SpanStyle {
-                            color: theme::UI_TEXT_SECONDARY,
+                            color: theme::UI_TEXT_SECONDARY.get(),
                             ..Default::default()
                         },
                     ),
                 ],
-                theme::UI_TEXT,
+                theme::UI_TEXT.get(),
                 &ui_style(12.0),
                 s,
             );

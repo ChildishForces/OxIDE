@@ -36,7 +36,7 @@ impl Tooltip {
         let lines: Vec<ShapedLine> = self
             .text
             .lines()
-            .map(|t| text.shape_line(t, &[], theme::UI_TEXT, &ui_style(12.0), scale))
+            .map(|t| text.shape_line(t, &[], theme::UI_TEXT.get(), &ui_style(12.0), scale))
             .collect();
         self.shaped = Some((scale, lines.clone()));
         lines
@@ -44,6 +44,11 @@ impl Tooltip {
 }
 
 impl Widget for Tooltip {
+    /// Shaped in the old theme's colours (D-335).
+    fn theme_changed(&mut self) {
+        self.shaped = None;
+    }
+
     fn style(&self) -> Style {
         Style::default()
     }
@@ -67,9 +72,9 @@ impl Widget for Tooltip {
         let b = cx.bounds();
         let s = cx.scale;
         cx.scene.quad(
-            Quad::fill(b, theme::POPUP)
+            Quad::fill(b, theme::POPUP.get())
                 .rounded(4.0)
-                .border(1.0, theme::BORDER),
+                .border(1.0, theme::BORDER.get()),
         );
         let lines = self.shaped(cx.text, s);
         let h: f32 = lines.iter().map(|l| l.height / s).sum();
@@ -119,8 +124,14 @@ impl RailTooltip {
     ) -> (ShapedLine, ShapedLine) {
         if self.shaped.as_ref().is_none_or(|(s, ..)| *s != scale) {
             let style = ui_style(13.0);
-            let t = text.shape_line(&self.title, &[], theme::UI_TEXT, &style, scale);
-            let k = text.shape_line(&self.keys, &[], theme::UI_TEXT_SECONDARY, &style, scale);
+            let t = text.shape_line(&self.title, &[], theme::UI_TEXT.get(), &style, scale);
+            let k = text.shape_line(
+                &self.keys,
+                &[],
+                theme::UI_TEXT_SECONDARY.get(),
+                &style,
+                scale,
+            );
             self.shaped = Some((scale, t, k));
         }
         let (_, t, k) = self.shaped.as_ref().unwrap();
@@ -156,9 +167,9 @@ impl Widget for RailTooltip {
         let b = cx.bounds();
         let s = cx.scale;
         cx.scene.quad(
-            Quad::fill(b, theme::POPUP)
+            Quad::fill(b, theme::POPUP.get())
                 .rounded(6.0)
-                .border(1.0, oxide_render::Color::hex(0x43454a)),
+                .border(1.0, theme::LINE.get()),
         );
         let (t, k) = self.shaped(cx.text, s);
         let y = ((b.y + (b.h - t.height / s) / 2.0) * s).round() / s;

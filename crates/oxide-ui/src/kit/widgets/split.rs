@@ -68,7 +68,7 @@ impl SplitOptions {
             min: 80.0,
             max_fraction: 0.8,
             gap: None,
-            line: theme::BORDER,
+            line: theme::BORDER.get(),
             grab: GRAB,
         }
     }

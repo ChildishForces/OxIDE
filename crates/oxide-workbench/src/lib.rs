@@ -67,6 +67,7 @@ mod syntax;
 pub mod syntax_theme;
 mod terminal;
 pub mod test_runner;
+pub mod themes;
 mod usages;
 mod watch;
 mod workspace_edit;
@@ -931,6 +932,10 @@ pub struct Workbench {
     settings_seen: u64,
     settings_watch: Option<notify::RecommendedWatcher>,
     settings_changed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The theme in use (D-335; empty until the first is applied), and
+    /// whether a file in the themes folder changed.
+    theme_name: String,
+    themes_changed: std::sync::Arc<std::sync::atomic::AtomicBool>,
     settings_dialog: settings_dialog::SettingsDialog,
     /// The keymap before overrides, the actions it can show, the overrides
     /// applied to the window's keymap, and the Keymap page while it shows
@@ -975,8 +980,12 @@ const PANEL_FOOT: f32 = 28.0;
 
 /// A tool window's blurred header and foot (D-223, D-224): kit-spike's header
 /// blur (D-138, D-139) over the islands' colour.
-fn panel_blur() -> (f32, oxide_render::Color, oxide_render::Color) {
-    (16.0, theme::BG.with_alpha(0.6), theme::BG.with_alpha(0.25))
+fn panel_blur() -> (f32, theme::Paint, theme::Paint) {
+    (
+        16.0,
+        theme::Paint::Faded(theme::BG, 0.6),
+        theme::Paint::Faded(theme::BG, 0.25),
+    )
 }
 
 /// A tool window's header over its tree (D-223, D-227): blurred, with the
@@ -989,7 +998,7 @@ fn set_panel_edges(tree: &mut WidgetTree, header: WidgetId, body: WidgetId, blur
             p.background = None;
         } else {
             p.backdrop = None;
-            p.background = Some(theme::PANEL);
+            p.background = Some(theme::PANEL.into());
             // Over the rows' text too.
             p.layer = true;
         }
@@ -1651,6 +1660,8 @@ impl Workbench {
             settings_seen: 0,
             settings_watch: None,
             settings_changed: Default::default(),
+            theme_name: String::new(),
+            themes_changed: Default::default(),
             settings_dialog: Default::default(),
             keymap_data: None,
             keymap_applied: None,
@@ -1718,12 +1729,20 @@ impl Workbench {
             let _ = std::fs::create_dir_all(dir);
             let (flag, w) = (self.settings_changed.clone(), w.clone());
             let name = file.file_name().map(|n| n.to_os_string());
+            // Theme files too (D-335): edited, added or removed.
+            let themes_dir = themes::dir();
+            let themes_flag = self.themes_changed.clone();
             if let Ok(mut watcher) =
                 notify::recommended_watcher(move |e: notify::Result<notify::Event>| {
-                    if let Ok(e) = e
-                        && e.paths.iter().any(|p| p.file_name() == name.as_deref())
-                    {
+                    let Ok(e) = e else { return };
+                    if e.paths.iter().any(|p| p.file_name() == name.as_deref()) {
                         flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                        w.wake();
+                    } else if themes_dir
+                        .as_ref()
+                        .is_some_and(|d| e.paths.iter().any(|p| p.starts_with(d)))
+                    {
+                        themes_flag.store(true, std::sync::atomic::Ordering::Relaxed);
                         w.wake();
                     }
                 })
@@ -1731,6 +1750,11 @@ impl Workbench {
                     .watch(dir, notify::RecursiveMode::NonRecursive)
                     .is_ok()
             {
+                if let Some(d) = themes::dir()
+                    && std::fs::create_dir_all(&d).is_ok()
+                {
+                    let _ = watcher.watch(&d, notify::RecursiveMode::NonRecursive);
+                }
                 self.settings_watch = Some(watcher);
             }
         }
@@ -1747,6 +1771,38 @@ impl Workbench {
             self.settings_seen = self.settings.version();
             self.apply_settings(tree);
         }
+        if self
+            .themes_changed
+            .swap(false, std::sync::atomic::Ordering::Relaxed)
+        {
+            self.reload_themes();
+            self.apply_theme(tree, true);
+        }
+    }
+
+    /// Read the user's themes again (D-335); their problems as a notice.
+    fn reload_themes(&mut self) {
+        let problems = themes::reload();
+        if !problems.is_empty() {
+            self.notice = Some(format!("Themes: {}", problems.join("; ")));
+        }
+    }
+
+    /// Use the theme the settings name (D-335): every window repaints in
+    /// it, syntax and semantic colours included. `force`: even if it's the
+    /// one in use (its file changed).
+    fn apply_theme(&mut self, tree: &mut WidgetTree, force: bool) {
+        if self.theme_name.is_empty() {
+            self.reload_themes();
+        }
+        let name = self.settings.text("appearance.theme");
+        if name == self.theme_name && !force {
+            return;
+        }
+        self.theme_name = name;
+        theme::set_current(themes::find(&self.theme_name));
+        tree.theme_changed();
+        self.analysis.theme_changed();
     }
 
     /// The Settings dialog (D-161): Apply and OK adopt its draft (saved),
@@ -1877,6 +1933,7 @@ impl Workbench {
 
     fn apply_settings(&mut self, tree: &mut WidgetTree) {
         self.apply_agent_settings();
+        self.apply_theme(tree, false);
         // Compact mode (D-188).
         let compact = self.settings.bool("appearance.compact");
         if compact != theme::compact() {
@@ -8279,6 +8336,17 @@ impl Workbench {
                         w.set_fullscreen(on.then_some(winit::window::Fullscreen::Borderless(None)));
                     }
                 }
+                c if c >= gear::THEME => {
+                    if let Some(t) = themes::all().get(c - gear::THEME) {
+                        self.settings.set(
+                            "appearance.theme",
+                            Some(serde_json::Value::from(t.name.clone())),
+                            settings::Scope::Global,
+                        );
+                        self.save_settings();
+                        self.run_settings(tree);
+                    }
+                }
                 _ => {}
             }
         } else if !open {
@@ -8301,20 +8369,25 @@ impl Workbench {
             return;
         }
         let checked = || oxide_ui::icons::actions_checked();
+        // Every theme, the one in use checked (D-335).
+        let mut theme_rows: Vec<MenuEntry> = themes::all()
+            .into_iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let row = MenuRow::new(&t.name, gear::THEME + i);
+                if t.name == self.theme_name {
+                    row.icon(checked()).into()
+                } else {
+                    row.into()
+                }
+            })
+            .collect();
+        theme_rows.push(MenuEntry::Separator);
+        theme_rows.push(MenuRow::new("Appearance…", gear::APPEARANCE).into());
         let entries = vec![
             MenuEntry::from(MenuRow::new("Settings…", gear::SETTINGS).keys("⌘,")),
             MenuEntry::Separator,
-            MenuRow::submenu(
-                "Theme",
-                vec![
-                    MenuRow::new("Dark", gear::THEME_DARK)
-                        .icon(checked())
-                        .into(),
-                    MenuEntry::Separator,
-                    MenuRow::new("Appearance…", gear::APPEARANCE).into(),
-                ],
-            )
-            .into(),
+            MenuRow::submenu("Theme", theme_rows).into(),
             MenuRow::submenu(
                 "Keymap",
                 vec![
@@ -9047,7 +9120,7 @@ impl Workbench {
             .status
             .iter()
             .filter(|_| on)
-            .map(|(p, k)| (p.clone(), git::status_color(*k)))
+            .map(|(p, k)| (p.clone(), git::status_color(*k).into()))
             .collect();
         let colors = if on {
             self.git.tree_colors(&self.root_dir)

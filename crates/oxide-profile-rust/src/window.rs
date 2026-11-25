@@ -10,7 +10,7 @@ use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use oxide_render::{Color, Icon, SpanStyle};
+use oxide_render::{Icon, SpanStyle};
 use oxide_ui::kit::taffy::{Dimension, FlexDirection, LengthPercentage, Style};
 use oxide_ui::kit::widgets::{Label, Panel, SearchField};
 use oxide_ui::kit::{WidgetId, WidgetTree};
@@ -162,7 +162,7 @@ pub(crate) fn rows(packages: &[Package], query: &str, root_name: &str) -> Rows {
     let hit = |name: &str| {
         found(name, query).map(|range| {
             let style = SpanStyle {
-                color: MATCH,
+                color: MATCH.get(),
                 bold: true,
                 ..Default::default()
             };
@@ -257,7 +257,7 @@ fn dep_detail(d: &crate::Dependency) -> String {
 }
 
 /// Matched characters: IntelliJ's search highlight's orange.
-const MATCH: Color = Color::hex(0xe5a43c);
+const MATCH: oxide_ui::theme::Token = oxide_ui::theme::MATCH_TEXT;
 
 /// A target kind's icon.
 fn kind_icon(kind: &str) -> Icon {

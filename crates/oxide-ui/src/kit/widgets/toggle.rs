@@ -1,7 +1,7 @@
 //! A checkbox (`NSButton` with the switch/checkbox style; IntelliJ's
 //! `JBCheckBox`). Click or Space toggles it; only the box repaints.
 
-use oxide_render::{Color, Quad, Rect, ShapedLine};
+use oxide_render::{Quad, Rect, ShapedLine};
 use taffy::Style;
 use winit::keyboard::{Key, NamedKey};
 
@@ -12,7 +12,7 @@ use crate::theme;
 const BOX: f32 = 14.0;
 const GAP: f32 = 6.0;
 const HEIGHT: f32 = 20.0;
-const CHECKED: Color = Color::hex(0x3574f0);
+const CHECKED: crate::theme::Token = theme::CHECKED;
 
 /// Called with a toggle's new value.
 pub type ToggleCallback = Box<dyn FnMut(&mut EventCx, bool)>;
@@ -88,7 +88,7 @@ impl Toggle {
             let line = text.shape_line(
                 &self.title,
                 &[],
-                theme::TEXT,
+                theme::TEXT.get(),
                 &ui_style(theme::UI_FONT_SIZE),
                 scale,
             );
@@ -99,6 +99,11 @@ impl Toggle {
 }
 
 impl Widget for Toggle {
+    /// Shaped in the old theme's colours (D-335).
+    fn theme_changed(&mut self) {
+        self.shaped = None;
+    }
+
     fn style(&self) -> Style {
         Style::default()
     }
@@ -117,20 +122,24 @@ impl Widget for Toggle {
         let b = cx.bounds();
         let r = Self::box_rect(b);
         if self.on {
-            cx.scene.quad(Quad::fill(r, CHECKED).rounded(3.0));
-            self.focus.draw(cx, r, 3.0, CHECKED);
+            cx.scene.quad(Quad::fill(r, CHECKED.get()).rounded(3.0));
+            self.focus.draw(cx, r, 3.0, CHECKED.get());
             // The check mark is a glyph: quads can't draw diagonals.
             let scale = cx.scale;
-            let mark = cx
-                .text
-                .shape_line("✓", &[], Color::hex(0xffffff), &ui_style(11.0), scale);
+            let mark = cx.text.shape_line(
+                "✓",
+                &[],
+                theme::TEXT_ON_ACCENT.get(),
+                &ui_style(11.0),
+                scale,
+            );
             let x = r.x + (r.w - mark.width / scale) / 2.0;
             let y = r.y + (r.h - mark.height / scale) / 2.0;
             cx.text.paint_line(cx.scene, &mark, (x, y));
         } else {
             cx.scene
-                .quad(Quad::fill(r, Color::hex(0x43494a)).rounded(3.0));
-            self.focus.draw(cx, r, 3.0, Color::hex(0x6b6b6b));
+                .quad(Quad::fill(r, theme::CHECKBOX.get()).rounded(3.0));
+            self.focus.draw(cx, r, 3.0, theme::CHECKBOX_BORDER.get());
         }
         let scale = cx.scale;
         let line = self.shaped(cx.text, scale).clone();

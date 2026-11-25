@@ -22,8 +22,8 @@ const BTN: f32 = 22.0;
 const ICON: f32 = 16.0;
 const GAP: f32 = 2.0;
 /// A toggle that's on (IntelliJ's selected inline button).
-const ON: Color = Color::hex(0x2f4d8a);
-const HOVER: Color = Color::rgba(1.0, 1.0, 1.0, 0.1);
+const ON: crate::theme::Token = theme::TOGGLE_ON;
+const HOVER: crate::theme::Token = theme::TOGGLE_HOVER;
 
 /// Called when a toggle changes: its index and state.
 pub type ToggleCallback = Box<dyn FnMut(&mut EventCx, usize, bool)>;
@@ -228,6 +228,11 @@ impl SearchField {
 }
 
 impl Widget for SearchField {
+    /// Shaped in the old theme's colours (D-335).
+    fn theme_changed(&mut self) {
+        self.shaped = None;
+    }
+
     fn style(&self) -> Style {
         Style {
             size: taffy::Size {
@@ -253,7 +258,8 @@ impl Widget for SearchField {
         let s = cx.scale;
         let focused = cx.is_focused() && cx.is_window_focused();
         if !self.bare {
-            cx.scene.quad(Quad::fill(b, theme::POPUP).rounded(4.0));
+            cx.scene
+                .quad(Quad::fill(b, theme::POPUP.get()).rounded(4.0));
         }
         if self.bare {
         } else if self.error {
@@ -261,19 +267,19 @@ impl Widget for SearchField {
             cx.scene.quad(
                 Quad::fill(b, Color::TRANSPARENT)
                     .rounded(4.0)
-                    .border(2.0, Color::hex(0xdb5c5c)),
+                    .border(2.0, theme::ERROR.get()),
             );
         } else {
-            self.focus.draw(cx, b, 4.0, theme::CONTROL_BORDER);
+            self.focus.draw(cx, b, 4.0, theme::CONTROL_BORDER.get());
         }
         let snap = |v: f32| (v * s).round() / s;
         for (part, r) in self.parts(b) {
             let on = matches!(part, Part::Toggle(i) if self.toggle_on(i));
             let hovered = self.hover == Some(part);
             if on {
-                cx.scene.quad(Quad::fill(r, ON).rounded(4.0));
+                cx.scene.quad(Quad::fill(r, ON.get()).rounded(4.0));
             } else if hovered && part != Part::Clear {
-                cx.scene.quad(Quad::fill(r, HOVER).rounded(4.0));
+                cx.scene.quad(Quad::fill(r, HOVER.get()).rounded(4.0));
             }
             // Clear: the tabs' round close button (a circle behind it when
             // hovered), D-199.
@@ -297,15 +303,17 @@ impl Widget for SearchField {
         let line = if display.is_empty() {
             let l = cx
                 .text
-                .shape_line(&self.placeholder, &[], theme::TEXT_MUTED, &style, s);
+                .shape_line(&self.placeholder, &[], theme::TEXT_MUTED.get(), &style, s);
             let y = snap(b.y + (b.h - l.height / s) / 2.0);
             cx.text.paint_line(cx.scene, &l, (t.x, y));
             // The caret sits at the start of an empty field.
-            let mut empty = cx.text.shape_line("", &[], theme::TEXT, &style, s);
+            let mut empty = cx.text.shape_line("", &[], theme::TEXT.get(), &style, s);
             empty.height = l.height;
             Some(empty)
         } else {
-            let l = cx.text.shape_line(&display, &[], theme::UI_TEXT, &style, s);
+            let l = cx
+                .text
+                .shape_line(&display, &[], theme::UI_TEXT.get(), &style, s);
             let y = snap(b.y + (b.h - l.height / s) / 2.0);
             // The selection (D-194), behind the text.
             if preedit.is_none()
@@ -319,7 +327,7 @@ impl Widget for SearchField {
                 let h = l.height / s;
                 cx.scene.quad(Quad::fill(
                     crate::text_input::selection_rect(&l, s, (t.x, y), h, r),
-                    color,
+                    color.get(),
                 ));
             }
             cx.text.paint_line(cx.scene, &l, (t.x, y));
@@ -328,7 +336,7 @@ impl Widget for SearchField {
                 let x1 = t.x + l.x_for_byte(r.end) / s;
                 cx.scene.quad(Quad::fill(
                     Rect::new(x0, b.y + b.h - 7.0, x1 - x0, 1.0),
-                    theme::TEXT,
+                    theme::TEXT.get(),
                 ));
             }
             Some(l)
@@ -340,7 +348,7 @@ impl Widget for SearchField {
             if focused {
                 let phase = self.blink_epoch.elapsed().as_millis() / BLINK.as_millis();
                 if phase.is_multiple_of(2) {
-                    cx.scene.quad(Quad::fill(caret_rect, theme::CARET));
+                    cx.scene.quad(Quad::fill(caret_rect, theme::CARET.get()));
                 }
                 cx.set_needs_display_at(self.blink_epoch + BLINK * (phase as u32 + 1));
             }

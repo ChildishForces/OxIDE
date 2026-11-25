@@ -1354,7 +1354,7 @@ impl Agents {
                         },
                         ..row_style(2.0)
                     })
-                    .border(1.0, Color::hex(0x4e5157))
+                    .border(1.0, oxide_ui::theme::POPUP_BORDER)
                     .rounded(5.0),
                 );
                 let c = clicks.clone();
@@ -1362,7 +1362,7 @@ impl Agents {
                     split,
                     FlatButton::new(
                         Some(oxide_ui::icons::tool_window_agents().clone()),
-                        vec![("New Session".into(), theme::UI_TEXT)],
+                        vec![("New Session".into(), theme::UI_TEXT.into())],
                         move || c.borrow_mut().push(PanelClick::New(usize::MAX)),
                     ),
                 );
@@ -1375,7 +1375,7 @@ impl Agents {
                         },
                         ..Default::default()
                     })
-                    .background(Color::hex(0x4e5157)),
+                    .background(oxide_ui::theme::POPUP_BORDER),
                 );
                 let c = clicks.clone();
                 tree.add_child(
@@ -1420,7 +1420,7 @@ impl Agents {
                     bottom,
                     FlatButton::new(
                         Some(oxide_ui::icons::general_settings().clone()),
-                        vec![("Settings".into(), theme::UI_TEXT)],
+                        vec![("Settings".into(), theme::UI_TEXT.into())],
                         move || c.borrow_mut().push(PanelClick::Configure),
                     ),
                 );
@@ -3296,7 +3296,7 @@ impl Agents {
                             },
                             ..row_style(2.0)
                         })
-                        .background(Color::hex(0x393b40))
+                        .background(oxide_ui::theme::FILL)
                         .rounded(6.0),
                     );
                     tree.add_child(chip, Label::new(label.clone()).color(theme::UI_TEXT));
@@ -3549,9 +3549,9 @@ impl Agents {
             let (_, added, removed) = changes_counts(&c.changes);
             if let Some(b) = tree.get_mut::<FlatButton>(c.review) {
                 b.set_runs(vec![
-                    ("Review Code".into(), theme::UI_TEXT),
-                    (format!("+{added}"), ADDED),
-                    (format!("\u{2212}{removed}"), REMOVED),
+                    ("Review Code".into(), theme::UI_TEXT.into()),
+                    (format!("+{added}"), ADDED.into()),
+                    (format!("\u{2212}{removed}"), REMOVED.into()),
                 ]);
             }
             c.shown_extra.3 = c.changes_text.clone();
@@ -3899,8 +3899,8 @@ fn changes_counts(changes: &[Change]) -> (usize, usize, usize) {
 }
 
 /// Added and removed counts' colours (Air's green and red).
-const ADDED: Color = Color::hex(0x5fb865);
-const REMOVED: Color = Color::hex(0xe06c6c);
+const ADDED: oxide_ui::theme::Token = oxide_ui::theme::AGENT_ADDED;
+const REMOVED: oxide_ui::theme::Token = oxide_ui::theme::AGENT_REMOVED;
 
 /// The slash commands for what's typed (`/` and a word, no space yet):
 /// names starting with it first, then names containing it, as Claude
@@ -3956,7 +3956,7 @@ fn keycap(tree: &mut WidgetTree, parent: WidgetId, key: &str) {
             align_items: AlignItems::CENTER,
             ..pad_style(0.0, 4.0, 0.0)
         })
-        .background(Color::hex(0x393b40))
+        .background(oxide_ui::theme::FILL)
         .rounded(4.0),
     );
     tree.add_child(
@@ -4053,7 +4053,7 @@ pub fn save_pasted_image(png: &[u8]) -> std::io::Result<PathBuf> {
 }
 
 /// A queued prompt's tint: a step up from the chat's background.
-const QUEUED_BG: Color = Color::hex(0x2b2d30);
+const QUEUED_BG: oxide_ui::theme::Token = oxide_ui::theme::POPUP;
 
 fn remove_button(title: &str, f: impl FnMut() + 'static) -> IconBar {
     icon_button(oxide_ui::icons::close_small(), title, f)
@@ -4252,7 +4252,7 @@ fn chat_widgets(
         }),
     );
     // Divided from the log by a hairline (D-276).
-    let divider = tree.add_child(conv, oxide_ui::kit::widgets::Hairline(theme::SHELL));
+    let divider = tree.add_child(conv, oxide_ui::kit::widgets::Hairline(theme::SHELL.get()));
     tree.add_child(
         header,
         Label::new(project.to_string()).color(theme::UI_TEXT),
@@ -4267,7 +4267,7 @@ fn chat_widgets(
         header,
         FlatButton::new(
             Some(oxide_ui::icons::vcs_diff().clone()),
-            vec![("Review Code".into(), theme::UI_TEXT)],
+            vec![("Review Code".into(), theme::UI_TEXT.into())],
             move || rc.borrow_mut().push(ChatClick::TogglePane),
         ),
     );
@@ -4419,7 +4419,7 @@ fn chat_widgets(
         pill_row,
         FlatButton::new(
             Some(oxide_ui::icons::general_scroll_down().clone()),
-            vec![("Jump to Latest".into(), theme::UI_TEXT)],
+            vec![("Jump to Latest".into(), theme::UI_TEXT.into())],
             move || jc.borrow_mut().push(ChatClick::JumpToLatest),
         ),
     );
@@ -4548,7 +4548,7 @@ fn chat_widgets(
             Vec::new(),
             move || tc.borrow_mut().push(ChatClick::Stop),
         )
-        .filled(Color::hex(0x43454a))
+        .filled(oxide_ui::theme::FILL_STRONG.get())
         .titled("Stop")
         .tip("Stop"),
     );
@@ -4561,7 +4561,7 @@ fn chat_widgets(
             Vec::new(),
             move || sc.borrow_mut().push(ChatClick::Send),
         )
-        .filled(Color::hex(0x3574f0))
+        .filled(oxide_ui::theme::CHECKED.get())
         .titled("Send")
         .tip("Send (Enter)"),
     );
@@ -4677,7 +4677,7 @@ struct FlatButton {
     /// Nothing to do yet (send with nothing typed, D-273): outlined, its
     /// icon dimmed, clicks ignored.
     disabled: bool,
-    runs: Vec<(String, Color)>,
+    runs: Vec<(String, oxide_ui::theme::Paint)>,
     on_click: Box<dyn FnMut()>,
     /// Its name for accessibility and an icon-only one.
     title: String,
@@ -4691,7 +4691,11 @@ const FLAT_PAD: f32 = 6.0;
 const FLAT_GAP: f32 = 5.0;
 
 impl FlatButton {
-    fn new(icon: Option<Icon>, runs: Vec<(String, Color)>, f: impl FnMut() + 'static) -> Self {
+    fn new(
+        icon: Option<Icon>,
+        runs: Vec<(String, oxide_ui::theme::Paint)>,
+        f: impl FnMut() + 'static,
+    ) -> Self {
         let title = runs
             .iter()
             .map(|r| r.0.as_str())
@@ -4742,7 +4746,7 @@ impl FlatButton {
     }
 
     /// Through `tree.get_mut` (re-measures it).
-    fn set_runs(&mut self, runs: Vec<(String, Color)>) {
+    fn set_runs(&mut self, runs: Vec<(String, oxide_ui::theme::Paint)>) {
         self.title = runs
             .iter()
             .map(|r| r.0.as_str())
@@ -4762,7 +4766,7 @@ impl FlatButton {
             let lines = self
                 .runs
                 .iter()
-                .map(|(t, c)| text.shape_line(t, &[], *c, &style, s))
+                .map(|(t, c)| text.shape_line(t, &[], c.get(), &style, s))
                 .collect();
             self.shaped = Some((s, lines));
         }
@@ -4784,6 +4788,11 @@ impl FlatButton {
 }
 
 impl Widget for FlatButton {
+    /// Shaped in the old theme's colours (D-335).
+    fn theme_changed(&mut self) {
+        self.shaped = None;
+    }
+
     fn style(&self) -> Style {
         Style {
             flex_shrink: 0.0,
@@ -4805,7 +4814,7 @@ impl Widget for FlatButton {
                 cx.scene.quad(
                     oxide_render::Quad::fill(b, Color::TRANSPARENT)
                         .rounded(5.0)
-                        .border(1.0, Color::hex(0x393b40)),
+                        .border(1.0, oxide_ui::theme::FILL.get()),
                 );
             }
             Some(c) => {
@@ -4818,7 +4827,7 @@ impl Widget for FlatButton {
             }
             None if cx.is_hovered() => {
                 cx.scene
-                    .quad(oxide_render::Quad::fill(b, Color::hex(0x393b40)).rounded(4.0));
+                    .quad(oxide_render::Quad::fill(b, oxide_ui::theme::FILL.get()).rounded(4.0));
             }
             None => {}
         }
@@ -4881,41 +4890,44 @@ impl Widget for FlatButton {
 }
 
 /// A rounded card in the transcript (a column inside a border).
-fn card(tree: &mut WidgetTree, parent: WidgetId, edge: Color) -> WidgetId {
+fn card(tree: &mut WidgetTree, parent: WidgetId, edge: theme::Token) -> WidgetId {
     card_on(tree, parent, edge, None)
 }
 
 /// A card, filled with `fill` if given.
-fn card_on(tree: &mut WidgetTree, parent: WidgetId, edge: Color, fill: Option<Color>) -> WidgetId {
+fn card_on(
+    tree: &mut WidgetTree,
+    parent: WidgetId,
+    edge: theme::Token,
+    fill: Option<theme::Token>,
+) -> WidgetId {
     let pad = LengthPercentage::length(10.0);
-    tree.add_child(
-        parent,
-        Panel::new(Style {
-            flex_direction: FlexDirection::Column,
-            flex_shrink: 0.0,
-            padding: oxide_ui::kit::taffy::Rect {
-                left: pad,
-                right: pad,
-                top: LengthPercentage::length(8.0),
-                bottom: LengthPercentage::length(8.0),
-            },
-            gap: oxide_ui::kit::taffy::Size {
-                width: pad,
-                height: LengthPercentage::length(6.0),
-            },
-            ..Default::default()
-        })
-        .background(fill.unwrap_or(Color::rgba(0.0, 0.0, 0.0, 0.0)))
-        .border(1.0, edge)
-        .rounded(8.0)
-        .clipping(),
-    )
+    let mut panel = Panel::new(Style {
+        flex_direction: FlexDirection::Column,
+        flex_shrink: 0.0,
+        padding: oxide_ui::kit::taffy::Rect {
+            left: pad,
+            right: pad,
+            top: LengthPercentage::length(8.0),
+            bottom: LengthPercentage::length(8.0),
+        },
+        gap: oxide_ui::kit::taffy::Size {
+            width: pad,
+            height: LengthPercentage::length(6.0),
+        },
+        ..Default::default()
+    })
+    .border(1.0, edge)
+    .rounded(8.0)
+    .clipping();
+    panel.background = fill.map(Into::into);
+    tree.add_child(parent, panel)
 }
 
 /// A line of the agent's own (stopped, failed…), red if an error.
 fn note(tree: &mut WidgetTree, doc: WidgetId, text: &str, error: bool) -> WidgetId {
     let color = if error {
-        Color::hex(0xdb5c5c)
+        oxide_ui::theme::ERROR
     } else {
         theme::TEXT_MUTED
     };
@@ -4972,7 +4984,7 @@ fn permission_card(
     item: usize,
     clicks: &Rc<RefCell<Vec<ChatClick>>>,
 ) -> WidgetId {
-    let c = card(tree, doc, Color::hex(0x3574f0));
+    let c = card(tree, doc, oxide_ui::theme::ACCENT);
     tree.add_child(
         c,
         Label::new(format!("Allow {title}?"))
@@ -5081,7 +5093,7 @@ impl Widget for DiffView {
         self.bounds = b;
         let s = cx.scale;
         cx.scene
-            .quad(oxide_render::Quad::fill(b, Color::hex(0x1e1f22)).rounded(6.0));
+            .quad(oxide_render::Quad::fill(b, oxide_ui::theme::CODE_BLOCK.get()).rounded(6.0));
         cx.scene.push_clip(b);
         let mono = oxide_render::TextStyle {
             family: theme::MONO_FONT.into(),
@@ -5094,7 +5106,7 @@ impl Widget for DiffView {
         let mut y = b.y + 4.0;
         let head = cx
             .text
-            .shape_line(&self.title, &[], theme::TEXT_MUTED, &ui, s);
+            .shape_line(&self.title, &[], theme::TEXT_MUTED.get(), &ui, s);
         cx.text.paint_line(
             cx.scene,
             &head,
@@ -5103,17 +5115,23 @@ impl Widget for DiffView {
         y += DIFF_LINE;
         for (k, text) in &self.lines {
             let (bg, fg) = if *k == '+' {
-                (Color::rgba(0.33, 0.57, 0.35, 0.22), Color::hex(0x8fc996))
+                (
+                    oxide_ui::theme::AGENT_DIFF_ADDED,
+                    oxide_ui::theme::AGENT_DIFF_ADDED_TEXT,
+                )
             } else {
-                (Color::rgba(0.74, 0.25, 0.24, 0.22), Color::hex(0xe08b88))
+                (
+                    oxide_ui::theme::AGENT_DIFF_REMOVED,
+                    oxide_ui::theme::AGENT_DIFF_REMOVED_TEXT,
+                )
             };
             cx.scene.quad(oxide_render::Quad::fill(
                 Rect::new(b.x, y, b.w, DIFF_LINE),
-                bg,
+                bg.get(),
             ));
             let line = cx
                 .text
-                .shape_line(&format!("{k} {text}"), &[], fg, &mono, s);
+                .shape_line(&format!("{k} {text}"), &[], fg.get(), &mono, s);
             cx.text.paint_line(
                 cx.scene,
                 &line,
@@ -5125,7 +5143,7 @@ impl Widget for DiffView {
             let l = cx.text.shape_line(
                 &format!("… {} more lines", self.more),
                 &[],
-                theme::TEXT_MUTED,
+                theme::TEXT_MUTED.get(),
                 &ui,
                 s,
             );

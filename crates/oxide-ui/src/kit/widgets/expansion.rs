@@ -49,6 +49,11 @@ impl ExpansionView {
 }
 
 impl Widget for ExpansionView {
+    /// Shaped in the old theme's colours (D-335).
+    fn theme_changed(&mut self) {
+        self.shaped = None;
+    }
+
     fn style(&self) -> Style {
         Style {
             size: taffy::Size {

@@ -563,6 +563,32 @@ impl WidgetTree {
         self.full_redraw = true;
     }
 
+    /// After `theme::set_current` (D-335): tell every widget, overlays and
+    /// secondary windows included, match the window's appearance (title bar,
+    /// traffic lights) to the theme, and repaint everything.
+    pub fn theme_changed(&mut self) {
+        for slot in &mut self.slots {
+            if let Some(w) = slot.node.as_mut().and_then(|n| n.widget.as_mut()) {
+                w.theme_changed();
+            }
+        }
+        let appearance = Some(if crate::theme::is_dark() {
+            winit::window::Theme::Dark
+        } else {
+            winit::window::Theme::Light
+        });
+        if let Some(w) = &self.window {
+            w.set_theme(appearance);
+        }
+        for win in &mut self.windows {
+            win.tree.theme_changed();
+            if let Some(w) = &win.native {
+                w.set_theme(appearance);
+            }
+        }
+        self.full_redraw = true;
+    }
+
     // ── Overlays ────────────────────────────────────────────────────────
 
     /// Show `widget` as a popup next to `anchor` (window px). It's laid out

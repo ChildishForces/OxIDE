@@ -11,7 +11,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use oxide_acp::PermissionOption;
-use oxide_render::{Color, Quad};
+use oxide_render::Quad;
 use oxide_ui::kit::taffy::{
     AlignItems, Dimension, FlexDirection, JustifyContent, LengthPercentage, LengthPercentageAuto,
     Style,
@@ -20,11 +20,11 @@ use oxide_ui::kit::widgets::{Button, DocPopup, Label, Panel, ScrollView, TextFie
 use oxide_ui::kit::{AccessCx, Action, DrawCx, EventCx, Widget, WidgetId, WidgetTree, actions};
 use serde_json::Value;
 
-const CARD_BG: Color = Color::hex(0x212326);
-const CARD_BORDER: Color = Color::hex(0x40434a);
-const DOC_BG: Color = Color::hex(0x1e1f22);
-const STRONG: Color = Color::hex(0xdfe1e5);
-const MUTED: Color = Color::hex(0x8c8f95);
+const CARD_BG: oxide_ui::theme::Token = oxide_ui::theme::CARD;
+const CARD_BORDER: oxide_ui::theme::Token = oxide_ui::theme::BORDER_STRONG;
+const DOC_BG: oxide_ui::theme::Token = oxide_ui::theme::CODE_BLOCK;
+const STRONG: oxide_ui::theme::Token = oxide_ui::theme::UI_TEXT;
+const MUTED: oxide_ui::theme::Token = oxide_ui::theme::UI_TEXT_MUTED;
 const PAD: f32 = 12.0;
 /// The plan's room before it scrolls.
 const PLAN_MAX_H: f32 = 360.0;
@@ -149,8 +149,11 @@ impl Widget for PlanFrame {
 
     fn draw(&mut self, cx: &mut DrawCx) {
         let b = cx.bounds();
-        cx.scene
-            .quad(Quad::fill(b, CARD_BG).rounded(4.0).border(1.0, CARD_BORDER));
+        cx.scene.quad(
+            Quad::fill(b, CARD_BG.get())
+                .rounded(4.0)
+                .border(1.0, CARD_BORDER.get()),
+        );
     }
 
     fn perform(&mut self, cx: &mut EventCx, action: &Action) -> bool {
@@ -310,7 +313,10 @@ impl PlanCard {
             actions_row,
             super::FlatButton::new(
                 None,
-                vec![("Request changes".into(), Color::hex(0x9fa2a8))],
+                vec![(
+                    "Request changes".into(),
+                    oxide_ui::theme::UI_TEXT_DIM.into(),
+                )],
                 move || {
                     let mut st = s.borrow_mut();
                     if st.changing {
@@ -395,7 +401,7 @@ impl PlanCard {
                         "Request changes"
                     }
                     .into(),
-                    Color::hex(0x9fa2a8),
+                    oxide_ui::theme::UI_TEXT_DIM.into(),
                 )]);
             }
             // Accepting while writing changes would drop them.

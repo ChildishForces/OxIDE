@@ -7,7 +7,6 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use oxide_render::Color;
 use oxide_ui::kit::view::{Component, State, View, ViewCx, ViewExt, label, text_field, toggle};
 use oxide_ui::kit::widgets::{Dialog, TextField};
 use oxide_ui::kit::{WidgetId, WidgetTree};
@@ -110,7 +109,7 @@ impl Component for Form {
         vstack![
             label(prompt).size(12.0).secondary(),
             text_field("", name).width(392.0),
-            err.map(|e| label(e).size(12.0).color(Color::hex(0xf57e84))),
+            err.map(|e| label(e).size(12.0).color(oxide_ui::theme::ERROR_TEXT)),
             (!hints.is_empty()).then(|| label(format!("Folders: {}", hints.join("  ")))
                 .size(12.0)
                 .secondary()),

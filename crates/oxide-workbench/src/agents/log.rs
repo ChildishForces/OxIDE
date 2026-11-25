@@ -687,11 +687,11 @@ pub(super) fn assets(entries: &[Entry], root: &Path) -> Vec<Asset> {
 // ── The widgets ──────────────────────────────────────────────────────
 
 /// Kind colours of a step's icon and texts (OpenIDEA's dark tokens).
-pub(super) const FG: Color = Color::hex(0xd1d3d9);
-pub(super) const MUTED: Color = Color::hex(0x8c8f95);
-pub(super) const SUBTLE: Color = Color::hex(0x73767c);
-const HOVER: Color = Color::hex(0x2e2f30);
-const RULE: Color = Color::hex(0x393b40);
+pub(super) const FG: oxide_ui::theme::Token = oxide_ui::theme::UI_TEXT_LABEL;
+pub(super) const MUTED: oxide_ui::theme::Token = oxide_ui::theme::UI_TEXT_MUTED;
+pub(super) const SUBTLE: oxide_ui::theme::Token = oxide_ui::theme::UI_TEXT_SUBTLE;
+const HOVER: oxide_ui::theme::Token = oxide_ui::theme::FILL_SUBTLE;
+const RULE: oxide_ui::theme::Token = oxide_ui::theme::FILL;
 const ROW_H: f32 = 24.0;
 
 /// A part of a line: its text, and whether it shimmers while the line is
@@ -739,7 +739,12 @@ impl FoldLine {
     }
 
     /// A part in `color` (12 px); `shimmers`: while the line is live.
-    pub fn part(mut self, text: &str, color: Color, shimmers: bool) -> Self {
+    pub fn part(
+        mut self,
+        text: &str,
+        color: impl Into<oxide_ui::theme::Paint>,
+        shimmers: bool,
+    ) -> Self {
         // One line: a command's title may be a whole script (a heredoc),
         // whose next lines were drawn under the row, cut off (D-281).
         let text = &first_line(text);
@@ -816,7 +821,7 @@ impl Widget for FoldLine {
         let s = cx.scale;
         if cx.is_hovered() && self.open.is_some() {
             cx.scene
-                .quad(oxide_render::Quad::fill(b, HOVER).rounded(4.0));
+                .quad(oxide_render::Quad::fill(b, HOVER.get()).rounded(4.0));
         }
         let mid = |h: f32| b.y + (b.h - h) / 2.0;
         let mut right = b.x + b.w - 4.0;
@@ -876,10 +881,8 @@ impl Widget for FoldLine {
             let (w, h) = text.size(cx.text, s);
             let tint = if *ok { ADDED } else { REMOVED };
             let pill = Rect::new(x, mid(h + 2.0), w + 8.0, h + 2.0);
-            cx.scene.quad(
-                oxide_render::Quad::fill(pill, Color::rgba(tint.r, tint.g, tint.b, 0.18))
-                    .rounded(3.0),
-            );
+            cx.scene
+                .quad(oxide_render::Quad::fill(pill, tint.with_alpha(0.18)).rounded(3.0));
             text.paint(cx, (x + 4.0, mid(h)), None);
         }
         cx.scene.pop_clip();
@@ -1636,7 +1639,7 @@ impl Log {
                             } else {
                                 format!("Show {n} earlier rows")
                             },
-                            MUTED,
+                            MUTED.into(),
                         )],
                         move || c.borrow_mut().push(ChatClick::ShowEarlier),
                     ),
@@ -1755,9 +1758,11 @@ impl Log {
                             let c = clicks.clone();
                             tree.add_child(
                                 row,
-                                FlatButton::new(None, vec![(title.into(), SUBTLE)], move || {
-                                    c.borrow_mut().push(ChatClick::Message(i, act))
-                                }),
+                                FlatButton::new(
+                                    None,
+                                    vec![(title.into(), SUBTLE.into())],
+                                    move || c.borrow_mut().push(ChatClick::Message(i, act)),
+                                ),
                             );
                         }
                     }
@@ -2022,7 +2027,7 @@ impl Widget for ThoughtTail {
         for (k, line) in self.lines.iter().enumerate() {
             // The newest line whole, older ones fainter.
             let alpha = 1.0 - (n - 1 - k) as f32 * 0.28;
-            let color = Color::rgba(MUTED.r, MUTED.g, MUTED.b, alpha.max(0.12));
+            let color = MUTED.with_alpha(alpha.max(0.12));
             let shaped = cx.text.shape_line(line, &[], color, &style, s);
             let y = b.y + k as f32 * TAIL_LINE_H + (TAIL_LINE_H - shaped.height / s) / 2.0;
             cx.text
@@ -2252,16 +2257,22 @@ fn tool_body(
                 let (pr, pu, sr, su) = (path.clone(), path.clone(), step.clone(), step);
                 tree.add_child(
                     row,
-                    FlatButton::new(None, vec![("Review".into(), theme::UI_TEXT)], move || {
-                        r.borrow_mut()
-                            .push(ChatClick::Review(pr.clone(), sr.clone()))
-                    }),
+                    FlatButton::new(
+                        None,
+                        vec![("Review".into(), theme::UI_TEXT.into())],
+                        move || {
+                            r.borrow_mut()
+                                .push(ChatClick::Review(pr.clone(), sr.clone()))
+                        },
+                    ),
                 );
                 tree.add_child(
                     row,
-                    FlatButton::new(None, vec![("Undo".into(), theme::UI_TEXT)], move || {
-                        u.borrow_mut().push(ChatClick::Undo(pu.clone(), su.clone()))
-                    }),
+                    FlatButton::new(
+                        None,
+                        vec![("Undo".into(), theme::UI_TEXT.into())],
+                        move || u.borrow_mut().push(ChatClick::Undo(pu.clone(), su.clone())),
+                    ),
                 );
             }
             ToolContent::Text(t) if !t.trim().is_empty() => {
@@ -2328,7 +2339,7 @@ fn compaction_line(
                 ..Default::default()
             }),
         );
-        tree.add_child(side, oxide_ui::kit::widgets::Hairline(theme::BORDER));
+        tree.add_child(side, oxide_ui::kit::widgets::Hairline(theme::BORDER.get()));
     };
     rule(tree);
     match status {
@@ -2345,7 +2356,7 @@ fn compaction_line(
                         Some(e) => format!("Compaction failed: {e}"),
                         None => "Compaction failed".to_string(),
                     },
-                    Color::hex(0xdb5c5c),
+                    oxide_ui::theme::ERROR,
                 ),
                 "cancelled" => ("Compaction stopped".to_string(), theme::TEXT_MUTED),
                 _ => ("Conversation was compacted".to_string(), theme::TEXT_MUTED),

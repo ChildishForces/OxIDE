@@ -6,7 +6,7 @@
 
 use std::time::{Duration, Instant};
 
-use oxide_render::{Color, Quad, Rect, ShapedLine, TextStyle};
+use oxide_render::{Quad, Rect, ShapedLine, TextStyle};
 
 use crate::kit::{AccessCx, Action, DrawCx, Event, EventCx, MeasureCx, Widget, actions};
 use crate::text_input::{InputResult, TextInput};
@@ -15,9 +15,9 @@ use crate::theme;
 const BLINK: Duration = Duration::from_millis(500);
 /// Text inset from the outline (logical px).
 const PAD: f32 = 2.0;
-const BG: Color = theme::BG;
-const OUTLINE: Color = Color::hex(0x3574f0);
-const SELECTION: Color = Color::hex(0x214283);
+const BG: crate::theme::Token = theme::BG;
+const OUTLINE: crate::theme::Token = theme::CHECKED;
+const SELECTION: crate::theme::Token = theme::INLINE_EDIT_SELECTION;
 
 /// Called once: `Some(text)` on Enter, `None` on Escape.
 pub type DoneCallback = Box<dyn FnMut(&mut EventCx, Option<&str>)>;
@@ -106,11 +106,16 @@ impl InlineEdit {
 }
 
 impl Widget for InlineEdit {
+    /// Shaped in the old theme's colours (D-335).
+    fn theme_changed(&mut self) {
+        self.shaped = None;
+    }
+
     fn measure(&mut self, cx: &mut MeasureCx, _width: Option<f32>) -> (f32, f32) {
         let (display, ..) = self.input.display();
         let line = cx
             .text
-            .shape_line(&display, &[], theme::TEXT, &self.style, cx.scale);
+            .shape_line(&display, &[], theme::TEXT.get(), &self.style, cx.scale);
         let w = (line.width / cx.scale + 2.0 * PAD + 2.0).max(self.min_w);
         (w.ceil(), self.height)
     }
@@ -118,12 +123,15 @@ impl Widget for InlineEdit {
     fn draw(&mut self, cx: &mut DrawCx) {
         let b = cx.bounds();
         let s = cx.scale;
-        cx.scene
-            .quad(Quad::fill(b, BG).rounded(2.0).border(1.0, OUTLINE));
+        cx.scene.quad(
+            Quad::fill(b, BG.get())
+                .rounded(2.0)
+                .border(1.0, OUTLINE.get()),
+        );
         let (display, preedit, caret) = self.input.display();
         let line = cx
             .text
-            .shape_line(&display, &[], theme::TEXT, &self.style, s);
+            .shape_line(&display, &[], theme::TEXT.get(), &self.style, s);
         let ox = b.x + PAD;
         let y = b.y + (b.h - line.height / s) / 2.0;
         if preedit.is_none()
@@ -133,7 +141,7 @@ impl Widget for InlineEdit {
             let x1 = ox + line.x_for_byte(r.end) / s;
             cx.scene.quad(Quad::fill(
                 Rect::new(x0, b.y + 2.0, x1 - x0, b.h - 4.0),
-                SELECTION,
+                SELECTION.get(),
             ));
         }
         cx.text.paint_line(cx.scene, &line, (ox, y));
@@ -142,7 +150,7 @@ impl Widget for InlineEdit {
             let x1 = ox + line.x_for_byte(r.end) / s;
             cx.scene.quad(Quad::fill(
                 Rect::new(x0, b.y + b.h - 3.0, x1 - x0, 1.0),
-                theme::TEXT,
+                theme::TEXT.get(),
             ));
         }
         let x = ox + line.x_for_byte(caret) / s;
@@ -151,7 +159,7 @@ impl Widget for InlineEdit {
         if cx.is_focused() && cx.is_window_focused() {
             let phase = self.blink_epoch.elapsed().as_millis() / BLINK.as_millis();
             if phase.is_multiple_of(2) {
-                cx.scene.quad(Quad::fill(caret_rect, theme::CARET));
+                cx.scene.quad(Quad::fill(caret_rect, theme::CARET.get()));
             }
             cx.set_needs_display_at(self.blink_epoch + BLINK * (phase as u32 + 1));
         }

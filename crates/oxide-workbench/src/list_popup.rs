@@ -67,7 +67,7 @@ impl ListPopup {
                 vec![(
                     muted,
                     SpanStyle {
-                        color: theme::TEXT_MUTED,
+                        color: theme::TEXT_MUTED.get(),
                         ..SpanStyle::default()
                     },
                 )]

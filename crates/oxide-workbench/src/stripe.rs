@@ -2,7 +2,7 @@
 //! highlighted while its tool window is shown. Clicking sends the tool
 //! window's toggle action along the responder chain.
 
-use oxide_render::{Color, Icon, Quad, Rect};
+use oxide_render::{Icon, Quad, Rect};
 use oxide_ui::kit::taffy::{Dimension, Style};
 use oxide_ui::kit::widgets::ui_style;
 use oxide_ui::kit::{AccessCx, Action, DrawCx, Event, EventCx, Widget};
@@ -138,14 +138,15 @@ impl Widget for StripeButton {
         };
         let m = theme::metrics();
         let bg = if self.selected {
-            Some(Color::hex(0x4e5254))
+            Some(oxide_ui::theme::STRIPE_SELECTED)
         } else if cx.is_hovered() {
-            Some(Color::hex(0x45494a))
+            Some(oxide_ui::theme::STRIPE_HOVER)
         } else {
             None
         };
         if let Some(bg) = bg {
             // The highlight dims with the icon (D-249).
+            let bg = bg.get();
             let bg = bg.with_alpha(bg.a * opacity);
             cx.scene.quad(Quad::fill(b, bg).rounded(m.stripe_radius));
         }
@@ -164,15 +165,16 @@ impl Widget for StripeButton {
                     weight: 600.0,
                     ..ui_style(9.0)
                 };
-                let l = cx
-                    .text
-                    .shape_line(text, &[], Color::hex(0xd1d3d9), &style, s);
+                let l =
+                    cx.text
+                        .shape_line(text, &[], oxide_ui::theme::UI_TEXT_LABEL.get(), &style, s);
                 let w = (l.width / s + 6.0).max(13.0);
                 // Over the icon: a layer draws its quads before its icons.
                 cx.scene.push_layer();
                 let r = oxide_render::Rect::new(x + 10.0, (y - 5.0).max(b.y), w, 13.0);
-                cx.scene
-                    .quad(Quad::fill(r, Color::hex(0x40434a).with_alpha(opacity)).rounded(6.5));
+                cx.scene.quad(
+                    Quad::fill(r, oxide_ui::theme::STRIPE_BADGE.with_alpha(opacity)).rounded(6.5),
+                );
                 cx.text.paint_line(
                     cx.scene,
                     &l,
@@ -189,6 +191,7 @@ impl Widget for StripeButton {
         } else {
             theme::TEXT_MUTED
         };
+        let color = color.get();
         let color = color.with_alpha(color.a * opacity);
         let line = cx
             .text

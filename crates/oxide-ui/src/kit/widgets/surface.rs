@@ -241,7 +241,7 @@ impl Widget for SurfaceView {
                 Rect::new(r.x - 1.0, r.y - 1.0, r.w + 2.0, r.h + 2.0),
                 Color::TRANSPARENT,
             )
-            .border(1.0, theme::BORDER)
+            .border(1.0, theme::BORDER.get())
             .rounded(4.0),
         );
         cx.scene

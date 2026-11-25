@@ -568,6 +568,14 @@ impl Settings {
 pub fn platform() -> Vec<SettingDef> {
     let defs = vec![
         // Appearance & Behavior.
+        SettingDef::choice_with(
+            "appearance.theme",
+            "Theme",
+            "Appearance & Behavior/Appearance",
+            crate::themes::names,
+            crate::themes::DEFAULT,
+        )
+        .help("Dark, Light, or a theme file of your own in the themes folder beside settings.toml."),
         SettingDef::bool(
             "appearance.breadcrumbs",
             "Show breadcrumbs in the status bar",

@@ -11,7 +11,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use oxide_render::{Color, Quad, Rect, ShapedLine};
+use oxide_render::{Quad, Rect, ShapedLine};
 use oxide_ui::kit::taffy::{Dimension, LengthPercentage, Style};
 use oxide_ui::kit::widgets::{Label, Popup, PopupItem, PopupList, TextField, ui_style};
 use oxide_ui::kit::{
@@ -118,7 +118,7 @@ impl Segments {
             .map(|s| {
                 (
                     scale,
-                    text.shape_line(&s.text, &[], theme::TEXT_MUTED, &style, scale),
+                    text.shape_line(&s.text, &[], theme::TEXT_MUTED.get(), &style, scale),
                 )
             })
             .collect();
@@ -133,6 +133,11 @@ impl Segments {
 }
 
 impl Widget for Segments {
+    /// Shaped in the old theme's colours (D-335).
+    fn theme_changed(&mut self) {
+        self.shaped.clear();
+    }
+
     fn style(&self) -> Style {
         Style {
             flex_shrink: 0.0,
@@ -173,7 +178,7 @@ impl Widget for Segments {
                             w,
                             crate::breadcrumbs::PILL,
                         ),
-                        Color::hex(0x393a3e),
+                        oxide_ui::theme::FILL_HOVER.get(),
                     )
                     .rounded(3.0),
                 );

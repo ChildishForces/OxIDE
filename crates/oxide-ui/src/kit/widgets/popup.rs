@@ -8,7 +8,7 @@ use taffy::{FlexDirection, LengthPercentage, Style};
 
 use crate::kit::widgets::basic::ui_style;
 use crate::kit::{AccessCx, Action, DrawCx, Event, EventCx, MeasureCx, Widget, actions};
-use crate::theme;
+use crate::theme::{self, Paint};
 
 /// How far a popup's shadow spreads (a popup window's more, D-199).
 const SHADOW: f32 = 20.0;
@@ -21,17 +21,14 @@ pub const POPUP_ROW: f32 = 22.0;
 /// themselves (one in a window of its own, ADR 0013).
 pub fn draw_popup(scene: &mut oxide_render::Scene, b: Rect) {
     scene.quad(
-        Quad::fill(
-            Rect::new(b.x, b.y + 3.0, b.w, b.h),
-            Color::rgba(0.0, 0.0, 0.0, 0.45),
-        )
-        .rounded(RADIUS)
-        .blur(14.0 * 0.7),
+        Quad::fill(Rect::new(b.x, b.y + 3.0, b.w, b.h), theme::SHADOW.get())
+            .rounded(RADIUS)
+            .blur(14.0 * 0.7),
     );
     scene.quad(
-        Quad::fill(b, theme::POPUP)
+        Quad::fill(b, theme::POPUP.get())
             .rounded(RADIUS)
-            .border(1.0, theme::BORDER),
+            .border(1.0, theme::BORDER.get()),
     );
 }
 
@@ -41,9 +38,9 @@ pub fn draw_popup(scene: &mut oxide_render::Scene, b: Rect) {
 /// Content goes 1 px in.
 pub fn draw_framed_popup(scene: &mut oxide_render::Scene, b: Rect) {
     scene.quad(
-        Quad::fill(b, theme::POPUP)
+        Quad::fill(b, theme::POPUP.get())
             .rounded(FRAMED_RADIUS)
-            .border(1.0, Color::hex(0x4e5157)),
+            .border(1.0, theme::POPUP_BORDER.get()),
     );
 }
 
@@ -183,7 +180,7 @@ pub struct PopupList {
     /// At most this wide (else 640).
     max_width: f32,
     /// The label's and the muted text's colours.
-    colors: (Color, Color),
+    colors: (Paint, Paint),
     /// Per row, its hint (italic) and its label detail as cut to fit: the
     /// room it was cut for and the line.
     hints: Vec<Option<ShapedLine>>,
@@ -207,7 +204,7 @@ impl PopupList {
             shaped_scale: 0.0,
             ui_font: false,
             max_width: 640.0,
-            colors: (theme::TEXT, theme::TEXT_MUTED),
+            colors: (theme::TEXT.into(), theme::TEXT_MUTED.into()),
             hints: Vec::new(),
             elided: Vec::new(),
             elided_hints: Vec::new(),
@@ -221,8 +218,8 @@ impl PopupList {
     }
 
     /// The labels' colour and the muted text's (details, hints).
-    pub fn colors(mut self, label: Color, muted: Color) -> Self {
-        self.colors = (label, muted);
+    pub fn colors(mut self, label: impl Into<Paint>, muted: impl Into<Paint>) -> Self {
+        self.colors = (label.into(), muted.into());
         self
     }
 
@@ -335,7 +332,7 @@ impl PopupList {
             return;
         }
         let style = ui_style(theme::UI_FONT_SIZE);
-        let (label_color, muted) = self.colors;
+        let (label_color, muted) = (self.colors.0.get(), self.colors.1.get());
         let mono = self.label_style();
         self.shaped = self
             .items
@@ -344,11 +341,14 @@ impl PopupList {
                 let hl: Vec<(Range<usize>, Color)> = if !it.matches.is_empty() {
                     it.matches
                         .iter()
-                        .map(|r| (r.clone(), theme::KEYWORD))
+                        .map(|r| (r.clone(), theme::syntax_fg("keyword")))
                         .collect()
                 } else if self.highlight > 0 {
-                    std::iter::once((0..self.highlight.min(it.label.len()), theme::KEYWORD))
-                        .collect()
+                    std::iter::once((
+                        0..self.highlight.min(it.label.len()),
+                        theme::syntax_fg("keyword"),
+                    ))
+                    .collect()
                 } else {
                     Vec::new()
                 };
@@ -359,7 +359,7 @@ impl PopupList {
                         .then(|| text.shape_line(&it.label_detail, &[], muted, &mono, scale)),
                     it.badge.map(|(c, _)| {
                         let small = ui_style(10.0);
-                        text.shape_line(&c.to_string(), &[], theme::BG, &small, scale)
+                        text.shape_line(&c.to_string(), &[], theme::BG.get(), &small, scale)
                     }),
                 )
             })
@@ -406,6 +406,13 @@ impl PopupList {
 }
 
 impl Widget for PopupList {
+    /// Shaped in the old theme's colours (D-335).
+    fn theme_changed(&mut self) {
+        self.hints.iter_mut().for_each(|s| *s = None);
+        self.elided.iter_mut().for_each(|s| *s = None);
+        self.elided_hints.iter_mut().for_each(|s| *s = None);
+    }
+
     fn measure(&mut self, cx: &mut MeasureCx, _width: Option<f32>) -> (f32, f32) {
         self.shape(cx.text, cx.scale);
         (
@@ -421,7 +428,8 @@ impl Widget for PopupList {
         for row in self.first..(self.first + self.max_rows).min(self.items.len()) {
             let r = self.row_rect(b, row);
             if row == self.selected {
-                cx.scene.quad(Quad::fill(r, theme::SELECTION).rounded(4.0));
+                cx.scene
+                    .quad(Quad::fill(r, theme::SELECTION.get()).rounded(4.0));
             }
             let (label, detail, label_detail, letter) = &self.shaped[row];
             let y = r.y + (POPUP_ROW - label.height / s) / 2.0;
@@ -477,7 +485,7 @@ impl Widget for PopupList {
                             cx.text,
                             &self.items[row].hint,
                             fit,
-                            self.colors.1,
+                            self.colors.1.get(),
                             true,
                             &self.label_style(),
                             s,
@@ -501,7 +509,7 @@ impl Widget for PopupList {
                             cx.text,
                             &self.items[row].label_detail,
                             fit,
-                            self.colors.1,
+                            self.colors.1.get(),
                             false,
                             &self.label_style(),
                             s,
@@ -604,13 +612,16 @@ mod tests {
         let mut text = oxide_render::TextSystem::new();
         let style = ui_style(theme::UI_FONT_SIZE);
         let s = "Review the changed code for reuse, simplification and efficiency";
-        let whole = text.shape_line(s, &[], theme::TEXT, &style, 2.0).width / 2.0;
+        let whole = text
+            .shape_line(s, &[], theme::TEXT.get(), &style, 2.0)
+            .width
+            / 2.0;
         for width in [40.0, 120.0, whole - 1.0] {
-            let cut = elide(&mut text, s, width, theme::TEXT, true, &style, 2.0);
+            let cut = elide(&mut text, s, width, theme::TEXT.get(), true, &style, 2.0);
             assert!(cut.width / 2.0 <= width, "{width}");
             assert!(cut.width / 2.0 > width - 20.0, "most of it: {width}");
         }
-        let none = elide(&mut text, s, 1.0, theme::TEXT, false, &style, 2.0);
+        let none = elide(&mut text, s, 1.0, theme::TEXT.get(), false, &style, 2.0);
         assert!(none.width > 0.0, "just the …");
     }
 }

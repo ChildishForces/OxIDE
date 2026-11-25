@@ -264,9 +264,9 @@ fn build_ui(all: Rc<Vec<String>>) -> (WidgetTree, Ids) {
             padding: pad(20.0),
             ..Default::default()
         })
-        .backdrop_blur(16.0, theme::BG.with_alpha(0.6))
+        .backdrop_blur(16.0, theme::Paint::Faded(theme::BG, 0.6))
         // A slight gradient over it: the panel colour at 0.25 to nothing.
-        .backdrop_overlay(theme::BG.with_alpha(0.25))
+        .backdrop_overlay(theme::Paint::Faded(theme::BG, 0.25))
         .labeled("Settings header"),
     );
     tree.add_child(header, Label::new("Settings").size(15.0));
@@ -487,7 +487,7 @@ fn main() {
         HostOptions {
             title: "OxIDE kit demo".into(),
             size: (1200.0, 760.0),
-            background: theme::BG,
+            background: theme::BG.into(),
             snapshot,
             transparent_titlebar: false,
         },
@@ -567,7 +567,7 @@ fn verify_partial(tree: &mut WidgetTree, ids: &Ids) -> bool {
         &inc_view,
         Some(&incremental),
         px,
-        Some(theme::BG),
+        Some(theme::BG.get()),
         None,
     );
 
@@ -738,7 +738,7 @@ fn verify_partial(tree: &mut WidgetTree, ids: &Ids) -> bool {
                 title,
                 detail: detail.into(),
                 hint: hint.into(),
-                badge: Some((badge, theme::TYPE)),
+                badge: Some((badge, theme::syntax_fg("type"))),
                 enabled: true,
                 action: None,
             };
@@ -963,7 +963,7 @@ fn verify_partial(tree: &mut WidgetTree, ids: &Ids) -> bool {
                 let card = t.add_child(
                     id,
                     Panel::new(Style::default())
-                        .background(oxide_render::Color::hex(0x3574f0))
+                        .background(theme::CHECKED)
                         .rounded(6.0),
                 );
                 t.add_child(card, Label::new("Fading in, as one image"));
@@ -1116,7 +1116,7 @@ fn verify_partial(tree: &mut WidgetTree, ids: &Ids) -> bool {
             &inc_view,
             Some(&incremental),
             px,
-            damage.is_none().then_some(theme::BG),
+            damage.is_none().then_some(theme::BG.get()),
             scissors.as_deref(),
         );
         tree.invalidate_all();
@@ -1129,7 +1129,7 @@ fn verify_partial(tree: &mut WidgetTree, ids: &Ids) -> bool {
             &ref_view,
             Some(&reference),
             px,
-            Some(theme::BG),
+            Some(theme::BG.get()),
             None,
         );
 

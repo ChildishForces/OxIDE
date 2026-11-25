@@ -9,20 +9,19 @@
 
 use std::rc::Rc;
 
-use oxide_render::Color;
 use taffy::{AlignItems, Dimension, FlexDirection, LengthPercentage, Style};
 
 use super::{AnyView, BuildCx, State, View, ViewSeq};
 use crate::kit::widgets::{Button, Label, Panel, PopUpButton, TextField, Toggle};
 use crate::kit::{Action, Widget, WidgetId};
-use crate::theme;
+use crate::theme::{self, Paint};
 
 // ── label ───────────────────────────────────────────────────────────────
 
 #[derive(Clone, PartialEq)]
 pub struct LabelView {
     text: String,
-    color: Color,
+    color: Paint,
     size: f32,
     width: Option<f32>,
     bold: bool,
@@ -33,7 +32,7 @@ pub struct LabelView {
 pub fn label(text: impl Into<String>) -> LabelView {
     LabelView {
         text: text.into(),
-        color: theme::TEXT,
+        color: theme::TEXT.into(),
         size: theme::UI_FONT_SIZE,
         width: None,
         bold: false,
@@ -42,8 +41,8 @@ pub fn label(text: impl Into<String>) -> LabelView {
 }
 
 impl LabelView {
-    pub fn color(mut self, c: Color) -> Self {
-        self.color = c;
+    pub fn color(mut self, c: impl Into<Paint>) -> Self {
+        self.color = c.into();
         self
     }
 
@@ -598,7 +597,7 @@ pub struct Frame {
     width: Option<f32>,
     height: Option<f32>,
     grow: bool,
-    background: Option<Color>,
+    background: Option<Paint>,
     radius: f32,
 }
 
@@ -671,11 +670,11 @@ pub trait ViewExt: View + Sized {
         }
     }
 
-    fn background(self, c: Color) -> Modified<Self> {
+    fn background(self, c: impl Into<Paint>) -> Modified<Self> {
         Modified {
             inner: self,
             frame: Frame {
-                background: Some(c),
+                background: Some(c.into()),
                 ..Default::default()
             },
         }
@@ -706,8 +705,8 @@ impl<V> Modified<V> {
         self
     }
 
-    pub fn background(mut self, c: Color) -> Self {
-        self.frame.background = Some(c);
+    pub fn background(mut self, c: impl Into<Paint>) -> Self {
+        self.frame.background = Some(c.into());
         self
     }
 

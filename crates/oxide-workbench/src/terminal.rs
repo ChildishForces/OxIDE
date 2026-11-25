@@ -9,7 +9,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use oxide_render::{Color, Quad, Rect};
+use oxide_render::{Quad, Rect};
 use oxide_terminal::{Session, TerminalView};
 use oxide_ui::Waker;
 use oxide_ui::kit::taffy::{Dimension, FlexDirection, LengthPercentageAuto, Style};
@@ -52,11 +52,11 @@ impl Widget for PlusButton {
         if cx.is_hovered() {
             let r = Rect::new(b.x + 2.0, b.y + 2.0, b.w - 4.0, b.h - 4.0);
             cx.scene
-                .quad(Quad::fill(r, Color::hex(0x393b40)).rounded(5.0));
+                .quad(Quad::fill(r, oxide_ui::theme::FILL.get()).rounded(5.0));
         }
         let line = cx
             .text
-            .shape_line("+", &[], theme::UI_TEXT_SECONDARY, &ui_style(16.0), s);
+            .shape_line("+", &[], theme::UI_TEXT_SECONDARY.get(), &ui_style(16.0), s);
         let x = b.x + (b.w - line.width / s) / 2.0;
         let y = b.y + (b.h - line.height / s) / 2.0;
         cx.text
