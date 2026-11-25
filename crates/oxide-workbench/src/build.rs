@@ -96,6 +96,8 @@ pub struct Build {
     tab: Rc<Cell<Option<usize>>>,
     /// Tabs closed in the title (their indexes; D-255).
     closed: Rc<RefCell<Vec<usize>>>,
+    /// Tabs dragged to a new place: from, to (D-344).
+    moved: Rc<RefCell<Vec<(usize, usize)>>>,
     runs: Vec<ViewRun>,
     selected: usize,
     /// The tabs as last shown (views, selected), to set them only when
@@ -140,6 +142,7 @@ impl Build {
     pub fn tool_window(&self) -> ToolWindow {
         let (ids, bar_ids, tab) = (self.ids.clone(), self.ids.clone(), self.tab.clone());
         let closed = self.closed.clone();
+        let moved = self.moved.clone();
         ToolWindow {
             controls: crate::Controls::default(),
             id: "build".into(),
@@ -150,13 +153,14 @@ impl Build {
             keys: None,
             open: false,
             title_accessory: Some(Box::new(move |tree: &mut WidgetTree, _| {
-                let (t, c) = (tab.clone(), closed.clone());
+                let (t, c, m) = (tab.clone(), closed.clone(), moved.clone());
                 let bar = tree.add(
                     TabBar::new()
                         .inline()
                         .small()
                         .on_select(move |_, i| t.set(Some(i)))
-                        .on_close(move |_, i| c.borrow_mut().push(i)),
+                        .on_close(move |_, i| c.borrow_mut().push(i))
+                        .on_reorder(move |_, a, b| m.borrow_mut().push((a, b))),
                 );
                 let mut i = bar_ids.get();
                 i.bar = Some(bar);
@@ -309,6 +313,12 @@ impl Build {
             && t < self.runs.len()
         {
             self.selected = t;
+        }
+        // Tabs dragged to a new place (D-344).
+        let moved: Vec<(usize, usize)> = self.moved.borrow_mut().drain(..).collect();
+        for (from, to) in moved {
+            self.selected = crate::editors::move_tab(&mut self.runs, Some(self.selected), from, to)
+                .unwrap_or(0);
         }
         // Closed tabs (D-255): their runs and views go.
         let mut closed: Vec<usize> = self.closed.borrow_mut().drain(..).collect();

@@ -3998,6 +3998,24 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - multi-touch;
   - the app is reinstalled on every build (about 0.5 s).
 
+### D-344 · Editor splits: kept last tab, close all, dragging tabs, no idle scrollbar (user)
+- **What (Chris's four requests):**
+  - **Closing the last tab in a split:** the tab and its view stay until the group has slid out, not removed first. The closed view is kept (`EditorArea::leaving`); a group that goes takes it along, a group that stays drops it the next frame.
+  - **Close all:** with more than one split, each split's tab bar has a close-all button at its far right (`TabBar::on_close_all`/`set_close_all`, tooltip "Close All Tabs in This Split").
+  - **Dragging tabs:** every tab bar with a changing list reorders by dragging (Run, Terminal, Build, Find Usages, editors). Editor tabs also move into other splits, over their tab bars or anywhere on their islands. While a tab hovers over a place, the tabs there move aside and a shell-coloured slot as wide as the tab shows where it will land. Both move with an exponential approach, about 120 ms, on timed redraws (idle stays idle). A file dropped on a split that already shows it selects that tab.
+  - **No scrollbar while the text fits:** an editor whose text is shorter than its split shows no thumb (and the track takes no click), unless it's scrolled.
+- **Choices I made:**
+  - The slot is a plain shell-coloured pill, without the words "drop here"; a tab-sized slot has little room for text.
+  - The carried tab stays in its bar at 40 % while the slot is elsewhere, rather than following the mouse: a widget can't draw outside its bounds, and a floating ghost would need an overlay.
+  - The Debug window's two fixed tabs (Debugger, Console) don't reorder: they're views, not a list.
+  - Snapshot input gained `press:x,y` and `release:x,y` (`move:` between them drags).
+- **Verified:**
+  - Unit tests: the bar's drag (no drag under 4 px, room made, the slot's place and width, off the bar no slot, the reorder on drop, a plain click unchanged); the close-all button; editor tabs reordered in a group, moved to another (the slot there and not in the source), onto a group already showing the file, onto another group's island, the emptied group gone; the last tab kept while its group slides and gone after, the only group's hint at once; the thumb hidden while the text fits.
+  - Snapshots: both splits' close-all buttons and tooltip; a split mid-slide after Close All, still showing its tab and text; a tab carried over the other split (slot there, the tab dimmed at home) and within its own bar (slot at the front, the other tab moved aside); no thumb in short files.
+  - `kit-spike`, `ui-spike` and `editor-spike --verify-partial`: 0 differing pixels in every step run. `editor-spike` still stops at D-333's older "`*/` recolours" check.
+  - fmt, clippy, all tests.
+- **Not done:** dragging doesn't scroll a bar whose tabs overflow; tabs can't be dragged out to make a new split or between tool windows; Escape doesn't cancel a drag (release away from any bar does).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

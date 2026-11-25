@@ -333,6 +333,38 @@ pub enum TabRequest {
     Close(usize),
     /// A right-click: the tab's context menu, there (window px; D-230).
     Menu(usize, (f32, f32)),
+    /// The split's close-all button (D-344).
+    CloseAll,
+    /// A tab dragged within its bar: from, to (D-344).
+    Reorder(usize, usize),
+    /// An editor tab dragged (it may go to another group, D-344).
+    Drag(oxide_ui::kit::widgets::TabDrag),
+}
+
+/// Move item `from` to `to` in a tab model, and the selection with the tab
+/// it was on (D-344).
+pub fn move_tab<T>(
+    items: &mut Vec<T>,
+    selected: Option<usize>,
+    from: usize,
+    to: usize,
+) -> Option<usize> {
+    if from >= items.len() || to >= items.len() || from == to {
+        return selected;
+    }
+    let item = items.remove(from);
+    items.insert(to, item);
+    selected.map(|s| {
+        if s == from {
+            to
+        } else if from < s && s <= to {
+            s - 1
+        } else if to <= s && s < from {
+            s + 1
+        } else {
+            s
+        }
+    })
 }
 
 /// What an editor tab's context menu does (D-230, D-231), to a tab's file.
@@ -377,7 +409,12 @@ pub struct EditorArea {
     pub tab_bar: WidgetId,
     deck: WidgetId,
     /// Shown when no document is open.
-    empty: WidgetId,
+    pub(crate) empty: WidgetId,
+    /// The last tab's view, closed but still shown (with its tab) until
+    /// the next frame: if its group goes, it slides out with it, then
+    /// goes with the group; a group that stays shows its hint instead
+    /// (`finish_leaving`, each frame; D-344).
+    pub(crate) leaving: Option<WidgetId>,
     pub docs: Vec<Document>,
     pub selected: Option<usize>,
     pub requests: Rc<RefCell<Vec<TabRequest>>>,
@@ -654,13 +691,21 @@ impl EditorArea {
             .background(theme::BG)
             .island(theme::metrics().island_radius, theme::SHELL),
         );
-        let (sel, close, menu) = (requests.clone(), requests.clone(), requests.clone());
+        let (sel, close, menu, all, drag) = (
+            requests.clone(),
+            requests.clone(),
+            requests.clone(),
+            requests.clone(),
+            requests.clone(),
+        );
         let tab_bar = tree.add_child(
             container,
             TabBar::new()
                 .on_select(move |_, i| sel.borrow_mut().push(TabRequest::Select(i)))
                 .on_close(move |_, i| close.borrow_mut().push(TabRequest::Close(i)))
-                .on_menu(move |_, i, pos| menu.borrow_mut().push(TabRequest::Menu(i, pos))),
+                .on_menu(move |_, i, pos| menu.borrow_mut().push(TabRequest::Menu(i, pos)))
+                .on_close_all(move |_| all.borrow_mut().push(TabRequest::CloseAll))
+                .on_drag(move |_, d| drag.borrow_mut().push(TabRequest::Drag(d))),
         );
         tree.set_hidden(tab_bar, true);
         let deck = tree.add_child(container, Panel::new(fill_column()));
@@ -683,6 +728,7 @@ impl EditorArea {
             tab_bar,
             deck,
             empty,
+            leaving: None,
             docs: Vec::new(),
             selected: None,
             requests,
@@ -727,6 +773,7 @@ impl EditorArea {
     /// Add `view` (e.g. another view of a document open in another group)
     /// as a tab and select it. Returns its index.
     pub fn add_view(&mut self, tree: &mut WidgetTree, path: &Path, view: EditorView) -> usize {
+        self.finish_leaving(tree);
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
         let live = self.live.iter().find(|c| c.handles(path)).cloned();
         // A file with live previews opens with them showing (Xcode's
@@ -776,6 +823,7 @@ impl EditorArea {
     /// Add `widget` (built elsewhere, e.g. a diff) as a tab titled by
     /// `path`'s file name, and select it. Returns its index.
     pub fn add_widget(&mut self, tree: &mut WidgetTree, path: &Path, widget: WidgetId) -> usize {
+        self.finish_leaving(tree);
         let n = tree.children(self.deck).len();
         tree.insert_at(self.deck, n, widget);
         self.docs.push(Document {
@@ -818,18 +866,74 @@ impl EditorArea {
 
     /// Put a tab taken from another group (`take`) here, and select it.
     pub fn put(&mut self, tree: &mut WidgetTree, doc: Document) -> usize {
+        let end = self.docs.len();
+        self.put_at(tree, doc, end)
+    }
+
+    /// Put a tab taken from another group at `at` among the tabs (a tab
+    /// dropped there, D-344), and select it.
+    pub fn put_at(&mut self, tree: &mut WidgetTree, doc: Document, at: usize) -> usize {
+        self.finish_leaving(tree);
         let n = tree.children(self.deck).len();
         tree.insert_at(self.deck, n, doc.host.unwrap_or(doc.editor));
-        self.docs.push(doc);
-        let i = self.docs.len() - 1;
+        let i = at.min(self.docs.len());
+        self.docs.insert(i, doc);
+        self.selected = self.selected.map(|s| if s >= i { s + 1 } else { s });
         self.refresh_tabs(tree);
         self.select(tree, i);
         i
     }
 
+    /// Move tab `from` to `to` (dragged within the bar, D-344).
+    pub fn move_doc(&mut self, tree: &mut WidgetTree, from: usize, to: usize) {
+        if from >= self.docs.len() || to >= self.docs.len() || from == to {
+            return;
+        }
+        let selected = move_tab(&mut self.docs, Some(from), from, to);
+        self.refresh_tabs(tree);
+        self.selected = None;
+        if let Some(s) = selected {
+            self.select(tree, s);
+        }
+    }
+
+    /// Where a tab dropped would go (D-344), as the bar shows it.
+    pub fn set_drop_slot(&self, tree: &mut WidgetTree, slot: Option<(usize, f32)>) {
+        if let Some(b) = tree.get_mut_quiet::<TabBar>(self.tab_bar) {
+            let r = b.set_drop_slot(slot);
+            tree.invalidate(r);
+        }
+    }
+
+    /// The close-all button at the tab bar's right: shown while there are
+    /// several groups (D-344).
+    pub fn show_close_all(&self, tree: &mut WidgetTree, shown: bool) {
+        if let Some(b) = tree.get_mut_quiet::<TabBar>(self.tab_bar)
+            && b.shows_close_all() != shown
+        {
+            let r = b.set_close_all(shown);
+            tree.invalidate(r);
+        }
+    }
+
     /// Hide the empty group's hint (the group sliding out, D-340).
     pub fn hide_placeholder(&self, tree: &mut WidgetTree) {
         tree.set_hidden(self.empty, true);
+    }
+
+    /// The last tab closed and the group stays: its view and tab go, the
+    /// hint shows (D-344). A group that went keeps them while it slides.
+    pub fn finish_leaving(&mut self, tree: &mut WidgetTree) {
+        let Some(w) = self.leaving.take() else {
+            return;
+        };
+        tree.remove(w);
+        self.selected = None;
+        self.refresh_tabs(tree);
+        if self.docs.is_empty() {
+            tree.set_hidden(self.empty, false);
+        }
+        tree.set_needs_layout();
     }
 
     /// Each frame: previews follow their view menus and their texts
@@ -971,12 +1075,17 @@ impl EditorArea {
         {
             e.save();
         }
-        tree.remove(doc.host.unwrap_or(doc.editor));
-        self.refresh_tabs(tree);
+        let shown = doc.host.unwrap_or(doc.editor);
         if self.docs.is_empty() {
+            // Kept, with its tab, until the next frame (D-344).
+            self.finish_leaving(tree);
+            self.leaving = Some(shown);
             self.selected = None;
-            tree.set_hidden(self.empty, false);
-        } else {
+            return;
+        }
+        tree.remove(shown);
+        self.refresh_tabs(tree);
+        {
             let next = match self.selected {
                 Some(s) if s > i => s - 1,
                 Some(s) if s == i => i.min(self.docs.len() - 1),
@@ -1346,8 +1455,7 @@ mod tests {
         let i = area.add_view(&mut tree, Path::new("/p/a.pv"), editor);
         let wake: crate::live_preview::Wake = std::sync::Arc::new(|| {});
         area.sync_previews(&mut tree, Some(&wake));
-        let PreviewContent::Live(live) = &mut area.docs[i].preview.as_mut().unwrap().content
-        else {
+        let PreviewContent::Live(live) = &mut area.docs[i].preview.as_mut().unwrap().content else {
             panic!("a live preview");
         };
         assert!(!tree.is_hidden(live.device_picker), "two devices: a picker");

@@ -99,6 +99,8 @@ impl Tabs {
 enum TabRequest {
     Select(usize),
     Close(usize),
+    /// Dragged to a new place: from, to (D-344).
+    Reorder(usize, usize),
 }
 
 /// The toolbar's buttons, top to bottom.
@@ -207,14 +209,17 @@ impl Usages {
                     },
                     ..Default::default()
                 }));
-                let (sel, close) = (requests.clone(), requests.clone());
+                let (sel, close, moved) = (requests.clone(), requests.clone(), requests.clone());
                 let bar = tree.add_child(
                     row,
                     TabBar::new()
                         .inline()
                         .small()
                         .on_select(move |_, i| sel.borrow_mut().push(TabRequest::Select(i)))
-                        .on_close(move |_, i| close.borrow_mut().push(TabRequest::Close(i))),
+                        .on_close(move |_, i| close.borrow_mut().push(TabRequest::Close(i)))
+                        .on_reorder(move |_, a, b| {
+                            moved.borrow_mut().push(TabRequest::Reorder(a, b))
+                        }),
                 );
                 bar_cell.set(Some(bar));
                 row
@@ -494,6 +499,12 @@ impl Usages {
                             if t.current > i || t.current >= t.tabs.len() {
                                 t.current = t.current.saturating_sub(1);
                             }
+                        }
+                        TabRequest::Reorder(from, to) => {
+                            let current = Some(t.current);
+                            let t = &mut *t;
+                            t.current = crate::editors::move_tab(&mut t.tabs, current, from, to)
+                                .unwrap_or(0);
                         }
                         _ => {}
                     }

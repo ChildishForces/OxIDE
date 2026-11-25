@@ -390,13 +390,16 @@ impl Run {
             keys: Some("cmd+4".into()),
             open: false,
             title_accessory: Some(Box::new(move |tree: &mut WidgetTree, _| {
-                let (sel, close) = (requests.clone(), requests.clone());
+                let (sel, close, moved) = (requests.clone(), requests.clone(), requests.clone());
                 let bar = tree.add(
                     TabBar::new()
                         .inline()
                         .small()
                         .on_select(move |_, i| sel.borrow_mut().push(TabRequest::Select(i)))
-                        .on_close(move |_, i| close.borrow_mut().push(TabRequest::Close(i))),
+                        .on_close(move |_, i| close.borrow_mut().push(TabRequest::Close(i)))
+                        .on_reorder(move |_, a, b| {
+                            moved.borrow_mut().push(TabRequest::Reorder(a, b))
+                        }),
                 );
                 bar_cell.set(Some(bar));
                 bar
@@ -724,7 +727,15 @@ impl Run {
                     }
                     self.refresh(tree, bar);
                 }
-                TabRequest::Close(_) | TabRequest::Menu(..) => {}
+                TabRequest::Reorder(from, to) => {
+                    self.selected =
+                        crate::editors::move_tab(&mut self.tabs, self.selected, from, to);
+                    self.refresh(tree, bar);
+                }
+                TabRequest::Close(_)
+                | TabRequest::Menu(..)
+                | TabRequest::CloseAll
+                | TabRequest::Drag(_) => {}
             }
         }
         // Typing, output, processes that ended, link clicks, test trees.

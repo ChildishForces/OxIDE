@@ -44,6 +44,18 @@ const SELECTED_BORDER: crate::theme::Token = theme::TAB_SELECTED_BORDER;
 const FOCUSED: crate::theme::Token = theme::TAB_FOCUSED;
 const FOCUSED_BORDER: crate::theme::Token = theme::TAB_FOCUSED_BORDER;
 const HOVER: crate::theme::Token = theme::TAB_HOVER;
+/// The close-all button at the bar's right (D-344): its square, its
+/// margin from the right edge, and the room tabs leave it.
+const ACCESSORY: f32 = 24.0;
+const ACCESSORY_MARGIN: f32 = 6.0;
+/// Dragging a tab (D-344): how far the mouse moves before a press becomes
+/// a drag, how far above or below the bar it still counts as over it, and
+/// how quickly tabs and the drop target move (an exponential approach:
+/// most of the way in about 120 ms), a frame apart.
+const DRAG_START: f32 = 4.0;
+const DRAG_SLACK: f32 = 24.0;
+const EASE: f32 = 0.040;
+const ANIM_FRAME: std::time::Duration = std::time::Duration::from_millis(8);
 /// The spinner: dots, and how long each step shows.
 const DOTS: usize = 8;
 const STEP: std::time::Duration = std::time::Duration::from_millis(100);
@@ -68,6 +80,23 @@ pub type TabCallback = Box<dyn FnMut(&mut EventCx, usize)>;
 /// Called with the tab index and where it was right-clicked (window px).
 pub type TabMenuCallback = Box<dyn FnMut(&mut EventCx, usize, (f32, f32))>;
 
+/// Called when the close-all button is clicked.
+pub type CloseAllCallback = Box<dyn FnMut(&mut EventCx)>;
+
+/// A tab being dragged (D-344), for an owner that moves tabs beyond the
+/// bar (`on_drag`): where the mouse is, in window px.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TabDrag {
+    /// Tab `from` is dragged, the mouse now at `pos`.
+    Move { from: usize, pos: (f32, f32) },
+    /// Released at `pos`.
+    Drop { from: usize, pos: (f32, f32) },
+}
+
+pub type TabDragCallback = Box<dyn FnMut(&mut EventCx, TabDrag)>;
+/// A tab moved within the bar: from, to (its new index).
+pub type TabReorderCallback = Box<dyn FnMut(&mut EventCx, usize, usize)>;
+
 pub struct TabBar {
     tabs: Vec<TabItem>,
     selected: Option<usize>,
@@ -84,6 +113,30 @@ pub struct TabBar {
     on_close: Option<TabCallback>,
     /// A right-click on a tab: its context menu (D-230).
     on_menu: Option<TabMenuCallback>,
+    /// A close-all button at the right (D-344: an editor split's, when
+    /// there are several), whether it shows, and whether it's hovered.
+    on_close_all: Option<CloseAllCallback>,
+    close_all: bool,
+    hover_close_all: bool,
+    /// Dragging tabs (D-344): moved within the bar by the bar itself
+    /// (`on_reorder`), or reported to an owner that may move them further
+    /// (`on_drag`, which then places the drop target with `set_drop_slot`).
+    on_reorder: Option<TabReorderCallback>,
+    on_drag: Option<TabDragCallback>,
+    /// A press on a tab that may become a drag, and where.
+    press: Option<(usize, (f32, f32))>,
+    /// The tab being dragged from this bar.
+    dragging: Option<usize>,
+    /// Where a drop would put a tab here (its index among the tabs, the
+    /// dragged one left out if it's this bar's), and the dragged tab's
+    /// width: tabs from there on make room and a target shows.
+    drop_slot: Option<(usize, f32)>,
+    /// What's drawn, moving towards the layout (and the drop slot): each
+    /// tab's x (from the bar's left, before scrolling), the target's x and
+    /// width, and when they last moved.
+    shown_x: Vec<f32>,
+    shown_gap: (f32, f32),
+    tick: Option<std::time::Instant>,
     /// In a row with other things (a tool window's title, D-130): as tall
     /// as its parent, sharing its width, no background or border.
     inline: bool,
@@ -115,6 +168,17 @@ impl TabBar {
             on_select: None,
             on_close: None,
             on_menu: None,
+            on_close_all: None,
+            close_all: false,
+            hover_close_all: false,
+            on_reorder: None,
+            on_drag: None,
+            press: None,
+            dragging: None,
+            drop_slot: None,
+            shown_x: Vec::new(),
+            shown_gap: (0.0, 0.0),
+            tick: None,
             inline: false,
             focused: false,
             small: false,
@@ -139,6 +203,212 @@ impl TabBar {
     pub fn on_menu(mut self, f: impl FnMut(&mut EventCx, usize, (f32, f32)) + 'static) -> Self {
         self.on_menu = Some(Box::new(f));
         self
+    }
+
+    /// Called by the close-all button (shown by `set_close_all`).
+    pub fn on_close_all(mut self, f: impl FnMut(&mut EventCx) + 'static) -> Self {
+        self.on_close_all = Some(Box::new(f));
+        self
+    }
+
+    /// Tabs can be dragged to a new place in the bar; the owner moves its
+    /// model's tab `from` to `to` and sets the tabs again (D-344).
+    pub fn on_reorder(mut self, f: impl FnMut(&mut EventCx, usize, usize) + 'static) -> Self {
+        self.on_reorder = Some(Box::new(f));
+        self
+    }
+
+    /// Tabs can be dragged, and the owner decides where they go (another
+    /// bar too): it's told where the mouse is, and shows where a drop would
+    /// land with `set_drop_slot` on this bar or another (D-344).
+    pub fn on_drag(mut self, f: impl FnMut(&mut EventCx, TabDrag) + 'static) -> Self {
+        self.on_drag = Some(Box::new(f));
+        self
+    }
+
+    /// The tab being dragged from this bar, if any.
+    pub fn dragging(&self) -> Option<usize> {
+        self.dragging
+    }
+
+    /// Where room is made for a dropped tab (its slot and width), if
+    /// anywhere.
+    pub fn drop_slot(&self) -> Option<(usize, f32)> {
+        self.drop_slot
+    }
+
+    /// The dragged tab's width (for the room another bar makes for it).
+    pub fn dragged_width(&self) -> f32 {
+        self.dragging
+            .and_then(|i| self.layout.get(i))
+            .map_or(100.0, |&(_, w)| w)
+    }
+
+    /// Where a tab dropped at window x `x` would go here: its index among
+    /// this bar's tabs, the one dragged from here left out.
+    pub fn slot_at(&self, x: f32) -> usize {
+        let x = x - self.bounds.x + self.scroll;
+        self.layout
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| Some(*i) != self.dragging)
+            .filter(|(_, (tx, w))| tx + w / 2.0 < x)
+            .count()
+    }
+
+    /// Whether window point `pos` is over the bar (or near enough above
+    /// or below it) to drop a tab on.
+    pub fn over(&self, pos: (f32, f32)) -> bool {
+        let b = self.bounds;
+        pos.0 >= b.x
+            && pos.0 < b.x + b.w
+            && pos.1 >= b.y - DRAG_SLACK
+            && pos.1 < b.y + b.h + DRAG_SLACK
+    }
+
+    /// Make room at `slot` for a tab `width` wide, showing a drop target
+    /// there (`None`: none); tabs move aside smoothly. Returns what to
+    /// repaint.
+    pub fn set_drop_slot(&mut self, slot: Option<(usize, f32)>) -> Rect {
+        if slot == self.drop_slot {
+            return Rect::default();
+        }
+        self.drop_slot = slot;
+        self.tick.get_or_insert_with(std::time::Instant::now);
+        self.bounds
+    }
+
+    /// Each tab's x and the drop target's (x, width) that the layout and
+    /// the drag ask for (from the bar's left, before scrolling): tabs after
+    /// the slot move right by its width, the dragged tab (shown in its
+    /// own bar's slot) takes no room.
+    fn targets(&self) -> (Vec<f32>, (f32, f32)) {
+        let mut xs = Vec::with_capacity(self.layout.len());
+        let mut x = LEFT;
+        let mut gap = (x, 0.0);
+        let mut slot = 0;
+        let collapsed = self.drop_slot.is_some();
+        for (i, &(_, w)) in self.layout.iter().enumerate() {
+            if collapsed && Some(i) == self.dragging {
+                xs.push(x);
+                continue;
+            }
+            if let Some((at, gw)) = self.drop_slot
+                && at == slot
+            {
+                gap = (x, gw);
+                x += gw + SPACING;
+            }
+            xs.push(x);
+            x += w + SPACING;
+            slot += 1;
+        }
+        if let Some((at, gw)) = self.drop_slot
+            && at >= slot
+        {
+            gap = (x, gw);
+        }
+        if self.drop_slot.is_none() {
+            // Closing where it was.
+            gap = (self.shown_gap.0, 0.0);
+        }
+        (xs, gap)
+    }
+
+    /// Move what's drawn towards the targets; whether it's still moving.
+    fn step(&mut self) -> bool {
+        let (xs, gap) = self.targets();
+        if self.shown_x.len() != xs.len() {
+            self.shown_x = xs.clone();
+        }
+        let now = std::time::Instant::now();
+        let Some(last) = self.tick else {
+            self.shown_x = xs;
+            self.shown_gap = gap;
+            return false;
+        };
+        let dt = now.duration_since(last).as_secs_f32().min(0.1);
+        let k = if crate::kit::focus::instant() {
+            1.0
+        } else {
+            1.0 - (-dt / EASE).exp()
+        };
+        let mut moving = false;
+        let mut ease = |v: &mut f32, t: f32| {
+            *v += (t - *v) * k;
+            if (t - *v).abs() < 0.25 {
+                *v = t;
+            } else {
+                moving = true;
+            }
+        };
+        for (v, t) in self.shown_x.iter_mut().zip(&xs) {
+            ease(v, *t);
+        }
+        ease(&mut self.shown_gap.0, gap.0);
+        ease(&mut self.shown_gap.1, gap.1);
+        self.tick = moving.then_some(now);
+        moving
+    }
+
+    /// The drop target's rect (window px), if it shows.
+    fn gap_rect(&self) -> Option<Rect> {
+        let (x, w) = self.shown_gap;
+        if w < 0.5 {
+            return None;
+        }
+        let r = Rect::new(
+            self.bounds.x + x - self.scroll,
+            self.bounds.y,
+            w,
+            self.bounds.h,
+        );
+        let room = if self.inline { r.h } else { r.h - 1.0 };
+        let h = self.pill_height().min(room - 4.0);
+        Some(Rect::new(r.x, r.y + ((room - h) / 2.0).round(), r.w, h))
+    }
+
+    /// Show the close-all button at the bar's right (tabs leave it room);
+    /// returns what to repaint.
+    pub fn set_close_all(&mut self, shown: bool) -> Rect {
+        if shown == self.close_all {
+            return Rect::default();
+        }
+        self.close_all = shown;
+        self.hover_close_all = false;
+        let max = (self.total_width() - self.view_width()).max(0.0);
+        self.scroll = self.scroll.min(max);
+        self.bounds
+    }
+
+    pub fn shows_close_all(&self) -> bool {
+        self.close_all
+    }
+
+    /// The width tabs show in (the bar's, less the close-all button's).
+    fn view_width(&self) -> f32 {
+        if self.close_all {
+            (self.bounds.w - ACCESSORY - 2.0 * ACCESSORY_MARGIN).max(0.0)
+        } else {
+            self.bounds.w
+        }
+    }
+
+    /// The close-all button's square (window px).
+    pub fn close_all_rect(&self) -> Rect {
+        let b = self.bounds;
+        let room = if self.inline { b.h } else { b.h - 1.0 };
+        Rect::new(
+            b.x + b.w - ACCESSORY_MARGIN - ACCESSORY,
+            b.y + ((room - ACCESSORY) / 2.0).round(),
+            ACCESSORY,
+            ACCESSORY,
+        )
+    }
+
+    fn in_close_all(&self, pos: (f32, f32)) -> bool {
+        let r = self.close_all_rect();
+        self.close_all && pos.0 >= r.x && pos.0 < r.x + r.w && pos.1 >= r.y && pos.1 < r.y + r.h
     }
 
     /// For a row shared with other things, e.g. a tool window's title
@@ -190,6 +460,13 @@ impl TabBar {
         self.hover = None;
         self.hover_close = None;
         self.layout.clear();
+        self.shown_x.clear();
+        // A drag doesn't survive its tabs changing under it.
+        self.press = None;
+        self.dragging = None;
+        self.drop_slot = None;
+        self.shown_gap = (0.0, 0.0);
+        self.tick = None;
         self.bounds
     }
 
@@ -234,7 +511,7 @@ impl TabBar {
         if let Some(i) = i
             && let Some(&(x, w)) = self.layout.get(i)
         {
-            let view = self.bounds.w;
+            let view = self.view_width();
             let before = self.scroll;
             if x - self.scroll < 0.0 {
                 self.scroll = x;
@@ -275,9 +552,10 @@ impl TabBar {
     /// The tab's rect in window coordinates (as last drawn): its slot, the
     /// bar's full height (what repaints and takes clicks).
     pub fn tab_rect(&self, i: usize) -> Rect {
+        let shown = self.shown_x.get(i).copied();
         match self.layout.get(i) {
             Some(&(x, w)) => Rect::new(
-                self.bounds.x + x - self.scroll,
+                self.bounds.x + shown.unwrap_or(x) - self.scroll,
                 self.bounds.y,
                 w,
                 self.bounds.h,
@@ -297,6 +575,9 @@ impl TabBar {
     }
 
     fn tab_at(&self, pos: (f32, f32)) -> Option<usize> {
+        if self.close_all && pos.0 >= self.bounds.x + self.view_width() {
+            return None;
+        }
         (0..self.layout.len()).find(|&i| {
             let r = self.tab_rect(i);
             pos.0 >= r.x && pos.0 < r.x + r.w && pos.1 >= r.y && pos.1 < r.y + r.h
@@ -352,6 +633,10 @@ impl TabBar {
             let w = pad + icon + line.width / scale + spinner + close;
             self.layout.push((x, w.round()));
             x += w.round() + SPACING;
+        }
+        // Drawn where laid out, unless tabs are moving aside for a drop.
+        if self.tick.is_none() && self.drop_slot.is_none() {
+            self.shown_x.clear();
         }
     }
 }
@@ -428,6 +713,11 @@ impl Widget for TabBar {
         self.bounds = b;
         let scale = cx.scale;
         self.ensure_layout(cx.text, scale);
+        // Tabs moving aside for a dragged one, and its drop target
+        // (D-344): a frame at a time until they're there.
+        if self.step() {
+            cx.set_needs_display_in_at(b, std::time::Instant::now() + ANIM_FRAME);
+        }
         if !self.inline {
             cx.scene.quad(Quad::fill(b, theme::BG.get()));
             // A plain border separates the bar from what's below.
@@ -436,12 +726,24 @@ impl Widget for TabBar {
                 theme::SHELL.get(),
             ));
         }
+        // Where the dragged tab would land: a slot in the shell's colour.
+        if let Some(g) = self.gap_rect() {
+            cx.scene
+                .quad(Quad::fill(g, theme::SHELL.get()).rounded(RADIUS));
+        }
         for i in 0..self.tabs.len() {
             let r = self.tab_rect(i);
             if r.x + r.w < b.x || r.x > b.x + b.w {
                 continue;
             }
-            let selected = self.selected == Some(i);
+            // The dragged tab: gone from its place while its own bar
+            // shows where it lands; dimmed while that's elsewhere.
+            let dragged = self.dragging == Some(i);
+            if dragged && self.drop_slot.is_some() {
+                continue;
+            }
+            let selected = self.selected == Some(i) && !dragged;
+            let alpha = if dragged { 0.4 } else { 1.0 };
             let pill = self.pill_rect(i);
             if selected {
                 let (fill, border) = if self.focused {
@@ -461,14 +763,18 @@ impl Widget for TabBar {
             if let Some(icon) = &self.tabs[i].icon {
                 let y = pill.y + (pill.h - ICON) / 2.0;
                 let at = ((x * scale).round() / scale, (y * scale).round() / scale);
-                cx.text.paint_icon(cx.scene, icon, at, ICON, 1.0);
+                cx.text.paint_icon(cx.scene, icon, at, ICON, alpha);
                 x += ICON + GAP;
             }
             if let Some((_, line)) = &self.shaped[i] {
                 let line = line.clone();
                 let y = pill.y + (pill.h - line.height / scale) / 2.0;
-                cx.text
-                    .paint_line(cx.scene, &line, ((x * scale).round() / scale, y));
+                cx.text.paint_line_with_opacity(
+                    cx.scene,
+                    &line,
+                    ((x * scale).round() / scale, y),
+                    alpha,
+                );
             }
             if self.tabs[i].working {
                 let sr = self.spinner_rect(i);
@@ -476,7 +782,9 @@ impl Widget for TabBar {
             }
             // Close button (hover/selected) or modified dot.
             let c = self.close_rect(i);
-            if self.shows_close(i) {
+            if dragged {
+                // Neither while it's carried.
+            } else if self.shows_close(i) {
                 // IntelliJ's `closeSmall` icon; hovered, its circled
                 // variant.
                 let icon = if self.hover_close == Some(i) {
@@ -497,12 +805,39 @@ impl Widget for TabBar {
                 );
             }
         }
+        if self.close_all {
+            // Over tabs that run under it.
+            let cover = Rect::new(
+                b.x + self.view_width(),
+                b.y,
+                b.w - self.view_width(),
+                if self.inline { b.h } else { b.h - 1.0 },
+            );
+            if !self.inline {
+                cx.scene.quad(Quad::fill(cover, theme::BG.get()));
+            }
+            let r = self.close_all_rect();
+            if self.hover_close_all {
+                cx.scene.quad(Quad::fill(r, HOVER.get()).rounded(4.0));
+            }
+            let icon = crate::icons::close_small();
+            let at = (
+                ((r.x + (r.w - CLOSE) / 2.0) * scale).round() / scale,
+                ((r.y + (r.h - CLOSE) / 2.0) * scale).round() / scale,
+            );
+            cx.text.paint_icon(cx.scene, icon, at, CLOSE, 1.0);
+        }
     }
 
     fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
         self.bounds = cx.bounds();
         match event {
             Event::MouseMoved { pos } => {
+                let on = self.in_close_all(*pos);
+                if on != self.hover_close_all {
+                    self.hover_close_all = on;
+                    cx.set_needs_display_in(self.close_all_rect());
+                }
                 let hover = self.tab_at(*pos);
                 // Hovering a tab shows its close button, so it can be hovered.
                 let hover_close = hover.filter(|&i| self.in_close(i, *pos));
@@ -519,10 +854,19 @@ impl Widget for TabBar {
                 if let Some(i) = self.hover.take() {
                     cx.set_needs_display_in(self.tab_rect(i));
                 }
+                if std::mem::take(&mut self.hover_close_all) {
+                    cx.set_needs_display_in(self.close_all_rect());
+                }
                 self.hover_close = None;
                 true
             }
             Event::MouseDown { pos, button, .. } => {
+                if *button == MouseButton::Left && self.in_close_all(*pos) {
+                    if let Some(f) = &mut self.on_close_all {
+                        f(cx);
+                    }
+                    return true;
+                }
                 let Some(i) = self.tab_at(*pos) else {
                     return true;
                 };
@@ -536,6 +880,13 @@ impl Widget for TabBar {
                     || (*button == MouseButton::Left
                         && self.shows_close(i)
                         && self.in_close(i, *pos));
+                // A press on a tab may become a drag (D-344).
+                if !close
+                    && *button == MouseButton::Left
+                    && (self.on_reorder.is_some() || self.on_drag.is_some())
+                {
+                    self.press = Some((i, *pos));
+                }
                 let cb = if close {
                     &mut self.on_close
                 } else {
@@ -546,8 +897,56 @@ impl Widget for TabBar {
                 }
                 true
             }
+            Event::MouseDragged { pos } => {
+                let Some((i, at)) = self.press else {
+                    return false;
+                };
+                if self.dragging.is_none() {
+                    if (pos.0 - at.0).hypot(pos.1 - at.1) < DRAG_START || i >= self.tabs.len() {
+                        return true;
+                    }
+                    self.dragging = Some(i);
+                    self.hover = None;
+                    self.hover_close = None;
+                    cx.set_needs_display_in(self.bounds);
+                }
+                if let Some(f) = &mut self.on_drag {
+                    f(cx, TabDrag::Move { from: i, pos: *pos });
+                } else {
+                    // Within the bar: room made where it would go.
+                    let slot = self
+                        .over(*pos)
+                        .then(|| (self.slot_at(pos.0), self.dragged_width()));
+                    let r = self.set_drop_slot(slot);
+                    cx.set_needs_display_in(r);
+                }
+                true
+            }
+            Event::MouseUp { pos, .. } => {
+                let press = self.press.take();
+                let Some(from) = self.dragging.take() else {
+                    return press.is_some();
+                };
+                if let Some(f) = &mut self.on_drag {
+                    f(cx, TabDrag::Drop { from, pos: *pos });
+                } else if let Some((to, _)) = self.drop_slot
+                    && to != from
+                    && let Some(f) = &mut self.on_reorder
+                {
+                    // The owner sets the tabs in their new order, where
+                    // the target was: nothing jumps.
+                    f(cx, from, to);
+                }
+                // Released elsewhere (or kept in place): back where it was.
+                self.drop_slot = None;
+                self.shown_x.clear();
+                self.shown_gap = (0.0, 0.0);
+                self.tick = None;
+                cx.set_needs_display_in(self.bounds);
+                true
+            }
             Event::Scroll { dx, dy, .. } => {
-                let max = (self.total_width() - self.bounds.w).max(0.0);
+                let max = (self.total_width() - self.view_width()).max(0.0);
                 // Vertical wheels scroll tabs too, as in IntelliJ.
                 let d = if dx.abs() > dy.abs() { *dx } else { *dy };
                 let s = cx.scale();
@@ -564,6 +963,9 @@ impl Widget for TabBar {
 
     /// A tab's tooltip (its file's path, D-230).
     fn tooltip(&self, pos: (f32, f32)) -> Option<String> {
+        if self.in_close_all(pos) {
+            return Some("Close All Tabs in This Split".into());
+        }
         self.tabs.get(self.tab_at(pos)?)?.tooltip.clone()
     }
 
@@ -578,6 +980,12 @@ impl Widget for TabBar {
             let r = self.tab_rect(i);
             n.set_bounds(cx.rect(r));
             cx.add_virtual_child(i as u32, n);
+        }
+        if self.close_all {
+            let mut n = accesskit::Node::new(accesskit::Role::Button);
+            n.set_label("Close All Tabs in This Split");
+            n.set_bounds(cx.rect(self.close_all_rect()));
+            cx.add_virtual_child(self.tabs.len() as u32, n);
         }
     }
 
@@ -701,6 +1109,80 @@ mod tests {
         tree.mouse_down(at, MouseButton::Right, 1);
         assert_eq!(*menu.borrow(), [(1, at)]);
         assert!(log.borrow().is_empty(), "not selected or closed");
+    }
+
+    /// Dragging a tab (D-344): nothing until it moves a few px; then the
+    /// others make room where it would go, a target shows there, and the
+    /// drop asks the owner to move it.
+    #[test]
+    fn dragging_a_tab_makes_room_and_reorders_on_drop() {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let (mut tree, id, mut text) = bar(log.clone());
+        let moved = Rc::new(RefCell::new(Vec::new()));
+        let m = moved.clone();
+        let b = tree.get_mut::<TabBar>(id).unwrap();
+        b.on_reorder = Some(Box::new(move |_, from, to| m.borrow_mut().push((from, to))));
+        let (r0, r2) = (b.tab_rect(0), b.tab_rect(2));
+        let y = r0.y + r0.h / 2.0;
+        tree.mouse_down((r0.x + 10.0, y), MouseButton::Left, 1);
+        assert_eq!(*log.borrow(), ["select 0"], "a press selects");
+        tree.mouse_moved((r0.x + 12.0, y));
+        assert_eq!(
+            tree.get_mut_quiet::<TabBar>(id).unwrap().dragging(),
+            None,
+            "2 px: no drag"
+        );
+        // Past the last tab's middle: the end.
+        tree.mouse_moved((r2.x + r2.w - 2.0, y));
+        let b = tree.get_mut_quiet::<TabBar>(id).unwrap();
+        assert_eq!(b.dragging(), Some(0));
+        assert_eq!(b.drop_slot.map(|(s, _)| s), Some(2));
+        // (Where it's all going, at once: no clock in tests.)
+        b.tick = None;
+        let mut scene = oxide_render::Scene::new(1.0);
+        tree.paint(&mut scene, &mut text);
+        let b = tree.get_mut_quiet::<TabBar>(id).unwrap();
+        // The others closed up; the target after them, as wide as tab 0.
+        assert_eq!(b.tab_rect(1).x, r0.x, "tab 1 moved into tab 0's place");
+        let g = b.gap_rect().expect("a target");
+        assert_eq!(g.w, r0.w);
+        assert!(g.x > b.tab_rect(2).x, "after the last");
+        // Far below the bar: no target; the tab would stay.
+        tree.mouse_moved((r2.x, y + 200.0));
+        assert_eq!(tree.get_mut_quiet::<TabBar>(id).unwrap().drop_slot, None);
+        tree.mouse_moved((r2.x + r2.w - 2.0, y));
+        tree.mouse_up((r2.x + r2.w - 2.0, y), MouseButton::Left);
+        assert_eq!(*moved.borrow(), [(0, 2)]);
+        let b = tree.get_mut_quiet::<TabBar>(id).unwrap();
+        assert_eq!((b.dragging(), b.drop_slot), (None, None));
+        // A plain click: no drag, no move.
+        tree.mouse_down((r2.x + 10.0, y), MouseButton::Left, 1);
+        tree.mouse_up((r2.x + 10.0, y), MouseButton::Left);
+        assert_eq!(moved.borrow().len(), 1);
+    }
+
+    #[test]
+    fn the_close_all_button_shows_when_asked_and_closes_all() {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let (mut tree, id, mut text) = bar(log.clone());
+        let l = log.clone();
+        let b = tree.get_mut::<TabBar>(id).unwrap();
+        b.on_close_all = Some(Box::new(move |_| l.borrow_mut().push("close all".into())));
+        let r = b.close_all_rect();
+        let at = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+        assert_eq!(b.tooltip(at), None, "hidden at first");
+        assert!(b.set_close_all(true).w > 0.0);
+        assert_eq!(
+            b.tooltip(at).as_deref(),
+            Some("Close All Tabs in This Split")
+        );
+        let mut scene = oxide_render::Scene::new(1.0);
+        tree.paint(&mut scene, &mut text);
+        tree.mouse_down(at, MouseButton::Left, 1);
+        assert_eq!(*log.borrow(), ["close all"]);
+        let b = tree.get_mut::<TabBar>(id).unwrap();
+        assert!(r.x + r.w <= b.bounds.x + b.bounds.w, "at the right, inside");
+        assert!(b.view_width() < b.bounds.w, "tabs leave it room");
     }
 
     #[test]

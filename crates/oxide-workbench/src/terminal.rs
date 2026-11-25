@@ -150,14 +150,17 @@ impl Terminal {
                     },
                     ..Default::default()
                 }));
-                let (sel, close) = (requests.clone(), requests.clone());
+                let (sel, close, moved) = (requests.clone(), requests.clone(), requests.clone());
                 let bar = tree.add_child(
                     row,
                     TabBar::new()
                         .inline()
                         .small()
                         .on_select(move |_, i| sel.borrow_mut().push(TabRequest::Select(i)))
-                        .on_close(move |_, i| close.borrow_mut().push(TabRequest::Close(i))),
+                        .on_close(move |_, i| close.borrow_mut().push(TabRequest::Close(i)))
+                        .on_reorder(move |_, a, b| {
+                            moved.borrow_mut().push(TabRequest::Reorder(a, b))
+                        }),
                 );
                 tree.add_child(
                     row,
@@ -297,7 +300,12 @@ impl Terminal {
             match r {
                 TabRequest::Select(i) => self.select(tree, bar, i),
                 TabRequest::Close(i) => closing.push(i),
-                TabRequest::Menu(..) => {}
+                TabRequest::Reorder(from, to) => {
+                    self.selected =
+                        crate::editors::move_tab(&mut self.sessions, self.selected, from, to);
+                    self.refresh(tree, bar);
+                }
+                TabRequest::Menu(..) | TabRequest::CloseAll | TabRequest::Drag(_) => {}
             }
         }
         // Output, and shells that exited.

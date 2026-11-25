@@ -627,9 +627,20 @@ impl<V: View> Host<V> {
                         }
                         // `click:x,y`: a left click at logical px, `rclick:x,y`
                         // a right one; `move:x,y` moves the mouse there
-                        // (hover).
-                        Some((kind @ ("click" | "rclick" | "move"), xy)) => {
+                        // (hover, or a drag while pressed); `press:x,y` and
+                        // `release:x,y` the left button's halves (a drag,
+                        // D-344).
+                        Some((kind @ ("click" | "rclick" | "move" | "press" | "release"), xy)) => {
                             let mut it = xy.split(',').map(|v| v.trim().parse::<f32>());
+                            let states: &[winit::event::ElementState] = match kind {
+                                "move" => &[],
+                                "press" => &[winit::event::ElementState::Pressed],
+                                "release" => &[winit::event::ElementState::Released],
+                                _ => &[
+                                    winit::event::ElementState::Pressed,
+                                    winit::event::ElementState::Released,
+                                ],
+                            };
                             if let (Some(Ok(x)), Some(Ok(y))) = (it.next(), it.next()) {
                                 // In a secondary window: its own
                                 // coordinates (its scale is 1 headless).
@@ -651,11 +662,8 @@ impl<V: View> Host<V> {
                                             ),
                                         },
                                     );
-                                    if kind != "move" {
-                                        for state in [
-                                            winit::event::ElementState::Pressed,
-                                            winit::event::ElementState::Released,
-                                        ] {
+                                    {
+                                        for &state in states {
                                             self.view.window_event(
                                                 id,
                                                 cx,
@@ -686,19 +694,12 @@ impl<V: View> Host<V> {
                                         position: at,
                                     },
                                 );
-                                let presses = if kind == "move" { 0 } else { 2 };
                                 let button = if kind == "rclick" {
                                     winit::event::MouseButton::Right
                                 } else {
                                     winit::event::MouseButton::Left
                                 };
-                                for state in [
-                                    winit::event::ElementState::Pressed,
-                                    winit::event::ElementState::Released,
-                                ]
-                                .into_iter()
-                                .take(presses)
-                                {
+                                for &state in states {
                                     self.view.event(
                                         cx,
                                         &WindowEvent::MouseInput {

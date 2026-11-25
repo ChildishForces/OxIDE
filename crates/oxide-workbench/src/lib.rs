@@ -6518,6 +6518,101 @@ impl Workbench {
         }
     }
 
+    /// An editor tab dragged from the current group (D-344): the group
+    /// under the mouse makes room for it (its tab bar where the mouse is;
+    /// another group's island anywhere, at the end), and the drop moves it
+    /// there. A tab dropped in another group moves into it (that group is
+    /// current then); one already showing the file there just selects it.
+    /// A group left empty slides out.
+    fn drag_tab(&mut self, tree: &mut WidgetTree, drag: oxide_ui::kit::widgets::TabDrag) {
+        use oxide_ui::kit::widgets::{TabBar, TabDrag};
+        let (from, pos, dropped) = match drag {
+            TabDrag::Move { from, pos } => (from, pos, false),
+            TabDrag::Drop { from, pos } => (from, pos, true),
+        };
+        let width = tree
+            .get_mut_quiet::<TabBar>(self.editors.tab_bar)
+            .map_or(100.0, |b| b.dragged_width());
+        let inside = |r: oxide_render::Rect| {
+            pos.0 >= r.x && pos.0 < r.x + r.w && pos.1 >= r.y && pos.1 < r.y + r.h
+        };
+        // (group: 0 the current one, k the other group k-1; slot)
+        let mut target: Option<(usize, usize)> = None;
+        let groups = 1 + self.other_groups.len();
+        for g in 0..groups {
+            let group = if g == 0 {
+                &self.editors
+            } else {
+                &self.other_groups[g - 1]
+            };
+            let shown = !tree.is_hidden(group.tab_bar);
+            let on_bar = tree
+                .get_mut_quiet::<TabBar>(group.tab_bar)
+                .filter(|b| shown && b.over(pos))
+                .map(|b| b.slot_at(pos.0));
+            if let Some(slot) = on_bar {
+                target = Some((g, slot));
+                break;
+            }
+            if g > 0 && inside(tree.frame(group.container)) {
+                target = Some((g, group.docs.len()));
+                break;
+            }
+        }
+        for g in 0..groups {
+            let group = if g == 0 {
+                &self.editors
+            } else {
+                &self.other_groups[g - 1]
+            };
+            let slot = match target {
+                Some((t, s)) if t == g && !dropped => Some((s, width)),
+                _ => None,
+            };
+            group.set_drop_slot(tree, slot);
+        }
+        if !dropped {
+            return;
+        }
+        match target {
+            Some((0, to)) => self.editors.move_doc(tree, from, to),
+            Some((g, to)) => {
+                let Some(doc) = self.editors.take(tree, from) else {
+                    return;
+                };
+                let there = &mut self.other_groups[g - 1];
+                match there.position(&doc.path) {
+                    // The file shows there already: that tab, this view
+                    // gone (a file's view; another kind of tab can't be
+                    // there twice).
+                    Some(i) if tree.get_mut_quiet::<EditorView>(doc.editor).is_some() => {
+                        tree.remove(doc.host.unwrap_or(doc.editor));
+                        there.select(tree, i);
+                    }
+                    _ => {
+                        let icon = doc.icon.clone();
+                        let i = there.put_at(tree, doc, to);
+                        there.docs[i].icon = icon;
+                        there.refresh_tabs(tree);
+                    }
+                }
+                // The group dropped on is current; the one dragged from
+                // goes if it's empty now.
+                let next = self.other_groups.remove(g - 1);
+                let source = std::mem::replace(&mut self.editors, next);
+                if source.docs.is_empty() {
+                    self.drop_group(tree, source);
+                } else {
+                    self.other_groups.push(source);
+                }
+                if let Some(d) = self.editors.active() {
+                    tree.set_focus(Some(d.editor));
+                }
+            }
+            None => {}
+        }
+    }
+
     /// Focus the next group (⌥⇥).
     fn next_splitter(&mut self, tree: &mut WidgetTree) -> bool {
         if self.other_groups.is_empty() {
@@ -10333,6 +10428,13 @@ impl WindowDelegate for Workbench {
                     TabRequest::Select(i) => self.editors.select(tree, i),
                     TabRequest::Close(i) => self.editors.close(tree, i),
                     TabRequest::Menu(i, pos) => self.show_tab_menu(tree, i, pos),
+                    TabRequest::CloseAll => {
+                        while let Some(last) = self.editors.docs.len().checked_sub(1) {
+                            self.editors.close(tree, last);
+                        }
+                    }
+                    TabRequest::Drag(d) => self.drag_tab(tree, d),
+                    TabRequest::Reorder(..) => {}
                 }
             }
             if self.editors.docs.is_empty() {
@@ -10410,6 +10512,18 @@ impl WindowDelegate for Workbench {
             let wake: live_preview::Wake = std::sync::Arc::new(move || w.wake());
             wake
         });
+        // A group's last tab, closed: gone now if the group stayed (one
+        // that went keeps it while it slides out, D-344).
+        self.editors.finish_leaving(tree);
+        for g in &mut self.other_groups {
+            g.finish_leaving(tree);
+        }
+        // Each split's close-all button, while there are several (D-344).
+        let several = !self.other_groups.is_empty();
+        self.editors.show_close_all(tree, several);
+        for g in &self.other_groups {
+            g.show_close_all(tree, several);
+        }
         self.editors.sync_previews(tree, wake.as_ref());
         for g in &mut self.other_groups {
             g.sync_previews(tree, wake.as_ref());
@@ -10960,10 +11074,130 @@ mod tests {
             .unwrap();
         assert!(!old.contains(widget));
         assert_eq!(old.docs.len(), 1, "a.txt stays");
-        // Closing it (as a chat ending does) takes its group away.
+        // Closing it (as a chat ending does) takes its group away; it
+        // stays, with its tab, until the group has slid out (D-344).
+        let leaving = wb.editors.container;
         wb.close_tab(&mut tree, widget);
+        assert!(
+            tree.contains(widget) && !tree.is_hidden(widget),
+            "still shown"
+        );
+        let tabs = tree.get_mut_quiet::<oxide_ui::kit::widgets::TabBar>(tree.children(leaving)[0]);
+        assert_eq!(tabs.map(|b| b.tabs().len()), Some(1), "its tab too");
         settle(&mut tree, &mut wb);
+        assert!(!tree.contains(widget), "gone with its group");
         assert_eq!(wb.group_order(&tree), [first, below]);
+        // The last group's last tab: its hint at once, nothing kept.
+        while !wb.other_groups.is_empty() {
+            perform(&mut wb, &mut tree, &actions::UNSPLIT);
+        }
+        settle(&mut tree, &mut wb);
+        while let Some(i) = wb.editors.selected {
+            wb.editors.close(&mut tree, i);
+        }
+        let last = wb.editors.leaving;
+        assert!(last.is_some());
+        wb.editors.finish_leaving(&mut tree);
+        assert!(!tree.contains(last.unwrap()));
+        assert!(!tree.is_hidden(wb.editors.empty));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Editor tabs dragged (D-344): within a group they reorder; over
+    /// another group's tabs that group makes room, and the drop moves the
+    /// tab there; a file already shown there is selected instead, and a
+    /// group left empty slides out.
+    #[test]
+    fn editor_tabs_drag_within_and_between_groups() {
+        use oxide_ui::kit::widgets::{TabBar, TabDrag};
+        let (mut tree, mut wb, dir) = bench();
+        let mut text = oxide_render::TextSystem::new();
+        let mut layout = |tree: &mut WidgetTree| {
+            tree.layout((1200.0, 800.0), 1.0, &mut text);
+            let mut scene = oxide_render::Scene::new(1.0);
+            tree.paint(&mut scene, &mut text);
+        };
+        wb.open(&mut tree, &dir.join("a.txt")).unwrap();
+        perform(&mut wb, &mut tree, &actions::SPLIT_RIGHT);
+        wb.open(&mut tree, &dir.join("b.txt")).unwrap();
+        wb.open(&mut tree, &dir.join("c.txt")).unwrap();
+        for _ in 0..200 {
+            layout(&mut tree);
+            if !tree.update(1.0 / 60.0) {
+                break;
+            }
+        }
+        layout(&mut tree);
+        let names = |g: &EditorArea| -> Vec<String> {
+            g.docs
+                .iter()
+                .map(|d| d.path.file_name().unwrap().to_string_lossy().into_owned())
+                .collect()
+        };
+        assert_eq!(names(&wb.editors), ["a.txt", "b.txt", "c.txt"]);
+        // c.txt to the front of its own group.
+        let bar = wb.editors.tab_bar;
+        let first = tree.get_mut_quiet::<TabBar>(bar).unwrap().tab_rect(0);
+        let front = (first.x + 2.0, first.y + first.h / 2.0);
+        wb.drag_tab(
+            &mut tree,
+            TabDrag::Move {
+                from: 2,
+                pos: front,
+            },
+        );
+        wb.drag_tab(
+            &mut tree,
+            TabDrag::Drop {
+                from: 2,
+                pos: front,
+            },
+        );
+        assert_eq!(names(&wb.editors), ["c.txt", "a.txt", "b.txt"]);
+        assert_eq!(wb.editors.selected, Some(0), "the moved tab selected");
+        layout(&mut tree);
+        // b.txt over the left group's tabs, at their end: room made there.
+        let left = wb.other_groups[0].tab_bar;
+        let l = tree.frame(left);
+        let end = (l.x + l.w - 60.0, l.y + l.h / 2.0);
+        wb.drag_tab(&mut tree, TabDrag::Move { from: 2, pos: end });
+        layout(&mut tree);
+        let room = |tree: &mut WidgetTree, id| {
+            tree.get_mut_quiet::<TabBar>(id)
+                .unwrap()
+                .drop_slot()
+                .map(|(s, _)| s)
+        };
+        assert_eq!(room(&mut tree, left), Some(1), "after its tab");
+        assert_eq!(room(&mut tree, bar), None, "not in its own");
+        wb.drag_tab(&mut tree, TabDrag::Drop { from: 2, pos: end });
+        assert_eq!(
+            names(&wb.editors),
+            ["a.txt", "b.txt"],
+            "the left group, current"
+        );
+        assert_eq!(names(&wb.other_groups[0]), ["c.txt", "a.txt"]);
+        // a.txt from the right group onto the left, which shows it: that
+        // tab selected; c.txt follows, and the right group goes.
+        let right = wb.other_groups[0].container;
+        perform(&mut wb, &mut tree, &actions::NEXT_SPLITTER);
+        assert_eq!(names(&wb.editors), ["c.txt", "a.txt"]);
+        layout(&mut tree);
+        let l = tree.frame(wb.other_groups[0].tab_bar);
+        let on = (l.x + 10.0, l.y + l.h / 2.0);
+        wb.drag_tab(&mut tree, TabDrag::Drop { from: 1, pos: on });
+        assert_eq!(names(&wb.editors), ["a.txt", "b.txt"]);
+        assert_eq!(wb.editors.selected, Some(0));
+        perform(&mut wb, &mut tree, &actions::NEXT_SPLITTER);
+        assert_eq!(names(&wb.editors), ["c.txt"]);
+        layout(&mut tree);
+        // Dropped on the other group's text: at its end.
+        let island = tree.frame(wb.other_groups[0].container);
+        let mid = (island.x + island.w / 2.0, island.y + island.h / 2.0);
+        wb.drag_tab(&mut tree, TabDrag::Drop { from: 0, pos: mid });
+        assert_eq!(names(&wb.editors), ["a.txt", "b.txt", "c.txt"]);
+        assert!(wb.other_groups.is_empty(), "the emptied group went");
+        assert!(!wb.group_order(&tree).contains(&right));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

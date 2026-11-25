@@ -2489,6 +2489,14 @@ impl EditorView {
         Rect::new(track.x, y - 1.0, self.track_w(), 5.0)
     }
 
+    /// Whether the scrollbar's thumb shows: not while all of the text fits
+    /// in the view (a log's, D-256; an editor's too, D-344, though it can
+    /// still scroll past its end), unless it's scrolled.
+    fn shows_thumb(&self) -> bool {
+        let content = self.row_count() as f32 * self.line_h;
+        scrollbars::shown() && (content > self.bounds.h || self.scroll_y > 0.0)
+    }
+
     /// The scrollbar thumb's top and height in `track`: the view's share of
     /// everything it can show (the text plus the overscroll past its end),
     /// reaching the track's end at the last scroll position (D-135).
@@ -4945,9 +4953,7 @@ impl Widget for EditorView {
                 ERROR_STRIPE.get(),
             ));
         }
-        // A log's view (no scrolling past its end) shows no thumb while
-        // all of it fits (D-256); an editor always can scroll.
-        if scrollbars::shown() && (self.scroll_past_end || self.max_scroll_y() > 0.0) {
+        if self.shows_thumb() {
             let (thumb_y, thumb_h) = self.thumb(track);
             cx.scene.quad(
                 Quad::fill(
@@ -5118,7 +5124,9 @@ impl Widget for EditorView {
             }
             // The scrollbar: grab the thumb where pressed, or centre it on
             // the press elsewhere in the track, then follow the mouse.
-            Event::MouseDown { pos, .. } if contains(&self.track_rect(), *pos) => {
+            Event::MouseDown { pos, .. }
+                if contains(&self.track_rect(), *pos) && self.shows_thumb() =>
+            {
                 let (top, h) = self.thumb(self.track_rect());
                 let grab = if pos.1 >= top && pos.1 < top + h {
                     pos.1 - top
@@ -5705,6 +5713,21 @@ mod tests {
         e.bounds = Rect::new(0.0, 0.0, 800.0, 600.0);
         e.char_w = 8.0;
         e
+    }
+
+    /// No thumb while the text fits (D-344), though an editor can still
+    /// scroll past its end; one once it doesn't, or once scrolled.
+    #[test]
+    fn the_thumb_shows_only_when_the_text_overflows_or_is_scrolled() {
+        let mut e = editor("a\nb\nc\n");
+        assert!(e.max_scroll_y() == 0.0 || e.scroll_past_end);
+        assert!(!e.shows_thumb(), "3 lines in 600 px");
+        e.scroll_y = 10.0;
+        assert!(e.shows_thumb(), "scrolled past its end");
+        let mut long = editor(&"line\n".repeat(200));
+        assert!(long.shows_thumb(), "200 lines");
+        long.scroll_y = 0.0;
+        assert!(long.shows_thumb());
     }
 
     #[test]
