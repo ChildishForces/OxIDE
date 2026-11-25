@@ -3881,6 +3881,16 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Verified** (snapshots of temporary copies of the fixture): the Card preview showing "Hello, Chris.", the private `Badge` and the button; a click on the button in the pane changing it to "Hi Chris!", "Casual", "Be polite"; typing in the `#Preview` and the pane rebuilding to show the new text; the second preview (`@Previewable @State`, `.sizeThatFitsLayout`) chosen in the picker, in Light; a syntax error showing "Line 38: expected expression…" with the last frame dimmed; a preview that crashes at run time showing "The preview stopped: …", then the Card preview chosen starting a host again. Unit tests: finding previews (names, traits, `@Previewable`), the thunk (lines kept, entries, `#sourceLocation`s), `@main` dropped, markers, deployment targets, error shortening. fmt, clippy, all tests.
 - **Not done:** previews in Xcode projects (phase 5) and on the iOS Simulator (phase 6); `#Preview`s of `NSView`/`NSViewController` bodies (only SwiftUI views); traits other than `.fixedLayout` and `.sizeThatFitsLayout` (default: the view's fitting size); extensions in the previewed file on types from elsewhere in the target are copied too and can make calls ambiguous; previews of files in test or executable targets.
 
+### D-335 · Xcode projects: folder first, an active container (user)
+- **What (Chris: "I have been wondering what this will work like from an app design perspective. Most projects are very folder oriented, but Swift ones are either folder oriented (packages) or workspace/project oriented"):** ADR 0016. Chris's choices, each the recommended one:
+  - **Model:** the folder is the project; its `.xcworkspace`/`.xcodeproj` is the active build context, switchable, remembered; opening a container opens its folder with it active.
+  - **Project view:** files on disk by default, plus an **Xcode** view (projects, targets, their synchronized folders and groups, membership).
+  - **Run:** each scheme a detected run configuration; a destination picker beside the run configuration picker, for configurations with destinations.
+  - **Code intelligence:** OxIDE's own build server for sourcekit-lsp (BSP in the Swift profile), not `xcode-build-server`.
+- **Why:** Chris's apps (Noise Machine, Watcher) use Xcode 16's synchronized folders, so their folders are their navigator; a folder-first model fits them and every other language, with Xcode's build model added on top.
+- **Found:** a `.xcodeproj` is a folder, so `profile::project_root` would open the bundle itself as the project; fixed in phase 5.
+- **Phase 5 becomes, in order:** (a) containers found, the active one, opening a container; (b) the Xcode model (`xcodebuild -list -json`, `-showBuildSettings -json`, the project file's targets and synchronized folders) and the Xcode Project view; (c) the Xcode run configuration template and the destination picker (`simctl list devices --json`); (d) the build server; (e) previews in Xcode projects. A fixture app (`fixtures/xcode-app`) to test against; Chris's own projects only read, never written.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
