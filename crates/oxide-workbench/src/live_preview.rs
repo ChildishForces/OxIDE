@@ -77,6 +77,12 @@ pub trait PreviewSession {
     /// Show the file's preview `index` instead.
     fn select(&mut self, index: usize);
     fn set_dark(&mut self, dark: bool);
+    /// The room the pane has for it, in points (D-348): a preview shown
+    /// as its own layer lays itself out in that (centred by its own
+    /// toolkit), so a change of its size never waits on the pane.
+    fn set_canvas(&mut self, width: f32, height: f32) {
+        let _ = (width, height);
+    }
 }
 
 pub type StartPreview = Rc<dyn Fn(PreviewRequest) -> Box<dyn PreviewSession>>;

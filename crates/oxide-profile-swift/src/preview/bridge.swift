@@ -437,6 +437,8 @@ func handle(_ c: [String: Any]) {
     case "show", "dark":
         toApp(c)
         return
+    case "canvas":
+        return  // The device's screen is its own size.
     default: break
     }
     guard let hid else {

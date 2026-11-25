@@ -96,6 +96,9 @@ struct Shared {
     generation: AtomicU64,
     /// Whether to ask hosts for their layers rather than frames.
     layers: bool,
+    /// The pane's room for the preview (points), for a host showing its
+    /// layer to lay out in (D-348).
+    canvas: Mutex<Option<(f32, f32)>>,
     /// Where the host's previews are: index and appearance, for a new host.
     index: Mutex<usize>,
     dark: AtomicBool,
@@ -168,6 +171,7 @@ impl SwiftPreview {
             previous: Mutex::default(),
             generation: AtomicU64::new(0),
             layers: req.layers,
+            canvas: Mutex::default(),
             index: Mutex::new(req.index),
             dark: AtomicBool::new(req.dark),
             built: Mutex::default(),
@@ -302,6 +306,11 @@ impl PreviewSession for SwiftPreview {
             }
             _ => self.send(serde_json::json!({ "cmd": "show", "index": index })),
         }
+    }
+
+    fn set_canvas(&mut self, width: f32, height: f32) {
+        *self.shared.canvas.lock().unwrap() = Some((width, height));
+        self.send(serde_json::json!({ "cmd": "canvas", "w": width, "h": height }));
     }
 
     fn set_dark(&mut self, dark: bool) {
@@ -972,10 +981,12 @@ fn launch(
     let index = *shared.index.lock().unwrap();
     let dark = shared.dark.load(Ordering::Relaxed);
     let layers = shared.layers;
-    let _ = tx.send(
-        serde_json::json!({ "cmd": "load", "lib": lib, "index": index, "dark": dark, "layers": layers })
-            .to_string(),
-    );
+    let canvas = *shared.canvas.lock().unwrap();
+    let mut load = serde_json::json!({ "cmd": "load", "lib": lib, "index": index, "dark": dark, "layers": layers });
+    if let Some((w, h)) = canvas {
+        load["canvas"] = serde_json::json!({ "w": w, "h": h });
+    }
+    let _ = tx.send(load.to_string());
     // It replaces the one showing, which stays until it shows something
     // (the surface keeps its frame, a layer its process).
     let old = shared.host.lock().unwrap().replace(Host {

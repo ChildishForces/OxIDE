@@ -4077,6 +4077,18 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - The layer moves in the Core Animation transaction after our frame, so it may lag our drawing by a frame while the pane moves.
 - **Revisit:** if Apple changes the private classes; when other platforms get previews (frames there); if overlapping UI needs more than popup holes.
 
+### D-348 · Layer previews lay out in the pane's room
+- **What (Chris, after D-347: "still very slow, and now flashes sometimes… entering text, pressing buttons, any interactions"; slow meaning interaction lag, macOS):** the host sized its window to the view (`fittingSize`) and OxIDE centred the layer by that size. A change of the view's size (a button's label, typed text) then landed in three steps:
+  1. SwiftUI laid it out in the old window;
+  2. the host noticed the new size, up to a second later (its idle check; input checked too early, before SwiftUI updated);
+  3. OxIDE moved the layer a frame or more after that.
+
+  Each step moved the content: lag and flashes. With frames all three landed in one picture, so this was new with D-347.
+- **Measured first** (the real host and the fixture's library, shown through a `CALayerHost` in an off-screen window, captured with ScreenCaptureKit): a click showed in ~15 ms, about 64 fps, no blank frames. Under a 120 Hz flood of mouse moves (as OxIDE sends), clicks took ~40 ms and the frame rate fell to 39 fps, since each move made the host measure the view. The size reports came 0.3–1 s after the clicks that changed it.
+- **Fix:** OxIDE tells the session the pane's room (`PreviewSession::set_canvas`: the canvas less the 8 px margin, when it changes); the host's window is that size, with `NSHostingView.sizingOptions` cleared so the view can't resize it, and SwiftUI centres the view in it. Content changes are laid out entirely in the host, in one commit; the layer only moves when the pane does. The host no longer measures the view in layer mode (moves cost nothing). The pane draws no border round a layer. Frames (headless) and the iOS screen are unchanged.
+- **Verified (harness):** the window stays the canvas size, clicks show in ~15 ms and the card re-centres in the same frame (no intermediate positions), 0 blank frames in 8 s.
+- **Not verified:** in OxIDE's live window (I didn't open one on Chris's desktop again); Chris to try.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

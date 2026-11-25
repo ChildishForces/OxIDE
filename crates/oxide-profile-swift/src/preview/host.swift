@@ -23,6 +23,11 @@
 // stdout: a JSON line, and for a frame its RGBA bytes right after:
 //   {"event":"frame","w":264,"h":252,"scale":2,"bytes":266112}
 //   {"event":"layer","context":123456,"w":264,"h":252}   (points; again when it resizes)
+// With its layer shown, the window is the pane's room (`"canvas":{"w","h"}`
+// in `load`, then `{"cmd":"canvas","w":…,"h":…}`, D-348) and SwiftUI
+// centres the view in it: a change of the view's size (a label, typed
+// text) is laid out here, in the same commit as the change, with nothing
+// for OxIDE to move.
 //   {"event":"error","message":"…"}
 // Points are the view's, origin at the top left.
 
@@ -48,6 +53,13 @@ final class HostApp: NSApplication {
     override var isActive: Bool { true }
 }
 
+/// `NSHostingView`'s `sizingOptions` (generic over its root view, which
+/// the host can't name), cleared through a protocol.
+protocol NSHostingSizing { func noSizing() }
+extension NSHostingView: NSHostingSizing {
+    func noSizing() { sizingOptions = [] }
+}
+
 typealias Entry = @convention(c) () -> UnsafeMutableRawPointer
 typealias Count = @convention(c) () -> Int
 
@@ -67,6 +79,8 @@ final class Host {
     /// last said.
     var context: NSObject?
     var said = (layer: nil as CALayer?, size: CGSize.zero)
+    /// The pane's room, for the window when showing the layer.
+    var canvas: CGSize?
 
     init() {
         window = Canvas(
@@ -88,6 +102,16 @@ final class Host {
 
     func fail(_ message: String) {
         send(["event": "error", "message": message])
+    }
+
+    func setCanvas(_ c: Any?) {
+        guard let c = c as? [String: Any], let w = c["w"] as? Double, let h = c["h"] as? Double,
+              w >= 1, h >= 1 else { return }
+        canvas = CGSize(width: min(w.rounded(), 4000), height: min(h.rounded(), 4000))
+        guard let v = view, let ctx = context else { return }
+        fit()
+        v.layoutSubtreeIfNeeded()
+        share(v, ctx)
     }
 
     func load(_ lib: String, _ index: Int, _ dark: Bool, layers: Bool) {
@@ -114,6 +138,9 @@ final class Host {
         let entry = unsafeBitCast(sym, to: Entry.self)
         let v = Unmanaged<NSView>.fromOpaque(entry()).takeRetainedValue()
         v.wantsLayer = true
+        // Laid out in the pane's room, the window mustn't follow the
+        // view's size (`NSHostingView` makes it by default).
+        if context != nil, let hosting = v as? NSHostingSizing { hosting.noSizing() }
         view = v
         window.contentView = v
         fit()
@@ -122,9 +149,14 @@ final class Host {
         render()
     }
 
-    /// The window as big as the view wants (within reason).
+    /// The window as big as the view wants (within reason); showing the
+    /// layer, as the pane's room (the view centred in it).
     func fit() {
         guard let v = view else { return }
+        if context != nil, let room = canvas {
+            if window.frame.size != room { window.setContentSize(room) }
+            return
+        }
         var size = v.fittingSize
         if !(size.width.isFinite && size.height.isFinite) || size.width < 1 || size.height < 1 {
             size = NSSize(width: 400, height: 300)
@@ -160,11 +192,14 @@ final class Host {
 
     func render() {
         guard let v = view else { return }
-        fit()
         if let c = context {
+            // Nothing to draw: the layer is shown as it changes. Just
+            // make sure it's still the context's (cheap).
+            if canvas == nil { fit() }
             share(v, c)
             return
         }
+        fit()
         let bounds = v.bounds
         guard bounds.width >= 1, bounds.height >= 1,
               let rep = v.bitmapImageRepForCachingDisplay(in: bounds) else { return }
@@ -323,9 +358,11 @@ final class Host {
     func handle(_ c: [String: Any]) {
         switch c["cmd"] as? String {
         case "load":
+            setCanvas(c["canvas"])
             load(c["lib"] as? String ?? "", c["index"] as? Int ?? 0, c["dark"] as? Bool ?? true,
                  layers: c["layers"] as? Bool ?? false)
         case "show": show(c["index"] as? Int ?? 0)
+        case "canvas": setCanvas(c)
         case "dark": setDark(c["on"] as? Bool ?? true); render()
         case "focus":
             // Out of OxIDE's focus: nothing in the preview has it either.

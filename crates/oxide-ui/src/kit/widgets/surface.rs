@@ -257,6 +257,11 @@ impl Widget for SurfaceView {
         if !shows {
             return;
         }
+        // A native layer goes over it (the platform's), laid out by its
+        // producer in all its room: nothing to draw.
+        if self.layer.is_some() {
+            return;
+        }
         // A hairline around it, then the frame, dimmed while out of date.
         cx.scene.quad(
             Quad::fill(
@@ -266,8 +271,7 @@ impl Widget for SurfaceView {
             .border(1.0, theme::BORDER.get())
             .rounded(4.0),
         );
-        // A native layer goes over it (the platform's); else the frame.
-        if let (None, Some(id)) = (self.layer, self.surface) {
+        if let Some(id) = self.surface {
             cx.scene
                 .surface(id, r, if self.dim { 0.5 } else { 1.0 }, 3.0);
         }

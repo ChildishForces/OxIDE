@@ -107,6 +107,8 @@ pub struct LivePane {
     asked_refresh: Rc<std::cell::Cell<bool>>,
     dark: bool,
     inputs: Rc<RefCell<Vec<SurfaceInput>>>,
+    /// The canvas size last told the session (points).
+    canvas_sent: Option<(f32, f32)>,
     pub session: Option<Box<dyn PreviewSession>>,
     /// The text version last sent to the session, the one last seen and
     /// when it changed, and the saved text's hash last seen.
@@ -246,6 +248,7 @@ impl LivePane {
             });
             let id = session.surface();
             self.session = Some(session);
+            self.canvas_sent = None;
             self.sent = Some(version);
             self.saved = saved;
             if let Some(v) = tree.get_mut::<SurfaceView>(self.canvas) {
@@ -260,6 +263,13 @@ impl LivePane {
         {
             self.dark = dark;
             session.set_dark(dark);
+        }
+        // The room it has (the canvas less the frame's margin).
+        let c = tree.frame(self.canvas);
+        let room = ((c.w - 16.0).max(1.0).floor(), (c.h - 16.0).max(1.0).floor());
+        if self.canvas_sent != Some(room) {
+            self.canvas_sent = Some(room);
+            session.set_canvas(room.0, room.1);
         }
         for input in self.inputs.borrow_mut().drain(..) {
             session.input(&input);
@@ -655,6 +665,7 @@ fn live_pane(
         asked_refresh,
         dark: true,
         inputs,
+        canvas_sent: None,
         session: None,
         sent: None,
         seen: None,
