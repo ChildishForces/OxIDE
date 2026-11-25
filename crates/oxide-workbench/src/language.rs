@@ -103,6 +103,7 @@ pub struct DebugAdapter {
 /// How settings configure a language server (its command, its settings):
 /// applied, in order, over the server as contributed (D-160). Languages
 /// and profiles both contribute these.
+#[derive(Clone, Copy)]
 pub struct ServerConfig {
     /// The server's `language_id`.
     pub language: &'static str,

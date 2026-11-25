@@ -300,6 +300,17 @@ impl Settings {
         self.version += 1;
     }
 
+    /// Take these settings' declarations away (their profile switched off,
+    /// D-345): they leave the Settings window; their values stay, for when
+    /// they're declared again.
+    pub fn undeclare(&mut self, keys: &[&str]) {
+        let before = self.defs.len();
+        self.defs.retain(|d| !keys.contains(&d.key));
+        if self.defs.len() != before {
+            self.version += 1;
+        }
+    }
+
     pub fn defs(&self) -> &[SettingDef] {
         &self.defs
     }

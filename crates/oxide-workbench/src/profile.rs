@@ -278,6 +278,96 @@ pub trait BackgroundTask {
     }
 }
 
+/// One profile's contributions to a project, kept whether or not it's
+/// active so the project can switch to it and back (D-345): its tool
+/// windows (by their toggle actions) and project views (by title) are
+/// installed once and shown only while it's active; everything else is
+/// applied and removed as it's chosen.
+pub struct ProfileParts {
+    pub id: &'static str,
+    pub name: &'static str,
+    /// It fits the project (what Automatic uses).
+    pub detected: bool,
+    /// Its contributions, less its tool windows and project views; its
+    /// tasks are here while it's inactive (parked, keeping their state).
+    pub contributions: Contributions,
+    pub windows: Vec<Action>,
+    pub views: Vec<String>,
+    /// Its tasks have been started (they start once, on the first frame
+    /// they're active).
+    pub started: bool,
+}
+
+/// Every profile's contributions to the project at `root`, active or not
+/// (D-345): the parts, and all their tool windows and project views to
+/// install (shown while their profile is).
+pub fn activate_each(
+    profiles: &[Box<dyn LanguageProfile>],
+    root: &Path,
+) -> (Vec<ProfileParts>, Vec<ToolWindow>, Vec<ProjectView>) {
+    let mut parts = Vec::new();
+    let mut windows = Vec::new();
+    let mut views = Vec::new();
+    for p in profiles {
+        let mut c = p.activate(root);
+        let tw = std::mem::take(&mut c.tool_windows);
+        let pv = std::mem::take(&mut c.project_views);
+        parts.push(ProfileParts {
+            id: p.id(),
+            name: p.name(),
+            detected: p.detect(root),
+            contributions: c,
+            windows: tw.iter().map(ToolWindow::action).collect(),
+            views: pv.iter().map(|v| v.title.clone()).collect(),
+            started: false,
+        });
+        windows.extend(tw);
+        views.extend(pv);
+    }
+    (parts, windows, views)
+}
+
+/// The project's choice of profiles (D-345), the `profiles.active`
+/// setting: `"auto"` is every profile that fits the project; a profile's
+/// id is that one alone (an unknown one: as Automatic).
+pub fn chosen(parts: &[ProfileParts], choice: &str) -> Vec<&'static str> {
+    match parts.iter().find(|p| p.id == choice) {
+        Some(p) => vec![p.id],
+        None => parts.iter().filter(|p| p.detected).map(|p| p.id).collect(),
+    }
+}
+
+/// Automatic's label: "Automatic (Rust + Swift)", "Automatic (none)".
+pub fn automatic_label(parts: &[ProfileParts]) -> String {
+    let names: Vec<&str> = parts
+        .iter()
+        .filter(|p| p.detected)
+        .map(|p| p.name)
+        .collect();
+    if names.is_empty() {
+        "Automatic (none)".into()
+    } else {
+        format!("Automatic ({})", names.join(" + "))
+    }
+}
+
+thread_local! {
+    /// The profile choices, for the setting's options (a computed
+    /// choice's options are a plain function): ids and labels.
+    static CHOICES: std::cell::RefCell<Vec<(String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The setting's options: Automatic, then each profile.
+pub fn choice_options(_: Option<&Path>) -> Vec<(String, String)> {
+    CHOICES.with(|c| c.borrow().clone())
+}
+
+pub fn set_choice_options(parts: &[ProfileParts]) {
+    let mut v = vec![("auto".to_string(), automatic_label(parts))];
+    v.extend(parts.iter().map(|p| (p.id.to_string(), p.name.to_string())));
+    CHOICES.with(|c| *c.borrow_mut() = v);
+}
+
 /// Pick the profiles that fit `root`, and merge their contributions.
 pub fn activate(
     profiles: &[Box<dyn LanguageProfile>],

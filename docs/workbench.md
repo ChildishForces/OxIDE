@@ -178,6 +178,21 @@ The Project tool window shows IntelliJ's New UI icons. Languages and profiles co
 
 On macOS the app asks the host for a transparent title bar (`HostOptions::transparent_titlebar`): the content runs under it and the title text is hidden. The title bar is as tall as IntelliJ's header and its traffic lights are laid out as the JetBrains Runtime does, with layout constraints: centred vertically, the first half the bar's height from the left, then every 20 px (`platform::set_title_bar`; AppKit's own layout in full screen; D-190). The workbench keeps a title row at the top of the shell, IntelliJ's header height (40 px, compact 32; `CustomHeader.kt`) or the system title bar's if taller, with the project's name centred (13 px, compact 12). The host remakes the title bar when the density changes (D-188, D-190). The system's title bar stays on top, so dragging the window and double-click to zoom are AppKit's own.
 
+## Profiles, switched live (D-345)
+
+The title bar has a profile picker after the branch widget (a flat pop-up): **Automatic (Rust + Swift)**, which uses every profile that fits the project, then each profile alone. The choice is the per-project setting `profiles.active` (`"auto"` or a profile's id; also in Settings ▸ Languages & Frameworks ▸ Profile), remembered with the project. A change from either place applies at once, in place (`profiles.rs`):
+- **Startup:** the app activates **every** profile (`profile::activate_each`) and installs all their tool windows and project views. `Workbench::set_profiles` keeps each profile's other contributions (`ProfileParts`) and the languages' base, then applies the choice.
+- **What a switch does:**
+  - an inactive profile's tool windows are unavailable (stripe button hidden, closed if open);
+  - its actions leave `profile_actions`;
+  - its background tasks are parked in its parts with their state, and a task starts the first frame its profile is active;
+  - its settings are undeclared (values kept);
+  - the excluded folders are recomputed (the Project view rescanned, search, the index and the watcher restarted);
+  - file icons, live previews and agents' environment are recomputed;
+  - language servers get the active profiles' settings and configuration (`Analysis::reconfigure` restarts those whose command or settings changed).
+- **The app's own parts** follow through the `on_switch` callback: the Project view's file icons and which project views its switch offers (Xcode's only while Swift is active).
+- The status bar no longer names the profiles; the picker does.
+
 ## Shell and islands (D-108)
 
 The window is a shell (`theme::SHELL`, #26282b) with the editor groups and the three tool-window areas on it as **islands**, all one darker colour (`theme::BG` = `PANEL` = `GUTTER`, #1b1c1e; popups are lighter, `theme::POPUP` #2b2d30, D-119): rounded panels (radius 10, IntelliJ's `Island.arc` 20; D-134) with 6 px of shell between them (`Island.borderWidth`) and half that between them and the stripes and header, as IntelliJ insets islands by half their border. The tool-window stripes and the status bar sit on the shell, without borders. A stripe is a button wide plus that half gap: 37 + 3 = 40 px; the islands start 43 px down (the 40 px header and 3) (D-188, superseding D-133's rails); the status bar is thinner, 27 px (RustRover's 25 plus a pixel above and below; `STATUS_BAR`, D-148, D-149). Splits between islands are gaps, not lines; tool-window areas collapse and open on a spring.

@@ -4016,6 +4016,23 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - fmt, clippy, all tests.
 - **Not done:** dragging doesn't scroll a bar whose tabs overflow; tabs can't be dragged out to make a new split or between tool windows; Escape doesn't cancel a drag (release away from any bar does).
 
+### D-345 · Profiles switched live from the title bar (user)
+- **What (Chris: "create a profile dropdown next to the branch switcher, so we can cleanly switch between rust and swift"; his choices: live, in place rather than reopening the window; Automatic plus one profile, remembered per project):** see `workbench.md` ▸ Profiles, switched live.
+- **How:** every profile contributes when the project opens, and the choice decides which are live. Tool windows and project views are installed once and hidden while inactive; everything else is applied and taken away. I chose this over removing tool windows from the tree: the workbench's tool window bookkeeping is built in one place at startup, and hiding uses the existing "unavailable" path (D-241). The visible result is the same.
+- **Cost:** every profile's tool windows are built even if never used. Profiles do no work until active: their tasks don't start, and their `detect` runs once.
+- **Platform changes (no tool named):**
+  - `profile::ProfileParts`, `activate_each`, `chosen`;
+  - `Settings::undeclare`;
+  - `ServerConfig` is `Copy`;
+  - `Workbench::set_profiles` with `profiles::Base` and an `on_switch` callback for the app.
+- **Found on the way:** with project views present (Xcode's), the Project view's files tree sits one level deeper, and rescans after changes on disk didn't reach it. `apply_rescan` now looks there too.
+- **Verified:**
+  - Unit test: Automatic with two fitting profiles; one alone (the other's window, action, task, settings and excluded folder gone); Automatic again (all back).
+  - Snapshots of a temporary folder with both `Package.swift` and `Cargo.toml`: "Automatic (Rust + Swift)" with both tool windows; the menu; Swift (Cargo's window gone, `Cargo.toml` plain TOML); Rust (Swift Package's window gone, `.build` no longer excluded, `Package.swift` with the language's icon).
+  - The Rust fixture: "Automatic (Rust)", only Cargo's window.
+  - fmt, clippy, all tests.
+- **Not done:** run configuration templates are the languages', not the profiles', so Cargo's configurations still show with Swift alone; the picker has no icons.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

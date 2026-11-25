@@ -43,36 +43,97 @@ fn profiles() -> Vec<Box<dyn LanguageProfile>> {
 /// profiles add their own (e.g. build output, D-081).
 const EXCLUDED: &[&str] = &[".git", "node_modules", ".idea"];
 
+/// The Project view's parts that follow the active profiles (D-345):
+/// its file icons, and which of the profiles' views its switch offers.
+#[derive(Default)]
+struct ProjectViews {
+    icons: Vec<language::FileIcon>,
+    /// Each view (the files first): its title, its widget, whether its
+    /// profile is active.
+    views: Vec<(String, Option<oxide_ui::kit::WidgetId>, bool)>,
+    /// The switch, and its options' views (indices into `views`).
+    switch: Option<oxide_ui::kit::WidgetId>,
+    offered: Vec<usize>,
+}
+
+impl ProjectViews {
+    /// Show the switch's `i`th option.
+    fn show(&self, tree: &mut WidgetTree, i: usize) {
+        let pick = self.offered.get(i).copied().unwrap_or(0);
+        for (j, (_, id, _)) in self.views.iter().enumerate() {
+            if let Some(id) = id {
+                tree.set_hidden(*id, j != pick);
+            }
+        }
+    }
+
+    /// The active profiles changed: the switch offers their views (hidden
+    /// with only the files), the files shown if the view showing went.
+    fn sync(&mut self, tree: &mut WidgetTree) {
+        use oxide_ui::kit::widgets::PopUpButton;
+        let offered: Vec<usize> = (0..self.views.len())
+            .filter(|&j| j == 0 || self.views[j].2)
+            .collect();
+        let Some(switch) = self.switch else {
+            self.offered = offered;
+            return;
+        };
+        let showing = tree
+            .get_mut_quiet::<PopUpButton>(switch)
+            .and_then(|b| self.offered.get(b.selected()).copied())
+            .unwrap_or(0);
+        let at = offered.iter().position(|&j| j == showing).unwrap_or(0);
+        self.offered = offered;
+        let titles: Vec<String> = self
+            .offered
+            .iter()
+            .map(|&j| self.views[j].0.clone())
+            .collect();
+        tree.set_hidden(switch, titles.len() < 2);
+        if let Some(b) = tree.get_mut::<PopUpButton>(switch) {
+            b.set_options(titles);
+            b.set_selected(at);
+        }
+        self.show(tree, at);
+        tree.set_needs_layout();
+    }
+}
+
+type SharedViews = std::rc::Rc<std::cell::RefCell<ProjectViews>>;
+
 fn project_tool_window(
     root: PathBuf,
     excluded: Vec<String>,
-    icons: Vec<language::FileIcon>,
+    shared: SharedViews,
     views: Vec<profile::ProjectView>,
 ) -> ToolWindow {
     // Profiles' other views of the project (D-337: Xcode's navigator):
-    // a switch in the header shows one at a time, the files first.
-    let shown: std::rc::Rc<std::cell::RefCell<Vec<oxide_ui::kit::WidgetId>>> = Default::default();
-    let titles: Vec<String> = std::iter::once("Files".to_string())
-        .chain(views.iter().map(|v| v.title.clone()))
-        .collect();
-    let switch = (titles.len() > 1).then(|| {
-        let shown = shown.clone();
+    // a switch in the header shows one at a time, the files first; only
+    // the active profiles' (D-345).
+    let switch = (!views.is_empty()).then(|| {
+        let shared = shared.clone();
         let accessory: oxide_workbench::ToolWindowContent =
             Box::new(move |tree: &mut WidgetTree, _| {
-                tree.add(
-                    oxide_ui::kit::widgets::PopUpButton::new(titles, 0)
+                let s = shared.clone();
+                let id = tree.add(
+                    oxide_ui::kit::widgets::PopUpButton::new(vec!["Files".into()], 0)
                         .flat()
                         .chevron()
                         .on_change(move |cx, i| {
-                            let ids = shown.borrow();
-                            for (j, id) in ids.iter().enumerate() {
-                                cx.set_hidden(*id, j != i);
+                            let s = s.borrow();
+                            let pick = s.offered.get(i).copied().unwrap_or(0);
+                            for (j, (_, id, _)) in s.views.iter().enumerate() {
+                                if let Some(id) = id {
+                                    cx.set_hidden(*id, j != pick);
+                                }
                             }
-                            if let Some(id) = ids.get(i) {
-                                cx.focus(*id);
+                            if let Some(Some(id)) = s.views.get(pick).map(|v| v.1) {
+                                cx.focus(id);
                             }
                         }),
-                )
+                );
+                shared.borrow_mut().switch = Some(id);
+                id
             });
         accessory
     });
@@ -119,13 +180,15 @@ fn project_tool_window(
             let handle = wb.clone();
             let menus = wb.clone();
             let drops = wb.clone();
-            // Profiles' file icons first (D-112), then the generic ones.
+            // Profiles' file icons first (D-112), then the generic ones;
+            // the active profiles' (D-345).
+            let icons = shared.clone();
             let files = tree.add(
                 TreeView::new(files)
                     .expanding()
                     .icons(move |name, is_dir| {
                         (!is_dir)
-                            .then(|| language::file_icon(&icons, name))
+                            .then(|| language::file_icon(&icons.borrow().icons, name))
                             .flatten()
                     })
                     .on_open(move |_, path| handle.open(path))
@@ -133,6 +196,7 @@ fn project_tool_window(
                     .on_drop(move |_, paths, dir| drops.project_drop(paths, dir))
                     .multi_select(),
             );
+            shared.borrow_mut().views[0].1 = Some(files);
             if views.is_empty() {
                 return files;
             }
@@ -144,15 +208,14 @@ fn project_tool_window(
                 },
             ));
             tree.insert_at(host, 0, files);
-            let mut ids = vec![files];
-            for v in views {
+            for (k, v) in views.into_iter().enumerate() {
                 let id = (v.content)(tree, wb);
                 let n = tree.children(host).len();
                 tree.insert_at(host, n, id);
                 tree.set_hidden(id, true);
-                ids.push(id);
+                shared.borrow_mut().views[k + 1].1 = Some(id);
             }
-            *shown.borrow_mut() = ids;
+            shared.borrow_mut().sync(tree);
             host
         }),
     }
@@ -187,20 +250,24 @@ fn main() {
     // A tool's project file (an `.xcodeproj`) opens its folder (ADR 0016).
     let opened = profile::opens_as(&profiles(), &start);
     let root = opened.root.clone();
-    // Profiles that fit this project contribute their features.
-    let (active, contributions) = profile::activate(&profiles(), &root);
+    // Every profile contributes; those the project chooses are active,
+    // switched live in the title bar (D-345). Until the project's choice is
+    // read: those that fit it.
+    let (parts, profile_windows, project_views) = profile::activate_each(&profiles(), &root);
+    let auto = profile::chosen(&parts, "auto");
     let excluded: Vec<String> = EXCLUDED
         .iter()
-        .chain(&contributions.excluded_dirs)
         .map(|s| s.to_string())
+        .chain(
+            parts
+                .iter()
+                .filter(|p| auto.contains(&p.id))
+                .flat_map(|p| p.contributions.excluded_dirs.iter().map(|d| d.to_string())),
+        )
         .collect();
-    let mut contributions = contributions;
     // The languages' features, tuned and run by the profiles' tooling.
     let mut languages = language::contributions(&languages());
-    language::tune_servers(
-        &mut languages.language_servers,
-        &contributions.server_settings,
-    );
+    let base_servers = languages.language_servers.clone();
     // Run configuration templates: the languages', then the platform's
     // (ADR 0010, D-174).
     let mut config_types = std::mem::take(&mut languages.config_types);
@@ -210,15 +277,25 @@ fn main() {
         std::mem::take(&mut languages.runnables),
         config_types.clone(),
     );
-    let mut file_icons = std::mem::take(&mut contributions.file_icons);
-    file_icons.extend(languages.file_icons);
+    let base_icons = languages.file_icons.clone();
+    // The Project view's icons and views follow the active profiles.
+    let view_owner: Vec<&'static str> = parts
+        .iter()
+        .flat_map(|p| p.views.iter().map(move |_| p.id))
+        .collect();
+    let shared: SharedViews = std::rc::Rc::new(std::cell::RefCell::new(ProjectViews {
+        views: std::iter::once(("Files".to_string(), None, true))
+            .chain(project_views.iter().map(|v| (v.title.clone(), None, false)))
+            .collect(),
+        ..Default::default()
+    }));
     let mut tool_windows = vec![project_tool_window(
         root.clone(),
         excluded.clone(),
-        file_icons.clone(),
-        std::mem::take(&mut contributions.project_views),
+        shared.clone(),
+        project_views,
     )];
-    tool_windows.extend(contributions.tool_windows);
+    tool_windows.extend(profile_windows);
     let highlighters = languages.highlighters;
     let mut tree = WidgetTree::new();
     let mut wb = Workbench::build(
@@ -227,18 +304,14 @@ fn main() {
         tool_windows,
         Box::new(move |path| language::highlighter_for(&highlighters, path)),
     );
-    wb.add_profile_work(contributions.actions, contributions.tasks);
-    wb.set_live_previews(std::mem::take(&mut contributions.live_previews));
-    // Languages' and profiles' settings, and how they configure servers
-    // (ADR 0008).
-    let mut defs = std::mem::take(&mut languages.settings);
-    defs.extend(std::mem::take(&mut contributions.settings));
-    let mut configs = std::mem::take(&mut languages.server_config);
-    configs.extend(std::mem::take(&mut contributions.server_config));
+    // Languages' settings, and how they configure servers (ADR 0008);
+    // the profiles' come with them below.
+    let defs = std::mem::take(&mut languages.settings);
+    let configs = std::mem::take(&mut languages.server_config);
+    let base_configs = configs.clone();
     wb.add_settings(defs, configs);
     wb.set_language_servers(languages.language_servers);
-    wb.set_excluded(excluded);
-    wb.set_file_icons(file_icons);
+    wb.set_excluded(excluded.clone());
     wb.set_run_markers(run_markers);
     wb.set_debugging(std::mem::take(&mut languages.debug_adapters));
     wb.set_run_config_types(config_types);
@@ -246,13 +319,47 @@ fn main() {
     wb.set_comments(std::mem::take(&mut languages.comments));
     wb.set_previews(std::mem::take(&mut languages.previews));
     wb.set_symbol_icons(languages.symbol_icons);
-    wb.profiles = active;
+    {
+        let shared = shared.clone();
+        let base_icons = base_icons.clone();
+        let parts_icons: Vec<(&'static str, Vec<language::FileIcon>)> = parts
+            .iter()
+            .map(|p| (p.id, p.contributions.file_icons.clone()))
+            .collect();
+        wb.set_profiles(
+            &mut tree,
+            parts,
+            oxide_workbench::profiles::Base {
+                excluded: EXCLUDED.iter().map(|s| s.to_string()).collect(),
+                icons: base_icons.clone(),
+                servers: base_servers,
+                configs: base_configs,
+            },
+            Box::new(move |tree, active| {
+                let mut s = shared.borrow_mut();
+                s.icons = parts_icons
+                    .iter()
+                    .filter(|(id, _)| active.contains(id))
+                    .flat_map(|(_, i)| i.iter().cloned())
+                    .chain(base_icons.iter().cloned())
+                    .collect();
+                for (j, owner) in view_owner.iter().enumerate() {
+                    s.views[j + 1].2 = active.contains(owner);
+                }
+                s.sync(tree);
+                // Icons changed: the Project view repaints.
+                if let Some(Some(files)) = s.views.first().map(|v| v.1) {
+                    let f = tree.frame(files);
+                    tree.invalidate(f);
+                }
+            }),
+        );
+    }
     // Headless snapshots leave the remembered state alone, unless pointed
     // at a state folder of their own.
     wb.persist = snapshot.is_none() || std::env::var_os("OXIDE_STATE_DIR").is_some();
     // Coding agents (ADR 0014), after `persist`: their sessions are
     // remembered state.
-    wb.set_agent_env(std::mem::take(&mut contributions.agent_env));
     wb.set_agents(vec![
         oxide_agent_claude::agent(),
         oxide_agent_codex::agent(),

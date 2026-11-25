@@ -49,6 +49,7 @@ mod notifications;
 mod params;
 mod problems;
 pub mod profile;
+pub mod profiles;
 mod rename;
 mod run;
 pub mod run_configs;
@@ -887,6 +888,11 @@ pub struct Workbench {
     /// The title bar's branch (D-257), and where it was clicked.
     branch_widget: WidgetId,
     branch_clicked: Rc<std::cell::Cell<Option<branch_widget::Click>>>,
+    /// Switching profiles live (D-345): the title bar's picker, its
+    /// choice, and what the switch needs.
+    profile_picker: WidgetId,
+    profile_asked: Rc<std::cell::Cell<Option<usize>>>,
+    profile_state: profiles::State,
     run_clicks: Rc<RefCell<Vec<run_widget::Click>>>,
 
     run_menu: status::Choices<run_widget::Choice>,
@@ -1125,6 +1131,19 @@ impl Workbench {
             title_row,
             branch_widget::BranchWidget::new(branch_clicked.clone()),
         );
+        // The project's profiles, beside the branch (D-345).
+        let profile_asked: Rc<std::cell::Cell<Option<usize>>> = Rc::default();
+        let profile_picker = {
+            let asked = profile_asked.clone();
+            tree.add_child(
+                title_row,
+                oxide_ui::kit::widgets::PopUpButton::new(Vec::new(), 0)
+                    .flat()
+                    .chevron()
+                    .on_change(move |_, i| asked.set(Some(i))),
+            )
+        };
+        tree.set_hidden(profile_picker, true);
         // The run widget, right-aligned in the title bar (ADR 0010).
         let run_clicks: Rc<RefCell<Vec<run_widget::Click>>> = Rc::default();
         let run_widget = tree.add_child(title_row, run_widget::RunWidget::new(run_clicks.clone()));
@@ -1640,6 +1659,9 @@ impl Workbench {
             gear_clicked,
             gear_menu: None,
             branch_widget,
+            profile_picker,
+            profile_asked,
+            profile_state: profiles::State::default(),
             branch_clicked,
             run_clicks,
             run_menu: status::Choices::default(),
@@ -3883,6 +3905,10 @@ impl Workbench {
     /// Whether a tool window has anything to show (D-232): Find without
     /// results is unavailable. (Run was too, D-238, until D-239.)
     fn tool_window_available(&self, action: &Action) -> bool {
+        // An inactive profile's windows are hidden (D-345).
+        if !self.profile_window_shown(action) {
+            return false;
+        }
         // Run stays (D-239: its stripe button will be one the user can
         // choose to show), with "Nothing to show" without runs.
         if *action == usages::Usages::action() {
@@ -6912,6 +6938,39 @@ impl Workbench {
         }
     }
 
+    /// A rescanned project: the Project view's tree and the file list.
+    fn apply_rescan(
+        &mut self,
+        tree: &mut WidgetTree,
+        files_tree: oxide_ui::tree::FileTree,
+        files: Vec<String>,
+    ) {
+        self.search.set_files(files);
+        let mut files_tree = Some(files_tree);
+        let bodies: Vec<WidgetId> = self
+            .areas
+            .iter()
+            .flat_map(|a| a.windows.iter().map(|w| w.1))
+            .flat_map(|content| tree.children(content).to_vec())
+            .flat_map(|w| {
+                // The files may be one of several project views (D-337).
+                let mut v = vec![w];
+                v.extend(tree.children(w).iter().copied());
+                v
+            })
+            .collect();
+        for body in bodies {
+            if let Some(view) = tree.get_mut_quiet::<oxide_ui::tree::TreeView>(body)
+                && view.tree.root == self.root_dir
+                && let Some(t) = files_tree.take()
+            {
+                view.set_tree(t);
+                let f = tree.frame(body);
+                tree.invalidate(f);
+            }
+        }
+    }
+
     /// Changes on disk from other apps (D-117): swap in the rescanned
     /// Project view and file index, reload open documents, and tell the
     /// profiles.
@@ -6937,24 +6996,7 @@ impl Workbench {
             index.changed(paths.clone());
         }
         if let Some((files_tree, files)) = rescan {
-            self.search.set_files(files);
-            let mut files_tree = Some(files_tree);
-            let bodies: Vec<WidgetId> = self
-                .areas
-                .iter()
-                .flat_map(|a| a.windows.iter().map(|w| w.1))
-                .flat_map(|content| tree.children(content).to_vec())
-                .collect();
-            for body in bodies {
-                if let Some(view) = tree.get_mut_quiet::<oxide_ui::tree::TreeView>(body)
-                    && view.tree.root == self.root_dir
-                    && let Some(t) = files_tree.take()
-                {
-                    view.set_tree(t);
-                    let f = tree.frame(body);
-                    tree.invalidate(f);
-                }
-            }
+            self.apply_rescan(tree, files_tree, files);
         }
         self.reload_changed(tree, &paths);
         if let Some(w) = &self.waker {
@@ -7138,6 +7180,10 @@ impl Workbench {
             }
             for (t, _) in &mut self.tasks {
                 t.start(w.clone());
+            }
+            // The active profiles' tasks have started (D-345).
+            for p in &mut self.profile_state.parts {
+                p.started |= self.profile_state.active.contains(&p.id);
             }
             self.waker = Some(w);
             self.start_index();
@@ -9627,9 +9673,6 @@ impl Workbench {
             };
             segments.push(Segment::button(label, Button::Branch));
         }
-        if !self.profiles.is_empty() {
-            segments.push(Segment::text(self.profiles.join(" + ")));
-        }
         if tree
             .get_mut_quiet::<status::Segments>(self.status_right)
             .is_some_and(|s| s.segments() != segments.as_slice())
@@ -10486,6 +10529,7 @@ impl WindowDelegate for Workbench {
         step.done("run_debug");
         self.run_title_widget(tree);
         self.run_branch_widget(tree);
+        self.run_profiles(tree);
         self.run_branches_popup(tree);
         self.run_branch_dialogs(tree);
         self.run_commits_popup(tree);
@@ -10856,6 +10900,93 @@ mod tests {
         if tree.perform_action(a).is_none() {
             assert!(wb.perform_action_without_cx(tree, a), "{a} handled");
         }
+    }
+
+    /// Switching profiles live (D-345): Automatic makes every profile
+    /// that fits active; choosing one keeps only its windows, actions,
+    /// settings, excluded folders and tasks; switching back restores them.
+    #[test]
+    fn profiles_switch_live_in_place() {
+        use crate::profile::{Contributions, ProfileParts};
+        struct Task;
+        impl BackgroundTask for Task {
+            fn start(&mut self, _: oxide_ui::Waker) {}
+            fn poll(&mut self, _: &mut WidgetTree) -> Option<String> {
+                None
+            }
+        }
+        let part = |id: &'static str, window: &str, excluded: &'static str| ProfileParts {
+            id,
+            name: id,
+            detected: true,
+            contributions: Contributions {
+                actions: vec![(
+                    Action::new(Box::leak(format!("{id}.sync").into_boxed_str())),
+                    "Sync".into(),
+                    None,
+                )],
+                tasks: vec![Box::new(Task)],
+                excluded_dirs: vec![excluded],
+                settings: vec![settings::SettingDef::bool(
+                    Box::leak(format!("{id}.on").into_boxed_str()),
+                    "On",
+                    "Languages & Frameworks",
+                    true,
+                )],
+                ..Default::default()
+            },
+            windows: vec![Action(format!("toolwindow.{window}").into())],
+            views: Vec::new(),
+            started: false,
+        };
+        let (mut tree, mut wb, dir) = bench();
+        wb.set_profiles(
+            &mut tree,
+            vec![
+                part("one", "problems", "out"),
+                part("two", "project", "build"),
+            ],
+            profiles::Base {
+                excluded: vec![".git".into()],
+                icons: Vec::new(),
+                servers: Vec::new(),
+                configs: Vec::new(),
+            },
+            Box::new(|_, _| {}),
+        );
+        let problems = Action::new("toolwindow.problems");
+        let project = Action::new("toolwindow.project");
+        assert_eq!(wb.active_profiles(), ["one", "two"], "Automatic: both fit");
+        assert_eq!(wb.tasks.len(), 2);
+        assert!(wb.validate_action(&problems) && wb.validate_action(&project));
+        assert_eq!(wb.excluded, [".git", "out", "build"]);
+        assert!(wb.settings.def("two.on").is_some());
+        // "two" alone.
+        wb.settings.set(
+            profiles::SETTING,
+            Some(serde_json::json!("two")),
+            settings::Scope::Project,
+        );
+        wb.run_profiles(&mut tree);
+        assert_eq!(wb.active_profiles(), ["two"]);
+        assert_eq!(wb.tasks.len(), 1, "one's task parked");
+        assert!(!wb.validate_action(&problems), "one's window hidden");
+        assert!(wb.validate_action(&project));
+        assert!(!wb.validate_action(&Action::new("one.sync")));
+        assert!(wb.validate_action(&Action::new("two.sync")));
+        assert_eq!(wb.excluded, [".git", "build"]);
+        assert!(
+            wb.settings.def("one.on").is_none(),
+            "its settings undeclared"
+        );
+        // The picker chose Automatic again: everything back.
+        wb.profile_asked.set(Some(0));
+        wb.run_profiles(&mut tree);
+        assert_eq!(wb.active_profiles(), ["one", "two"]);
+        assert_eq!(wb.tasks.len(), 2);
+        assert!(wb.validate_action(&problems));
+        assert!(wb.settings.def("one.on").is_some());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
