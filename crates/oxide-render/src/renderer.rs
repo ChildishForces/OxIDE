@@ -1,12 +1,14 @@
 //! Turns a [`Scene`] into wgpu draw calls.
 
+use std::collections::HashMap;
 use std::time::Instant;
 
 use bytemuck::{Pod, Zeroable};
 
 use crate::atlas::Atlas;
 use crate::gpu::GpuContext;
-use crate::scene::{Backdrop, Color, Group, Quad, Rect, Scene, Sprite};
+use crate::scene::{Backdrop, Color, Group, Quad, Rect, Scene, Sprite, SurfaceQuad};
+use crate::surface::SurfaceId;
 use crate::text::TextSystem;
 
 #[repr(C)]
@@ -29,6 +31,8 @@ pub struct FrameStats {
     pub needs_redraw: bool,
     /// CPU time spent uploading and encoding, in milliseconds.
     pub encode_ms: f32,
+    /// Surfaces' pixels written this frame (D-333).
+    pub surface_upload_bytes: usize,
 }
 
 struct InstanceBuffer {
@@ -146,6 +150,20 @@ pub struct Renderer {
     /// Frames drawn without a group since the last one: the textures go
     /// after [`GROUP_IDLE_FRAMES`] (each is the target's size).
     group_idle: u32,
+    // Surfaces (D-333).
+    surface_pipeline: wgpu::RenderPipeline,
+    surface_instances: InstanceBuffer,
+    surface_data: Vec<SurfaceQuad>,
+    surface_ids: Vec<SurfaceId>,
+    surface_textures: HashMap<u64, SurfaceTexture>,
+}
+
+/// A surface's texture, as last uploaded.
+struct SurfaceTexture {
+    texture: wgpu::Texture,
+    bind_group: wgpu::BindGroup,
+    size: (u32, u32),
+    generation: u64,
 }
 
 /// Frames without a group before its textures are let go (2 s at 120 Hz).
@@ -464,7 +482,30 @@ impl Renderer {
             },
         );
 
+        // Surfaces (D-333): a texture each, sampled like a blur's.
+        let surface_shader =
+            device.create_shader_module(wgpu::include_wgsl!("shaders/surface.wgsl"));
+        const SURFACE_ATTRS: [wgpu::VertexAttribute; 3] =
+            wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4];
+        let surface_pipeline = create_pipeline(
+            device,
+            "surface",
+            &blur_pipeline_layout,
+            &surface_shader,
+            format,
+            wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<SurfaceQuad>() as u64,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &SURFACE_ATTRS,
+            },
+        );
+
         Self {
+            surface_pipeline,
+            surface_instances: InstanceBuffer::new(device, "surface-instances"),
+            surface_data: Vec::new(),
+            surface_ids: Vec::new(),
+            surface_textures: HashMap::new(),
             group_layout,
             group_pipeline,
             group_instances: InstanceBuffer::new(device, "group-instances"),
@@ -535,6 +576,14 @@ impl Renderer {
                 + self.color_atlas.upload(gpu, &mut text.color_atlas),
             ..Default::default()
         };
+        // Surfaces' new frames (D-333), and textures of surfaces gone.
+        self.surface_textures
+            .retain(|id, _| crate::surface::exists(*id));
+        for layer in &scene.layers {
+            for (id, _) in &layer.surfaces {
+                stats.surface_upload_bytes += self.upload_surface(gpu, *id);
+            }
+        }
 
         gpu.queue.write_buffer(
             &self.globals,
@@ -596,7 +645,16 @@ impl Renderer {
         self.backdrop_instances
             .write(gpu, bytemuck::cast_slice(&self.backdrop_data));
         let mut ranges = Vec::with_capacity(scene.layers.len());
+        self.surface_data.clear();
+        self.surface_ids.clear();
+        let mut surface_ranges = Vec::with_capacity(scene.layers.len());
         for layer in &scene.layers {
+            let f0 = self.surface_data.len() as u32;
+            for (id, q) in &layer.surfaces {
+                self.surface_ids.push(*id);
+                self.surface_data.push(*q);
+            }
+            surface_ranges.push(f0..self.surface_data.len() as u32);
             let q0 = self.quad_data.len() as u32;
             let s0 = self.sprite_data.len() as u32;
             let c0 = self.color_sprite_data.len() as u32;
@@ -618,6 +676,8 @@ impl Renderer {
             .write(gpu, bytemuck::cast_slice(&self.sprite_data));
         self.color_sprite_instances
             .write(gpu, bytemuck::cast_slice(&self.color_sprite_data));
+        self.surface_instances
+            .write(gpu, bytemuck::cast_slice(&self.surface_data));
 
         let mut encoder = gpu
             .device
@@ -778,6 +838,20 @@ impl Renderer {
                         pass.draw(0..4, quads);
                         stats.draw_calls += 1;
                     }
+                    let surfaces = surface_ranges[l].clone();
+                    if !surfaces.is_empty() {
+                        pass.set_pipeline(&self.surface_pipeline);
+                        pass.set_vertex_buffer(0, self.surface_instances.buffer.slice(..));
+                        for i in surfaces {
+                            let id = self.surface_ids[i as usize];
+                            let Some(t) = self.surface_textures.get(&id.0) else {
+                                continue;
+                            };
+                            pass.set_bind_group(1, &t.bind_group, &[]);
+                            pass.draw(0..4, i..i + 1);
+                            stats.draw_calls += 1;
+                        }
+                    }
                     if !sprites.is_empty() {
                         pass.set_pipeline(&self.sprite_pipeline);
                         pass.set_bind_group(1, &self.mask_atlas.bind_group, &[]);
@@ -835,6 +909,82 @@ impl Renderer {
 }
 
 impl Renderer {
+    /// Bring surface `id`'s texture up to its latest frame: made (again)
+    /// at a new size, then its changed rows written. Returns the bytes
+    /// written.
+    fn upload_surface(&mut self, gpu: &GpuContext, id: SurfaceId) -> usize {
+        let have = self.surface_textures.get(&id.0).map_or(0, |t| t.generation);
+        let Some((frame, generation, dirty)) = crate::surface::update(id, have) else {
+            return 0;
+        };
+        if frame.width == 0 || frame.height == 0 {
+            return 0;
+        }
+        let size = (frame.width, frame.height);
+        let fresh = self
+            .surface_textures
+            .get(&id.0)
+            .is_none_or(|t| t.size != size);
+        if fresh {
+            let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("surface"),
+                size: wgpu::Extent3d {
+                    width: size.0,
+                    height: size.1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let bind_group = self.blur_group(gpu, &view);
+            self.surface_textures.insert(
+                id.0,
+                SurfaceTexture {
+                    texture,
+                    bind_group,
+                    size,
+                    generation: 0,
+                },
+            );
+        }
+        let t = self.surface_textures.get_mut(&id.0).expect("made above");
+        // A new texture gets everything.
+        let [x, y, w, h] = match dirty {
+            Some(d) if !fresh => d,
+            _ => [0, 0, size.0, size.1],
+        };
+        let (x, y) = (x.min(size.0), y.min(size.1));
+        let (w, h) = (w.min(size.0 - x), h.min(size.1 - y));
+        if w > 0 && h > 0 {
+            gpu.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &t.texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x, y, z: 0 },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &frame.pixels,
+                wgpu::TexelCopyBufferLayout {
+                    offset: ((y * size.0 + x) * 4) as u64,
+                    bytes_per_row: Some(size.0 * 4),
+                    rows_per_image: Some(h),
+                },
+                wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+        t.generation = generation;
+        (w * h * 4) as usize
+    }
+
     /// The groups from the outermost to `group` (empty for none).
     fn group_chain(groups: &[Group], group: Option<u32>) -> Vec<u32> {
         let mut chain = Vec::new();

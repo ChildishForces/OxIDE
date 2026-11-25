@@ -20,6 +20,7 @@ pub mod search_popup;
 pub mod segmented;
 pub mod shimmer;
 mod split;
+mod surface;
 mod tabs;
 mod text_field;
 mod toggle;
@@ -51,6 +52,7 @@ pub use split::{
     set_flex_visible, set_leading_visible, set_pane_size, set_pane_visible, set_split_gap, split,
     split_view,
 };
+pub use surface::{OnInput, SurfaceInput, SurfaceView};
 pub use tabs::{TAB_BAR_HEIGHT, TabBar, TabCallback, TabItem, TabMenuCallback};
 pub use text_field::TextField;
 pub use toggle::Toggle;

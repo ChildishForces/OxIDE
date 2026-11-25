@@ -12,10 +12,12 @@ mod gpu;
 mod icon;
 mod renderer;
 mod scene;
+pub mod surface;
 mod text;
 
 pub use gpu::GpuContext;
 pub use icon::Icon;
 pub use renderer::{FrameStats, Renderer};
-pub use scene::{Backdrop, Color, Group, Quad, Rect, Scene, Sprite};
+pub use scene::{Backdrop, Color, Group, Quad, Rect, Scene, Sprite, SurfaceQuad};
+pub use surface::{Frame, Surface, SurfaceId};
 pub use text::{GlyphRendering, ShapedLine, SpanStyle, TextBlock, TextStyle, TextSystem};

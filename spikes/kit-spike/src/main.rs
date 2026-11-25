@@ -992,6 +992,80 @@ fn verify_partial(tree: &mut WidgetTree, ids: &Ids) -> bool {
         ));
     }
 
+    // A surface (D-333): a view of a live frame added in the scroll
+    // view's content, then one pixel of its frame changed (just its view
+    // redrawn), then dimmed.
+    {
+        use oxide_ui::kit::widgets::SurfaceView;
+        use std::cell::Cell;
+        use std::rc::Rc;
+        let surface = Rc::new(oxide_render::Surface::new());
+        let frame = |hot: bool| {
+            let (w, h) = (120u32, 48u32);
+            let mut p = Vec::with_capacity((w * h * 4) as usize);
+            for y in 0..h {
+                for x in 0..w {
+                    p.extend_from_slice(&[(x * 2) as u8, (y * 5) as u8, 140, 255]);
+                }
+            }
+            if hot {
+                let i = ((10 * w + 30) * 4) as usize;
+                p[i..i + 4].copy_from_slice(&[255, 255, 255, 255]);
+            }
+            oxide_render::Frame {
+                width: w,
+                height: h,
+                pixels: p.into(),
+                dirty: hot.then_some([30, 10, 1, 1]),
+            }
+        };
+        let view: Rc<Cell<Option<WidgetId>>> = Rc::default();
+        let (v1, v2, v3) = (view.clone(), view.clone(), view.clone());
+        let (s1, s2) = (surface.clone(), surface.clone());
+        steps.push((
+            "surface: added",
+            Box::new(move |t: &mut WidgetTree| {
+                s1.set_frame(frame(false));
+                let doc = t.children(detail_scroll)[0];
+                let mut sv = SurfaceView::new();
+                sv.set_surface(Some(s1.id()));
+                sv.frame_arrived(120, 48, 2.0);
+                let holder = t.add_child(
+                    doc,
+                    Panel::new(Style {
+                        size: oxide_ui::kit::taffy::Size {
+                            width: oxide_ui::kit::taffy::Dimension::length(200.0),
+                            height: oxide_ui::kit::taffy::Dimension::length(60.0),
+                        },
+                        ..Default::default()
+                    }),
+                );
+                t.detach(holder);
+                t.insert_at(doc, 0, holder);
+                v1.set(Some(t.add_child(holder, sv)));
+            }),
+        ));
+        steps.push((
+            "surface: one pixel",
+            Box::new(move |t: &mut WidgetTree| {
+                s2.set_frame(frame(true));
+                t.get_mut::<SurfaceView>(v2.get().unwrap())
+                    .unwrap()
+                    .frame_arrived(120, 48, 2.0);
+            }),
+        ));
+        steps.push((
+            "surface: dimmed",
+            Box::new(move |t: &mut WidgetTree| {
+                t.get_mut::<SurfaceView>(v3.get().unwrap())
+                    .unwrap()
+                    .set_dimmed(true);
+            }),
+        ));
+        // Kept alive to the end (the closures hold it).
+        drop(surface);
+    }
+
     let to_px = |r: oxide_render::Rect, round: bool| {
         let f = |v: f32, up: bool| {
             if round {

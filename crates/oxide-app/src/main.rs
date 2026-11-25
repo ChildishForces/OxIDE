@@ -165,6 +165,7 @@ fn main() {
         Box::new(move |path| language::highlighter_for(&highlighters, path)),
     );
     wb.add_profile_work(contributions.actions, contributions.tasks);
+    wb.set_live_previews(std::mem::take(&mut contributions.live_previews));
     // Languages' and profiles' settings, and how they configure servers
     // (ADR 0008).
     let mut defs = std::mem::take(&mut languages.settings);

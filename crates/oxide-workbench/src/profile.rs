@@ -77,6 +77,8 @@ pub struct Contributions {
     /// Environment variables for coding agents working on the project
     /// (D-267): e.g. one build folder shared with their worktrees.
     pub agent_env: Vec<(String, String)>,
+    /// Live previews of the tool's files (D-333).
+    pub live_previews: Vec<crate::live_preview::LivePreviewContribution>,
 }
 
 /// A command to run: a run configuration (D-142).
@@ -250,6 +252,7 @@ pub fn activate(
         all.settings.extend(c.settings);
         all.server_config.extend(c.server_config);
         all.agent_env.extend(c.agent_env);
+        all.live_previews.extend(c.live_previews);
     }
     (ids, all)
 }

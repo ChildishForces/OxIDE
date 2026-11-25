@@ -41,6 +41,7 @@ mod intentions;
 mod keymap_page;
 pub mod language;
 mod list_popup;
+pub mod live_preview;
 mod log;
 mod merge;
 mod navigation;
@@ -894,6 +895,8 @@ pub struct Workbench {
     run_detect_started: bool,
     run_detected: Vec<run_configs::RunConfiguration>,
     markers: std::collections::HashMap<WidgetId, (u64, Vec<profile::RunMarker>)>,
+    /// Each editor's live preview markers (D-333), beside its run markers.
+    preview_markers: std::collections::HashMap<WidgetId, Vec<live_preview::PreviewMarker>>,
     /// Big files' runnables, found on a worker (D-205): the latest for
     /// each editor with the text version it's for; the scans running.
     runnables: std::collections::HashMap<WidgetId, (u64, Vec<language::Runnable>)>,
@@ -1631,6 +1634,7 @@ impl Workbench {
             run_detect_started: false,
             run_detected: Vec::new(),
             markers: std::collections::HashMap::new(),
+            preview_markers: std::collections::HashMap::new(),
             runnables: std::collections::HashMap::new(),
             runnable_scans: std::collections::HashSet::new(),
             preview_parse: None,
@@ -4933,6 +4937,8 @@ impl Workbench {
         if !self.run_markers.is_empty() {
             let docs = self.all_docs();
             self.markers.retain(|e, _| docs.iter().any(|(d, _)| d == e));
+            self.preview_markers
+                .retain(|e, _| docs.iter().any(|(d, _)| d == e));
             while let Ok((editor, version, found)) = self.runnables_found.1.try_recv() {
                 self.runnable_scans.remove(&editor);
                 self.runnables.insert(editor, (version, found));
@@ -5008,8 +5014,28 @@ impl Workbench {
                     }
                     .clone()
                 };
-                let rects = e.set_gutter_markers(found.iter().map(|m| (m.line, icon(m))).collect());
+                // Live previews' markers (D-333), on small files (found here).
+                let previews: Vec<live_preview::PreviewMarker> =
+                    if e.buffer.line_count() < RUNNABLES_HERE_LINES {
+                        self.editors
+                            .live
+                            .iter()
+                            .find(|c| c.handles(path))
+                            .map(|c| (c.find)(path, &e.buffer.text()))
+                            .unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    };
+                let mut gutter: Vec<(usize, oxide_render::Icon)> =
+                    found.iter().map(|m| (m.line, icon(m))).collect();
+                gutter.extend(
+                    previews
+                        .iter()
+                        .map(|p| (p.line, oxide_ui::icons::preview().clone())),
+                );
+                let rects = e.set_gutter_markers(gutter);
                 self.markers.insert(*editor, (version, found));
+                self.preview_markers.insert(*editor, previews);
                 for r in rects {
                     tree.invalidate(r);
                 }
@@ -5024,6 +5050,22 @@ impl Workbench {
                     continue;
                 };
                 for (line, rect) in clicks.into_iter().zip(rects) {
+                    // A preview's marker: its pane, on it (D-333).
+                    if let Some(index) = self
+                        .preview_markers
+                        .get(editor)
+                        .and_then(|ps| ps.iter().position(|p| p.line == line))
+                    {
+                        let shown = self.editors.show_live_preview(tree, *editor, index);
+                        if !shown {
+                            for g in &mut self.other_groups {
+                                if g.show_live_preview(tree, *editor, index) {
+                                    break;
+                                }
+                            }
+                        }
+                        continue;
+                    }
                     let Some(m) = self
                         .markers
                         .get(editor)
@@ -5727,6 +5769,16 @@ impl Workbench {
         }
     }
 
+    /// Profiles' live previews (D-333), for files opened from now; their
+    /// markers in the gutter.
+    pub fn set_live_previews(&mut self, live: Vec<live_preview::LivePreviewContribution>) {
+        let live = Rc::new(live);
+        self.editors.live = live.clone();
+        for g in &mut self.other_groups {
+            g.live = live.clone();
+        }
+    }
+
     pub fn set_file_icons(&mut self, icons: Vec<language::FileIcon>) {
         let icons = Rc::new(icons);
         *self.file_icons.borrow_mut() = icons.clone();
@@ -6122,6 +6174,7 @@ impl Workbench {
         let mut group = EditorArea::new(tree);
         group.icons = self.editors.icons.clone();
         group.previews = self.editors.previews.clone();
+        group.live = self.editors.live.clone();
         group.colors = self.editors.colors.clone();
         let at = tree
             .children(self.groups_box)
@@ -10034,9 +10087,13 @@ impl WindowDelegate for Workbench {
             }
         }
         // Previews follow their texts and view menus (D-316).
-        self.editors.sync_previews(tree);
+        let wake: Option<live_preview::Wake> = self.waker.clone().map(|w| {
+            let wake: live_preview::Wake = std::sync::Arc::new(move || w.wake());
+            wake
+        });
+        self.editors.sync_previews(tree, wake.as_ref());
         for g in &mut self.other_groups {
-            g.sync_previews(tree);
+            g.sync_previews(tree, wake.as_ref());
         }
         self.editors.sync_modified(tree);
         for g in &mut self.other_groups {

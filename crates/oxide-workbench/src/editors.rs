@@ -10,9 +10,13 @@ use std::rc::Rc;
 
 use oxide_editor::{EditorView, Highlighter};
 use oxide_ui::kit::taffy::{Dimension, FlexDirection, LengthPercentageAuto, Style};
-use oxide_ui::kit::widgets::{Panel, TabBar, TabItem};
+use oxide_ui::kit::widgets::{Panel, SurfaceInput, SurfaceView, TabBar, TabItem};
 use oxide_ui::kit::{WidgetId, WidgetTree};
 use oxide_ui::theme;
+
+use crate::live_preview::{
+    LivePreviewContribution, PreviewEvent, PreviewMarker, PreviewRequest, PreviewSession, Wake,
+};
 
 /// An open document.
 pub struct Document {
@@ -49,22 +53,227 @@ impl PreviewMode {
     }
 }
 
-/// A file's preview beside its editor (D-316): the split, the rendered
-/// view, the mode asked for (the view menu) and shown, and the text's
-/// version last rendered.
+/// A file's preview beside its editor (D-316): the split, what it shows,
+/// and the mode asked for (the view menu) and shown.
 pub struct Preview {
     split: WidgetId,
     /// The view menu's holder, and how far from the right it sits (clear
     /// of the editor's minimap and scrollbar when the editor is alone).
     menu: WidgetId,
     menu_right: f32,
-    view: WidgetId,
     asked: Rc<std::cell::Cell<Option<PreviewMode>>>,
     pub mode: PreviewMode,
-    version: Option<u64>,
     /// Half the tab's width given to the preview, once it's laid out.
     sized: bool,
-    to_markup: fn(&str) -> String,
+    pub content: PreviewContent,
+}
+
+/// What a preview shows.
+pub enum PreviewContent {
+    /// The text rendered as Markdown (D-316), and the text's version last
+    /// rendered.
+    Markup {
+        view: WidgetId,
+        version: Option<u64>,
+        to_markup: fn(&str) -> String,
+    },
+    /// A profile's live previews (D-333).
+    Live(Box<LivePane>),
+}
+
+/// How long typing pauses before a live preview builds again.
+const LIVE_PAUSE: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// A live preview's pane (D-333): a toolbar (the file's previews, light or
+/// dark, Refresh, what's happening) over the canvas, and the session
+/// making its frames, started once the pane shows.
+pub struct LivePane {
+    contribution: LivePreviewContribution,
+    canvas: WidgetId,
+    picker: WidgetId,
+    status: WidgetId,
+    markers: Vec<PreviewMarker>,
+    /// The text version the markers are for.
+    markers_for: Option<u64>,
+    pub selected: usize,
+    asked_preview: Rc<std::cell::Cell<Option<usize>>>,
+    asked_dark: Rc<std::cell::Cell<Option<bool>>>,
+    asked_refresh: Rc<std::cell::Cell<bool>>,
+    dark: bool,
+    inputs: Rc<RefCell<Vec<SurfaceInput>>>,
+    pub session: Option<Box<dyn PreviewSession>>,
+    /// The text version last sent to the session, the one last seen and
+    /// when it changed, and the saved text's hash last seen.
+    sent: Option<u64>,
+    seen: Option<(u64, std::time::Instant)>,
+    saved: Option<u64>,
+}
+
+impl LivePane {
+    pub fn markers(&self) -> &[PreviewMarker] {
+        &self.markers
+    }
+
+    fn set_status(&self, tree: &mut WidgetTree, text: &str, color: oxide_render::Color) {
+        if let Some(l) = tree.get_mut_quiet::<oxide_ui::kit::widgets::Label>(self.status)
+            && (l.text() != text)
+            && let Some(l) = tree.get_mut::<oxide_ui::kit::widgets::Label>(self.status)
+        {
+            l.set_text(text);
+            l.set_color(color);
+            tree.set_needs_layout();
+        }
+    }
+
+    /// Each frame while the pane shows (or not: `shown`): the file's
+    /// previews followed, the session started, fed and polled.
+    fn sync(
+        &mut self,
+        tree: &mut WidgetTree,
+        editor: WidgetId,
+        path: &Path,
+        shown: bool,
+        wake: Option<&Wake>,
+    ) {
+        let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+            return;
+        };
+        let version = e.buffer.version();
+        let saved = e.buffer.saved_hash();
+        let text = |tree: &mut WidgetTree| {
+            tree.get_mut_quiet::<EditorView>(editor)
+                .map(|e| e.buffer.text())
+                .unwrap_or_default()
+        };
+        // The previews, for the picker.
+        if self.markers_for != Some(version) {
+            self.markers_for = Some(version);
+            let found = (self.contribution.find)(path, &text(tree));
+            if found != self.markers {
+                let names: Vec<String> = if found.is_empty() {
+                    vec!["No previews".into()]
+                } else {
+                    found.iter().map(|m| m.name.clone()).collect()
+                };
+                self.markers = found;
+                self.selected = self.selected.min(self.markers.len().saturating_sub(1));
+                if let Some(b) = tree.get_mut::<oxide_ui::kit::widgets::PopUpButton>(self.picker) {
+                    b.set_options(names);
+                    b.set_selected(self.selected);
+                }
+                tree.set_needs_layout();
+            }
+        }
+        if let Some(i) = self.asked_preview.take()
+            && i < self.markers.len()
+            && i != self.selected
+        {
+            self.selected = i;
+            if let Some(s) = &mut self.session {
+                s.select(i);
+            }
+        }
+        if !shown {
+            return;
+        }
+        if self.markers.is_empty() && self.session.is_none() {
+            self.set_status(tree, "No previews in this file", theme::TEXT_MUTED);
+            return;
+        }
+        // Started once it shows.
+        if self.session.is_none()
+            && let Some(wake) = wake
+        {
+            let session = (self.contribution.start)(PreviewRequest {
+                file: path.to_path_buf(),
+                text: text(tree),
+                index: self.selected,
+                dark: self.dark,
+                wake: wake.clone(),
+            });
+            let id = session.surface();
+            self.session = Some(session);
+            self.sent = Some(version);
+            self.saved = saved;
+            if let Some(v) = tree.get_mut::<SurfaceView>(self.canvas) {
+                v.set_surface(Some(id));
+            }
+        }
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        if let Some(dark) = self.asked_dark.take()
+            && dark != self.dark
+        {
+            self.dark = dark;
+            session.set_dark(dark);
+        }
+        for input in self.inputs.borrow_mut().drain(..) {
+            session.input(&input);
+        }
+        // Built again after a save, Refresh, or a pause in typing.
+        let now = std::time::Instant::now();
+        if self.seen.is_none_or(|(v, _)| v != version) {
+            self.seen = Some((version, now));
+        }
+        let paused = self.seen.is_some_and(|(_, at)| now >= at + LIVE_PAUSE);
+        let refresh = self.asked_refresh.take()
+            || (saved != self.saved)
+            || (self.sent != Some(version) && paused);
+        if refresh {
+            self.saved = saved;
+            self.sent = Some(version);
+            let t = text(tree);
+            if let Some(s) = self.session.as_mut() {
+                s.refresh(&t);
+            }
+        } else if self.sent != Some(version)
+            && let Some((_, at)) = self.seen
+        {
+            // Wake when the pause is over.
+            let r = tree.frame(self.canvas);
+            tree.invalidate_at(oxide_render::Rect::new(r.x, r.y, 1.0, 1.0), at + LIVE_PAUSE);
+        }
+        let events = self.session.as_mut().map(|s| s.poll()).unwrap_or_default();
+        for ev in events {
+            match ev {
+                PreviewEvent::Frame {
+                    width,
+                    height,
+                    scale,
+                } => {
+                    if let Some(v) = tree.get_mut::<SurfaceView>(self.canvas) {
+                        v.frame_arrived(width, height, scale);
+                    }
+                }
+                PreviewEvent::Working(what) => {
+                    if let Some(v) = tree.get_mut::<SurfaceView>(self.canvas) {
+                        v.set_dimmed(true);
+                    }
+                    self.set_status(tree, &what, theme::TEXT_MUTED);
+                }
+                PreviewEvent::Ready => {
+                    if let Some(v) = tree.get_mut::<SurfaceView>(self.canvas) {
+                        v.set_dimmed(false);
+                    }
+                    self.set_status(tree, "", theme::TEXT_MUTED);
+                }
+                PreviewEvent::Failed(why) => {
+                    if let Some(v) = tree.get_mut::<SurfaceView>(self.canvas) {
+                        v.set_dimmed(true);
+                    }
+                    let first = why.lines().next().unwrap_or("").to_string();
+                    self.set_status(tree, &first, oxide_render::Color::hex(0xf57e84));
+                }
+            }
+        }
+    }
+}
+
+/// What a preview pane is made of.
+enum PaneKind {
+    Markup(fn(&str) -> String),
+    Live(LivePreviewContribution),
 }
 
 /// Tab clicks, queued by the tab bar's callbacks for the workbench.
@@ -126,6 +335,8 @@ pub struct EditorArea {
     pub icons: Rc<Vec<crate::language::FileIcon>>,
     /// Languages' previews (D-316), by extension.
     pub previews: Rc<Vec<crate::language::PreviewContribution>>,
+    /// Profiles' live previews (D-333).
+    pub live: Rc<Vec<LivePreviewContribution>>,
     /// Title colours by file (their Git status, D-152), shared by every
     /// group.
     pub colors: Rc<RefCell<std::collections::HashMap<PathBuf, oxide_render::Color>>>,
@@ -155,7 +366,7 @@ fn previewed(
     tree: &mut WidgetTree,
     deck: WidgetId,
     view: EditorView,
-    to_markup: fn(&str) -> String,
+    kind: PaneKind,
 ) -> (WidgetId, WidgetId, Preview) {
     use oxide_ui::kit::taffy::{LengthPercentage, Position, Rect};
     use oxide_ui::kit::widgets::{Axis, DocPopup, PopUpButton, Side, SplitOptions};
@@ -163,23 +374,35 @@ fn previewed(
     host_style.position = Position::Relative;
     let host = tree.add_child(deck, Panel::new(host_style));
     let editor = tree.add(view);
-    // The preview: rendered, padded, scrolling.
     let pane = tree.add(Panel::new(fill_column()).background(theme::BG));
-    let pad = LengthPercentage::length(20.0);
-    let (_, doc) = oxide_ui::kit::widgets::scroll_view(
-        tree,
-        pane,
-        Style {
-            padding: Rect {
-                left: pad,
-                right: pad,
-                top: LengthPercentage::length(40.0),
-                bottom: pad,
-            },
-            ..Default::default()
-        },
-    );
-    let rendered = tree.add_child(doc, DocPopup::embedded("", None).document());
+    let content = match kind {
+        // The text rendered, padded, scrolling.
+        PaneKind::Markup(to_markup) => {
+            let pad = LengthPercentage::length(20.0);
+            let (_, doc) = oxide_ui::kit::widgets::scroll_view(
+                tree,
+                pane,
+                Style {
+                    padding: Rect {
+                        left: pad,
+                        right: pad,
+                        top: LengthPercentage::length(40.0),
+                        bottom: pad,
+                    },
+                    ..Default::default()
+                },
+            );
+            let view = tree.add_child(doc, DocPopup::embedded("", None).document());
+            PreviewContent::Markup {
+                view,
+                version: None,
+                to_markup,
+            }
+        }
+        PaneKind::Live(contribution) => {
+            PreviewContent::Live(Box::new(live_pane(tree, pane, contribution)))
+        }
+    };
     let split = oxide_ui::kit::widgets::split(
         tree,
         host,
@@ -223,14 +446,97 @@ fn previewed(
         split,
         menu,
         menu_right: 18.0,
-        view: rendered,
         asked,
         mode: PreviewMode::Both,
-        version: None,
         sized: false,
-        to_markup,
+        content,
     };
     (editor, host, preview)
+}
+
+/// A live preview's pane in `pane`: its toolbar (clear of the view menu
+/// at the right) and its canvas.
+fn live_pane(
+    tree: &mut WidgetTree,
+    pane: WidgetId,
+    contribution: LivePreviewContribution,
+) -> LivePane {
+    use oxide_ui::kit::taffy::{AlignItems, LengthPercentage, Rect};
+    use oxide_ui::kit::widgets::{Button, Label, PopUpButton};
+    let bar = tree.add_child(
+        pane,
+        Panel::new(Style {
+            flex_direction: FlexDirection::Row,
+            align_items: AlignItems::CENTER,
+            flex_shrink: 0.0,
+            gap: oxide_ui::kit::taffy::Size {
+                width: LengthPercentage::length(8.0),
+                height: LengthPercentage::length(0.0),
+            },
+            size: oxide_ui::kit::taffy::Size {
+                width: Dimension::auto(),
+                height: Dimension::length(40.0),
+            },
+            padding: Rect {
+                left: LengthPercentage::length(12.0),
+                right: LengthPercentage::length(160.0),
+                top: LengthPercentage::length(0.0),
+                bottom: LengthPercentage::length(0.0),
+            },
+            ..Default::default()
+        }),
+    );
+    let asked_preview: Rc<std::cell::Cell<Option<usize>>> = Rc::default();
+    let a = asked_preview.clone();
+    let picker = tree.add_child(
+        bar,
+        PopUpButton::new(vec!["No previews".into()], 0)
+            .flat()
+            .on_change(move |_, i| a.set(Some(i))),
+    );
+    let asked_dark: Rc<std::cell::Cell<Option<bool>>> = Rc::default();
+    let a = asked_dark.clone();
+    tree.add_child(
+        bar,
+        PopUpButton::new(vec!["Dark".into(), "Light".into()], 0)
+            .flat()
+            .on_change(move |_, i| a.set(Some(i == 0))),
+    );
+    let asked_refresh: Rc<std::cell::Cell<bool>> = Rc::default();
+    let a = asked_refresh.clone();
+    tree.add_child(
+        bar,
+        Button::new("Refresh")
+            .icon(oxide_ui::icons::refresh().clone())
+            .on_click(move |_| a.set(true)),
+    );
+    let status = tree.add_child(bar, Label::new("").color(theme::TEXT_MUTED));
+    let inputs: Rc<RefCell<Vec<SurfaceInput>>> = Rc::default();
+    let i = inputs.clone();
+    let canvas = tree.add_child(
+        pane,
+        SurfaceView::new()
+            .label("Preview")
+            .on_input(move |input| i.borrow_mut().push(input.clone())),
+    );
+    LivePane {
+        contribution,
+        canvas,
+        picker,
+        status,
+        markers: Vec::new(),
+        markers_for: None,
+        selected: 0,
+        asked_preview,
+        asked_dark,
+        asked_refresh,
+        dark: true,
+        inputs,
+        session: None,
+        sent: None,
+        seen: None,
+        saved: None,
+    }
 }
 
 /// Show `to` instead of `from`: the editor alone hides the preview; the
@@ -304,6 +610,7 @@ impl EditorArea {
             requests,
             icons: Rc::default(),
             previews: Rc::default(),
+            live: Rc::default(),
             colors: Rc::default(),
         }
     }
@@ -343,14 +650,33 @@ impl EditorArea {
     /// as a tab and select it. Returns its index.
     pub fn add_view(&mut self, tree: &mut WidgetTree, path: &Path, view: EditorView) -> usize {
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-        let to_markup = self
-            .previews
-            .iter()
-            .find(|p| p.extensions.iter().any(|x| x.eq_ignore_ascii_case(ext)))
-            .map(|p| p.to_markup);
-        let (editor, host, preview) = match to_markup {
-            Some(f) => {
-                let (editor, host, preview) = previewed(tree, self.deck, view, f);
+        let live = self.live.iter().find(|c| c.handles(path)).cloned();
+        // A file with live previews opens with them showing (Xcode's
+        // canvas); without, with the editor alone until it has some.
+        let has_previews = live
+            .as_ref()
+            .is_some_and(|c| !(c.find)(path, &view.buffer.text()).is_empty());
+        let kind = live.map(PaneKind::Live).or_else(|| {
+            self.previews
+                .iter()
+                .find(|p| p.extensions.iter().any(|x| x.eq_ignore_ascii_case(ext)))
+                .map(|p| PaneKind::Markup(p.to_markup))
+        });
+        let (editor, host, preview) = match kind {
+            Some(kind) => {
+                let is_live = matches!(kind, PaneKind::Live(_));
+                let (editor, host, mut preview) = previewed(tree, self.deck, view, kind);
+                if is_live && !has_previews {
+                    apply_mode(tree, preview.split, PreviewMode::Both, PreviewMode::Editor);
+                    preview.mode = PreviewMode::Editor;
+                    for c in tree.children(preview.menu).to_vec() {
+                        if let Some(b) =
+                            tree.get_mut_quiet::<oxide_ui::kit::widgets::PopUpButton>(c)
+                        {
+                            b.set_selected(0);
+                        }
+                    }
+                }
                 (editor, Some(host), Some(preview))
             }
             None => (tree.add_child(self.deck, view), None, None),
@@ -390,7 +716,7 @@ impl EditorArea {
 
     /// Each frame: previews follow their view menus and their texts
     /// (D-316), rendered again only when the text changed while shown.
-    pub fn sync_previews(&mut self, tree: &mut WidgetTree) {
+    pub fn sync_previews(&mut self, tree: &mut WidgetTree, wake: Option<&Wake>) {
         for d in &mut self.docs {
             let (Some(p), Some(host)) = (d.preview.as_mut(), d.host) else {
                 continue;
@@ -425,23 +751,65 @@ impl EditorArea {
                 p.menu_right = right;
                 tree.set_needs_layout();
             }
-            if p.mode == PreviewMode::Editor || tree.is_hidden(host) {
+            let shown = p.mode != PreviewMode::Editor && !tree.is_hidden(host);
+            let (view, version_seen, to_markup) = match &mut p.content {
+                PreviewContent::Live(live) => {
+                    live.sync(tree, d.editor, &d.path, shown, wake);
+                    continue;
+                }
+                PreviewContent::Markup {
+                    view,
+                    version,
+                    to_markup,
+                } => (*view, version, *to_markup),
+            };
+            if !shown {
                 continue;
             }
             let Some(e) = tree.get_mut_quiet::<EditorView>(d.editor) else {
                 continue;
             };
             let version = e.buffer.version();
-            if p.version == Some(version) {
+            if *version_seen == Some(version) {
                 continue;
             }
-            p.version = Some(version);
-            let markup = (p.to_markup)(&e.buffer.text());
-            if let Some(v) = tree.get_mut::<oxide_ui::kit::widgets::DocPopup>(p.view) {
+            *version_seen = Some(version);
+            let markup = to_markup(&e.buffer.text());
+            if let Some(v) = tree.get_mut::<oxide_ui::kit::widgets::DocPopup>(view) {
                 v.set_markdown(&markup, None);
             }
             tree.set_needs_layout();
         }
+    }
+
+    /// Show the live preview `index` of the document `editor` shows (its
+    /// gutter marker clicked), the pane opened if it was closed. Whether
+    /// it's this group's.
+    pub fn show_live_preview(
+        &mut self,
+        tree: &mut WidgetTree,
+        editor: WidgetId,
+        index: usize,
+    ) -> bool {
+        let Some(d) = self.docs.iter_mut().find(|d| d.editor == editor) else {
+            return false;
+        };
+        let Some(p) = d.preview.as_mut() else {
+            return false;
+        };
+        let PreviewContent::Live(live) = &mut p.content else {
+            return false;
+        };
+        live.asked_preview.set(Some(index));
+        if p.mode == PreviewMode::Editor {
+            p.asked.set(Some(PreviewMode::Both));
+            for c in tree.children(p.menu).to_vec() {
+                if let Some(b) = tree.get_mut::<oxide_ui::kit::widgets::PopUpButton>(c) {
+                    b.set_selected(1);
+                }
+            }
+        }
+        true
     }
 
     pub fn contains(&self, editor: WidgetId) -> bool {
@@ -627,7 +995,10 @@ mod tests {
     use oxide_ui::kit::widgets::{DocPopup, is_flex_visible, is_pane_visible};
 
     fn plain(tree: &mut WidgetTree, p: &Preview) -> String {
-        tree.get_mut_quiet::<DocPopup>(p.view).unwrap().plain_text()
+        let PreviewContent::Markup { view, .. } = &p.content else {
+            panic!("a Markdown preview");
+        };
+        tree.get_mut_quiet::<DocPopup>(*view).unwrap().plain_text()
     }
 
     /// A file whose language previews it opens with the preview beside it
@@ -657,7 +1028,7 @@ mod tests {
         );
         assert!(area.docs[rs].host.is_none() && area.docs[rs].preview.is_none());
         area.select(&mut tree, i);
-        area.sync_previews(&mut tree);
+        area.sync_previews(&mut tree, None);
         let d = &area.docs[i];
         let (host, editor) = (d.host.unwrap(), d.editor);
         assert!(
@@ -672,26 +1043,144 @@ mod tests {
         let e = tree.get_mut::<EditorView>(editor).unwrap();
         let end = e.buffer.len_chars();
         e.buffer.apply_edits(vec![(end..end, "More\n".into())], end);
-        area.sync_previews(&mut tree);
+        area.sync_previews(&mut tree, None);
         let p = area.docs[i].preview.as_ref().unwrap();
         assert_eq!(plain(&mut tree, p), "Title\nBody More");
         // Preview alone: the editor's side hidden.
         p.asked.set(Some(PreviewMode::Preview));
-        area.sync_previews(&mut tree);
+        area.sync_previews(&mut tree, None);
         let split = area.docs[i].preview.as_ref().unwrap().split;
         assert!(!is_flex_visible(&mut tree, split) && is_pane_visible(&mut tree, split));
         // The editor alone: the preview hidden, and not rendered while so.
         let p = area.docs[i].preview.as_ref().unwrap();
         p.asked.set(Some(PreviewMode::Editor));
-        area.sync_previews(&mut tree);
+        area.sync_previews(&mut tree, None);
         assert!(is_flex_visible(&mut tree, split) && !is_pane_visible(&mut tree, split));
         let e = tree.get_mut::<EditorView>(editor).unwrap();
         e.buffer.apply_edits(vec![(0..0, "x".into())], 0);
-        area.sync_previews(&mut tree);
+        area.sync_previews(&mut tree, None);
         let p = area.docs[i].preview.as_ref().unwrap();
         assert_eq!(plain(&mut tree, p), "Title\nBody More");
         // Closed: the host goes with it.
         area.close(&mut tree, i);
         assert!(tree.get_mut_quiet::<Panel>(host).is_none() && area.docs.len() == 1);
+    }
+
+    /// A file's live previews (D-333): it opens with the pane when it has
+    /// some (the editor alone when not), the session starts once the pane
+    /// shows, its frames reach the canvas, the canvas's input reaches it,
+    /// the gutter's marker picks a preview, Refresh sends the text, and
+    /// closing the tab drops the session (its surface goes).
+    #[test]
+    fn live_previews_start_show_frames_and_take_input() {
+        use crate::live_preview::test_session::{Log, TestSession};
+        use crate::live_preview::{LivePreviewContribution, PreviewMarker};
+        let log: Rc<RefCell<Log>> = Rc::default();
+        let l = log.clone();
+        let mut tree = WidgetTree::new();
+        let mut area = EditorArea::new(&mut tree);
+        area.live = Rc::new(vec![LivePreviewContribution {
+            extensions: vec!["pv"],
+            find: |_, text| {
+                text.lines()
+                    .enumerate()
+                    .filter(|(_, l)| l.starts_with("@preview"))
+                    .map(|(line, l)| PreviewMarker {
+                        line,
+                        name: l.split('"').nth(1).unwrap_or("Preview").to_string(),
+                    })
+                    .collect()
+            },
+            start: Rc::new(move |_| Box::new(TestSession::new(l.clone(), (80, 40)))),
+        }]);
+        let view = |text: &str, path: &str| {
+            EditorView::new(text, Some(PathBuf::from(path)), Box::new(|_| Vec::new()))
+        };
+        let plain = area.add_view(
+            &mut tree,
+            Path::new("/p/b.pv"),
+            view("struct B {}\n", "/p/b.pv"),
+        );
+        assert_eq!(
+            area.docs[plain].preview.as_ref().unwrap().mode,
+            PreviewMode::Editor
+        );
+        let i = area.add_view(
+            &mut tree,
+            Path::new("/p/a.pv"),
+            view(
+                "struct A {}\n@preview(\"One\") {}\n@preview(\"Two\") {}\n",
+                "/p/a.pv",
+            ),
+        );
+        assert_eq!(
+            area.docs[i].preview.as_ref().unwrap().mode,
+            PreviewMode::Both
+        );
+        let wake: crate::live_preview::Wake = std::sync::Arc::new(|| {});
+        area.sync_previews(&mut tree, Some(&wake));
+        let editor = area.docs[i].editor;
+        fn live_of(area: &mut EditorArea, i: usize) -> &mut LivePane {
+            match &mut area.docs[i].preview.as_mut().unwrap().content {
+                PreviewContent::Live(l) => l,
+                _ => panic!("a live preview"),
+            }
+        }
+        assert_eq!(
+            live_of(&mut area, i)
+                .markers()
+                .iter()
+                .map(|m| m.name.as_str())
+                .collect::<Vec<_>>(),
+            ["One", "Two"]
+        );
+        let canvas = live_of(&mut area, i).canvas;
+        assert!(
+            live_of(&mut area, i).session.is_some(),
+            "started once shown"
+        );
+        assert_eq!(
+            tree.get_mut_quiet::<SurfaceView>(canvas)
+                .unwrap()
+                .frame_points(),
+            (40.0, 20.0),
+            "its first frame, at 2x"
+        );
+        // The canvas's input reaches the session.
+        live_of(&mut area, i)
+            .inputs
+            .borrow_mut()
+            .push(SurfaceInput::MouseDown {
+                x: 5.0,
+                y: 5.0,
+                button: 0,
+                clicks: 1,
+            });
+        area.sync_previews(&mut tree, Some(&wake));
+        assert_eq!(log.borrow().inputs.len(), 1);
+        // The gutter's second marker: that preview.
+        assert!(area.show_live_preview(&mut tree, editor, 1));
+        area.sync_previews(&mut tree, Some(&wake));
+        assert_eq!(log.borrow().selected, [1]);
+        assert_eq!(live_of(&mut area, i).selected, 1);
+        // Refresh: the text goes again.
+        live_of(&mut area, i).asked_refresh.set(true);
+        area.sync_previews(&mut tree, Some(&wake));
+        assert_eq!(log.borrow().texts.len(), 1);
+        assert!(log.borrow().texts[0].contains("@preview(\"Two\")"));
+        // Dark to light.
+        live_of(&mut area, i).asked_dark.set(Some(false));
+        area.sync_previews(&mut tree, Some(&wake));
+        assert_eq!(log.borrow().dark, [false]);
+        // Closed: the session (and its surface) go.
+        let id = live_of(&mut area, i).session.as_ref().unwrap().surface();
+        area.close(&mut tree, i);
+        let mut scene = oxide_render::Scene::new(1.0);
+        scene.surface(id, oxide_render::Rect::new(0.0, 0.0, 1.0, 1.0), 1.0, 0.0);
+        assert_eq!(
+            Rc::strong_count(&log),
+            2,
+            "the session dropped (the closure keeps one)"
+        );
     }
 }

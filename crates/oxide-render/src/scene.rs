@@ -170,9 +170,21 @@ pub struct Group {
     pub depth: u32,
 }
 
+/// A surface drawn into `bounds` (D-333; see [`crate::surface`]):
+/// scaled to fit, at `params[0]` opacity with `params[1]` corner radius.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
+pub struct SurfaceQuad {
+    pub bounds: Rect,
+    pub clip: Rect,
+    pub params: [f32; 4],
+}
+
 #[derive(Default)]
 pub(crate) struct Layer {
     pub quads: Vec<Quad>,
+    /// Surfaces, drawn after the quads, before the glyphs: each its id.
+    pub surfaces: Vec<(crate::surface::SurfaceId, SurfaceQuad)>,
     pub sprites: Vec<Sprite>,
     pub color_sprites: Vec<Sprite>,
     /// Applied before anything in this layer is drawn.
@@ -205,6 +217,7 @@ impl Scene {
     pub fn clear(&mut self, scale: f32) {
         self.layers.truncate(1);
         self.layers[0].quads.clear();
+        self.layers[0].surfaces.clear();
         self.layers[0].sprites.clear();
         self.layers[0].color_sprites.clear();
         self.layers[0].backdrops.clear();
@@ -283,6 +296,29 @@ impl Scene {
     pub fn quad(&mut self, mut quad: Quad) {
         quad.clip = quad.clip.intersect(&self.current_clip());
         self.layers.last_mut().unwrap().quads.push(quad);
+    }
+
+    /// Draw surface `id`'s latest frame into `bounds` (logical px; snap
+    /// it to device pixels for a crisp 1:1 frame), scaled to fit, at
+    /// `opacity`, its corners rounded by `radius` (D-333). Over this
+    /// layer's quads, under its text.
+    pub fn surface(
+        &mut self,
+        id: crate::surface::SurfaceId,
+        bounds: Rect,
+        opacity: f32,
+        radius: f32,
+    ) {
+        let quad = SurfaceQuad {
+            bounds,
+            clip: self.current_clip(),
+            params: [opacity.clamp(0.0, 1.0), radius.max(0.0), 0.0, 0.0],
+        };
+        self.layers.last_mut().unwrap().surfaces.push((id, quad));
+    }
+
+    pub fn surface_count(&self) -> usize {
+        self.layers.iter().map(|l| l.surfaces.len()).sum()
     }
 
     pub(crate) fn sprite(&mut self, kind: AtlasKind, sprite: Sprite) {
