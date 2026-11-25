@@ -705,6 +705,37 @@ pub fn is_flex_visible(tree: &mut WidgetTree, split: WidgetId) -> bool {
         .is_some_and(|c| !c.fill.get() && !c.to_fill)
 }
 
+/// Whether a split's pane is sliding (in, out, or to fill).
+pub fn is_sliding(tree: &mut WidgetTree, split: WidgetId) -> bool {
+    tree.get_mut_quiet::<SplitContainer>(split)
+        .is_some_and(|c| c.slide.is_some())
+}
+
+/// Whether `widget` is in a split's sized pane (else in the other, or not
+/// in the split at all).
+pub fn in_sized_pane(tree: &mut WidgetTree, split: WidgetId, widget: WidgetId) -> bool {
+    tree.children(split).to_vec().into_iter().any(|pane| {
+        tree.get_mut_quiet::<SizedPane>(pane).is_some() && tree.is_descendant_or_self(widget, pane)
+    })
+}
+
+/// What a split's panes hold (what was put in them): leading, trailing.
+pub fn split_contents(tree: &mut WidgetTree, split: WidgetId) -> Option<(WidgetId, WidgetId)> {
+    tree.get_mut_quiet::<SplitContainer>(split)?;
+    let panes = tree.children(split).to_vec();
+    let (first, second) = (*panes.first()?, *panes.get(2)?);
+    // The sized pane holds a content holder; the other holds it directly.
+    let mut content = |pane: WidgetId| {
+        let holder = if tree.get_mut_quiet::<SizedPane>(pane).is_some() {
+            *tree.children(pane).first()?
+        } else {
+            pane
+        };
+        tree.children(holder).first().copied()
+    };
+    Some((content(first)?, content(second)?))
+}
+
 /// [`set_pane_visible`] for `split_view`'s leading pane.
 pub fn set_leading_visible(tree: &mut WidgetTree, split: WidgetId, visible: bool, animated: bool) {
     set_pane_visible(tree, split, visible, animated);

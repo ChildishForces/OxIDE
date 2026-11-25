@@ -648,8 +648,13 @@ pub struct Workbench {
     /// The other groups of a split (D-107), in no particular order (the
     /// tree has their places).
     other_groups: Vec<EditorArea>,
-    /// The row or column holding the groups.
+    /// Holds the groups: one group, or a tree of splits of them (D-335).
     groups_box: WidgetId,
+    /// The splits between groups (their gaps follow the density).
+    group_splits: Vec<WidgetId>,
+    /// Splits whose closed group is sliding out: (split, the other side),
+    /// the split replaced by the other side once it's done.
+    closing_splits: Vec<(WidgetId, WidgetId)>,
     /// The band under the transparent title bar, the system title bar's
     /// height, and the project's name in it.
     title_row: WidgetId,
@@ -1019,6 +1024,8 @@ fn top_overlay() -> oxide_ui::kit::taffy::Rect<LengthPercentageAuto> {
 /// The left split's height before the column's laid out (then it's half
 /// the column, D-221).
 const LEFT_SPLIT_SIZE: f32 = 320.0;
+/// The smallest an editor group's island drags to in a split (D-335).
+const GROUP_MIN: f32 = 120.0;
 
 /// The status bar's height, under the islands: RustRover's 25 px plus a pixel above and below (D-149), thinner
 /// than the side rails (D-148, Chris's choice; supersedes D-133 for the
@@ -1145,15 +1152,9 @@ impl Workbench {
             })
             .collect();
         let editors = EditorArea::new(tree);
-        // Groups sit in a row (or column), islands with the shell between.
-        let groups_box = tree.add(Panel::new(Style {
-            flex_direction: FlexDirection::Row,
-            gap: oxide_ui::kit::taffy::Size {
-                width: LengthPercentage::length(theme::metrics().island_gap),
-                height: LengthPercentage::length(theme::metrics().island_gap),
-            },
-            ..column(true)
-        }));
+        // The groups: one, or splits of them nested either way, islands
+        // with the shell between (D-335).
+        let groups_box = tree.add(Panel::new(column(true)));
         tree.append(groups_box, editors.container);
         // (left | editors | right) over bottom, between the stripes: the
         // bottom tool windows span every column and push them all up, as
@@ -1511,6 +1512,8 @@ impl Workbench {
             editors,
             other_groups: Vec::new(),
             groups_box,
+            group_splits: Vec::new(),
+            closing_splits: Vec::new(),
             title_row,
             title_height: 0.0,
             title_label,
@@ -1849,12 +1852,8 @@ impl Workbench {
                 p.style = stripe_style(i == 1, top);
             }
         }
-        if let Some(p) = tree.get_mut::<Panel>(self.groups_box) {
-            let g = LengthPercentage::length(m.island_gap);
-            p.style.gap = oxide_ui::kit::taffy::Size {
-                width: g,
-                height: g,
-            };
+        for &s in &self.group_splits {
+            oxide_ui::kit::widgets::set_split_gap(tree, s, m.island_gap);
         }
         for area in &self.areas {
             oxide_ui::kit::widgets::set_split_gap(tree, area.split, m.island_gap);
@@ -3275,8 +3274,7 @@ impl Workbench {
         while i < self.other_groups.len() {
             if self.other_groups[i].docs.is_empty() {
                 let g = self.other_groups.remove(i);
-                tree.remove(g.container);
-                tree.set_needs_layout();
+                self.drop_group(tree, g);
             } else {
                 i += 1;
             }
@@ -3959,6 +3957,7 @@ impl Workbench {
             | TabMenu::SplitMoveRight
             | TabMenu::SplitMoveDown => {
                 self.editors.select(tree, i);
+                let editor = self.editors.docs[i].editor;
                 let right = matches!(choice, TabMenu::SplitRight | TabMenu::SplitMoveRight);
                 let direction = if right {
                     FlexDirection::Row
@@ -3969,20 +3968,13 @@ impl Workbench {
                     return;
                 }
                 // And Move: out of the group it was in (now the last of the
-                // others), which goes if that was its last tab.
+                // others; a tab that can't show twice moved already). That
+                // group stays, empty, if it was its last tab (D-335).
                 if matches!(choice, TabMenu::SplitMoveRight | TabMenu::SplitMoveDown)
                     && let Some(old) = self.other_groups.last_mut()
-                    && let Some(j) = old.position(path)
+                    && let Some(j) = old.docs.iter().position(|d| d.editor == editor)
                 {
                     old.close(tree, j);
-                    if old.docs.is_empty()
-                        && let Some(old) = self.other_groups.pop()
-                    {
-                        tree.remove(old.container);
-                        tree.set_needs_layout();
-                        let f = tree.frame(self.groups_box);
-                        tree.invalidate(f);
-                    }
                 }
             }
             TabMenu::CopyAbsolutePath => oxide_ui::clipboard::set(&path.display().to_string()),
@@ -5369,15 +5361,20 @@ impl Workbench {
         // Chats' tabs spin while their agent works.
         let mut changed = false;
         for (container, working) in self.agents.tab_states() {
-            if let Some(d) = self.editors.docs.iter_mut().find(|d| d.editor == container)
-                && d.working != working
-            {
-                d.working = working;
-                changed = true;
+            for g in std::iter::once(&mut self.editors).chain(self.other_groups.iter_mut()) {
+                if let Some(d) = g.docs.iter_mut().find(|d| d.editor == container)
+                    && d.working != working
+                {
+                    d.working = working;
+                    changed = true;
+                }
             }
         }
         if changed {
             self.editors.sync_modified(tree);
+            for g in &mut self.other_groups {
+                g.sync_modified(tree);
+            }
         }
     }
 
@@ -5389,19 +5386,11 @@ impl Workbench {
                 title,
                 icon,
             } => {
-                match self
-                    .editors
-                    .docs
-                    .iter()
-                    .position(|d| d.editor == *container)
-                {
-                    Some(i) => self.editors.select(tree, i),
-                    None => {
-                        let path = self.root_dir.join(tab_name(title));
-                        let i = self.editors.add_widget(tree, &path, *container);
-                        self.editors.docs[i].icon = icon.clone();
-                        self.editors.refresh_tabs(tree);
-                    }
+                if !self.select_tab(tree, *container) {
+                    let path = self.root_dir.join(tab_name(title));
+                    let i = self.editors.add_widget(tree, &path, *container);
+                    self.editors.docs[i].icon = icon.clone();
+                    self.editors.refresh_tabs(tree);
                 }
             }
             agents::Effect::AgentMenu { agents, at } => {
@@ -5607,11 +5596,11 @@ impl Workbench {
             agents::Effect::Retitle { container, title } => {
                 let path = self.root_dir.join(tab_name(title));
                 let c = *container;
-                let docs = self.editors.docs.iter().position(|d| d.editor == c);
-                if let Some(i) = docs {
-                    let from = self.editors.docs[i].path.clone();
-                    self.editors
-                        .retarget(tree, &|p: &Path| (p == from).then(|| path.clone()));
+                for g in std::iter::once(&mut self.editors).chain(self.other_groups.iter_mut()) {
+                    if let Some(i) = g.docs.iter().position(|d| d.editor == c) {
+                        let from = g.docs[i].path.clone();
+                        g.retarget(tree, &|p: &Path| (p == from).then(|| path.clone()));
+                    }
                 }
             }
             agents::Effect::AttachMenu { chat, at } => self.show_attach_menu(tree, *chat, *at),
@@ -5632,16 +5621,7 @@ impl Workbench {
                 self.settings_dialog
                     .select_page(tree, agents::SETTINGS_PAGE);
             }
-            agents::Effect::CloseTab(container) => {
-                if let Some(i) = self
-                    .editors
-                    .docs
-                    .iter()
-                    .position(|d| d.editor == *container)
-                {
-                    self.editors.close(tree, i);
-                }
-            }
+            agents::Effect::CloseTab(container) => self.close_tab(tree, *container),
             agents::Effect::Notice(n) => self.notice = Some(n.clone()),
         }
     }
@@ -6103,6 +6083,44 @@ impl Workbench {
         }
     }
 
+    /// Select the tab showing `widget` (a diff, a merge, a chat), in
+    /// whichever group has it: that group becomes current. Whether found.
+    fn select_tab(&mut self, tree: &mut WidgetTree, widget: WidgetId) -> bool {
+        if let Some(g) = self.other_groups.iter().position(|g| g.contains(widget)) {
+            self.switch_group(g);
+        }
+        match self.editors.docs.iter().position(|d| d.editor == widget) {
+            Some(i) => {
+                self.editors.select(tree, i);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Close the tab showing `widget`, in whichever group has it; a group
+    /// left empty goes (the current group stays current).
+    fn close_tab(&mut self, tree: &mut WidgetTree, widget: WidgetId) {
+        if let Some(i) = self.editors.docs.iter().position(|d| d.editor == widget) {
+            self.editors.close(tree, i);
+            if self.editors.docs.is_empty() {
+                self.remove_current_group(tree);
+            }
+            return;
+        }
+        let Some(g) = self.other_groups.iter().position(|g| g.contains(widget)) else {
+            return;
+        };
+        let group = &mut self.other_groups[g];
+        if let Some(i) = group.docs.iter().position(|d| d.editor == widget) {
+            group.close(tree, i);
+        }
+        if group.docs.is_empty() {
+            let group = self.other_groups.remove(g);
+            self.drop_group(tree, group);
+        }
+    }
+
     /// Follow the focus into another group (a click in its editor or tab
     /// bar).
     fn follow_focus(&mut self, tree: &mut WidgetTree) {
@@ -6149,47 +6167,191 @@ impl Workbench {
         (primaries, aliases)
     }
 
-    /// Split: the current file again in a new group beside (`Row`) or
-    /// below (`Column`) the current one, as another view of the same
-    /// document. Splits run one way; a second direction is ignored for
-    /// now.
+    /// Split (D-335): the current tab in a new group beside (`Row`) or
+    /// below (`Column`) the current one, sliding in. A file shows again,
+    /// as another view of the same document; a tab that can't show twice
+    /// (a diff, a merge, an agent's chat) moves into it. The current
+    /// group's island splits in two, so splits nest either way.
     fn split_editor(&mut self, tree: &mut WidgetTree, direction: FlexDirection) -> bool {
-        let Some(d) = self.editors.active() else {
+        let Some(i) = self
+            .editors
+            .selected
+            .filter(|&i| i < self.editors.docs.len())
+        else {
             return false;
         };
-        let (path, editor) = (d.path.clone(), d.editor);
-        if self.other_groups.is_empty()
-            && let Some(b) = tree.get_mut_quiet::<Panel>(self.groups_box)
-        {
-            b.style.flex_direction = direction;
-        }
+        let (path, editor) = {
+            let d = &self.editors.docs[i];
+            (d.path.clone(), d.editor)
+        };
         let h = (self.highlighter_for)(&path);
-        let Some(view) = tree.get_mut_quiet::<EditorView>(editor).map(|e| {
+        let view = tree.get_mut_quiet::<EditorView>(editor).map(|e| {
             let mut v = e.share(h);
             v.scroll_y = e.scroll_y;
             v
-        }) else {
-            return false;
-        };
+        });
+        let mut group = self.new_group(tree, direction);
+        match view {
+            Some(view) => {
+                group.add_view(tree, &path, view);
+            }
+            None => {
+                let icon = self.editors.docs[i].icon.clone();
+                if let Some(doc) = self.editors.take(tree, i) {
+                    let j = group.put(tree, doc);
+                    group.docs[j].icon = icon;
+                    group.refresh_tabs(tree);
+                }
+            }
+        }
+        // The new group is current; the old one joins the others.
+        std::mem::swap(&mut self.editors, &mut group);
+        self.other_groups.push(group);
+        true
+    }
+
+    /// A new, empty group sharing the current group's place: the current
+    /// one's island split in two, the new one at the right (`Row`) or
+    /// bottom (`Column`) with half of it, sliding in as a tool window
+    /// does (D-335).
+    fn new_group(&mut self, tree: &mut WidgetTree, direction: FlexDirection) -> EditorArea {
+        use oxide_ui::kit::widgets::{Axis, Side, SplitOptions, set_pane_visible, split};
+        self.settle_splits(tree, Some(self.editors.container));
         let mut group = EditorArea::new(tree);
         group.icons = self.editors.icons.clone();
         group.previews = self.editors.previews.clone();
         group.live = self.editors.live.clone();
         group.colors = self.editors.colors.clone();
+        let old = self.editors.container;
+        let parent = tree.parent(old).unwrap_or(self.groups_box);
         let at = tree
-            .children(self.groups_box)
+            .children(parent)
             .iter()
-            .position(|c| *c == self.editors.container)
-            .map_or(0, |i| i + 1);
-        tree.insert_at(self.groups_box, at, group.container);
-        group.add_view(tree, &path, view);
-        // The new group is current; the old one joins the others.
-        std::mem::swap(&mut self.editors, &mut group);
-        self.other_groups.push(group);
+            .position(|c| *c == old)
+            .unwrap_or(0);
+        let frame = tree.frame(old);
+        let gap = theme::metrics().island_gap;
+        let (axis, len) = if direction == FlexDirection::Row {
+            (Axis::Horizontal, frame.w)
+        } else {
+            (Axis::Vertical, frame.h)
+        };
+        let size = if len > 0.0 {
+            ((len - gap) / 2.0).round().max(GROUP_MIN)
+        } else {
+            400.0
+        };
+        tree.detach(old);
+        let s = split(
+            tree,
+            parent,
+            old,
+            group.container,
+            SplitOptions {
+                gap: Some(gap),
+                min: GROUP_MIN,
+                max_fraction: 0.9,
+                ..SplitOptions::new(axis, Side::Trailing, size)
+            },
+        );
+        // In the old group's place.
+        tree.detach(s);
+        tree.insert_at(parent, at, s);
+        set_pane_visible(tree, s, false, false);
+        set_pane_visible(tree, s, true, true);
+        self.group_splits.push(s);
         tree.set_needs_layout();
-        let f = tree.frame(self.groups_box);
-        tree.invalidate(f);
-        true
+        group
+    }
+
+    /// Take a group's island away (the group already out of the list):
+    /// it slides out and the other side of its split takes the room
+    /// (D-335); the split goes once it's done.
+    fn drop_group(&mut self, tree: &mut WidgetTree, group: EditorArea) {
+        use oxide_ui::kit::widgets::{in_sized_pane, set_flex_visible, set_pane_visible};
+        let container = group.container;
+        self.settle_splits(tree, Some(container));
+        group.hide_placeholder(tree);
+        let mut up = tree.parent(container);
+        let split = loop {
+            match up {
+                Some(w) if self.group_splits.contains(&w) => break Some(w),
+                Some(w) if w != self.groups_box => up = tree.parent(w),
+                _ => break None,
+            }
+        };
+        let Some(s) = split else {
+            tree.remove(container);
+            tree.set_needs_layout();
+            return;
+        };
+        let Some((leading, trailing)) = oxide_ui::kit::widgets::split_contents(tree, s) else {
+            tree.remove(container);
+            tree.set_needs_layout();
+            return;
+        };
+        let other = if leading == container {
+            trailing
+        } else {
+            leading
+        };
+        if in_sized_pane(tree, s, container) {
+            set_pane_visible(tree, s, false, true);
+        } else {
+            set_flex_visible(tree, s, false, true);
+        }
+        self.closing_splits.push((s, other));
+        tree.set_needs_layout();
+    }
+
+    /// Replace each split whose closed group has slid out by its other
+    /// side; and at once, done or not, those `around` is in (it's about
+    /// to move or go).
+    fn settle_splits(&mut self, tree: &mut WidgetTree, around: Option<WidgetId>) {
+        let mut i = 0;
+        while i < self.closing_splits.len() {
+            let (s, other) = self.closing_splits[i];
+            let now = around.is_some_and(|w| tree.is_descendant_or_self(w, s));
+            if !now && oxide_ui::kit::widgets::is_sliding(tree, s) {
+                i += 1;
+                continue;
+            }
+            self.closing_splits.remove(i);
+            self.group_splits.retain(|&g| g != s);
+            let Some(parent) = tree.parent(s) else {
+                continue;
+            };
+            let at = tree
+                .children(parent)
+                .iter()
+                .position(|c| *c == s)
+                .unwrap_or(0);
+            tree.detach(other);
+            tree.remove(s);
+            tree.insert_at(parent, at, other);
+            tree.set_needs_layout();
+            let f = tree.frame(parent);
+            tree.invalidate(f);
+        }
+    }
+
+    /// The groups' islands in the tree's order (left to right, top to
+    /// bottom, depth first).
+    fn group_order(&self, tree: &WidgetTree) -> Vec<WidgetId> {
+        let groups: Vec<WidgetId> = std::iter::once(&self.editors)
+            .chain(&self.other_groups)
+            .map(|g| g.container)
+            .collect();
+        let mut order = Vec::new();
+        let mut stack = vec![self.groups_box];
+        while let Some(w) = stack.pop() {
+            if groups.contains(&w) {
+                order.push(w);
+                continue;
+            }
+            stack.extend(tree.children(w).iter().rev());
+        }
+        order
     }
 
     /// Close the current group (unsplit): its views close (saving first),
@@ -6206,16 +6368,14 @@ impl Workbench {
         true
     }
 
-    /// The current group is empty and others exist: remove it.
+    /// The current group is empty and others exist: remove it (sliding
+    /// out). The group that was current before it is current again.
     fn remove_current_group(&mut self, tree: &mut WidgetTree) {
         let Some(next) = self.other_groups.pop() else {
             return;
         };
         let old = std::mem::replace(&mut self.editors, next);
-        tree.remove(old.container);
-        tree.set_needs_layout();
-        let f = tree.frame(self.groups_box);
-        tree.invalidate(f);
+        self.drop_group(tree, old);
         if let Some(d) = self.editors.active() {
             tree.set_focus(Some(d.editor));
         }
@@ -6227,7 +6387,7 @@ impl Workbench {
             return false;
         }
         // In the tree's order, after the current one.
-        let order: Vec<WidgetId> = tree.children(self.groups_box).to_vec();
+        let order = self.group_order(tree);
         let here = order.iter().position(|c| *c == self.editors.container);
         let next = here.map_or(0, |i| (i + 1) % order.len());
         if let Some(i) = self
@@ -7848,9 +8008,7 @@ impl Workbench {
     pub fn show_merge(&mut self, tree: &mut WidgetTree, path: &Path) {
         if let Some(m) = self.merges.iter().find(|m| m.path == path) {
             let c = m.container;
-            if let Some(i) = self.editors.docs.iter().position(|d| d.editor == c) {
-                self.editors.select(tree, i);
-            }
+            self.select_tab(tree, c);
             return;
         }
         self.git.merge_sides(path);
@@ -7973,9 +8131,7 @@ impl Workbench {
         self.git.run("Resolve Conflict", move |root| {
             oxide_git::merge::mark_resolved(root, &path).map(|_| String::new())
         });
-        if let Some(i) = self.editors.docs.iter().position(|d| d.editor == container) {
-            self.editors.close(tree, i);
-        }
+        self.close_tab(tree, container);
         self.merges.retain(|m| m.container != container);
     }
 
@@ -10025,6 +10181,10 @@ impl WindowDelegate for Workbench {
             }
             break;
         }
+        // Groups that have slid out leave their splits (D-335).
+        if !self.closing_splits.is_empty() {
+            self.settle_splits(tree, None);
+        }
         if let Some((menu, chosen, path, actions)) = self.tab_menu.take() {
             match chosen.get() {
                 Some(id) => {
@@ -10513,7 +10673,10 @@ mod tests {
         let right = wb.editors.docs[0].editor;
         assert_ne!(left, right, "a new view, current");
         assert_eq!(wb.other_groups.len(), 1);
-        assert_eq!(tree.children(wb.groups_box).len(), 2);
+        assert_eq!(
+            wb.group_order(&tree),
+            [wb.other_groups[0].container, wb.editors.container]
+        );
         // One document: typing in one view shows in the other, and the
         // language servers see one registered view plus an alias.
         tree.get_mut::<EditorView>(right)
@@ -10550,6 +10713,98 @@ mod tests {
         assert!(!tree.get_mut::<EditorView>(left).unwrap().is_dirty());
         // Unsplit needs a split.
         assert!(!wb.validate_action(&actions::UNSPLIT));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Splits nest (D-335): right, then down in the right group, splits
+    /// that group's island, not the row; new groups slide in and closed
+    /// ones out, the split giving way to what's left; a tab that can't show
+    /// twice moves into the new group.
+    #[test]
+    fn splits_nest_either_way_slide_in_and_out_and_move_widget_tabs() {
+        let (mut tree, mut wb, dir) = bench();
+        let mut text = oxide_render::TextSystem::new();
+        let mut settle = |tree: &mut WidgetTree, wb: &mut Workbench| {
+            let mut frames = 0;
+            loop {
+                tree.layout((1200.0, 800.0), 1.0, &mut text);
+                if !tree.update(1.0 / 120.0) {
+                    break;
+                }
+                frames += 1;
+                assert!(frames < 1000, "settles");
+            }
+            tree.layout((1200.0, 800.0), 1.0, &mut text);
+            wb.settle_splits(tree, None);
+            tree.layout((1200.0, 800.0), 1.0, &mut text);
+            frames
+        };
+        wb.open(&mut tree, &dir.join("a.txt")).unwrap();
+        settle(&mut tree, &mut wb);
+        let first = wb.editors.container;
+        let whole = tree.frame(first);
+        perform(&mut wb, &mut tree, &actions::SPLIT_RIGHT);
+        let right = wb.editors.container;
+        // It slides in from nothing.
+        tree.layout((1200.0, 800.0), 1.0, &mut oxide_render::TextSystem::new());
+        // (The group keeps its open size; the pane holding it clips it.)
+        let pane = tree.parent(tree.parent(right).unwrap()).unwrap();
+        assert!(tree.frame(pane).w < 1.0, "starts closed");
+        assert!(settle(&mut tree, &mut wb) > 5, "it animated in");
+        let (l, r) = (tree.frame(first), tree.frame(right));
+        assert!((l.w - r.w).abs() <= 1.0, "halves: {l:?} {r:?}");
+        assert_eq!(l.y, r.y);
+        // Down, in the right group: it splits; the left keeps its height.
+        perform(&mut wb, &mut tree, &actions::SPLIT_DOWN);
+        let below = wb.editors.container;
+        assert!(settle(&mut tree, &mut wb) > 5, "it animated in");
+        let (l, r, b) = (tree.frame(first), tree.frame(right), tree.frame(below));
+        assert_eq!(l.h, whole.h, "the left group is untouched");
+        assert_eq!((r.x, r.w), (b.x, b.w), "stacked in the right column");
+        assert!(b.y > r.y + r.h - 1.0, "below it");
+        assert_eq!(wb.group_order(&tree), [first, right, below]);
+        // ⌥⇥ follows that order, wrapping.
+        perform(&mut wb, &mut tree, &actions::NEXT_SPLITTER);
+        assert_eq!(wb.editors.container, first);
+        // Unsplit the middle one: it slides out and the bottom one takes
+        // the column.
+        perform(&mut wb, &mut tree, &actions::NEXT_SPLITTER);
+        assert_eq!(wb.editors.container, right);
+        perform(&mut wb, &mut tree, &actions::UNSPLIT);
+        assert!(settle(&mut tree, &mut wb) > 5, "it animated out");
+        assert!(!tree.contains(right));
+        assert_eq!(wb.group_order(&tree), [first, below]);
+        assert_eq!(wb.group_splits.len(), 1);
+        assert!(wb.closing_splits.is_empty());
+        let b = tree.frame(below);
+        assert_eq!(b.h, whole.h, "the column is the bottom group's");
+        // A widget tab (a diff, a chat) moves into a split.
+        while wb.editors.container != first {
+            perform(&mut wb, &mut tree, &actions::NEXT_SPLITTER);
+        }
+        let widget = tree.add(Panel::new(Style::default()));
+        let i = wb
+            .editors
+            .add_widget(&mut tree, &dir.join("Diff: a.txt"), widget);
+        assert!(wb.validate_action(&actions::SPLIT_DOWN));
+        wb.editors.select(&mut tree, i);
+        perform(&mut wb, &mut tree, &actions::SPLIT_DOWN);
+        settle(&mut tree, &mut wb);
+        assert_eq!(wb.editors.docs.len(), 1);
+        assert_eq!(wb.editors.docs[0].editor, widget, "moved, current");
+        assert!(tree.is_descendant_or_self(widget, wb.editors.container));
+        assert!(!tree.is_hidden(widget));
+        let old = wb
+            .other_groups
+            .iter()
+            .find(|g| g.container == first)
+            .unwrap();
+        assert!(!old.contains(widget));
+        assert_eq!(old.docs.len(), 1, "a.txt stays");
+        // Closing it (as a chat ending does) takes its group away.
+        wb.close_tab(&mut tree, widget);
+        settle(&mut tree, &mut wb);
+        assert_eq!(wb.group_order(&tree), [first, below]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -11023,8 +11278,15 @@ mod tests {
         open(&mut wb, &mut tree);
         wb.run_tab_menu(&mut tree, TabMenu::CloseOthers, &dir.join("c.txt"));
         assert_eq!(names(&wb), ["c.txt"]);
+        // Split and Move: the tab goes to the new group; the old one stays,
+        // empty (D-335).
+        wb.run_tab_menu(&mut tree, TabMenu::SplitMoveDown, &dir.join("c.txt"));
+        assert_eq!(names(&wb), ["c.txt"]);
+        assert_eq!(wb.other_groups.len(), 1);
+        assert!(wb.other_groups[0].docs.is_empty());
         wb.run_tab_menu(&mut tree, TabMenu::Close, &dir.join("c.txt"));
         assert!(wb.editors.docs.is_empty());
+        assert!(wb.other_groups.is_empty(), "its group went");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

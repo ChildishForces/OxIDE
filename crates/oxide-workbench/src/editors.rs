@@ -714,6 +714,46 @@ impl EditorArea {
         i
     }
 
+    /// Take tab `i` out (not closed: its widget kept, detached) to put in
+    /// another group (D-335). Selects a neighbour.
+    pub fn take(&mut self, tree: &mut WidgetTree, i: usize) -> Option<Document> {
+        if i >= self.docs.len() {
+            return None;
+        }
+        let doc = self.docs.remove(i);
+        let shown = doc.host.unwrap_or(doc.editor);
+        tree.detach(shown);
+        tree.set_hidden(shown, false);
+        self.refresh_tabs(tree);
+        let next = match self.selected {
+            Some(s) if s > i => Some(s - 1),
+            Some(s) if s == i => (!self.docs.is_empty()).then(|| i.min(self.docs.len() - 1)),
+            other => other.or((!self.docs.is_empty()).then_some(0)),
+        };
+        self.selected = None;
+        match next {
+            Some(n) => self.select(tree, n),
+            None => tree.set_hidden(self.empty, false),
+        }
+        Some(doc)
+    }
+
+    /// Put a tab taken from another group (`take`) here, and select it.
+    pub fn put(&mut self, tree: &mut WidgetTree, doc: Document) -> usize {
+        let n = tree.children(self.deck).len();
+        tree.insert_at(self.deck, n, doc.host.unwrap_or(doc.editor));
+        self.docs.push(doc);
+        let i = self.docs.len() - 1;
+        self.refresh_tabs(tree);
+        self.select(tree, i);
+        i
+    }
+
+    /// Hide the empty group's hint (the group sliding out, D-335).
+    pub fn hide_placeholder(&self, tree: &mut WidgetTree) {
+        tree.set_hidden(self.empty, true);
+    }
+
     /// Each frame: previews follow their view menus and their texts
     /// (D-316), rendered again only when the text changed while shown.
     pub fn sync_previews(&mut self, tree: &mut WidgetTree, wake: Option<&Wake>) {

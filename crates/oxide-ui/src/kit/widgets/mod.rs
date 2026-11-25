@@ -48,9 +48,9 @@ pub use search_popup::{
 pub use segmented::SegmentedControl;
 pub use shimmer::{Shimmer, ShimmerText};
 pub use split::{
-    Axis, Side, SplitOptions, is_flex_visible, is_leading_visible, is_pane_visible, pane_size,
-    set_flex_visible, set_leading_visible, set_pane_size, set_pane_visible, set_split_gap, split,
-    split_view,
+    Axis, Side, SplitOptions, in_sized_pane, is_flex_visible, is_leading_visible, is_pane_visible,
+    is_sliding, pane_size, set_flex_visible, set_leading_visible, set_pane_size, set_pane_visible,
+    set_split_gap, split, split_contents, split_view,
 };
 pub use surface::{OnInput, SurfaceInput, SurfaceView};
 pub use tabs::{TAB_BAR_HEIGHT, TabBar, TabCallback, TabItem, TabMenuCallback};

@@ -3869,6 +3869,16 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Found, not caused here:** `editor-spike --verify-partial` stops at "`*/` recolours the rows below it (0 rows)". It fails the same way at this phase's base (61ae6eb) and at D-327 (1abc7dc), before today's language work, so it's older; not investigated yet (it's a syntax-repaint check, not a pixel difference).
 - **Next:** phase 4, the Swift session (D-334).
 
+### D-335 · Editor splits nest, slide, and take every kind of tab
+- **What (Chris's report: tabs behaved differently, splits didn't animate, Split Down landed in the one shared row):** supersedes D-107's flat layout.
+  - **Splits nest.** The groups were all in one flex row or column (the first split's direction, the second ignored). Now `groups_box` holds one group or a tree of `kit::widgets::split`s: splitting a group puts a split in its place, the group on one side and the new one on the other, along either axis. Split Down in the right group of a Right split stacks two groups in that column; the left one keeps its height. ⌥⇥ goes through the groups in tree order (`group_order`).
+  - **New groups slide in, closed ones slide out**, on the same spring as the tool windows, with an island gap between them and a draggable divider (at least 120 px). The new group takes half its parent group, on the trailing side. While it slides, its content stays at its open size and the pane clips it (D-140). When a group closes, its side slides shut, and once that's done (`settle_splits`, each frame) the split is replaced by the other side. A split that's still closing settles at once if the group inside it is about to be split or closed again.
+  - **Every tab can split.** A file still shows again in the new group as another view of its document (D-106). Diff, merge and agent-chat tabs (`add_widget`) **move** into the new group instead (Chris's choice). Their state lives in their widgets, so they can't show twice until that state is separated from the view. **Split and Move** of a group's last tab leaves that group empty (its hint shows) rather than removing it, which would make the move a no-op.
+  - **Widget tabs work from any group:** selecting a chat, showing a merge, a tab's spinner and title, and closing a tab when its chat or merge ends all search every group, not only the current one (`select_tab`, `close_tab`).
+- **Verified:** a unit test checks that right then down nests (halves, the left group untouched, the bottom group in the right column), that both slide in, that Unsplit slides out and the split gives way, that ⌥⇥ follows tree order, and that a widget tab moves and its group goes when it closes. The tab-menu test covers Split and Move. Snapshots of the app show the bottom group sliding up and settling.
+- **Not done:** the remembered state still keeps each group's tabs but not the split tree (as before). No `--verify-partial` step was added: the split widget's drawing didn't change, only the workbench's use of it.
+- **Revisit:** if chats or merges get a view separate from their state, let them show in two groups like files.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
