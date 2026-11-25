@@ -262,6 +262,8 @@ impl Workbench {
         for w in &windows {
             self.sync_available(tree, w);
         }
+        // The Preview tool window follows the live previews (D-352).
+        self.sync_available(tree, &Self::preview_action());
         // Excluded folders: the Project view, search, the index and the
         // watcher without (or with) them.
         if excluded != self.excluded {

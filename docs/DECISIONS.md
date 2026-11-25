@@ -4124,6 +4124,16 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Fix:** `KitWindow` takes a left double-click in the title bar (above `titlebar_height`, not in full screen) that no widget handled, and `platform::title_bar_double_clicked` does what System Settings says (Desktop & Dock ▸ "Double-click a window's title bar to"): `AppleActionOnDoubleClick` "Minimize" minimizes, "None"/"Do Nothing" nothing, "Fill" AppKit's `_zoomFill:` (private; a zoom if it's missing), else (unset, the default, or "Maximize"/"Zoom") `performZoom:`; the older `AppleMiniaturizeOnDoubleClick` too. No-op elsewhere.
 - **Not verified:** the double-click itself. An off-screen replica window can't be clicked (AppKit kept part of it on screen, and events at an off-screen point reach no window), and I didn't send real mouse events to Chris's screen. Chris to try. If AppKit also turns out to act on it, the two zooms would cancel and nothing would seem to happen; that would say so.
 
+### D-352 · Live previews in a Preview tool window, sent from the gutter (user)
+- **What (Chris: "instead of an Editor/Preview split, I think I would prefer if simulator was a dedicated right hand panel that we can send previews to with a play button next to the preview macro, like a test"):**
+  - live previews (Swift's, on My Mac or a simulator) show in a built-in **Preview** tool window at the right (`preview_panel.rs`, stripe "Pv", the `preview` icon), offered while a profile has live previews (`tool_window_available`, synced on profile switches);
+  - the gutter marker beside each `#Preview` is the run ▶ (`gutter_run`), and clicking it sends that preview to the window and shows it: no menu, since there's one thing to do;
+  - the window keeps what it was sent, live (built again on save or a typing pause, read from the file's editor wherever it's open), whichever file is in front. A file closed keeps its preview as it was (its text from disk). Another preview of the same file is picked in the same session; another file's starts a new session, stopping the last;
+  - the toolbar is the old pane's (preview, device, Dark/Light, Refresh, status), without the view menu.
+- **Gone:** the live kind of the Editor/Preview split (`PaneKind::Live`, `PreviewContent::Live`, `show_live_preview`); Swift files open with the editor alone. Markdown keeps its split (a different kind of preview).
+- **My calls (Chris can change them):** the window keeps the sent preview rather than following the front file; a ▶ sends at once (a test's ▶ has a Run/Debug menu); which preview was sent isn't remembered across restarts (the window's open state is, as any tool window's).
+- **Verified:** tests (sending, a hidden window running nothing, the session starting when shown, frames, input, picking another preview in the same session, Refresh, Dark, the file closed, another file replacing it, devices); a snapshot of the Xcode fixture's ContentView with ▶ clicked (the Notes preview built in the window, the editor at full width).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

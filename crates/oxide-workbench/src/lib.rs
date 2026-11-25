@@ -47,6 +47,7 @@ mod merge;
 mod navigation;
 mod notifications;
 mod params;
+mod preview_panel;
 mod problems;
 pub mod profile;
 pub mod profiles;
@@ -914,6 +915,9 @@ pub struct Workbench {
     markers: std::collections::HashMap<WidgetId, (u64, Vec<profile::RunMarker>)>,
     /// Each editor's live preview markers (D-333), beside its run markers.
     preview_markers: std::collections::HashMap<WidgetId, Vec<live_preview::PreviewMarker>>,
+    /// The Preview tool window (D-352): the live preview sent from the
+    /// gutter's ▶.
+    preview_panel: preview_panel::PreviewPanel,
     /// Big files' runnables, found on a worker (D-205): the latest for
     /// each editor with the text version it's for; the scans running.
     runnables: std::collections::HashMap<WidgetId, (u64, Vec<language::Runnable>)>,
@@ -1322,6 +1326,24 @@ impl Workbench {
         // themselves come later (`set_agents`).
         let agents = agents::Agents::new(root_dir.clone(), Vec::new(), None);
         tool_windows.push(agents.tool_window());
+        // Live previews (D-352): at the right, sent from the gutter's ▶;
+        // offered while a profile has some.
+        let preview_panel = preview_panel::PreviewPanel::new(tree);
+        {
+            let root = preview_panel.root;
+            tool_windows.push(ToolWindow {
+                controls: Controls::default(),
+                id: preview_panel::ID.into(),
+                title: "Preview".into(),
+                anchor: Anchor::Right,
+                icon: Some(oxide_ui::icons::preview().clone()),
+                stripe_label: "Pv".into(),
+                keys: None,
+                open: false,
+                title_accessory: None,
+                content: Box::new(move |_, _| root),
+            });
+        }
         // Commit, after Project on the left, in a repository (D-154).
         let commit = commit::Commit::new();
         let git_log = log::Log::new();
@@ -1675,6 +1697,7 @@ impl Workbench {
             run_detected: Vec::new(),
             markers: std::collections::HashMap::new(),
             preview_markers: std::collections::HashMap::new(),
+            preview_panel,
             runnables: std::collections::HashMap::new(),
             runnable_scans: std::collections::HashSet::new(),
             preview_parse: None,
@@ -3902,6 +3925,10 @@ impl Workbench {
         self.sync_available(tree, &usages::Usages::action());
     }
 
+    fn preview_action() -> Action {
+        Action::new("toolwindow.preview")
+    }
+
     /// Whether a tool window has anything to show (D-232): Find without
     /// results is unavailable. (Run was too, D-238, until D-239.)
     fn tool_window_available(&self, action: &Action) -> bool {
@@ -3916,6 +3943,9 @@ impl Workbench {
         } else if *action == agents::action() {
             // Agents (ADR 0014): only with an agent installed.
             self.agents.has_agents()
+        } else if *action == Self::preview_action() {
+            // Previews (D-352): while a profile has live previews.
+            !self.editors.live.is_empty()
         } else {
             true
         }
@@ -5186,7 +5216,7 @@ impl Workbench {
                 gutter.extend(
                     previews
                         .iter()
-                        .map(|p| (p.line, oxide_ui::icons::preview().clone())),
+                        .map(|p| (p.line, oxide_ui::icons::gutter_run().clone())),
                 );
                 let rects = e.set_gutter_markers(gutter);
                 self.markers.insert(*editor, (version, found));
@@ -5205,19 +5235,24 @@ impl Workbench {
                     continue;
                 };
                 for (line, rect) in clicks.into_iter().zip(rects) {
-                    // A preview's marker: its pane, on it (D-333).
+                    // A preview's ▶: sent to the Preview tool window,
+                    // shown (D-352).
                     if let Some(index) = self
                         .preview_markers
                         .get(editor)
                         .and_then(|ps| ps.iter().position(|p| p.line == line))
                     {
-                        let shown = self.editors.show_live_preview(tree, *editor, index);
-                        if !shown {
-                            for g in &mut self.other_groups {
-                                if g.show_live_preview(tree, *editor, index) {
-                                    break;
-                                }
-                            }
+                        let path = docs
+                            .iter()
+                            .find(|(e, _)| e == editor)
+                            .map(|(_, p)| p.clone());
+                        if let Some(path) = path
+                            && let Some(c) = self.editors.live.iter().find(|c| c.handles(&path))
+                        {
+                            let c = c.clone();
+                            self.preview_panel.send(tree, &path, index, c);
+                            let action = Self::preview_action();
+                            self.show_tool_window(tree, &action, false);
                         }
                         continue;
                     }
@@ -10568,9 +10603,20 @@ impl WindowDelegate for Workbench {
         for g in &self.other_groups {
             g.show_close_all(tree, several);
         }
-        self.editors.sync_previews(tree, wake.as_ref());
+        self.editors.sync_previews(tree);
         for g in &mut self.other_groups {
-            g.sync_previews(tree, wake.as_ref());
+            g.sync_previews(tree);
+        }
+        // The Preview tool window (D-352): its file's editor if it's open,
+        // its session running while it shows.
+        if let Some(file) = self.preview_panel.file().map(Path::to_path_buf) {
+            let editor = std::iter::once(&self.editors)
+                .chain(self.other_groups.iter())
+                .find_map(|g| g.position(&file).map(|i| g.docs[i].editor));
+            let shown = self
+                .find_tool_window(&Self::preview_action())
+                .is_some_and(|(a, w)| self.areas[a].shown == Some(w) && self.area_visible(tree, a));
+            self.preview_panel.sync(tree, editor, shown, wake.as_ref());
         }
         self.editors.sync_modified(tree);
         for g in &mut self.other_groups {
