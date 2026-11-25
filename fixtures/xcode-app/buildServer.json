@@ -1,0 +1,17 @@
+{
+  "argv": [
+    "/Users/chris/Development/OxIDE/target/debug/oxide",
+    "--bsp",
+    "Notes.xcworkspace"
+  ],
+  "bspVersion": "2.2.0",
+  "languages": [
+    "swift",
+    "objective-c",
+    "objective-cpp",
+    "c",
+    "cpp"
+  ],
+  "name": "OxIDE",
+  "version": "1"
+}

@@ -13,6 +13,7 @@
 //   {"cmd":"mouse","kind":"down|up|drag|move","x":1,"y":2,"button":0,"clicks":1}
 //   {"cmd":"scroll","x":1,"y":2,"dx":0,"dy":-3}
 //   {"cmd":"key","key":"Enter","text":"\r","mods":0}   {"cmd":"text","text":"é"}
+//   {"cmd":"focus","on":true}   (OxIDE's canvas has the keyboard focus)
 // stdout: a JSON line, and for a frame its RGBA bytes right after:
 //   {"event":"frame","w":264,"h":252,"scale":2,"bytes":266112}
 //   {"event":"error","message":"…"}
@@ -25,6 +26,19 @@ import SwiftUI
 final class Canvas: NSWindow {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
+    /// The host is never the active app (its window is off screen, OxIDE
+    /// has the user's focus), so AppKit wouldn't treat this window as key:
+    /// text fields would take typing but show no caret. It says it is, so
+    /// focus looks as in a real window (the canvas losing OxIDE's focus
+    /// ends editing instead: `focus`).
+    override var isKeyWindow: Bool { true }
+    override var isMainWindow: Bool { true }
+}
+
+/// Likewise the app: AppKit draws focus rings (into `cacheDisplay` too)
+/// only in an active one.
+final class HostApp: NSApplication {
+    override var isActive: Bool { true }
 }
 
 typealias Entry = @convention(c) () -> UnsafeMutableRawPointer
@@ -132,6 +146,7 @@ final class Host {
         guard bounds.width >= 1, bounds.height >= 1,
               let rep = v.bitmapImageRepForCachingDisplay(in: bounds) else { return }
         v.cacheDisplay(in: bounds, to: rep)
+        drawFocusRing(in: v, rep: rep)
         guard let cg = rep.cgImage else { return }
         let w = cg.width, h = cg.height
         var bytes = [UInt8](repeating: 0, count: w * h * 4)
@@ -147,6 +162,32 @@ final class Host {
         last = bytes
         let scale = Double(w) / Double(bounds.width)
         send(["event": "frame", "w": w, "h": h, "scale": scale, "bytes": bytes.count], Data(bytes))
+    }
+
+    /// The focused text field's focus ring, drawn into the frame: AppKit
+    /// draws rings on a layer of their own that `cacheDisplay` leaves out.
+    func drawFocusRing(in v: NSView, rep: NSBitmapImageRep) {
+        var focused = window.firstResponder as? NSView
+        if let editor = focused as? NSTextView, editor.isFieldEditor {
+            focused = editor.delegate as? NSView ?? focused
+        }
+        guard let control = focused, control !== v, control.window === window,
+              control.focusRingType != .none, !(control is NSTextView)
+        else { return }
+        var r = control.convert(control.focusRingMaskBounds, to: v)
+        if v.isFlipped { r.origin.y = v.bounds.height - r.maxY }
+        guard r.width > 0, r.height > 0, let ctx = NSGraphicsContext(bitmapImageRep: rep)
+        else { return }
+        let radius = max(control.layer?.cornerRadius ?? 0, 5)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = ctx
+        let ring = NSBezierPath(
+            roundedRect: r.insetBy(dx: -1.75, dy: -1.75), xRadius: radius + 1.75,
+            yRadius: radius + 1.75)
+        ring.lineWidth = 3.5
+        NSColor.keyboardFocusIndicatorColor.setStroke()
+        ring.stroke()
+        NSGraphicsContext.restoreGraphicsState()
     }
 
     /// A point in the view (top-left origin) in the window (bottom-left).
@@ -247,6 +288,13 @@ final class Host {
             load(c["lib"] as? String ?? "", c["index"] as? Int ?? 0, c["dark"] as? Bool ?? true)
         case "show": show(c["index"] as? Int ?? 0)
         case "dark": setDark(c["on"] as? Bool ?? true); render()
+        case "focus":
+            // Out of OxIDE's focus: nothing in the preview has it either.
+            if !(c["on"] as? Bool ?? true) {
+                window.makeFirstResponder(nil)
+                burst()
+                render()
+            }
         case "mouse": mouse(c)
         case "scroll": scroll(c)
         case "key": key(c)
@@ -260,7 +308,7 @@ final class Host {
 struct Main {
     static func main() {
         MainActor.assumeIsolated {
-            let app = NSApplication.shared
+            let app = HostApp.shared
             // No Dock icon, no menu bar, never active.
             app.setActivationPolicy(.prohibited)
             let host = Host()

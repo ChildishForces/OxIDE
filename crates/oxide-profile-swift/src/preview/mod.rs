@@ -266,7 +266,10 @@ impl PreviewSession for SwiftPreview {
                 modifiers,
             } => json!({ "cmd": "key", "key": key, "text": text, "mods": modifiers }),
             SurfaceInput::Text(t) => json!({ "cmd": "text", "text": t }),
-            SurfaceInput::MouseExited | SurfaceInput::Focus(_) => return,
+            // The preview's window is key (caret, focus ring) while the
+            // canvas has the focus.
+            SurfaceInput::Focus(on) => json!({ "cmd": "focus", "on": on }),
+            SurfaceInput::MouseExited => return,
         };
         self.send(msg);
     }

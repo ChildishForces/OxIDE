@@ -4033,6 +4033,19 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - fmt, clippy, all tests.
 - **Not done:** run configuration templates are the languages', not the profiles', so Cargo's configurations still show with Swift alone; the picker has no icons.
 
+### D-346 · Swift previews: text fields show focus
+- **What (Chris: "the text input is not focusable in the swift preview"):** clicking a SwiftUI `TextField` in a macOS preview took typing but showed no caret and no focus ring, so it looked unfocusable.
+- **Why:** the host app is never active, and its window is off screen and never really key, so AppKit drew no caret. AppKit also draws focus rings on a layer of their own, which `cacheDisplay` doesn't capture.
+- **Fix (`host.swift`):**
+  - the window reports itself key and the app active;
+  - the focused control's ring is drawn into the frame (its `focusRingMaskBounds`, rounded, 3.5 pt, `keyboardFocusIndicatorColor`);
+  - the canvas losing OxIDE's focus resigns the preview's first responder (`SurfaceInput::Focus` is sent now).
+- **Tried first:** toggling the window's key state with the canvas's focus confused AppKit (clicks landed while it wasn't key, and the caret stayed after blur). Drawing the ring in the accent colour also failed, for reasons I didn't find.
+- **Verified:**
+  - the host driven directly: a click shows the caret and ring, typed keys fill the field and its label, and blur removes both;
+  - a snapshot in OxIDE: the field clicked in the pane, "Chris" typed, the ring and caret shown, "Hello Chris" below.
+- **Not done:** the iOS simulator's fields weren't retested (focus there is the simulator's own); the ring is drawn for any focused control that wants one, in one shape (rounded rect).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
