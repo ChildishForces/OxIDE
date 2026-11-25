@@ -718,3 +718,22 @@ fn configuration_answers_each_section() {
     assert_eq!(a[5], config);
     assert_eq!(configuration_answer(&config, &json!({})), json!([config]));
 }
+
+#[test]
+fn full_sync_is_read_from_either_form() {
+    assert!(full_sync(&json!({ "textDocumentSync": 1 })));
+    assert!(full_sync(
+        &json!({ "textDocumentSync": { "openClose": true, "change": 1 } })
+    ));
+    assert!(!full_sync(&json!({ "textDocumentSync": 2 })));
+    assert!(!full_sync(&json!({ "textDocumentSync": { "change": 2 } })));
+    assert!(!full_sync(&json!({})));
+}
+
+#[test]
+fn capabilities_offer_unless_absent_or_false() {
+    assert!(offers(&json!(true)));
+    assert!(offers(&json!({ "resolveProvider": false })));
+    assert!(!offers(&json!(false)));
+    assert!(!offers(&Value::Null));
+}

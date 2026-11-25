@@ -615,6 +615,11 @@ struct Shared {
     /// The server asks to hear about file renames before they happen
     /// (`workspace.fileOperations.willRename`, D-248).
     will_rename: std::sync::atomic::AtomicBool,
+    /// The server takes only whole documents (`textDocumentSync` Full,
+    /// e.g. taplo; D-330).
+    full_sync: std::sync::atomic::AtomicBool,
+    /// The server's `capabilities`, once it has answered `initialize`.
+    capabilities: Mutex<Option<Value>>,
 }
 
 /// How to start a server: the program, its arguments, and environment
@@ -860,6 +865,8 @@ impl LspClient {
             uris: Mutex::new(Vec::new()),
             next_id: AtomicI64::new(1),
             will_rename: std::sync::atomic::AtomicBool::new(false),
+            full_sync: std::sync::atomic::AtomicBool::new(false),
+            capabilities: Mutex::new(None),
         });
 
         // Writer: owns stdin, so callers never block on the pipe.
@@ -1059,6 +1066,34 @@ impl LspClient {
         self.notify(
             "textDocument/didChange",
             json!({ "textDocument": { "uri": uri, "version": version }, "contentChanges": changes }),
+        );
+    }
+
+    /// Whether the server offers `provider` (e.g. `"inlayHintProvider"`;
+    /// D-330): ask only for what it has, as one without answers each
+    /// request with an error, and a caller that retries then asks again
+    /// every frame. True until it has answered `initialize`.
+    pub fn supports(&self, provider: &str) -> bool {
+        self.shared
+            .capabilities
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_none_or(|c| offers(&c[provider]))
+    }
+
+    /// The server takes only whole documents: send them with
+    /// [`did_change_full`](Self::did_change_full) (D-330). Known once it
+    /// has answered `initialize`; changes before that go incrementally.
+    pub fn wants_full_text(&self) -> bool {
+        self.shared.full_sync.load(Ordering::Relaxed)
+    }
+
+    /// The whole document, for a server that syncs no other way.
+    pub fn did_change_full(&self, uri: &str, version: i64, text: &str) {
+        self.notify(
+            "textDocument/didChange",
+            json!({ "textDocument": { "uri": uri, "version": version }, "contentChanges": [{ "text": text }] }),
         );
     }
 
@@ -1410,6 +1445,18 @@ impl Drop for LspClient {
     }
 }
 
+/// A capability's value offers it: present, and not `false`.
+fn offers(v: &Value) -> bool {
+    !v.is_null() && *v != Value::Bool(false)
+}
+
+/// Whether `capabilities` ask for whole documents on change:
+/// `textDocumentSync` 1 (Full), as a number or `{ change: 1 }`.
+fn full_sync(capabilities: &Value) -> bool {
+    let sync = &capabilities["textDocumentSync"];
+    sync.as_i64().or_else(|| sync["change"].as_i64()) == Some(1)
+}
+
 /// The answer to `workspace/configuration`: each item's `section` from
 /// `config` (a top-level key, else a dotted path), or the whole of it when
 /// the section names none of it (rust-analyzer asks for `rust-analyzer`
@@ -1519,6 +1566,10 @@ fn handle(
                                 .collect()
                         })
                     };
+                    shared
+                        .full_sync
+                        .store(full_sync(&result["capabilities"]), Ordering::Relaxed);
+                    *shared.capabilities.lock().unwrap() = Some(result["capabilities"].clone());
                     shared.will_rename.store(
                         result["capabilities"]["workspace"]["fileOperations"]["willRename"]
                             .is_object(),

@@ -64,6 +64,8 @@ impl Language for Rust {
                 command: "rust-analyzer".into(),
                 args: Vec::new(),
                 npx_package: None,
+                document_languages: Vec::new(),
+                home_dirs: Vec::new(),
                 init_options: None,
                 // Its `experimental/serverStatus` says when it's loaded.
                 reports_status: true,

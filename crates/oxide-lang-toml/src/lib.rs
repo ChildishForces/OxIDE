@@ -2,10 +2,100 @@
 //! highlighting (keys as properties, table names as IntelliJ shows them),
 //! tables folding and giving sticky headers, tables as symbols
 //! (breadcrumbs, Structure), `#` comments. No tooling, so no profile.
+//!
+//! Its language server (D-330): taplo (`taplo lsp stdio`; from `cargo
+//! install taplo-cli --features lsp` or a release, as npm's build has no
+//! LSP), validating and completing against SchemaStore's schemas for
+//! well-known files (`Cargo.toml`, `pyproject.toml`, …; `SCHEMAS`) and a
+//! file's `#:schema` comment,
+//! and formatting. Settings ▸ Languages & Frameworks ▸ TOML turns the
+//! schemas off.
 
 use oxide_workbench::language::{
-    CommentContribution, GrammarContribution, Language, LanguageContributions,
+    CommentContribution, GrammarContribution, Language, LanguageContributions, LanguageServer,
+    ServerConfig, repository_root, standard_semantic_capture,
 };
+use oxide_workbench::settings::{SettingDef, Settings};
+use serde_json::json;
+
+const PAGE: &str = "Languages & Frameworks/TOML";
+/// Well-known files (as regexes on the document's URI, taplo's
+/// associations) and their SchemaStore schemas. Taplo 0.10 can't read
+/// SchemaStore's catalog any more (its format moved on), so they're listed
+/// here, as for JSON.
+const SCHEMAS: &[(&str, &str)] = &[
+    (r".*/Cargo\.toml$", "https://www.schemastore.org/cargo.json"),
+    (
+        r".*/\.cargo/config(\.toml)?$",
+        "https://www.schemastore.org/cargo-config.json",
+    ),
+    (
+        r".*/Makefile\.toml$",
+        "https://www.schemastore.org/cargo-make.json",
+    ),
+    (
+        r".*/rust-toolchain\.toml$",
+        "https://www.schemastore.org/rust-toolchain.json",
+    ),
+    (
+        r".*/\.?rustfmt\.toml$",
+        "https://www.schemastore.org/rustfmt.json",
+    ),
+    (
+        r".*/\.?taplo\.toml$",
+        "https://www.schemastore.org/taplo.json",
+    ),
+    (
+        r".*/_?\.?typos\.toml$",
+        "https://raw.githubusercontent.com/crate-ci/typos/master/config.schema.json",
+    ),
+    (
+        r".*/\.?cliff\.toml$",
+        "https://www.schemastore.org/git-cliff.json",
+    ),
+    (
+        r".*/pyproject\.toml$",
+        "https://raw.githubusercontent.com/SchemaStore/schemastore/master/src/schemas/json/pyproject.json",
+    ),
+    (
+        r".*/\.?ruff\.toml$",
+        "https://www.schemastore.org/ruff.json",
+    ),
+    (
+        r".*/uv\.toml$",
+        "https://raw.githubusercontent.com/SchemaStore/schemastore/master/src/schemas/json/uv.json",
+    ),
+    (r".*/fly\.toml$", "https://www.schemastore.org/fly.json"),
+    (
+        r".*/bunfig\.toml$",
+        "https://www.schemastore.org/bunfig.json",
+    ),
+    (
+        r".*/wrangler\.toml$",
+        "https://www.unpkg.com/wrangler/config-schema.json",
+    ),
+    (
+        r".*/starship\.toml$",
+        "https://starship.rs/config-schema.json",
+    ),
+];
+
+fn associations() -> serde_json::Value {
+    SCHEMAS
+        .iter()
+        .map(|(re, url)| (re.to_string(), json!(url)))
+        .collect()
+}
+/// The section taplo asks `workspace/configuration` for (VS Code's
+/// Even Better TOML's, its default).
+const SECTION: &str = "evenBetterToml";
+
+fn configure(s: &Settings, server: &mut LanguageServer) {
+    oxide_workbench::language::merge(
+        &mut server.settings,
+        &json!({ SECTION: { "schema": { "enabled": s.bool("toml.schemas.enabled") } } }),
+    );
+}
 
 const HIGHLIGHTS: &str = include_str!("../queries/highlights.scm");
 
@@ -26,6 +116,37 @@ impl Language for Toml {
                 names: vec!["toml"],
                 extensions: vec!["toml"],
                 make: grammar,
+            }],
+            language_servers: vec![LanguageServer {
+                language_id: "toml",
+                extensions: vec!["toml"],
+                command: "taplo".into(),
+                args: vec!["lsp", "stdio"],
+                npx_package: None,
+                document_languages: Vec::new(),
+                home_dirs: vec![".cargo/bin"],
+                init_options: Some(json!({ "configurationSection": SECTION })),
+                settings: json!({ SECTION: {
+                    "schema": {
+                        "enabled": true,
+                        "catalogs": [],
+                        "associations": associations(),
+                    },
+                    // A project's `taplo.toml` / `.taplo.toml` applies.
+                    "taplo": { "configFile": { "enabled": true } },
+                    "formatter": {},
+                } }),
+                reports_status: false,
+                root_for: repository_root,
+                semantic_capture: standard_semantic_capture,
+            }],
+            settings: vec![
+                SettingDef::bool("toml.schemas.enabled", "Validate against JSON schemas", PAGE, true)
+                    .help("SchemaStore's for well-known files (Cargo.toml, pyproject.toml, rustfmt.toml…) and a file's `#:schema` comment, downloaded when needed. Checks and completes keys and values."),
+            ],
+            server_config: vec![ServerConfig {
+                language: "toml",
+                apply: configure,
             }],
             comments: vec![CommentContribution {
                 extensions: vec!["toml"],

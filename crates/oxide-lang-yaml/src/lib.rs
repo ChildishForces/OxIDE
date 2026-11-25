@@ -55,6 +55,8 @@ impl Language for Yaml {
                 command: "yaml-language-server".into(),
                 args: vec!["--stdio"],
                 npx_package: Some("yaml-language-server"),
+                document_languages: Vec::new(),
+                home_dirs: Vec::new(),
                 init_options: None,
                 // Asked for by section (`yaml`, `http`, `editor`).
                 settings: json!({

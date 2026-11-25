@@ -105,6 +105,8 @@ impl Language for Json {
                 command: "vscode-json-language-server".into(),
                 args: vec!["--stdio"],
                 npx_package: Some("vscode-langservers-extracted"),
+                document_languages: Vec::new(),
+                home_dirs: Vec::new(),
                 // It downloads schemas itself and formats.
                 init_options: Some(json!({
                     "provideFormatter": true,

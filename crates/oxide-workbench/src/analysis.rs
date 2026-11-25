@@ -176,6 +176,8 @@ pub struct SemanticUpdate {
 struct Doc {
     server: usize,
     uri: String,
+    /// Its LSP `languageId` (a server may take several; D-330).
+    language: &'static str,
     sent_version: u64,
     doc_version: i64,
     pull: Option<RequestId>,
@@ -204,7 +206,11 @@ struct Doc {
 
 impl Doc {
     fn request_tokens(&mut self, server: &Server) {
-        let Some(c) = server.client.as_ref().filter(|_| server.wants_tokens()) else {
+        let Some(c) = server
+            .client
+            .as_ref()
+            .filter(|c| server.wants_tokens() && c.supports("semanticTokensProvider"))
+        else {
             return;
         };
         if let Some((t, _)) = self.tokens.take() {
@@ -570,12 +576,14 @@ impl Analysis {
             };
             let uri = path_to_uri(path);
             let spec = self.servers[server].spec;
+            let language = self.specs[spec].language_for(path);
             if let Some(c) = &self.servers[server].client {
-                c.did_open(&uri, self.specs[spec].language_id, 0, &editor.buffer.text());
+                c.did_open(&uri, language, 0, &editor.buffer.text());
             }
             let mut doc = Doc {
                 server,
                 uri,
+                language,
                 sent_version: editor.buffer.version(),
                 doc_version: 0,
                 pull: None,
@@ -608,11 +616,17 @@ impl Analysis {
             doc.sent_version = editor.buffer.version();
             doc.doc_version += 1;
             if let Some(c) = &self.servers[doc.server].client {
-                c.did_change(&doc.uri, doc.doc_version, changes);
+                if c.wants_full_text() {
+                    c.did_change_full(&doc.uri, doc.doc_version, &editor.buffer.text());
+                } else {
+                    c.did_change(&doc.uri, doc.doc_version, changes);
+                }
                 if let Some(p) = doc.pull.take() {
                     c.cancel(p);
                 }
-                doc.pull = Some(c.pull_diagnostics(&doc.uri, doc.doc_version));
+                doc.pull = c
+                    .supports("diagnosticProvider")
+                    .then(|| c.pull_diagnostics(&doc.uri, doc.doc_version));
             }
             doc.request_tokens(&self.servers[doc.server]);
         }
@@ -846,7 +860,9 @@ impl Analysis {
             if let Some(p) = doc.pull.take() {
                 c.cancel(p);
             }
-            doc.pull = Some(c.pull_diagnostics(&doc.uri, doc.doc_version));
+            doc.pull = c
+                .supports("diagnosticProvider")
+                .then(|| c.pull_diagnostics(&doc.uri, doc.doc_version));
         }
     }
 
@@ -1111,7 +1127,7 @@ impl Analysis {
     /// The language (LSP language id) of the editor's document.
     pub fn language_of(&self, editor: WidgetId) -> Option<&str> {
         let doc = self.docs.get(&self.primary(editor))?;
-        Some(self.specs[self.servers[doc.server].spec].language_id)
+        Some(doc.language)
     }
 
     /// The URI the editor's document has on its server.
@@ -1201,7 +1217,11 @@ impl Analysis {
             return;
         };
         let server = &self.servers[doc.server];
-        let Some(c) = server.client.as_ref().filter(|_| server.quiescent) else {
+        let Some(c) = server
+            .client
+            .as_ref()
+            .filter(|c| server.quiescent && c.supports("foldingRangeProvider"))
+        else {
             return;
         };
         if doc.folds.is_some() || doc.folds_for == Some(doc.doc_version) {
@@ -1224,7 +1244,7 @@ impl Analysis {
         let Some(c) = server
             .client
             .as_ref()
-            .filter(|_| server.ready_after.is_some())
+            .filter(|c| server.ready_after.is_some() && c.supports("inlayHintProvider"))
         else {
             return;
         };

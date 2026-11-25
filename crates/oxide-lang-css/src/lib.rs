@@ -3,10 +3,40 @@
 //! at-rule blocks (and SCSS's mixins, functions and control blocks), rules,
 //! mixins and functions as symbols (breadcrumbs, Structure), and their
 //! comments. No tooling, so no profile.
+//!
+//! Their language server (D-330): VS Code's `vscode-css-language-server`
+//! (npm `vscode-langservers-extracted`, run with `npx` when it isn't
+//! installed), one for both, telling them apart by `languageId`: syntax
+//! errors and lint warnings (unknown properties, empty rules, duplicate
+//! properties…), completion and hover of properties and values with their
+//! browser support, colours, and formatting. Settings ▸ Languages &
+//! Frameworks ▸ Style Sheets turns validation off.
 
 use oxide_workbench::language::{
-    CommentContribution, GrammarContribution, Language, LanguageContributions,
+    CommentContribution, GrammarContribution, Language, LanguageContributions, LanguageServer,
+    ServerConfig, repository_root, standard_semantic_capture,
 };
+use oxide_workbench::settings::{SettingDef, Settings};
+use serde_json::{Value, json};
+
+const PAGE: &str = "Languages & Frameworks/Style Sheets";
+
+/// Each dialect's section (the server asks for `css`, `scss`, `less`).
+fn dialect(validate: bool) -> Value {
+    json!({
+        "validate": validate,
+        "completion": { "triggerPropertyValueCompletion": true, "completePropertyWithSemicolon": true },
+        "hover": { "documentation": true, "references": true },
+    })
+}
+
+fn configure(s: &Settings, server: &mut LanguageServer) {
+    let on = s.bool("css.validate");
+    oxide_workbench::language::merge(
+        &mut server.settings,
+        &json!({ "css": { "validate": on }, "scss": { "validate": on }, "less": { "validate": on } }),
+    );
+}
 
 const CSS_HIGHLIGHTS: &str = include_str!("../queries/css-highlights.scm");
 const SCSS_HIGHLIGHTS: &str = include_str!("../queries/scss-highlights.scm");
@@ -74,6 +104,28 @@ impl Language for Css {
                     make: scss_grammar,
                 },
             ],
+            language_servers: vec![LanguageServer {
+                language_id: "css",
+                extensions: vec!["css", "scss"],
+                document_languages: vec![("scss", "scss")],
+                home_dirs: Vec::new(),
+                command: "vscode-css-language-server".into(),
+                args: vec!["--stdio"],
+                npx_package: Some("vscode-langservers-extracted"),
+                init_options: Some(json!({ "provideFormatter": true })),
+                settings: json!({ "css": dialect(true), "scss": dialect(true), "less": dialect(true) }),
+                reports_status: false,
+                root_for: repository_root,
+                semantic_capture: standard_semantic_capture,
+            }],
+            settings: vec![
+                SettingDef::bool("css.validate", "Validate style sheets", PAGE, true)
+                    .help("Syntax errors, and warnings for unknown properties, empty rules, duplicate properties and more, in CSS and SCSS."),
+            ],
+            server_config: vec![ServerConfig {
+                language: "css",
+                apply: configure,
+            }],
             comments: vec![
                 CommentContribution {
                     extensions: vec!["css"],
@@ -112,6 +164,13 @@ fn scss_grammar() -> Result<oxide_syntax::Grammar, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_server_tells_css_from_scss() {
+        let s = &Css.contributions().language_servers[0];
+        assert_eq!(s.language_for(std::path::Path::new("a/b.css")), "css");
+        assert_eq!(s.language_for(std::path::Path::new("a/b.scss")), "scss");
+    }
 
     #[test]
     fn grammars_and_queries_load() {

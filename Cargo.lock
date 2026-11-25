@@ -4090,6 +4090,7 @@ version = "0.0.0"
 dependencies = [
  "oxide-syntax",
  "oxide-workbench",
+ "serde_json",
  "tree-sitter-css",
  "tree-sitter-scss",
 ]
@@ -4133,6 +4134,7 @@ version = "0.0.0"
 dependencies = [
  "oxide-syntax",
  "oxide-workbench",
+ "serde_json",
  "tree-sitter-toml-ng",
 ]
 

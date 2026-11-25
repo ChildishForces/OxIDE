@@ -236,6 +236,12 @@ pub struct LanguageServer {
     /// LSP `languageId`, e.g. `"rust"`; profiles tune it by this.
     pub language_id: &'static str,
     pub extensions: Vec<&'static str>,
+    /// Extensions whose documents have another `languageId` than
+    /// `language_id` (`("scss", "scss")` on the CSS server; D-330).
+    pub document_languages: Vec<(&'static str, &'static str)>,
+    /// Folders under the home folder where `command` is often installed,
+    /// searched after PATH and the agents' program folders (D-330).
+    pub home_dirs: Vec<&'static str>,
     /// Executable, e.g. `"rust-analyzer"`.
     pub command: String,
     /// Its arguments (a Node server's `--stdio`; D-329).
@@ -260,6 +266,17 @@ pub struct LanguageServer {
     /// ones; map those first and fall back to
     /// [`standard_semantic_capture`].
     pub semantic_capture: fn(ty: &str, modifiers: &[&str]) -> Option<&'static str>,
+}
+
+impl LanguageServer {
+    /// The `languageId` of a document at `path`.
+    pub fn language_for(&self, path: &Path) -> &'static str {
+        let ext = path.extension().and_then(|e| e.to_str());
+        self.document_languages
+            .iter()
+            .find(|(e, _)| Some(*e) == ext)
+            .map_or(self.language_id, |(_, id)| id)
+    }
 }
 
 /// A server's root for a file without a build system of its own (D-329):
@@ -298,8 +315,16 @@ pub fn server_command(s: &LanguageServer) -> oxide_lsp::ServerCommand {
             };
         }
     }
+    // Found where agents are, or in the server's own folders (an app
+    // started from the Finder has a short PATH; D-330).
+    let mut dirs = crate::agents::program_dirs();
+    if let Some(home) = std::env::var_os("HOME") {
+        dirs.extend(s.home_dirs.iter().map(|d| Path::new(&home).join(d)));
+    }
+    let program = crate::agents::find_program_in(&dirs, &s.command)
+        .map_or_else(|| s.command.clone(), |p| p.to_string_lossy().into_owned());
     oxide_lsp::ServerCommand {
-        program: s.command.clone(),
+        program,
         args,
         env: Vec::new(),
     }
@@ -454,6 +479,8 @@ mod tests {
             command: "server".into(),
             args: Vec::new(),
             npx_package: None,
+            document_languages: Vec::new(),
+            home_dirs: Vec::new(),
             init_options: None,
             reports_status: false,
             settings: json!({ "a": 1, "check": { "on": false, "keep": true } }),
