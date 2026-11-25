@@ -499,3 +499,47 @@ pub fn sync_native_layers(window: &winit::window::Window, layers: &[crate::kit::
     });
     CATransaction::commit();
 }
+
+/// A double-click on the window's title bar (D-351): what System Settings
+/// says ("Double-click a window's title bar to"): zoom (the default),
+/// fill the screen, minimize, or nothing.
+pub fn title_bar_double_clicked(window: &winit::window::Window) {
+    use objc2::msg_send;
+    use objc2::rc::Retained;
+    use objc2::runtime::{AnyClass, AnyObject, NSObjectProtocol, Sel};
+    use objc2_foundation::NSString;
+    let Some(w) = ns_window(window) else { return };
+    let action = AnyClass::get(c"NSUserDefaults").and_then(|c| {
+        // SAFETY: `+[NSUserDefaults standardUserDefaults]` and
+        // `-stringForKey:`, both returning objects (or nil).
+        let defaults: Option<Retained<AnyObject>> = unsafe { msg_send![c, standardUserDefaults] };
+        let defaults = defaults?;
+        let key = NSString::from_str("AppleActionOnDoubleClick");
+        let value: Option<Retained<NSString>> =
+            unsafe { msg_send![&*defaults, stringForKey: &*key] };
+        let legacy = NSString::from_str("AppleMiniaturizeOnDoubleClick");
+        let minimize: bool = unsafe { msg_send![&*defaults, boolForKey: &*legacy] };
+        Some(value.map(|v| v.to_string()).unwrap_or_else(|| {
+            if minimize {
+                "Minimize".into()
+            } else {
+                "Maximize".into()
+            }
+        }))
+    });
+    match action.as_deref() {
+        Some("Minimize") => w.performMiniaturize(None),
+        Some("None") | Some("Do Nothing") => {}
+        Some("Fill") => {
+            let fill = Sel::register(c"_zoomFill:");
+            // SAFETY: AppKit's own action for "Fill" (private), if it's
+            // there; else a zoom.
+            if w.respondsToSelector(fill) {
+                let _: () = unsafe { msg_send![&*w, _zoomFill: std::ptr::null::<AnyObject>()] };
+            } else {
+                w.performZoom(None);
+            }
+        }
+        _ => w.performZoom(None),
+    }
+}

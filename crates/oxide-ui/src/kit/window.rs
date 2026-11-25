@@ -674,7 +674,20 @@ impl<D: WindowDelegate> View for KitWindow<D> {
                             _ => 1,
                         };
                         self.last_click = Some((now, pos, count));
-                        self.tree.mouse_down(pos, *button, count)
+                        let handled = self.tree.mouse_down(pos, *button, count);
+                        // A double-click on the title bar that nothing in
+                        // it took (D-351): the system's action (zoom, by
+                        // default). Our view is over AppKit's title bar, so
+                        // AppKit doesn't see it.
+                        if !handled
+                            && count == 2
+                            && *button == winit::event::MouseButton::Left
+                            && pos.1 < cx.titlebar_height
+                            && cx.window.fullscreen().is_none()
+                        {
+                            crate::platform::title_bar_double_clicked(&cx.window);
+                        }
+                        handled
                     }
                     ElementState::Released => {
                         self.buttons_down = self.buttons_down.saturating_sub(1);

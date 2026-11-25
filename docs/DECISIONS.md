@@ -4119,6 +4119,11 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Verified:** a test of the argument move; snapshots of the fixture's `ContentView` preview on My Mac and on iPhone 17 (the package's title, NotesKit's bullets, iOS's field and Add).
 - **Not verified:** live in OxIDE's window (Chris to try); a real-world Xcode project with more build settings than the fixture.
 
+### D-351 · Double-clicking the title bar zooms the window
+- **What (Chris: "I can't double click the title bar to maximise the window"):** the main window's title bar is transparent over OxIDE's view, and its title row has widgets (branch, profile, run, settings) that take clicks. So clicks there reach our view, not AppKit's title bar, and a double-click did nothing. It used to work through the `NSToolbar` that D-190 removed; workbench.md still said it was AppKit's.
+- **Fix:** `KitWindow` takes a left double-click in the title bar (above `titlebar_height`, not in full screen) that no widget handled, and `platform::title_bar_double_clicked` does what System Settings says (Desktop & Dock ▸ "Double-click a window's title bar to"): `AppleActionOnDoubleClick` "Minimize" minimizes, "None"/"Do Nothing" nothing, "Fill" AppKit's `_zoomFill:` (private; a zoom if it's missing), else (unset, the default, or "Maximize"/"Zoom") `performZoom:`; the older `AppleMiniaturizeOnDoubleClick` too. No-op elsewhere.
+- **Not verified:** the double-click itself. An off-screen replica window can't be clicked (AppKit kept part of it on screen, and events at an off-screen point reach no window), and I didn't send real mouse events to Chris's screen. Chris to try. If AppKit also turns out to act on it, the two zooms would cancel and nothing would seem to happen; that would say so.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

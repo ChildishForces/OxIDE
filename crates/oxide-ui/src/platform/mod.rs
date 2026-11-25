@@ -105,6 +105,8 @@ mod other {
         0.0
     }
     pub fn configure_popup(_window: &winit::window::Window) {}
+    /// Elsewhere the system's title bar handles it.
+    pub fn title_bar_double_clicked(_window: &winit::window::Window) {}
     /// Not here yet (D-347): previews send frames instead.
     pub fn native_layers_supported() -> bool {
         false
