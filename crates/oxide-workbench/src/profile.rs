@@ -30,6 +30,35 @@ pub trait LanguageProfile {
         let _ = file;
         None
     }
+    /// A tool's own project file or bundle opened (an IDE's project, which
+    /// may be a folder on disk): the folder to open instead, and project
+    /// settings that remember it was this one (ADR 0016: an Xcode project
+    /// opens its folder with it active).
+    fn opens_as(&self, path: &Path) -> Option<OpensAs> {
+        let _ = path;
+        None
+    }
+}
+
+/// What opening a tool's project file opens (see
+/// [`LanguageProfile::opens_as`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct OpensAs {
+    pub root: PathBuf,
+    /// Project settings to set once it's open (keys and values).
+    pub settings: Vec<(&'static str, serde_json::Value)>,
+}
+
+/// What opening `path` opens: a profile's answer for its project files,
+/// else [`project_root`]'s folder with nothing to set.
+pub fn opens_as(profiles: &[Box<dyn LanguageProfile>], path: &Path) -> OpensAs {
+    profiles
+        .iter()
+        .find_map(|p| p.opens_as(path))
+        .unwrap_or_else(|| OpensAs {
+            root: project_root(profiles, path),
+            settings: Vec::new(),
+        })
 }
 
 /// The project to open for `path`: a folder is itself; for a file, the
@@ -79,6 +108,16 @@ pub struct Contributions {
     pub agent_env: Vec<(String, String)>,
     /// Live previews of the tool's files (D-333).
     pub live_previews: Vec<crate::live_preview::LivePreviewContribution>,
+    /// Other views of the project beside its files, in the Project tool
+    /// window's view switch (ADR 0016: Xcode's navigator).
+    pub project_views: Vec<ProjectView>,
+}
+
+/// A view of the project in the Project tool window (D-337): its title
+/// in the switch, and its content, built once.
+pub struct ProjectView {
+    pub title: String,
+    pub content: crate::ToolWindowContent,
 }
 
 /// A command to run: a run configuration (D-142).
@@ -253,6 +292,7 @@ pub fn activate(
         all.server_config.extend(c.server_config);
         all.agent_env.extend(c.agent_env);
         all.live_previews.extend(c.live_previews);
+        all.project_views.extend(c.project_views);
     }
     (ids, all)
 }
@@ -276,6 +316,13 @@ mod tests {
         fn activate(&self, _: &Path) -> Contributions {
             Contributions::default()
         }
+        fn opens_as(&self, path: &Path) -> Option<OpensAs> {
+            (path.file_name()? == "project.marker").then(|| OpensAs {
+                root: path.parent().unwrap().to_path_buf(),
+                settings: vec![("marker.file", serde_json::json!("project.marker"))],
+            })
+        }
+
         fn project_root(&self, file: &Path) -> Option<PathBuf> {
             file.ancestors()
                 .skip(1)
@@ -298,6 +345,18 @@ mod tests {
         std::fs::write(repo.join("docs/b.txt"), "").unwrap();
         std::fs::write(tmp.join("loose.txt"), "").unwrap();
         let profiles: Vec<Box<dyn LanguageProfile>> = vec![Box::new(Marker)];
+        // A profile's project file opens its folder, with a setting.
+        assert_eq!(
+            opens_as(&profiles, &project.join("project.marker")),
+            OpensAs {
+                root: project.clone(),
+                settings: vec![("marker.file", serde_json::json!("project.marker"))],
+            }
+        );
+        assert_eq!(
+            opens_as(&profiles, &project.join("src/a.txt")).root,
+            project
+        );
         assert_eq!(project_root(&profiles, &project.join("src/a.txt")), project);
         assert_eq!(project_root(&profiles, &repo.join("docs/b.txt")), repo);
         assert_eq!(project_root(&profiles, &tmp.join("loose.txt")), tmp);

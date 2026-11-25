@@ -156,6 +156,7 @@ pub fn config_type(icon: Option<oxide_render::Icon>) -> ConfigType {
             }
         }),
         upgrade: None,
+        destination: None,
     }
 }
 
@@ -582,5 +583,583 @@ mod tests {
         .unwrap();
         let names: Vec<String> = detected(&v).into_iter().map(|(n, _)| n).collect();
         assert_eq!(names, ["swift run greet", "swift test"]);
+    }
+}
+
+// ── Xcode (ADR 0016, D-338) ─────────────────────────────────────────────
+
+/// Where a destination runs (`macos`, or `sim:<udid>`), as `xcodebuild
+/// -destination` names it.
+fn destination_arg(d: &str) -> String {
+    match d.strip_prefix("sim:") {
+        Some(udid) => format!("id={udid}"),
+        None => "platform=macOS".into(),
+    }
+}
+
+/// A project's own DerivedData, out of the project folder (nothing to
+/// ignore in Git; products where the run script finds them).
+fn derived_data(root: &Path) -> PathBuf {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    root.hash(&mut h);
+    let name = root
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default()
+        .join("Library/Caches/OxIDE/DerivedData")
+        .join(format!("{name}-{:08x}", h.finish() as u32))
+}
+
+/// `-workspace X` or `-project X` for a container in `root` (its path
+/// there, else the active one).
+fn container_args(root: &Path, values: &Values) -> Result<Vec<String>, String> {
+    let rel = values.get("container").map_or("", |c| c.trim());
+    let path = if rel.is_empty() {
+        crate::xcode::active_now(root)
+            .ok_or("No Xcode workspace or project in this folder")?
+            .path
+    } else {
+        root.join(rel)
+    };
+    let flag = if path.extension().is_some_and(|x| x == "xcworkspace") {
+        "-workspace"
+    } else {
+        "-project"
+    };
+    Ok(vec![flag.into(), path.to_string_lossy().into_owned()])
+}
+
+/// A shell word, quoted.
+fn sh(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// The shell script that builds (and runs, or tests) a configuration.
+fn xcode_script(root: &Path, values: &Values) -> Result<String, String> {
+    let get = |k: &str| values.get(k).map_or("", |v| v.trim()).to_string();
+    let scheme = get("scheme");
+    if scheme.is_empty() {
+        return Err("No scheme".into());
+    }
+    let conf = match get("configuration").as_str() {
+        "" => "Debug".to_string(),
+        c => c.to_string(),
+    };
+    let dest = get("destination");
+    let dd = derived_data(root);
+    let mut base: Vec<String> = vec!["xcodebuild".into()];
+    base.extend(container_args(root, values)?);
+    base.extend([
+        "-scheme".into(),
+        scheme.clone(),
+        "-configuration".into(),
+        conf.clone(),
+        "-destination".into(),
+        destination_arg(&dest),
+        "-derivedDataPath".into(),
+        dd.to_string_lossy().into_owned(),
+    ]);
+    let cmd = |extra: &[&str]| {
+        base.iter()
+            .map(|a| sh(a))
+            .chain(extra.iter().map(|a| sh(a)))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let action = get("action");
+    if action == "test" {
+        let only = get("tests");
+        let mut extra = vec!["test"];
+        let only_arg = format!("-only-testing:{only}");
+        if !only.is_empty() {
+            extra.push(&only_arg);
+        }
+        return Ok(format!("exec {}", cmd(&extra)));
+    }
+    if action == "build" {
+        return Ok(format!("exec {}", cmd(&["build"])));
+    }
+    let products = dd
+        .join("Build/Products")
+        .join(match dest.starts_with("sim:") {
+            true => format!("{conf}-iphonesimulator"),
+            false => conf.clone(),
+        });
+    // The scheme's app (or the only app built).
+    let find_app = format!(
+        "APP={dir}/{s}.app; [ -d \"$APP\" ] || APP=$(ls -d {dir}/*.app 2>/dev/null | head -1); \
+         [ -d \"$APP\" ] || {{ echo 'No app was built' >&2; exit 1; }}",
+        dir = sh(&products.to_string_lossy()),
+        s = scheme.replace('\'', "")
+    );
+    let plist = "/usr/libexec/PlistBuddy -c";
+    let launch = match dest.strip_prefix("sim:") {
+        None => format!(
+            "exec \"$APP/Contents/MacOS/$({plist} 'Print CFBundleExecutable' \"$APP/Contents/Info.plist\")\""
+        ),
+        Some(udid) => format!(
+            "ID=$({plist} 'Print CFBundleIdentifier' \"$APP/Info.plist\"); \
+             xcrun simctl boot {u} 2>/dev/null; open -a Simulator --args -CurrentDeviceUDID {u}; \
+             xcrun simctl install {u} \"$APP\" && \
+             exec xcrun simctl launch --console-pty --terminate-running-process {u} \"$ID\"",
+            u = sh(udid)
+        ),
+    };
+    Ok(format!(
+        "{} -quiet build && {find_app} && {launch}",
+        cmd(&[])
+    ))
+}
+
+/// The project's folder for an Xcode configuration: its working
+/// directory.
+pub fn xcode_config_type(icon: Option<oxide_render::Icon>) -> ConfigType {
+    ConfigType {
+        id: "xcode",
+        name: "Xcode",
+        icon,
+        fields: vec![
+            ConfigField {
+                key: "scheme",
+                title: "Scheme",
+                kind: FieldKind::Text,
+                default: "",
+                placeholder: "Notes",
+                help: "",
+            },
+            ConfigField {
+                key: "action",
+                title: "Action",
+                kind: FieldKind::Choice(vec![("run", "Run"), ("test", "Test"), ("build", "Build")]),
+                default: "run",
+                placeholder: "",
+                help: "",
+            },
+            ConfigField {
+                key: "configuration",
+                title: "Configuration",
+                kind: FieldKind::Choice(vec![("Debug", "Debug"), ("Release", "Release")]),
+                default: "Debug",
+                placeholder: "",
+                help: "",
+            },
+            ConfigField {
+                key: "destination",
+                title: "Destination",
+                kind: FieldKind::Text,
+                default: "macos",
+                placeholder: "macos",
+                help: "My Mac (macos) or a simulator (sim:<udid>); also chosen in the title bar",
+            },
+            ConfigField {
+                key: "tests",
+                title: "Only tests",
+                kind: FieldKind::Text,
+                default: "",
+                placeholder: "NotesTests/NotesTests/testBullet",
+                help: "For Test: -only-testing (target, class, method)",
+            },
+            ConfigField {
+                key: "container",
+                title: "Workspace or project",
+                kind: FieldKind::Text,
+                default: "",
+                placeholder: "The active one",
+                help: "",
+            },
+        ],
+        command: Box::new(|root, v| {
+            let script = xcode_script(root, v)?;
+            let tests = v.get("action").is_some_and(|a| a == "test");
+            Ok(RunConfig {
+                name: String::new(),
+                program: "/bin/sh".into(),
+                args: vec!["-c".into(), script],
+                cwd: root.to_path_buf(),
+                env: if tests {
+                    vec![("SWT_SF_SYMBOLS_ENABLED".into(), "0".into())]
+                } else {
+                    Vec::new()
+                },
+            })
+        }),
+        debug: Some(Box::new(xcode_debug)),
+        runnables: Some(("swift", Box::new(xcode_runnable))),
+        detect: Some(xcode_detect),
+        tests: Some(|v| {
+            v.get("action")
+                .is_some_and(|a| a == "test")
+                .then_some(swift_tests as TestFormat)
+        }),
+        for_tests: Some(|v, tests| {
+            let mut out = v.clone();
+            out.insert("action".into(), "test".into());
+            let only: Vec<String> = tests.iter().map(|t| t.replace("::", "/")).collect();
+            out.insert("tests".into(), only.join(" -only-testing:"));
+            out
+        }),
+        test_id: Some(|file, r| {
+            let (_, folder) = xcode_place(file)?;
+            match &r.kind {
+                RunnableKind::Test { path } | RunnableKind::TestGroup { path } => Some(
+                    std::iter::once(folder)
+                        .chain(path.iter().cloned())
+                        .collect::<Vec<_>>()
+                        .join("::"),
+                ),
+                RunnableKind::Main => None,
+            }
+        }),
+        upgrade: None,
+        destination: Some(oxide_workbench::run_configs::Destinations {
+            key: "destination",
+            options: destinations,
+        }),
+    }
+}
+
+/// A file in an Xcode project (not in a package): the project's folder
+/// and the folder under it the file is in (a synchronized folder, named
+/// as its target usually is).
+fn xcode_place(file: &Path) -> Option<(PathBuf, String)> {
+    if locate(file).is_some() {
+        return None;
+    }
+    let root = crate::xcode::project_root(file)?;
+    let container = crate::xcode::active_now(&root)?;
+    let dir = container.path.parent()?.to_path_buf();
+    let folder = file
+        .strip_prefix(&dir)
+        .ok()?
+        .components()
+        .next()?
+        .as_os_str()
+        .to_string_lossy()
+        .into_owned();
+    Some((root, folder))
+}
+
+/// The ▶ in an Xcode project: `@main` runs the scheme named as its
+/// folder; a test runs the container's scheme, only it.
+fn xcode_runnable(
+    file: &Path,
+    r: &oxide_workbench::language::Runnable,
+) -> Option<(String, Values)> {
+    let (root, folder) = xcode_place(file)?;
+    let container = crate::xcode::active_now(&root)?;
+    let rel = container
+        .path
+        .strip_prefix(&root)
+        .unwrap_or(&container.path)
+        .to_string_lossy()
+        .into_owned();
+    let stem = container
+        .path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut v = Values::from([
+        ("container".to_string(), rel),
+        ("configuration".to_string(), "Debug".to_string()),
+        ("destination".to_string(), "macos".to_string()),
+    ]);
+    let name = match &r.kind {
+        RunnableKind::Main => {
+            v.insert("scheme".into(), folder.clone());
+            v.insert("action".into(), "run".into());
+            folder
+        }
+        RunnableKind::Test { path } | RunnableKind::TestGroup { path } => {
+            v.insert("scheme".into(), stem);
+            v.insert("action".into(), "test".into());
+            let only = std::iter::once(folder)
+                .chain(path.iter().map(|p| p.trim_end_matches("()").to_string()))
+                .collect::<Vec<_>>()
+                .join("/");
+            v.insert("tests".into(), only.clone());
+            format!("Test {}", only.replace('/', "."))
+        }
+    };
+    Some((name, v))
+}
+
+/// Each scheme of the active container, run on My Mac.
+fn xcode_detect(root: &Path) -> Vec<(String, Values)> {
+    let Some(container) = crate::xcode::active_now(root) else {
+        return Vec::new();
+    };
+    let Ok(args) = container_args(root, &Values::new()) else {
+        return Vec::new();
+    };
+    let Ok(out) = std::process::Command::new("xcodebuild")
+        .arg("-list")
+        .arg("-json")
+        .args(&args)
+        .current_dir(root)
+        .stderr(std::process::Stdio::null())
+        .output()
+    else {
+        return Vec::new();
+    };
+    xcode_detected(
+        &serde_json::from_slice(&out.stdout).unwrap_or_default(),
+        &container
+            .path
+            .strip_prefix(root)
+            .unwrap_or(&container.path)
+            .to_string_lossy(),
+    )
+}
+
+/// `xcode_detect`'s configurations from `xcodebuild -list -json`.
+pub fn xcode_detected(list: &serde_json::Value, container: &str) -> Vec<(String, Values)> {
+    let schemes = list["workspace"]["schemes"]
+        .as_array()
+        .or_else(|| list["project"]["schemes"].as_array());
+    schemes
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s.as_str())
+        .map(|s| {
+            (
+                s.to_string(),
+                Values::from([
+                    ("container".to_string(), container.to_string()),
+                    ("scheme".to_string(), s.to_string()),
+                    ("action".to_string(), "run".to_string()),
+                    ("configuration".to_string(), "Debug".to_string()),
+                    ("destination".to_string(), "macos".to_string()),
+                ]),
+            )
+        })
+        .collect()
+}
+
+/// Debugging an Xcode configuration on My Mac: build, then launch its
+/// app's executable under lldb-dap.
+fn xcode_debug(root: &Path, values: &Values) -> Result<DebugPlan, String> {
+    if values
+        .get("destination")
+        .is_some_and(|d| d.starts_with("sim:"))
+    {
+        return Err("Debugging on a simulator isn't there yet: choose My Mac".into());
+    }
+    if values.get("action").is_some_and(|a| a != "run") {
+        return Err("Debugging runs an app: choose Run as the action".into());
+    }
+    let script = xcode_script(root, values)?;
+    // The build, then where its app is (the script's `exec` replaced by
+    // a line naming it).
+    let build = script
+        .rsplit_once(" && exec ")
+        .map(|(b, _)| b.to_string())
+        .ok_or("No app to debug")?;
+    let build = format!("{build} && echo \"OXIDE_APP=$APP\"");
+    let cwd = root.to_path_buf();
+    Ok(DebugPlan {
+        name: String::new(),
+        language: "swift",
+        build: Some(RunConfig {
+            name: "Build".into(),
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), build],
+            cwd: cwd.clone(),
+            env: Vec::new(),
+        }),
+        launch: Box::new(move |stdout: &str| {
+            let app = stdout
+                .lines()
+                .rev()
+                .find_map(|l| l.strip_prefix("OXIDE_APP="))
+                .ok_or("The build didn't make an app")?;
+            let exe = std::process::Command::new("/usr/libexec/PlistBuddy")
+                .args(["-c", "Print CFBundleExecutable"])
+                .arg(format!("{app}/Contents/Info.plist"))
+                .output()
+                .map_err(|e| e.to_string())?;
+            let exe = String::from_utf8_lossy(&exe.stdout).trim().to_string();
+            Ok(serde_json::json!({
+                "program": format!("{app}/Contents/MacOS/{exe}"),
+                "args": [],
+                "cwd": cwd,
+            }))
+        }),
+    })
+}
+
+/// Simulators, read once in the background (`simctl list` takes a moment
+/// and the title bar asks on the UI thread).
+static SIMULATORS: std::sync::Mutex<Option<Vec<(String, String)>>> = std::sync::Mutex::new(None);
+
+/// The destinations: My Mac, then the iOS simulators (newest OS first).
+fn destinations(_: &Path) -> Vec<(String, String)> {
+    let mut out = vec![("macos".to_string(), "My Mac".to_string())];
+    let mut cached = SIMULATORS.lock().unwrap();
+    match cached.as_ref() {
+        Some(sims) => out.extend(sims.iter().cloned()),
+        None => {
+            *cached = Some(Vec::new());
+            std::thread::spawn(|| {
+                let sims = std::process::Command::new("xcrun")
+                    .args(["simctl", "list", "devices", "available", "--json"])
+                    .output()
+                    .ok()
+                    .and_then(|o| serde_json::from_slice(&o.stdout).ok())
+                    .map(|v: serde_json::Value| simulators(&v))
+                    .unwrap_or_default();
+                *SIMULATORS.lock().unwrap() = Some(sims);
+            });
+        }
+    }
+    out
+}
+
+/// iOS simulators from `simctl list devices --json`, newest runtime first:
+/// (`sim:<udid>`, "iPhone 18 Pro (iOS 27.2)").
+pub fn simulators(v: &serde_json::Value) -> Vec<(String, String)> {
+    let mut runtimes: Vec<(&String, &serde_json::Value)> = v["devices"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(rt, _)| rt.contains(".iOS-"))
+        .collect();
+    let version = |rt: &str| -> Vec<u32> {
+        rt.rsplit(".iOS-")
+            .next()
+            .unwrap_or("")
+            .split('-')
+            .take(2)
+            .filter_map(|n| n.parse().ok())
+            .collect()
+    };
+    runtimes.sort_by(|a, b| version(b.0).cmp(&version(a.0)).then(a.0.cmp(b.0)));
+    let mut out = Vec::new();
+    for (rt, devices) in runtimes {
+        let os = version(rt)
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(".");
+        for d in devices.as_array().into_iter().flatten() {
+            let (Some(name), Some(udid)) = (d["name"].as_str(), d["udid"].as_str()) else {
+                continue;
+            };
+            out.push((format!("sim:{udid}"), format!("{name} (iOS {os})")));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod xcode_tests {
+    use super::*;
+
+    fn fixture() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/xcode-app")
+            .canonicalize()
+            .unwrap()
+    }
+
+    #[test]
+    fn schemes_become_configurations() {
+        let list = serde_json::json!({ "workspace": { "name": "Notes", "schemes": ["Notes", "NotesKit"] } });
+        let found = xcode_detected(&list, "Notes.xcworkspace");
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].0, "Notes");
+        assert_eq!(found[0].1["container"], "Notes.xcworkspace");
+        assert_eq!(found[1].1["scheme"], "NotesKit");
+    }
+
+    #[test]
+    fn scripts_build_then_run_or_test() {
+        let root = fixture();
+        let v = |pairs: &[(&str, &str)]| {
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect::<Values>()
+        };
+        let run = xcode_script(
+            &root,
+            &v(&[
+                ("container", "Notes.xcworkspace"),
+                ("scheme", "Notes"),
+                ("destination", "macos"),
+            ]),
+        )
+        .unwrap();
+        assert!(run.starts_with("'xcodebuild' '-workspace' "), "{run}");
+        assert!(run.contains("'-destination' 'platform=macOS'"));
+        assert!(run.contains("'Notes'.app") || run.contains("/Notes.app"));
+        assert!(run.contains("Contents/MacOS"));
+        let sim = xcode_script(
+            &root,
+            &v(&[
+                ("container", "Notes.xcodeproj"),
+                ("scheme", "Notes"),
+                ("destination", "sim:ABC"),
+            ]),
+        )
+        .unwrap();
+        assert!(sim.contains("'-project' ") && sim.contains("'id=ABC'"));
+        assert!(sim.contains("Debug-iphonesimulator") && sim.contains("simctl launch"));
+        let test = xcode_script(
+            &root,
+            &v(&[
+                ("container", "Notes.xcworkspace"),
+                ("scheme", "Notes"),
+                ("action", "test"),
+                ("tests", "NotesTests/NotesTests/testBullet"),
+            ]),
+        )
+        .unwrap();
+        assert!(
+            test.ends_with("'test' '-only-testing:NotesTests/NotesTests/testBullet'"),
+            "{test}"
+        );
+        assert!(xcode_script(&root, &v(&[])).is_err());
+    }
+
+    #[test]
+    fn simulators_newest_os_first() {
+        let v = serde_json::json!({ "devices": {
+            "com.apple.CoreSimulator.SimRuntime.iOS-18-6": [ { "name": "iPhone 16", "udid": "A" } ],
+            "com.apple.CoreSimulator.SimRuntime.iOS-27-2": [ { "name": "iPhone 18 Pro", "udid": "B" } ],
+            "com.apple.CoreSimulator.SimRuntime.watchOS-12-0": [ { "name": "Watch", "udid": "C" } ]
+        } });
+        assert_eq!(
+            simulators(&v),
+            [
+                ("sim:B".to_string(), "iPhone 18 Pro (iOS 27.2)".to_string()),
+                ("sim:A".to_string(), "iPhone 16 (iOS 18.6)".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn markers_in_the_fixture() {
+        let root = fixture();
+        crate::xcode::set_setting("auto");
+        let test = oxide_workbench::language::Runnable {
+            line: 3,
+            kind: RunnableKind::Test {
+                path: vec!["NotesTests".into(), "testBullet".into()],
+            },
+        };
+        let (name, v) = xcode_runnable(&root.join("NotesTests/NotesTests.swift"), &test).unwrap();
+        assert_eq!(name, "Test NotesTests.NotesTests.testBullet");
+        assert_eq!(v["tests"], "NotesTests/NotesTests/testBullet");
+        assert_eq!(v["scheme"], "Notes");
+        let main = oxide_workbench::language::Runnable {
+            line: 2,
+            kind: RunnableKind::Main,
+        };
+        let (name, v) = xcode_runnable(&root.join("Notes/NotesApp.swift"), &main).unwrap();
+        assert_eq!((name.as_str(), v["scheme"].as_str()), ("Notes", "Notes"));
     }
 }

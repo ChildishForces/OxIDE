@@ -82,6 +82,19 @@ pub struct ConfigType {
     pub tests: Option<fn(&Values) -> Option<crate::test_runner::TestFormat>>,
     pub for_tests: Option<fn(&Values, &[String]) -> Values>,
     pub test_id: Option<fn(&Path, &Runnable) -> Option<String>>,
+    /// A field chosen in the title bar beside the run widget, not only in
+    /// the dialog (ADR 0016: where an app runs, My Mac or a simulator).
+    pub destination: Option<Destinations>,
+}
+
+/// A configuration field the title bar chooses (see
+/// [`ConfigType::destination`]): its value key, and its choices (value,
+/// label) for the project at a folder. Called on the UI thread: answer
+/// from what's known (a cache filled elsewhere), never wait on a tool.
+#[derive(Clone, Copy, Debug)]
+pub struct Destinations {
+    pub key: &'static str,
+    pub options: fn(&Path) -> Vec<(String, String)>,
 }
 
 /// Finds a project's configurations (see `ConfigType::detect`).
@@ -150,6 +163,7 @@ pub fn program_type() -> ConfigType {
         debug: None,
         runnables: None,
         upgrade: None,
+        destination: None,
         detect: None,
         tests: None,
         for_tests: None,

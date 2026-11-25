@@ -642,6 +642,10 @@ struct Resolution {
 /// Chooses a highlighter for a file (contributed by languages).
 pub type HighlighterFor = Box<dyn Fn(&Path) -> Highlighter>;
 
+/// The selected configuration's destination field, its choices (value,
+/// label) and its value (ADR 0016).
+type SelectedDestination = (run_configs::Destinations, Vec<(String, String)>, String);
+
 pub struct Workbench {
     pub root_dir: PathBuf,
     /// The current editor group (where files open and tab actions apply).
@@ -879,6 +883,7 @@ pub struct Workbench {
     branch_widget: WidgetId,
     branch_clicked: Rc<std::cell::Cell<Option<branch_widget::Click>>>,
     run_clicks: Rc<RefCell<Vec<run_widget::Click>>>,
+
     run_menu: status::Choices<run_widget::Choice>,
     run_dialog: run_configs_dialog::RunConfigsDialog,
     /// The debugger's hover asked about (editor, word, its rect), and the
@@ -1515,6 +1520,7 @@ impl Workbench {
         for area in &areas {
             set_pane_visible(tree, area.split, false, false);
         }
+        let settings_root = root_dir.clone();
         let mut wb = Self {
             root_dir,
             editors,
@@ -1656,7 +1662,11 @@ impl Workbench {
             index: None,
             persist: true,
             minimap: true,
-            settings: settings::Settings::default(),
+            settings: {
+                let mut s = settings::Settings::default();
+                s.set_root(Some(settings_root));
+                s
+            },
             settings_seen: 0,
             settings_watch: None,
             settings_changed: Default::default(),
@@ -4697,6 +4707,24 @@ impl Workbench {
                         .and_then(|n| self.run_configs.list.iter().position(|c| &c.name == n));
                     self.show_run_menu(tree, r, rows, selected);
                 }
+                run_widget::Click::Destination(r) => {
+                    if let Some((_, options, value)) = self.destination() {
+                        let selected = options.iter().position(|(v, _)| *v == value);
+                        let rows = options
+                            .into_iter()
+                            .map(|(v, label)| {
+                                (
+                                    oxide_ui::kit::widgets::PopupItem {
+                                        label,
+                                        ..Default::default()
+                                    },
+                                    run_widget::Choice::Destination(v),
+                                )
+                            })
+                            .collect();
+                        self.show_run_menu(tree, r, rows, selected.or(Some(0)));
+                    }
+                }
                 run_widget::Click::Run => self.run_or_debug(tree, false, false),
                 run_widget::Click::Debug => self.run_or_debug(tree, true, false),
                 run_widget::Click::Stop => {
@@ -4719,6 +4747,7 @@ impl Workbench {
                 }
                 run_widget::Choice::Save(n) => self.run_configs.save_temporary(&n),
                 run_widget::Choice::Edit => self.edit_run_configs(tree),
+                run_widget::Choice::Destination(v) => self.set_destination(v),
             }
         }
         // Edit Configurations: Apply, OK, Run and Debug keep the draft;
@@ -4758,6 +4787,7 @@ impl Workbench {
                     .is_some_and(|s| s.name == n && s.phase != debug::Phase::Ended)
         });
         let stoppable = self.run.running() || self.debug.running();
+        self.sync_destination(tree);
         let changed = tree
             .get_mut_quiet::<run_widget::RunWidget>(self.run_widget)
             .is_some_and(|w| w.set(name, icon, running, stoppable, debuggable));
@@ -4766,6 +4796,56 @@ impl Workbench {
             tree.get_mut::<run_widget::RunWidget>(self.run_widget);
             tree.set_needs_layout();
             tree.invalidate(before);
+        }
+    }
+
+    /// The selected configuration's destination field (ADR 0016), if its
+    /// type has one: the field, its choices, and the configuration's
+    /// value.
+    fn destination(&self) -> Option<SelectedDestination> {
+        let c = self.run_configs.current()?;
+        let d = self.run_configs.kind(&c.kind)?.destination?;
+        let options = (d.options)(&self.root_dir);
+        let value = c.values.get(d.key).cloned().unwrap_or_default();
+        Some((d, options, value))
+    }
+
+    /// The run widget's destination: the label of the selected
+    /// configuration's value (else the first choice).
+    fn sync_destination(&mut self, tree: &mut WidgetTree) {
+        let label = self.destination().map(|(_, options, value)| {
+            options
+                .iter()
+                .find(|(v, _)| *v == value)
+                .or(options.first())
+                .map(|(_, l)| l.clone())
+                .unwrap_or_default()
+        });
+        let changed = tree
+            .get_mut_quiet::<run_widget::RunWidget>(self.run_widget)
+            .is_some_and(|w| w.set_destination(label));
+        if changed {
+            tree.get_mut::<run_widget::RunWidget>(self.run_widget);
+            tree.set_needs_layout();
+        }
+    }
+
+    /// Run the selected configuration at `value` (its destination field),
+    /// saved as an edit is.
+    fn set_destination(&mut self, value: String) {
+        let Some((d, _, _)) = self.destination() else {
+            return;
+        };
+        let Some(name) = self.run_configs.selected.clone() else {
+            return;
+        };
+        if let Some(c) = self.run_configs.list.iter_mut().find(|c| c.name == name) {
+            c.values.insert(d.key.to_string(), value);
+            c.detected = false;
+            c.temporary = false;
+        }
+        if let Err(e) = self.run_configs.save_shared(&self.root_dir) {
+            self.notice = Some(format!("Can't write .oxide/run.toml: {e}"));
         }
     }
 

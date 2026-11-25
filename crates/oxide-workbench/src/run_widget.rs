@@ -1,7 +1,9 @@
 //! The title bar's run widget (ADR 0010, D-170), IntelliJ's New UI: the
 //! selected run configuration (its type's icon, its name, a chevron) opens
-//! the configurations' dropdown; then Run, Debug, and Stop while something
-//! runs. The workbench handles the clicks (`take_clicks`).
+//! the configurations' dropdown; for a configuration with destinations,
+//! where it runs (ADR 0016: My Mac, a simulator) opens their dropdown;
+//! then Run, Debug, and Stop while something runs. The workbench handles
+//! the clicks (`take_clicks`).
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -17,6 +19,8 @@ use oxide_ui::theme;
 pub enum Click {
     /// The configuration: open the dropdown below this rect.
     Choose(Rect),
+    /// Its destination: open their dropdown below this rect.
+    Destination(Rect),
     Run,
     Debug,
     Stop,
@@ -36,6 +40,8 @@ pub enum Choice {
     Save(String),
     /// Open Edit Configurations.
     Edit,
+    /// Run the selected configuration at this destination (its value).
+    Destination(String),
 }
 
 /// Between the parts.
@@ -68,6 +74,7 @@ fn font() -> f32 {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Part {
     Choose,
+    Destination,
     Run,
     Debug,
     Stop,
@@ -89,6 +96,11 @@ pub struct RunWidget {
     shaped: Option<((f32, f32), String, ShapedLine)>,
     /// The chooser's width (measured with the text).
     choose_w: f32,
+    /// The selected configuration's destination, if its type has them;
+    /// shaped at (scale, font size); its width.
+    destination: Option<String>,
+    dest_shaped: Option<((f32, f32), String, ShapedLine)>,
+    dest_w: f32,
     /// Where it was drawn (window px), for tooltips.
     bounds: Rect,
     clicks: Rc<RefCell<Vec<Click>>>,
@@ -105,6 +117,9 @@ impl RunWidget {
             hover: None,
             shaped: None,
             choose_w: 0.0,
+            destination: None,
+            dest_shaped: None,
+            dest_w: 0.0,
             bounds: Rect::default(),
             clicks,
         }
@@ -141,6 +156,16 @@ impl RunWidget {
         true
     }
 
+    /// Show where it runs (`None`: its type has no destinations); returns
+    /// whether that changed (re-measure and repaint it then).
+    pub fn set_destination(&mut self, destination: Option<String>) -> bool {
+        if self.destination == destination {
+            return false;
+        }
+        self.destination = destination;
+        true
+    }
+
     fn label(&self) -> String {
         self.name
             .clone()
@@ -148,7 +173,11 @@ impl RunWidget {
     }
 
     fn parts(&self) -> Vec<Part> {
-        let mut v = vec![Part::Choose, Part::Run, Part::Debug];
+        let mut v = vec![Part::Choose];
+        if self.destination.is_some() {
+            v.push(Part::Destination);
+        }
+        v.extend([Part::Run, Part::Debug]);
         if self.stoppable {
             v.push(Part::Stop);
         }
@@ -162,7 +191,11 @@ impl RunWidget {
         self.parts()
             .into_iter()
             .map(|p| {
-                let w = if p == Part::Choose { self.choose_w } else { h };
+                let w = match p {
+                    Part::Choose => self.choose_w,
+                    Part::Destination => self.dest_w,
+                    _ => h,
+                };
                 let r = Rect::new(x, y, w, h);
                 x += w + PART_GAP;
                 (p, r)
@@ -177,7 +210,14 @@ impl RunWidget {
     }
 
     fn width(&self) -> f32 {
-        self.choose_w + (h() + PART_GAP) * (self.parts().len() - 1) as f32
+        let dest = if self.destination.is_some() {
+            self.dest_w + PART_GAP
+        } else {
+            0.0
+        };
+        self.choose_w
+            + dest
+            + (h() + PART_GAP) * (self.parts().len() - 1 - usize::from(dest > 0.0)) as f32
     }
 }
 
@@ -185,6 +225,7 @@ impl Widget for RunWidget {
     /// Shaped in the old theme's colours (D-339).
     fn theme_changed(&mut self) {
         self.shaped = None;
+        self.dest_shaped = None;
     }
 
     fn style(&self) -> Style {
@@ -219,6 +260,15 @@ impl Widget for RunWidget {
         );
         let icon = if self.icon.is_some() { ICON + GAP } else { 0.0 };
         self.choose_w = (PAD.0 + icon + line.width / cx.scale + GAP + 12.0 + PAD.1).round();
+        self.dest_w = match &self.destination {
+            Some(d) => {
+                let line =
+                    cx.text
+                        .shape_line(d, &[], theme::UI_TEXT.get(), &ui_style(font()), cx.scale);
+                (PAD.0 + line.width / cx.scale + GAP + 12.0 + PAD.1).round()
+            }
+            None => 0.0,
+        };
         (self.width(), h())
     }
 
@@ -227,6 +277,7 @@ impl Widget for RunWidget {
         let part = self.at(self.bounds, pos)?.0;
         Some(match part {
             Part::Choose => "Run/Debug Configurations".into(),
+            Part::Destination => "Run Destination".into(),
             Part::Run if name.is_empty() => "Run  ⌃R".into(),
             Part::Run if self.running => format!("Rerun '{name}'  ⌃R"),
             Part::Run => format!("Run '{name}'  ⌃R"),
@@ -255,6 +306,17 @@ impl Widget for RunWidget {
                 .text
                 .shape_line(&label, &[], color.get(), &ui_style(font()), s);
             self.shaped = Some(((s, font()), label, line));
+        }
+        if let Some(d) = &self.destination
+            && self
+                .dest_shaped
+                .as_ref()
+                .is_none_or(|(key, l, _)| *key != (s, font()) || l != d)
+        {
+            let line = cx
+                .text
+                .shape_line(d, &[], theme::UI_TEXT.get(), &ui_style(font()), s);
+            self.dest_shaped = Some(((s, font()), d.clone(), line));
         }
         let radius = theme::metrics().toolbar_radius;
         for (part, r) in self.rects(b) {
@@ -299,6 +361,21 @@ impl Widget for RunWidget {
                         x += ICON + GAP;
                     }
                     if let Some((_, _, line)) = &self.shaped {
+                        let y = r.y + ((r.h - line.height / s) / 2.0 * s).round() / s;
+                        cx.text.paint_line(cx.scene, line, (x, y));
+                        x += line.width / s + GAP;
+                    }
+                    cx.text.paint_icon(
+                        cx.scene,
+                        oxide_ui::icons::chevron_down(),
+                        (x - 2.0, r.y + (r.h - ICON) / 2.0),
+                        ICON,
+                        0.8,
+                    );
+                }
+                Part::Destination => {
+                    let mut x = r.x + PAD.0;
+                    if let Some((_, _, line)) = &self.dest_shaped {
                         let y = r.y + ((r.h - line.height / s) / 2.0 * s).round() / s;
                         cx.text.paint_line(cx.scene, line, (x, y));
                         x += line.width / s + GAP;
@@ -364,6 +441,7 @@ impl Widget for RunWidget {
                 if let Some((part, r)) = self.at(b, *pos) {
                     self.clicks.borrow_mut().push(match part {
                         Part::Choose => Click::Choose(r),
+                        Part::Destination => Click::Destination(r),
                         Part::Run => Click::Run,
                         Part::Debug => Click::Debug,
                         Part::Stop => Click::Stop,

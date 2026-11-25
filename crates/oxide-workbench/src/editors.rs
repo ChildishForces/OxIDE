@@ -510,7 +510,22 @@ fn live_pane(
             .icon(oxide_ui::icons::refresh().clone())
             .on_click(move |_| a.set(true)),
     );
-    let status = tree.add_child(bar, Label::new("").color(theme::TEXT_MUTED));
+    // Shrinks and is cut with "…" before reaching the view menu.
+    let status = tree.add_child(
+        bar,
+        Label::new("")
+            .color(theme::TEXT_MUTED)
+            .elide()
+            .with_style(Style {
+                flex_shrink: 1.0,
+                flex_grow: 1.0,
+                min_size: oxide_ui::kit::taffy::Size {
+                    width: LengthPercentageAuto::length(0.0),
+                    height: LengthPercentageAuto::auto(),
+                },
+                ..Default::default()
+            }),
+    );
     let inputs: Rc<RefCell<Vec<SurfaceInput>>> = Rc::default();
     let i = inputs.clone();
     let canvas = tree.add_child(
@@ -755,6 +770,12 @@ impl EditorArea {
             let (view, version_seen, to_markup) = match &mut p.content {
                 PreviewContent::Live(live) => {
                     live.sync(tree, d.editor, &d.path, shown, wake);
+                    // No previews in it, the editor alone: no view menu.
+                    let idle = live.markers().is_empty() && p.mode == PreviewMode::Editor;
+                    if tree.is_hidden(p.menu) != idle {
+                        tree.set_hidden(p.menu, idle);
+                        tree.set_needs_layout();
+                    }
                     continue;
                 }
                 PreviewContent::Markup {

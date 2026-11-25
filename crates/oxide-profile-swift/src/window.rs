@@ -43,6 +43,10 @@ pub(crate) struct View {
     /// The tree has been shown (it opens fully the first time: one
     /// package, a few rows).
     pub shown: Cell<bool>,
+    /// The folder's Xcode containers (D-336).
+    pub xcode: RefCell<Vec<XcodeRow>>,
+    /// The folder has a `Package.swift` (else only its Xcode containers).
+    pub has_package: Cell<bool>,
 }
 
 /// The window's widgets: the filter, the note line and the tree.
@@ -154,7 +158,16 @@ fn found(name: &str, query: &str) -> Option<std::ops::Range<usize>> {
     })
 }
 
-pub(crate) fn rows(p: &Package, query: &str, root_name: &str) -> Rows {
+/// An Xcode container's row (D-336): its name, path, whether it's
+/// active.
+pub(crate) type XcodeRow = (String, PathBuf, bool);
+
+pub(crate) fn rows(
+    package: Option<&Package>,
+    xcode: &[XcodeRow],
+    query: &str,
+    root_name: &str,
+) -> Rows {
     let mut r = Rows {
         nodes: vec![node(root_name, 0, 0, true)],
         icons: vec![None],
@@ -172,6 +185,40 @@ pub(crate) fn rows(p: &Package, query: &str, root_name: &str) -> Rows {
             vec![(range, style)]
         })
     };
+    // The folder's Xcode containers first, the active one marked.
+    let shown: Vec<&XcodeRow> = xcode
+        .iter()
+        .filter(|(n, _, _)| query.is_empty() || found(n, query).is_some())
+        .collect();
+    if !shown.is_empty() {
+        let fid = r.nodes.len() as u32;
+        r.nodes[0].children.push(fid);
+        r.nodes.push(node("Xcode", 0, 1, true));
+        r.icons.push(Some(oxide_ui::icons::folder().clone()));
+        r.details.push(None);
+        r.spans.push(None);
+        r.srcs.push(None);
+        for (name, path, active) in shown {
+            let id = r.nodes.len() as u32;
+            r.nodes[fid as usize].children.push(id);
+            r.nodes.push(node(name, fid, 2, false));
+            r.icons.push(Some(if name.ends_with(".xcworkspace") {
+                icon(include_bytes!("../icons/xcworkspace.svg"))
+            } else {
+                icon(include_bytes!("../icons/xcodeproj.svg"))
+            }));
+            r.details.push(Some(vec![if *active {
+                "active".into()
+            } else {
+                String::new()
+            }]));
+            r.spans.push(hit(name));
+            r.srcs.push(Some(path.clone()));
+        }
+    }
+    let Some(p) = package else {
+        return r;
+    };
     let package_hit = hit(&p.name);
     let keep =
         |name: &str| query.is_empty() || package_hit.is_some() || found(name, query).is_some();
@@ -186,7 +233,7 @@ pub(crate) fn rows(p: &Package, query: &str, root_name: &str) -> Rows {
     {
         return r;
     }
-    let id = 1u32;
+    let id = r.nodes.len() as u32;
     r.nodes[0].children.push(id);
     r.nodes.push(node(&p.name, 0, 1, true));
     r.icons
@@ -290,10 +337,13 @@ pub(crate) fn sync(tree: &mut WidgetTree, view: &View) {
     };
     let query = view.query.borrow().clone();
     let package = view.package.borrow();
+    let xcode = view.xcode.borrow();
     let shown = match package.as_ref() {
-        None => Err("Syncing…".to_string()),
+        _ if !view.has_package.get() => Ok(None),
+        None if xcode.is_empty() => Err("Syncing…".to_string()),
+        None => Ok(None),
         Some(Err(e)) => Err(format!("Swift package sync failed: {e}")),
-        Some(Ok(p)) => Ok(p),
+        Some(Ok(p)) => Ok(Some(p)),
     };
     let package = match shown {
         Ok(p) => p,
@@ -303,7 +353,7 @@ pub(crate) fn sync(tree: &mut WidgetTree, view: &View) {
             return;
         }
     };
-    let r = rows(package, &query, &view.root_name.borrow());
+    let r = rows(package, &xcode, &query, &view.root_name.borrow());
     let empty = r.nodes.len() == 1;
     set_note(
         tree,
@@ -386,7 +436,7 @@ mod tests {
 
     #[test]
     fn products_targets_and_dependencies() {
-        let r = rows(&package(), "", "w");
+        let r = rows(Some(&package()), &[], "", "w");
         assert_eq!(
             names(&r),
             [
@@ -411,10 +461,37 @@ mod tests {
     }
 
     #[test]
+    fn xcode_containers_come_first() {
+        let xcode = vec![
+            (
+                "Notes.xcworkspace".to_string(),
+                PathBuf::from("/w/Notes.xcworkspace"),
+                true,
+            ),
+            (
+                "Notes.xcodeproj".to_string(),
+                PathBuf::from("/w/Notes.xcodeproj"),
+                false,
+            ),
+        ];
+        let r = rows(None, &xcode, "", "w");
+        assert_eq!(names(&r), ["Xcode", "Notes.xcworkspace", "Notes.xcodeproj"]);
+        assert_eq!(r.details[2].as_ref().unwrap()[0], "active");
+        let r = rows(Some(&package()), &xcode, "", "w");
+        assert_eq!(
+            names(&r)[..4],
+            ["Xcode", "Notes.xcworkspace", "Notes.xcodeproj", "Greeter"]
+        );
+    }
+
+    #[test]
     fn filtering_keeps_matches() {
-        let r = rows(&package(), "test", "w");
+        let r = rows(Some(&package()), &[], "test", "w");
         assert_eq!(names(&r), ["Greeter", "Targets", "GreeterTests"]);
         assert!(r.spans[3].is_some());
-        assert_eq!(names(&rows(&package(), "zzz", "w")), Vec::<String>::new());
+        assert_eq!(
+            names(&rows(Some(&package()), &[], "zzz", "w")),
+            Vec::<String>::new()
+        );
     }
 }

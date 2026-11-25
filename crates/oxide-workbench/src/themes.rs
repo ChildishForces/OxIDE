@@ -64,8 +64,9 @@ pub fn find(name: &str) -> Theme {
         .unwrap_or_else(|| theme::builtin(DEFAULT).expect("built-in").clone())
 }
 
-/// The Settings dialog's choices: (value, label), both the name.
-pub fn names() -> Vec<(String, String)> {
+/// The Settings dialog's choices: (value, label), both the name. Themes are
+/// the user's, not the project's: the project folder isn't used.
+pub fn names(_project: Option<&std::path::Path>) -> Vec<(String, String)> {
     all()
         .into_iter()
         .map(|t| {

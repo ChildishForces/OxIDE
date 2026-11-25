@@ -89,8 +89,18 @@ impl FileTree {
     }
 
     /// Like [`FileTree::scan`], skipping directories named in `exclude`
-    /// (IntelliJ's excluded folders, e.g. `target`, `.git`).
+    /// (IntelliJ's excluded folders, e.g. `target`, `.git`). An entry
+    /// `*.ext` lists folders with that extension as items, without their
+    /// contents: macOS bundles a tool treats as one file (D-336).
     pub fn scan_with(root: &Path, exclude: &[&str]) -> io::Result<Self> {
+        let bundles: Vec<&str> = exclude
+            .iter()
+            .filter_map(|e| e.strip_prefix("*."))
+            .collect();
+        let is_bundle = |name: &str| {
+            name.rsplit_once('.')
+                .is_some_and(|(_, ext)| bundles.contains(&ext))
+        };
         let name = root.file_name().map_or_else(
             || root.display().to_string(),
             |n| n.to_string_lossy().into_owned(),
@@ -110,8 +120,9 @@ impl FileTree {
             let mut children: Vec<(String, bool)> = entries
                 .filter_map(Result::ok)
                 .map(|e| {
-                    let is_dir = e.file_type().is_ok_and(|t| t.is_dir());
-                    (e.file_name().to_string_lossy().into_owned(), is_dir)
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    let is_dir = e.file_type().is_ok_and(|t| t.is_dir()) && !is_bundle(&name);
+                    (name, is_dir)
                 })
                 .filter(|(name, is_dir)| !(*is_dir && exclude.contains(&name.as_str())))
                 .collect();
@@ -1705,8 +1716,14 @@ impl Widget for TreeView {
                     );
                 }
             }
-            match details_left {
-                // Labels stop short of the details (D-253).
+            // Labels stop short of the details (D-253), on rows that have
+            // some (D-337: a long name without one runs on).
+            let has_details = self
+                .node_details
+                .get(id as usize)
+                .and_then(Option::as_ref)
+                .is_some_and(|c| c.iter().any(|t| !t.is_empty()));
+            match details_left.filter(|_| has_details) {
                 Some(dl) => {
                     cx.scene.push_clip(Rect::new(
                         bounds.x,
@@ -2254,6 +2271,27 @@ impl Widget for TreeView {
 #[allow(clippy::single_range_in_vec_init)]
 mod tests {
     use super::*;
+
+    /// `*.ext` in the exclusions: such folders are items, unopened.
+    #[test]
+    fn bundles_are_items() {
+        let root = std::env::temp_dir().join(format!(
+            "oxide-bundles-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(root.join("App.bundlex/inside")).unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("App.bundlex/inside/x"), "").unwrap();
+        let t = FileTree::scan_with(&root, &["*.bundlex"]).unwrap();
+        let b = t.nodes.iter().find(|n| &*n.name == "App.bundlex").unwrap();
+        assert!(!b.is_dir && b.children.is_empty());
+        assert!(t.nodes.iter().any(|n| &*n.name == "src" && n.is_dir));
+        assert!(!t.nodes.iter().any(|n| &*n.name == "inside"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn a_symbol_tree_opens_any_node_and_selects_through_ancestors() {
