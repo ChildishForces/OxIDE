@@ -38,6 +38,11 @@ const FORBIDDEN: &[&str] = &[
     "rustfmt",
     "tsserver",
     "typescript",
+    // Swift (D-331).
+    "swift",
+    "sourcekit",
+    "xcodebuild",
+    "simctl",
 ];
 const ALLOWED_FILES: &[&str] = &[
     "oxide-lsp/src/tests.rs",
@@ -54,6 +59,9 @@ const NOT_IN_LANGUAGES: &[&str] = &[
     "clippy",
     "\"npm\"",
     "\"tsc\"",
+    // Not `"swift"`: the tool is named as its language is (D-331).
+    "xcodebuild",
+    "simctl",
 ];
 
 /// Where a language crate's run configuration templates live (D-174).

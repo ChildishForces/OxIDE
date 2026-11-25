@@ -109,6 +109,7 @@ impl Language for Css {
                 extensions: vec!["css", "scss"],
                 document_languages: vec![("scss", "scss")],
                 home_dirs: Vec::new(),
+                program_for: None,
                 command: "vscode-css-language-server".into(),
                 args: vec!["--stdio"],
                 npx_package: Some("vscode-langservers-extracted"),

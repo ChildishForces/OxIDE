@@ -4037,6 +4037,7 @@ dependencies = [
  "oxide-lang-json",
  "oxide-lang-markdown",
  "oxide-lang-rust",
+ "oxide-lang-swift",
  "oxide-lang-toml",
  "oxide-lang-yaml",
  "oxide-profile-rust",
@@ -4126,6 +4127,17 @@ dependencies = [
  "oxide-workbench",
  "serde_json",
  "tree-sitter-rust",
+]
+
+[[package]]
+name = "oxide-lang-swift"
+version = "0.0.0"
+dependencies = [
+ "oxide-render",
+ "oxide-syntax",
+ "oxide-workbench",
+ "serde_json",
+ "tree-sitter-swift",
 ]
 
 [[package]]
@@ -6653,6 +6665,16 @@ checksum = "33909a9ca86390ebbf3461e9949c4bbe2767d2d024b486306d27616641d4ba24"
 dependencies = [
  "cc",
  "tree-sitter",
+]
+
+[[package]]
+name = "tree-sitter-swift"
+version = "0.7.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2688c06564afa397313e0db17d140a73e2c6a47f3884794614246167c9dd5dfd"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
 ]
 
 [[package]]

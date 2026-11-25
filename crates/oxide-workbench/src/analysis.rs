@@ -223,6 +223,14 @@ impl Doc {
     }
 }
 
+/// A server's name until it says its own: its program's file name, not
+/// a toolchain's full path (D-331).
+fn program_name(command: &str) -> String {
+    std::path::Path::new(command)
+        .file_name()
+        .map_or_else(|| command.to_string(), |n| n.to_string_lossy().into_owned())
+}
+
 /// The char at an LSP position (line, UTF-16 column) in `text`, clamped.
 fn char_at_utf16(text: &ropey::Rope, at: oxide_lsp::Position) -> usize {
     let line = (at.line as usize).min(text.len_lines().saturating_sub(1));
@@ -498,7 +506,7 @@ impl Analysis {
         let s = &self.specs[spec];
         let w = waker.clone();
         let client = LspClient::spawn_with(
-            &crate::language::server_command(s),
+            &crate::language::server_command(s, &root),
             &root,
             s.settings.clone(),
             s.init_options.clone(),
@@ -514,7 +522,7 @@ impl Analysis {
             root,
             spec,
             client,
-            name: s.command.clone(),
+            name: program_name(&s.command),
             progress,
             work: Vec::new(),
             quiescent: false,
@@ -1255,13 +1263,18 @@ impl Analysis {
             return;
         };
         let visible = e.visible_lines();
+        let lines = e.buffer.line_count();
+        // Hints asked for through the last line cover the rest: the view's
+        // range ends past it (else a file that fits on screen was asked
+        // again every frame; D-331).
         let fresh = doc.hints_for.is_some_and(|(v, (a, b))| {
-            v == doc.doc_version && a as usize <= visible.start && visible.end <= b as usize
+            v == doc.doc_version
+                && a as usize <= visible.start
+                && (visible.end <= b as usize || b as usize + 1 >= lines)
         });
         if fresh || e.buffer.version() != doc.sent_version {
             return;
         }
-        let lines = e.buffer.line_count();
         let from = visible.start.saturating_sub(100);
         let to = visible.end + 100;
         // Inside the document: the server refuses positions past its end.
@@ -1973,14 +1986,14 @@ impl Analysis {
         let spec = &self.specs[server.spec];
         let w = waker.clone();
         server.client = LspClient::spawn_with(
-            &crate::language::server_command(spec),
+            &crate::language::server_command(spec, &server.root),
             &server.root,
             spec.settings.clone(),
             spec.init_options.clone(),
             move || w.wake(),
         )
         .ok();
-        server.name = spec.command.clone();
+        server.name = program_name(&spec.command);
         server.progress = Some(if server.client.is_some() {
             "starting".into()
         } else {

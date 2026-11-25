@@ -57,6 +57,7 @@ impl Language for Yaml {
                 npx_package: Some("yaml-language-server"),
                 document_languages: Vec::new(),
                 home_dirs: Vec::new(),
+                program_for: None,
                 init_options: None,
                 // Asked for by section (`yaml`, `http`, `editor`).
                 settings: json!({

@@ -1,0 +1,498 @@
+//! The Swift language (ADR 0006, D-331): what OxIDE knows about Swift,
+//! whatever builds it. Contributes:
+//! - the tree-sitter grammar (`tree-sitter-swift`) with OxIDE's curated
+//!   highlights (`queries/highlights.scm`), sticky headers and folds,
+//!   Structure and breadcrumb symbols (types told apart by their
+//!   `declaration_kind`; locals left out), and doc comments rendered in
+//!   place;
+//! - the `.swift` file icon and symbol icons;
+//! - sourcekit-lsp as the language server and lldb-dap as the debugger,
+//!   both from the **toolchain** chosen in Settings ▸ Languages &
+//!   Frameworks ▸ Swift (`toolchains`): Automatic (the project's
+//!   `.swift-version` through swiftly, else the PATH's), or any Xcode,
+//!   swift.org or swiftly toolchain found.
+//!
+//! SwiftPM and Xcode projects (sync, tool window, previews) are the Swift
+//! profile's (`oxide-profile-swift`).
+
+pub mod toolchains;
+
+use std::path::{Path, PathBuf};
+
+use oxide_workbench::language::{
+    CommentContribution, DebugAdapter, FileIcon, GrammarContribution, Language,
+    LanguageContributions, LanguageServer, ServerConfig, SymbolIcons, repository_root,
+    standard_semantic_capture,
+};
+use oxide_workbench::settings::{SettingDef, Settings};
+use serde_json::json;
+
+pub struct Swift;
+
+/// The Swift page in Settings.
+const PAGE: &str = "Languages & Frameworks/Swift";
+/// The toolchain setting: `auto` or a `toolchains::Toolchain::id`.
+pub const TOOLCHAIN: &str = "swift.toolchain";
+
+pub const HIGHLIGHTS: &str = include_str!("../queries/highlights.scm");
+
+impl Language for Swift {
+    fn id(&self) -> &'static str {
+        "swift"
+    }
+
+    fn name(&self) -> &'static str {
+        "Swift"
+    }
+
+    fn contributions(&self) -> LanguageContributions {
+        LanguageContributions {
+            grammars: vec![GrammarContribution {
+                names: vec!["swift"],
+                extensions: vec!["swift", "swiftinterface"],
+                make: grammar,
+            }],
+            comments: vec![CommentContribution {
+                extensions: vec!["swift", "swiftinterface"],
+                line: Some("//"),
+                block: Some(("/*", "*/")),
+            }],
+            file_icons: vec![FileIcon {
+                names: vec![],
+                extensions: vec!["swift", "swiftinterface"],
+                icon: oxide_render::Icon::from_svg(include_bytes!("../icons/swiftFile.svg"))
+                    .expect("bundled icon is valid SVG"),
+            }],
+            language_servers: vec![LanguageServer {
+                language_id: "swift",
+                extensions: vec!["swift", "swiftinterface"],
+                command: "sourcekit-lsp".into(),
+                args: Vec::new(),
+                npx_package: None,
+                document_languages: Vec::new(),
+                home_dirs: Vec::new(),
+                program_for: Some(program_for),
+                init_options: None,
+                reports_status: false,
+                settings: json!({}),
+                root_for: project_root,
+                semantic_capture,
+            }],
+            symbol_icons: vec![SymbolIcons {
+                grammar: "Swift",
+                icon: symbol_icon,
+            }],
+            settings: vec![
+                SettingDef::choice_with(
+                    TOOLCHAIN,
+                    "Toolchain",
+                    PAGE,
+                    toolchain_choices,
+                    "auto",
+                )
+                .help("sourcekit-lsp, lldb-dap and builds use it. Automatic follows the project's .swift-version (through swiftly), else the swift on the PATH (xcode-select's Xcode).")
+                .per_project()
+                .section("Toolchain"),
+            ],
+            server_config: vec![ServerConfig {
+                language: "swift",
+                apply: configure,
+            }],
+            debug_adapters: vec![DebugAdapter {
+                language: "swift",
+                extensions: vec!["swift"],
+                adapter_id: "lldb-dap",
+                command: |s| tool(s, "lldb-dap"),
+                launch: |_| json!({ "sourceLanguages": ["swift"] }),
+            }],
+            ..Default::default()
+        }
+    }
+}
+
+fn toolchain_choices() -> Vec<(String, String)> {
+    toolchains::choices(&toolchains::scan(&toolchains::Places::system()))
+}
+
+/// `name` (`sourcekit-lsp`, `lldb-dap`, `swift`) from the chosen
+/// toolchain: its full path, or the bare name for Automatic (or a
+/// toolchain no longer there), found the usual way.
+pub fn tool(s: &Settings, name: &str) -> String {
+    let id = s.text(TOOLCHAIN);
+    if id != "auto" {
+        let all = toolchains::scan(&toolchains::Places::system());
+        if let Some(t) = toolchains::find(&all, &id) {
+            let p = t.bin.join(name);
+            if p.is_file() {
+                return p.to_string_lossy().into_owned();
+            }
+        }
+    }
+    name.to_string()
+}
+
+/// The chosen toolchain's sourcekit-lsp (Automatic keeps the bare name,
+/// which `program_for` resolves per project).
+fn configure(s: &Settings, server: &mut LanguageServer) {
+    server.command = tool(s, "sourcekit-lsp");
+}
+
+/// Automatic, per project: a `.swift-version` above the root goes
+/// through swiftly's proxy (it reads the file); otherwise the program on
+/// the PATH, else swiftly's, else xcode-select's Xcode's.
+fn program_for(command: &str, root: &Path) -> Option<String> {
+    if Path::new(command).is_absolute() {
+        return None;
+    }
+    let places = toolchains::Places::system();
+    let swiftly = places.swiftly_bin().map(|b| b.join(command));
+    if toolchains::swift_version_file(root).is_some()
+        && let Some(p) = swiftly.as_ref().filter(|p| p.is_file())
+    {
+        return Some(p.to_string_lossy().into_owned());
+    }
+    if oxide_workbench::agents::find_program(command).is_some() {
+        return None;
+    }
+    if let Some(p) = swiftly.filter(|p| p.is_file()) {
+        return Some(p.to_string_lossy().into_owned());
+    }
+    toolchains::scan(&places)
+        .into_iter()
+        .find(|t| matches!(t.kind, toolchains::Kind::Xcode { selected: true }))
+        .map(|t| t.bin.join(command))
+        .filter(|p| p.is_file())
+        .map(|p| p.to_string_lossy().into_owned())
+}
+
+/// sourcekit-lsp's root for a file: the package (`Package.swift`, the
+/// outermost one: a package's local packages are its dependencies), else
+/// a folder with a build server or compile database or an Xcode project,
+/// else the repository.
+pub fn project_root(file: &Path) -> Option<PathBuf> {
+    let mut package = None;
+    let mut dir = file.parent();
+    while let Some(d) = dir {
+        if d.join("Package.swift").is_file() {
+            package = Some(d.to_path_buf());
+        }
+        dir = d.parent();
+    }
+    if package.is_some() {
+        return package;
+    }
+    let mut dir = file.parent();
+    while let Some(d) = dir {
+        let marked = [
+            "buildServer.json",
+            "compile_commands.json",
+            ".sourcekit-lsp",
+        ]
+        .iter()
+        .any(|m| d.join(m).exists())
+            || std::fs::read_dir(d)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .any(|e| {
+                    e.path()
+                        .extension()
+                        .is_some_and(|x| x == "xcodeproj" || x == "xcworkspace")
+                });
+        if marked {
+            return Some(d.to_path_buf());
+        }
+        dir = d.parent();
+    }
+    repository_root(file)
+}
+
+/// sourcekit-lsp's semantic tokens: LSP's standard types; its own
+/// `identifier` keeps the grammar's colour.
+fn semantic_capture(ty: &str, modifiers: &[&str]) -> Option<&'static str> {
+    match ty {
+        "identifier" => None,
+        "actor" => Some("type"),
+        _ => standard_semantic_capture(ty, modifiers),
+    }
+}
+
+/// Blocks that get sticky headers and fold: declarations, then control
+/// flow, closures and macro blocks (`#Preview { … }`).
+const SCOPES: &[&str] = &[
+    "class_declaration",
+    "protocol_declaration",
+    "function_declaration",
+    "init_declaration",
+    "deinit_declaration",
+    "subscript_declaration",
+    "computed_property",
+    "if_statement",
+    "guard_statement",
+    "for_statement",
+    "while_statement",
+    "repeat_while_statement",
+    "switch_statement",
+    "do_statement",
+    "lambda_literal",
+    "macro_invocation",
+];
+
+/// Structure and breadcrumbs, each with a label suffix.
+const SYMBOLS: &[(&str, &str)] = &[
+    ("class_declaration", ""),
+    ("protocol_declaration", ""),
+    ("function_declaration", "()"),
+    ("protocol_function_declaration", "()"),
+    ("init_declaration", "()"),
+    ("deinit_declaration", ""),
+    ("subscript_declaration", ""),
+    ("property_declaration", ""),
+    ("protocol_property_declaration", ""),
+    ("enum_entry", ""),
+    ("typealias_declaration", ""),
+    ("macro_invocation", ""),
+];
+
+/// Where properties and macro uses are locals, not Structure's.
+const LOCAL_SCOPES: &[&str] = &[
+    "function_body",
+    "computed_property",
+    "computed_getter",
+    "computed_setter",
+    "lambda_literal",
+    "if_statement",
+    "guard_statement",
+    "for_statement",
+    "while_statement",
+    "repeat_while_statement",
+    "switch_statement",
+    "do_statement",
+];
+
+fn grammar() -> Result<oxide_syntax::Grammar, String> {
+    Ok(
+        oxide_syntax::Grammar::new("Swift", tree_sitter_swift::LANGUAGE.into(), HIGHLIGHTS)?
+            .with_scopes(SCOPES)
+            .with_folds(&["multiline_comment"], &["import_declaration", "comment"])
+            .with_doc_comments(&["///"])
+            .with_doc_block_comments(&[("/**", "*/")])
+            .with_symbols(SYMBOLS)
+            .with_kind_fields(&[(
+                "class_declaration",
+                "declaration_kind",
+                &["class", "struct", "enum", "extension", "actor"],
+            )])
+            .with_locals(&["property_declaration", "macro_invocation"], LOCAL_SCOPES),
+    )
+}
+
+/// IntelliJ's node icons for a symbol (see icons/README.md): its kind,
+/// a `class_declaration`'s being its `declaration_kind`.
+fn symbol_icon(kind: &str, parent_kind: Option<&str>) -> Option<oxide_render::Icon> {
+    use std::sync::OnceLock;
+    macro_rules! icon {
+        ($file:literal) => {{
+            static ICON: OnceLock<oxide_render::Icon> = OnceLock::new();
+            ICON.get_or_init(|| {
+                oxide_render::Icon::from_svg(include_bytes!(concat!("../icons/", $file)))
+                    .expect("bundled icon is valid SVG")
+            })
+            .clone()
+        }};
+    }
+    let member = parent_kind.is_some();
+    Some(match kind {
+        "class" | "actor" | "typealias_declaration" => icon!("class.svg"),
+        "struct" => icon!("record.svg"),
+        "enum" => icon!("enum.svg"),
+        "extension" => icon!("extension.svg"),
+        "protocol_declaration" => icon!("interface.svg"),
+        "function_declaration" | "protocol_function_declaration" if member => {
+            icon!("method.svg")
+        }
+        "function_declaration" => icon!("function.svg"),
+        "init_declaration" | "deinit_declaration" | "subscript_declaration" => {
+            icon!("method.svg")
+        }
+        "property_declaration" | "protocol_property_declaration" if member => {
+            icon!("property.svg")
+        }
+        "property_declaration" => icon!("variable.svg"),
+        "enum_entry" => icon!("constant.svg"),
+        "macro_invocation" => icon!("annotation.svg"),
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use oxide_syntax::{Languages, Rope, SyntaxDoc};
+
+    use super::*;
+
+    /// A name no other test run uses at the same time.
+    fn unique() -> u128 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    }
+
+    const SAMPLE: &str = r#"import SwiftUI
+
+/// A card.
+@MainActor
+public struct Card: View {
+    @State private var count = 0
+    let title: String
+    var body: some View {
+        VStack(alignment: .leading) {
+            Text("Count \(count)")
+            Button("Add") { count += 1 }
+        }
+    }
+    func bump(by n: Int = 1) async throws -> Int {
+        let local = n
+        return local
+    }
+}
+enum Kind { case a, b(Int) }
+extension Card: Equatable {}
+protocol Named { var name: String { get } }
+#Preview("Card") {
+    @Previewable @State var on = true
+    Card(title: "x")
+}
+"#;
+
+    fn doc(text: &str) -> (Rope, SyntaxDoc) {
+        let rope = Rope::from_str(text);
+        let doc = SyntaxDoc::new(Arc::new(grammar().unwrap()), &Languages::default(), &rope);
+        (rope, doc)
+    }
+
+    /// (text, capture) for each span on `row` of `src`.
+    fn spans(src: &str, row: usize) -> Vec<(String, String)> {
+        let (rope, doc) = doc(src);
+        let line = rope.line(row).to_string();
+        doc.highlight_lines(&rope, row..row + 1)[0]
+            .iter()
+            .map(|s| {
+                (
+                    line[s.bytes.clone()].to_string(),
+                    doc.grammar().capture_names()[s.capture as usize].to_string(),
+                )
+            })
+            .collect()
+    }
+
+    fn capture_of(src: &str, row: usize, text: &str) -> String {
+        spans(src, row)
+            .into_iter()
+            .find(|(t, _)| t == text)
+            .map(|(_, c)| c)
+            .unwrap_or_else(|| panic!("no span {text:?} on row {row}: {:?}", spans(src, row)))
+    }
+
+    #[test]
+    fn highlights_as_intellij() {
+        let src = SAMPLE;
+        let row = |needle: &str| src.lines().position(|l| l.contains(needle)).unwrap();
+        assert_eq!(
+            capture_of(src, row("/// A card"), "/// A card."),
+            "comment.documentation"
+        );
+        assert_eq!(
+            capture_of(src, row("@MainActor"), "@MainActor"),
+            "attribute"
+        );
+        assert_eq!(capture_of(src, row("public struct"), "public"), "keyword");
+        assert_eq!(capture_of(src, row("public struct"), "struct"), "keyword");
+        assert_eq!(capture_of(src, row("public struct"), "Card"), "type");
+        assert_eq!(capture_of(src, row("@State"), "@State"), "attribute");
+        assert_eq!(capture_of(src, row("@State"), "count"), "property");
+        assert_eq!(capture_of(src, row("@State"), "0"), "number");
+        assert_eq!(capture_of(src, row("VStack("), "VStack"), "type");
+        assert_eq!(capture_of(src, row("VStack("), "alignment"), "label");
+        assert_eq!(capture_of(src, row("VStack("), "leading"), "property");
+        assert_eq!(
+            capture_of(src, row("Text(\"Count"), "\\("),
+            "punctuation.special"
+        );
+        assert_eq!(capture_of(src, row("func bump"), "bump"), "function");
+        assert_eq!(capture_of(src, row("func bump"), "async"), "keyword");
+        assert_eq!(
+            capture_of(src, row("func bump"), "by"),
+            "variable.parameter"
+        );
+        assert_eq!(
+            capture_of(src, row("#Preview"), "#Preview"),
+            "function.macro"
+        );
+        assert_eq!(capture_of(src, row("case a"), "a"), "constant");
+    }
+
+    #[test]
+    fn grammar_and_queries_load() {
+        for g in Swift.contributions().grammars {
+            (g.make)().expect("grammar and queries load");
+        }
+    }
+
+    #[test]
+    fn structure_has_types_members_and_previews_not_locals() {
+        let (rope, doc) = doc(SAMPLE);
+        let top: Vec<(String, &str)> = doc
+            .symbol_children(&rope, None)
+            .into_iter()
+            .map(|s| (s.label, s.kind))
+            .collect();
+        assert_eq!(
+            top,
+            [
+                ("Card".into(), "struct"),
+                ("Kind".into(), "enum"),
+                ("Card".into(), "extension"),
+                ("Named".into(), "protocol_declaration"),
+                ("#Preview(\"Card\")".into(), "macro_invocation"),
+            ]
+        );
+        let card = doc.symbol_children(&rope, None)[0].start;
+        let members: Vec<String> = doc
+            .symbol_children(&rope, Some(card))
+            .into_iter()
+            .map(|s| s.label)
+            .collect();
+        assert_eq!(members, ["count", "title", "body", "bump()"]);
+        // A local `let` is no symbol; its path is the method's.
+        let at = SAMPLE.find("local = n").unwrap();
+        let path: Vec<String> = doc
+            .symbols_at(&rope, at)
+            .into_iter()
+            .map(|s| s.label)
+            .collect();
+        assert_eq!(path, ["Card", "bump()"]);
+        let bump = &doc.symbols_at(&rope, at)[1];
+        assert_eq!(bump.parent_kind, Some("struct"));
+        assert!(symbol_icon("struct", None).is_some());
+        assert!(symbol_icon(bump.kind, bump.parent_kind).is_some());
+    }
+
+    #[test]
+    fn roots_at_the_outermost_package() {
+        let root = std::env::temp_dir().join(format!("oxide-swift-root-{}", unique()));
+        let _ = std::fs::remove_dir_all(&root);
+        let local = root.join("App/LocalPackages/Kit");
+        std::fs::create_dir_all(local.join("Sources/Kit")).unwrap();
+        std::fs::write(root.join("App/Package.swift"), "").unwrap();
+        std::fs::write(local.join("Package.swift"), "").unwrap();
+        assert_eq!(
+            project_root(&local.join("Sources/Kit/Kit.swift")),
+            Some(root.join("App"))
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

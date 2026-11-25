@@ -369,7 +369,7 @@ impl Component for Row {
         let value = match &d.kind {
             Kind::Bool => Some(Value::Bool(on.get())),
             Kind::Int { .. } => text.get().trim().parse::<i64>().ok().map(Value::from),
-            Kind::Text | Kind::Choice(_) => Some(Value::from(text.get())),
+            Kind::Text | Kind::Choice(_) | Kind::Computed(_) => Some(Value::from(text.get())),
         };
         let invalid = value.is_none();
         if let Some(v) = value {
@@ -411,6 +411,17 @@ impl Component for Row {
                     )
                     .width(220.0)
                     .boxed(),
+                    Kind::Computed(find) => {
+                        let mut options = (find.0)();
+                        // A saved value no longer found stays, marked
+                        // (IntelliJ's missing SDK).
+                        let v = text.get();
+                        if !v.is_empty() && !options.iter().any(|(o, _)| *o == v) {
+                            let shown = v.split_once(':').map_or(v.as_str(), |(_, p)| p);
+                            options.push((v.clone(), format!("⚠ Not found: {shown}")));
+                        }
+                        picker(options, text).width(320.0).boxed()
+                    }
                     // Paths and commands get the wide field.
                     _ => {
                         let wide = d.key.ends_with(".path") || d.key.ends_with(".command");

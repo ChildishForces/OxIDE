@@ -31,6 +31,7 @@ oxide-lang-css = { path = "crates/oxide-lang-css" }
 oxide-lang-json = { path = "crates/oxide-lang-json" }
 oxide-lang-toml = { path = "crates/oxide-lang-toml" }
 oxide-lang-yaml = { path = "crates/oxide-lang-yaml" }
+oxide-lang-swift = { path = "crates/oxide-lang-swift" }
 oxide-profile-rust = { path = "crates/oxide-profile-rust" }
 oxide-terminal = { path = "crates/oxide-terminal" }
 oxide-git = { path = "crates/oxide-git" }

@@ -125,6 +125,7 @@ impl Language for Toml {
                 npx_package: None,
                 document_languages: Vec::new(),
                 home_dirs: vec![".cargo/bin"],
+                program_for: None,
                 init_options: Some(json!({ "configurationSection": SECTION })),
                 settings: json!({ SECTION: {
                     "schema": {

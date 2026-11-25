@@ -242,6 +242,11 @@ pub struct LanguageServer {
     /// Folders under the home folder where `command` is often installed,
     /// searched after PATH and the agents' program folders (D-330).
     pub home_dirs: Vec<&'static str>,
+    /// The program for a server rooted at a folder, when that folder
+    /// chooses it rather than settings alone (a project's toolchain:
+    /// Swift's `.swift-version`; D-331). Given `command` and the root;
+    /// `None` keeps `command`.
+    pub program_for: Option<fn(&str, &Path) -> Option<String>>,
     /// Executable, e.g. `"rust-analyzer"`.
     pub command: String,
     /// Its arguments (a Node server's `--stdio`; D-329).
@@ -295,7 +300,14 @@ pub fn repository_root(file: &Path) -> Option<PathBuf> {
 
 /// How to start `s` (D-329): its command and arguments; a program with an
 /// npm package, from where it's installed, else through `npx`.
-pub fn server_command(s: &LanguageServer) -> oxide_lsp::ServerCommand {
+pub fn server_command(s: &LanguageServer, root: &Path) -> oxide_lsp::ServerCommand {
+    if let Some(program) = s.program_for.and_then(|f| f(&s.command, root)) {
+        return oxide_lsp::ServerCommand {
+            program,
+            args: s.args.iter().map(|a| a.to_string()).collect(),
+            env: Vec::new(),
+        };
+    }
     let args: Vec<String> = s.args.iter().map(|a| a.to_string()).collect();
     if let Some(pkg) = s.npx_package {
         let dirs = crate::agents::program_dirs();
@@ -481,6 +493,7 @@ mod tests {
             npx_package: None,
             document_languages: Vec::new(),
             home_dirs: Vec::new(),
+            program_for: None,
             init_options: None,
             reports_status: false,
             settings: json!({ "a": 1, "check": { "on": false, "keep": true } }),

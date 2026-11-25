@@ -27,6 +27,7 @@ fn languages() -> Vec<Box<dyn Language>> {
         Box::new(oxide_lang_json::Json),
         Box::new(oxide_lang_toml::Toml),
         Box::new(oxide_lang_yaml::Yaml),
+        Box::new(oxide_lang_swift::Swift),
     ]
 }
 

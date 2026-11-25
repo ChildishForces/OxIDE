@@ -66,6 +66,7 @@ impl Language for Rust {
                 npx_package: None,
                 document_languages: Vec::new(),
                 home_dirs: Vec::new(),
+                program_for: None,
                 init_options: None,
                 // Its `experimental/serverStatus` says when it's loaded.
                 reports_status: true,

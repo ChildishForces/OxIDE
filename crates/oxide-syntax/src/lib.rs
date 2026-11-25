@@ -46,6 +46,10 @@ use oxide_text::TextChange;
 use streaming_iterator::StreamingIterator;
 use tree_sitter::{InputEdit, Language, Node, Parser, Point, Query, QueryCursor, Tree};
 
+/// A symbol node kind, the field that tells its kinds apart, and those
+/// kinds ([`Grammar::with_kind_fields`]).
+pub type KindField = (&'static str, &'static str, &'static [&'static str]);
+
 /// A language's grammar, highlight query and (optionally) injection query.
 pub struct Grammar {
     pub name: &'static str,
@@ -67,6 +71,13 @@ pub struct Grammar {
     /// Node kinds that are symbols for breadcrumbs (D-143), each with a
     /// suffix for its label (e.g. `()` after a function's name).
     symbol_kinds: Vec<(&'static str, &'static str)>,
+    /// Symbol kinds told apart by a field (D-331): a Swift
+    /// `class_declaration`'s `declaration_kind` (`struct`, `enum`, …) is
+    /// the symbol's kind.
+    kind_fields: Vec<KindField>,
+    /// Symbol kinds that aren't symbols inside these scopes (D-331):
+    /// Swift's `property_declaration` in a function body is a local.
+    locals: (Vec<&'static str>, Vec<&'static str>),
     /// Symbols' visibility (D-233): the modifier's node kind, and the
     /// language's reading of it.
     visibility: Option<(&'static str, VisibilityOf)>,
@@ -108,6 +119,8 @@ impl Grammar {
             doc_prefixes: Vec::new(),
             doc_blocks: Vec::new(),
             symbol_kinds: Vec::new(),
+            kind_fields: Vec::new(),
+            locals: (Vec::new(), Vec::new()),
             visibility: None,
         })
     }
@@ -116,6 +129,24 @@ impl Grammar {
     /// suffix for each label.
     pub fn with_symbols(mut self, kinds: &[(&'static str, &'static str)]) -> Self {
         self.symbol_kinds = kinds.to_vec();
+        self
+    }
+
+    /// Symbol kinds that one node kind covers (D-331): for each
+    /// `(node kind, field, kinds)`, the field's node kind, if among
+    /// `kinds`, is the symbol's kind (its icon, its children's parent
+    /// kind), e.g. Swift's `class_declaration` with `declaration_kind`
+    /// `struct` or `enum`.
+    pub fn with_kind_fields(mut self, fields: &[KindField]) -> Self {
+        self.kind_fields = fields.to_vec();
+        self
+    }
+
+    /// Symbol kinds that are locals, not symbols, inside any of `scopes`
+    /// (D-331): a property is a type's member, but a `let` in a function
+    /// body isn't in Structure.
+    pub fn with_locals(mut self, kinds: &[&'static str], scopes: &[&'static str]) -> Self {
+        self.locals = (kinds.to_vec(), scopes.to_vec());
         self
     }
 
@@ -531,12 +562,42 @@ fn symbol_kind(grammar: &Grammar, kind: &str) -> Option<(&'static str, &'static 
         .copied()
 }
 
+/// `n`'s entry as a symbol, unless it's a local ([`Grammar::with_locals`]).
+fn node_symbol_kind(grammar: &Grammar, n: Node) -> Option<(&'static str, &'static str)> {
+    let entry = symbol_kind(grammar, n.kind())?;
+    let (kinds, scopes) = &grammar.locals;
+    if kinds.contains(&entry.0) {
+        let mut p = n.parent();
+        while let Some(x) = p {
+            if scopes.contains(&x.kind()) {
+                return None;
+            }
+            p = x.parent();
+        }
+    }
+    Some(entry)
+}
+
+/// The symbol kind of `n`, a symbol node: its node kind, or the node
+/// kind of the field that tells it apart ([`Grammar::with_kind_fields`]).
+fn refined_kind(grammar: &Grammar, n: Node, kind: &'static str) -> &'static str {
+    grammar
+        .kind_fields
+        .iter()
+        .find(|(k, _, _)| *k == kind)
+        .and_then(|(_, field, kinds)| {
+            let f = n.child_by_field_name(field)?;
+            kinds.iter().find(|k| **k == f.kind()).copied()
+        })
+        .unwrap_or(kind)
+}
+
 /// The kind of the nearest symbol enclosing `n`.
 fn parent_symbol_kind(grammar: &Grammar, n: Node) -> Option<&'static str> {
     let mut p = n.parent();
     while let Some(x) = p {
-        if let Some((kind, _)) = symbol_kind(grammar, x.kind()) {
-            return Some(kind);
+        if let Some((kind, _)) = node_symbol_kind(grammar, x) {
+            return Some(refined_kind(grammar, x, kind));
         }
         p = x.parent();
     }
@@ -547,7 +608,7 @@ fn parent_symbol_kind(grammar: &Grammar, n: Node) -> Option<&'static str> {
 fn parent_symbol<'t>(grammar: &Grammar, n: Node<'t>) -> Option<Node<'t>> {
     let mut p = n.parent();
     while let Some(x) = p {
-        if symbol_kind(grammar, x.kind()).is_some() {
+        if node_symbol_kind(grammar, x).is_some() {
             return Some(x);
         }
         p = x.parent();
@@ -569,9 +630,8 @@ fn visibility(grammar: &Grammar, n: Node, kind: &str, rope: &Rope) -> Option<Vis
         .find(|x| x.kind() == modifier_kind)
         .map(text);
     let parent = parent_symbol(grammar, n);
-    let parent_kind = parent
-        .and_then(|p| symbol_kind(grammar, p.kind()))
-        .map(|(k, _)| k);
+    let parent_kind =
+        parent.and_then(|p| node_symbol_kind(grammar, p).map(|(k, _)| refined_kind(grammar, p, k)));
     let parent_label = parent.map(|p| label(grammar, p, rope));
     of(
         kind,
@@ -618,7 +678,8 @@ fn label(grammar: &Grammar, n: Node, rope: &Rope) -> String {
 
 /// `n` as a symbol, if it's one with a label.
 fn symbol(grammar: &Grammar, n: Node, rope: &Rope) -> Option<Symbol> {
-    let (kind, _) = symbol_kind(grammar, n.kind())?;
+    let (kind, _) = node_symbol_kind(grammar, n)?;
+    let kind = refined_kind(grammar, n, kind);
     let label = label(grammar, n, rope);
     (!label.is_empty()).then(|| Symbol {
         label,
@@ -664,9 +725,14 @@ pub(crate) fn symbol_children(
     let root = match parent {
         None => tree.root_node(),
         Some(start) => {
-            let mut n = tree.root_node().descendant_for_byte_range(start, start);
+            // Its first byte, not the empty range at `start`: that can
+            // land in a node ending there (a Swift doc comment above an
+            // attributed type; D-331).
+            let mut n = tree
+                .root_node()
+                .descendant_for_byte_range(start, (start + 1).min(rope.len_bytes()));
             while let Some(x) = n {
-                if x.start_byte() == start && symbol_kind(grammar, x.kind()).is_some() {
+                if x.start_byte() == start && node_symbol_kind(grammar, x).is_some() {
                     break;
                 }
                 n = x.parent();

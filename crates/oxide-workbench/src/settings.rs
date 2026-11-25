@@ -31,6 +31,20 @@ pub enum Kind {
     Text,
     /// One of these (value, label).
     Choice(Vec<(&'static str, &'static str)>),
+    /// One of the (value, label) pairs this finds when the page is shown
+    /// (installed toolchains, D-331). Any value is kept: one no longer
+    /// found shows as missing rather than being dropped.
+    Computed(Options),
+}
+
+/// Finds a [`Kind::Computed`] setting's (value, label) pairs.
+#[derive(Clone, Copy, Debug)]
+pub struct Options(pub fn() -> Vec<(String, String)>);
+
+impl PartialEq for Options {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::fn_addr_eq(self.0, other.0)
+    }
 }
 
 /// A setting, as declared by the platform, a language or a profile.
@@ -118,6 +132,21 @@ impl SettingDef {
         }
     }
 
+    /// A choice among options found when the Settings page is shown
+    /// ([`Kind::Computed`], D-331).
+    pub fn choice_with(
+        key: &'static str,
+        title: &'static str,
+        page: &'static str,
+        options: fn() -> Vec<(String, String)>,
+        default: &'static str,
+    ) -> Self {
+        Self {
+            kind: Kind::Computed(Options(options)),
+            ..Self::text(key, title, page, default)
+        }
+    }
+
     pub fn help(mut self, help: &'static str) -> Self {
         self.help = help;
         self
@@ -147,6 +176,7 @@ impl SettingDef {
             (Kind::Choice(opts), Value::String(s)) => {
                 opts.iter().any(|(o, _)| o == s).then(|| v.clone())
             }
+            (Kind::Computed(_), Value::String(s)) => (!s.is_empty()).then(|| v.clone()),
             _ => None,
         }
     }
