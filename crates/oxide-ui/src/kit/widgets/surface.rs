@@ -72,6 +72,9 @@ pub enum SurfaceInput {
 
 pub type OnInput = Box<dyn FnMut(&SurfaceInput)>;
 
+/// The room kept round the frame, each side (D-353).
+pub const MARGIN: f32 = 24.0;
+
 pub struct SurfaceView {
     surface: Option<SurfaceId>,
     /// The frame's size in pixels and its scale.
@@ -157,14 +160,17 @@ impl SurfaceView {
     }
 
     /// Where the frame goes in `bounds`: its own size in points, centred,
-    /// smaller to fit (8 px in from the edges), never larger. Whole device
-    /// pixels.
+    /// smaller to fit (`MARGIN` in from the edges), never larger. Whole
+    /// device pixels.
     pub fn frame_rect(&self, bounds: Rect, scale: f32) -> Rect {
         let (fw, fh) = self.frame_points();
         if fw <= 0.0 || fh <= 0.0 {
             return Rect::default();
         }
-        let room = ((bounds.w - 16.0).max(1.0), (bounds.h - 16.0).max(1.0));
+        let room = (
+            (bounds.w - 2.0 * MARGIN).max(1.0),
+            (bounds.h - 2.0 * MARGIN).max(1.0),
+        );
         let zoom = (room.0 / fw).min(room.1 / fh).min(1.0);
         let (w, h) = (fw * zoom, fh * zoom);
         let snap = |v: f32| (v * scale).round() / scale;
@@ -412,7 +418,7 @@ mod tests {
         let r = v.frame_rect(Rect::new(0.0, 0.0, 600.0, 400.0), 2.0);
         assert_eq!(r, Rect::new(105.0, 100.0, 390.0, 200.0));
         // Too narrow: smaller, aspect kept.
-        let r = v.frame_rect(Rect::new(0.0, 0.0, 211.0, 400.0), 2.0);
+        let r = v.frame_rect(Rect::new(0.0, 0.0, 195.0 + 2.0 * MARGIN, 400.0), 2.0);
         assert!(
             (r.w - 195.0).abs() < 0.6 && (r.h - 100.0).abs() < 0.6,
             "{r:?}"

@@ -67,9 +67,219 @@ final class HostApp: NSApplication {
 
 /// `NSHostingView`'s `sizingOptions` (generic over its root view, which
 /// the host can't name), cleared through a protocol.
-protocol NSHostingSizing { func noSizing() }
+protocol NSHostingSizing { func sizing(intrinsic: Bool) }
 extension NSHostingView: NSHostingSizing {
-    func noSizing() { sizingOptions = [] }
+    func sizing(intrinsic: Bool) { sizingOptions = intrinsic ? [.intrinsicContentSize] : [] }
+}
+
+// MARK: The window round a macOS preview (D-353)
+
+/// What's shown when the layer is (D-353): the pane's room, with a window
+/// in the middle as Xcode's canvas has, made of AppKit's own parts (its
+/// traffic lights, its title bar's font and height, a window's corner
+/// radius and shadow), the preview inside it. The window is the view's
+/// own size (its intrinsic size) within the room, or the size it was
+/// dragged to by its corner. All laid out by constraints, so any change
+/// lands in the same pass.
+final class Stage: NSView {
+    let chrome = WindowChrome()
+    var width: NSLayoutConstraint!
+    var height: NSLayoutConstraint!
+    /// The size dragged to (`nil`: the view's own); told to the host.
+    var onResize: ((CGSize?) -> Void)?
+
+    static let titleBar: CGFloat = 32
+    static let margin: CGFloat = 28
+
+    init(content: NSView, title: String) {
+        super.init(frame: .zero)
+        wantsLayer = true
+        chrome.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(chrome)
+        chrome.setUp(content: content, title: title)
+        chrome.grip.stage = self
+        let m = Stage.margin
+        width = chrome.widthAnchor.constraint(equalToConstant: 480)
+        height = chrome.heightAnchor.constraint(equalToConstant: 360)
+        width.priority = .init(950)
+        height.priority = .init(950)
+        // Without a size of its own (a view that fills what it gets):
+        // a window's usual size.
+        let fallbackW = chrome.widthAnchor.constraint(equalToConstant: 480)
+        let fallbackH = chrome.heightAnchor.constraint(equalToConstant: 360)
+        fallbackW.priority = .init(200)
+        fallbackH.priority = .init(200)
+        NSLayoutConstraint.activate([
+            chrome.centerXAnchor.constraint(equalTo: centerXAnchor),
+            chrome.centerYAnchor.constraint(equalTo: centerYAnchor),
+            chrome.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -2 * m),
+            chrome.heightAnchor.constraint(lessThanOrEqualTo: heightAnchor, constant: -2 * m),
+            chrome.widthAnchor.constraint(greaterThanOrEqualToConstant: 160),
+            chrome.heightAnchor.constraint(greaterThanOrEqualToConstant: Stage.titleBar + 40),
+            fallbackW, fallbackH,
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    /// The window `size` (dragged to), or the view's own (`nil`).
+    func setSize(_ size: CGSize?) {
+        if let s = size {
+            width.constant = s.width
+            height.constant = s.height
+        }
+        width.isActive = size != nil
+        height.isActive = size != nil
+        needsLayout = true
+    }
+}
+
+/// The window: its shadow outside, its rounded body inside.
+final class WindowChrome: NSView {
+    let body = NSView()
+    let titleBar = NSView()
+    let title = NSTextField(labelWithString: "")
+    let grip = ResizeGrip()
+
+    func setUp(content: NSView, title text: String) {
+        wantsLayer = true
+        layer?.shadowColor = NSColor.black.cgColor
+        layer?.shadowOpacity = 0.45
+        layer?.shadowRadius = 18
+        layer?.shadowOffset = CGSize(width: 0, height: -10)
+        body.wantsLayer = true
+        body.layer?.cornerRadius = 16
+        body.layer?.cornerCurve = .continuous
+        body.layer?.masksToBounds = true
+        body.layer?.borderWidth = 1
+        for v in [body, titleBar, content, grip] as [NSView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+        }
+        addSubview(body)
+        body.addSubview(content)
+        body.addSubview(titleBar)
+        body.addSubview(grip)
+        // The traffic lights: AppKit's own buttons, doing nothing here.
+        var x: CGFloat = 9
+        for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+            guard let b = NSWindow.standardWindowButton(
+                kind, for: [.titled, .closable, .miniaturizable, .resizable]) else { continue }
+            b.target = nil
+            b.action = nil
+            b.frame.origin = NSPoint(x: x, y: (Stage.titleBar - b.frame.height) / 2)
+            titleBar.addSubview(b)
+            x += 20
+        }
+        title.stringValue = text
+        title.font = NSFont.titleBarFont(ofSize: 0)
+        title.textColor = .windowFrameTextColor
+        title.alignment = .center
+        title.lineBreakMode = .byTruncatingTail
+        title.translatesAutoresizingMaskIntoConstraints = false
+        titleBar.addSubview(title)
+        let hug: (NSLayoutConstraint.Priority, NSLayoutConstraint.Priority) = (.init(600), .init(700))
+        content.setContentHuggingPriority(hug.0, for: .horizontal)
+        content.setContentHuggingPriority(hug.0, for: .vertical)
+        content.setContentCompressionResistancePriority(hug.1, for: .horizontal)
+        content.setContentCompressionResistancePriority(hug.1, for: .vertical)
+        NSLayoutConstraint.activate([
+            body.leadingAnchor.constraint(equalTo: leadingAnchor),
+            body.trailingAnchor.constraint(equalTo: trailingAnchor),
+            body.topAnchor.constraint(equalTo: topAnchor),
+            body.bottomAnchor.constraint(equalTo: bottomAnchor),
+            titleBar.leadingAnchor.constraint(equalTo: body.leadingAnchor),
+            titleBar.trailingAnchor.constraint(equalTo: body.trailingAnchor),
+            titleBar.topAnchor.constraint(equalTo: body.topAnchor),
+            titleBar.heightAnchor.constraint(equalToConstant: Stage.titleBar),
+            title.centerXAnchor.constraint(equalTo: titleBar.centerXAnchor),
+            title.centerYAnchor.constraint(equalTo: titleBar.centerYAnchor),
+            title.leadingAnchor.constraint(greaterThanOrEqualTo: titleBar.leadingAnchor, constant: 72),
+            content.leadingAnchor.constraint(equalTo: body.leadingAnchor),
+            content.trailingAnchor.constraint(equalTo: body.trailingAnchor),
+            content.topAnchor.constraint(equalTo: titleBar.bottomAnchor),
+            content.bottomAnchor.constraint(equalTo: body.bottomAnchor),
+            grip.trailingAnchor.constraint(equalTo: body.trailingAnchor),
+            grip.bottomAnchor.constraint(equalTo: body.bottomAnchor),
+            grip.widthAnchor.constraint(equalToConstant: 22),
+            grip.heightAnchor.constraint(equalToConstant: 22),
+        ])
+    }
+
+    override var isFlipped: Bool { true }
+
+    override func layout() {
+        super.layout()
+        layer?.shadowPath = CGPath(
+            roundedRect: bounds, cornerWidth: 16, cornerHeight: 16, transform: nil)
+    }
+
+    override func updateLayer() {
+        super.updateLayer()
+        body.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+        body.layer?.borderColor = NSColor.separatorColor.cgColor
+    }
+    override var wantsUpdateLayer: Bool { true }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+        grip.needsDisplay = true
+    }
+}
+
+/// The window's resize corner (D-353): a curve along its bottom right,
+/// dragged to size the window (the view lays out in it), double-clicked
+/// to give it back the view's own size.
+final class ResizeGrip: NSView {
+    weak var stage: Stage?
+    var start: (point: NSPoint, size: CGSize)?
+
+    override var isFlipped: Bool { true }
+    // The host's window is never really active: every click is a "first"
+    // one, which a view must accept (SwiftUI's do).
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        // Concentric with the window's corner, inset from it.
+        let r: CGFloat = 16, inset: CGFloat = 4
+        let c = NSPoint(x: bounds.maxX - r, y: bounds.maxY - r)
+        let arc = NSBezierPath()
+        arc.appendArc(withCenter: c, radius: r - inset, startAngle: 0, endAngle: 90, clockwise: false)
+        arc.lineWidth = 3
+        arc.lineCapStyle = .round
+        NSColor.tertiaryLabelColor.setStroke()
+        arc.stroke()
+    }
+
+    override func mouseDown(with e: NSEvent) {
+        guard let stage else { return }
+        if e.clickCount == 2 {
+            stage.setSize(nil)
+            stage.onResize?(nil)
+            start = nil
+            return
+        }
+        start = (e.locationInWindow, stage.chrome.frame.size)
+    }
+
+    override func mouseDragged(with e: NSEvent) {
+        guard let stage, let s = start else { return }
+        // Centred: the corner follows the pointer when the size changes by
+        // twice its move. (Window points: y grows upwards.)
+        let dx = e.locationInWindow.x - s.point.x
+        let dy = s.point.y - e.locationInWindow.y
+        let m = Stage.margin
+        let size = CGSize(
+            width: min(max(s.size.width + 2 * dx, 160), stage.bounds.width - 2 * m),
+            height: min(max(s.size.height + 2 * dy, Stage.titleBar + 40), stage.bounds.height - 2 * m))
+        stage.setSize(size)
+    }
+
+    override func mouseUp(with e: NSEvent) {
+        guard let stage, start != nil else { return }
+        start = nil
+        stage.onResize?(stage.chrome.frame.size)
+    }
 }
 
 /// The preview view's parent when its layer is shown through the context
@@ -128,6 +338,11 @@ final class Host {
     var said = (layer: nil as CALayer?, size: CGSize.zero)
     /// The pane's room, for the window when showing the layer.
     var canvas: CGSize?
+    /// Showing the layer: the room with the window in it (D-353), the
+    /// previews' titles, and the window's size if it was dragged to one.
+    var stage: Stage?
+    var titles: [String] = []
+    var windowSize: CGSize?
 
     init() {
         window = Canvas(
@@ -186,18 +401,29 @@ final class Host {
         let entry = unsafeBitCast(sym, to: Entry.self)
         let v = Unmanaged<NSView>.fromOpaque(entry()).takeRetainedValue()
         v.wantsLayer = true
-        // Laid out in the pane's room, the window mustn't follow the
-        // view's size (`NSHostingView` makes it by default).
-        if context != nil, let hosting = v as? NSHostingSizing { hosting.noSizing() }
+        // In the window round it (D-353), the view says its own size;
+        // the host's window mustn't follow it (`NSHostingView` makes it
+        // by default).
+        if context != nil, let hosting = v as? NSHostingSizing { hosting.sizing(intrinsic: true) }
         view = v
         if context != nil {
             let holder = Holder()
             holder.wantsLayer = true
-            v.frame = holder.bounds
-            v.autoresizingMask = [.width, .height]
-            holder.addSubview(v)
+            let title = index < titles.count ? titles[index] : "Preview"
+            let stage = Stage(content: v, title: title)
+            stage.setSize(windowSize)
+            stage.onResize = { [weak self] size in
+                self?.windowSize = size
+                var event: [String: Any] = ["event": "window"]
+                if let s = size { event["w"] = Double(s.width); event["h"] = Double(s.height) }
+                self?.send(event)
+            }
+            stage.frame = holder.bounds
+            stage.autoresizingMask = [.width, .height]
+            holder.addSubview(stage)
             window.contentView = holder
-            holder.refusing.kept = v.layer
+            holder.refusing.kept = stage.layer
+            self.stage = stage
         } else {
             window.contentView = v
         }
@@ -313,7 +539,8 @@ final class Host {
     /// Moved, not copied: AppKit still draws, animates and removes it.
     var ringHost: CALayer?
     func adoptFocusRing(_ v: NSView) {
-        guard let root = window.contentView?.superview?.layer, let shown = v.layer else { return }
+        guard let root = window.contentView?.superview?.layer, let shown = (stage ?? v).layer
+        else { return }
         let rings = (root.sublayers ?? []).filter { $0.name == "NSAutomaticFocusRing" }
         let host: CALayer
         if let h = ringHost {
@@ -339,12 +566,12 @@ final class Host {
     /// The view's layer in the context (again if AppKit took it back), and
     /// its size said when it changes.
     func share(_ v: NSView, _ c: NSObject) {
-        guard let layer = v.layer else { return }
+        guard let layer = (stage ?? v).layer else { return }
         if let h = window.contentView as? Holder { h.refusing.kept = layer }
         if (c.value(forKey: "layer") as? CALayer) !== layer || layer.superlayer != nil {
             c.setValue(layer, forKey: "layer")
         }
-        let size = v.bounds.size
+        let size = (stage ?? v).bounds.size
         guard said.layer !== layer || said.size != size,
               let id = c.value(forKey: "contextId") as? NSNumber else { return }
         said = (layer, size)
@@ -487,6 +714,10 @@ final class Host {
         switch c["cmd"] as? String {
         case "load":
             setCanvas(c["canvas"])
+            titles = c["titles"] as? [String] ?? []
+            if let w = c["window"] as? [String: Any], let ww = w["w"] as? Double, let hh = w["h"] as? Double {
+                windowSize = CGSize(width: ww, height: hh)
+            }
             load(c["lib"] as? String ?? "", c["index"] as? Int ?? 0, c["dark"] as? Bool ?? true,
                  layers: c["layers"] as? Bool ?? false)
         case "show": show(c["index"] as? Int ?? 0)

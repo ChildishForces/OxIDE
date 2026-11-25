@@ -4134,6 +4134,15 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **My calls (Chris can change them):** the window keeps the sent preview rather than following the front file; a ▶ sends at once (a test's ▶ has a Run/Debug menu); which preview was sent isn't remembered across restarts (the window's open state is, as any tool window's).
 - **Verified:** tests (sending, a hidden window running nothing, the session starting when shown, frames, input, picking another preview in the same session, Refresh, Dark, the file closed, another file replacing it, devices); a snapshot of the Xcode fixture's ContentView with ▶ clicked (the Notes preview built in the window, the editor at full width).
 
+### D-353 · macOS previews in a window, with a resize corner; more room round previews
+- **What (Chris: "more padding to the frame"; "when in macOS mode, can we get a real window wrapper like in Xcode?"; "an obvious curve to the bottom right of the window allowing us to drag to override the dimensions of the window"):**
+  - **Padding:** the room kept round a preview is 24 px a side (`SURFACE_MARGIN`; 8 before), for frames and layers alike.
+  - **A window round macOS previews**, made in the host from AppKit's own parts, measured off a real titled window on this macOS (32 pt title bar, 16 pt corners, close button at 9,9): the real traffic-light buttons (`NSWindow.standardWindowButton`; their actions cleared), the title bar's font, the preview's name as the title, continuous 16 pt corners, a separator hairline, a window shadow. The view sits in it at its own size (`sizingOptions = .intrinsicContentSize`, hugging 600 and compression 700 against the room's required limits; 480×360 for a view without one), centred in the room, all by Auto Layout, so content changes land in one pass, with no flicker (D-348). It's what the host shares (the layer that stays in the context, D-349; the focus ring adopted into it, D-350).
+  - **The resize corner:** a 3 pt curve concentric with the bottom-right corner; dragging it sizes the window (twice the pointer's move, since it's centred; at least 160×72, at most the room) through constraints at priority 950 over the view's own size, and the view lays out in it. Double-click: the view's own size again. The size goes to the session (`{"event":"window"}`) and comes back in `load`, so it survives rebuilds.
+- **Found:** a plain `NSView` in the host got no clicks: AppKit treats every click in the never-really-active window as a first click, which views must accept (`acceptsFirstMouse`); SwiftUI's do.
+- **Verified (harness):** the window with real traffic lights, title, corners and shadow; dragging the corner 50 pt grew it 100 pt each way (the view centred in it), the double-click restored it; AppKit's focus ring and typing still show inside it.
+- **Not done:** the frames path (headless snapshots) shows the bare view, no window; the grip doesn't change OxIDE's pointer to a resize cursor.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

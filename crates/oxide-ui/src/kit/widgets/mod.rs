@@ -52,7 +52,7 @@ pub use split::{
     is_sliding, pane_size, set_flex_visible, set_leading_visible, set_pane_size, set_pane_visible,
     set_split_gap, split, split_contents, split_view,
 };
-pub use surface::{OnInput, SurfaceInput, SurfaceView};
+pub use surface::{MARGIN as SURFACE_MARGIN, OnInput, SurfaceInput, SurfaceView};
 pub use tabs::{
     CloseAllCallback, TAB_BAR_HEIGHT, TabBar, TabCallback, TabDrag, TabDragCallback, TabItem,
     TabMenuCallback, TabReorderCallback,

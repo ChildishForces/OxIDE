@@ -318,7 +318,8 @@ impl LivePane {
         }
         // The room it has (the canvas less the frame's margin).
         let c = tree.frame(self.canvas);
-        let room = ((c.w - 16.0).max(1.0).floor(), (c.h - 16.0).max(1.0).floor());
+        let m = 2.0 * oxide_ui::kit::widgets::SURFACE_MARGIN;
+        let room = ((c.w - m).max(1.0).floor(), (c.h - m).max(1.0).floor());
         if self.canvas_sent != Some(room) {
             self.canvas_sent = Some(room);
             session.set_canvas(room.0, room.1);

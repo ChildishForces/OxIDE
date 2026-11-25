@@ -99,6 +99,11 @@ struct Shared {
     /// The pane's room for the preview (points), for a host showing its
     /// layer to lay out in (D-348).
     canvas: Mutex<Option<(f32, f32)>>,
+    /// The previews' names (the window round a macOS preview shows them,
+    /// D-353), and the size its window was dragged to, kept through
+    /// rebuilds.
+    titles: Mutex<Vec<String>>,
+    window: Mutex<Option<(f64, f64)>>,
     /// Where the host's previews are: index and appearance, for a new host.
     index: Mutex<usize>,
     dark: AtomicBool,
@@ -172,6 +177,8 @@ impl SwiftPreview {
             generation: AtomicU64::new(0),
             layers: req.layers,
             canvas: Mutex::default(),
+            titles: Mutex::default(),
+            window: Mutex::default(),
             index: Mutex::new(req.index),
             dark: AtomicBool::new(req.dark),
             built: Mutex::default(),
@@ -195,6 +202,8 @@ impl SwiftPreview {
 
     /// Build again for `text`, on a worker; a build under way stops.
     fn build(&mut self, text: String) {
+        let blocks = oxide_lang_swift::previews::find(&text);
+        *self.shared.titles.lock().unwrap() = oxide_lang_swift::previews::names(&blocks);
         self.cancel.store(true, Ordering::Relaxed);
         let cancel: Arc<AtomicBool> = Arc::default();
         self.cancel = cancel.clone();
@@ -1125,6 +1134,10 @@ fn launch(
     if let Some((w, h)) = canvas {
         load["canvas"] = serde_json::json!({ "w": w, "h": h });
     }
+    load["titles"] = serde_json::json!(*shared.titles.lock().unwrap());
+    if let Some((w, h)) = *shared.window.lock().unwrap() {
+        load["window"] = serde_json::json!({ "w": w, "h": h });
+    }
     let _ = tx.send(load.to_string());
     // It replaces the one showing, which stays until it shows something
     // (the surface keeps its frame, a layer its process).
@@ -1229,6 +1242,10 @@ fn read_frames(
                         p.take();
                     }
                 });
+            }
+            // Its window dragged to a size, or back to the view's own.
+            Some("window") if current(shared) => {
+                *shared.window.lock().unwrap() = v["w"].as_f64().zip(v["h"].as_f64());
             }
             Some("error") if current(shared) => {
                 shared.event(PreviewEvent::Failed(
