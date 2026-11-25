@@ -36,9 +36,9 @@ const SWEEP: f32 = 1.4;
 /// How long the indicator stays after the last task ends: servers end
 /// one phase just before starting the next, and it shouldn't flicker.
 const LINGER: Duration = Duration::from_millis(500);
-const TRACK: Color = Color::hex(0x43454a);
+const TRACK: oxide_ui::theme::Token = oxide_ui::theme::FILL_STRONG;
 /// IntelliJ New UI's progress blue.
-const FILL: Color = Color::hex(0x3574f0);
+const FILL: oxide_ui::theme::Token = oxide_ui::theme::CHECKED;
 
 /// `r` snapped to device pixels.
 fn snap(r: Rect, s: f32) -> Rect {
@@ -57,13 +57,13 @@ fn snap(r: Rect, s: f32) -> Rect {
 fn bar(cx: &mut DrawCx, r: Rect, fraction: Option<f32>, epoch: Instant) {
     let r = snap(r, cx.scale);
     let radius = r.h / 2.0;
-    cx.scene.quad(Quad::fill(r, TRACK).rounded(radius));
+    cx.scene.quad(Quad::fill(r, TRACK.get()).rounded(radius));
     match fraction {
         Some(f) => {
             let w = r.w * f.clamp(0.0, 1.0);
             if w > 0.0 {
                 let fill = snap(Rect::new(r.x, r.y, w.max(r.h), r.h), cx.scale);
-                cx.scene.quad(Quad::fill(fill, FILL).rounded(radius));
+                cx.scene.quad(Quad::fill(fill, FILL.get()).rounded(radius));
             }
         }
         None => {
@@ -73,7 +73,7 @@ fn bar(cx: &mut DrawCx, r: Rect, fraction: Option<f32>, epoch: Instant) {
             let (a, b) = (x.max(r.x), (x + seg).min(r.x + r.w));
             if b > a {
                 let fill = snap(Rect::new(a, r.y, b - a, r.h), cx.scale);
-                cx.scene.quad(Quad::fill(fill, FILL).rounded(radius));
+                cx.scene.quad(Quad::fill(fill, FILL.get()).rounded(radius));
             }
             cx.set_needs_display_in_at(r, Instant::now() + FRAME);
         }
@@ -133,7 +133,7 @@ impl Widget for TaskIndicator {
         if cx.is_hovered() {
             let r = Rect::new(b.x, b.y + 3.0, b.w, b.h - 6.0);
             cx.scene
-                .quad(Quad::fill(r, Color::hex(0x393b40)).rounded(4.0));
+                .quad(Quad::fill(r, oxide_ui::theme::FILL.get()).rounded(4.0));
         }
         let bar_r = Rect::new(
             b.x + b.w - 8.0 - BAR_W,
@@ -144,9 +144,13 @@ impl Widget for TaskIndicator {
         let mut right = bar_r.x - 10.0;
         if self.tasks.len() > 1 {
             let more = format!("+{}", self.tasks.len() - 1);
-            let line = cx
-                .text
-                .shape_line(&more, &[], theme::UI_TEXT_SECONDARY, &ui_style(12.0), s);
+            let line = cx.text.shape_line(
+                &more,
+                &[],
+                theme::UI_TEXT_SECONDARY.get(),
+                &ui_style(12.0),
+                s,
+            );
             right -= line.width / s;
             let y = b.y + (b.h - line.height / s) / 2.0;
             cx.text
@@ -155,7 +159,7 @@ impl Widget for TaskIndicator {
         }
         // The title, right-aligned against the bar.
         let max = (right - b.x - 8.0).max(0.0);
-        let line = fit(cx, &first.title, theme::UI_TEXT_SECONDARY, 12.0, max);
+        let line = fit(cx, &first.title, theme::UI_TEXT_SECONDARY.get(), 12.0, max);
         let x = right - line.width / s;
         let y = b.y + (b.h - line.height / s) / 2.0;
         cx.text
@@ -214,7 +218,7 @@ impl Widget for TaskList {
         for (i, t) in self.tasks.clone().iter().enumerate() {
             let top = b.y + i as f32 * ROW_H;
             let x = ((b.x + 12.0) * s).round() / s;
-            let title = fit(cx, &t.title, theme::UI_TEXT, 13.0, w);
+            let title = fit(cx, &t.title, theme::UI_TEXT.get(), 13.0, w);
             cx.text.paint_line(cx.scene, &title, (x, top + 7.0));
             bar(
                 cx,
@@ -229,7 +233,7 @@ impl Widget for TaskList {
                 (None, None) => String::new(),
             };
             if !detail.is_empty() {
-                let line = fit(cx, &detail, theme::UI_TEXT_SECONDARY, 11.5, w);
+                let line = fit(cx, &detail, theme::UI_TEXT_SECONDARY.get(), 11.5, w);
                 cx.text.paint_line(cx.scene, &line, (x, top + 34.0));
             }
         }

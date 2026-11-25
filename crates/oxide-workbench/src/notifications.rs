@@ -14,7 +14,7 @@ use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
 
-use oxide_render::{Color, Icon, Quad, Rect, ShapedLine, SpanStyle};
+use oxide_render::{Icon, Quad, Rect, ShapedLine, SpanStyle};
 use oxide_ui::kit::taffy::{Dimension, FlexDirection, Style};
 use oxide_ui::kit::widgets::{Panel, scroll_view, ui_style};
 use oxide_ui::kit::{AccessCx, Action, DrawCx, Event, EventCx, Widget, WidgetId, WidgetTree};
@@ -26,12 +26,12 @@ pub const CLEAR_ALL: Action = Action::new("notifications.clearAll");
 pub const ID: &str = "notifications";
 const MAX: usize = 200;
 
-const SEPARATOR: Color = Color::hex(0x26282c);
-const TITLE: Color = Color::hex(0xdfe1e5);
-const BODY: Color = Color::hex(0x9fa2a8);
-const TIME: Color = Color::hex(0x73767c);
-const EMPTY: Color = Color::hex(0x8c8f95);
-const HOVER: Color = Color::rgba(1.0, 1.0, 1.0, 0x17 as f32 / 255.0);
+const SEPARATOR: oxide_ui::theme::Token = oxide_ui::theme::SEPARATOR;
+const TITLE: oxide_ui::theme::Token = oxide_ui::theme::UI_TEXT;
+const BODY: oxide_ui::theme::Token = oxide_ui::theme::UI_TEXT_DIM;
+const TIME: oxide_ui::theme::Token = oxide_ui::theme::UI_TEXT_SUBTLE;
+const EMPTY: oxide_ui::theme::Token = oxide_ui::theme::UI_TEXT_MUTED;
+const HOVER: oxide_ui::theme::Token = oxide_ui::theme::HOVER_STRONG;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Level {
@@ -194,7 +194,7 @@ impl List {
         n: &Notification,
     ) -> Laid {
         let inner = (w - PAD.3 - ICON - GAP - PAD.1).max(60.0);
-        let time = text.shape_line(&clock(n.time), &[], TIME, &ui_style(12.0), scale);
+        let time = text.shape_line(&clock(n.time), &[], TIME.get(), &ui_style(12.0), scale);
         let style = oxide_render::TextStyle {
             weight: 600.0,
             ..ui_style(13.0)
@@ -202,7 +202,7 @@ impl List {
         let title = text.shape_block(
             &n.title,
             &[] as &[(Range<usize>, SpanStyle)],
-            TITLE,
+            TITLE.get(),
             &style,
             scale,
             (inner - time.width / scale - 8.0).max(40.0),
@@ -211,7 +211,7 @@ impl List {
             text.shape_block(
                 &n.body,
                 &[] as &[(Range<usize>, SpanStyle)],
-                BODY,
+                BODY.get(),
                 &ui_style(13.0),
                 scale,
                 inner,
@@ -266,7 +266,7 @@ impl Widget for List {
         if store.items.is_empty() {
             let l = cx
                 .text
-                .shape_line("No notifications", &[], EMPTY, &ui_style(13.0), s);
+                .shape_line("No notifications", &[], EMPTY.get(), &ui_style(13.0), s);
             cx.text.paint_line(
                 cx.scene,
                 &l,
@@ -322,7 +322,7 @@ impl Widget for List {
                 }
                 // × to remove it, always shown.
                 if self.hover_close == Some(n.id) {
-                    cx.scene.quad(Quad::fill(close, HOVER).rounded(4.0));
+                    cx.scene.quad(Quad::fill(close, HOVER.get()).rounded(4.0));
                 }
                 cx.text.paint_icon(
                     cx.scene,
@@ -340,8 +340,10 @@ impl Widget for List {
             y += laid.h;
             // A hairline between rows (none after the last).
             if i + 1 < store.items.len() {
-                cx.scene
-                    .quad(Quad::fill(Rect::new(b.x, snap(y), b.w, 1.0 / s), SEPARATOR));
+                cx.scene.quad(Quad::fill(
+                    Rect::new(b.x, snap(y), b.w, 1.0 / s),
+                    SEPARATOR.get(),
+                ));
             }
             y += 1.0;
         }

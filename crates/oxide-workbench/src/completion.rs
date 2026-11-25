@@ -263,21 +263,21 @@ impl Completion {
 
 /// A badge for an LSP `CompletionItemKind`.
 pub fn kind_badge(kind: u32) -> (char, Color) {
-    let purple = Color::hex(0x9876aa);
+    let purple = theme::syntax_fg("constant");
     match kind {
-        2 => ('m', theme::FUNCTION),
-        3 | 4 => ('f', theme::FUNCTION),
+        2 => ('m', theme::syntax_fg("function")),
+        3 | 4 => ('f', theme::syntax_fg("function")),
         5 | 10 => ('p', purple),
-        6 => ('v', theme::TEXT_MUTED),
-        7 | 22 => ('C', theme::TYPE),
-        8 => ('I', theme::TYPE),
-        9 => ('M', theme::DIRECTORY),
-        13 => ('E', theme::TYPE),
-        14 => ('k', theme::KEYWORD),
-        15 => ('s', theme::STRING),
+        6 => ('v', theme::TEXT_MUTED.get()),
+        7 | 22 => ('C', theme::syntax_fg("type")),
+        8 => ('I', theme::syntax_fg("type")),
+        9 => ('M', theme::DIRECTORY.get()),
+        13 => ('E', theme::syntax_fg("type")),
+        14 => ('k', theme::syntax_fg("keyword")),
+        15 => ('s', theme::syntax_fg("string")),
         20 => ('e', purple),
         21 => ('c', purple),
-        25 => ('T', theme::TYPE),
-        _ => ('·', theme::TEXT_MUTED),
+        25 => ('T', theme::syntax_fg("type")),
+        _ => ('·', theme::TEXT_MUTED.get()),
     }
 }

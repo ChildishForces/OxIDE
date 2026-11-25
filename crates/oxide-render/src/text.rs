@@ -304,7 +304,8 @@ pub struct TextSystem {
     /// Rasterization cache. `None` = glyph has no pixels (e.g. space).
     glyphs: HashMap<GlyphKey, Option<GlyphEntry>>,
     /// Rasterized icons (D-112) by (icon, device px), in the color atlas.
-    pub(crate) icons: HashMap<(u64, u32), Option<GlyphEntry>>,
+    /// Keyed by the icon palette's generation too (D-339).
+    pub(crate) icons: HashMap<(u64, u32, u64), Option<GlyphEntry>>,
     pub(crate) mask_atlas: Atlas,
     pub(crate) color_atlas: Atlas,
 }

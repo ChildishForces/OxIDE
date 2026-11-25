@@ -291,12 +291,9 @@ fn default_shell() -> String {
         })
 }
 
-/// The 16 ANSI colours, approximating IntelliJ's New UI dark console.
-const ANSI: [u32; 16] = [
-    0x000000, 0xf0524f, 0x5c962c, 0xa68a0d, 0x3993d4, 0xa771bf, 0x00a3a3, 0x808080, //
-    0x595959, 0xff4050, 0x4fc414, 0xe5bf00, 0x1fb0ff, 0xed7eed, 0x00e5e5, 0xffffff,
-];
-const FOREGROUND: Color = Color::hex(0xbcbec4);
+/// The 16 ANSI colours, the theme's (`[terminal]`, D-339).
+const ANSI: [theme::Token; 16] = theme::ANSI;
+const FOREGROUND: theme::Token = theme::TERMINAL_FOREGROUND;
 
 fn rgb(c: Rgb) -> Color {
     Color::rgba(
@@ -310,7 +307,7 @@ fn rgb(c: Rgb) -> Color {
 /// The 256-colour palette: 16 ANSI, a 6×6×6 cube, 24 greys.
 fn indexed(i: u8) -> Color {
     match i {
-        0..=15 => Color::hex(ANSI[i as usize]),
+        0..=15 => ANSI[i as usize].get(),
         16..=231 => {
             let i = i - 16;
             let v = |n: u8| if n == 0 { 0 } else { 55 + n * 40 };
@@ -338,15 +335,15 @@ fn resolve(c: AnsiColor, overrides: &alacritty_terminal::term::color::Colors) ->
                 return Some(rgb(c));
             }
             match n {
-                NamedColor::Foreground | NamedColor::BrightForeground => Some(FOREGROUND),
+                NamedColor::Foreground | NamedColor::BrightForeground => Some(FOREGROUND.get()),
                 NamedColor::DimForeground => Some(FOREGROUND.with_alpha(0.66)),
                 NamedColor::Background => None,
-                NamedColor::Cursor => Some(theme::CARET),
-                n if (n as usize) < 16 => Some(Color::hex(ANSI[n as usize])),
+                NamedColor::Cursor => Some(theme::CARET.get()),
+                n if (n as usize) < 16 => Some(ANSI[n as usize].get()),
                 n => {
                     // Dim colours: the normal one, fainter.
                     let base = (n as usize).saturating_sub(NamedColor::DimBlack as usize) % 8;
-                    Some(Color::hex(ANSI[base]).with_alpha(0.66))
+                    Some(ANSI[base].with_alpha(0.66))
                 }
             }
         }
@@ -900,6 +897,11 @@ impl TerminalView {
 }
 
 impl Widget for TerminalView {
+    /// Rows shaped in the old theme's default colour (D-339).
+    fn theme_changed(&mut self) {
+        self.rows.iter_mut().for_each(|r| *r = None);
+    }
+
     fn style(&self) -> oxide_ui::kit::taffy::Style {
         oxide_ui::kit::taffy::Style {
             flex_grow: 1.0,
@@ -919,7 +921,7 @@ impl Widget for TerminalView {
             self.rows.clear();
             let m = cx
                 .text
-                .shape_line("0000000000", &[], FOREGROUND, &self.style, s);
+                .shape_line("0000000000", &[], FOREGROUND.get(), &self.style, s);
             self.char_w = m.width / s / 10.0;
             self.line_h = m.height.round() / s;
             self.baseline = m.baseline / s;
@@ -928,7 +930,7 @@ impl Widget for TerminalView {
             self.bounds = b;
             self.fit();
         }
-        cx.scene.quad(Quad::fill(b, theme::BG));
+        cx.scene.quad(Quad::fill(b, theme::BG.get()));
         let focused = cx.is_focused() && cx.is_window_focused();
         self.focused = focused;
         let term = self.session.term.lock();
@@ -949,11 +951,11 @@ impl Widget for TerminalView {
             let mut bg = resolve(cell.bg, colors);
             if cell.flags.contains(Flags::INVERSE) {
                 std::mem::swap(&mut fg, &mut bg);
-                fg = fg.or(Some(theme::BG));
-                bg = bg.or(Some(FOREGROUND));
+                fg = fg.or(Some(theme::BG.get()));
+                bg = bg.or(Some(FOREGROUND.get()));
             }
             if selection.is_some_and(|r| r.contains(cell.point)) {
-                bg = Some(theme::SELECTION);
+                bg = Some(theme::SELECTION.get());
             }
             // A tab's first cell holds `\t` (so copying keeps the tab,
             // alacritty's way): it draws as space, not a missing glyph.
@@ -1003,7 +1005,7 @@ impl Widget for TerminalView {
                 let start = text.len();
                 text.push(if c == '\0' { ' ' } else { c });
                 let style = SpanStyle {
-                    color: fg.unwrap_or(FOREGROUND),
+                    color: fg.unwrap_or(FOREGROUND.get()),
                     bold: flags.contains(Flags::BOLD),
                     italic: flags.contains(Flags::ITALIC),
                     underline: flags.intersects(Flags::ALL_UNDERLINES),
@@ -1037,9 +1039,9 @@ impl Widget for TerminalView {
                 h.finish()
             };
             if self.rows[r].as_ref().is_none_or(|row| row.key != key) {
-                let line = cx
-                    .text
-                    .shape_line_styled(&text, &spans, FOREGROUND, &self.style, s);
+                let line =
+                    cx.text
+                        .shape_line_styled(&text, &spans, FOREGROUND.get(), &self.style, s);
                 self.rows[r] = Some(Row { key, line });
             }
             if let Some(row) = &self.rows[r] {
@@ -1064,7 +1066,7 @@ impl Widget for TerminalView {
                 (cols.end - cols.start) as f32 * self.char_w,
                 1.0,
             );
-            cx.scene.quad(Quad::fill(r, Color::hex(0x589df6)));
+            cx.scene.quad(Quad::fill(r, theme::TERMINAL_LINK.get()));
         }
         // The cursor, unless scrolled away or hidden; blinking while focused
         // (timed redraws of its cell only).
@@ -1091,21 +1093,22 @@ impl Widget for TerminalView {
                 (CursorShape::Beam, _) => {
                     cx.scene.quad(Quad::fill(
                         Rect::new(x, y, 2.0 / s.max(1.0) * 1.0, self.line_h),
-                        caret,
+                        caret.get(),
                     ));
                 }
                 (CursorShape::Underline, _) => {
                     cx.scene.quad(Quad::fill(
                         Rect::new(x, y + self.line_h - 2.0, self.char_w, 2.0),
-                        caret,
+                        caret.get(),
                     ));
                 }
                 (_, true) => {
                     cx.scene.quad(Quad::fill(r, caret.with_alpha(0.75)));
                 }
                 (_, false) => {
-                    cx.scene
-                        .quad(Quad::fill(r, Color::rgba(0.0, 0.0, 0.0, 0.0)).border(1.0, caret));
+                    cx.scene.quad(
+                        Quad::fill(r, Color::rgba(0.0, 0.0, 0.0, 0.0)).border(1.0, caret.get()),
+                    );
                 }
             }
         }
@@ -1521,7 +1524,7 @@ mod tests {
 
     #[test]
     fn the_256_colour_palette() {
-        assert_eq!(indexed(1), Color::hex(ANSI[1]));
+        assert_eq!(indexed(1), ANSI[1].get());
         assert_eq!(indexed(16), Color::hex(0x000000));
         assert_eq!(indexed(231), Color::hex(0xffffff));
         assert_eq!(indexed(232), Color::hex(0x080808));

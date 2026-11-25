@@ -47,7 +47,35 @@ fn project_tool_window(
     root: PathBuf,
     excluded: Vec<String>,
     icons: Vec<language::FileIcon>,
+    views: Vec<profile::ProjectView>,
 ) -> ToolWindow {
+    // Profiles' other views of the project (D-337: Xcode's navigator):
+    // a switch in the header shows one at a time, the files first.
+    let shown: std::rc::Rc<std::cell::RefCell<Vec<oxide_ui::kit::WidgetId>>> = Default::default();
+    let titles: Vec<String> = std::iter::once("Files".to_string())
+        .chain(views.iter().map(|v| v.title.clone()))
+        .collect();
+    let switch = (titles.len() > 1).then(|| {
+        let shown = shown.clone();
+        let accessory: oxide_workbench::ToolWindowContent =
+            Box::new(move |tree: &mut WidgetTree, _| {
+                tree.add(
+                    oxide_ui::kit::widgets::PopUpButton::new(titles, 0)
+                        .flat()
+                        .chevron()
+                        .on_change(move |cx, i| {
+                            let ids = shown.borrow();
+                            for (j, id) in ids.iter().enumerate() {
+                                cx.set_hidden(*id, j != i);
+                            }
+                            if let Some(id) = ids.get(i) {
+                                cx.focus(*id);
+                            }
+                        }),
+                )
+            });
+        accessory
+    });
     ToolWindow {
         // IntelliJ's Project header (D-241): Select Opened File, Expand
         // All, Collapse All, then Options and Hide.
@@ -83,7 +111,7 @@ fn project_tool_window(
         stripe_label: "Pr".into(),
         keys: Some("cmd+1".into()),
         open: true,
-        title_accessory: None,
+        title_accessory: switch,
         content: Box::new(move |tree: &mut WidgetTree, wb| {
             let excluded: Vec<&str> = excluded.iter().map(String::as_str).collect();
             let files = FileTree::scan_with(&root, &excluded)
@@ -92,7 +120,7 @@ fn project_tool_window(
             let menus = wb.clone();
             let drops = wb.clone();
             // Profiles' file icons first (D-112), then the generic ones.
-            tree.add(
+            let files = tree.add(
                 TreeView::new(files)
                     .expanding()
                     .icons(move |name, is_dir| {
@@ -104,7 +132,28 @@ fn project_tool_window(
                     .on_menu(move |_, path, at| menus.project_menu(path, at))
                     .on_drop(move |_, paths, dir| drops.project_drop(paths, dir))
                     .multi_select(),
-            )
+            );
+            if views.is_empty() {
+                return files;
+            }
+            let host = tree.add(oxide_ui::kit::widgets::Panel::new(
+                oxide_ui::kit::taffy::Style {
+                    flex_direction: oxide_ui::kit::taffy::FlexDirection::Column,
+                    flex_grow: 1.0,
+                    ..Default::default()
+                },
+            ));
+            tree.insert_at(host, 0, files);
+            let mut ids = vec![files];
+            for v in views {
+                let id = (v.content)(tree, wb);
+                let n = tree.children(host).len();
+                tree.insert_at(host, n, id);
+                tree.set_hidden(id, true);
+                ids.push(id);
+            }
+            *shown.borrow_mut() = ids;
+            host
         }),
     }
 }
@@ -124,7 +173,9 @@ fn main() {
         .first()
         .cloned()
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
-    let root = profile::project_root(&profiles(), &start);
+    // A tool's project file (an `.xcodeproj`) opens its folder (ADR 0016).
+    let opened = profile::opens_as(&profiles(), &start);
+    let root = opened.root.clone();
     // Profiles that fit this project contribute their features.
     let (active, contributions) = profile::activate(&profiles(), &root);
     let excluded: Vec<String> = EXCLUDED
@@ -154,6 +205,7 @@ fn main() {
         root.clone(),
         excluded.clone(),
         file_icons.clone(),
+        std::mem::take(&mut contributions.project_views),
     )];
     tool_windows.extend(contributions.tool_windows);
     let highlighters = languages.highlighters;
@@ -197,6 +249,12 @@ fn main() {
         oxide_agent_opencode::agent(),
     ]);
     wb.restore_state(&mut tree);
+    // What opening a tool's project file chose (its Xcode project active),
+    // over what the project remembered.
+    for (key, value) in opened.settings {
+        wb.settings
+            .set(key, Some(value), oxide_workbench::settings::Scope::Project);
+    }
     for file in paths.iter().filter(|p| p.is_file()) {
         if let Err(e) = wb.open(&mut tree, file) {
             eprintln!("can't open {}: {e}", file.display());
@@ -218,7 +276,7 @@ fn main() {
         HostOptions {
             title,
             size: (1400.0, 900.0),
-            background: theme::SHELL,
+            background: theme::SHELL.into(),
             snapshot,
             transparent_titlebar: true,
         },

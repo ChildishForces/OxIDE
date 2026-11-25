@@ -4255,6 +4255,7 @@ dependencies = [
  "pulldown-cmark 0.13.6",
  "raw-window-handle",
  "taffy",
+ "toml",
  "wgpu",
  "winit",
 ]

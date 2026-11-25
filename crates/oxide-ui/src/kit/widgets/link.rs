@@ -2,7 +2,7 @@
 //! a pointing hand over it, and a click callback; as IntelliJ's hyperlinks
 //! in empty states and hints ("run configuration", "Debugging code").
 
-use oxide_render::{Color, Icon, ShapedLine, TextStyle};
+use oxide_render::{Icon, ShapedLine, TextStyle};
 use taffy::Style;
 use winit::window::CursorIcon;
 
@@ -11,7 +11,7 @@ use crate::kit::{AccessCx, DrawCx, Event, EventCx, MeasureCx, Widget};
 use crate::theme;
 
 /// IntelliJ's link blue.
-pub const LINK: Color = Color::hex(0x589df6);
+pub const LINK: crate::theme::Token = theme::LINK;
 const ICON: f32 = 14.0;
 const ICON_GAP: f32 = 4.0;
 
@@ -55,7 +55,7 @@ impl Link {
 
     fn shaped(&mut self, text: &mut oxide_render::TextSystem, scale: f32) -> ShapedLine {
         if self.shaped.as_ref().is_none_or(|(s, _)| *s != scale) {
-            let line = text.shape_line(&self.text, &[], LINK, &self.style, scale);
+            let line = text.shape_line(&self.text, &[], LINK.get(), &self.style, scale);
             self.shaped = Some((scale, line));
         }
         self.shaped.as_ref().unwrap().1.clone()
@@ -63,6 +63,11 @@ impl Link {
 }
 
 impl Widget for Link {
+    /// Shaped in the old theme's colours (D-339).
+    fn theme_changed(&mut self) {
+        self.shaped = None;
+    }
+
     fn style(&self) -> Style {
         Style::default()
     }

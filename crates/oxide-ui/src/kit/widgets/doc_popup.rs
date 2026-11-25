@@ -26,9 +26,9 @@ const SHADOW: f32 = 16.0;
 const RADIUS: f32 = 8.0;
 const CODE_PAD: f32 = 6.0;
 const CODE_RADIUS: f32 = 4.0;
-const LINK: Color = Color::hex(0x589df6);
-const BG: Color = theme::POPUP;
-const CODE_BG: Color = Color::hex(0x1e1f22);
+const LINK: crate::theme::Token = theme::LINK;
+const BG: crate::theme::Token = theme::POPUP;
+const CODE_BG: crate::theme::Token = theme::CODE_BLOCK;
 
 /// Styles for the lines of a code block: `(language, code)` → per line,
 /// byte ranges and styles. Empty for languages it doesn't know.
@@ -92,7 +92,7 @@ fn signature_spans(
                 .find(|(c, _)| c.start <= r.start && r.end <= c.end)
                 .map_or(SpanStyle::default(), |(_, s)| *s);
             let color = if base.color == SpanStyle::default().color {
-                theme::TEXT
+                theme::TEXT.get()
             } else {
                 base.color
             };
@@ -117,10 +117,11 @@ fn signature_spans(
 /// `c` most of the way toward the popup's background.
 fn fade(c: Color) -> Color {
     let t = 0.45;
+    let bg = BG.get();
     Color::rgba(
-        BG.r + (c.r - BG.r) * t,
-        BG.g + (c.g - BG.g) * t,
-        BG.b + (c.b - BG.b) * t,
+        bg.r + (c.r - bg.r) * t,
+        bg.g + (c.g - bg.g) * t,
+        bg.b + (c.b - bg.b) * t,
         c.a,
     )
 }
@@ -347,11 +348,11 @@ fn parse(markdown: &str, styler: Option<&CodeStyler>) -> Vec<Block> {
                 text.push_str(t);
                 let style = SpanStyle {
                     color: if link > 0 {
-                        LINK
+                        LINK.get()
                     } else if is_code {
-                        theme::TEXT
+                        theme::TEXT.get()
                     } else {
-                        Color::hex(0xbcbec4)
+                        theme::POPUP_PROSE.get()
                     },
                     bold: bold > 0 || heading > 0 || in_head,
                     italic: italic > 0,
@@ -475,7 +476,7 @@ pub fn render_rows(markdown: &str, styler: Option<&CodeStyler>, cols: usize) -> 
                     // Gaps (the space a line break became) in the prose
                     // font too, or they'd take the editor's wider one.
                     let prose = SpanStyle {
-                        color: Color::hex(0xbcbec4),
+                        color: theme::POPUP_PROSE.get(),
                         family: Some(theme::UI_FONT),
                         ..SpanStyle::default()
                     };
@@ -550,7 +551,7 @@ pub fn render_rows(markdown: &str, styler: Option<&CodeStyler>, cols: usize) -> 
                         ));
                     }
                     let style = SpanStyle {
-                        color: theme::TEXT,
+                        color: theme::TEXT.get(),
                         bold: n < head,
                         ..SpanStyle::default()
                     };
@@ -1071,7 +1072,7 @@ impl DocPopup {
                     let slot = &mut prepared[i];
                     if !matches!(slot, Some(Prepared::Text(_))) {
                         *slot = Some(Prepared::Text(Box::new((
-                            text.prepare_block(t, spans, Color::hex(0xbcbec4), style, scale),
+                            text.prepare_block(t, spans, theme::POPUP_PROSE.get(), style, scale),
                             None,
                         ))));
                     }
@@ -1109,7 +1110,13 @@ impl DocPopup {
                                 .enumerate()
                                 .map(|(n, l)| {
                                     let spans = styles.get(n).cloned().unwrap_or_default();
-                                    text.shape_line_styled(l, &spans, theme::TEXT, &mono, scale)
+                                    text.shape_line_styled(
+                                        l,
+                                        &spans,
+                                        theme::TEXT.get(),
+                                        &mono,
+                                        scale,
+                                    )
                                 })
                                 .collect(),
                         )));
@@ -1148,7 +1155,7 @@ impl DocPopup {
                                             text.prepare_block(
                                                 &c.text,
                                                 &c.spans,
-                                                Color::hex(0xbcbec4),
+                                                theme::POPUP_PROSE.get(),
                                                 &prose,
                                                 scale,
                                             )
@@ -1482,15 +1489,15 @@ impl Widget for DocPopup {
         self.lay_out(cx.text, s);
         if !self.embedded {
             cx.scene.quad(
-                Quad::fill(
-                    Rect::new(b.x, b.y + 3.0, b.w, b.h),
-                    Color::rgba(0.0, 0.0, 0.0, 0.45),
-                )
-                .rounded(RADIUS)
-                .blur(SHADOW * 0.6),
+                Quad::fill(Rect::new(b.x, b.y + 3.0, b.w, b.h), theme::SHADOW.get())
+                    .rounded(RADIUS)
+                    .blur(SHADOW * 0.6),
             );
-            cx.scene
-                .quad(Quad::fill(b, BG).rounded(RADIUS).border(1.0, theme::BORDER));
+            cx.scene.quad(
+                Quad::fill(b, BG.get())
+                    .rounded(RADIUS)
+                    .border(1.0, theme::BORDER.get()),
+            );
         }
         cx.scene.push_clip(self.clip_rect());
         let (ox, oy) = (b.x + self.pad(), b.y + self.pad() - self.scroll);
@@ -1507,7 +1514,8 @@ impl Widget for DocPopup {
                     ..
                 } => {
                     let br = self.code_rect(*y, *h);
-                    cx.scene.quad(Quad::fill(br, CODE_BG).rounded(CODE_RADIUS));
+                    cx.scene
+                        .quad(Quad::fill(br, CODE_BG.get()).rounded(CODE_RADIUS));
                     cx.scene.push_clip(Self::text_clip(br));
                     for (n, line) in lines.iter().enumerate() {
                         let ly = oy + y + CODE_PAD + n as f32 * code_line_h();
@@ -1519,7 +1527,7 @@ impl Widget for DocPopup {
                 Laid::Rule { y } => {
                     cx.scene.quad(Quad::fill(
                         Rect::new(ox, oy + y, self.content_w, 1.0),
-                        theme::BORDER,
+                        theme::BORDER.get(),
                     ));
                 }
                 // A 1 px border round it and between its cells, the header
@@ -1534,11 +1542,11 @@ impl Widget for DocPopup {
                     let (tx, ty) = (ox, oy + y);
                     let tw = cols.last().map_or(0.0, |c| c.0 + c.1);
                     let th = rows.last().copied().unwrap_or(0.0);
-                    let line = Color::hex(0x43454a);
+                    let line = theme::LINE.get();
                     if *head > 0 && rows.len() > *head {
                         cx.scene.quad(Quad::fill(
                             Rect::new(tx, ty, tw, rows[*head]),
-                            Color::rgba(1.0, 1.0, 1.0, 0.04),
+                            theme::TABLE_HEADER.get(),
                         ));
                     }
                     for r in &rows[1..rows.len().saturating_sub(1)] {
@@ -1597,7 +1605,7 @@ impl Widget for DocPopup {
                 let y = (base * s).round() / s;
                 cx.scene.quad(Quad::fill(
                     Rect::new(x0, y, x1 - x0, (1.0 / s).max(1.0)),
-                    LINK,
+                    LINK.get(),
                 ));
             }
         }
@@ -2113,7 +2121,11 @@ mod tests {
         assert_eq!(at(0).color, fade(kw.color), "keyword faded");
         assert!(!at(0).bold);
         assert_eq!(at(8).color, fade(ty.color), "the other parameter faded");
-        assert_eq!(at(12).color, theme::TEXT, "current: default text, bright");
+        assert_eq!(
+            at(12).color,
+            theme::TEXT.get(),
+            "current: default text, bright"
+        );
         assert!(at(12).bold);
         assert_eq!(at(15).color, ty.color, "current: its type keeps its colour");
         assert!(at(15).bold);

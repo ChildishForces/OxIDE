@@ -9,7 +9,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use oxide_render::{Color, Quad, Rect, ShapedLine};
+use oxide_render::{Quad, Rect, ShapedLine};
 use oxide_ui::kit::taffy::{Dimension, LengthPercentageAuto, Position, Style};
 use oxide_ui::kit::widgets::ui_style;
 use oxide_ui::kit::{AccessCx, DrawCx, Event, EventCx, MeasureCx, Widget};
@@ -30,8 +30,8 @@ const CHEVRON: f32 = 14.0;
 const MUTED: f32 = 0.6;
 const FAINT: f32 = 0.32;
 /// `--bg-toolbar-hover` and `--bg-toolbar-pressed`.
-const HOVER: Color = Color::rgba(1.0, 1.0, 1.0, 0x17 as f32 / 255.0);
-const PRESSED: Color = Color::rgba(1.0, 1.0, 1.0, 0x29 as f32 / 255.0);
+const HOVER: oxide_ui::theme::Token = oxide_ui::theme::HOVER_STRONG;
+const PRESSED: oxide_ui::theme::Token = oxide_ui::theme::PRESSED;
 
 fn font() -> f32 {
     if theme::compact() { 12.0 } else { 13.0 }
@@ -113,6 +113,11 @@ impl BranchWidget {
 }
 
 impl Widget for BranchWidget {
+    /// Shaped in the old theme's colours (D-339).
+    fn theme_changed(&mut self) {
+        self.shaped = None;
+    }
+
     fn style(&self) -> Style {
         // Left-aligned over the title bar, past the window's controls.
         Style {
@@ -135,9 +140,13 @@ impl Widget for BranchWidget {
         let Some(s) = &self.shown else {
             return (0.0, 0.0);
         };
-        let line = cx
-            .text
-            .shape_line(&s.text, &[], theme::UI_TEXT, &ui_style(font()), cx.scale);
+        let line = cx.text.shape_line(
+            &s.text,
+            &[],
+            theme::UI_TEXT.get(),
+            &ui_style(font()),
+            cx.scale,
+        );
         let marks = Self::markers_w(s);
         let w = PAD
             + ICON
@@ -181,9 +190,9 @@ impl Widget for BranchWidget {
             .as_ref()
             .is_none_or(|(key, t, _)| *key != (s, font()) || *t != shown.text)
         {
-            let line = cx
-                .text
-                .shape_line(&shown.text, &[], theme::UI_TEXT, &ui_style(font()), s);
+            let line =
+                cx.text
+                    .shape_line(&shown.text, &[], theme::UI_TEXT.get(), &ui_style(font()), s);
             self.shaped = Some(((s, font()), shown.text.clone(), line));
         }
         let fill = if self.pressed {
@@ -195,7 +204,7 @@ impl Widget for BranchWidget {
         };
         if let Some(c) = fill {
             cx.scene
-                .quad(Quad::fill(r, c).rounded(theme::metrics().toolbar_radius));
+                .quad(Quad::fill(r, c.get()).rounded(theme::metrics().toolbar_radius));
         }
         let mid = |size: f32| r.y + ((r.h - size) / 2.0 * s).round() / s;
         let mut x = r.x + PAD;

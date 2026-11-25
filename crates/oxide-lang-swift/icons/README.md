@@ -13,3 +13,5 @@
   (MIT, `LICENSE-intellij-rust.txt`), renamed; for extensions.
 - `swiftFile.svg`: OxIDE's own, a bird in the file-type icons' style
   (not Apple's Swift logo).
+- `xcodeproj.svg`: OxIDE's own (also in `oxide-profile-swift`), the
+  Xcode run configuration type's icon (D-338).

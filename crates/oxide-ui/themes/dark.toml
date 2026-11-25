@@ -1,0 +1,345 @@
+# OxIDE Dark (D-339): IntelliJ's Islands Dark frame with Darcula's editor
+# colours. Every key a theme can set is here; copy this file to start a
+# theme, or `extends = "Dark"` and set only what changes.
+#
+# Colours: "#rrggbb", "#rrggbbaa", "rgba(r, g, b, a)", a [palette] name, another
+# key ("ui.background"), or { color = "…", alpha = 0.5 }.
+
+name = "Dark"
+dark = true
+
+[palette]
+blue = "#3574f0"
+red = "#db5c5c"
+white = "#ffffff"
+
+[ui]
+background = "#1b1c1e"
+shell = "#26282b"
+panel = "ui.background"
+popup = "#2b2d30"
+menu = "#26282c"
+dialog = "#191a1c"
+card = "#212326"
+code_block = "#1e1f22"
+fill = "#393b40"
+fill_strong = "#43454a"
+fill_subtle = "#2e2f30"
+fill_hover = "#393a3e"
+fill_control = "#313338"
+hover = "#ffffff10"
+hover_strong = "#ffffff17"
+pressed = "#ffffff29"
+row_hover = "rgba(255, 255, 255, 0.06)"
+progress_ok = "#57965c"
+list_hover = "rgba(255, 255, 255, 0.05)"
+icon_hover = "rgba(255, 255, 255, 0.08)"
+icon_pressed = "rgba(255, 255, 255, 0.14)"
+table_header = "rgba(255, 255, 255, 0.04)"
+shadow = "rgba(0, 0, 0, 0.45)"
+shadow_strong = "rgba(0, 0, 0, 0.5)"
+scrim = "rgba(0, 0, 0, 0.35)"
+border = "#515658"
+separator = "#26282c"
+border_strong = "#40434a"
+popup_border = "#4e5157"
+menu_border = "#33353b"
+line = "#43454a"
+control_border = "#4e5157"
+focus_ring = "#3771e1"
+text = "#dfe1e5"
+text_label = "#d1d3d9"
+text_secondary = "#868a91"
+text_dim = "#9fa2a8"
+text_muted = "#8c8f95"
+text_subtle = "#73767c"
+text_faint = "#5f6269"
+text_grey = "#808080"
+text_on_accent = "white"
+directory = "#87939a"
+accent = "#3871e1"
+checked = "blue"
+selection = "#2f65ca"
+selection_inactive = "#0d293e"
+tree_selection = "#2e436e"
+tree_selection_inactive = "#43454a"
+list_selection = "#2a4371"
+indent_guide = "#313337"
+drop_edge = "blue"
+drop_fill = "rgba(53, 116, 240, 0.16)"
+search_match = "#32593d"
+search_no_match = "#743a3a"
+match_text = "#e5a43c"
+match_background = "#ba9752"
+match_foreground = "#191a1c"
+match_mark = "rgba(213, 150, 55, 0.28)"
+match_row = "rgba(213, 150, 55, 0.08)"
+error = "red"
+error_text = "#f57e84"
+success = "#5fb865"
+warning = "#d6a43c"
+notice = "#d9a343"
+info = "#5c9bd9"
+positive = "#5fa865"
+link = "#589df6"
+link_bright = "#71a1fe"
+link_bright_hover = "#92b7ff"
+shimmer = "#8c8f95"
+shimmer_glow = "#d1d3d9"
+
+[button]
+background = "#4c5052"
+hover = "#55595b"
+pressed = "#3c3f41"
+border = "#5e6060"
+hover_border = "#6b6d6e"
+text = "#dfe1e5"
+default = "#365880"
+default_hover = "#3d6489"
+default_pressed = "#2b4a70"
+default_border = "#4c708c"
+default_text = "#dfe1e5"
+disabled = "#2b2d30"
+disabled_border = "#43454a"
+
+[field]
+background = "#45494a"
+border = "#646464"
+inline_selection = "#214283"
+
+[checkbox]
+background = "#43494a"
+border = "#6b6b6b"
+list_background = "#2b2d30"
+list_border = "#6f737a"
+
+[segmented]
+border = "#40434a"
+selected = "#2e2f30"
+text = "#96999f"
+
+[tabs]
+selected = "#26282c"
+selected_border = "#40434a"
+focused = "#233558"
+focused_border = "#2e4d89"
+hover = "#222327"
+
+[search_field]
+toggle_on = "#2f4d8a"
+toggle_hover = "rgba(255, 255, 255, 0.1)"
+
+[popup_button]
+flat_tint = "#393b40"
+flat_text = "#9fa2a8"
+flat_text_bright = "#dfe1e5"
+hover = "#313338"
+background = "#2b2d30"
+
+[scrollbar]
+thumb = "rgba(255, 255, 255, 0.18)"
+thumb_active = "rgba(255, 255, 255, 0.32)"
+
+[stripe]
+hover = "#45494a"
+selected = "#4e5254"
+badge = "#40434a"
+
+[run_widget]
+run = "#5fa865"
+run_pressed = "#4e8a53"
+stop = "#e06c68"
+stop_pressed = "#c94f4f"
+
+[editor]
+text = "#a9b7c6"
+caret = "#bbbbbb"
+gutter = "ui.background"
+current_line = "#232428"
+line_number = "#606366"
+line_number_current = "#a1a3ab"
+selection = "#2f65ca"
+selection_inactive = "#4c4f56"
+link = "#287bde"
+inlay_text = "#8c8c8c"
+inlay_background = "#3b3e40"
+snippet_current = "#6a9ec6"
+snippet_stop = "#5a5d63"
+error = "#bc3f3c"
+error_stripe = "#9e2927"
+fold_row = "#232427"
+scrollbar = "rgba(255, 255, 255, 0.12)"
+minimap_slider = "rgba(255, 255, 255, 0.06)"
+minimap_slider_hover = "rgba(255, 255, 255, 0.1)"
+breakpoint = "red"
+breakpoint_border = "#f0a0a0"
+breakpoint_unverified = "#6b3b3b"
+logpoint = "#e0a04a"
+execution_line = "#2d4766"
+debug_value = "#8c96a5"
+change_added = "#549159"
+change_modified = "#375fad"
+change_deleted = "#868a91"
+doc_text = "#6f9a7c"
+doc_guide = "#3f5f8f"
+doc_code = "#2b2d30"
+popup_prose = "#bcbec4"
+shadow = "rgba(0, 0, 0, 0.35)"
+popup_shadow = "rgba(0, 0, 0, 0.4)"
+find_match = "#6b5320"
+
+[vcs]
+modified = "#6897bb"
+added = "#629755"
+deleted = "#6c6c6c"
+untracked = "#d1675a"
+conflicted = "#d5756c"
+error_banner = "#402929"
+graph_1 = "#4c9be8"
+graph_2 = "#61b36d"
+graph_3 = "#e0884a"
+graph_4 = "#b07ad6"
+graph_5 = "#d4b44a"
+graph_6 = "#4fb5b0"
+graph_7 = "#e06c75"
+ref_local = "#3d4f36"
+ref_local_text = "#b7d7a8"
+ref_remote = "#47395a"
+ref_remote_text = "#cdb6e9"
+ref_tag = "#55472c"
+ref_tag_text = "#e5cf98"
+
+[diff]
+added = "#294436"
+modified = "#2b3a50"
+deleted = "#4b3434"
+added_word = "#2f5e44"
+modified_word = "#3a5378"
+removed_word = "#6b3c3c"
+stripe_added = "#447152"
+stripe_modified = "#43698d"
+stripe_deleted = "#8c5050"
+merge_deleted = "#3d3f43"
+conflict = "#5a3434"
+conflict_word = "#7a4646"
+stripe_conflict = "#b35c5c"
+
+[agent]
+added = "#5fb865"
+removed = "#e06c6c"
+diff_added = "rgba(84.15, 145.35, 89.25, 0.22)"
+diff_added_text = "#8fc996"
+diff_removed = "rgba(188.7, 63.75, 61.2, 0.22)"
+diff_removed_text = "#e08b88"
+file_new = "#73bd79"
+file_modified = "#70aeff"
+file_deleted = "#6f737a"
+control_edge = "#5f6269"
+
+[console]
+red = "#f1888e"
+grey = "#8c8f96"
+green = "#5fb865"
+link = "#548af7"
+debug_watch = "#d5a35d"
+debug_variable = "#c77dbb"
+black = "#1e1f22"
+ansi_red = "#f0524f"
+ansi_green = "#5c962c"
+yellow = "#a68a0d"
+blue = "#3993d4"
+magenta = "#a771bf"
+cyan = "#00a3a3"
+white = "#dfe1e5"
+bright_black = "#595b5d"
+bright_red = "#ff4050"
+bright_green = "#4fc414"
+bright_yellow = "#e5bf00"
+bright_blue = "#1fb0ff"
+bright_magenta = "#ed7eed"
+bright_cyan = "#00e5e5"
+bright_white = "#ffffff"
+
+[terminal]
+foreground = "#bcbec4"
+link = "#589df6"
+black = "#000000"
+red = "#f0524f"
+green = "#5c962c"
+yellow = "#a68a0d"
+blue = "#3993d4"
+magenta = "#a771bf"
+cyan = "#00a3a3"
+white = "#808080"
+bright_black = "#595959"
+bright_red = "#ff4050"
+bright_green = "#4fc414"
+bright_yellow = "#e5bf00"
+bright_blue = "#1fb0ff"
+bright_magenta = "#ed7eed"
+bright_cyan = "#00e5e5"
+bright_white = "#ffffff"
+
+# Tree-sitter capture names (and the semantic tokens mapped to them). A
+# longer name falls back to its prefix: `function.method.call` → `function`.
+# `{}` marks a name as known with the default text style.
+[syntax]
+keyword = "#cc7832"
+"variable.builtin" = "syntax.keyword"
+escape = "syntax.keyword"
+storageclass = "syntax.keyword"
+conditional = "syntax.keyword"
+repeat = "syntax.keyword"
+include = "syntax.keyword"
+string = "#6a8759"
+character = "syntax.string"
+comment = "#808080"
+"comment.documentation" = "#629755"
+number = "#6897bb"
+float = "syntax.number"
+"constant.builtin" = "syntax.number"
+boolean = "syntax.number"
+function = "#ffc66d"
+"function.method" = "syntax.function"
+method = "syntax.function"
+"function.macro" = "#4eade5"
+macro = "#4eade5"
+type = "#769aa5"
+"type.builtin" = "syntax.type"
+constructor = "syntax.type"
+constant = "#9876aa"
+property = "#9876aa"
+field = "#9876aa"
+"constant.static" = { color = "#9876aa", italic = true }
+attribute = "#bbb529"
+annotation = "#bbb529"
+tag = "#e8bf6a"
+label = "#20999d"
+lifetime = "#20999d"
+"type.parameter" = "#20999d"
+error = "#bc3f3c"
+"variable.mutable" = { underline = true }
+"markup.heading" = { bold = true }
+"markup.italic" = { italic = true }
+"markup.strong" = { bold = true }
+"markup.strikethrough" = { strikethrough = true }
+"markup.raw" = "#a9b7c6"
+"markup.link" = "#287bde"
+"markup.link.url" = "#287bde"
+"markup.link.label" = { underline = true }
+"markup.link.text" = { underline = true }
+"text.title" = { bold = true }
+"text.emphasis" = { italic = true }
+"text.strong" = { bold = true }
+"text.literal" = "#a9b7c6"
+"text.uri" = "#287bde"
+"text.reference" = { underline = true }
+"string.escape" = "syntax.keyword"
+"punctuation.special" = "syntax.keyword"
+punctuation = {}
+operator = {}
+variable = {}
+"variable.parameter" = {}
+module = {}
+markup = {}
+none = {}

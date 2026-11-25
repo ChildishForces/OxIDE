@@ -31,18 +31,18 @@ const RADIUS: f32 = 10.0;
 const PAGE: usize = 10;
 
 // OpenIDEA's dark tokens.
-const BG: Color = Color::hex(0x26282c);
-const BORDER: Color = Color::hex(0x33353b);
-const STRONG: Color = Color::hex(0xdfe1e5);
-const SECONDARY: Color = Color::hex(0x9fa2a8);
-const MUTED: Color = Color::hex(0x8c8f95);
-const SUBTLE: Color = Color::hex(0x73767c);
-const FAINT: Color = Color::hex(0x5f6269);
-const ACCENT: Color = Color::hex(0x3871e1);
-const SELECTED: Color = Color::hex(0x2a4371);
-const HOVER: Color = Color::rgba(1.0, 1.0, 1.0, 0x10 as f32 / 255.0);
-const MATCH_BG: Color = Color::hex(0xba9752);
-const MATCH_FG: Color = Color::hex(0x191a1c);
+const BG: oxide_ui::theme::Token = oxide_ui::theme::MENU;
+const BORDER: oxide_ui::theme::Token = oxide_ui::theme::MENU_BORDER;
+const STRONG: oxide_ui::theme::Token = oxide_ui::theme::UI_TEXT;
+const SECONDARY: oxide_ui::theme::Token = oxide_ui::theme::UI_TEXT_DIM;
+const MUTED: oxide_ui::theme::Token = oxide_ui::theme::UI_TEXT_MUTED;
+const SUBTLE: oxide_ui::theme::Token = oxide_ui::theme::UI_TEXT_SUBTLE;
+const FAINT: oxide_ui::theme::Token = oxide_ui::theme::UI_TEXT_FAINT;
+const ACCENT: oxide_ui::theme::Token = oxide_ui::theme::ACCENT;
+const SELECTED: oxide_ui::theme::Token = oxide_ui::theme::LIST_SELECTION;
+const HOVER: oxide_ui::theme::Token = oxide_ui::theme::HOVER;
+const MATCH_BG: oxide_ui::theme::Token = oxide_ui::theme::MATCH_BACKGROUND;
+const MATCH_FG: oxide_ui::theme::Token = oxide_ui::theme::MATCH_FOREGROUND;
 /// IntelliJ's grey icons (#CED0D6) faded to OpenIDEA's subtle and faint
 /// over the popup.
 const ICON_SUBTLE: f32 = 0.44;
@@ -141,13 +141,16 @@ impl Widget for BranchesBox {
         cx.scene.quad(
             Quad::fill(
                 Rect::new(b.x, b.y + 6.0, b.w, b.h),
-                Color::rgba(0.0, 0.0, 0.0, 0.45),
+                oxide_ui::theme::SHADOW.get(),
             )
             .rounded(RADIUS)
             .blur(14.0),
         );
-        cx.scene
-            .quad(Quad::fill(b, BG).rounded(RADIUS).border(1.0, BORDER));
+        cx.scene.quad(
+            Quad::fill(b, BG.get())
+                .rounded(RADIUS)
+                .border(1.0, BORDER.get()),
+        );
     }
 
     fn clips_to_bounds(&self) -> bool {
@@ -301,9 +304,12 @@ impl BranchList {
             RowKind::Group { .. } => SECONDARY,
             _ => STRONG,
         };
-        let spans: Vec<(std::ops::Range<usize>, Color)> =
-            r.matched.iter().map(|m| (m.clone(), MATCH_FG)).collect();
-        let label = text.shape_line(r.label(), &spans, base, &ui, scale);
+        let spans: Vec<(std::ops::Range<usize>, Color)> = r
+            .matched
+            .iter()
+            .map(|m| (m.clone(), MATCH_FG.get()))
+            .collect();
+        let label = text.shape_line(r.label(), &spans, base.get(), &ui, scale);
         let mut sh = Shaped {
             label,
             keys: None,
@@ -313,7 +319,7 @@ impl BranchList {
         };
         match &r.kind {
             RowKind::Action { keys, .. } if !keys.is_empty() => {
-                sh.keys = Some(text.shape_line(keys, &[], SUBTLE, &small, scale));
+                sh.keys = Some(text.shape_line(keys, &[], SUBTLE.get(), &small, scale));
             }
             RowKind::Branch {
                 current,
@@ -324,16 +330,21 @@ impl BranchList {
             } => {
                 if *current {
                     sh.badge =
-                        Some(text.shape_line("current", &[], ACCENT, &ui_style(11.0), scale));
+                        Some(text.shape_line("current", &[], ACCENT.get(), &ui_style(11.0), scale));
                 }
                 for n in [*behind, *ahead] {
                     if n > 0 {
-                        sh.counts
-                            .push(text.shape_line(&n.to_string(), &[], STRONG, &mono, scale));
+                        sh.counts.push(text.shape_line(
+                            &n.to_string(),
+                            &[],
+                            STRONG.get(),
+                            &mono,
+                            scale,
+                        ));
                     }
                 }
                 if let Some(u) = upstream {
-                    sh.upstream = Some(text.shape_line(u, &[], MUTED, &ui, scale));
+                    sh.upstream = Some(text.shape_line(u, &[], MUTED.get(), &ui, scale));
                 }
             }
             _ => {}
@@ -376,14 +387,14 @@ impl Widget for BranchList {
                 let y = snap(r.y + (r.h / 2.0).floor());
                 cx.scene.quad(Quad::fill(
                     Rect::new(r.x + PAD + 4.0, y, r.w - 2.0 * (PAD + 4.0), 1.0 / scale),
-                    BORDER,
+                    BORDER.get(),
                 ));
                 continue;
             }
             if s.active == Some(i) {
-                cx.scene.quad(Quad::fill(r, SELECTED).rounded(5.0));
+                cx.scene.quad(Quad::fill(r, SELECTED.get()).rounded(5.0));
             } else if self.hover == Some(i) {
-                cx.scene.quad(Quad::fill(r, HOVER).rounded(5.0));
+                cx.scene.quad(Quad::fill(r, HOVER.get()).rounded(5.0));
             }
             let sh = self.shaped_row(cx.text, scale, i, row);
             let inner = r.w - 2.0 * PAD;
@@ -483,7 +494,7 @@ impl Widget for BranchList {
                     cx.scene.quad(
                         Quad::fill(
                             Rect::new(x + a, mid(lh), (e.min(name_w) - a).max(0.0), lh),
-                            MATCH_BG,
+                            MATCH_BG.get(),
                         )
                         .rounded(3.0),
                     );
@@ -527,9 +538,13 @@ impl Widget for BranchList {
             }
         }
         if s.rows.is_empty() {
-            let l = cx
-                .text
-                .shape_line("No matching branches", &[], FAINT, &ui_style(13.0), scale);
+            let l = cx.text.shape_line(
+                "No matching branches",
+                &[],
+                FAINT.get(),
+                &ui_style(13.0),
+                scale,
+            );
             let b = self.bounds;
             cx.text.paint_line(
                 cx.scene,
@@ -742,7 +757,7 @@ impl BranchesPopup {
                 });
             }),
         );
-        tree.add_child(overlay, oxide_ui::kit::widgets::Hairline(BORDER));
+        tree.add_child(overlay, oxide_ui::kit::widgets::Hairline(BORDER.get()));
         // The list, 4 px above and below its rows, scrolling.
         let list_host = tree.add_child(
             overlay,

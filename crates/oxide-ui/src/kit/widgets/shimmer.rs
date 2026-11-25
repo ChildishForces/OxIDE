@@ -16,7 +16,7 @@ use taffy::Style;
 
 use super::basic::ui_style;
 use crate::kit::{AccessCx, DrawCx, MeasureCx, Widget};
-use crate::theme;
+use crate::theme::{self, Paint, Token};
 
 /// The shortest sweep, start to end (OpenIDEA's 2 s, for a short line).
 pub const PERIOD: f32 = 2.0;
@@ -34,8 +34,8 @@ const STRIPS: usize = 6;
 /// Between frames while it shimmers.
 pub const FRAME: Duration = Duration::from_millis(33);
 /// The base colour and the glow (OpenIDEA's `--fg-muted` and `--fg`).
-pub const BASE: Color = Color::hex(0x8c8f95);
-pub const GLOW: Color = Color::hex(0xd1d3d9);
+pub const BASE: Token = theme::SHIMMER;
+pub const GLOW: Token = theme::SHIMMER_GLOW;
 
 /// The band's half width for a line `w` wide: OpenIDEA's gradient is three
 /// times the text with a band a fifth of it, so 0.3 of the text each side
@@ -71,8 +71,10 @@ fn level(j: usize) -> f32 {
 /// A line of text that can shimmer, shaped once per scale.
 pub struct ShimmerText {
     text: String,
-    color: Color,
-    glow: Color,
+    color: Paint,
+    glow: Paint,
+    /// The colours it was shaped in (a theme switch reshapes it).
+    shaped_in: (Color, Color),
     style: TextStyle,
     /// The base line, then one a brightness level, for a scale.
     shaped: Option<(f32, ShapedLine, Vec<ShapedLine>)>,
@@ -83,11 +85,17 @@ pub struct ShimmerText {
 }
 
 impl ShimmerText {
-    pub fn new(text: impl Into<String>, color: Color, glow: Color, style: TextStyle) -> Self {
+    pub fn new(
+        text: impl Into<String>,
+        color: impl Into<Paint>,
+        glow: impl Into<Paint>,
+        style: TextStyle,
+    ) -> Self {
         Self {
             text: text.into(),
-            color,
-            glow,
+            color: color.into(),
+            glow: glow.into(),
+            shaped_in: (Color::TRANSPARENT, Color::TRANSPARENT),
             style,
             shaped: None,
             fit: None,
@@ -117,11 +125,18 @@ impl ShimmerText {
     }
 
     fn shape(&mut self, text: &mut oxide_render::TextSystem, s: f32) {
+        let colors = (self.color.get(), self.glow.get());
+        if colors != self.shaped_in {
+            self.shaped_in = colors;
+            self.shaped = None;
+            self.fit = None;
+        }
+        let (color, glow) = colors;
         if self.shaped.as_ref().is_none_or(|(sc, ..)| *sc != s) {
-            let base = text.shape_line(&self.text, &[], self.color, &self.style, s);
+            let base = text.shape_line(&self.text, &[], color, &self.style, s);
             let levels = (0..STRIPS)
                 .map(|j| {
-                    let color = mix(self.color, self.glow, level(j));
+                    let color = mix(color, glow, level(j));
                     text.shape_line(&self.text, &[], color, &self.style, s)
                 })
                 .collect();
@@ -151,11 +166,12 @@ impl ShimmerText {
         let cut = whole > max_w + 0.5;
         self.was_cut = cut;
         if cut && self.fit.as_ref().is_none_or(|f| f.0 != max_w || f.1 != s) {
+            let (base, glow) = self.shaped_in;
             let mut lines = (0..=STRIPS).map(|j| {
                 let color = if j == 0 {
-                    self.color
+                    base
                 } else {
-                    mix(self.color, self.glow, level(j - 1))
+                    mix(base, glow, level(j - 1))
                 };
                 super::popup::elide(cx.text, &self.text, max_w, color, false, &self.style, s)
             });

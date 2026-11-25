@@ -244,6 +244,15 @@ Views so far: `label`, `button`, `toggle`, `text_field`, `vstack!`/`hstack!` (le
 
 `theme::metrics()` gives the frame's sizes for the current density, IntelliJ's default or compact (`theme::set_compact`, the UI thread's; D-188): header height, stripe buttons, toolbar buttons and icons, the run widget, island gap and corners, tree rows. Size from it in `style`, `measure` and `draw`, not from constants, so a density change takes effect on the next layout. `widgets::set_split_gap` changes an island split's gap.
 
+### 8.1 Colours and themes (ADR 0017, D-339)
+
+Colours come from the current theme, a TOML file (`oxide-ui/themes/dark.toml` and `light.toml` are built in; `theme/file.rs` documents the format). Each colour a widget draws is a **token**: `theme::UI_TEXT` is the key `ui.text`, and `tokens.rs` lists them all.
+
+- **When drawing, read it:** `theme::UI_TEXT.get()`, or `.with_alpha(a)`. Syntax colours: `theme::syntax_fg("keyword")`. Don't write `Color::hex` in UI code. A colour with no token gets one: a key in `tokens.rs` and a value in both built-in files (a test fails if one is missing).
+- **When keeping it, keep a `Paint`:** `Paint::Theme(token)` (what a `Token` converts into), `Paint::Faded(token, alpha)`, or `Paint::Fixed(color)` for colours that aren't the theme's. Builders take `impl Into<Paint>`, so `Label::new(..).color(theme::UI_TEXT)` and `.background(theme::POPUP)` follow a theme switch. `Paint` has no `From<Color>`, so `.color(theme::UI_TEXT.get())` doesn't compile: that would freeze the colour.
+- **Caches of themed drawing:** key them by the colour used (`Label` does), or clear them in `Widget::theme_changed`. `WidgetTree::theme_changed()` (after `theme::set_current`) calls it on every widget, overlays and secondary windows included, sets the windows' light/dark appearance and repaints everything.
+- **Icons** follow the theme's `[icons]` colour swaps (`oxide_render::set_icon_palette`, set by `theme::set_current`).
+
 ## 9. Secondary windows (ADR 0013)
 
 `tree.open_window(WindowSpec { title, frame, min_size }, root)` opens a native window with a widget tree of its own (`frame` is on screen, logical px; `tree.screen_origin()` is where the main window's content starts). The main tree keeps them, so app code that has the main tree reaches theirs: `tree.window_tree(id)`, `tree.window(id)` (its `frame` as the user moved or resized it, and `was_focused`), `tree.close_window(id)`.

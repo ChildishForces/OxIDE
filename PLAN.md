@@ -70,7 +70,7 @@ IntelliJ relies on Swing plus a huge custom component set (`platform/platform-ap
   - diff/merge viewers
   - settings forms
   - a layout DSL
-  - theming (import `.theme.json` from the JB New UI and Darcula)
+  - theming: TOML themes with OxIDE's own keys, switched live (ADR 0017; an IntelliJ `.theme.json` importer could convert into them)
   - HiDPI and IME
   - **accessibility via AccessKit**
 - Native menus and file dialogs: `muda`, `rfd`.

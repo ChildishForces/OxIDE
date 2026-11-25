@@ -10,7 +10,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use oxide_render::{Color, Quad, Rect, ShapedLine};
+use oxide_render::{Quad, Rect, ShapedLine};
 use oxide_ui::kit::taffy::{Dimension, FlexDirection, LengthPercentage, Style};
 use oxide_ui::kit::widgets::{Button, Label, Panel, TextField, ui_style};
 use oxide_ui::kit::{
@@ -144,6 +144,11 @@ impl KeymapList {
 }
 
 impl Widget for KeymapList {
+    /// Shaped in the old theme's colours (D-339).
+    fn theme_changed(&mut self) {
+        self.shaped.iter_mut().for_each(|s| *s = None);
+    }
+
     fn style(&self) -> Style {
         Style {
             size: oxide_ui::kit::taffy::Size {
@@ -176,10 +181,10 @@ impl Widget for KeymapList {
                 let c = if focused {
                     theme::SELECTION
                 } else {
-                    Color::hex(0x393b40)
+                    oxide_ui::theme::FILL
                 };
                 cx.scene
-                    .quad(Quad::fill(Rect::new(b.x, y, b.w, ROW), c).rounded(4.0));
+                    .quad(Quad::fill(Rect::new(b.x, y, b.w, ROW), c.get()).rounded(4.0));
             }
             let (action, title) = &self.data.actions[self.rows[r]];
             let (t, k) = match &self.shaped[r] {
@@ -191,15 +196,17 @@ impl Widget for KeymapList {
                         .map(Keystroke::display_mac)
                         .collect();
                     let color = if changed {
-                        Color::hex(0x5c9bd9)
+                        oxide_ui::theme::INFO
                     } else {
                         theme::UI_TEXT
                     };
-                    let t = cx.text.shape_line(title, &[], color, &ui_style(13.0), s);
+                    let t = cx
+                        .text
+                        .shape_line(title, &[], color.get(), &ui_style(13.0), s);
                     let k = cx.text.shape_line(
                         &keys.join(",  "),
                         &[],
-                        theme::UI_TEXT_SECONDARY,
+                        theme::UI_TEXT_SECONDARY.get(),
                         &ui_style(13.0),
                         s,
                     );
@@ -217,7 +224,7 @@ impl Widget for KeymapList {
                 let hint = cx.text.shape_line(
                     "Press a shortcut…",
                     &[],
-                    Color::hex(0xd9a343),
+                    oxide_ui::theme::NOTICE.get(),
                     &ui_style(13.0),
                     s,
                 );

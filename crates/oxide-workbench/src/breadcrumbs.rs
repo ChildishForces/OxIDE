@@ -13,7 +13,7 @@ use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use oxide_render::{Color, Icon, Quad, Rect, ShapedLine};
+use oxide_render::{Icon, Quad, Rect, ShapedLine};
 use oxide_ui::kit::taffy::{Dimension, LengthPercentageAuto, Style};
 use oxide_ui::kit::widgets::{Popup, PopupItem, PopupList, ui_style};
 use oxide_ui::kit::{
@@ -123,7 +123,7 @@ impl Breadcrumbs {
         };
         let l = cx
             .text
-            .shape_line(&self.crumbs[i].text, &[], color, &ui_style(12.0), s);
+            .shape_line(&self.crumbs[i].text, &[], color.get(), &ui_style(12.0), s);
         self.shaped[i] = Some((s, l.clone()));
         l
     }
@@ -156,6 +156,12 @@ fn first_shown(widths: &[f32], room: f32, ellipsis: f32) -> usize {
 }
 
 impl Widget for Breadcrumbs {
+    /// Shaped in the old theme's colours (D-339).
+    fn theme_changed(&mut self) {
+        self.shaped.iter_mut().for_each(|s| *s = None);
+        self.ellipsis = None;
+    }
+
     fn style(&self) -> Style {
         Style {
             flex_grow: 1.0,
@@ -186,9 +192,13 @@ impl Widget for Breadcrumbs {
         let ellipsis = match &self.ellipsis {
             Some((sc, l)) if *sc == s => l.clone(),
             _ => {
-                let l = cx
-                    .text
-                    .shape_line("…", &[], theme::UI_TEXT_SECONDARY, &ui_style(12.0), s);
+                let l = cx.text.shape_line(
+                    "…",
+                    &[],
+                    theme::UI_TEXT_SECONDARY.get(),
+                    &ui_style(12.0),
+                    s,
+                );
                 self.ellipsis = Some((s, l.clone()));
                 l
             }
@@ -222,7 +232,7 @@ impl Widget for Breadcrumbs {
                 cx.scene.quad(
                     Quad::fill(
                         Rect::new(x, b.y + ((b.h - PILL) / 2.0).floor(), w, PILL),
-                        Color::hex(0x393a3e),
+                        oxide_ui::theme::FILL_HOVER.get(),
                     )
                     .rounded(PILL_RADIUS),
                 );

@@ -13,15 +13,17 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use oxide_render::{Color, Quad, Rect, Scene};
+use oxide_render::{Quad, Rect, Scene};
+
+use crate::theme;
 
 /// The bars' thickness (their column and row are kept out of blits).
 pub const BAR: f32 = 10.0;
 /// The thumb's inset from its track's ends and sides.
 const PAD: f32 = 2.0;
 const MIN_THUMB: f32 = 24.0;
-const THUMB: Color = Color::rgba(1.0, 1.0, 1.0, 0.18);
-const THUMB_ACTIVE: Color = Color::rgba(1.0, 1.0, 1.0, 0.32);
+const THUMB: crate::theme::Token = theme::SCROLLBAR;
+const THUMB_ACTIVE: crate::theme::Token = theme::SCROLLBAR_ACTIVE;
 /// How long the horizontal bar stays after it was last wanted.
 pub const H_LINGER: Duration = Duration::from_secs(2);
 
@@ -190,7 +192,7 @@ impl Scrollbars {
                 } else {
                     THUMB
                 };
-                scene.quad(Quad::fill(thumb, color).rounded((BAR - 2.0 * PAD) / 2.0));
+                scene.quad(Quad::fill(thumb, color.get()).rounded((BAR - 2.0 * PAD) / 2.0));
             }
         }
     }

@@ -37,9 +37,10 @@ pub enum Kind {
     Computed(Options),
 }
 
-/// Finds a [`Kind::Computed`] setting's (value, label) pairs.
+/// Finds a [`Kind::Computed`] setting's (value, label) pairs, given the
+/// project's folder if one is open (its Xcode projects, D-336).
 #[derive(Clone, Copy, Debug)]
-pub struct Options(pub fn() -> Vec<(String, String)>);
+pub struct Options(pub fn(Option<&Path>) -> Vec<(String, String)>);
 
 impl PartialEq for Options {
     fn eq(&self, other: &Self) -> bool {
@@ -138,7 +139,7 @@ impl SettingDef {
         key: &'static str,
         title: &'static str,
         page: &'static str,
-        options: fn() -> Vec<(String, String)>,
+        options: fn(Option<&Path>) -> Vec<(String, String)>,
         default: &'static str,
     ) -> Self {
         Self {
@@ -204,6 +205,8 @@ pub struct Settings {
     unknown: BTreeMap<String, Value>,
     /// The last error reading the file, to show once.
     pub error: Option<String>,
+    /// The project's folder, if one is open (computed choices read it).
+    root: Option<PathBuf>,
 }
 
 impl Default for Settings {
@@ -267,7 +270,17 @@ impl Settings {
             version: 1,
             unknown: BTreeMap::new(),
             error: None,
+            root: None,
         }
+    }
+
+    /// The project these settings are for.
+    pub fn set_root(&mut self, root: Option<PathBuf>) {
+        self.root = root;
+    }
+
+    pub fn root(&self) -> Option<&Path> {
+        self.root.as_deref()
     }
 
     /// Add declarations (languages' and profiles'); values already read
@@ -568,6 +581,14 @@ impl Settings {
 pub fn platform() -> Vec<SettingDef> {
     let defs = vec![
         // Appearance & Behavior.
+        SettingDef::choice_with(
+            "appearance.theme",
+            "Theme",
+            "Appearance & Behavior/Appearance",
+            crate::themes::names,
+            crate::themes::DEFAULT,
+        )
+        .help("Dark, Light, or a theme file of your own in the themes folder beside settings.toml."),
         SettingDef::bool(
             "appearance.breadcrumbs",
             "Show breadcrumbs in the status bar",

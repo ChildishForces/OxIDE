@@ -114,7 +114,7 @@ impl LivePane {
         &self.markers
     }
 
-    fn set_status(&self, tree: &mut WidgetTree, text: &str, color: oxide_render::Color) {
+    fn set_status(&self, tree: &mut WidgetTree, text: &str, color: oxide_ui::theme::Token) {
         if let Some(l) = tree.get_mut_quiet::<oxide_ui::kit::widgets::Label>(self.status)
             && (l.text() != text)
             && let Some(l) = tree.get_mut::<oxide_ui::kit::widgets::Label>(self.status)
@@ -263,7 +263,7 @@ impl LivePane {
                         v.set_dimmed(true);
                     }
                     let first = why.lines().next().unwrap_or("").to_string();
-                    self.set_status(tree, &first, oxide_render::Color::hex(0xf57e84));
+                    self.set_status(tree, &first, oxide_ui::theme::ERROR_TEXT);
                 }
             }
         }
@@ -339,7 +339,7 @@ pub struct EditorArea {
     pub live: Rc<Vec<LivePreviewContribution>>,
     /// Title colours by file (their Git status, D-152), shared by every
     /// group.
-    pub colors: Rc<RefCell<std::collections::HashMap<PathBuf, oxide_render::Color>>>,
+    pub colors: Rc<RefCell<std::collections::HashMap<PathBuf, oxide_ui::theme::Paint>>>,
 }
 
 fn fill_column() -> Style {
@@ -410,7 +410,7 @@ fn previewed(
         pane,
         SplitOptions {
             min: 120.0,
-            line: theme::BORDER,
+            line: theme::BORDER.get(),
             ..SplitOptions::new(Axis::Horizontal, Side::Trailing, 400.0)
         },
     );
@@ -510,7 +510,22 @@ fn live_pane(
             .icon(oxide_ui::icons::refresh().clone())
             .on_click(move |_| a.set(true)),
     );
-    let status = tree.add_child(bar, Label::new("").color(theme::TEXT_MUTED));
+    // Shrinks and is cut with "…" before reaching the view menu.
+    let status = tree.add_child(
+        bar,
+        Label::new("")
+            .color(theme::TEXT_MUTED)
+            .elide()
+            .with_style(Style {
+                flex_shrink: 1.0,
+                flex_grow: 1.0,
+                min_size: oxide_ui::kit::taffy::Size {
+                    width: LengthPercentageAuto::length(0.0),
+                    height: LengthPercentageAuto::auto(),
+                },
+                ..Default::default()
+            }),
+    );
     let inputs: Rc<RefCell<Vec<SurfaceInput>>> = Rc::default();
     let i = inputs.clone();
     let canvas = tree.add_child(
@@ -715,7 +730,7 @@ impl EditorArea {
     }
 
     /// Take tab `i` out (not closed: its widget kept, detached) to put in
-    /// another group (D-335). Selects a neighbour.
+    /// another group (D-340). Selects a neighbour.
     pub fn take(&mut self, tree: &mut WidgetTree, i: usize) -> Option<Document> {
         if i >= self.docs.len() {
             return None;
@@ -749,7 +764,7 @@ impl EditorArea {
         i
     }
 
-    /// Hide the empty group's hint (the group sliding out, D-335).
+    /// Hide the empty group's hint (the group sliding out, D-340).
     pub fn hide_placeholder(&self, tree: &mut WidgetTree) {
         tree.set_hidden(self.empty, true);
     }
@@ -795,6 +810,12 @@ impl EditorArea {
             let (view, version_seen, to_markup) = match &mut p.content {
                 PreviewContent::Live(live) => {
                     live.sync(tree, d.editor, &d.path, shown, wake);
+                    // No previews in it, the editor alone: no view menu.
+                    let idle = live.markers().is_empty() && p.mode == PreviewMode::Editor;
+                    if tree.is_hidden(p.menu) != idle {
+                        tree.set_hidden(p.menu, idle);
+                        tree.set_needs_layout();
+                    }
                     continue;
                 }
                 PreviewContent::Markup {

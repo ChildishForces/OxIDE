@@ -155,10 +155,10 @@ impl Widget for FindBox {
 
     fn draw(&mut self, cx: &mut DrawCx) {
         let b = cx.bounds();
-        cx.scene.quad(oxide_render::Quad::fill(b, theme::BG));
+        cx.scene.quad(oxide_render::Quad::fill(b, theme::BG.get()));
         cx.scene.quad(oxide_render::Quad::fill(
             oxide_render::Rect::new(b.x, b.y + b.h - 1.0, b.w, 1.0),
-            theme::SHELL,
+            theme::SHELL.get(),
         ));
     }
 

@@ -587,7 +587,7 @@ fn view_widgets(
         SplitOptions {
             min: 160.0,
             // A hairline, grabbed a little either side (D-236).
-            line: theme::SHELL,
+            line: theme::SHELL.get(),
             grab: 10.0,
             ..SplitOptions::new(Axis::Horizontal, Side::Leading, 460.0)
         },

@@ -11,7 +11,7 @@
 
 use std::ops::Range;
 
-use oxide_render::{Color, SpanStyle};
+use oxide_render::SpanStyle;
 
 /// An inlay hint.
 #[derive(Clone, Debug, PartialEq)]
@@ -28,8 +28,8 @@ pub struct Inlay {
 }
 
 /// Hint text colour and background (IntelliJ Darcula's inlays).
-pub const HINT_TEXT: Color = Color::hex(0x8c8c8c);
-pub const HINT_BG: Color = Color::hex(0x3b3e40);
+pub const HINT_TEXT: oxide_ui::theme::Token = oxide_ui::theme::INLAY_TEXT;
+pub const HINT_BG: oxide_ui::theme::Token = oxide_ui::theme::INLAY_BACKGROUND;
 
 /// One hint in a display line.
 #[derive(Clone, Debug, PartialEq)]
@@ -161,7 +161,7 @@ impl Display {
             out.push((
                 r,
                 SpanStyle {
-                    color: HINT_TEXT,
+                    color: HINT_TEXT.get(),
                     ..SpanStyle::default()
                 },
             ));
@@ -272,7 +272,7 @@ mod tests {
         let spans = d.spans(&[(0..3, kw), (4..9, kw)]);
         let texts: Vec<&str> = spans.iter().map(|(r, _)| &d.text[r.clone()]).collect();
         assert_eq!(texts, ["let", "x", ": i32", " = f"]);
-        assert_eq!(spans[2].1.color, HINT_TEXT);
+        assert_eq!(spans[2].1.color, HINT_TEXT.get());
         // No hints: nothing moves.
         let plain = Display::new(line, Vec::new());
         assert!(plain.is_empty());

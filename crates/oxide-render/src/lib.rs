@@ -16,7 +16,7 @@ pub mod surface;
 mod text;
 
 pub use gpu::GpuContext;
-pub use icon::Icon;
+pub use icon::{Icon, set_icon_palette};
 pub use renderer::{FrameStats, Renderer};
 pub use scene::{Backdrop, Color, Group, Quad, Rect, Scene, Sprite, SurfaceQuad};
 pub use surface::{Frame, Surface, SurfaceId};

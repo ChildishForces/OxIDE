@@ -422,7 +422,7 @@ impl TextInput {
         {
             scene.quad(Quad::fill(
                 selection_rect(&line, s, origin, h, r),
-                theme::SELECTION,
+                theme::SELECTION.get(),
             ));
         }
         text.paint_line(scene, &line, origin);
@@ -436,7 +436,7 @@ impl TextInput {
         }
         let cx_ = origin.0 + line.x_for_byte(caret) / s;
         self.caret_rect = Rect::new(cx_, origin.1 + 2.0, 1.5, h - 4.0);
-        scene.quad(Quad::fill(self.caret_rect, theme::CARET));
+        scene.quad(Quad::fill(self.caret_rect, theme::CARET.get()));
         line
     }
 }

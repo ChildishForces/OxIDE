@@ -265,6 +265,13 @@ impl EventCx<'_> {
         self.tree.pending_actions.push(action);
     }
 
+    /// Show or hide another widget (a view switch choosing which of its
+    /// views shows, D-337), laid out again.
+    pub fn set_hidden(&mut self, id: WidgetId, hidden: bool) {
+        self.tree.set_hidden(id, hidden);
+        self.tree.set_needs_layout();
+    }
+
     /// The first responder (it may be this widget or a descendant).
     pub fn focused_widget(&self) -> Option<WidgetId> {
         self.tree.focused()
@@ -642,6 +649,12 @@ pub trait Widget: Any {
     fn overlay_closed(&mut self, overlay: WidgetId) {
         let _ = overlay;
     }
+
+    /// The theme changed (D-339): drop anything kept in its colours (text
+    /// shaped in them, colours worked out from them). The tree repaints
+    /// everything after. Colours kept as a `theme::Paint` follow by
+    /// themselves; caches keyed by the colours they used do too.
+    fn theme_changed(&mut self) {}
 
     /// Draw this widget and its children as one image, at an opacity and
     /// moved by an offset (D-266): rendered into a texture of its own and

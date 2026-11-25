@@ -67,6 +67,7 @@ mod syntax;
 pub mod syntax_theme;
 mod terminal;
 pub mod test_runner;
+pub mod themes;
 mod usages;
 mod watch;
 mod workspace_edit;
@@ -641,6 +642,10 @@ struct Resolution {
 /// Chooses a highlighter for a file (contributed by languages).
 pub type HighlighterFor = Box<dyn Fn(&Path) -> Highlighter>;
 
+/// The selected configuration's destination field, its choices (value,
+/// label) and its value (ADR 0016).
+type SelectedDestination = (run_configs::Destinations, Vec<(String, String)>, String);
+
 pub struct Workbench {
     pub root_dir: PathBuf,
     /// The current editor group (where files open and tab actions apply).
@@ -648,7 +653,7 @@ pub struct Workbench {
     /// The other groups of a split (D-107), in no particular order (the
     /// tree has their places).
     other_groups: Vec<EditorArea>,
-    /// Holds the groups: one group, or a tree of splits of them (D-335).
+    /// Holds the groups: one group, or a tree of splits of them (D-340).
     groups_box: WidgetId,
     /// The splits between groups (their gaps follow the density).
     group_splits: Vec<WidgetId>,
@@ -883,6 +888,7 @@ pub struct Workbench {
     branch_widget: WidgetId,
     branch_clicked: Rc<std::cell::Cell<Option<branch_widget::Click>>>,
     run_clicks: Rc<RefCell<Vec<run_widget::Click>>>,
+
     run_menu: status::Choices<run_widget::Choice>,
     run_dialog: run_configs_dialog::RunConfigsDialog,
     /// The debugger's hover asked about (editor, word, its rect), and the
@@ -936,6 +942,10 @@ pub struct Workbench {
     settings_seen: u64,
     settings_watch: Option<notify::RecommendedWatcher>,
     settings_changed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The theme in use (D-339; empty until the first is applied), and
+    /// whether a file in the themes folder changed.
+    theme_name: String,
+    themes_changed: std::sync::Arc<std::sync::atomic::AtomicBool>,
     settings_dialog: settings_dialog::SettingsDialog,
     /// The keymap before overrides, the actions it can show, the overrides
     /// applied to the window's keymap, and the Keymap page while it shows
@@ -980,8 +990,12 @@ const PANEL_FOOT: f32 = 28.0;
 
 /// A tool window's blurred header and foot (D-223, D-224): kit-spike's header
 /// blur (D-138, D-139) over the islands' colour.
-fn panel_blur() -> (f32, oxide_render::Color, oxide_render::Color) {
-    (16.0, theme::BG.with_alpha(0.6), theme::BG.with_alpha(0.25))
+fn panel_blur() -> (f32, theme::Paint, theme::Paint) {
+    (
+        16.0,
+        theme::Paint::Faded(theme::BG, 0.6),
+        theme::Paint::Faded(theme::BG, 0.25),
+    )
 }
 
 /// A tool window's header over its tree (D-223, D-227): blurred, with the
@@ -994,7 +1008,7 @@ fn set_panel_edges(tree: &mut WidgetTree, header: WidgetId, body: WidgetId, blur
             p.background = None;
         } else {
             p.backdrop = None;
-            p.background = Some(theme::PANEL);
+            p.background = Some(theme::PANEL.into());
             // Over the rows' text too.
             p.layer = true;
         }
@@ -1024,7 +1038,7 @@ fn top_overlay() -> oxide_ui::kit::taffy::Rect<LengthPercentageAuto> {
 /// The left split's height before the column's laid out (then it's half
 /// the column, D-221).
 const LEFT_SPLIT_SIZE: f32 = 320.0;
-/// The smallest an editor group's island drags to in a split (D-335).
+/// The smallest an editor group's island drags to in a split (D-340).
 const GROUP_MIN: f32 = 120.0;
 
 /// The status bar's height, under the islands: RustRover's 25 px plus a pixel above and below (D-149), thinner
@@ -1153,7 +1167,7 @@ impl Workbench {
             .collect();
         let editors = EditorArea::new(tree);
         // The groups: one, or splits of them nested either way, islands
-        // with the shell between (D-335).
+        // with the shell between (D-340).
         let groups_box = tree.add(Panel::new(column(true)));
         tree.append(groups_box, editors.container);
         // (left | editors | right) over bottom, between the stripes: the
@@ -1507,6 +1521,7 @@ impl Workbench {
         for area in &areas {
             set_pane_visible(tree, area.split, false, false);
         }
+        let settings_root = root_dir.clone();
         let mut wb = Self {
             root_dir,
             editors,
@@ -1650,10 +1665,16 @@ impl Workbench {
             index: None,
             persist: true,
             minimap: true,
-            settings: settings::Settings::default(),
+            settings: {
+                let mut s = settings::Settings::default();
+                s.set_root(Some(settings_root));
+                s
+            },
             settings_seen: 0,
             settings_watch: None,
             settings_changed: Default::default(),
+            theme_name: String::new(),
+            themes_changed: Default::default(),
             settings_dialog: Default::default(),
             keymap_data: None,
             keymap_applied: None,
@@ -1721,12 +1742,20 @@ impl Workbench {
             let _ = std::fs::create_dir_all(dir);
             let (flag, w) = (self.settings_changed.clone(), w.clone());
             let name = file.file_name().map(|n| n.to_os_string());
+            // Theme files too (D-339): edited, added or removed.
+            let themes_dir = themes::dir();
+            let themes_flag = self.themes_changed.clone();
             if let Ok(mut watcher) =
                 notify::recommended_watcher(move |e: notify::Result<notify::Event>| {
-                    if let Ok(e) = e
-                        && e.paths.iter().any(|p| p.file_name() == name.as_deref())
-                    {
+                    let Ok(e) = e else { return };
+                    if e.paths.iter().any(|p| p.file_name() == name.as_deref()) {
                         flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                        w.wake();
+                    } else if themes_dir
+                        .as_ref()
+                        .is_some_and(|d| e.paths.iter().any(|p| p.starts_with(d)))
+                    {
+                        themes_flag.store(true, std::sync::atomic::Ordering::Relaxed);
                         w.wake();
                     }
                 })
@@ -1734,6 +1763,11 @@ impl Workbench {
                     .watch(dir, notify::RecursiveMode::NonRecursive)
                     .is_ok()
             {
+                if let Some(d) = themes::dir()
+                    && std::fs::create_dir_all(&d).is_ok()
+                {
+                    let _ = watcher.watch(&d, notify::RecursiveMode::NonRecursive);
+                }
                 self.settings_watch = Some(watcher);
             }
         }
@@ -1750,6 +1784,38 @@ impl Workbench {
             self.settings_seen = self.settings.version();
             self.apply_settings(tree);
         }
+        if self
+            .themes_changed
+            .swap(false, std::sync::atomic::Ordering::Relaxed)
+        {
+            self.reload_themes();
+            self.apply_theme(tree, true);
+        }
+    }
+
+    /// Read the user's themes again (D-339); their problems as a notice.
+    fn reload_themes(&mut self) {
+        let problems = themes::reload();
+        if !problems.is_empty() {
+            self.notice = Some(format!("Themes: {}", problems.join("; ")));
+        }
+    }
+
+    /// Use the theme the settings name (D-339): every window repaints in
+    /// it, syntax and semantic colours included. `force`: even if it's the
+    /// one in use (its file changed).
+    fn apply_theme(&mut self, tree: &mut WidgetTree, force: bool) {
+        if self.theme_name.is_empty() {
+            self.reload_themes();
+        }
+        let name = self.settings.text("appearance.theme");
+        if name == self.theme_name && !force {
+            return;
+        }
+        self.theme_name = name;
+        theme::set_current(themes::find(&self.theme_name));
+        tree.theme_changed();
+        self.analysis.theme_changed();
     }
 
     /// The Settings dialog (D-161): Apply and OK adopt its draft (saved),
@@ -1876,6 +1942,7 @@ impl Workbench {
 
     fn apply_settings(&mut self, tree: &mut WidgetTree) {
         self.apply_agent_settings();
+        self.apply_theme(tree, false);
         // Compact mode (D-188).
         let compact = self.settings.bool("appearance.compact");
         if compact != theme::compact() {
@@ -3969,7 +4036,7 @@ impl Workbench {
                 }
                 // And Move: out of the group it was in (now the last of the
                 // others; a tab that can't show twice moved already). That
-                // group stays, empty, if it was its last tab (D-335).
+                // group stays, empty, if it was its last tab (D-340).
                 if matches!(choice, TabMenu::SplitMoveRight | TabMenu::SplitMoveDown)
                     && let Some(old) = self.other_groups.last_mut()
                     && let Some(j) = old.docs.iter().position(|d| d.editor == editor)
@@ -4632,6 +4699,24 @@ impl Workbench {
                         .and_then(|n| self.run_configs.list.iter().position(|c| &c.name == n));
                     self.show_run_menu(tree, r, rows, selected);
                 }
+                run_widget::Click::Destination(r) => {
+                    if let Some((_, options, value)) = self.destination() {
+                        let selected = options.iter().position(|(v, _)| *v == value);
+                        let rows = options
+                            .into_iter()
+                            .map(|(v, label)| {
+                                (
+                                    oxide_ui::kit::widgets::PopupItem {
+                                        label,
+                                        ..Default::default()
+                                    },
+                                    run_widget::Choice::Destination(v),
+                                )
+                            })
+                            .collect();
+                        self.show_run_menu(tree, r, rows, selected.or(Some(0)));
+                    }
+                }
                 run_widget::Click::Run => self.run_or_debug(tree, false, false),
                 run_widget::Click::Debug => self.run_or_debug(tree, true, false),
                 run_widget::Click::Stop => {
@@ -4654,6 +4739,7 @@ impl Workbench {
                 }
                 run_widget::Choice::Save(n) => self.run_configs.save_temporary(&n),
                 run_widget::Choice::Edit => self.edit_run_configs(tree),
+                run_widget::Choice::Destination(v) => self.set_destination(v),
             }
         }
         // Edit Configurations: Apply, OK, Run and Debug keep the draft;
@@ -4693,6 +4779,7 @@ impl Workbench {
                     .is_some_and(|s| s.name == n && s.phase != debug::Phase::Ended)
         });
         let stoppable = self.run.running() || self.debug.running();
+        self.sync_destination(tree);
         let changed = tree
             .get_mut_quiet::<run_widget::RunWidget>(self.run_widget)
             .is_some_and(|w| w.set(name, icon, running, stoppable, debuggable));
@@ -4701,6 +4788,56 @@ impl Workbench {
             tree.get_mut::<run_widget::RunWidget>(self.run_widget);
             tree.set_needs_layout();
             tree.invalidate(before);
+        }
+    }
+
+    /// The selected configuration's destination field (ADR 0016), if its
+    /// type has one: the field, its choices, and the configuration's
+    /// value.
+    fn destination(&self) -> Option<SelectedDestination> {
+        let c = self.run_configs.current()?;
+        let d = self.run_configs.kind(&c.kind)?.destination?;
+        let options = (d.options)(&self.root_dir);
+        let value = c.values.get(d.key).cloned().unwrap_or_default();
+        Some((d, options, value))
+    }
+
+    /// The run widget's destination: the label of the selected
+    /// configuration's value (else the first choice).
+    fn sync_destination(&mut self, tree: &mut WidgetTree) {
+        let label = self.destination().map(|(_, options, value)| {
+            options
+                .iter()
+                .find(|(v, _)| *v == value)
+                .or(options.first())
+                .map(|(_, l)| l.clone())
+                .unwrap_or_default()
+        });
+        let changed = tree
+            .get_mut_quiet::<run_widget::RunWidget>(self.run_widget)
+            .is_some_and(|w| w.set_destination(label));
+        if changed {
+            tree.get_mut::<run_widget::RunWidget>(self.run_widget);
+            tree.set_needs_layout();
+        }
+    }
+
+    /// Run the selected configuration at `value` (its destination field),
+    /// saved as an edit is.
+    fn set_destination(&mut self, value: String) {
+        let Some((d, _, _)) = self.destination() else {
+            return;
+        };
+        let Some(name) = self.run_configs.selected.clone() else {
+            return;
+        };
+        if let Some(c) = self.run_configs.list.iter_mut().find(|c| c.name == name) {
+            c.values.insert(d.key.to_string(), value);
+            c.detected = false;
+            c.temporary = false;
+        }
+        if let Err(e) = self.run_configs.save_shared(&self.root_dir) {
+            self.notice = Some(format!("Can't write .oxide/run.toml: {e}"));
         }
     }
 
@@ -6167,7 +6304,7 @@ impl Workbench {
         (primaries, aliases)
     }
 
-    /// Split (D-335): the current tab in a new group beside (`Row`) or
+    /// Split (D-340): the current tab in a new group beside (`Row`) or
     /// below (`Column`) the current one, sliding in. A file shows again,
     /// as another view of the same document; a tab that can't show twice
     /// (a diff, a merge, an agent's chat) moves into it. The current
@@ -6213,7 +6350,7 @@ impl Workbench {
     /// A new, empty group sharing the current group's place: the current
     /// one's island split in two, the new one at the right (`Row`) or
     /// bottom (`Column`) with half of it, sliding in as a tool window
-    /// does (D-335).
+    /// does (D-340).
     fn new_group(&mut self, tree: &mut WidgetTree, direction: FlexDirection) -> EditorArea {
         use oxide_ui::kit::widgets::{Axis, Side, SplitOptions, set_pane_visible, split};
         self.settle_splits(tree, Some(self.editors.container));
@@ -6266,7 +6403,7 @@ impl Workbench {
 
     /// Take a group's island away (the group already out of the list):
     /// it slides out and the other side of its split takes the room
-    /// (D-335); the split goes once it's done.
+    /// (D-340); the split goes once it's done.
     fn drop_group(&mut self, tree: &mut WidgetTree, group: EditorArea) {
         use oxide_ui::kit::widgets::{in_sized_pane, set_flex_visible, set_pane_visible};
         let container = group.container;
@@ -8435,6 +8572,17 @@ impl Workbench {
                         w.set_fullscreen(on.then_some(winit::window::Fullscreen::Borderless(None)));
                     }
                 }
+                c if c >= gear::THEME => {
+                    if let Some(t) = themes::all().get(c - gear::THEME) {
+                        self.settings.set(
+                            "appearance.theme",
+                            Some(serde_json::Value::from(t.name.clone())),
+                            settings::Scope::Global,
+                        );
+                        self.save_settings();
+                        self.run_settings(tree);
+                    }
+                }
                 _ => {}
             }
         } else if !open {
@@ -8457,20 +8605,25 @@ impl Workbench {
             return;
         }
         let checked = || oxide_ui::icons::actions_checked();
+        // Every theme, the one in use checked (D-339).
+        let mut theme_rows: Vec<MenuEntry> = themes::all()
+            .into_iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let row = MenuRow::new(&t.name, gear::THEME + i);
+                if t.name == self.theme_name {
+                    row.icon(checked()).into()
+                } else {
+                    row.into()
+                }
+            })
+            .collect();
+        theme_rows.push(MenuEntry::Separator);
+        theme_rows.push(MenuRow::new("Appearance…", gear::APPEARANCE).into());
         let entries = vec![
             MenuEntry::from(MenuRow::new("Settings…", gear::SETTINGS).keys("⌘,")),
             MenuEntry::Separator,
-            MenuRow::submenu(
-                "Theme",
-                vec![
-                    MenuRow::new("Dark", gear::THEME_DARK)
-                        .icon(checked())
-                        .into(),
-                    MenuEntry::Separator,
-                    MenuRow::new("Appearance…", gear::APPEARANCE).into(),
-                ],
-            )
-            .into(),
+            MenuRow::submenu("Theme", theme_rows).into(),
             MenuRow::submenu(
                 "Keymap",
                 vec![
@@ -9203,7 +9356,7 @@ impl Workbench {
             .status
             .iter()
             .filter(|_| on)
-            .map(|(p, k)| (p.clone(), git::status_color(*k)))
+            .map(|(p, k)| (p.clone(), git::status_color(*k).into()))
             .collect();
         let colors = if on {
             self.git.tree_colors(&self.root_dir)
@@ -10181,7 +10334,7 @@ impl WindowDelegate for Workbench {
             }
             break;
         }
-        // Groups that have slid out leave their splits (D-335).
+        // Groups that have slid out leave their splits (D-340).
         if !self.closing_splits.is_empty() {
             self.settle_splits(tree, None);
         }
@@ -10716,7 +10869,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Splits nest (D-335): right, then down in the right group, splits
+    /// Splits nest (D-340): right, then down in the right group, splits
     /// that group's island, not the row; new groups slide in and closed
     /// ones out, the split giving way to what's left; a tab that can't show
     /// twice moves into the new group.
@@ -11279,7 +11432,7 @@ mod tests {
         wb.run_tab_menu(&mut tree, TabMenu::CloseOthers, &dir.join("c.txt"));
         assert_eq!(names(&wb), ["c.txt"]);
         // Split and Move: the tab goes to the new group; the old one stays,
-        // empty (D-335).
+        // empty (D-340).
         wb.run_tab_menu(&mut tree, TabMenu::SplitMoveDown, &dir.join("c.txt"));
         assert_eq!(names(&wb), ["c.txt"]);
         assert_eq!(wb.other_groups.len(), 1);

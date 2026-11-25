@@ -35,15 +35,15 @@ use oxide_ui::theme;
 
 use crate::diff::{ArrowSide, Arrows, Band, Divider, y_of};
 
-const MODIFIED: Color = Color::hex(0x2b3a50);
-const ADDED: Color = Color::hex(0x294436);
-const DELETED: Color = Color::hex(0x3d3f43);
-const CONFLICT: Color = Color::hex(0x5a3434);
+const MODIFIED: oxide_ui::theme::Token = oxide_ui::theme::DIFF_MODIFIED;
+const ADDED: oxide_ui::theme::Token = oxide_ui::theme::DIFF_ADDED;
+const DELETED: oxide_ui::theme::Token = oxide_ui::theme::MERGE_DELETED;
+const CONFLICT: oxide_ui::theme::Token = oxide_ui::theme::MERGE_CONFLICT;
 /// The words that changed within a chunk's lines (D-313), brighter.
-const MODIFIED_WORD: Color = Color::hex(0x3a5378);
-const CONFLICT_WORD: Color = Color::hex(0x7a4646);
-const STRIPE_CHANGE: Color = Color::hex(0x43698d);
-const STRIPE_CONFLICT: Color = Color::hex(0xb35c5c);
+const MODIFIED_WORD: oxide_ui::theme::Token = oxide_ui::theme::DIFF_MODIFIED_WORD;
+const CONFLICT_WORD: oxide_ui::theme::Token = oxide_ui::theme::MERGE_CONFLICT_WORD;
+const STRIPE_CHANGE: oxide_ui::theme::Token = oxide_ui::theme::DIFF_STRIPE_MODIFIED;
+const STRIPE_CONFLICT: oxide_ui::theme::Token = oxide_ui::theme::MERGE_STRIPE_CONFLICT;
 
 /// Yours (left) or theirs (right).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,7 +113,7 @@ pub struct MergeTab {
     counter_text: String,
 }
 
-fn tint(c: &Chunk, side: Option<Side>) -> Color {
+fn tint(c: &Chunk, side: Option<Side>) -> oxide_ui::theme::Token {
     if c.is_conflict() {
         return CONFLICT;
     }
@@ -701,7 +701,7 @@ impl MergeTab {
                     None if !done.resolved(c) => self.in_result[k].clone(),
                     _ => continue,
                 };
-                lines.push((r.clone(), tint(c, side)));
+                lines.push((r.clone(), tint(c, side).into()));
                 // What changed within the lines (D-313): a side's words
                 // against the base; in the result, the words a side would
                 // change.
@@ -746,7 +746,7 @@ impl MergeTab {
                     }
                     for w in ranges {
                         if !here[w.clone()].trim().is_empty() {
-                            chars.push((to_chars(&here, start, w), word));
+                            chars.push((to_chars(&here, start, w), word.into()));
                         }
                     }
                 }
@@ -755,7 +755,7 @@ impl MergeTab {
                 } else {
                     STRIPE_CHANGE
                 };
-                marks.push((r.start..r.end.max(r.start + 1), stripe));
+                marks.push((r.start..r.end.max(r.start + 1), stripe.into()));
             }
             let Some(e) = tree.get_mut_quiet::<EditorView>(pane) else {
                 continue;
@@ -859,7 +859,7 @@ impl MergeTab {
                     y(tree, self.left, ch.ours.end),
                     y(tree, self.center, at.start),
                     y(tree, self.center, at.end),
-                    tint(ch, Some(Side::Ours)),
+                    tint(ch, Some(Side::Ours)).get(),
                     true,
                 ));
             } else {
@@ -871,7 +871,7 @@ impl MergeTab {
                     y(tree, self.center, at.end),
                     y(tree, self.right, ch.theirs.start),
                     y(tree, self.right, ch.theirs.end),
-                    tint(ch, Some(Side::Theirs)),
+                    tint(ch, Some(Side::Theirs)).get(),
                     true,
                 ));
             } else {

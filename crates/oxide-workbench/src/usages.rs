@@ -335,7 +335,7 @@ impl Usages {
                     SplitOptions {
                         min: 160.0,
                         // A hairline, grabbed a little either side (D-236).
-                        line: theme::SHELL,
+                        line: theme::SHELL.get(),
                         grab: 10.0,
                         ..SplitOptions::new(Axis::Horizontal, Side::Trailing, 560.0)
                     },
@@ -697,11 +697,11 @@ fn build(
         spans: vec![None],
     };
     let plain = SpanStyle {
-        color: theme::UI_TEXT,
+        color: theme::UI_TEXT.get(),
         ..SpanStyle::default()
     };
     let muted = SpanStyle {
-        color: theme::UI_TEXT_SECONDARY,
+        color: theme::UI_TEXT_SECONDARY.get(),
         ..SpanStyle::default()
     };
     // A node under `parent`: its label (and styles), icon, usage.
@@ -859,7 +859,7 @@ fn code_spans(colours: &Spans, hit: &Range<usize>, len: usize) -> Spans {
         out.push((
             hit.clone(),
             SpanStyle {
-                color: theme::UI_TEXT,
+                color: theme::UI_TEXT.get(),
                 bold: true,
                 ..SpanStyle::default()
             },

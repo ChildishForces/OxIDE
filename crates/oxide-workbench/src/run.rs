@@ -116,14 +116,14 @@ impl Widget for Progress {
     fn draw(&mut self, cx: &mut oxide_ui::kit::DrawCx) {
         let b = cx.bounds();
         let color = if self.failed {
-            oxide_render::Color::hex(0xdb5c5c)
+            oxide_ui::theme::ERROR
         } else {
-            oxide_render::Color::hex(0x57965c)
+            oxide_ui::theme::PROGRESS_OK
         };
         let w = (b.w * self.done.clamp(0.0, 1.0)).round();
         cx.scene.quad(oxide_render::Quad::fill(
             oxide_render::Rect::new(b.x, b.y, w, b.h),
-            color,
+            color.get(),
         ));
     }
 

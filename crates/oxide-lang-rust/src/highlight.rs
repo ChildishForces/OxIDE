@@ -22,7 +22,7 @@ pub fn rust_like(line: &str) -> Vec<(Range<usize>, Color)> {
     while i < b.len() {
         let c = b[i];
         if c == b'/' && b.get(i + 1) == Some(&b'/') {
-            spans.push((i..b.len(), theme::COMMENT));
+            spans.push((i..b.len(), theme::syntax_fg("comment")));
             break;
         } else if c == b'"' {
             let start = i;
@@ -34,13 +34,13 @@ pub fn rust_like(line: &str) -> Vec<(Range<usize>, Color)> {
                 i += 1;
             }
             i = (i + 1).min(b.len());
-            spans.push((start..i, theme::STRING));
+            spans.push((start..i, theme::syntax_fg("string")));
         } else if c.is_ascii_digit() {
             let start = i;
             while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
                 i += 1;
             }
-            spans.push((start..i, theme::NUMBER));
+            spans.push((start..i, theme::syntax_fg("number")));
         } else if c.is_ascii_alphabetic() || c == b'_' {
             let start = i;
             while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
@@ -48,11 +48,11 @@ pub fn rust_like(line: &str) -> Vec<(Range<usize>, Color)> {
             }
             let word = &line[start..i];
             let color = if KEYWORDS.contains(&word) {
-                Some(theme::KEYWORD)
+                Some(theme::syntax_fg("keyword"))
             } else if b.get(i) == Some(&b'(') || b.get(i) == Some(&b'!') {
-                Some(theme::FUNCTION)
+                Some(theme::syntax_fg("function"))
             } else if word.as_bytes()[0].is_ascii_uppercase() {
-                Some(theme::TYPE)
+                Some(theme::syntax_fg("type"))
             } else {
                 None
             };

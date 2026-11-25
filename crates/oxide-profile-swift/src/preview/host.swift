@@ -1,0 +1,281 @@
+// OxIDE's SwiftUI preview host (D-334). Built once per toolchain by the
+// Swift profile; one process per preview build.
+//
+// It loads a preview library (a thunk: see oxide-lang-swift's
+// previews.rs), shows the chosen preview in an NSHostingView inside a
+// borderless window placed far off screen (real AppKit layout, focus and
+// animation, never seen), and renders it into a bitmap whenever something
+// may have changed, sending a frame only when its pixels did.
+//
+// stdin, one JSON object a line:
+//   {"cmd":"load","lib":"/x.dylib","index":0,"dark":true}
+//   {"cmd":"show","index":1}   {"cmd":"dark","on":false}
+//   {"cmd":"mouse","kind":"down|up|drag|move","x":1,"y":2,"button":0,"clicks":1}
+//   {"cmd":"scroll","x":1,"y":2,"dx":0,"dy":-3}
+//   {"cmd":"key","key":"Enter","text":"\r","mods":0}   {"cmd":"text","text":"é"}
+// stdout: a JSON line, and for a frame its RGBA bytes right after:
+//   {"event":"frame","w":264,"h":252,"scale":2,"bytes":266112}
+//   {"event":"error","message":"…"}
+// Points are the view's, origin at the top left.
+
+import AppKit
+import Foundation
+import SwiftUI
+
+final class Canvas: NSWindow {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
+}
+
+typealias Entry = @convention(c) () -> UnsafeMutableRawPointer
+typealias Count = @convention(c) () -> Int
+
+@MainActor
+final class Host {
+    let window: Canvas
+    var library: UnsafeMutableRawPointer?
+    var view: NSView?
+    var last: [UInt8] = []
+    var burstUntil = Date.distantPast
+    /// Quick renders after input (animations), until `burstUntil`.
+    var burstTimer: Timer?
+    /// A slow check while idle (a timer or a task in the view changing it).
+    var idleTimer: Timer?
+    let out = FileHandle.standardOutput
+
+    init() {
+        window = Canvas(
+            contentRect: NSRect(x: -30000, y: -30000, width: 400, height: 300),
+            styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.orderFrontRegardless()
+        idleTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { _ in
+            MainActor.assumeIsolated { self.render() }
+        }
+    }
+
+    func send(_ json: [String: Any], _ bytes: Data? = nil) {
+        guard var line = try? JSONSerialization.data(withJSONObject: json) else { return }
+        line.append(0x0a)
+        out.write(line)
+        if let b = bytes { out.write(b) }
+    }
+
+    func fail(_ message: String) {
+        send(["event": "error", "message": message])
+    }
+
+    func load(_ lib: String, _ index: Int, _ dark: Bool) {
+        guard let h = dlopen(lib, RTLD_NOW) else {
+            fail("Can't load the preview: " + String(cString: dlerror()))
+            return
+        }
+        library = h
+        setDark(dark)
+        show(index)
+    }
+
+    func show(_ index: Int) {
+        guard let h = library, let sym = dlsym(h, "oxide_preview_\(index)") else {
+            fail("No preview \(index + 1) in this file")
+            return
+        }
+        let entry = unsafeBitCast(sym, to: Entry.self)
+        let v = Unmanaged<NSView>.fromOpaque(entry()).takeRetainedValue()
+        view = v
+        window.contentView = v
+        fit()
+        last = []
+        burst()
+        render()
+    }
+
+    /// The window as big as the view wants (within reason).
+    func fit() {
+        guard let v = view else { return }
+        var size = v.fittingSize
+        if !(size.width.isFinite && size.height.isFinite) || size.width < 1 || size.height < 1 {
+            size = NSSize(width: 400, height: 300)
+        }
+        size.width = min(max(size.width.rounded(.up), 20), 2400)
+        size.height = min(max(size.height.rounded(.up), 20), 2400)
+        if window.frame.size != size {
+            window.setContentSize(size)
+        }
+        v.layoutSubtreeIfNeeded()
+    }
+
+    func setDark(_ dark: Bool) {
+        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        last = []
+        burst()
+    }
+
+    func burst() {
+        burstUntil = Date().addingTimeInterval(0.6)
+        if burstTimer != nil { return }
+        burstTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { t in
+            MainActor.assumeIsolated {
+                self.render()
+                if Date() >= self.burstUntil {
+                    t.invalidate()
+                    self.burstTimer = nil
+                }
+            }
+        }
+    }
+
+    func render() {
+        guard let v = view else { return }
+        fit()
+        let bounds = v.bounds
+        guard bounds.width >= 1, bounds.height >= 1,
+              let rep = v.bitmapImageRepForCachingDisplay(in: bounds) else { return }
+        v.cacheDisplay(in: bounds, to: rep)
+        guard let cg = rep.cgImage else { return }
+        let w = cg.width, h = cg.height
+        var bytes = [UInt8](repeating: 0, count: w * h * 4)
+        let drawn = bytes.withUnsafeMutableBytes { buf -> Bool in
+            guard let ctx = CGContext(
+                data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8,
+                bytesPerRow: w * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        guard drawn, bytes != last else { return }
+        last = bytes
+        let scale = Double(w) / Double(bounds.width)
+        send(["event": "frame", "w": w, "h": h, "scale": scale, "bytes": bytes.count], Data(bytes))
+    }
+
+    /// A point in the view (top-left origin) in the window (bottom-left).
+    func point(_ c: [String: Any]) -> NSPoint {
+        let x = (c["x"] as? Double) ?? 0, y = (c["y"] as? Double) ?? 0
+        return NSPoint(x: x, y: Double(window.contentView?.bounds.height ?? 0) - y)
+    }
+
+    func flags(_ mods: Int) -> NSEvent.ModifierFlags {
+        var f: NSEvent.ModifierFlags = []
+        if mods & 1 != 0 { f.insert(.shift) }
+        if mods & 2 != 0 { f.insert(.control) }
+        if mods & 4 != 0 { f.insert(.option) }
+        if mods & 8 != 0 { f.insert(.command) }
+        return f
+    }
+
+    func mouse(_ c: [String: Any]) {
+        let kind = c["kind"] as? String ?? ""
+        let right = (c["button"] as? Int ?? 0) == 1
+        let type: NSEvent.EventType
+        switch kind {
+        case "down": type = right ? .rightMouseDown : .leftMouseDown
+        case "up": type = right ? .rightMouseUp : .leftMouseUp
+        case "drag": type = .leftMouseDragged
+        default: type = .mouseMoved
+        }
+        if let e = NSEvent.mouseEvent(
+            with: type, location: point(c), modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 0,
+            clickCount: (c["clicks"] as? Int) ?? 1, pressure: kind == "up" ? 0 : 1)
+        {
+            if kind == "down" { window.makeKey() }
+            window.sendEvent(e)
+        }
+        burst()
+        render()
+    }
+
+    func scroll(_ c: [String: Any]) {
+        let dx = (c["dx"] as? Double) ?? 0, dy = (c["dy"] as? Double) ?? 0
+        guard let cg = CGEvent(
+            scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
+            wheel1: Int32(-dy.rounded()), wheel2: Int32(-dx.rounded()), wheel3: 0) else { return }
+        let p = window.convertPoint(toScreen: point(c))
+        let top = NSScreen.screens.first?.frame.maxY ?? 0
+        cg.location = CGPoint(x: p.x, y: top - p.y)
+        if let e = NSEvent(cgEvent: cg) { window.sendEvent(e) }
+        burst()
+        render()
+    }
+
+    static let codes: [String: UInt16] = [
+        "Enter": 36, "Tab": 48, "Space": 49, "Backspace": 51, "Escape": 53,
+        "Delete": 117, "Home": 115, "End": 119, "PageUp": 116, "PageDown": 121,
+        "ArrowLeft": 123, "ArrowRight": 124, "ArrowDown": 125, "ArrowUp": 126,
+    ]
+    static let specials: [String: Int] = [
+        "Enter": 0x0d, "Tab": 0x09, "Space": 0x20, "Backspace": 0x7f, "Escape": 0x1b,
+        "Delete": NSDeleteFunctionKey, "Home": NSHomeFunctionKey, "End": NSEndFunctionKey,
+        "PageUp": NSPageUpFunctionKey, "PageDown": NSPageDownFunctionKey,
+        "ArrowLeft": NSLeftArrowFunctionKey, "ArrowRight": NSRightArrowFunctionKey,
+        "ArrowDown": NSDownArrowFunctionKey, "ArrowUp": NSUpArrowFunctionKey,
+    ]
+
+    func key(_ c: [String: Any]) {
+        let name = c["key"] as? String ?? ""
+        let chars = (c["text"] as? String)
+            ?? Host.specials[name].flatMap { UnicodeScalar($0).map { String(Character($0)) } }
+            ?? name
+        for type in [NSEvent.EventType.keyDown, .keyUp] {
+            if let e = NSEvent.keyEvent(
+                with: type, location: .zero, modifierFlags: flags(c["mods"] as? Int ?? 0),
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, characters: chars,
+                charactersIgnoringModifiers: chars, isARepeat: false,
+                keyCode: Host.codes[name] ?? 0)
+            {
+                window.sendEvent(e)
+            }
+        }
+        burst()
+        render()
+    }
+
+    func text(_ c: [String: Any]) {
+        if let t = c["text"] as? String, let r = window.firstResponder as? NSTextInputClient {
+            r.insertText(t, replacementRange: NSRange(location: NSNotFound, length: 0))
+        }
+        burst()
+        render()
+    }
+
+    func handle(_ c: [String: Any]) {
+        switch c["cmd"] as? String {
+        case "load":
+            load(c["lib"] as? String ?? "", c["index"] as? Int ?? 0, c["dark"] as? Bool ?? true)
+        case "show": show(c["index"] as? Int ?? 0)
+        case "dark": setDark(c["on"] as? Bool ?? true); render()
+        case "mouse": mouse(c)
+        case "scroll": scroll(c)
+        case "key": key(c)
+        case "text": text(c)
+        default: break
+        }
+    }
+}
+
+@main
+struct Main {
+    static func main() {
+        MainActor.assumeIsolated {
+            let app = NSApplication.shared
+            // No Dock icon, no menu bar, never active.
+            app.setActivationPolicy(.prohibited)
+            let host = Host()
+            // Commands come on a thread of their own, run on the main one.
+            Thread.detachNewThread {
+                while let line = readLine() {
+                    guard let data = line.data(using: .utf8),
+                          let c = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+                    else { continue }
+                    DispatchQueue.main.async { MainActor.assumeIsolated { host.handle(c) } }
+                }
+                // OxIDE went away.
+                exit(0)
+            }
+            app.run()
+        }
+    }
+}

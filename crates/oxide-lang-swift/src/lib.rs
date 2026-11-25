@@ -15,9 +15,11 @@
 //! SwiftPM and Xcode projects (sync, tool window, previews) are the Swift
 //! profile's (`oxide-profile-swift`).
 
+pub mod previews;
 pub mod run;
 pub mod runnables;
 pub mod toolchains;
+pub mod xcode;
 
 use std::path::{Path, PathBuf};
 
@@ -113,10 +115,17 @@ impl Language for Swift {
                 find: std::sync::Arc::new(runnables::find),
             }],
             // Its run configuration template (D-332): Swift Package.
-            config_types: vec![run::config_type(Some(
-                oxide_render::Icon::from_svg(include_bytes!("../icons/swiftFile.svg"))
-                    .expect("our own SVG"),
-            ))],
+            config_types: vec![
+                run::config_type(Some(
+                    oxide_render::Icon::from_svg(include_bytes!("../icons/swiftFile.svg"))
+                        .expect("our own SVG"),
+                )),
+                // Xcode workspaces and projects (ADR 0016, D-338).
+                run::xcode_config_type(Some(
+                    oxide_render::Icon::from_svg(include_bytes!("../icons/xcodeproj.svg"))
+                        .expect("our own SVG"),
+                )),
+            ],
             ..Default::default()
         }
     }
@@ -143,7 +152,18 @@ pub fn tool_for(name: &str, root: &Path) -> String {
     program_for(name, root).unwrap_or_else(|| name.to_string())
 }
 
-fn toolchain_choices() -> Vec<(String, String)> {
+/// The `.swift` file icon (for views that list files themselves: the
+/// Xcode view, D-337).
+pub fn file_icon() -> oxide_render::Icon {
+    static ICON: std::sync::OnceLock<oxide_render::Icon> = std::sync::OnceLock::new();
+    ICON.get_or_init(|| {
+        oxide_render::Icon::from_svg(include_bytes!("../icons/swiftFile.svg"))
+            .expect("bundled icon is valid SVG")
+    })
+    .clone()
+}
+
+fn toolchain_choices(_: Option<&Path>) -> Vec<(String, String)> {
     toolchains::choices(&toolchains::scan(&toolchains::Places::system()))
 }
 

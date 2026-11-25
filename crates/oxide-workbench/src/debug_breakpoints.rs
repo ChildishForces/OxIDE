@@ -9,7 +9,7 @@ use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use oxide_render::{Color, Quad, Rect, ShapedLine};
+use oxide_render::{Quad, Rect, ShapedLine};
 use oxide_ui::kit::taffy::{
     AlignItems, Dimension, FlexDirection, JustifyContent, LengthPercentage, LengthPercentageAuto,
     Style,
@@ -150,6 +150,11 @@ impl List {
 }
 
 impl Widget for List {
+    /// Shaped in the old theme's colours (D-339).
+    fn theme_changed(&mut self) {
+        self.shaped.iter_mut().for_each(|s| *s = None);
+    }
+
     fn style(&self) -> Style {
         Style {
             size: oxide_ui::kit::taffy::Size {
@@ -176,7 +181,7 @@ impl Widget for List {
             let l = cx.text.shape_line(
                 "No breakpoints: click a line number to add one",
                 &[],
-                theme::TEXT_MUTED,
+                theme::TEXT_MUTED.get(),
                 &ui_style(12.0),
                 s,
             );
@@ -189,20 +194,25 @@ impl Widget for List {
                 let c = if focused {
                     theme::SELECTION
                 } else {
-                    Color::hex(0x393b40)
+                    oxide_ui::theme::FILL
                 };
                 cx.scene.quad(
-                    Quad::fill(Rect::new(b.x + 4.0, y + 1.0, b.w - 8.0, ROW - 2.0), c).rounded(4.0),
+                    Quad::fill(Rect::new(b.x + 4.0, y + 1.0, b.w - 8.0, ROW - 2.0), c.get())
+                        .rounded(4.0),
                 );
             }
             // The checkbox.
             let c = Rect::new(b.x + 10.0, y + (ROW - CHECK) / 2.0, CHECK, CHECK);
             if *on {
                 cx.scene
-                    .quad(Quad::fill(c, Color::hex(0x3574f0)).rounded(3.0));
-                let tick = cx
-                    .text
-                    .shape_line("✓", &[], Color::hex(0xffffff), &ui_style(11.0), s);
+                    .quad(Quad::fill(c, oxide_ui::theme::CHECKED.get()).rounded(3.0));
+                let tick = cx.text.shape_line(
+                    "✓",
+                    &[],
+                    oxide_ui::theme::TEXT_ON_ACCENT.get(),
+                    &ui_style(11.0),
+                    s,
+                );
                 cx.text.paint_line(
                     cx.scene,
                     &tick,
@@ -213,19 +223,19 @@ impl Widget for List {
                 );
             } else {
                 cx.scene.quad(
-                    Quad::fill(c, Color::hex(0x2b2d30))
+                    Quad::fill(c, oxide_ui::theme::CHECKBOX_LIST.get())
                         .rounded(3.0)
-                        .border(1.0, Color::hex(0x6f737a)),
+                        .border(1.0, oxide_ui::theme::CHECKBOX_LIST_BORDER.get()),
                 );
             }
             // The red dot, then the file and line, the folder muted.
             let dot = Rect::new(c.x + CHECK + 8.0, y + (ROW - 10.0) / 2.0, 10.0, 10.0);
             let dot_color = if *on {
-                Color::hex(0xdb5c5c)
+                oxide_ui::theme::BREAKPOINT
             } else {
-                Color::hex(0x6f737a)
+                oxide_ui::theme::CHECKBOX_LIST_BORDER
             };
-            cx.scene.quad(Quad::fill(dot, dot_color).rounded(5.0));
+            cx.scene.quad(Quad::fill(dot, dot_color.get()).rounded(5.0));
             let line = match &self.shaped[i] {
                 Some((sc, l)) if *sc == s => l.clone(),
                 _ => {
@@ -235,11 +245,11 @@ impl Widget for List {
                         &[(
                             text.len()..full.len(),
                             oxide_render::SpanStyle {
-                                color: theme::TEXT_MUTED,
+                                color: theme::TEXT_MUTED.get(),
                                 ..Default::default()
                             },
                         )],
-                        theme::UI_TEXT,
+                        theme::UI_TEXT.get(),
                         &ui_style(13.0),
                         s,
                     );
@@ -539,7 +549,7 @@ impl BreakpointsUi {
                     },
                     ..Default::default()
                 })
-                .background(Color::hex(0x393b40)),
+                .background(oxide_ui::theme::FILL),
             );
         };
         let title_row = tree.add_child(

@@ -232,7 +232,7 @@ fn main() {
         HostOptions {
             title: "OxIDE project tree".into(),
             size: (1280.0, 900.0),
-            background: theme::BG,
+            background: theme::BG.into(),
             snapshot,
             transparent_titlebar: false,
         },
@@ -317,7 +317,7 @@ impl Offscreen {
             view,
             None,
             px,
-            damage.is_none().then_some(theme::BG),
+            damage.is_none().then_some(theme::BG.get()),
             scissors.as_deref(),
         );
         self.gpu

@@ -652,22 +652,22 @@ fn file_item(id: u64, rel: &str, ranges: Vec<Range<usize>>) -> SearchItem {
 fn file_badge(name: &str) -> (char, Color) {
     let ext = name.rsplit_once('.').map_or("", |(_, e)| e);
     let c = ext.chars().next().map_or('·', |c| c.to_ascii_uppercase());
-    (c, theme::DIRECTORY)
+    (c, theme::DIRECTORY.get())
 }
 
 /// A badge for an LSP symbol kind.
 fn symbol_badge(kind: u32) -> (char, Color) {
     match kind {
-        5 | 23 => ('C', theme::TYPE),
-        10 => ('E', theme::TYPE),
-        11 => ('I', theme::TYPE),
-        26 => ('T', theme::TYPE),
-        6 | 9 => ('m', theme::FUNCTION),
-        12 => ('f', theme::FUNCTION),
-        14 | 22 => ('c', Color::hex(0x9876aa)),
-        7 | 8 | 13 => ('v', Color::hex(0x9876aa)),
-        2..=4 => ('M', theme::DIRECTORY),
-        _ => ('·', theme::TEXT_MUTED),
+        5 | 23 => ('C', theme::syntax_fg("type")),
+        10 => ('E', theme::syntax_fg("type")),
+        11 => ('I', theme::syntax_fg("type")),
+        26 => ('T', theme::syntax_fg("type")),
+        6 | 9 => ('m', theme::syntax_fg("function")),
+        12 => ('f', theme::syntax_fg("function")),
+        14 | 22 => ('c', theme::syntax_fg("constant")),
+        7 | 8 | 13 => ('v', theme::syntax_fg("constant")),
+        2..=4 => ('M', theme::DIRECTORY.get()),
+        _ => ('·', theme::TEXT_MUTED.get()),
     }
 }
 

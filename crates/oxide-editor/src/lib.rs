@@ -25,10 +25,10 @@ pub use inlay::Inlay;
 pub use oxide_render::SpanStyle;
 
 /// ⌘-hover link underline (Darcula's hyperlink blue).
-const LINK: Color = Color::hex(0x287bde);
+const LINK: theme::Token = theme::EDITOR_LINK;
 /// Snippet tab stops: the current one and the others.
-const SNIPPET_CURRENT: Color = Color::hex(0x6a9ec6);
-const SNIPPET_STOP: Color = Color::hex(0x5a5d63);
+const SNIPPET_CURRENT: theme::Token = theme::SNIPPET_CURRENT;
+const SNIPPET_STOP: theme::Token = theme::SNIPPET_STOP;
 use oxide_render::{Color, Quad, Rect, ShapedLine, TextStyle};
 use oxide_text::{Buffer, Motion, Selection};
 use oxide_ui::anim::Momentum;
@@ -36,16 +36,16 @@ use oxide_ui::kit::widgets::scrollbars::{self, Geometry, Scrollbars};
 use oxide_ui::kit::widgets::{DocRow, DocRowKind};
 use oxide_ui::kit::{AccessCx, Action, DrawCx, Event, EventCx, MeasureCx, Widget};
 use oxide_ui::text_input::Preedit;
-use oxide_ui::theme;
+use oxide_ui::theme::{self, Paint};
 use winit::event::Ime;
 
 pub const LINE_HEIGHT: f32 = 20.0;
 pub const FONT_SIZE: f32 = 13.0;
-const ERROR: Color = Color::hex(0xbc3f3c);
-const ERROR_STRIPE: Color = Color::hex(0x9e2927);
+const ERROR: theme::Token = theme::EDITOR_ERROR;
+const ERROR_STRIPE: theme::Token = theme::EDITOR_ERROR_STRIPE;
 /// A labelled fold's row (a diff's collapsed unchanged lines, D-297).
-const FOLD_ROW: Color = Color::hex(0x232427);
-const SCROLLBAR: Color = Color::rgba(1.0, 1.0, 1.0, 0.12);
+const FOLD_ROW: theme::Token = theme::FOLD_ROW;
+const SCROLLBAR: theme::Token = theme::EDITOR_SCROLLBAR;
 /// The scrollbar thumb stays this far from the track's top and bottom.
 const SCROLLBAR_PAD: f32 = 2.0;
 /// IntelliJ's default caret blink period.
@@ -64,8 +64,8 @@ const MINI_INSET: f32 = 6.0;
 /// Minimap lines whose styles changed, pulled again per frame (D-205).
 const MINI_RESTYLE_ROWS: usize = 48;
 const MINI_RESTYLE_EVERY: Duration = Duration::from_millis(8);
-const MINI_SLIDER: Color = Color::rgba(1.0, 1.0, 1.0, 0.06);
-const MINI_SLIDER_HOVER: Color = Color::rgba(1.0, 1.0, 1.0, 0.1);
+const MINI_SLIDER: theme::Token = theme::MINIMAP_SLIDER;
+const MINI_SLIDER_HOVER: theme::Token = theme::MINIMAP_SLIDER_HOVER;
 
 /// A line's blocks in the minimap: (first column, columns, colour).
 type MiniRuns = std::rc::Rc<Vec<(u16, u16, Color)>>;
@@ -118,15 +118,15 @@ pub enum BreakpointKind {
 
 /// IntelliJ's breakpoint red, log points' orange, the execution line's
 /// blue.
-const BREAKPOINT: Color = Color::hex(0xdb5c5c);
-const LOGPOINT: Color = Color::hex(0xe0a04a);
-const EXECUTION_LINE: Color = Color::hex(0x2d4766);
-const DEBUG_VALUE: Color = Color::hex(0x8c96a5);
+const BREAKPOINT: theme::Token = theme::BREAKPOINT;
+const LOGPOINT: theme::Token = theme::LOGPOINT;
+const EXECUTION_LINE: theme::Token = theme::EXECUTION_LINE;
+const DEBUG_VALUE: theme::Token = theme::DEBUG_VALUE;
 
 /// Change marker colours (IntelliJ's New UI dark gutter).
-const CHANGE_ADDED: Color = Color::hex(0x549159);
-const CHANGE_MODIFIED: Color = Color::hex(0x375fad);
-const CHANGE_DELETED: Color = Color::hex(0x868a91);
+const CHANGE_ADDED: theme::Token = theme::CHANGE_ADDED;
+const CHANGE_MODIFIED: theme::Token = theme::CHANGE_MODIFIED;
+const CHANGE_DELETED: theme::Token = theme::CHANGE_DELETED;
 /// The change bar's width, at the gutter's right edge.
 const CHANGE_W: f32 = 3.0;
 
@@ -194,11 +194,11 @@ const NUMBER_RIGHT: f32 = 22.0;
 /// Rendered doc comments (D-215, D-216), as RustRover's: text in the
 /// muted green of doc comments, a guide bar at their left, code blocks on
 /// a darker background.
-const DOC_TEXT: Color = Color::hex(0x6f9a7c);
-const DOC_GUIDE: Color = Color::hex(0x3f5f8f);
-const DOC_CODE_BG: Color = Color::hex(0x2b2d30);
+const DOC_TEXT: theme::Token = theme::DOC_TEXT;
+const DOC_GUIDE: theme::Token = theme::DOC_GUIDE;
+const DOC_CODE_BG: theme::Token = theme::DOC_CODE;
 /// The popup's prose colour, which rendered rows take as doc text.
-const POPUP_PROSE: Color = Color::hex(0xbcbec4);
+const POPUP_PROSE: theme::Token = theme::POPUP_PROSE;
 
 /// Renders of doc comments' Markdown by (its hash, columns).
 type DocRenders = HashMap<(u64, usize), std::rc::Rc<Vec<DocRow>>>;
@@ -219,7 +219,7 @@ const FOLD_W: f32 = 14.0;
 /// where numbers end (D-242, superseding D-168's column).
 const BREAKPOINT_DOT: f32 = 12.0;
 /// The number on the caret's line, lighter than the others (D-242).
-const LINE_NUMBER_CURRENT: Color = Color::hex(0xa1a3ab);
+const LINE_NUMBER_CURRENT: theme::Token = theme::LINE_NUMBER_CURRENT;
 /// Line numbers are this much smaller than the text (D-242).
 const NUMBER_SMALLER: f32 = 2.0;
 /// How long the fold markers take to fade (D-242).
@@ -266,7 +266,7 @@ struct ViewState {
 }
 
 /// A background over a range (lines or chars) of a document.
-pub type Background = (Range<usize>, Color);
+pub type Background = (Range<usize>, Paint);
 
 pub struct EditorView {
     pub buffer: Buffer,
@@ -308,8 +308,8 @@ pub struct EditorView {
     change_clicks: Vec<usize>,
     /// Backgrounds for a diff (D-153): whole lines (an empty range is a
     /// line between rows), and character ranges within them.
-    line_bgs: Vec<(Range<usize>, Color)>,
-    char_bgs: Vec<(Range<usize>, Color)>,
+    line_bgs: Vec<(Range<usize>, Paint)>,
+    char_bgs: Vec<(Range<usize>, Paint)>,
     /// Line numbers and the gutter (off for a plain text box, e.g. a
     /// commit message; D-154), and the hint shown while it's empty.
     gutter: bool,
@@ -338,7 +338,7 @@ pub struct EditorView {
     fold_labels: HashMap<usize, String>,
     /// Marks on the scrollbar's track over these lines (a diff's changes,
     /// D-297), under the error stripe's.
-    stripe_marks: Vec<(Range<usize>, Color)>,
+    stripe_marks: Vec<(Range<usize>, Paint)>,
     /// What the gutter shows for each line instead of its number (a
     /// unified diff's "old new" numbers, D-297).
     line_labels: Option<std::rc::Rc<Vec<String>>>,
@@ -722,7 +722,7 @@ impl EditorView {
 
     /// Marks on the scrollbar's track over lines (D-297). The track's
     /// rect to repaint if they changed.
-    pub fn set_stripe_marks(&mut self, marks: Vec<(Range<usize>, Color)>) -> Option<Rect> {
+    pub fn set_stripe_marks(&mut self, marks: Vec<(Range<usize>, Paint)>) -> Option<Rect> {
         if marks == self.stripe_marks {
             return None;
         }
@@ -1574,8 +1574,8 @@ impl EditorView {
     /// changed). Repaint the editor after.
     pub fn set_backgrounds(
         &mut self,
-        lines: Vec<(Range<usize>, Color)>,
-        chars: Vec<(Range<usize>, Color)>,
+        lines: Vec<(Range<usize>, Paint)>,
+        chars: Vec<(Range<usize>, Paint)>,
     ) -> bool {
         if lines == self.line_bgs && chars == self.char_bgs {
             return false;
@@ -2694,7 +2694,7 @@ impl EditorView {
                     .iter()
                     .rev()
                     .find(|(r, _)| r.contains(&byte))
-                    .map_or(theme::TEXT, |(_, st)| st.color);
+                    .map_or(theme::TEXT.get(), |(_, st)| st.color);
                 match runs.last_mut() {
                     Some((start, n, last)) if *last == color && *start + *n == col => *n += 1,
                     _ => runs.push((col, 1, color)),
@@ -2721,7 +2721,7 @@ impl EditorView {
                     .min(60.0 * self.char_w);
                 cx.scene.quad(Quad::fill(
                     Rect::new(x, ((y + self.line_h / 2.0) * s).round() / s, w, 1.0),
-                    theme::BORDER,
+                    theme::BORDER.get(),
                 ));
             }
             DocRowKind::Text | DocRowKind::Code => {
@@ -2730,19 +2730,19 @@ impl EditorView {
                     .iter()
                     .map(|(range, st)| {
                         let mut st = *st;
-                        if st.color == POPUP_PROSE {
-                            st.color = DOC_TEXT;
+                        if st.color == POPUP_PROSE.get() {
+                            st.color = DOC_TEXT.get();
                         }
                         (range.clone(), st)
                     })
                     .collect();
-                let shaped = cx
-                    .text
-                    .shape_line_styled(&r.text, &spans, DOC_TEXT, &self.style, s);
+                let shaped =
+                    cx.text
+                        .shape_line_styled(&r.text, &spans, DOC_TEXT.get(), &self.style, s);
                 if r.kind == DocRowKind::Code {
                     cx.scene.quad(Quad::fill(
                         Rect::new(x - 4.0, y, shaped.width / s + 8.0, self.line_h),
-                        DOC_CODE_BG,
+                        DOC_CODE_BG.get(),
                     ));
                 }
                 cx.text.paint_line(cx.scene, &shaped, (x, y));
@@ -2759,11 +2759,13 @@ impl EditorView {
 
     fn draw_minimap(&mut self, cx: &mut DrawCx) {
         let m = self.minimap_rect();
-        cx.scene.quad(Quad::fill(m, theme::BG));
+        cx.scene.quad(Quad::fill(m, theme::BG.get()));
         // A hairline on its left, the colour that separates the editor
         // from its tabs (D-149).
-        cx.scene
-            .quad(Quad::fill(Rect::new(m.x, m.y, 1.0, m.h), theme::SHELL));
+        cx.scene.quad(Quad::fill(
+            Rect::new(m.x, m.y, 1.0, m.h),
+            theme::SHELL.get(),
+        ));
         let scroll = self.mini_scroll();
         // By rows, as the text shows (folded lines left out, D-212).
         let first = (scroll / MINI_LINE) as usize;
@@ -2860,8 +2862,10 @@ impl EditorView {
         } else {
             MINI_SLIDER
         };
-        cx.scene
-            .quad(Quad::fill(Rect::new(m.x, top, m.w, h).intersect(&m), color));
+        cx.scene.quad(Quad::fill(
+            Rect::new(m.x, top, m.w, h).intersect(&m),
+            color.get(),
+        ));
     }
 
     fn track_rect(&self) -> Rect {
@@ -3870,20 +3874,20 @@ impl EditorView {
                 cx.scene.quad(
                     Quad::fill(
                         Rect::new(c.x, y + self.line_h - 4.0, c.w, 6.0),
-                        Color::rgba(0.0, 0.0, 0.0, 0.35),
+                        theme::EDITOR_SHADOW.get(),
                     )
                     .blur(4.0),
                 );
             }
-            cx.scene.quad(Quad::fill(row, theme::BG));
+            cx.scene.quad(Quad::fill(row, theme::BG.get()));
             cx.scene.quad(Quad::fill(
                 Rect::new(c.x, y, gutter, self.line_h),
-                theme::GUTTER,
+                theme::GUTTER.get(),
             ));
             if self.gutter {
                 cx.scene.quad(Quad::fill(
                     Rect::new(c.x + gutter - 1.0, y, 1.0, self.line_h),
-                    theme::SHELL,
+                    theme::SHELL.get(),
                 ));
             }
             if i == last {
@@ -3891,14 +3895,14 @@ impl EditorView {
                 // tabs.
                 cx.scene.quad(Quad::fill(
                     Rect::new(c.x, y + self.line_h - 1.0, c.w, 1.0),
-                    theme::SHELL,
+                    theme::SHELL.get(),
                 ));
             }
             let style = self.number_style();
             let number_text = self.number_text(line);
             let num = self.numbers.entry((line, false)).or_insert_with(|| {
                 cx.text
-                    .shape_line(&number_text, &[], theme::LINE_NUMBER, &style, s)
+                    .shape_line(&number_text, &[], theme::LINE_NUMBER.get(), &style, s)
             });
             let nx = b.x + gutter - fold_w - NUMBER_RIGHT - num.width / s;
             let ny = ((y + (self.line_h - num.height / s) / 2.0) * s).round() / s;
@@ -4027,9 +4031,13 @@ impl EditorView {
             if let Some(s) = self.lines.get(&key) {
                 return s.clone();
             }
-            let shaped =
-                cx.text
-                    .shape_line_styled(&d.text, &spans, theme::TEXT, &self.style, cx.scale);
+            let shaped = cx.text.shape_line_styled(
+                &d.text,
+                &spans,
+                theme::TEXT.get(),
+                &self.style,
+                cx.scale,
+            );
             self.lines.insert(key, shaped.clone());
             return shaped;
         }
@@ -4047,12 +4055,12 @@ impl EditorView {
         let shaped = match spans {
             Some(spans) => {
                 cx.text
-                    .shape_line_styled(&text, &spans, theme::TEXT, &self.style, cx.scale)
+                    .shape_line_styled(&text, &spans, theme::TEXT.get(), &self.style, cx.scale)
             }
             None => {
                 let spans = (self.highlight)(&text);
                 cx.text
-                    .shape_line(&text, &spans, theme::TEXT, &self.style, cx.scale)
+                    .shape_line(&text, &spans, theme::TEXT.get(), &self.style, cx.scale)
             }
         };
         self.lines.insert(key, shaped.clone());
@@ -4064,13 +4072,23 @@ impl EditorView {
             self.lines.clear();
             self.numbers.clear();
             self.cache_scale = scale;
-            let m = text.shape_line("0000000000", &[], theme::TEXT, &self.style, scale);
+            let m = text.shape_line("0000000000", &[], theme::TEXT.get(), &self.style, scale);
             self.char_w = m.width / scale / 10.0;
         }
     }
 }
 
 impl Widget for EditorView {
+    /// Shaped lines and numbers are in the old theme's colours (D-339).
+    /// The owner restyles syntax (`set_styles`) for the new one.
+    fn theme_changed(&mut self) {
+        self.lines.clear();
+        self.numbers.clear();
+        self.line_spans.clear();
+        // Restyled at the next `restyle_if_changed`.
+        self.restyled_for = None;
+    }
+
     fn style(&self) -> taffy::Style {
         taffy::Style {
             flex_grow: 1.0,
@@ -4135,17 +4153,17 @@ impl Widget for EditorView {
         let text_x = self.text_x();
         let focused = cx.is_focused() && cx.is_window_focused();
 
-        cx.scene.quad(Quad::fill(bounds, theme::BG));
+        cx.scene.quad(Quad::fill(bounds, theme::BG.get()));
         cx.scene.quad(Quad::fill(
             Rect::new(bounds.x, bounds.y, gutter, bounds.h),
-            theme::GUTTER,
+            theme::GUTTER.get(),
         ));
         // A hairline between the gutter and the code (D-163), its last
         // column: it doesn't move with the text.
         if self.gutter {
             cx.scene.quad(Quad::fill(
                 Rect::new(bounds.x + gutter - 1.0, bounds.y, 1.0, bounds.h),
-                theme::SHELL,
+                theme::SHELL.get(),
             ));
         }
 
@@ -4246,12 +4264,12 @@ impl Widget for EditorView {
             {
                 let content = self.content_rect();
                 let band = Rect::new(content.x, y, content.w, self.line_h);
-                cx.scene.quad(Quad::fill(band, FOLD_ROW));
+                cx.scene.quad(Quad::fill(band, FOLD_ROW.get()));
                 let style = self.number_style();
                 let shaped = cx.text.shape_line(
                     &format!("\u{22ef}  {label}"),
                     &[],
-                    theme::LINE_NUMBER,
+                    theme::LINE_NUMBER.get(),
                     &style,
                     s,
                 );
@@ -4266,7 +4284,7 @@ impl Widget for EditorView {
                 cx.scene.push_clip(text_clip);
                 cx.scene.quad(Quad::fill(
                     Rect::new((bar * s).round() / s, y, 2.0, self.line_h),
-                    DOC_GUIDE,
+                    DOC_GUIDE.get(),
                 ));
                 cx.scene.pop_clip();
                 if let Some(r) = d.rows.get(sub) {
@@ -4308,7 +4326,7 @@ impl Widget for EditorView {
                         bounds.w - gutter - self.right_w(),
                         self.line_h,
                     ),
-                    EXECUTION_LINE,
+                    EXECUTION_LINE.get(),
                 ));
             } else if caret_rows.contains(&line) && !self.submit_on_enter {
                 // Through the gutter too (D-242), but not its hairline. Not
@@ -4323,7 +4341,7 @@ impl Widget for EditorView {
                     ),
                 ];
                 for r in parts {
-                    cx.scene.quad(Quad::fill(r, theme::CURRENT_LINE));
+                    cx.scene.quad(Quad::fill(r, theme::CURRENT_LINE.get()));
                 }
             }
 
@@ -4333,12 +4351,14 @@ impl Widget for EditorView {
                 let gw = (gutter - 1.0).max(0.0);
                 for (r, color) in &self.line_bgs {
                     if r.contains(&line) {
-                        cx.scene
-                            .quad(Quad::fill(Rect::new(bounds.x, y, gw, self.line_h), *color));
+                        cx.scene.quad(Quad::fill(
+                            Rect::new(bounds.x, y, gw, self.line_h),
+                            color.get(),
+                        ));
                     } else if r.is_empty() && (r.start == line || r.start == line + 1) {
                         let ly = if r.start == line { y } else { y + self.line_h } - 1.0;
                         cx.scene
-                            .quad(Quad::fill(Rect::new(bounds.x, ly, gw, 2.0), *color));
+                            .quad(Quad::fill(Rect::new(bounds.x, ly, gw, 2.0), color.get()));
                     }
                 }
             }
@@ -4346,7 +4366,7 @@ impl Widget for EditorView {
             if let Some(Some(label)) = self.annotations.as_ref().and_then(|a| a.get(line)) {
                 let a = cx
                     .text
-                    .shape_line(label, &[], theme::TEXT_MUTED, &self.style, s);
+                    .shape_line(label, &[], theme::TEXT_MUTED.get(), &self.style, s);
                 cx.scene.push_clip(Rect::new(
                     bounds.x,
                     y,
@@ -4373,17 +4393,17 @@ impl Widget for EditorView {
                 let d = BREAKPOINT_DOT;
                 let r = Rect::new(numbers_end - d, y + (self.line_h - d) / 2.0, d, d);
                 let q = match kind {
-                    BreakpointKind::Line => Quad::fill(r, BREAKPOINT).rounded(d / 2.0),
-                    BreakpointKind::Conditional => Quad::fill(r, BREAKPOINT)
+                    BreakpointKind::Line => Quad::fill(r, BREAKPOINT.get()).rounded(d / 2.0),
+                    BreakpointKind::Conditional => Quad::fill(r, BREAKPOINT.get())
                         .rounded(d / 2.0)
-                        .border(2.0, Color::hex(0xf0a0a0)),
-                    BreakpointKind::Log => Quad::fill(r, LOGPOINT).rounded(3.0),
-                    BreakpointKind::Disabled => Quad::fill(r, theme::GUTTER)
+                        .border(2.0, theme::BREAKPOINT_BORDER.get()),
+                    BreakpointKind::Log => Quad::fill(r, LOGPOINT.get()).rounded(3.0),
+                    BreakpointKind::Disabled => Quad::fill(r, theme::GUTTER.get())
                         .rounded(d / 2.0)
-                        .border(1.5, BREAKPOINT),
-                    BreakpointKind::Unverified => Quad::fill(r, Color::hex(0x6b3b3b))
+                        .border(1.5, BREAKPOINT.get()),
+                    BreakpointKind::Unverified => Quad::fill(r, theme::BREAKPOINT_UNVERIFIED.get())
                         .rounded(d / 2.0)
-                        .border(1.5, BREAKPOINT),
+                        .border(1.5, BREAKPOINT.get()),
                 };
                 cx.scene.quad(q);
             }
@@ -4412,9 +4432,10 @@ impl Widget for EditorView {
                     &faded
                 } else {
                     let number_text = self.number_text(line);
-                    self.numbers
-                        .entry((line, current))
-                        .or_insert_with(|| cx.text.shape_line(&number_text, &[], color, &style, s))
+                    self.numbers.entry((line, current)).or_insert_with(|| {
+                        cx.text
+                            .shape_line(&number_text, &[], color.get(), &style, s)
+                    })
                 };
                 let nx = numbers_end - num.width / s;
                 let ny = ((y + (self.line_h - num.height / s) / 2.0) * s).round() / s;
@@ -4440,13 +4461,14 @@ impl Widget for EditorView {
                     _ => CHANGE_MODIFIED,
                 };
                 cx.scene
-                    .quad(Quad::fill(Rect::new(r.x, y, r.w, self.line_h), color));
+                    .quad(Quad::fill(Rect::new(r.x, y, r.w, self.line_h), color.get()));
             }
             for c in self.changes.iter().filter(|c| {
                 c.lines.is_empty() && (c.lines.start == line || c.lines.start == line + 1)
             }) {
                 let r = self.change_rect(c);
-                cx.scene.quad(Quad::fill(r, CHANGE_DELETED).rounded(1.0));
+                cx.scene
+                    .quad(Quad::fill(r, CHANGE_DELETED.get()).rounded(1.0));
             }
             // A fold marker: a collapsed fold's always, a block's while the
             // mouse is over the gutter (D-212).
@@ -4542,13 +4564,13 @@ impl Widget for EditorView {
                 if r.contains(&line) {
                     cx.scene.quad(Quad::fill(
                         Rect::new(text_clip.x, y, text_clip.w, self.line_h),
-                        *color,
+                        color.get(),
                     ));
                 } else if r.is_empty() && (r.start == line || r.start == line + 1) {
                     let ly = if r.start == line { y } else { y + self.line_h } - 1.0;
                     cx.scene.quad(Quad::fill(
                         Rect::new(text_clip.x, ly, text_clip.w, 2.0),
-                        *color,
+                        color.get(),
                     ));
                 }
             }
@@ -4563,7 +4585,7 @@ impl Widget for EditorView {
                 let x1 = shaped_plain.x_for_byte(ep(self.buffer.line_col_to_byte(line, c1))) / s;
                 cx.scene.quad(Quad::fill(
                     Rect::new(text_x + x0, y, (x1 - x0).max(1.0), self.line_h),
-                    *color,
+                    color.get(),
                 ));
             }
 
@@ -4584,7 +4606,7 @@ impl Widget for EditorView {
                     cx.scene.quad(
                         Quad::fill(
                             Rect::new(text_x + x0, y + 1.0, (x1 - x0).max(2.0), self.line_h - 2.0),
-                            theme::SEARCH_MATCH,
+                            theme::SEARCH_MATCH.get(),
                         )
                         .rounded(2.0),
                     );
@@ -4610,7 +4632,7 @@ impl Widget for EditorView {
                     cx.scene,
                     r,
                     selection_corners((x0, x1), above, below),
-                    color,
+                    color.get(),
                     s,
                 );
                 // Inward corners filleted too (D-246): a ring whose inner
@@ -4625,7 +4647,7 @@ impl Widget for EditorView {
                     cx.scene.quad(
                         Quad::fill(ring, Color::TRANSPARENT)
                             .rounded(2.0 * radius)
-                            .border(radius, color)
+                            .border(radius, color.get())
                             .clip(square),
                     );
                 }
@@ -4640,7 +4662,7 @@ impl Widget for EditorView {
                     text.insert_str(at, &p.text);
                     let spans = (self.highlight)(&text);
                     cx.text
-                        .shape_line(&text, &spans, theme::TEXT, &self.style, s)
+                        .shape_line(&text, &spans, theme::TEXT.get(), &self.style, s)
                 }
                 None => shaped_plain,
             };
@@ -4651,7 +4673,7 @@ impl Widget for EditorView {
                 cx.scene.quad(
                     Quad::fill(
                         Rect::new(x0 - 2.0, y + 2.0, x1 - x0 + 4.0, self.line_h - 4.0),
-                        inlay::HINT_BG,
+                        inlay::HINT_BG.get(),
                     )
                     .rounded(3.0),
                 );
@@ -4702,12 +4724,12 @@ impl Widget for EditorView {
                 );
                 let chip = cx
                     .text
-                    .shape_line(&label, &[], inlay::HINT_TEXT, &self.style, s);
+                    .shape_line(&label, &[], inlay::HINT_TEXT.get(), &self.style, s);
                 let w = chip.width / s + 6.0;
                 cx.scene.quad(
                     Quad::fill(
                         Rect::new(x0 - 1.0, y + 2.0, w, self.line_h - 4.0),
-                        inlay::HINT_BG,
+                        inlay::HINT_BG.get(),
                     )
                     .rounded(3.0),
                 );
@@ -4716,14 +4738,14 @@ impl Widget for EditorView {
             // Debug values at the end of the line (D-167).
             if let Some((_, v)) = self.debug_values.iter().find(|(l, _)| *l == line) {
                 let style = SpanStyle {
-                    color: DEBUG_VALUE,
+                    color: DEBUG_VALUE.get(),
                     italic: true,
                     ..Default::default()
                 };
                 let shaped_v = cx.text.shape_line_styled(
                     v,
                     &[(0..v.len(), style)],
-                    DEBUG_VALUE,
+                    DEBUG_VALUE.get(),
                     &self.style,
                     s,
                 );
@@ -4741,7 +4763,7 @@ impl Widget for EditorView {
             {
                 let hint = cx
                     .text
-                    .shape_line(p, &[], theme::TEXT_MUTED, &self.style, s);
+                    .shape_line(p, &[], theme::TEXT_MUTED.get(), &self.style, s);
                 cx.text.paint_line(cx.scene, &hint, (text_x, y));
             }
 
@@ -4773,7 +4795,7 @@ impl Widget for EditorView {
                             Color::rgba(0.0, 0.0, 0.0, 0.0),
                         )
                         .rounded(2.0)
-                        .border(1.0, color),
+                        .border(1.0, color.get()),
                     );
                 }
             }
@@ -4787,7 +4809,7 @@ impl Widget for EditorView {
                 let y = ((y + shaped.baseline / s + 2.0) * s).round() / s;
                 cx.scene.quad(Quad::fill(
                     Rect::new(x0, y, x1 - x0, (1.0 / s).max(1.0)),
-                    LINK,
+                    LINK.get(),
                 ));
             }
 
@@ -4818,7 +4840,7 @@ impl Widget for EditorView {
                         let x1 = text_x + shaped.x_for_byte(byte + len) / s;
                         cx.scene.quad(Quad::fill(
                             Rect::new(x0, y + self.line_h - 3.0, x1 - x0, 1.0),
-                            theme::TEXT,
+                            theme::TEXT.get(),
                         ));
                         byte + p.cursor.map_or(len, |(_, e)| e)
                     }
@@ -4836,11 +4858,13 @@ impl Widget for EditorView {
                 // Blink while focused: each phase change repaints only the
                 // caret rectangle.
                 if focused && !self.caret_blink {
-                    cx.scene.quad(Quad::fill(self.caret_rect, theme::CARET));
+                    cx.scene
+                        .quad(Quad::fill(self.caret_rect, theme::CARET.get()));
                 } else if focused {
                     let phase = self.blink_epoch.elapsed().as_millis() / BLINK.as_millis();
                     if phase.is_multiple_of(2) {
-                        cx.scene.quad(Quad::fill(self.caret_rect, theme::CARET));
+                        cx.scene
+                            .quad(Quad::fill(self.caret_rect, theme::CARET.get()));
                     }
                     let r = self.caret_rect;
                     cx.set_needs_display_in_at(
@@ -4874,7 +4898,7 @@ impl Widget for EditorView {
             cx.scene.push_clip(text_clip);
             for r in &extra_carets {
                 if on {
-                    cx.scene.quad(Quad::fill(*r, theme::CARET));
+                    cx.scene.quad(Quad::fill(*r, theme::CARET.get()));
                 }
                 if self.caret_blink {
                     cx.set_needs_display_in_at(
@@ -4903,7 +4927,7 @@ impl Widget for EditorView {
         if self.minimap {
             self.draw_minimap(cx);
         }
-        cx.scene.quad(Quad::fill(track, theme::BG));
+        cx.scene.quad(Quad::fill(track, theme::BG.get()));
         // Marks over lines (a diff's changes, D-297), under the errors'.
         for (lines, color) in &self.stripe_marks {
             let a = self.stripe_mark(lines.start);
@@ -4911,14 +4935,14 @@ impl Widget for EditorView {
             let h = (b.y + b.h - a.y).max(3.0);
             cx.scene.quad(Quad::fill(
                 Rect::new(track.x + 2.0, a.y + 1.0, 9.0, h - 1.0),
-                *color,
+                color.get(),
             ));
         }
         for d in &self.diagnostics {
             let m = self.stripe_mark(d.line);
             cx.scene.quad(Quad::fill(
                 Rect::new(track.x + 3.0, m.y + 1.0, 7.0, 3.0),
-                ERROR_STRIPE,
+                ERROR_STRIPE.get(),
             ));
         }
         // A log's view (no scrolling past its end) shows no thumb while
@@ -4926,7 +4950,11 @@ impl Widget for EditorView {
         if scrollbars::shown() && (self.scroll_past_end || self.max_scroll_y() > 0.0) {
             let (thumb_y, thumb_h) = self.thumb(track);
             cx.scene.quad(
-                Quad::fill(Rect::new(track.x + 3.0, thumb_y, 7.0, thumb_h), SCROLLBAR).rounded(3.5),
+                Quad::fill(
+                    Rect::new(track.x + 3.0, thumb_y, 7.0, thumb_h),
+                    SCROLLBAR.get(),
+                )
+                .rounded(3.5),
             );
         }
 
@@ -4944,7 +4972,7 @@ impl Widget for EditorView {
             let message = &self.diagnostics[i].message;
             let line = cx
                 .text
-                .shape_line(message, &[], theme::TEXT, &self.style, s);
+                .shape_line(message, &[], theme::TEXT.get(), &self.style, s);
             let rect = Rect::new(
                 r.x,
                 r.y + self.line_h + 4.0,
@@ -4952,14 +4980,14 @@ impl Widget for EditorView {
                 self.line_h + 12.0,
             );
             cx.scene.quad(
-                Quad::fill(rect, Color::rgba(0.0, 0.0, 0.0, 0.4))
+                Quad::fill(rect, theme::EDITOR_POPUP_SHADOW.get())
                     .rounded(6.0)
                     .blur(10.0),
             );
             cx.scene.quad(
-                Quad::fill(rect, theme::POPUP)
+                Quad::fill(rect, theme::POPUP.get())
                     .rounded(6.0)
-                    .border(1.0, theme::BORDER),
+                    .border(1.0, theme::BORDER.get()),
             );
             cx.text
                 .paint_line(cx.scene, &line, (rect.x + 10.0, rect.y + 6.0));
@@ -5581,7 +5609,7 @@ fn wavy(cx: &mut DrawCx, x0: f32, x1: f32, y: f32) {
             - 1.0;
         cx.scene.quad(Quad::fill(
             Rect::new(x, y + dy * 1.5, step + 0.5, 1.2),
-            ERROR,
+            ERROR.get(),
         ));
         x += step;
     }
@@ -6151,11 +6179,11 @@ mod tests {
         assert_eq!(e.number_text(0), "12 130");
         assert!(e.gutter_width() > narrow, "room for the labels");
         assert!(
-            e.set_stripe_marks(vec![(1..3, Color::hex(0x447152))])
+            e.set_stripe_marks(vec![(1..3, Paint::Fixed(Color::hex(0x447152)))])
                 .is_some()
         );
         assert!(
-            e.set_stripe_marks(vec![(1..3, Color::hex(0x447152))])
+            e.set_stripe_marks(vec![(1..3, Paint::Fixed(Color::hex(0x447152)))])
                 .is_none(),
             "unchanged"
         );

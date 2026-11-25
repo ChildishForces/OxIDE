@@ -41,6 +41,9 @@ use std::sync::Arc;
 pub use inject::{Injection, Languages, MAX_DEPTH};
 pub use ropey::Rope;
 pub use service::{DocId, DocSyntax, Parsed, SyntaxService};
+/// The runtime, for a language's own walks over its trees (D-334: Swift's
+/// `#Preview`s); languages depend on it through here (D-072).
+pub use tree_sitter;
 
 use oxide_text::TextChange;
 use streaming_iterator::StreamingIterator;
@@ -906,6 +909,11 @@ pub fn statement_swap(
 }
 
 impl SyntaxDoc {
+    /// The parse tree, once there is one.
+    pub fn tree(&self) -> Option<&Tree> {
+        self.tree.as_ref()
+    }
+
     /// See [`symbols_at`].
     pub fn symbols_at(&self, rope: &Rope, at: usize) -> Vec<Symbol> {
         match &self.tree {

@@ -105,7 +105,7 @@ pub struct HostOptions {
     pub title: String,
     /// Logical px.
     pub size: (f64, f64),
-    pub background: Color,
+    pub background: crate::theme::Paint,
     /// Render one frame offscreen to this PNG and exit, without showing the
     /// window.
     pub snapshot: Option<PathBuf>,
@@ -791,7 +791,7 @@ impl<V: View> Host<V> {
             &gfx.scene,
             &mut gfx.text,
             size,
-            self.options.background,
+            self.options.background.get(),
         );
         // Secondary windows: each to its own image, and over the main one
         // where it sits (ADR 0013).
@@ -968,7 +968,7 @@ impl<V: View> Host<V> {
                     back,
                     gfx.backbuffer.as_ref().map(|(t, _)| t),
                     size,
-                    damage.is_none().then_some(self.options.background),
+                    damage.is_none().then_some(self.options.background.get()),
                     scissors.as_deref(),
                 );
                 encode_ms = stats.encode_ms;
@@ -1043,7 +1043,7 @@ impl<V: View> Host<V> {
                 &mut gfx.text,
                 &view,
                 size,
-                self.options.background,
+                self.options.background.get(),
             );
             encode_ms = stats.encode_ms;
             if stats.needs_redraw {
