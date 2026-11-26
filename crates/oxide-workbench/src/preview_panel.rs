@@ -103,7 +103,9 @@ impl PreviewPanel {
         if let Some((_, holder, _)) = self.shown.take() {
             tree.remove(holder);
         }
-        let holder = tree.add_child(self.root, Panel::new(fill_column()));
+        let mut style = fill_column();
+        style.position = oxide_ui::kit::taffy::Position::Relative;
+        let holder = tree.add_child(self.root, Panel::new(style));
         let mut pane = live_pane(tree, holder, contribution);
         pane.selected = index;
         tree.set_hidden(self.empty, true);
@@ -145,6 +147,10 @@ pub(crate) struct LivePane {
     device: Option<String>,
     pub(crate) asked_device: Rc<std::cell::Cell<Option<usize>>>,
     status: WidgetId,
+    /// What's being built (D-355): a spinner and the step, under the
+    /// toolbar, over the canvas's margin (so the preview doesn't move).
+    progress: WidgetId,
+    progress_label: WidgetId,
     markers: Vec<PreviewMarker>,
     /// The text version the markers are for.
     markers_for: Option<u64>,
@@ -210,6 +216,22 @@ impl LivePane {
                 v.set_surface(None);
                 v.set_layer(None);
             }
+        }
+    }
+
+    /// The build's step shown with the spinner, or the row hidden.
+    fn set_progress(&self, tree: &mut WidgetTree, step: Option<&str>) {
+        if tree.is_hidden(self.progress) != step.is_none() {
+            tree.set_hidden(self.progress, step.is_none());
+            tree.set_needs_layout();
+        }
+        if let Some(text) = step
+            && let Some(l) = tree.get_mut_quiet::<Label>(self.progress_label)
+            && l.text() != text
+            && let Some(l) = tree.get_mut::<Label>(self.progress_label)
+        {
+            l.set_text(text);
+            tree.set_needs_layout();
         }
     }
 
@@ -371,18 +393,21 @@ impl LivePane {
                     if let Some(v) = tree.get_mut::<SurfaceView>(self.canvas) {
                         v.set_dimmed(true);
                     }
-                    self.set_status(tree, &what, theme::TEXT_MUTED);
+                    self.set_status(tree, "", theme::TEXT_MUTED);
+                    self.set_progress(tree, Some(&what));
                 }
                 PreviewEvent::Ready => {
                     if let Some(v) = tree.get_mut::<SurfaceView>(self.canvas) {
                         v.set_dimmed(false);
                     }
                     self.set_status(tree, "", theme::TEXT_MUTED);
+                    self.set_progress(tree, None);
                 }
                 PreviewEvent::Failed(why) => {
                     if let Some(v) = tree.get_mut::<SurfaceView>(self.canvas) {
                         v.set_dimmed(true);
                     }
+                    self.set_progress(tree, None);
                     let first = why.lines().next().unwrap_or("").to_string();
                     self.set_status(tree, &first, oxide_ui::theme::ERROR_TEXT);
                 }
@@ -398,7 +423,7 @@ fn live_pane(
     contribution: LivePreviewContribution,
 ) -> LivePane {
     use oxide_ui::kit::taffy::{AlignItems, LengthPercentage, Rect};
-    use oxide_ui::kit::widgets::{Button, Label, PopUpButton};
+    use oxide_ui::kit::widgets::{Label, PopUpButton};
     let bar = tree.add_child(
         pane,
         Panel::new(Style {
@@ -449,11 +474,14 @@ fn live_pane(
     );
     let asked_refresh: Rc<std::cell::Cell<bool>> = Rc::default();
     let a = asked_refresh.clone();
+    // Refresh: an icon button, its name the tooltip (D-355).
     tree.add_child(
         bar,
-        Button::new("Refresh")
-            .icon(oxide_ui::icons::refresh().clone())
-            .on_click(move |_| a.set(true)),
+        oxide_ui::kit::widgets::IconBar::new(vec![(
+            oxide_ui::icons::refresh().clone(),
+            "Refresh".into(),
+        )])
+        .on_click(move |_, _| a.set(true)),
     );
     // Shrinks and is cut with "…" at the panel's edge.
     let status = tree.add_child(
@@ -471,6 +499,48 @@ fn live_pane(
                 ..Default::default()
             }),
     );
+    // What's being built (D-355): over the canvas's top margin, under
+    // the toolbar, while it builds.
+    let progress = tree.add_child(
+        pane,
+        Panel::new(Style {
+            position: oxide_ui::kit::taffy::Position::Absolute,
+            inset: Rect {
+                left: LengthPercentageAuto::length(14.0),
+                right: LengthPercentageAuto::length(14.0),
+                top: LengthPercentageAuto::length(40.0),
+                bottom: LengthPercentageAuto::auto(),
+            },
+            flex_direction: FlexDirection::Row,
+            align_items: AlignItems::CENTER,
+            gap: oxide_ui::kit::taffy::Size {
+                width: LengthPercentage::length(6.0),
+                height: LengthPercentage::length(0.0),
+            },
+            size: oxide_ui::kit::taffy::Size {
+                width: Dimension::auto(),
+                height: Dimension::length(22.0),
+            },
+            ..Default::default()
+        }),
+    );
+    tree.add_child(progress, oxide_ui::kit::widgets::Spinner::new());
+    let progress_label = tree.add_child(
+        progress,
+        Label::new("")
+            .color(theme::TEXT_MUTED)
+            .elide()
+            .with_style(Style {
+                flex_shrink: 1.0,
+                flex_grow: 1.0,
+                min_size: oxide_ui::kit::taffy::Size {
+                    width: LengthPercentageAuto::length(0.0),
+                    height: LengthPercentageAuto::auto(),
+                },
+                ..Default::default()
+            }),
+    );
+    tree.set_hidden(progress, true);
     let inputs: Rc<RefCell<Vec<SurfaceInput>>> = Rc::default();
     let i = inputs.clone();
     let canvas = tree.add_child(
@@ -488,6 +558,8 @@ fn live_pane(
         device: None,
         asked_device,
         status,
+        progress,
+        progress_label,
         markers: Vec::new(),
         markers_for: None,
         selected: 0,

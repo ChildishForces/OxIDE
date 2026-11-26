@@ -715,7 +715,7 @@ impl TabBar {
 
 /// IntelliJ's spinner: dots in a ring, the brightest one stepping round,
 /// redrawing only its own rect each step while shown.
-fn draw_spinner(cx: &mut DrawCx, r: Rect, epoch: std::time::Instant) {
+pub(crate) fn draw_spinner(cx: &mut DrawCx, r: Rect, epoch: std::time::Instant) {
     let elapsed = epoch.elapsed();
     let phase = (elapsed.as_millis() / STEP.as_millis()) as usize % DOTS;
     let (cx0, cy0) = (r.x + r.w / 2.0, r.y + r.h / 2.0);

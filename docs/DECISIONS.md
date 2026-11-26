@@ -4154,6 +4154,16 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Text:** the inputs meant are soft-wrapped editors (the agent prompt: one long paragraph is one line over several rows), where ⌘←/⌘→ (and Home/End) went to the whole line's start or end, so the text's. Now on a wrapped line they go to the row's start or end (the end before the next row's start, as vertical moves keep it); a line's first row keeps smart Home. As macOS text views and IntelliJ's soft wraps do. Single-line fields were right already.
 - **Verified:** a snapshot mid-drag (the tab at the pointer, the slot after the other tab); a test of ⌘←/⌘→ on a wrapped row; the slot's in-place opening isn't visible in a still.
 
+### D-355 · Preview panel: refresh icon, resize curve outside the window, build progress
+- **What (Chris):** "replace the Refresh button with a refresh icon button"; "the curve to resize the macOS window… can we have it fall just outside of the window instead, so it's clear that it's not part of what's being built?"; "when it's loading we just get Building, but Xcode shows us the things it's building… a line below the panel titlebar… and a spinner".
+- **Refresh:** an `IconBar` with the refresh icon, "Refresh" its tooltip.
+- **The curve:** concentric with the window's 16 pt corner, 6 pt outside it, in a 40 pt view on the stage (not the window, whose bounds would stop clicks), taking clicks only near the curve outside the window (`hitTest`), so the preview's own corner stays the preview's.
+- **Progress:**
+  - `Spinner` is a kit widget now (the working tab's, D-131);
+  - the pane has a row under the toolbar, over the canvas's 24 px top margin (absolute, so nothing moves when it shows), with the spinner and the step, while the session says it's working; hidden when ready or failed (failures stay in the toolbar's status);
+  - the session reads its tools' output as it comes (`run_streaming`) and turns lines into steps (`step_of`): `swift build`'s `[2 / 6] Greeter`, `xcodebuild`'s tasks (`SwiftCompile` → "Compiling ContentView.swift · Notes", `SwiftEmitModule`, `CompileC`, `Ld` → "Linking …", `CodeSign`, `ProcessInfoPlistFile`, `Resolve Package Graph`…; `-quiet` dropped to get them), its own ("Compiling the preview", "Linking the preview") and the simulator bridge's (`{"event":"progress"}`: starting the simulator, installing, launching); repeats are skipped, and only the newest build's reach the pane.
+- **Verified:** a test of the line parsing; a snapshot mid-build (spinner, "Compiling the preview", the refresh icon); the curve outside the window and a drag from it (harness).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

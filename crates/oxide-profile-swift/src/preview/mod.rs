@@ -218,6 +218,18 @@ impl SwiftPreview {
             .name("swift-preview-build".into())
             .spawn(move || {
                 let t = Instant::now();
+                // Its steps to the pane (D-355), while it's the newest.
+                let s = shared.clone();
+                PROGRESS.with(|p| {
+                    *p.borrow_mut() = Some((
+                        Box::new(move |step| {
+                            if s.generation.load(Ordering::Relaxed) == generation {
+                                s.event(PreviewEvent::Working(step));
+                            }
+                        }),
+                        String::new(),
+                    ))
+                });
                 match build(&root, &file, &text, &device, generation, &cancel) {
                     Ok((lib, host)) if !cancel.load(Ordering::Relaxed) => {
                         *shared.built.lock().unwrap() =
@@ -328,10 +340,85 @@ impl PreviewSession for SwiftPreview {
     }
 }
 
+/// A build thread's progress sink and the last step it was told.
+type ProgressSink = Option<(Box<dyn Fn(String)>, String)>;
+
+thread_local! {
+    /// Where a build thread's steps go (D-355): the pane's progress line.
+    static PROGRESS: std::cell::RefCell<ProgressSink> = const { std::cell::RefCell::new(None) };
+}
+
+/// Report `step` (once, if it's new) to this thread's progress sink.
+fn progress(step: &str) {
+    PROGRESS.with(|p| {
+        if let Some((sink, last)) = p.borrow_mut().as_mut()
+            && last != step
+        {
+            *last = step.to_string();
+            sink(step.to_string());
+        }
+    });
+}
+
+/// What a build tool's output line says it's doing, briefly (D-355):
+/// `swift build`'s `[2 / 6] Greeter`, `xcodebuild`'s tasks (`SwiftCompile`,
+/// `Ld`, `CodeSign`…). `None` for lines that aren't steps.
+fn step_of(line: &str) -> Option<String> {
+    let line = line.trim();
+    let target = line
+        .split("(in target '")
+        .nth(1)
+        .and_then(|t| t.split('\'').next())
+        .map(|t| format!(" · {t}"))
+        .unwrap_or_default();
+    let file = |p: &str| p.rsplit('/').next().unwrap_or(p).to_string();
+    if let Some(rest) = line.strip_prefix('[') {
+        // `[2 / 6] Greeter` (or `[2/6] Compiling Greeter File.swift`).
+        let (count, what) = rest.split_once(']')?;
+        let count: String = count.chars().filter(|c| !c.is_whitespace()).collect();
+        let what = what.trim();
+        return Some(if what.is_empty() {
+            format!("Building ({count})")
+        } else {
+            format!("Building {what} ({count})")
+        });
+    }
+    let word = line.split_whitespace().next()?;
+    let words: Vec<&str> = line.split_whitespace().collect();
+    match word {
+        "Building" if line.starts_with("Building for") => Some("Building".into()),
+        "Fetching" | "Cloning" | "Resolving" | "Computing" => Some(line.to_string()),
+        "Resolve" if line.starts_with("Resolve Package Graph") => Some("Resolving packages".into()),
+        "CreateBuildDescription" | "ComputeTargetDependencyGraph" => {
+            Some("Planning the build".into())
+        }
+        "SwiftCompile" => {
+            // `SwiftCompile normal arm64 /path/File.swift (in target …)`.
+            let f = words.iter().find(|w| w.ends_with(".swift"))?;
+            Some(format!("Compiling {}{target}", file(f)))
+        }
+        "SwiftEmitModule" => Some(format!("Emitting the module{target}")),
+        "CompileC" => {
+            let f = words
+                .iter()
+                .find(|w| [".c", ".m", ".mm", ".cpp"].iter().any(|x| w.ends_with(x)))?;
+            Some(format!("Compiling {}{target}", file(f)))
+        }
+        "CompileAssetCatalog" | "CompileAssetCatalogVariant" => {
+            Some(format!("Compiling assets{target}"))
+        }
+        "CompileStoryboard" | "CompileXIB" => Some(format!("Compiling interfaces{target}")),
+        "Ld" => Some(format!("Linking {}{target}", file(words.get(1)?))),
+        "CodeSign" => Some(format!("Signing {}{target}", file(words.get(1)?))),
+        "ProcessInfoPlistFile" => Some(format!("Writing Info.plist{target}")),
+        _ => None,
+    }
+}
+
 /// Run `cmd`, killed if `cancel` is set; its output, or its first error
 /// line (else the end of what it said) as the failure.
 fn run(cmd: &mut Command, cancel: &AtomicBool, what: &str) -> Result<std::process::Output, String> {
-    let out = crate::run_cancellable(cmd, cancel).map_err(|e| format!("Can't run {what}: {e}"))?;
+    let out = run_streaming(cmd, cancel).map_err(|e| format!("Can't run {what}: {e}"))?;
     if out.status.success() {
         return Ok(out);
     }
@@ -360,6 +447,78 @@ fn run(cmd: &mut Command, cancel: &AtomicBool, what: &str) -> Result<std::proces
         .unwrap_or("failed")
         .trim();
     Err(short_error(first))
+}
+
+/// `cmd`, cancellable, its output read line by line as it comes: each
+/// line's step (`step_of`) goes to the thread's progress sink.
+fn run_streaming(cmd: &mut Command, cancel: &AtomicBool) -> std::io::Result<std::process::Output> {
+    use std::sync::mpsc;
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let (tx, rx) = mpsc::channel::<(bool, String)>();
+    let reader =
+        |pipe: Option<Box<dyn Read + Send>>, err: bool, tx: mpsc::Sender<(bool, String)>| {
+            std::thread::spawn(move || {
+                if let Some(p) = pipe {
+                    let mut r = BufReader::new(p);
+                    let mut line = Vec::new();
+                    while matches!(r.read_until(b'\n', &mut line), Ok(n) if n > 0) {
+                        let _ = tx.send((err, String::from_utf8_lossy(&line).into_owned()));
+                        line.clear();
+                    }
+                }
+            })
+        };
+    let a = reader(
+        child
+            .stdout
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+        false,
+        tx.clone(),
+    );
+    let b = reader(
+        child
+            .stderr
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+        true,
+        tx,
+    );
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let mut take = |(err, line): (bool, String)| {
+        if let Some(step) = step_of(&line) {
+            progress(&step);
+        }
+        if err { &mut stderr } else { &mut stdout }.extend_from_slice(line.as_bytes());
+    };
+    let status = loop {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            break child.wait()?;
+        }
+        match rx.recv_timeout(std::time::Duration::from_millis(10)) {
+            Ok(l) => take(l),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if let Some(status) = child.try_wait()? {
+                    break status;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break child.wait()?,
+        }
+    };
+    let _ = (a.join(), b.join());
+    for l in rx.try_iter() {
+        take(l);
+    }
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
 }
 
 /// A compiler's `path:line:col: error: message` as `Line 38: message`
@@ -511,6 +670,7 @@ fn build(
     .arg("-o")
     .arg(&lib)
     .current_dir(&pkg);
+    progress("Compiling the preview");
     run(&mut cmd, cancel, "swiftc")?;
     Ok((lib, program))
 }
@@ -585,7 +745,7 @@ fn build_xcode(
             .args(["-destination", &destination])
             .arg("-derivedDataPath")
             .arg(&dd)
-            .args(["-quiet", "build"])
+            .arg("build")
             .current_dir(&dir),
         cancel,
         "xcodebuild",
@@ -675,7 +835,11 @@ fn build_xcode(
     }
     // The build server's prepare builds into the same DerivedData (D-341):
     // an input it rewrote while this read it is read again.
-    for cmd in [&mut compile, &mut link] {
+    for (cmd, step) in [
+        (&mut compile, "Compiling the preview"),
+        (&mut link, "Linking the preview"),
+    ] {
+        progress(step);
         let mut tries = 0;
         loop {
             match run(cmd, cancel, "swiftc") {
@@ -1243,6 +1407,12 @@ fn read_frames(
                     }
                 });
             }
+            // A stage of starting (the simulator's bridge, D-355).
+            Some("progress") if current(shared) => {
+                if let Some(m) = v["message"].as_str() {
+                    shared.event(PreviewEvent::Working(m.to_string()));
+                }
+            }
             // Its window dragged to a size, or back to the view's own.
             Some("window") if current(shared) => {
                 *shared.window.lock().unwrap() = v["w"].as_f64().zip(v["h"].as_f64());
@@ -1273,6 +1443,38 @@ fn read_frames(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Build tools' lines as the pane's steps (D-355).
+    #[test]
+    fn build_lines_are_steps() {
+        let cases = [
+            ("Building for debugging...", Some("Building")),
+            ("[2 / 6] Greeter", Some("Building Greeter (2/6)")),
+            ("[1 / 1]", Some("Building (1/1)")),
+            (
+                "SwiftCompile normal arm64 /p/Notes/ContentView.swift (in target 'Notes' from project 'Notes')",
+                Some("Compiling ContentView.swift · Notes"),
+            ),
+            (
+                "SwiftEmitModule normal arm64 Emitting\\ module\\ for\\ Notes (in target 'Notes' from project 'Notes')",
+                Some("Emitting the module · Notes"),
+            ),
+            (
+                "Ld /dd/Build/Products/Debug/Notes.app/Contents/MacOS/Notes normal (in target 'Notes' from project 'Notes')",
+                Some("Linking Notes · Notes"),
+            ),
+            ("Resolve Package Graph", Some("Resolving packages")),
+            (
+                "SwiftCompile normal arm64 (in target 'Notes' from project 'Notes')",
+                None,
+            ),
+            ("note: Building targets in dependency order", None),
+            ("Build complete! (0.78 secs)", None),
+        ];
+        for (line, want) in cases {
+            assert_eq!(step_of(line).as_deref(), want, "{line}");
+        }
+    }
 
     #[test]
     fn mac_arguments_move_to_the_simulator() {

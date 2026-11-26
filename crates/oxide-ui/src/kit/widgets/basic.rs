@@ -716,6 +716,50 @@ impl Widget for Button {
     crate::impl_as_any!();
 }
 
+/// IntelliJ's spinner on its own (D-355): 12 px, stepping while it's
+/// shown (a timed redraw of just itself), nothing while hidden.
+pub struct Spinner {
+    epoch: std::time::Instant,
+}
+
+impl Default for Spinner {
+    fn default() -> Self {
+        Self {
+            epoch: std::time::Instant::now(),
+        }
+    }
+}
+
+impl Spinner {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl Widget for Spinner {
+    fn style(&self) -> Style {
+        Style {
+            size: taffy::Size {
+                width: Dimension::length(12.0),
+                height: Dimension::length(12.0),
+            },
+            flex_shrink: 0.0,
+            ..Default::default()
+        }
+    }
+
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let r = cx.bounds();
+        super::tabs::draw_spinner(cx, r, self.epoch);
+    }
+
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::ProgressIndicator);
+    }
+
+    crate::impl_as_any!();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

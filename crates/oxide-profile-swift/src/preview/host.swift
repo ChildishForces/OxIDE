@@ -97,7 +97,18 @@ final class Stage: NSView {
         chrome.translatesAutoresizingMaskIntoConstraints = false
         addSubview(chrome)
         chrome.setUp(content: content, title: title)
-        chrome.grip.stage = self
+        // The resize corner, just outside the window's (D-355): it's the
+        // canvas's, not part of what's built.
+        let grip = chrome.grip
+        grip.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(grip)
+        grip.stage = self
+        NSLayoutConstraint.activate([
+            grip.trailingAnchor.constraint(equalTo: chrome.trailingAnchor, constant: ResizeGrip.out),
+            grip.bottomAnchor.constraint(equalTo: chrome.bottomAnchor, constant: ResizeGrip.out),
+            grip.widthAnchor.constraint(equalToConstant: ResizeGrip.side),
+            grip.heightAnchor.constraint(equalToConstant: ResizeGrip.side),
+        ])
         let m = Stage.margin
         width = chrome.widthAnchor.constraint(equalToConstant: 480)
         height = chrome.heightAnchor.constraint(equalToConstant: 360)
@@ -152,13 +163,12 @@ final class WindowChrome: NSView {
         body.layer?.cornerCurve = .continuous
         body.layer?.masksToBounds = true
         body.layer?.borderWidth = 1
-        for v in [body, titleBar, content, grip] as [NSView] {
+        for v in [body, titleBar, content] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
         }
         addSubview(body)
         body.addSubview(content)
         body.addSubview(titleBar)
-        body.addSubview(grip)
         // The traffic lights: AppKit's own buttons, doing nothing here.
         var x: CGFloat = 9
         for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
@@ -198,10 +208,6 @@ final class WindowChrome: NSView {
             content.trailingAnchor.constraint(equalTo: body.trailingAnchor),
             content.topAnchor.constraint(equalTo: titleBar.bottomAnchor),
             content.bottomAnchor.constraint(equalTo: body.bottomAnchor),
-            grip.trailingAnchor.constraint(equalTo: body.trailingAnchor),
-            grip.bottomAnchor.constraint(equalTo: body.bottomAnchor),
-            grip.widthAnchor.constraint(equalToConstant: 22),
-            grip.heightAnchor.constraint(equalToConstant: 22),
         ])
     }
 
@@ -228,9 +234,14 @@ final class WindowChrome: NSView {
 }
 
 /// The window's resize corner (D-353): a curve along its bottom right,
-/// dragged to size the window (the view lays out in it), double-clicked
-/// to give it back the view's own size.
+/// just outside it (D-355), dragged to size the window (the view lays
+/// out in it), double-clicked to give it back the view's own size.
 final class ResizeGrip: NSView {
+    /// How far it reaches past the window's corner, and its side.
+    static let out: CGFloat = 12
+    static let side: CGFloat = 40
+    /// The curve's distance outside the window's edge.
+    static let gap: CGFloat = 6
     weak var stage: Stage?
     var start: (point: NSPoint, size: CGSize)?
 
@@ -239,12 +250,28 @@ final class ResizeGrip: NSView {
     // one, which a view must accept (SwiftUI's do).
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
+    /// The window corner's centre, in this view (flipped).
+    var corner: NSPoint {
+        NSPoint(x: bounds.maxX - ResizeGrip.out - 16, y: bounds.maxY - ResizeGrip.out - 16)
+    }
+
+    /// Only near the curve, outside the window: a click inside the
+    /// window's corner is the preview's.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let p = superview.map({ convert(point, from: $0) }) else { return nil }
+        let c = corner
+        let d = hypot(p.x - c.x, p.y - c.y)
+        let outside = d > 16 && (p.x > c.x || p.y > c.y)
+        return outside && d < 16 + ResizeGrip.gap + 10 && p.x > c.x - 4 && p.y > c.y - 4 ? self : nil
+    }
+
     override func draw(_ dirtyRect: NSRect) {
-        // Concentric with the window's corner, inset from it.
-        let r: CGFloat = 16, inset: CGFloat = 4
-        let c = NSPoint(x: bounds.maxX - r, y: bounds.maxY - r)
+        // Concentric with the window's corner (16 pt), `gap` outside it.
+        let r: CGFloat = 16
+        let c = corner
         let arc = NSBezierPath()
-        arc.appendArc(withCenter: c, radius: r - inset, startAngle: 0, endAngle: 90, clockwise: false)
+        arc.appendArc(
+            withCenter: c, radius: r + ResizeGrip.gap, startAngle: 0, endAngle: 90, clockwise: false)
         arc.lineWidth = 3
         arc.lineCapStyle = .round
         NSColor.tertiaryLabelColor.setStroke()

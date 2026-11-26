@@ -285,15 +285,21 @@ _ = withUnsafeMutablePointer(to: &addr) {
 }
 let port = UInt16(bigEndian: addr.sin_port)
 
+/// A stage of starting (D-355), for the pane's progress line.
+func stage(_ message: String) { emit(["event": "progress", "message": message]) }
+
 // Booted headless (already booted is fine), the app installed and started.
+stage("Starting the simulator")
 let boot = simctl(["boot", udid])
 if boot.0 != 0 && !boot.1.contains("current state: Booted") {
     fail("Can't start the simulator: " + (boot.1.split(separator: "\n").last.map(String.init) ?? ""))
 }
+stage("Installing the preview app")
 let install = simctl(["install", udid, appPath])
 if install.0 != 0 {
     fail("Can't install the preview app: " + (install.1.split(separator: "\n").last.map(String.init) ?? ""))
 }
+stage("Launching the preview app")
 let started = simctl(
     ["launch", "--terminate-running-process", udid, bundleID],
     env: ["SIMCTL_CHILD_OXIDE_PORT": String(port)])
