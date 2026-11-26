@@ -4742,6 +4742,29 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - a wide diagram scaled down to the column makes its text small (no zoom or sideways scroll yet);
   - code fences in the Markdown *editor* colour only some languages (TypeScript, not Rust): not asked for, noted.
 
+### D-385 · Markdown spaced by what's on either side; the kitchen sink's Markdown story with coloured code and diagrams
+- **Why (Chris):** "add examples of mermaid and specific language code blocks to the markdown example in the kitchen sink. Also please modify the markdown to have more natural padding between the elements. Right now everything is very tightly fit together."
+- **Spacing:** the doc renderer put 7 px between every block. Now `block_gap` spaces them by kind:
+  - in documents and chat (`document`, `embedded`):
+    - 14 px between paragraphs, code blocks, tables and diagrams;
+    - 24 px above an H1 or H2, 18 above smaller headings, 8 below any heading;
+    - 4 px between list items;
+  - hover popups stay tighter: 7, 10/9, 4 and 3.
+  - Code blocks' padding is 10 px (was 6) everywhere.
+- **The kitchen sink's Markdown story:**
+  - two renderings of the same text: a document (as the Markdown preview draws it) and a chat message;
+  - the text: headings, a list, a table, Rust, TypeScript and JSON blocks coloured by their grammars, a long Rust block that folds, a Mermaid flowchart and sequence diagram, and a broken diagram's message;
+  - the story is built again on a theme switch, since diagrams carry the theme's colours.
+- **How the kitchen sink gets colours:**
+  - `oxide-ui` takes the workbench and four languages (Rust, TypeScript, JSON, Mermaid) as **dev-dependencies**, for the example only; examples aren't platform code, and the library names no language;
+  - `oxide_workbench::language::code_styler(grammars)` (new) gives a host without a workbench the previews' code colours.
+- **Snapshots scroll:** `OXIDE_SNAPSHOT_INPUT` takes `scroll:x,y,dy`, a trackpad's precise scroll, to check long views (in CLAUDE.md).
+- **Verified:**
+  - snapshots of the story in dark and light: its top, and scrolled to the diagrams;
+  - doc renderer tests;
+  - kit-spike (46 steps) and ui-spike (19 steps) `--verify-partial`: 0 differing pixels;
+  - fmt, clippy, all tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

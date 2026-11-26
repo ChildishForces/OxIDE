@@ -116,7 +116,7 @@ const STORIES: &[Story] = &[
     },
     Story {
         name: "Markdown",
-        about: "Documentation and chat text: headings, lists, inline code, tables, and code blocks (long ones fold).",
+        about: "Documents and chat: lists, tables, coloured code (long blocks fold) and Mermaid diagrams.",
         build: markdown,
     },
     Story {
@@ -637,25 +637,52 @@ fn panels(tree: &mut WidgetTree, doc: WidgetId, _: &Requests) {
 
 const MARKDOWN: &str = r#"# A heading
 
-Some prose with `inline code`, **bold**, *italic* and a [link](https://example.com).
+Some prose with `inline code`, **bold**, *italic* and a [link](https://example.com). A second sentence, so the paragraph wraps in a narrow column and shows its line height.
+
+## A list
 
 - A list item
 - Another, with more words so that it wraps onto a second line in a narrow column
+- A third
+
+### A table
 
 | Column | Kind | Notes |
 |---|---|---|
 | `id` | number | the key |
 | `name` | text | shown |
 
-```
-fn short() -> u32 {
-    42
+## Code, coloured by its language
+
+```rust
+/// A point in the plane.
+#[derive(Debug, Clone, Copy)]
+pub struct Point {
+    x: f32,
+    y: f32,
 }
+
+impl Point {
+    pub fn length(self) -> f32 {
+        (self.x * self.x + self.y * self.y).sqrt()
+    }
+}
+```
+
+```ts
+export async function load(url: string): Promise<string[]> {
+  const res = await fetch(url);
+  return (await res.json()) as string[];
+}
+```
+
+```json
+{ "name": "oxide", "version": "0.1.0", "private": true }
 ```
 
 A long code block folds; hover it for the copy button:
 
-```
+```rust
 fn long() {
     let a = 1;
     let b = 2;
@@ -673,22 +700,79 @@ fn long() {
     let n = 14;
 }
 ```
+
+## Diagrams
+
+```mermaid
+flowchart LR
+  A[Open a file] --> B{Has a grammar?}
+  B -- yes --> C[Colour it]
+  B -- no --> D[Plain text]
+```
+
+```mermaid
+sequenceDiagram
+  participant Editor
+  participant Server
+  Editor->>Server: didChange
+  Server-->>Editor: diagnostics
+  Note over Editor,Server: incremental
+```
+
+A diagram with a mistake shows why:
+
+```mermaid
+flowchart LR
+  A --> [[[
+```
 "#;
 
+/// Code colours and diagrams as OxIDE's previews draw them (D-385).
+fn doc_looks() -> (
+    oxide_ui::kit::widgets::CodeStyler,
+    oxide_ui::kit::widgets::DiagramRenderer,
+) {
+    use oxide_workbench::language::{self, Language};
+    let langs: Vec<Box<dyn Language>> = vec![
+        Box::new(oxide_lang_rust::Rust),
+        Box::new(oxide_lang_typescript::TypeScript),
+        Box::new(oxide_lang_json::Json),
+        Box::new(oxide_lang_mermaid::Mermaid),
+    ];
+    let c = language::contributions(&langs);
+    (
+        language::code_styler(c.grammars),
+        language::diagram_renderer(&c.diagrams),
+    )
+}
+
 fn markdown(tree: &mut WidgetTree, doc: WidgetId, _: &Requests) {
+    let (styler, diagrams) = doc_looks();
+    let column = |tree: &mut WidgetTree, b: WidgetId, w: f32| {
+        tree.add_child(
+            b,
+            Panel::new(Style {
+                flex_direction: FlexDirection::Column,
+                size: Size {
+                    width: Dimension::length(w),
+                    height: Dimension::auto(),
+                },
+                ..Default::default()
+            }),
+        )
+    };
+    let b = section(tree, doc, "A document (a Markdown preview)");
+    let holder = column(tree, b, 640.0);
+    let mut page = DocPopup::embedded("", None).document();
+    page.set_diagrams(Some(diagrams.clone()));
+    page.set_markdown(MARKDOWN, Some(&styler));
+    tree.add_child(holder, page);
     let b = section(tree, doc, "Embedded (a chat message)");
-    let holder = tree.add_child(
-        b,
-        Panel::new(Style {
-            flex_direction: FlexDirection::Column,
-            size: Size {
-                width: Dimension::length(560.0),
-                height: Dimension::auto(),
-            },
-            ..Default::default()
-        }),
-    );
-    tree.add_child(holder, DocPopup::embedded(MARKDOWN, None));
+    let holder = column(tree, b, 560.0);
+    let mut chat = DocPopup::embedded("", None);
+    chat.set_diagrams(Some(diagrams));
+    chat.set_markdown(MARKDOWN, Some(&styler));
+    tree.add_child(holder, chat);
 }
 
 fn menu_entries() -> Vec<MenuEntry> {
@@ -869,6 +953,11 @@ impl WindowDelegate for Sink {
                         theme::set_current(t.clone());
                         tree.theme_changed();
                         tree.invalidate_all();
+                        // Diagrams carry the theme's colours: the story
+                        // again.
+                        if let Some(s) = self.shown.take() {
+                            self.show(tree, s);
+                        }
                     }
                 }
             }

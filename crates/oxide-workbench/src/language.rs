@@ -136,6 +136,12 @@ impl DiagramColors {
     }
 }
 
+/// Code blocks coloured by these grammars' languages, as previews colour
+/// them (for a host without a workbench: the UI kitchen sink, D-384).
+pub fn code_styler(grammars: Vec<GrammarContribution>) -> oxide_ui::kit::widgets::CodeStyler {
+    crate::syntax::Syntax::new(grammars).code_styler()
+}
+
 /// Every diagram language's code blocks drawn as pictures in the
 /// theme's colours at the time (D-384).
 pub fn diagram_renderer(

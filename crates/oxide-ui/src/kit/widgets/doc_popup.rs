@@ -21,10 +21,12 @@ use crate::theme;
 pub const MAX_WIDTH: f32 = 560.0;
 pub const MAX_HEIGHT: f32 = 340.0;
 const PAD: f32 = 10.0;
+/// Space between blocks in a popup; documents and chat get more
+/// (`block_gap`, D-385).
 const GAP: f32 = 7.0;
 const SHADOW: f32 = 16.0;
 const RADIUS: f32 = 8.0;
-const CODE_PAD: f32 = 6.0;
+const CODE_PAD: f32 = 10.0;
 const CODE_RADIUS: f32 = 4.0;
 const LINK: crate::theme::Token = theme::LINK;
 const BG: crate::theme::Token = theme::POPUP;
@@ -139,6 +141,34 @@ fn fade(c: Color) -> Color {
         bg.b + (c.b - bg.b) * t,
         c.a,
     )
+}
+
+/// The space before `cur` after `prev` (D-385): about a line between
+/// paragraphs, more above a heading than below it, list items close
+/// together. `roomy`: a document or chat; popups stay tighter.
+fn block_gap(prev: &Block, cur: &Block, roomy: bool) -> f32 {
+    let heading = |b: &Block| match b {
+        Block::Text { heading, .. } => *heading,
+        _ => 0,
+    };
+    let list_item =
+        |b: &Block| matches!(b, Block::Text { indent, heading: 0, .. } if *indent > 0.0);
+    let (h_prev, h_cur) = (heading(prev), heading(cur));
+    let pick = |roomy_v: f32, tight_v: f32| if roomy { roomy_v } else { tight_v };
+    if h_cur > 0 {
+        return if h_cur <= 2 {
+            pick(24.0, 10.0)
+        } else {
+            pick(18.0, 9.0)
+        };
+    }
+    if h_prev > 0 {
+        return pick(8.0, 4.0);
+    }
+    if list_item(prev) && list_item(cur) {
+        return pick(4.0, 3.0);
+    }
+    pick(14.0, GAP)
 }
 
 /// Parse Markdown into blocks.
@@ -1187,7 +1217,7 @@ impl DocPopup {
         let (mut y, mut w) = (0.0f32, if self.fit { 0.0 } else { 120.0f32 });
         for (i, b) in self.blocks.iter().enumerate() {
             if i > 0 {
-                y += GAP;
+                y += block_gap(&self.blocks[i - 1], b, self.document || self.embedded);
             }
             match b {
                 Block::Text {

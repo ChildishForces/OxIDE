@@ -747,6 +747,42 @@ impl<V: View> Host<V> {
                                 }
                             }
                         }
+                        // `scroll:x,y,dy`: a trackpad's precise scroll of `dy`
+                        // logical px (positive: towards the end) with the
+                        // mouse at x,y.
+                        Some(("scroll", rest)) => {
+                            let v: Vec<f32> = rest
+                                .split(',')
+                                .filter_map(|v| v.trim().parse::<f32>().ok())
+                                .collect();
+                            if let [x, y, dy] = v[..] {
+                                cx.cursor = Some((x, y));
+                                let device_id = winit::event::DeviceId::dummy();
+                                self.view.event(
+                                    cx,
+                                    &WindowEvent::CursorMoved {
+                                        device_id,
+                                        position: winit::dpi::PhysicalPosition::new(
+                                            (x * cx.scale) as f64,
+                                            (y * cx.scale) as f64,
+                                        ),
+                                    },
+                                );
+                                self.view.event(
+                                    cx,
+                                    &WindowEvent::MouseWheel {
+                                        device_id,
+                                        delta: winit::event::MouseScrollDelta::PixelDelta(
+                                            winit::dpi::PhysicalPosition::new(
+                                                0.0,
+                                                -(dy * cx.scale) as f64,
+                                            ),
+                                        ),
+                                        phase: winit::event::TouchPhase::Moved,
+                                    },
+                                );
+                            }
+                        }
                         // `drop:x,y,path`: a file dragged in from another app
                         // dropped at logical px (D-285), as winit reports it.
                         Some(("drop", rest)) => {
