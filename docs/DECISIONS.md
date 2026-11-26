@@ -4861,6 +4861,14 @@ Chris asked for Bash, and highlighting for `.wit` files.
   - `LICENSE-intellij.txt` beside IntelliJ's icons holds JetBrains' "Open-Source Build Terms", not the Apache License 2.0 that the icons' sources and our READMEs name. The copy in `oxide-lang-csv/icons` (D-387) now has the Apache text.
   - The copies in `oxide-lang-swift`, `oxide-lang-typescript` and `oxide-profile-swift` are left for Chris to decide.
 
+### D-389 · IntelliJ's icons carry the Apache License (user)
+
+D-388 found that the `LICENSE-intellij.txt` files next to icons ported from IntelliJ IDEA Community contained JetBrains' "Open-Source Build Terms". Those terms cover JetBrains' binary builds. The icons are under the Apache License 2.0: each SVG's header says so, and our READMEs name it. Chris agreed to correct every copy.
+
+- **Changed:** `oxide-lang-swift`, `oxide-lang-typescript` and `oxide-profile-swift` now hold the Apache License 2.0 text, as `oxide-lang-csv`'s has since D-388. IntelliJ's `NOTICE-intellij.txt` stays beside each.
+- **Added:** `oxide-lang-typescript/icons/README.md`, which was missing. It says where the icons came from and how they were modified (renamed only), as the porting rule asks. They are the same files as Swift's.
+- **When porting from IntelliJ again:** take the licence text from the Apache License itself (or from the intellij-community source tree's Apache text), not from the repository's root `LICENSE.txt`.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
