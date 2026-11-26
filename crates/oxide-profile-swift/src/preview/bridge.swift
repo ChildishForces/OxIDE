@@ -294,8 +294,18 @@ let boot = simctl(["boot", udid])
 if boot.0 != 0 && !boot.1.contains("current state: Booted") {
     fail("Can't start the simulator: " + (boot.1.split(separator: "\n").last.map(String.init) ?? ""))
 }
+// Installed already (this very app: its executable the same), it isn't
+// again (D-357).
+func installed() -> Bool {
+    let (status, out) = simctl(["get_app_container", udid, bundleID, "app"])
+    let path = out.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard status == 0, !path.isEmpty else { return false }
+    let exe = "OxidePreviewHost"
+    return FileManager.default.contentsEqual(
+        atPath: path + "/" + exe, andPath: appPath + "/" + exe)
+}
 stage("Installing the preview app")
-let install = simctl(["install", udid, appPath])
+let install = installed() ? (0, "") : simctl(["install", udid, appPath])
 if install.0 != 0 {
     fail("Can't install the preview app: " + (install.1.split(separator: "\n").last.map(String.init) ?? ""))
 }

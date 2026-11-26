@@ -130,7 +130,7 @@ impl PreviewPanel {
 }
 
 /// How long typing pauses before a live preview builds again.
-const LIVE_PAUSE: std::time::Duration = std::time::Duration::from_secs(1);
+const LIVE_PAUSE: std::time::Duration = std::time::Duration::from_millis(400);
 
 /// A live preview's pane (D-333; in the Preview tool window since D-352): a
 /// toolbar (the file's previews, the device, light or dark, Refresh,
@@ -355,15 +355,18 @@ impl LivePane {
             self.seen = Some((version, now));
         }
         let paused = self.seen.is_some_and(|(_, at)| now >= at + LIVE_PAUSE);
-        let refresh = self.asked_refresh.take()
-            || (saved != self.saved)
-            || (self.sent != Some(version) && paused);
+        let asked = self.asked_refresh.take();
+        let refresh = asked || (saved != self.saved) || (self.sent != Some(version) && paused);
         if refresh {
             self.saved = saved;
             self.sent = Some(version);
             let t = text(tree);
             if let Some(s) = self.session.as_mut() {
-                s.refresh(&t);
+                if asked {
+                    s.rebuild(&t);
+                } else {
+                    s.refresh(&t);
+                }
             }
         } else if self.sent != Some(version)
             && let Some((_, at)) = self.seen

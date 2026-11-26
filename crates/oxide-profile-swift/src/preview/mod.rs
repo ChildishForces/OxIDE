@@ -104,6 +104,9 @@ struct Shared {
     /// rebuilds.
     titles: Mutex<Vec<String>>,
     window: Mutex<Option<(f64, f64)>>,
+    /// The last recipe, with the sources' stamp and the device it was
+    /// made for (D-357).
+    recipe: Mutex<Option<(u64, Device, Recipe)>>,
     /// Where the host's previews are: index and appearance, for a new host.
     index: Mutex<usize>,
     dark: AtomicBool,
@@ -147,7 +150,11 @@ struct Host {
     child: Child,
     /// Lines for its standard input, written by a thread of their own.
     tx: Sender<String>,
+    /// The build it was started for: it's the host showing while it's
+    /// this (later builds are loaded into it, D-357).
     generation: u64,
+    /// What it runs (a later build for the same loads into it).
+    program: PathBuf,
 }
 
 impl Drop for Host {
@@ -179,6 +186,7 @@ impl SwiftPreview {
             canvas: Mutex::default(),
             titles: Mutex::default(),
             window: Mutex::default(),
+            recipe: Mutex::default(),
             index: Mutex::new(req.index),
             dark: AtomicBool::new(req.dark),
             built: Mutex::default(),
@@ -190,7 +198,10 @@ impl SwiftPreview {
             device: Device::of(req.device.as_deref()),
             cancel: Arc::default(),
         };
-        s.build(req.text);
+        if let Device::Simulator(udid) = &s.device {
+            prepare_simulator(udid.clone(), s.root.clone());
+        }
+        s.build(req.text, false);
         s
     }
 
@@ -201,7 +212,10 @@ impl SwiftPreview {
     }
 
     /// Build again for `text`, on a worker; a build under way stops.
-    fn build(&mut self, text: String) {
+    /// Unless `full` (Refresh) or something else changed, only the
+    /// previewed file is compiled again, and the running host loads it
+    /// (D-357).
+    fn build(&mut self, text: String, full: bool) {
         let blocks = oxide_lang_swift::previews::find(&text);
         *self.shared.titles.lock().unwrap() = oxide_lang_swift::previews::names(&blocks);
         self.cancel.store(true, Ordering::Relaxed);
@@ -230,16 +244,31 @@ impl SwiftPreview {
                         String::new(),
                     ))
                 });
-                match build(&root, &file, &text, &device, generation, &cancel) {
+                // The target built (by the tools) only when something but
+                // the previewed file changed, or when asked (D-357).
+                let stamp = sources_stamp(&root, &file);
+                let cached = shared
+                    .recipe
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .filter(|(s, d, _)| !full && *s == stamp && *d == device)
+                    .map(|(_, _, r)| r);
+                let made = match cached {
+                    Some(r) => Ok(r),
+                    None => prepare(&root, &file, &device, &cancel).inspect(|r| {
+                        *shared.recipe.lock().unwrap() = Some((stamp, device.clone(), r.clone()));
+                    }),
+                }
+                .and_then(|r| {
+                    let lib = compile(&r, &file, &text, generation, &cancel)?;
+                    Ok((lib, r.program))
+                });
+                match made {
                     Ok((lib, host)) if !cancel.load(Ordering::Relaxed) => {
                         *shared.built.lock().unwrap() =
                             Some((host.clone(), lib.clone(), generation));
-                        if let Program { args, .. } = &host
-                            && !args.is_empty()
-                        {
-                            shared.event(PreviewEvent::Working("Starting the simulator…".into()));
-                        }
-                        if let Err(e) = launch(&shared, &host, &lib, generation) {
+                        if let Err(e) = show_built(&shared, &host, &lib, generation) {
                             shared.event(PreviewEvent::Failed(e));
                         } else if std::env::var_os("OXIDE_TRACE_PREVIEW").is_some() {
                             eprintln!("preview: built in {} ms", t.elapsed().as_millis());
@@ -311,7 +340,11 @@ impl PreviewSession for SwiftPreview {
     }
 
     fn refresh(&mut self, text: &str) {
-        self.build(text.to_string());
+        self.build(text.to_string(), false);
+    }
+
+    fn rebuild(&mut self, text: &str) {
+        self.build(text.to_string(), true);
     }
 
     fn select(&mut self, index: usize) {
@@ -418,7 +451,11 @@ fn step_of(line: &str) -> Option<String> {
 /// Run `cmd`, killed if `cancel` is set; its output, or its first error
 /// line (else the end of what it said) as the failure.
 fn run(cmd: &mut Command, cancel: &AtomicBool, what: &str) -> Result<std::process::Output, String> {
+    let t = Instant::now();
     let out = run_streaming(cmd, cancel).map_err(|e| format!("Can't run {what}: {e}"))?;
+    if std::env::var_os("OXIDE_TRACE_PREVIEW").is_some() {
+        eprintln!("preview: {what} took {} ms", t.elapsed().as_millis());
+    }
     if out.status.success() {
         return Ok(out);
     }
@@ -537,20 +574,18 @@ fn short_error(line: &str) -> String {
 
 /// Steps 1 to 3: the host (cached), the target, the thunk library.
 /// Returns the library's path and the host's.
-fn build(
+fn prepare(
     root: &Path,
     file: &Path,
-    text: &str,
     device: &Device,
-    generation: u64,
     cancel: &AtomicBool,
-) -> Result<(PathBuf, Program), String> {
+) -> Result<Recipe, String> {
     if !cfg!(target_os = "macos") {
         return Err("Previews run on macOS".into());
     }
     let Some((pkg, target)) = oxide_lang_swift::run::locate(file) else {
         // In an Xcode project (D-342; on a simulator, D-350).
-        return build_xcode(root, file, text, device, generation, cancel);
+        return prepare_xcode(root, file, device, cancel);
     };
     let swift = oxide_lang_swift::tool_for("swift", root);
     let swiftc = oxide_lang_swift::tool_for("swiftc", root);
@@ -602,27 +637,6 @@ fn build(
         "swift build",
     )?;
     let bin = PathBuf::from(String::from_utf8_lossy(&bin.stdout).trim());
-    let dir = pkg.join(".build/oxide-previews");
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let stem = file
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let thunk = dir.join(format!("{stem}.swift"));
-    std::fs::write(
-        &thunk,
-        oxide_lang_swift::previews::thunk(text, &file.to_string_lossy(), &target),
-    )
-    .map_err(|e| e.to_string())?;
-    // Older libraries of this file go (a host still running keeps its
-    // mapping).
-    for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-        let n = e.file_name().to_string_lossy().into_owned();
-        if n.starts_with(&format!("{stem}-")) && n.ends_with(".dylib") {
-            let _ = std::fs::remove_file(e.path());
-        }
-    }
-    let lib = dir.join(format!("{stem}-{generation}.dylib"));
     // What the target is built of and depends on: every module object
     // and static library the build made, but the package's tests and
     // programs (their `main`, their test frameworks).
@@ -649,30 +663,44 @@ fn build(
         ),
         Some((_, _, triple)) => triple.clone(),
     };
-    let mut cmd = Command::new(&swiftc);
+    let mut args: Vec<std::ffi::OsString> = Vec::new();
+    let mut env = Vec::new();
     if let Some((_, sdk, _)) = &sim {
-        cmd.env("SDKROOT", sdk).arg("-sdk").arg(sdk);
+        env.push(("SDKROOT".to_string(), sdk.clone().into_os_string()));
+        args.extend(["-sdk".into(), sdk.clone().into_os_string()]);
     }
-    cmd.args([
-        "-emit-library",
-        "-module-name",
-        "OxidePreview",
-        "-parse-as-library",
-        "-Onone",
-    ])
-    .arg("-I")
-    .arg(&bin)
-    .arg("-L")
-    .arg(&bin)
-    .args(&libs)
-    .args(["-target", &target_triple])
-    .arg(&thunk)
-    .arg("-o")
-    .arg(&lib)
-    .current_dir(&pkg);
-    progress("Compiling the preview");
-    run(&mut cmd, cancel, "swiftc")?;
-    Ok((lib, program))
+    args.extend(
+        [
+            "-emit-library",
+            "-module-name",
+            MODULE,
+            "-parse-as-library",
+            "-Onone",
+        ]
+        .map(std::ffi::OsString::from),
+    );
+    args.extend([
+        "-I".into(),
+        bin.clone().into_os_string(),
+        "-L".into(),
+        bin.into_os_string(),
+    ]);
+    args.extend(libs);
+    args.extend(["-target".into(), target_triple.into()]);
+    args.extend([THUNK.into(), "-o".into(), LIB.into()]);
+    Ok(Recipe {
+        program,
+        out: pkg.join(".build/oxide-previews"),
+        thunk_suffix: "",
+        target,
+        cwd: pkg,
+        steps: vec![Step {
+            what: "Compiling the preview",
+            exe: PathBuf::from(&swiftc),
+            args,
+            env,
+        }],
+    })
 }
 
 /// Steps 1 to 3 for a file in an Xcode project (D-342): the host, the
@@ -681,14 +709,12 @@ fn build(
 /// own arguments (the build server's index: SDK, target, search paths;
 /// its module's sources and name left out) against the target's objects
 /// and everything the build made (package objects, frameworks).
-fn build_xcode(
+fn prepare_xcode(
     root: &Path,
     file: &Path,
-    text: &str,
     device: &Device,
-    generation: u64,
     cancel: &AtomicBool,
-) -> Result<(PathBuf, Program), String> {
+) -> Result<Recipe, String> {
     let project = oxide_lang_swift::xcode::project_root(file)
         .ok_or("Previews are for files in a package or an Xcode project")?;
     let container = oxide_lang_swift::xcode::active_now(&project)
@@ -758,26 +784,6 @@ fn build_xcode(
     })?;
     let products = dd.join("Build/Products").join(config);
     let out = dd.join("OxIDEPreviews");
-    std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
-    let stem = file
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    // Not the file's own name: the driver names temporary objects after
-    // inputs, and the target's object of that name is linked too.
-    let thunk = out.join(format!("{stem}Preview.swift"));
-    std::fs::write(
-        &thunk,
-        oxide_lang_swift::previews::thunk(text, &file.to_string_lossy(), &target),
-    )
-    .map_err(|e| e.to_string())?;
-    for e in std::fs::read_dir(&out).into_iter().flatten().flatten() {
-        let n = e.file_name().to_string_lossy().into_owned();
-        if n.starts_with(&format!("{stem}-")) && n.ends_with(".dylib") {
-            let _ = std::fs::remove_file(e.path());
-        }
-    }
-    let lib = out.join(format!("{stem}-{generation}.dylib"));
     // Compiled, then linked, in two steps: in one, the driver plans the
     // thunk's object under one temporary name and links another with the
     // indexer's arguments (D-342).
@@ -786,63 +792,173 @@ fn build_xcode(
         let version = sdk_version(sdk, cancel)?;
         flags = for_simulator(&flags, sdk, &version, &dd);
     }
-    let object = out.join(format!("{stem}Preview.o"));
-    let mut compile = Command::new(&swiftc);
-    compile
-        .args(&flags)
-        .args([
+    let env: Vec<(String, std::ffi::OsString)> = sim
+        .as_ref()
+        .map(|(_, sdk)| ("SDKROOT".to_string(), sdk.clone().into_os_string()))
+        .into_iter()
+        .collect();
+    let mut compile: Vec<std::ffi::OsString> = flags.iter().map(Into::into).collect();
+    compile.extend(
+        [
             "-module-name",
-            "OxidePreview",
+            MODULE,
             "-parse-as-library",
             "-Onone",
             "-c",
-        ])
-        .arg(&thunk)
-        .arg("-o")
-        .arg(&object)
-        .current_dir(&dir);
-    let mut link = Command::new(&swiftc);
+            THUNK,
+            "-o",
+            OBJECT,
+        ]
+        .map(std::ffi::OsString::from),
+    );
+    let mut link: Vec<std::ffi::OsString> = Vec::new();
     // Only what the link needs: the SDK and the target.
     for (i, a) in flags.iter().enumerate() {
         if (a == "-sdk" || a == "-target") && i + 1 < flags.len() {
-            link.arg(a).arg(&flags[i + 1]);
+            link.extend([a.into(), (&flags[i + 1]).into()]);
         }
     }
-    link.args(["-emit-library", "-module-name", "OxidePreview"])
-        .arg(&object);
+    link.extend(["-emit-library", "-module-name", MODULE, OBJECT].map(std::ffi::OsString::from));
     // The target's objects, and what the build made beside them.
-    link.args(target_objects(&dd, &target, config));
+    link.extend(
+        target_objects(&dd, &target, config)
+            .into_iter()
+            .map(PathBuf::into_os_string),
+    );
     for e in std::fs::read_dir(&products).into_iter().flatten().flatten() {
         let p = e.path();
         match p.extension().and_then(|x| x.to_str()) {
-            Some("o") => {
-                link.arg(&p);
-            }
+            Some("o") => link.push(p.into_os_string()),
             Some("framework") => {
                 if let Some(name) = p.file_stem() {
-                    link.arg("-framework").arg(name);
+                    link.extend(["-framework".into(), name.to_os_string()]);
                 }
             }
             _ => {}
         }
     }
-    link.arg("-L").arg(&products).arg("-F").arg(&products);
-    link.args(["-Xlinker", "-rpath", "-Xlinker"]).arg(&products);
-    link.arg("-o").arg(&lib).current_dir(&dir);
-    if let Some((_, sdk)) = &sim {
-        link.env("SDKROOT", sdk);
-        compile.env("SDKROOT", sdk);
+    link.extend([
+        "-L".into(),
+        products.clone().into_os_string(),
+        "-F".into(),
+        products.clone().into_os_string(),
+        "-Xlinker".into(),
+        "-rpath".into(),
+        "-Xlinker".into(),
+        products.into_os_string(),
+        "-o".into(),
+        LIB.into(),
+    ]);
+    Ok(Recipe {
+        program,
+        out,
+        // Not the file's own name: the driver names temporary objects
+        // after inputs, and the target's object of that name is linked.
+        thunk_suffix: "Preview",
+        target,
+        cwd: dir,
+        steps: vec![
+            Step {
+                what: "Compiling the preview",
+                exe: PathBuf::from(&swiftc),
+                args: compile,
+                env: env.clone(),
+            },
+            Step {
+                what: "Linking the preview",
+                exe: PathBuf::from(&swiftc),
+                args: link,
+                env,
+            },
+        ],
+    })
+}
+
+/// Placeholders in a recipe's arguments (D-357): the thunk, its object,
+/// the library and the module, which are a build's own.
+const THUNK: &str = "{thunk}";
+const OBJECT: &str = "{object}";
+const LIB: &str = "{lib}";
+const MODULE: &str = "{module}";
+
+/// How a preview library is made once the tools have built the target
+/// (D-357): kept by the session and run again for an edit to the
+/// previewed file alone (it's compiled into the thunk, so the target
+/// needn't be built again), with what shows it.
+#[derive(Clone)]
+struct Recipe {
+    program: Program,
+    /// Where thunks and libraries go, and the commands' folder.
+    out: PathBuf,
+    cwd: PathBuf,
+    thunk_suffix: &'static str,
+    /// The target the thunk imports.
+    target: String,
+    steps: Vec<Step>,
+}
+
+#[derive(Clone)]
+struct Step {
+    what: &'static str,
+    exe: PathBuf,
+    args: Vec<std::ffi::OsString>,
+    env: Vec<(String, std::ffi::OsString)>,
+}
+
+/// Step 3: the thunk of `text` compiled into a library of its own (its
+/// module named for the build, so libraries loaded into one host don't
+/// clash).
+fn compile(
+    recipe: &Recipe,
+    file: &Path,
+    text: &str,
+    generation: u64,
+    cancel: &AtomicBool,
+) -> Result<PathBuf, String> {
+    let out = &recipe.out;
+    std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
+    let stem = file
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let thunk = out.join(format!("{stem}{}.swift", recipe.thunk_suffix));
+    std::fs::write(
+        &thunk,
+        oxide_lang_swift::previews::thunk(text, &file.to_string_lossy(), &recipe.target),
+    )
+    .map_err(|e| e.to_string())?;
+    // Older libraries of this file go (a host keeps what it mapped).
+    for e in std::fs::read_dir(out).into_iter().flatten().flatten() {
+        let n = e.file_name().to_string_lossy().into_owned();
+        if n.starts_with(&format!("{stem}-")) && n.ends_with(".dylib") {
+            let _ = std::fs::remove_file(e.path());
+        }
     }
-    // The build server's prepare builds into the same DerivedData (D-341):
-    // an input it rewrote while this read it is read again.
-    for (cmd, step) in [
-        (&mut compile, "Compiling the preview"),
-        (&mut link, "Linking the preview"),
-    ] {
-        progress(step);
+    let lib = out.join(format!("{stem}-{generation}.dylib"));
+    let object = out.join(format!("{stem}Preview.o"));
+    let module = format!("OxidePreview{generation}");
+    let fill = |a: &std::ffi::OsString| -> std::ffi::OsString {
+        match a.to_str() {
+            Some(THUNK) => thunk.clone().into_os_string(),
+            Some(OBJECT) => object.clone().into_os_string(),
+            Some(LIB) => lib.clone().into_os_string(),
+            Some(MODULE) => module.clone().into(),
+            _ => a.clone(),
+        }
+    };
+    for step in &recipe.steps {
+        progress(step.what);
+        let mut cmd = Command::new(&step.exe);
+        cmd.args(step.args.iter().map(fill))
+            .current_dir(&recipe.cwd);
+        for (k, v) in &step.env {
+            cmd.env(k, v);
+        }
+        // The build server's prepare builds into the same DerivedData
+        // (D-341): an input it rewrote while this read it is read again.
         let mut tries = 0;
         loop {
-            match run(cmd, cancel, "swiftc") {
+            match run(&mut cmd, cancel, "swiftc") {
                 Err(e) if e.contains("modified during the build") && tries < 3 => {
                     tries += 1;
                     std::thread::sleep(std::time::Duration::from_millis(500));
@@ -854,7 +970,52 @@ fn build_xcode(
             }
         }
     }
-    Ok((lib, program))
+    Ok(lib)
+}
+
+/// What the target's build depends on besides the previewed file: its
+/// project's other sources and manifests, by path and modification time
+/// (D-357). Unchanged, an edit to the previewed file needs no new build.
+fn sources_stamp(root: &Path, file: &Path) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let mut stack = vec![root.to_path_buf()];
+    let mut seen = 0;
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut entries: Vec<_> = entries.flatten().collect();
+        entries.sort_by_key(|e| e.file_name());
+        for e in entries {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let path = e.path();
+            let Ok(meta) = e.metadata() else { continue };
+            if meta.is_dir() {
+                let skip = name.starts_with('.')
+                    || matches!(name.as_str(), "DerivedData" | "build" | "Build");
+                if !skip {
+                    stack.push(path);
+                }
+                continue;
+            }
+            let wanted = [".swift", ".h", ".m", ".mm", ".c", ".cpp", ".pbxproj"]
+                .iter()
+                .any(|x| name.ends_with(x))
+                || name == "Package.swift"
+                || name == "Package.resolved";
+            if !wanted || path == file {
+                continue;
+            }
+            seen += 1;
+            if seen > 50_000 {
+                return 0;
+            }
+            path.hash(&mut h);
+            meta.modified().ok().hash(&mut h);
+        }
+    }
+    h.finish()
 }
 
 /// The simulator SDK's version ("27.2"), for the thunk's target.
@@ -1178,6 +1339,38 @@ fn simulator_sdk(cancel: &AtomicBool) -> Result<PathBuf, String> {
 
 /// The iOS host app for the simulator (`host_ios.swift`), built once per
 /// toolchain and SDK and signed ad hoc, as the simulator wants.
+/// A simulator readied while the preview builds (D-357): booted (a cold
+/// boot's services take 8–10 s to settle, which the build overlaps) and,
+/// if the preview app is built already, installed. Booted devices stay
+/// booted; a running one costs nothing here.
+fn prepare_simulator(udid: String, root: PathBuf) {
+    let _ = std::thread::Builder::new()
+        .name("swift-preview-simulator".into())
+        .spawn(move || {
+            let simctl = |args: &[&str]| {
+                Command::new("xcrun")
+                    .arg("simctl")
+                    .args(args)
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+            };
+            let _ = simctl(&["boot", &udid]);
+            let _ = simctl(&["bootstatus", &udid, "-b"]);
+            let cancel = AtomicBool::new(false);
+            let swiftc = oxide_lang_swift::tool_for("swiftc", &root);
+            if let Ok(sdk) = simulator_sdk(&cancel) {
+                let key = format!("{swiftc}\n{}", sdk.display());
+                if let Ok((dir, true)) =
+                    cache_dir(IOS_HOST_SOURCE, &key, "OxidePreviewHost.app/Info.plist")
+                {
+                    let app = dir.join("OxidePreviewHost.app");
+                    let _ = simctl(&["install", &udid, &app.to_string_lossy()]);
+                }
+            }
+        });
+}
+
 fn ios_host_app(swiftc: &str, sdk: &Path, cancel: &AtomicBool) -> Result<PathBuf, String> {
     let key = format!("{swiftc}\n{}", sdk.display());
     let (dir, ready) = cache_dir(IOS_HOST_SOURCE, &key, "OxidePreviewHost.app/Info.plist")?;
@@ -1249,6 +1442,42 @@ fn minimum_ios(pkg: &Path) -> String {
 
 /// Step 4: a host for `lib`, replacing the one showing; its frames into
 /// the surface as they come.
+/// Step 4, for a new build: loaded into the host showing if it runs the
+/// same program (no new process: its window, size and simulator app
+/// stay, D-357), else a new one.
+fn show_built(
+    shared: &Arc<Shared>,
+    program: &Program,
+    lib: &Path,
+    generation: u64,
+) -> Result<(), String> {
+    if let Some(h) = shared.host.lock().unwrap().as_mut()
+        && h.program == program.path
+        && matches!(h.child.try_wait(), Ok(None))
+        && h.tx.send(load_message(shared, lib).to_string()).is_ok()
+    {
+        return Ok(());
+    }
+    launch(shared, program, lib, generation)
+}
+
+/// The `load` command for `lib`, with where and how it shows.
+fn load_message(shared: &Shared, lib: &Path) -> serde_json::Value {
+    let index = *shared.index.lock().unwrap();
+    let dark = shared.dark.load(Ordering::Relaxed);
+    let layers = shared.layers;
+    let canvas = *shared.canvas.lock().unwrap();
+    let mut load = serde_json::json!({ "cmd": "load", "lib": lib, "index": index, "dark": dark, "layers": layers });
+    if let Some((w, h)) = canvas {
+        load["canvas"] = serde_json::json!({ "w": w, "h": h });
+    }
+    load["titles"] = serde_json::json!(*shared.titles.lock().unwrap());
+    if let Some((w, h)) = *shared.window.lock().unwrap() {
+        load["window"] = serde_json::json!({ "w": w, "h": h });
+    }
+    load
+}
+
 fn launch(
     shared: &Arc<Shared>,
     program: &Program,
@@ -1290,25 +1519,14 @@ fn launch(
             }
         }
     });
-    let index = *shared.index.lock().unwrap();
-    let dark = shared.dark.load(Ordering::Relaxed);
-    let layers = shared.layers;
-    let canvas = *shared.canvas.lock().unwrap();
-    let mut load = serde_json::json!({ "cmd": "load", "lib": lib, "index": index, "dark": dark, "layers": layers });
-    if let Some((w, h)) = canvas {
-        load["canvas"] = serde_json::json!({ "w": w, "h": h });
-    }
-    load["titles"] = serde_json::json!(*shared.titles.lock().unwrap());
-    if let Some((w, h)) = *shared.window.lock().unwrap() {
-        load["window"] = serde_json::json!({ "w": w, "h": h });
-    }
-    let _ = tx.send(load.to_string());
+    let _ = tx.send(load_message(shared, lib).to_string());
     // It replaces the one showing, which stays until it shows something
     // (the surface keeps its frame, a layer its process).
     let old = shared.host.lock().unwrap().replace(Host {
         child,
         tx,
         generation,
+        program: program.path.clone(),
     });
     if let Some(old) = old {
         *shared.previous.lock().unwrap() = Some(old);
@@ -1316,7 +1534,10 @@ fn launch(
     let shared = shared.clone();
     std::thread::Builder::new()
         .name("swift-preview-frames".into())
-        .spawn(move || read_frames(&shared, stdout, generation, &err_tail))
+        .spawn(move || {
+            let launched = Instant::now();
+            read_frames(&shared, stdout, generation, &err_tail, launched)
+        })
         .map_err(|e| e.to_string())?;
     Ok(())
 }
@@ -1326,7 +1547,17 @@ fn read_frames(
     stdout: std::process::ChildStdout,
     generation: u64,
     err_tail: &Mutex<String>,
+    launched: Instant,
 ) {
+    let mut first = true;
+    let mut shown = |what: &str| {
+        if std::mem::take(&mut first) && std::env::var_os("OXIDE_TRACE_PREVIEW").is_some() {
+            eprintln!(
+                "preview: host showed its first {what} {} ms after starting",
+                launched.elapsed().as_millis()
+            );
+        }
+    };
     let mut r = BufReader::new(stdout);
     let mut line = String::new();
     let current = |shared: &Shared| {
@@ -1367,6 +1598,7 @@ fn read_frames(
                     dirty: None,
                 });
                 shared.previous.lock().unwrap().take();
+                shown("frame");
                 let mut ev = shared.events.lock().unwrap();
                 ev.push(PreviewEvent::Frame {
                     width: w,
@@ -1378,6 +1610,7 @@ fn read_frames(
                 (shared.wake)();
             }
             Some("layer") if current(shared) => {
+                shown("layer");
                 let (Some(id), Some(w), Some(h)) =
                     (v["context"].as_u64(), v["w"].as_f64(), v["h"].as_f64())
                 else {
@@ -1443,6 +1676,39 @@ fn read_frames(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only another source changing needs the tools' build (D-357).
+    #[test]
+    fn the_stamp_follows_other_sources_not_the_previewed_file() {
+        let dir = std::env::temp_dir().join(format!("oxide-stamp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Sources/A")).unwrap();
+        std::fs::create_dir_all(dir.join(".build")).unwrap();
+        let file = dir.join("Sources/A/View.swift");
+        let other = dir.join("Sources/A/Model.swift");
+        std::fs::write(&file, "struct V {}").unwrap();
+        std::fs::write(&other, "struct M {}").unwrap();
+        std::fs::write(dir.join("Package.swift"), "// p").unwrap();
+        let stamp = sources_stamp(&dir, &file);
+        let touch = |p: &Path, secs: u64| {
+            let f = std::fs::File::options().write(true).open(p).unwrap();
+            f.set_modified(
+                std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs),
+            )
+            .unwrap();
+        };
+        // The previewed file, and what the build makes: no change.
+        touch(&file, 1_000_000);
+        std::fs::write(dir.join(".build/x.swift"), "").unwrap();
+        assert_eq!(sources_stamp(&dir, &file), stamp);
+        // Another source, or a new one: a change.
+        touch(&other, 1_000_000);
+        let after = sources_stamp(&dir, &file);
+        assert_ne!(after, stamp);
+        std::fs::write(dir.join("Sources/A/New.swift"), "").unwrap();
+        assert_ne!(sources_stamp(&dir, &file), after);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// Build tools' lines as the pane's steps (D-355).
     #[test]

@@ -4169,6 +4169,17 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Now:** `KitWindow` runs the zoom itself: `platform::zoom_frames` gives the frames (to the screen's visible frame; already there, back to the frame kept from before, else three quarters of the screen, centred), and each frame's update sets the next one (`set_window_frame`, 0.28 s, cubic ease in and out). Each step is a resize: the host draws it at once and presents it in the resize's Core Animation transaction (D-048), as in a live resize, so the window and the IDE move together; the steps follow the display. Fill is treated as Zoom (both end at the visible frame). Minimize stays AppKit's.
 - **Not verified:** live (it needs a real window on Chris's screen); the green button still uses AppKit's own zoom.
 
+### D-357 · Fast preview refresh; simulators readied early
+- **What (Chris):** "on any change to the code it rebuilds the whole thing, Xcode manages to have a relatively fast refresh — can we achieve that?"; "iOS simulator bootup is horribly long… I assume Xcode is using some pared-down version of iOS".
+- **Measured before** (Xcode fixture, an edit to the previewed file): a 1 s typing pause, `xcodebuild` 0.9 s, the thunk's compile 0.28 s and link 0.23 s, a new host 0.3 s to its first frame: about 2.7 s. The simulator, cold: `simctl boot` 0.4 s and booted 1.4 s later, but the first install waited 7.7 s for its services to settle, and launching took 2.2 s; warm, install 0.6 s and launch 0.2–0.6 s. There's no lighter iOS for previews: Xcode runs the same runtime, keeps a preview device booted with its agent running, and loads new code into it.
+- **Built:**
+  - **a recipe and a compile:** `prepare` (the tools' build of the target, `swift build`/`xcodebuild`, and the commands making a preview library, with placeholders for the thunk, object, library and module) is cached with a stamp of the project's other sources and manifests (`sources_stamp`, the previewed file left out: it's compiled into the thunk anyway) and the device; an edit with the stamp unchanged only runs `compile` (the thunk, its module `OxidePreview<n>` per build so libraries can share a host). Refresh (`PreviewSession::rebuild`, new) prepares again;
+  - **the host kept:** a new build's library is loaded into the host showing when it runs the same program (`show_built`): no new process, so the window, its size, the simulator app and the bridge stay; hosts `dlopen` with `RTLD_LOCAL`, and the macOS host keeps its context and run-loop observer across loads;
+  - **a shorter pause:** 0.4 s of no typing (was 1 s);
+  - **simulators readied early:** a preview starting on a simulator boots it at once and, if the preview app is built, installs it (`prepare_simulator`), in parallel with the build; the bridge doesn't install an app that's already the same (its executable compared).
+- **Measured after:** an edit 0.53 s from typing pause to a new library loaded (no `xcodebuild`, no process), on My Mac and iPhone 17 (the edit shown: a title made italic); a cold simulator's first preview: the bridge's first frame 2.4 s after starting (the boot overlapped a 7.7 s build that included building the preview app and bridge once).
+- **Not done:** Xcode's literal hot-reload (a string or number changed without compiling), the next step if 0.5 s isn't quick enough; an edit to another file still builds the target.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

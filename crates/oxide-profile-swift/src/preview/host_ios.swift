@@ -91,7 +91,7 @@ final class Host {
             idleTimer?.invalidate()
             idleTimer = nil
         }
-        guard let h = dlopen(lib, RTLD_NOW) else {
+        guard let h = dlopen(lib, RTLD_NOW | RTLD_LOCAL) else {
             fail("Can't load the preview: " + String(cString: dlerror()))
             return
         }

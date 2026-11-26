@@ -404,14 +404,15 @@ final class Host {
     }
 
     func load(_ lib: String, _ index: Int, _ dark: Bool, layers: Bool) {
-        if layers, let c = NSClassFromString("CAContext") as? NSObject.Type {
+        // Loaded again (a new build, D-357): the same context and window.
+        if context == nil, layers, let c = NSClassFromString("CAContext") as? NSObject.Type {
             let make = NSSelectorFromString("remoteContextWithOptions:")
             if c.responds(to: make) {
                 context = c.perform(make, with: [:] as NSDictionary)?.takeUnretainedValue() as? NSObject
+                if context != nil { keepLayer() }
             }
         }
-        if context != nil { keepLayer() }
-        guard let h = dlopen(lib, RTLD_NOW) else {
+        guard let h = dlopen(lib, RTLD_NOW | RTLD_LOCAL) else {
             fail("Can't load the preview: " + String(cString: dlerror()))
             return
         }

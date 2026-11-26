@@ -74,6 +74,11 @@ pub trait PreviewSession {
     fn input(&mut self, input: &SurfaceInput);
     /// The file's text changed (saved, or typing paused): build again.
     fn refresh(&mut self, text: &str);
+    /// Refresh asked for: built again from scratch (the tools' build
+    /// too, D-357), not just the file.
+    fn rebuild(&mut self, text: &str) {
+        self.refresh(text);
+    }
     /// Show the file's preview `index` instead.
     fn select(&mut self, index: usize);
     fn set_dark(&mut self, dark: bool);
