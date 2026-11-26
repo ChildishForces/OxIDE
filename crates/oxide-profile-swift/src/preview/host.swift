@@ -244,7 +244,7 @@ final class ResizeGrip: NSView {
     static let gap: CGFloat = 6
     weak var stage: Stage?
     var start: (point: NSPoint, size: CGSize)? {
-        didSet { if (start == nil) != (oldValue == nil) { needsDisplay = true } }
+        didSet { if (start == nil) != (oldValue == nil) { ease() } }
     }
     /// The pointer over it (D-358).
     var hovered = false
@@ -252,8 +252,37 @@ final class ResizeGrip: NSView {
     func setHovered(_ on: Bool) {
         if on != hovered {
             hovered = on
-            needsDisplay = true
+            ease()
         }
+    }
+
+    /// How lit it is, eased between states (D-365): 0 at rest, ½ hovered,
+    /// 1 while dragged.
+    var level: CGFloat = 0
+    var easing: (from: CGFloat, at: Date)?
+    var easeTimer: Timer?
+    static let easeSecs = 0.15
+    var target: CGFloat { start != nil ? 1 : hovered ? 0.5 : 0 }
+
+    func ease() {
+        easing = (level, Date())
+        if easeTimer != nil { return }
+        let t = Timer(timeInterval: 1.0 / 120.0, repeats: true) { [weak self] t in
+            MainActor.assumeIsolated {
+                guard let self, let (from, at) = self.easing else { t.invalidate(); return }
+                let f = min(Date().timeIntervalSince(at) / ResizeGrip.easeSecs, 1)
+                let e = 1 - pow(1 - f, 3)  // ease out
+                self.level = from + (self.target - from) * e
+                self.needsDisplay = true
+                if f >= 1 {
+                    self.easing = nil
+                    self.easeTimer = nil
+                    t.invalidate()
+                }
+            }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        easeTimer = t
     }
 
     override var isFlipped: Bool { true }
@@ -283,13 +312,14 @@ final class ResizeGrip: NSView {
         let arc = NSBezierPath()
         arc.appendArc(
             withCenter: c, radius: r + ResizeGrip.gap, startAngle: 0, endAngle: 90, clockwise: false)
-        // At rest, hovered, and while dragged (D-358): brighter, then the
-        // accent, a little thicker as it's taken.
-        let active = start != nil
-        arc.lineWidth = active ? 4 : hovered ? 3.5 : 3
+        // At rest, hovered, and while dragged (D-358, D-365): from
+        // tertiary to secondary label grey (hovered halfway), a little
+        // thicker as it's taken; no accent colour.
+        arc.lineWidth = 3 + level
         arc.lineCapStyle = .round
-        (active ? NSColor.controlAccentColor
-            : hovered ? NSColor.secondaryLabelColor : NSColor.tertiaryLabelColor).setStroke()
+        let rest = NSColor.tertiaryLabelColor.usingColorSpace(.sRGB) ?? .gray
+        let lit = NSColor.secondaryLabelColor.usingColorSpace(.sRGB) ?? .gray
+        (rest.blended(withFraction: level, of: lit) ?? lit).setStroke()
         arc.stroke()
     }
 

@@ -4231,6 +4231,11 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **The copy fade:** a blurred circle of the block's colour centred on the block's top right corner. It's solid out to the button's far corner and gone 24 px past it, clipped to the block's lines and kept off its rounded corner. A sideways scroll repaints its reach.
 - **Verified:** a test of the axis lock (drift dropped, momentum keeps the axis, a new gesture and a pause re-decide); snapshots of the Markdown preview (the bar without the rule, the text fading from the corner and untouched by the fourth line); workspace tests, clippy, and the three `--verify-partial` runs clean. Not verified: the lock on a real trackpad. Snapshots can't send phased gestures, so how 4 px and 150 ms feel is untested.
 
+### D-365 · The resize curve's states are greys, eased
+- **What (Chris):** "let's not do blue for the curve active colour, just make the hover about half the intensity up from normal… and make active the current hover colour… a very slight eased animation between those states."
+- **How:** the curve has a level, 0 at rest, ½ hovered, 1 while dragged. Its stroke blends from tertiary to secondary label grey by that level (so dragged is the old hover colour, and hovered is halfway), 3 to 4 pt wide. A change of state eases it there over 0.15 s (ease-out cubic), stepped by a 120 Hz timer that stops once it arrives. There's no accent colour.
+- **Verified:** the host source compiles (`swiftc`); workspace tests and clippy are clean. Not seen by me: the animation itself.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
