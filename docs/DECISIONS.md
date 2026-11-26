@@ -4143,6 +4143,17 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Verified (harness):** the window with real traffic lights, title, corners and shadow; dragging the corner 50 pt grew it 100 pt each way (the view centred in it), the double-click restored it; AppKit's focus ring and typing still show inside it.
 - **Not done:** the frames path (headless snapshots) shows the bare view, no window; the grip doesn't change OxIDE's pointer to a resize cursor.
 
+### D-354 · Carried tabs follow the pointer; ⌘←/→ keep to the wrapped row
+- **What (Chris):**
+  - "When dragging tabs we don't see the actual tab, the tab should be picked up by the mouse and stay with the mouse at all times until dropped, in addition to the empty spot indicator."
+  - "The empty spot indicator always animates in from the left. It should not animate its initial position, only when the spot changes."
+  - "Text inputs: cmd + left/right should go to the start/end of the current line, not to the start/end of the whole text."
+- **Tabs:**
+  - the carried tab is an overlay (`TabGhost`: a focused tab with a shadow, `Placement::At`, not hit-testable) shown when a drag starts, held where it was pressed, moved with the pointer (`EventCx::move_overlay`, new), closed on release, so it shows over other groups too;
+  - the slot started from x = 0 (`shown_gap`'s rest value) and eased from there; now a slot appearing takes its place at once and only its width opens; moving between slots still slides.
+- **Text:** the inputs meant are soft-wrapped editors (the agent prompt: one long paragraph is one line over several rows), where ⌘←/⌘→ (and Home/End) went to the whole line's start or end, so the text's. Now on a wrapped line they go to the row's start or end (the end before the next row's start, as vertical moves keep it); a line's first row keeps smart Home. As macOS text views and IntelliJ's soft wraps do. Single-line fields were right already.
+- **Verified:** a snapshot mid-drag (the tab at the pointer, the slot after the other tab); a test of ⌘←/⌘→ on a wrapped row; the slot's in-place opening isn't visible in a still.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

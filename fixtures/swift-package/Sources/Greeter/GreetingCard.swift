@@ -35,7 +35,7 @@ private struct Badge: View {
 }
 
 #Preview("Card") {
-    GreetingCard(name: "Chris")
+    GreetingCard(name: "Steve")
 }
 
 #Preview("Badge", traits: .sizeThatFitsLayout) {

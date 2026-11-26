@@ -480,7 +480,7 @@ impl WidgetTree {
     }
 
     /// A widget's frame with what it draws outside it (`overdraw`).
-    fn drawn_area(&self, id: WidgetId) -> Rect {
+    pub(crate) fn drawn_area(&self, id: WidgetId) -> Rect {
         let f = self.frame(id);
         let m = self
             .node(id)

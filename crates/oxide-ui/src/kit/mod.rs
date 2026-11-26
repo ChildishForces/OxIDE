@@ -334,6 +334,14 @@ impl EventCx<'_> {
     }
 
     /// Close an overlay (e.g. a popup closing itself on Escape).
+    /// Move overlay `id` to `anchor` (a carried tab following the
+    /// pointer, D-354).
+    pub fn move_overlay(&mut self, id: WidgetId, anchor: Rect) {
+        let before = self.tree.drawn_area(id);
+        self.tree.move_overlay(id, anchor);
+        self.tree.invalidate(before);
+    }
+
     pub fn close_overlay(&mut self, id: WidgetId) {
         self.tree.pending_close.push(id);
     }

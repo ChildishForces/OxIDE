@@ -18,7 +18,9 @@ use taffy::{Dimension, Style};
 use winit::event::MouseButton;
 
 use crate::kit::widgets::basic::ui_style;
-use crate::kit::{AccessCx, DrawCx, Event, EventCx, MeasureCx, Widget};
+use crate::kit::{
+    AccessCx, DrawCx, Event, EventCx, MeasureCx, OverlayOptions, Placement, Widget, WidgetId,
+};
 use crate::theme;
 
 pub const TAB_BAR_HEIGHT: f32 = 38.0;
@@ -97,6 +99,67 @@ pub type TabDragCallback = Box<dyn FnMut(&mut EventCx, TabDrag)>;
 /// A tab moved within the bar: from, to (its new index).
 pub type TabReorderCallback = Box<dyn FnMut(&mut EventCx, usize, usize)>;
 
+/// A tab being carried (D-354): drawn as a selected tab, lifted (a
+/// shadow), at the pointer; the mouse passes through it.
+struct TabGhost {
+    icon: Option<oxide_render::Icon>,
+    title: Option<ShapedLine>,
+    size: (f32, f32),
+    pad: f32,
+}
+
+impl Widget for TabGhost {
+    fn style(&self) -> Style {
+        Style {
+            size: taffy::Size {
+                width: Dimension::length(self.size.0),
+                height: Dimension::length(self.size.1),
+            },
+            ..Default::default()
+        }
+    }
+
+    fn overdraw(&self) -> f32 {
+        12.0
+    }
+
+    fn hit_testable(&self) -> bool {
+        false
+    }
+
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        let scale = cx.scale;
+        cx.scene.quad(
+            Quad::fill(
+                Rect::new(b.x, b.y + 3.0, b.w, b.h),
+                oxide_render::Color::rgba(0.0, 0.0, 0.0, 0.35),
+            )
+            .rounded(RADIUS)
+            .blur(8.0),
+        );
+        cx.scene.quad(
+            Quad::fill(b, FOCUSED.get())
+                .rounded(RADIUS)
+                .border(1.0, FOCUSED_BORDER.get()),
+        );
+        let mut x = b.x + self.pad;
+        if let Some(icon) = &self.icon {
+            let y = b.y + (b.h - ICON) / 2.0;
+            let at = ((x * scale).round() / scale, (y * scale).round() / scale);
+            cx.text.paint_icon(cx.scene, icon, at, ICON, 1.0);
+            x += ICON + GAP;
+        }
+        if let Some(line) = self.title.clone() {
+            let y = b.y + (b.h - line.height / scale) / 2.0;
+            cx.text
+                .paint_line_with_opacity(cx.scene, &line, ((x * scale).round() / scale, y), 1.0);
+        }
+    }
+
+    crate::impl_as_any!();
+}
+
 pub struct TabBar {
     tabs: Vec<TabItem>,
     selected: Option<usize>,
@@ -127,6 +190,9 @@ pub struct TabBar {
     press: Option<(usize, (f32, f32))>,
     /// The tab being dragged from this bar.
     dragging: Option<usize>,
+    /// The dragged tab as it's carried (D-354): an overlay at the
+    /// pointer, and where the pointer holds it (from its top left).
+    ghost: Option<(WidgetId, (f32, f32))>,
     /// Where a drop would put a tab here (its index among the tabs, the
     /// dragged one left out if it's this bar's), and the dragged tab's
     /// width: tabs from there on make room and a target shows.
@@ -175,6 +241,7 @@ impl TabBar {
             on_drag: None,
             press: None,
             dragging: None,
+            ghost: None,
             drop_slot: None,
             shown_x: Vec::new(),
             shown_gap: (0.0, 0.0),
@@ -344,6 +411,11 @@ impl TabBar {
         };
         for (v, t) in self.shown_x.iter_mut().zip(&xs) {
             ease(v, *t);
+        }
+        // A target appearing opens where it is (D-354); only moving to
+        // another slot slides it.
+        if self.shown_gap.1 < 0.5 && gap.1 > 0.0 {
+            self.shown_gap.0 = gap.0;
         }
         ease(&mut self.shown_gap.0, gap.0);
         ease(&mut self.shown_gap.1, gap.1);
@@ -909,6 +981,29 @@ impl Widget for TabBar {
                     self.hover = None;
                     self.hover_close = None;
                     cx.set_needs_display_in(self.bounds);
+                    // Picked up: carried at the pointer, held where it was
+                    // pressed (D-354).
+                    let pill = self.pill_rect(i);
+                    let grab = (at.0 - pill.x, at.1 - pill.y);
+                    let ghost = TabGhost {
+                        icon: self.tabs[i].icon.clone(),
+                        title: self.shaped.get(i).cloned().flatten().map(|(_, l)| l),
+                        size: (pill.w, pill.h),
+                        pad: self.pad(),
+                    };
+                    let id = cx.show_overlay(
+                        ghost,
+                        Rect::new(pos.0 - grab.0, pos.1 - grab.1, 1.0, 1.0),
+                        OverlayOptions {
+                            placement: Placement::At,
+                            dismiss_on_outside_click: false,
+                            ..Default::default()
+                        },
+                    );
+                    self.ghost = Some((id, grab));
+                }
+                if let Some((id, grab)) = self.ghost {
+                    cx.move_overlay(id, Rect::new(pos.0 - grab.0, pos.1 - grab.1, 1.0, 1.0));
                 }
                 if let Some(f) = &mut self.on_drag {
                     f(cx, TabDrag::Move { from: i, pos: *pos });
@@ -924,6 +1019,9 @@ impl Widget for TabBar {
             }
             Event::MouseUp { pos, .. } => {
                 let press = self.press.take();
+                if let Some((id, _)) = self.ghost.take() {
+                    cx.close_overlay(id);
+                }
                 let Some(from) = self.dragging.take() else {
                     return press.is_some();
                 };

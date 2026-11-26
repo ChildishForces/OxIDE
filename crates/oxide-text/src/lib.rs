@@ -1326,12 +1326,31 @@ impl Buffer {
             Motion::Down => vertical(self, row + 1),
             Motion::PageUp(n) => vertical(self, row - n as isize),
             Motion::PageDown(n) => vertical(self, row + n as isize),
+            // A wrapped line's later row: its start (D-354; macOS's and
+            // IntelliJ's ⌘← and Home in soft-wrapped text).
+            Motion::LineStart if sub > 0 => {
+                let w = self.folded.wrap().expect("a wrapped line");
+                let (start, _) = w.segment(line, sub, len);
+                self.rope().line_to_char(line) + start
+            }
             Motion::LineStart => {
                 // Smart home: first non-space, then column 0.
                 let text = self.line(line);
                 let indent = text.chars().take_while(|c| *c == ' ' || *c == '\t').count();
                 let target = if col == indent { 0 } else { indent };
                 self.rope().line_to_char(line) + target
+            }
+            // A wrapped line's row but its last: its end (before the next
+            // row's start, as vertical moves keep it).
+            Motion::LineEnd
+                if self
+                    .folded
+                    .wrap()
+                    .is_some_and(|w| sub < w.breaks(line).len()) =>
+            {
+                let w = self.folded.wrap().expect("a wrapped line");
+                let (start, end) = w.segment(line, sub, len);
+                self.rope().line_to_char(line) + end.saturating_sub(1).max(start)
             }
             Motion::LineEnd => self.rope().line_to_char(line) + self.line_len(line),
             Motion::DocStart => 0,

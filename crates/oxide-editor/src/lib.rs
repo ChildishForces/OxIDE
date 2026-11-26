@@ -6579,6 +6579,37 @@ mod tests {
         assert_eq!(e.row_count(), 3);
     }
 
+    /// ⌘← and ⌘→ on a wrapped line go to its row's start and end, not
+    /// the whole line's (D-354); on its first row, smart Home as before.
+    #[test]
+    fn line_start_and_end_keep_to_the_wrapped_row() {
+        use oxide_ui::kit::actions::*;
+        let long = "word ".repeat(60);
+        let (mut tree, id) = in_tree(&format!("{long}\n"));
+        tree.perform_action(&TOGGLE_SOFT_WRAP);
+        tree.perform_action(&MOVE_DOWN);
+        let col = |tree: &mut oxide_ui::kit::WidgetTree| {
+            let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+            e.buffer.char_to_line_col(e.buffer.caret()).1
+        };
+        let mid = col(&mut tree);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(e.wrap_sub(0, mid), 1, "on the second row");
+        tree.perform_action(&MOVE_TO_BEGINNING_OF_LINE);
+        let start = col(&mut tree);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(e.wrap_sub(0, start), 1, "the row's start: {start}");
+        assert!(start > 0 && start <= mid);
+        tree.perform_action(&MOVE_TO_END_OF_LINE);
+        let end = col(&mut tree);
+        let e = tree.get_mut_quiet::<EditorView>(id).unwrap();
+        assert_eq!(e.wrap_sub(0, end), 1, "the row's end: {end}");
+        assert!(
+            end > mid && end < e.buffer.line_len(0),
+            "not the line's end"
+        );
+    }
+
     #[test]
     fn a_doc_comment_renders_in_place_and_carets_go_round_it() {
         use oxide_ui::kit::actions::*;
