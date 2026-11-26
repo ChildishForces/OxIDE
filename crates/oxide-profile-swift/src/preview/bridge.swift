@@ -217,9 +217,23 @@ final class Screen {
             unsafeBitCast(r, to: Register.self)(
                 screen, register, NSUUID(), queue, frame as AnyObject, surfaces as AnyObject,
                 properties as AnyObject)
-            let done: @convention(block) (AnyObject?) -> Void = { _ in }
-            unsafeBitCast(p, to: Power.self)(screen, power, 1, queue, done as AnyObject)
+            _ = p
+            setPower(screen, on: true)
         }
+    }
+
+    /// A display on or off (D-358: only the main one stays on, and none
+    /// once the preview's gone; the device stays booted).
+    func setPower(_ screen: NSObject, on: Bool) {
+        typealias Power = @convention(c) (AnyObject, Selector, Int32, DispatchQueue, AnyObject) -> Void
+        let power = NSSelectorFromString("setPowerState:completionQueue:completionHandler:")
+        guard let p = class_getMethodImplementation(object_getClass(screen), power) else { return }
+        let done: @convention(block) (AnyObject?) -> Void = { _ in }
+        unsafeBitCast(p, to: Power.self)(screen, power, on ? 1 : 0, queue, done as AnyObject)
+    }
+
+    func powerOff() {
+        for s in screens { setPower(s, on: false) }
     }
 
     /// Wait (up to `seconds`) for the main screen's framebuffer.
@@ -235,6 +249,10 @@ final class Screen {
         guard mine, main == nil || main == i else { return }
         let first = main == nil
         main = i
+        // The others (CarPlay, external displays) needn't render.
+        if first {
+            for (j, other) in screens.enumerated() where j != i { setPower(other, on: false) }
+        }
         CATransaction.begin()
         layer.contents = s
         layer.bounds = CGRect(x: 0, y: 0, width: size.width / scale, height: size.height / scale)
@@ -515,8 +533,9 @@ Thread.detachNewThread {
         else { continue }
         DispatchQueue.main.async { handle(c) }
     }
-    // OxIDE went away: the app goes too.
+    // OxIDE went away: the app goes too, and the displays go dark.
     simctl(["terminate", udid, bundleID])
+    deviceScreenShown?.powerOff()
     exit(0)
 }
 _ = NSApplication.shared

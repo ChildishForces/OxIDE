@@ -918,9 +918,18 @@ pub struct Workbench {
     /// The Preview tool window (D-352): the live preview sent from the
     /// gutter's ▶.
     preview_panel: preview_panel::PreviewPanel,
-    /// Big files' runnables, found on a worker (D-205): the latest for
-    /// each editor with the text version it's for; the scans running.
-    runnables: std::collections::HashMap<WidgetId, (u64, Vec<language::Runnable>)>,
+    /// Files' runnables and live preview markers, found on a worker
+    /// (D-205; every file since D-358, so opening one never waits on its
+    /// grammar's queries): the latest for each editor with the text
+    /// version it's for; the scans running.
+    runnables: std::collections::HashMap<
+        WidgetId,
+        (
+            u64,
+            Vec<language::Runnable>,
+            Vec<live_preview::PreviewMarker>,
+        ),
+    >,
     runnable_scans: std::collections::HashSet<WidgetId>,
     /// Collapsed folds per file, remembered (D-214), and each open
     /// editor's fold generation as last seen.
@@ -5124,9 +5133,9 @@ impl Workbench {
             self.markers.retain(|e, _| docs.iter().any(|(d, _)| d == e));
             self.preview_markers
                 .retain(|e, _| docs.iter().any(|(d, _)| d == e));
-            while let Ok((editor, version, found)) = self.runnables_found.1.try_recv() {
+            while let Ok((editor, version, found, previews)) = self.runnables_found.1.try_recv() {
                 self.runnable_scans.remove(&editor);
-                self.runnables.insert(editor, (version, found));
+                self.runnables.insert(editor, (version, found, previews));
             }
             self.runnables
                 .retain(|e, _| docs.iter().any(|(d, _)| d == e));
@@ -5147,29 +5156,39 @@ impl Workbench {
                 if self.markers.get(editor).is_some_and(|(v, _)| *v == version) {
                     continue;
                 }
-                // Small files here; big ones on a worker, shown once
-                // found for the text on screen (D-205).
-                let found = if e.buffer.line_count() < RUNNABLES_HERE_LINES {
-                    find.markers(path, &e.buffer.text())
-                } else {
-                    let text = e.buffer.version();
-                    match self.runnables.get(editor) {
-                        Some((v, found)) if *v == text => (find.mark)(path, found.clone()),
-                        _ => {
-                            if self.runnable_scans.insert(*editor)
-                                && let Some(waker) = self.waker.clone()
-                            {
-                                let rope = e.buffer.rope().clone();
-                                let (scan, path) = (find.find.clone(), path.clone());
-                                let (tx, editor) = (self.runnables_found.0.clone(), *editor);
-                                std::thread::spawn(move || {
-                                    let found = scan(&path, &rope.to_string());
-                                    let _ = tx.send((editor, text, found));
-                                    waker.wake();
-                                });
-                            }
-                            continue;
+                // Found on a worker, shown once found for the text on
+                // screen (D-205, D-358); without one (tests), here.
+                let live_find = self
+                    .editors
+                    .live
+                    .iter()
+                    .find(|c| c.handles(path))
+                    .map(|c| c.find);
+                let text = e.buffer.version();
+                let (found, previews) = match self.runnables.get(editor) {
+                    Some((v, found, previews)) if *v == text => {
+                        ((find.mark)(path, found.clone()), previews.clone())
+                    }
+                    _ if self.waker.is_none() => {
+                        let t = e.buffer.text();
+                        let previews = live_find.map(|f| f(path, &t)).unwrap_or_default();
+                        ((find.mark)(path, (find.find)(path, &t)), previews)
+                    }
+                    _ => {
+                        let waker = self.waker.clone().expect("a waker");
+                        if self.runnable_scans.insert(*editor) {
+                            let rope = e.buffer.rope().clone();
+                            let (scan, path) = (find.find.clone(), path.clone());
+                            let (tx, editor) = (self.runnables_found.0.clone(), *editor);
+                            std::thread::spawn(move || {
+                                let t = rope.to_string();
+                                let found = scan(&path, &t);
+                                let previews = live_find.map(|f| f(&path, &t)).unwrap_or_default();
+                                let _ = tx.send((editor, text, found, previews));
+                                waker.wake();
+                            });
                         }
+                        continue;
                     }
                 };
                 let results = &results;
@@ -5199,18 +5218,6 @@ impl Workbench {
                     }
                     .clone()
                 };
-                // Live previews' markers (D-333), on small files (found here).
-                let previews: Vec<live_preview::PreviewMarker> =
-                    if e.buffer.line_count() < RUNNABLES_HERE_LINES {
-                        self.editors
-                            .live
-                            .iter()
-                            .find(|c| c.handles(path))
-                            .map(|c| (c.find)(path, &e.buffer.text()))
-                            .unwrap_or_default()
-                    } else {
-                        Vec::new()
-                    };
                 let mut gutter: Vec<(usize, oxide_render::Icon)> =
                     found.iter().map(|m| (m.line, icon(m))).collect();
                 gutter.extend(
@@ -10820,11 +10827,12 @@ fn expression_at(text: &str, at: usize) -> Option<std::ops::Range<usize>> {
 }
 
 /// A worker's runnables: for which editor and text version.
-type FoundRunnables = (WidgetId, u64, Vec<language::Runnable>);
-
-/// Files with fewer lines find their runnables on the UI thread, on the
-/// frame after an edit (about 0.2 ms); bigger ones on a worker (D-205).
-const RUNNABLES_HERE_LINES: usize = 2_000;
+type FoundRunnables = (
+    WidgetId,
+    u64,
+    Vec<language::Runnable>,
+    Vec<live_preview::PreviewMarker>,
+);
 
 /// Whether `path`'s name matches one of `patterns` (`*.md; README`,
 /// separated by `;` or `,`): `*` stands for anything.

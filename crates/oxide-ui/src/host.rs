@@ -79,6 +79,9 @@ fn report_stall(what: &str, since: Instant) {
     }
 }
 
+/// How long a title bar zoom takes (D-356; about AppKit's own).
+const ZOOM_SECS: f64 = 0.28;
+
 /// A resize with no further `Resized` events for this long is over.
 const RESIZE_SETTLE: Duration = Duration::from_millis(200);
 
@@ -137,6 +140,10 @@ pub struct Cx {
     /// The window's title bar over the top of the content (logical px;
     /// 0 when it doesn't overlap, e.g. headless or other platforms).
     pub titlebar_height: f32,
+    /// A zoom for the host to run (D-358): from and to which frame
+    /// (screen points). It steps the window's frame at the start of each
+    /// frame and draws that frame at the new size, once.
+    pub zoom: Option<(crate::platform::ScreenFrame, crate::platform::ScreenFrame)>,
     proxy: EventLoopProxy<UiEvent>,
     redraw: bool,
     exit: bool,
@@ -411,6 +418,12 @@ struct Host<V: View> {
     /// While set, a live resize is (probably) in progress: presents are
     /// synchronized with Core Animation until this time passes.
     resizing_until: Option<Instant>,
+    /// A zoom under way (D-358): since when, from and to which frame.
+    zooming: Option<(
+        Instant,
+        crate::platform::ScreenFrame,
+        crate::platform::ScreenFrame,
+    )>,
     /// An animating frame had nothing to present, so it didn't wait for
     /// vsync: don't start the next one before this (one refresh later).
     paced_until: Option<Instant>,
@@ -461,6 +474,7 @@ pub fn run<V: View>(view: V, options: HostOptions) {
         redraw_at: None,
         backbuffer_valid: false,
         resizing_until: None,
+        zooming: None,
         paced_until: None,
         input_at: None,
         input_latency: Vec::new(),
@@ -565,6 +579,7 @@ impl<V: View> Host<V> {
             timer: FrameTimer::new(),
             refresh_ms,
             titlebar_height,
+            zoom: None,
             proxy: self.proxy.clone(),
             redraw: true,
             exit: false,
@@ -891,9 +906,48 @@ impl<V: View> Host<V> {
             since.min(cx.refresh_ms / 1000.0)
         };
 
+        // A zoom (D-358): this frame's window frame first, its size taken
+        // at once (not when AppKit's resize event comes), so this frame is
+        // drawn once, at it, and presented with it (live resize's path).
+        if let Some((from, to)) = cx.zoom.take() {
+            self.zooming = Some((Instant::now(), from, to));
+        }
+        let zooming = if let Some((begun, from, to)) = self.zooming {
+            let t = (begun.elapsed().as_secs_f64() / ZOOM_SECS).min(1.0);
+            let e = if t < 0.5 {
+                4.0 * t * t * t
+            } else {
+                1.0 - (-2.0 * t + 2.0).powi(3) / 2.0
+            };
+            let mut f = [0.0; 4];
+            for i in 0..4 {
+                f[i] = (from[i] + (to[i] - from[i]) * e).round();
+            }
+            crate::platform::set_window_frame(&cx.window, f);
+            let size = cx.window.inner_size();
+            if (size.width.max(1), size.height.max(1)) != (gfx.config.width, gfx.config.height) {
+                gfx.config.width = size.width.max(1);
+                gfx.config.height = size.height.max(1);
+                gfx.surface.configure(&gfx.gpu.device, &gfx.config);
+                cx.size = (
+                    gfx.config.width as f32 / cx.scale,
+                    gfx.config.height as f32 / cx.scale,
+                );
+                if self.resizing_until.is_none() {
+                    crate::platform::set_presents_with_transaction(&gfx.surface, true);
+                }
+                self.resizing_until = Some(Instant::now() + RESIZE_SETTLE);
+            }
+            if t >= 1.0 {
+                self.zooming = None;
+            }
+            true
+        } else {
+            false
+        };
         let start = Instant::now();
         self.paced_until = None;
-        self.animating = self.view.update(cx, dt);
+        self.animating = self.view.update(cx, dt) || zooming;
         gfx.scene.clear(cx.scale);
         let retained = self.view.retained_backbuffer();
         let size = (gfx.config.width, gfx.config.height);
@@ -1507,6 +1561,11 @@ impl<V: View> Host<V> {
         gfx.adapter.process_event(&cx.window, &event);
         match &event {
             WindowEvent::CloseRequested => cx.exit = true,
+            // Already this size (a zoom's frame applied it, D-358): drawn.
+            WindowEvent::Resized(size)
+                if (size.width.max(1), size.height.max(1))
+                    == (gfx.config.width, gfx.config.height)
+                    && self.zooming.is_some() => {}
             WindowEvent::Resized(size) => {
                 sync_title_bar(&self.options, &mut self.title_bar, cx);
                 gfx.config.width = size.width.max(1);
@@ -1659,7 +1718,17 @@ impl<V: View> Host<V> {
                     crate::platform::set_presents_with_transaction(&gfx.surface, false);
                 }
             } else {
-                event_loop.set_control_flow(ControlFlow::WaitUntil(until));
+                // A zoom drives its own resizes (no AppKit events come):
+                // its next step a display frame on, not when resizing
+                // settles (D-358; `new_events` asks for it, as for any
+                // animation).
+                let next = match (&self.zooming, self.cx.as_ref()) {
+                    (Some(_), Some(cx)) => {
+                        Instant::now() + Duration::from_secs_f32(cx.refresh_ms / 1000.0)
+                    }
+                    _ => until,
+                };
+                event_loop.set_control_flow(ControlFlow::WaitUntil(next.min(until)));
                 self.flush(event_loop);
                 return;
             }

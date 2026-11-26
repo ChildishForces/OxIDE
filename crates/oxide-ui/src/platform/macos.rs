@@ -586,6 +586,7 @@ pub fn set_window_frame(window: &winit::window::Window, frame: ScreenFrame) {
             CGPoint::new(frame[0], frame[1]),
             CGSize::new(frame[2], frame[3]),
         );
-        w.setFrame_display(r, true);
+        // Not displayed by AppKit: the host draws it (D-358).
+        w.setFrame_display(r, false);
     }
 }

@@ -243,7 +243,18 @@ final class ResizeGrip: NSView {
     /// The curve's distance outside the window's edge.
     static let gap: CGFloat = 6
     weak var stage: Stage?
-    var start: (point: NSPoint, size: CGSize)?
+    var start: (point: NSPoint, size: CGSize)? {
+        didSet { if (start == nil) != (oldValue == nil) { needsDisplay = true } }
+    }
+    /// The pointer over it (D-358).
+    var hovered = false
+
+    func setHovered(_ on: Bool) {
+        if on != hovered {
+            hovered = on
+            needsDisplay = true
+        }
+    }
 
     override var isFlipped: Bool { true }
     // The host's window is never really active: every click is a "first"
@@ -272,9 +283,13 @@ final class ResizeGrip: NSView {
         let arc = NSBezierPath()
         arc.appendArc(
             withCenter: c, radius: r + ResizeGrip.gap, startAngle: 0, endAngle: 90, clockwise: false)
-        arc.lineWidth = 3
+        // At rest, hovered, and while dragged (D-358): brighter, then the
+        // accent, a little thicker as it's taken.
+        let active = start != nil
+        arc.lineWidth = active ? 4 : hovered ? 3.5 : 3
         arc.lineCapStyle = .round
-        NSColor.tertiaryLabelColor.setStroke()
+        (active ? NSColor.controlAccentColor
+            : hovered ? NSColor.secondaryLabelColor : NSColor.tertiaryLabelColor).setStroke()
         arc.stroke()
     }
 
@@ -659,6 +674,14 @@ final class Host {
 
     func mouse(_ c: [String: Any]) {
         let kind = c["kind"] as? String ?? ""
+        // The resize corner's hover (D-358): our moves are synthetic, which
+        // tracking areas don't see.
+        if let grip = stage?.chrome.grip, let stage {
+            let over = kind != "exit"
+                && grip.hitTest(stage.convert(point(c), from: nil)) != nil
+            grip.setHovered(over)
+        }
+        if kind == "exit" { return }
         let right = (c["button"] as? Int ?? 0) == 1
         let type: NSEvent.EventType
         switch kind {

@@ -147,7 +147,8 @@ impl Shared {
 }
 
 struct Host {
-    child: Child,
+    /// Taken when it's stopped.
+    child: Option<Child>,
     /// Lines for its standard input, written by a thread of their own.
     tx: Sender<String>,
     /// The build it was started for: it's the host showing while it's
@@ -158,9 +159,26 @@ struct Host {
 }
 
 impl Drop for Host {
+    /// Its input closed first, so it can tidy up (the bridge turns the
+    /// simulator's display off, D-358), then stopped if it hasn't gone
+    /// within 300 ms: on a thread of its own, not to hold up the UI.
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let (tx, _) = channel();
+        drop(std::mem::replace(&mut self.tx, tx));
+        let Some(mut child) = self.child.take() else {
+            return;
+        };
+        std::thread::spawn(move || {
+            let until = Instant::now() + std::time::Duration::from_millis(300);
+            while Instant::now() < until {
+                if matches!(child.try_wait(), Ok(Some(_))) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+        });
     }
 }
 
@@ -334,7 +352,10 @@ impl PreviewSession for SwiftPreview {
             // The preview's window is key (caret, focus ring) while the
             // canvas has the focus.
             SurfaceInput::Focus(on) => json!({ "cmd": "focus", "on": on }),
-            SurfaceInput::MouseExited => return,
+            // Gone from the canvas: nothing hovered there (D-358).
+            SurfaceInput::MouseExited => {
+                json!({ "cmd": "mouse", "kind": "exit", "x": -1, "y": -1 })
+            }
         };
         self.send(msg);
     }
@@ -1453,7 +1474,9 @@ fn show_built(
 ) -> Result<(), String> {
     if let Some(h) = shared.host.lock().unwrap().as_mut()
         && h.program == program.path
-        && matches!(h.child.try_wait(), Ok(None))
+        && h.child
+            .as_mut()
+            .is_some_and(|c| matches!(c.try_wait(), Ok(None)))
         && h.tx.send(load_message(shared, lib).to_string()).is_ok()
     {
         return Ok(());
@@ -1523,7 +1546,7 @@ fn launch(
     // It replaces the one showing, which stays until it shows something
     // (the surface keeps its frame, a layer its process).
     let old = shared.host.lock().unwrap().replace(Host {
-        child,
+        child: Some(child),
         tx,
         generation,
         program: program.path.clone(),

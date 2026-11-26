@@ -174,6 +174,9 @@ pub mod actions {
     pub const RESTART_LANGUAGE_SERVERS: Action = Action::new("ide.restartLanguageServers");
     /// Editor splits (D-107): the current file again beside or below.
     pub const SPLIT_RIGHT: Action = Action::new("editor.splitRight");
+    /// Window ▸ Zoom (D-358): animated by the host, as a title bar
+    /// double-click is.
+    pub const WINDOW_ZOOM: Action = Action::new("window.zoom");
     pub const SPLIT_DOWN: Action = Action::new("editor.splitDown");
     /// Close the current group (its tabs stay open in the others).
     pub const UNSPLIT: Action = Action::new("editor.unsplit");
@@ -665,6 +668,7 @@ impl ActionRegistry {
             (SHOW_LANGUAGE_SERVICES, "Show Language Services"),
             (RESTART_LANGUAGE_SERVERS, "Restart Language Servers"),
             (SPLIT_RIGHT, "Split Right"),
+            (WINDOW_ZOOM, "Zoom"),
             (SPLIT_DOWN, "Split Down"),
             (UNSPLIT, "Unsplit"),
             (NEXT_SPLITTER, "Goto Next Splitter"),

@@ -315,11 +315,23 @@ impl TabBar {
     /// this bar's tabs, the one dragged from here left out.
     pub fn slot_at(&self, x: f32) -> usize {
         let x = x - self.bounds.x + self.scroll;
+        // A tab gives way once the pointer is a quarter of the way into
+        // it, from the side it comes from (D-358): those after the slot
+        // shown at their quarter, those before at their three quarters.
+        let current = self.drop_slot.map(|(s, _)| s);
         self.layout
             .iter()
             .enumerate()
             .filter(|(i, _)| Some(*i) != self.dragging)
-            .filter(|(_, (tx, w))| tx + w / 2.0 < x)
+            .enumerate()
+            .filter(|(k, (_, (tx, w)))| {
+                let at = match current {
+                    Some(c) if *k < c => 0.75,
+                    Some(_) => 0.25,
+                    None => 0.5,
+                };
+                tx + w * at < x
+            })
             .count()
     }
 
@@ -597,8 +609,10 @@ impl TabBar {
         rects
     }
 
+    /// The tabs' width, with the same pad after the last as before the
+    /// first (D-358), so a scrolled bar ends clear of its edge.
     fn total_width(&self) -> f32 {
-        self.layout.last().map_or(0.0, |&(x, w)| x + w)
+        self.layout.last().map_or(0.0, |&(x, w)| x + w + LEFT)
     }
 
     /// The tab's pill: its rect inset from the bar's edges.
@@ -1212,6 +1226,25 @@ mod tests {
     /// Dragging a tab (D-344): nothing until it moves a few px; then the
     /// others make room where it would go, a target shows there, and the
     /// drop asks the owner to move it.
+    /// A tab gives way a quarter of the way into it, from the side the
+    /// pointer comes from (D-358).
+    #[test]
+    fn tabs_give_way_a_quarter_in() {
+        let mut bar = TabBar::new();
+        bar.layout = vec![(0.0, 100.0), (104.0, 100.0), (208.0, 100.0)];
+        bar.bounds = Rect::new(0.0, 0.0, 400.0, 38.0);
+        bar.dragging = Some(0);
+        // Over its own place: slot 0. Moving right, the next tab (104..204)
+        // gives way past 129, not its middle (154).
+        bar.drop_slot = Some((0, 100.0));
+        assert_eq!(bar.slot_at(120.0), 0);
+        assert_eq!(bar.slot_at(130.0), 1);
+        // Back left from slot 1: that tab returns past its three quarters.
+        bar.drop_slot = Some((1, 100.0));
+        assert_eq!(bar.slot_at(180.0), 1);
+        assert_eq!(bar.slot_at(178.0), 0);
+    }
+
     #[test]
     fn dragging_a_tab_makes_room_and_reorders_on_drop() {
         let log = Rc::new(RefCell::new(Vec::new()));

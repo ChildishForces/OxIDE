@@ -14,6 +14,7 @@ struct ContentView: View {
             ForEach(notes, id: \.self) { note in
                 Text(NoteFormatter.bullet(note))
             }
+            Spacer()
             HStack {
                 TextField("New note", text: $draft)
                 Button("Add") {

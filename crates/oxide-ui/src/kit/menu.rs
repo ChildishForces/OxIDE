@@ -233,7 +233,7 @@ impl MenuBar {
                     "Window",
                     vec![
                         Sys(SystemItem::Minimize),
-                        Sys(SystemItem::Zoom),
+                        A(WINDOW_ZOOM),
                         Sep,
                         A(SPLIT_RIGHT),
                         A(SPLIT_DOWN),
