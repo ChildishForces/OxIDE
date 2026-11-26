@@ -352,7 +352,7 @@ pub(super) fn sync_changes(
         });
         let (a, r) = step_counts(steps);
         details.push(Some(line_counts(a, r, made)));
-        icons.push(Some(oxide_ui::icons::for_file(&name).clone()));
+        icons.push(Some(crate::language::icon_for_name(&[], &name)));
     }
     if let Some(v) = tree.get_mut::<TreeView>(p.list) {
         v.set_tree(FileTree {
@@ -462,7 +462,7 @@ pub(super) fn sync_git(
                 },
             ),
         ];
-        (label, span, oxide_ui::icons::for_file(&name).clone())
+        (label, span, crate::language::icon_for_name(&[], &name))
     };
     let counts = |fs: &[oxide_git::worktree::FileChange]| {
         let (a, r) = fs

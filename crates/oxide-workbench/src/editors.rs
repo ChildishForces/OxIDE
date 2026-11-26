@@ -570,7 +570,8 @@ impl EditorArea {
     /// as a tab and select it. Returns its index.
     pub fn add_view(&mut self, tree: &mut WidgetTree, path: &Path, view: EditorView) -> usize {
         self.finish_leaving(tree);
-        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        let ext = crate::language::file_ext(path);
+        let ext = ext.as_deref().unwrap_or("");
         // Live previews (a profile's) aren't in the tab: they go to the
         // Preview tool window from the gutter (D-352).
         let kind = self
@@ -912,15 +913,10 @@ impl EditorArea {
                 let modified = tree
                     .get_mut_quiet::<EditorView>(d.editor)
                     .is_some_and(|e| e.is_dirty());
-                let name = d
-                    .path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                let icon = d.icon.clone().unwrap_or_else(|| {
-                    crate::language::file_icon(&self.icons, &name)
-                        .unwrap_or_else(|| oxide_ui::icons::for_file(&name).clone())
-                });
+                let icon = d
+                    .icon
+                    .clone()
+                    .unwrap_or_else(|| crate::language::icon_for_path(&self.icons, &d.path));
                 TabItem {
                     title,
                     modified,

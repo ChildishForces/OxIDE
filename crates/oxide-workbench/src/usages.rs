@@ -830,7 +830,8 @@ fn build(
                 parent
             };
             let text = text_of(file).unwrap_or_default();
-            let ext = file.extension().and_then(|e| e.to_str()).unwrap_or("");
+            let ext = crate::language::file_ext(file);
+            let ext = ext.as_deref().unwrap_or("");
             for u in here {
                 let line = text.lines().nth(u.line as usize).unwrap_or("");
                 let (code, hit) = trimmed(line, u.start, u.end);

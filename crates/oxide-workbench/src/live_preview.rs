@@ -128,7 +128,8 @@ pub fn choose_device(id: Option<String>) {
 
 impl LivePreviewContribution {
     pub fn handles(&self, path: &Path) -> bool {
-        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        let ext = crate::language::file_ext(path);
+        let ext = ext.as_deref().unwrap_or("");
         self.extensions.iter().any(|x| x.eq_ignore_ascii_case(ext))
     }
 }

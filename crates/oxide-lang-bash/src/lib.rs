@@ -9,13 +9,41 @@
 //! installed. zsh files use the Bash grammar, which reads most of them.
 
 use oxide_workbench::language::{
-    CommentContribution, GrammarContribution, Language, LanguageContributions, LanguageServer,
-    repository_root, standard_semantic_capture,
+    CommentContribution, FileTypeContribution, GrammarContribution, Language,
+    LanguageContributions, LanguageServer, repository_root, standard_semantic_capture,
 };
 use serde_json::json;
 
 const HIGHLIGHTS: &str = include_str!("../queries/highlights.scm");
 const EXTENSIONS: &[&str] = &["sh", "bash", "zsh", "ksh", "command", "bats"];
+
+/// Shell files known by name (D-396), as IntelliJ's Shell Script file
+/// type: the shells' startup files, and build scripts that are shell.
+const BASH_FILES: &[&str] = &[
+    ".bashrc",
+    ".bash_profile",
+    ".bash_login",
+    ".bash_logout",
+    ".bash_aliases",
+    ".profile",
+    "bashrc",
+    "bash_profile",
+    "profile",
+    ".envrc",
+    ".xprofile",
+    "PKGBUILD",
+    "APKBUILD",
+];
+const ZSH_FILES: &[&str] = &[
+    ".zshrc",
+    ".zshenv",
+    ".zprofile",
+    ".zlogin",
+    ".zlogout",
+    "zshrc",
+    "zshenv",
+    "zprofile",
+];
 
 pub struct Bash;
 
@@ -53,6 +81,19 @@ impl Language for Bash {
                 semantic_capture: standard_semantic_capture,
                 consent: None,
             }],
+            // By name, and scripts without an extension by their `#!`.
+            file_types: vec![
+                FileTypeContribution {
+                    extension: "bash",
+                    names: BASH_FILES.to_vec(),
+                    interpreters: vec!["bash", "sh", "dash", "ash", "ksh", "mksh"],
+                },
+                FileTypeContribution {
+                    extension: "zsh",
+                    names: ZSH_FILES.to_vec(),
+                    interpreters: vec!["zsh"],
+                },
+            ],
             comments: vec![CommentContribution {
                 extensions: EXTENSIONS.to_vec(),
                 line: Some("#"),

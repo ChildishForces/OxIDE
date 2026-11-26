@@ -251,7 +251,8 @@ impl Syntax {
     }
 
     fn grammar_for(&self, path: &Path) -> Option<Arc<Grammar>> {
-        let ext = path.extension()?.to_str()?;
+        let ext = crate::language::file_ext(path)?;
+        let ext = ext.as_str();
         self.grammars
             .iter()
             .find(|e| e.extensions.contains(&ext))?
@@ -430,7 +431,9 @@ impl Syntax {
         use crate::find_in_files::Region;
         let languages = self.languages.clone();
         Arc::new(move |path: &Path, text: &str| {
-            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+            crate::language::note_first_line(path, text);
+            let ext = crate::language::file_ext(path);
+            let ext = ext.as_deref().unwrap_or("");
             let Some(grammar) = languages.get(ext) else {
                 return Vec::new();
             };

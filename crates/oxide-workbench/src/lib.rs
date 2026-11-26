@@ -1482,10 +1482,7 @@ impl Workbench {
         let file_icons: Rc<RefCell<Rc<Vec<language::FileIcon>>>> = Rc::default();
         let icon_for: Rc<dyn Fn(&str) -> oxide_render::Icon> = {
             let icons = file_icons.clone();
-            Rc::new(move |name: &str| {
-                language::file_icon(&icons.borrow(), name)
-                    .unwrap_or_else(|| oxide_ui::icons::for_file(name).clone())
-            })
+            Rc::new(move |name: &str| language::icon_for_name(&icons.borrow(), name))
         };
         tool_windows.push(problems.tool_window(icon_for.clone()));
         let structure = structure::Structure::default();
@@ -2446,7 +2443,9 @@ impl Workbench {
             let mut e =
                 EditorView::new(text, Some(path.to_path_buf()), highlighter_for(path)).read_only();
             e.set_minimap(false);
-            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+            crate::language::note_first_line(path, text);
+            let ext = crate::language::file_ext(path);
+            let ext = ext.as_deref().unwrap_or("");
             let rope = e.buffer.rope().clone();
             if rope.len_lines() < 100_000 {
                 let waker = waker.clone();
@@ -4588,11 +4587,7 @@ impl Workbench {
 
     /// A file's icon: its language's, else the generic one for its kind.
     fn file_icon(&self, path: &Path) -> oxide_render::Icon {
-        let name = path
-            .file_name()
-            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-        language::file_icon(&self.file_icons.borrow(), &name)
-            .unwrap_or_else(|| oxide_ui::icons::for_file(&name).clone())
+        language::icon_for_path(&self.file_icons.borrow(), path)
     }
 
     /// Select Opened File (D-241): the active editor's file in the project
@@ -4644,10 +4639,7 @@ impl Workbench {
         let icons = self.editors.icons.clone();
         self.usages.set_looks(
             self.syntax.code_styler(),
-            Rc::new(move |name: &str| {
-                language::file_icon(&icons, name)
-                    .unwrap_or_else(|| oxide_ui::icons::for_file(name).clone())
-            }),
+            Rc::new(move |name: &str| language::icon_for_name(&icons, name)),
         );
     }
 
@@ -4754,7 +4746,8 @@ impl Workbench {
                 EditorView::new(&text, Some(u.path.clone()), (self.highlighter_for)(&u.path))
                     .read_only();
             e.set_minimap(false);
-            let ext = u.path.extension().and_then(|e| e.to_str()).unwrap_or("");
+            let ext = crate::language::file_ext(&u.path);
+            let ext = ext.as_deref().unwrap_or("");
             let rope = e.buffer.rope().clone();
             if rope.len_lines() < 100_000
                 && let Some(waker) = self.waker.clone()
@@ -5746,7 +5739,8 @@ impl Workbench {
 
     /// Whether `path` can have breakpoints (a language's adapter takes it).
     fn debuggable(&self, path: &Path) -> bool {
-        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        let ext = crate::language::file_ext(path);
+        let ext = ext.as_deref().unwrap_or("");
         self.debug_adapters
             .iter()
             .any(|a| a.extensions.contains(&ext))
@@ -5978,7 +5972,8 @@ impl Workbench {
             self.runnables
                 .retain(|e, _| docs.iter().any(|(d, _)| d == e));
             for (editor, path) in &docs {
-                let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+                let ext = crate::language::file_ext(path);
+                let ext = ext.as_deref().unwrap_or("");
                 let Some((_, find)) = self
                     .run_markers
                     .iter()
@@ -8912,6 +8907,16 @@ impl Workbench {
 
     /// Open a file in a tab (or select its tab).
     pub fn open(&mut self, tree: &mut WidgetTree, path: &Path) -> std::io::Result<usize> {
+        // A file without an extension: its `#!` line may say its language
+        // (D-396), before anything asks.
+        if path.extension().is_none()
+            && let Ok(mut f) = std::fs::File::open(path)
+        {
+            use std::io::Read;
+            let mut head = [0u8; 256];
+            let n = f.read(&mut head).unwrap_or(0);
+            language::note_first_line(path, &String::from_utf8_lossy(&head[..n]));
+        }
         let h = (self.highlighter_for)(path);
         // Open in another group but not this one: another view of the
         // same document (never a second copy of the text).
@@ -9014,8 +9019,7 @@ impl Workbench {
                 target: Target::Folder(path.to_path_buf()),
             }
         } else {
-            let icon = language::file_icon(&self.editors.icons, &text)
-                .unwrap_or_else(|| oxide_ui::icons::for_file(&text).clone());
+            let icon = language::icon_for_path(&self.editors.icons, path);
             Crumb {
                 text,
                 icon: Some(icon),
@@ -11346,8 +11350,7 @@ impl Workbench {
             let name = path
                 .file_name()
                 .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-            let file_icon = language::file_icon(&self.file_icons.borrow(), &name)
-                .unwrap_or_else(|| oxide_ui::icons::for_file(&name).clone());
+            let file_icon = language::icon_for_name(&self.file_icons.borrow(), &name);
             self.structure.open_popup(
                 tree,
                 &self.syntax,
@@ -12208,10 +12211,7 @@ impl WindowDelegate for Workbench {
                 language::symbol_icon(icons, grammar, kind, parent)
             };
             let file_icons = self.file_icons.borrow().clone();
-            let file_icon = |name: &str| {
-                language::file_icon(&file_icons, name)
-                    .unwrap_or_else(|| oxide_ui::icons::for_file(name).clone())
-            };
+            let file_icon = |name: &str| language::icon_for_name(&file_icons, name);
             self.structure
                 .sync(tree, &self.syntax, active, &icon, &file_icon);
             if let Some((path, at)) = self.structure.take_chosen(tree) {

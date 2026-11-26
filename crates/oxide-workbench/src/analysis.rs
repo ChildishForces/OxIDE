@@ -520,7 +520,8 @@ impl Analysis {
     }
 
     fn server_for(&mut self, path: &Path, waker: &Waker) -> Option<usize> {
-        let ext = path.extension()?.to_str()?;
+        let ext = crate::language::file_ext(path)?;
+        let ext = ext.as_str();
         let spec = self
             .specs
             .iter()

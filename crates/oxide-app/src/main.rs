@@ -231,9 +231,8 @@ fn project_tool_window(
             let files = tree.add(
                 view.expanding()
                     .icons(move |name, is_dir| {
-                        (!is_dir)
-                            .then(|| language::file_icon(&icons.borrow().icons, name))
-                            .flatten()
+                        // A file type's files by their type (D-396).
+                        (!is_dir).then(|| language::icon_for_name(&icons.borrow().icons, name))
                     })
                     .on_open(move |_, path| handle.open(path))
                     .on_menu(move |_, path, at| menus.project_menu(path, at))

@@ -4974,6 +4974,29 @@ D-383's last milestone: a tool window moves when you drag its header, as in Inte
   - the workspace tests, the workbench tests under `OXIDE_VERIFY_LAYOUT=panic`, clippy, and kit-spike's and ui-spike's `--verify-partial`.
 - **Not like IntelliJ:** IntelliJ can also float a window (drop it outside, or choose Float or Window). That isn't part of this.
 
+### D-396 · Files known by name and by `#!` (user)
+
+Chris asked for `.bashrc` and `.zshrc` to be supported (D-388 left them out: everything went by extension).
+
+- **The contribution:** `LanguageContributions::file_types`, a `FileTypeContribution` per type. It gives an extension to treat the files as, and how to recognise them:
+  - **by exact name** (IntelliJ's file name patterns);
+  - **by the interpreter on a `#!` line**, for a file with no extension (IntelliJ's hashbang detection). `#!/bin/bash`, `#!/usr/bin/env -S zsh -f` and versioned names (`sh5.2`) are read.
+- **One lookup:** `language::file_ext(path)` is the file's own extension, else its file type's by name, else what its first line said (`note_first_line`, called when the workbench opens a file and when the syntax classifier reads one).
+  - Every lookup that went by extension now goes through it: highlighting, comment tokens, the language server and its `languageId`, runnables, debuggability, live previews, tables, Find Usages' colouring and the Find in Files previews.
+  - Icons go through `icon_for_name` (by name, for the Project tree) and `icon_for_path` (tabs, breadcrumbs: also by `#!`).
+  - The registry is global (the lookups are in many places without the workbench), and registering only adds, since languages are always active. That also keeps parallel tests from undoing each other's.
+- **Shell Script's:**
+  - Bash: `.bashrc`, `.bash_profile`, `.bash_login`, `.bash_logout`, `.bash_aliases`, `.profile`, `bashrc`, `bash_profile`, `profile`, `.envrc`, `.xprofile`, `PKGBUILD`, `APKBUILD`; interpreters `bash`, `sh`, `dash`, `ash`, `ksh`, `mksh`.
+  - zsh: `.zshrc`, `.zshenv`, `.zprofile`, `.zlogin`, `.zlogout`, `zshrc`, `zshenv`, `zprofile`; interpreter `zsh`.
+- **Verified:**
+  - a test of the names, the hashbang parsing, unknown interpreters, extensions kept, and typed icon names;
+  - snapshots of a temp folder: `.bashrc`, `.zshrc` and `PKGBUILD` with the shell icon in the Project tree and highlighted; an extensionless `deploy` with `#!/usr/bin/env bash` highlighted, with the shell icon on its tab;
+  - the workspace tests and clippy.
+- **Limits:**
+  - the Project tree shows an extensionless script's icon by name only (reading every file's first line for icons isn't worth it), so `deploy` has the text icon there until a later change;
+  - a `#!` line typed into an open file takes effect when it's next opened;
+  - plugins' manifests can't declare file types yet. They go into the manifest when a plugin needs them (ADR 0018's rule).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

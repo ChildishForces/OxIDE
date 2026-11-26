@@ -86,6 +86,9 @@ pub struct LanguageContributions {
     /// Shows its files as an editable table beside their text (CSV, TSV;
     /// D-387).
     pub tables: Vec<TableContribution>,
+    /// Files it owns that an extension doesn't say (D-396): by name
+    /// (`.bashrc`), or by the `#!` interpreter of a file without one.
+    pub file_types: Vec<FileTypeContribution>,
 }
 
 /// A file's rows as a table (D-387): its header (if its first row is
@@ -309,13 +312,146 @@ pub struct CommentContribution {
     pub block: Option<(&'static str, &'static str)>,
 }
 
+/// Files a language owns that their extension doesn't say (D-396), as
+/// IntelliJ's file name patterns and hashbang detection: each is treated
+/// as a file with `extension` by everything that goes by extensions
+/// (highlighting, comments, the language server, run markers…).
+#[derive(Clone, Debug, Default)]
+pub struct FileTypeContribution {
+    pub extension: &'static str,
+    /// Exact file names (`.bashrc`, `PKGBUILD`).
+    pub names: Vec<&'static str>,
+    /// For a file with no extension: the program its `#!` line runs
+    /// (`#!/bin/bash`, `#!/usr/bin/env zsh`: `bash`, `zsh`).
+    pub interpreters: Vec<&'static str>,
+}
+
+/// The file types contributed, and what files' first lines said.
+#[derive(Default)]
+struct FileTypes {
+    types: Vec<FileTypeContribution>,
+    by_first_line: std::collections::HashMap<std::path::PathBuf, &'static str>,
+}
+
+static FILE_TYPES: std::sync::RwLock<Option<FileTypes>> = std::sync::RwLock::new(None);
+
+/// The languages' file types (D-396), for [`file_ext`]. Languages are
+/// always active, so types are only added (one already known by its
+/// extension and names isn't added twice).
+pub fn register_file_types(types: Vec<FileTypeContribution>) {
+    let mut g = FILE_TYPES.write().unwrap_or_else(|e| e.into_inner());
+    let known = &mut g.get_or_insert_with(FileTypes::default).types;
+    for t in types {
+        if !known
+            .iter()
+            .any(|k| k.extension == t.extension && k.names == t.names)
+        {
+            known.push(t);
+        }
+    }
+}
+
+/// The extension `path` is treated as (D-396): its own, else the one its
+/// name has as a file type, else what its `#!` line said when it was
+/// read ([`note_first_line`]).
+pub fn file_ext(path: &Path) -> Option<String> {
+    if let Some(e) = path.extension().and_then(|e| e.to_str()) {
+        return Some(e.to_string());
+    }
+    let name = path.file_name()?.to_str()?;
+    let g = FILE_TYPES.read().unwrap_or_else(|e| e.into_inner());
+    let t = g.as_ref()?;
+    t.types
+        .iter()
+        .find(|f| f.names.contains(&name))
+        .map(|f| f.extension.to_string())
+        .or_else(|| t.by_first_line.get(path).map(|e| e.to_string()))
+}
+
+/// The program a `#!` line runs: `#!/bin/bash` and `#!/usr/bin/env -S
+/// zsh -f` give `bash`, `zsh`.
+pub fn interpreter(first_line: &str) -> Option<&str> {
+    let rest = first_line.strip_prefix("#!")?.trim();
+    let mut words = rest.split_whitespace();
+    let program = words.next()?;
+    let name = program.rsplit('/').next()?;
+    if name == "env" {
+        return words.find(|w| !w.starts_with('-'));
+    }
+    Some(name)
+}
+
+/// The icon for a file named `name`: a language's, else the generic one
+/// for its kind, a file type's files by their type (D-396).
+pub fn icon_for_name(icons: &[FileIcon], name: &str) -> oxide_render::Icon {
+    let name = typed_name(name);
+    file_icon(icons, &name).unwrap_or_else(|| oxide_ui::icons::for_file(&name).clone())
+}
+
+/// The icon for the file at `path`: as [`icon_for_name`], and a file
+/// whose `#!` line gave it a type (D-396) by that type.
+pub fn icon_for_path(icons: &[FileIcon], path: &Path) -> oxide_render::Icon {
+    let name = path
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    match file_ext(path) {
+        Some(e) if path.extension().is_none() && typed_name(&name) == name => {
+            icon_for_name(icons, &format!("{name}.{e}"))
+        }
+        _ => icon_for_name(icons, &name),
+    }
+}
+
+/// `name` as its icon is found (D-396): a file type's file by its name
+/// gets the type's extension (`.zshrc` as `.zshrc.zsh`), others as they
+/// are.
+pub fn typed_name(name: &str) -> std::borrow::Cow<'_, str> {
+    let g = FILE_TYPES.read().unwrap_or_else(|e| e.into_inner());
+    match g
+        .as_ref()
+        .and_then(|t| t.types.iter().find(|f| f.names.contains(&name)))
+    {
+        Some(f) => format!("{name}.{}", f.extension).into(),
+        None => name.into(),
+    }
+}
+
+/// A file was read (D-396): if it has no extension or file type by name,
+/// its `#!` line's interpreter may make it one. Kept for [`file_ext`].
+pub fn note_first_line(path: &Path, text: &str) {
+    if path.extension().is_some() {
+        return;
+    }
+    let Some(program) = interpreter(text.lines().next().unwrap_or("")) else {
+        return;
+    };
+    // `bash5.2`, `python3`: the name without its version.
+    let base = program.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    let mut g = FILE_TYPES.write().unwrap_or_else(|e| e.into_inner());
+    let t = g.get_or_insert_with(FileTypes::default);
+    let found = t
+        .types
+        .iter()
+        .find(|f| f.interpreters.iter().any(|i| *i == program || *i == base))
+        .map(|f| f.extension);
+    match found {
+        Some(e) => {
+            t.by_first_line.insert(path.to_path_buf(), e);
+        }
+        None => {
+            t.by_first_line.remove(path);
+        }
+    }
+}
+
 /// The comment syntax for `path`'s files, from contributions (none if no
 /// language says).
 pub fn comment_tokens(
     comments: &[CommentContribution],
     path: &Path,
 ) -> oxide_editor::CommentTokens {
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let ext = file_ext(path);
+    let ext = ext.as_deref().unwrap_or("");
     comments
         .iter()
         .find(|c| c.extensions.contains(&ext))
@@ -414,10 +550,10 @@ pub struct Consent {
 impl LanguageServer {
     /// The `languageId` of a document at `path`.
     pub fn language_for(&self, path: &Path) -> &'static str {
-        let ext = path.extension().and_then(|e| e.to_str());
+        let ext = file_ext(path);
         self.document_languages
             .iter()
-            .find(|(e, _)| Some(*e) == ext)
+            .find(|(e, _)| Some(*e) == ext.as_deref())
             .map_or(self.language_id, |(_, id)| id)
     }
 }
@@ -540,16 +676,19 @@ pub fn contributions(languages: &[Box<dyn Language>]) -> LanguageContributions {
         all.project_templates.extend(c.project_templates);
         all.diagrams.extend(c.diagrams);
         all.tables.extend(c.tables);
+        all.file_types.extend(c.file_types);
         all.config_types.extend(c.config_types);
         all.comments.extend(c.comments);
         all.previews.extend(c.previews);
     }
+    register_file_types(all.file_types.clone());
     all
 }
 
 /// The highlighter for `path` from contributions, or plain text.
 pub fn highlighter_for(highlighters: &[HighlighterContribution], path: &Path) -> Highlighter {
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let ext = file_ext(path);
+    let ext = ext.as_deref().unwrap_or("");
     highlighters
         .iter()
         .find(|(exts, _)| exts.contains(&ext))
@@ -631,6 +770,41 @@ pub fn run_markers(
 
 #[cfg(test)]
 mod tests {
+    /// Files by name and by `#!` (D-396): `.zshrc` and `PKGBUILD` take
+    /// their type's extension, an extensionless script its interpreter's,
+    /// a file with an extension keeps it.
+    #[test]
+    fn file_types_by_name_and_hashbang() {
+        register_file_types(vec![
+            FileTypeContribution {
+                extension: "zsh",
+                names: vec![".zshrc"],
+                interpreters: vec!["zsh"],
+            },
+            FileTypeContribution {
+                extension: "bash",
+                names: vec!["PKGBUILD"],
+                interpreters: vec!["bash", "sh"],
+            },
+        ]);
+        assert_eq!(file_ext(Path::new("/h/.zshrc")).as_deref(), Some("zsh"));
+        assert_eq!(file_ext(Path::new("/p/PKGBUILD")).as_deref(), Some("bash"));
+        assert_eq!(file_ext(Path::new("/p/a.rs")).as_deref(), Some("rs"));
+        assert_eq!(file_ext(Path::new("/p/deploy")), None, "not read yet");
+        assert_eq!(interpreter("#!/bin/bash -e"), Some("bash"));
+        assert_eq!(interpreter("#!/usr/bin/env -S zsh -f"), Some("zsh"));
+        assert_eq!(interpreter("# not one"), None);
+        note_first_line(Path::new("/p/deploy"), "#!/usr/bin/env bash\necho hi\n");
+        assert_eq!(file_ext(Path::new("/p/deploy")).as_deref(), Some("bash"));
+        note_first_line(Path::new("/p/tool"), "#!/usr/bin/python3\n");
+        assert_eq!(file_ext(Path::new("/p/tool")), None, "no language for it");
+        // A versioned interpreter is its name.
+        note_first_line(Path::new("/p/v"), "#!/bin/sh5.2\n");
+        assert_eq!(file_ext(Path::new("/p/v")).as_deref(), Some("bash"));
+        assert_eq!(typed_name(".zshrc"), ".zshrc.zsh");
+        assert_eq!(typed_name("main.rs"), "main.rs");
+    }
+
     use super::*;
     use crate::run_configs::{FromRunnable, Values, program_type};
     use serde_json::json;

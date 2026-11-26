@@ -466,6 +466,7 @@ trait LanguageProfile {
 `LanguageContributions` holds:
 - grammars (with queries, scopes and symbols) and fallback highlighters;
 - icons for its source files;
+- **file types** (D-396): files it owns that their extension doesn't say, by name (`.zshrc`, `PKGBUILD`) or, for a file with no extension, by its `#!` line's interpreter. `language::file_ext(path)` is the extension a file is treated as (its own, else its file type's, else what `note_first_line` found when it was opened); everything that goes by extension uses it (highlighting, comments, servers, runnables, debugging, previews, tables), and icons go through `icon_for_name` / `icon_for_path`. Registration only adds: languages are always active;
 - its language server (command, default settings, workspace root per file, semantic token captures);
 - **runnables:** for a file's path and text, the lines that can be run (`Main`, `Test { path }`, `TestGroup { path }`, paths within the file);
 - its **debug adapter** (ADR 0009);
