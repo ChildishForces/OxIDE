@@ -51,6 +51,11 @@ const STORIES: &[Story] = &[
         build: buttons,
     },
     Story {
+        name: "Split button",
+        about: "An action, and a menu of alternatives beside it, in one outline (New Session); no hover fill.",
+        build: split_buttons,
+    },
+    Story {
         name: "Link",
         about: "Text that acts, with or without an icon.",
         build: links,
@@ -278,6 +283,31 @@ fn buttons(tree: &mut WidgetTree, doc: WidgetId, r: &Requests) {
             .icon(icons::refresh().clone())
             .on_click(move |_| log(&r3, "With icon clicked")),
     );
+}
+
+fn split_buttons(tree: &mut WidgetTree, doc: WidgetId, r: &Requests) {
+    use oxide_ui::kit::widgets::{SplitButton, SplitPart};
+    let b = section(tree, doc, "With an icon, and without (click either part)");
+    for (icon, title) in [
+        (Some(icons::tool_window_agents().clone()), "New Session"),
+        (None, "Run All Tests"),
+    ] {
+        let r1 = r.clone();
+        tree.add_child(
+            b,
+            SplitButton::new(icon, title)
+                .menu_titled("More")
+                .on_click(move |_, part| {
+                    log(
+                        &r1,
+                        match part {
+                            SplitPart::Action => format!("{title}: the action"),
+                            SplitPart::Menu => format!("{title}: the ▾ (its menu)"),
+                        },
+                    )
+                }),
+        );
+    }
 }
 
 fn links(tree: &mut WidgetTree, doc: WidgetId, r: &Requests) {

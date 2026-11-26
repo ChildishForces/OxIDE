@@ -4892,6 +4892,22 @@ Chris asked for list items' indent to apply to the whole item: a wrapped item's 
   - the kitchen sink's Markdown story, now with long, nested and numbered items: wrapped lines start under their text at each level, and numbered items line up;
   - kit-spike `--verify-partial`: 0 differing pixels.
 
+### D-392 · New Session is a `SplitButton`, with no hover fill (user)
+
+Chris asked for a proper component for Agent Sessions' New Session button, in the kitchen sink, without the hover background change.
+
+- **The widget:** `oxide_ui::kit::widgets::SplitButton`.
+  - **Look:** the action (an optional icon and a title) and a ▾, divided by a 1 px line, in one 5 px rounded `POPUP_BORDER` outline, 28 px tall.
+  - **No fill on hover or press.** It's an outlined control on its panel, and a fill read as a selected row.
+  - **Clicks:** `on_click` says which part was hit (`SplitPart::Action` or `Menu`); its owner shows the menu.
+  - **Accessibility:** a group of two buttons, the ▾ with a menu popup.
+- **Replaced:** the panel built New Session from a bordered `Panel`, two `FlatButton`s and a divider panel. That's now one widget, and the default agent's icon is set with `set_icon`.
+- **The kitchen sink** has a Split button story: with an icon and without, each click logged with the part it hit.
+- **Verified:**
+  - a unit test: clicks on each part are told apart, and hovering repaints nothing;
+  - snapshots of the story and of Agent Sessions with the pointer over the button.
+- **Unchanged:** the panel's other flat buttons (Settings) still tint on hover.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

@@ -20,6 +20,7 @@ pub mod search_popup;
 pub mod segmented;
 pub mod shimmer;
 mod split;
+mod split_button;
 mod surface;
 mod table;
 mod tabs;
@@ -53,6 +54,7 @@ pub use split::{
     is_sliding, pane_size, set_flex_visible, set_leading_visible, set_pane_size, set_pane_visible,
     set_split_gap, split, split_contents, split_view,
 };
+pub use split_button::{SplitButton, SplitCallback, SplitPart};
 pub use surface::{MARGIN as SURFACE_MARGIN, OnInput, SurfaceInput, SurfaceView};
 pub use table::{CellRef, MemoryTable, SharedModel, TableModel, TableSpot, TableView};
 pub use tabs::{
