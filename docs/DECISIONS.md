@@ -4218,6 +4218,19 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Fix:** every preview build goes through `run_streaming`, which now gives a `swift`/`swiftc` that names no SDK (no `SDKROOT`, no `-sdk`) the macOS SDK of the Xcode the compiler comes from (`….app/Contents/Developer/Platforms/MacOSX.platform/…/MacOSX.sdk`), else xcrun's. Simulator builds already set theirs; `xcodebuild`, `xcrun` and `codesign` are left alone.
 - **Verified:** the compile with and without `SDKROOT`, as above. A snapshot of a temp copy of `fixtures/swift-package` from a cold start (the gutter ▶ clicked): host compiled 3.7 s, `swift build` 5.0 s, preview library 2.5 s, built in 11.9 s, first frame 440 ms later, the card showing. Workspace tests and clippy are clean. Not verified: an Xcode project's macOS preview, or Chris's project.
 
+### D-364 · One scroll axis per gesture; the fold bar is plain text; the copy fade comes from the corner
+- **What (Chris):** "the show x lines control… just text that gets lighter on hover, no button shell, and please remove the divider… the gradient is enough"; "scrollviews in scrollviews… once there's a clear winner for which way we intend to scroll it doesn't allow scrolling in the other axis… scroll in a code snippet in agent chat, and it's scrolling the agent chat itself too"; the copy button's fade as "a radial gradient… so that 0.5, 0.5 is the top right corner of the snippet… masked so only appearing within the snippet container".
+- **Scroll axis:** a code block in a chat message takes a scroll's sideways part and passes the event on, so the chat moved with the vertical part of the same gesture. Now `WidgetTree::scroll` locks each trackpad gesture to one axis, as `NSScrollView`'s predominant-axis scrolling does:
+  - the first 4 px of movement decide the axis (until then, the larger one so far);
+  - the other axis is dropped until the gesture ends, momentum included;
+  - a new gesture decides again: winit's `TouchPhase::Started` (`scroll_began`) unless it comes within 40 ms of the last event (momentum starting as the fingers lift), or any 150 ms pause;
+  - mouse wheels (line deltas) are unchanged.
+
+  This applies everywhere, editors too, which now scroll on one axis per gesture like other Mac apps.
+- **The bar:** no rule above it and no hover shell. The label and chevron are secondary text (the chevron at 70 %) and turn full text colour when hovered.
+- **The copy fade:** a blurred circle of the block's colour centred on the block's top right corner. It's solid out to the button's far corner and gone 24 px past it, clipped to the block's lines and kept off its rounded corner. A sideways scroll repaints its reach.
+- **Verified:** a test of the axis lock (drift dropped, momentum keeps the axis, a new gesture and a pause re-decide); snapshots of the Markdown preview (the bar without the rule, the text fading from the corner and untouched by the fourth line); workspace tests, clippy, and the three `--verify-partial` runs clean. Not verified: the lock on a real trackpad. Snapshots can't send phased gestures, so how 4 px and 150 ms feel is untested.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

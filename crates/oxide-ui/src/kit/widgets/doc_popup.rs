@@ -673,10 +673,9 @@ fn inside(r: Rect, p: (f32, f32)) -> bool {
 /// A code block's copy button: its side, and how long its tick shows.
 const COPY_BUTTON: f32 = 22.0;
 const COPIED_FOR: std::time::Duration = std::time::Duration::from_millis(1500);
-/// How far the copy button's round fade reaches past it (D-362): the
-/// text under it fades out over this much around the button, not down
-/// the block's whole side.
-const FADE: f32 = 10.0;
+/// The copy button's fade (D-362, D-364): from the block's top right
+/// corner, solid over the button, then fading out over `2 × FADE`.
+const FADE: f32 = 12.0;
 /// Code blocks longer than this many lines show only these at first, an
 /// Expand bar under them (D-362).
 const MAX_CODE_LINES: usize = 12;
@@ -1801,9 +1800,12 @@ impl DocPopup {
                 .copied
                 .is_some_and(|(c, at)| c == i && at.elapsed() < COPIED_FOR);
         if shown && let Some(r) = self.copy_rect(i) {
-            let reach = 2.0 * FADE + d.abs() + 1.0;
-            let x = r.x - reach;
-            let around = Rect::new(x, full.y, full.x + full.w - x, r.y + r.h + reach - full.y);
+            // The corner fade's reach (as drawn), and the blit's shift.
+            let right = full.x + full.w;
+            let solid = ((right - r.x).powi(2) + (r.y + r.h - full.y).powi(2)).sqrt();
+            let reach = solid + 2.0 * FADE + 1.0;
+            let x = right - reach - d.abs();
+            let around = Rect::new(x, full.y, right - x, reach);
             cx.set_needs_display_in(around.intersect(&br));
         }
         // A folded block's fade over its last lines is fixed too (D-362).
@@ -2002,15 +2004,20 @@ impl Widget for DocPopup {
                         }
                     }
                     if let Some(r) = button {
-                        // A round fade under it: solid behind the button,
-                        // gone `2 × FADE` out. Kept off the block's rounded
-                        // corner (two clips that don't overlap), where it
-                        // would square it off.
+                        // A fade from the block's top right corner: a
+                        // blurred circle centred on the corner, solid over
+                        // the button, gone `CORNER_FADE` past it. Masked to
+                        // the block, and kept off its rounded corner (two
+                        // clips that don't overlap), which it would square
+                        // off (D-364).
+                        let (cx0, cy0) = (br.x + br.w, br.y);
+                        let solid = ((cx0 - r.x).powi(2) + (r.y + r.h - cy0).powi(2)).sqrt();
+                        let radius = solid + FADE;
                         let glow = Quad::fill(
-                            Rect::new(r.x - FADE, r.y - FADE, r.w + 2.0 * FADE, r.h + 2.0 * FADE),
+                            Rect::new(cx0 - radius, cy0 - radius, 2.0 * radius, 2.0 * radius),
                             bg,
                         )
-                        .rounded(r.w / 2.0 + FADE)
+                        .rounded(radius)
                         .blur(FADE);
                         let below = Rect::new(br.x, br.y + CODE_RADIUS, br.w, br.h - CODE_RADIUS);
                         let beside = Rect::new(br.x, br.y, br.w - CODE_RADIUS, CODE_RADIUS);
@@ -2040,21 +2047,9 @@ impl Widget for DocPopup {
                         }
                     }
                     // The bar: "Show all N lines" folded, "Show less" not.
+                    // Just text (and its chevron), lighter when hovered.
                     if let Some((bar, open)) = self.bar_rect(i) {
-                        cx.scene.quad(Quad::fill(
-                            Rect::new(bar.x + CODE_PAD, bar.y, bar.w - 2.0 * CODE_PAD, 1.0),
-                            theme::BORDER.get(),
-                        ));
                         let hovered = self.hover_bar == Some(i);
-                        if hovered {
-                            cx.scene.quad(
-                                Quad::fill(
-                                    Rect::new(bar.x + 2.0, bar.y + 2.0, bar.w - 4.0, bar.h - 4.0),
-                                    theme::ICON_HOVER.get(),
-                                )
-                                .rounded(CODE_RADIUS),
-                            );
-                        }
                         let label = if open {
                             "Show less".to_string()
                         } else {
@@ -2075,7 +2070,8 @@ impl Widget for DocPopup {
                         let w = 16.0 + 2.0 + shaped.width / s;
                         let x = ((bar.x + (bar.w - w) / 2.0) * s).round() / s;
                         let iy = ((bar.y + (bar.h - 16.0) / 2.0) * s).round() / s;
-                        cx.text.paint_icon(cx.scene, icon, (x, iy), 16.0, 1.0);
+                        let dim = if hovered { 1.0 } else { 0.7 };
+                        cx.text.paint_icon(cx.scene, icon, (x, iy), 16.0, dim);
                         let ty = ((bar.y + (bar.h - shaped.height / s) / 2.0) * s).round() / s;
                         cx.text.paint_line(cx.scene, &shaped, (x + 18.0, ty));
                     }

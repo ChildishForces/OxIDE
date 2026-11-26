@@ -87,6 +87,8 @@ pub struct WidgetTree {
     /// or shown (its overlay, widget and text; D-164).
     tooltip_due: Option<(WidgetId, String, (f32, f32), Instant)>,
     tooltip_shown: Option<(WidgetId, WidgetId, String)>,
+    /// The trackpad gesture's scroll axis (D-364).
+    scroll_lock: ScrollLock,
     /// A clipped item waiting to be shown in full (owner, item, when) and
     /// the one shown (overlay, owner, key) (D-230).
     expansion_due: Option<(WidgetId, super::widgets::Expansion, Instant)>,
@@ -137,6 +139,57 @@ fn contains(r: &Rect, (x, y): (f32, f32)) -> bool {
 /// `OXIDE_TRACE_STALLS`: a widget's `draw` slower than this is reported.
 const SLOW_DRAW_MS: f32 = 4.0;
 
+/// Predominant-axis scrolling, as `NSScrollView` does it (D-364): a
+/// trackpad gesture's first few px decide whether it scrolls across or
+/// down, and the other axis is dropped until it (and its momentum) ends,
+/// so scroll views inside scroll views don't both move.
+#[derive(Default)]
+struct ScrollLock {
+    last: Option<std::time::Instant>,
+    sum: (f32, f32),
+    across: Option<bool>,
+}
+
+impl ScrollLock {
+    /// How long a pause ends a gesture, and how far it moves before its
+    /// axis is settled.
+    const GAP: std::time::Duration = std::time::Duration::from_millis(150);
+    const DECIDE: f32 = 4.0;
+
+    fn reset(&mut self) {
+        self.sum = (0.0, 0.0);
+        self.across = None;
+    }
+
+    fn began(&mut self, now: std::time::Instant) {
+        // Momentum starts as the fingers lift: it keeps the axis.
+        if self
+            .last
+            .is_none_or(|t| now.duration_since(t) > std::time::Duration::from_millis(40))
+        {
+            self.reset();
+        }
+    }
+
+    fn lock(&mut self, now: std::time::Instant, dx: f32, dy: f32) -> (f32, f32) {
+        if self.last.is_none_or(|t| now.duration_since(t) > Self::GAP) {
+            self.reset();
+        }
+        self.last = Some(now);
+        self.sum.0 += dx.abs();
+        self.sum.1 += dy.abs();
+        let across = self.sum.0 > self.sum.1;
+        if self.across.is_none() && self.sum.0 + self.sum.1 >= Self::DECIDE {
+            self.across = Some(across);
+        }
+        if self.across.unwrap_or(across) {
+            (dx, 0.0)
+        } else {
+            (0.0, dy)
+        }
+    }
+}
+
 impl WidgetTree {
     pub fn new() -> Self {
         let mut taffy = TaffyTree::new();
@@ -169,6 +222,7 @@ impl WidgetTree {
             pending_reveal: Vec::new(),
             tooltip_due: None,
             tooltip_shown: None,
+            scroll_lock: ScrollLock::default(),
             expansion_due: None,
             expansion_shown: None,
             tooltip_warm_until: None,
@@ -1697,7 +1751,23 @@ impl WidgetTree {
         }
     }
 
+    /// A trackpad gesture began (its fingers went down): its axis is
+    /// decided afresh, unless it's the momentum of the one just ended.
+    pub fn scroll_began(&mut self) {
+        self.scroll_lock.began(std::time::Instant::now());
+    }
+
     pub fn scroll(&mut self, pos: (f32, f32), dx: f32, dy: f32, precise: bool) -> bool {
+        // One axis per gesture (D-364): a code block in a chat message
+        // scrolls sideways or the chat scrolls down, never both.
+        let (dx, dy) = if precise {
+            self.scroll_lock.lock(std::time::Instant::now(), dx, dy)
+        } else {
+            (dx, dy)
+        };
+        if dx == 0.0 && dy == 0.0 {
+            return true;
+        }
         // The rows move from under it.
         self.hide_expansion();
         let Some(hit) = self.hit_test(pos) else {
@@ -2264,6 +2334,29 @@ impl WidgetTree {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_gesture_scrolls_one_axis() {
+        use std::time::{Duration, Instant};
+        let ms = |n| Duration::from_millis(n);
+        let t = Instant::now();
+        let mut l = ScrollLock::default();
+        // Mostly down: the sideways drift is dropped, even when a later
+        // event leans sideways.
+        assert_eq!(l.lock(t, 1.0, 3.0), (0.0, 3.0));
+        assert_eq!(l.lock(t + ms(16), 2.0, 2.0), (0.0, 2.0));
+        assert_eq!(l.lock(t + ms(32), 6.0, 1.0), (0.0, 1.0));
+        // Momentum (a "began" as the fingers lift) keeps it.
+        l.began(t + ms(40));
+        assert_eq!(l.lock(t + ms(48), 5.0, 1.0), (0.0, 1.0));
+        // A new gesture after a pause decides again: across.
+        let t2 = t + ms(400);
+        l.began(t2);
+        assert_eq!(l.lock(t2, 3.0, 1.0), (3.0, 0.0));
+        assert_eq!(l.lock(t2 + ms(16), 1.0, 4.0), (1.0, 0.0));
+        // So does one after a pause with no "began" (a mouse's wheel).
+        assert_eq!(l.lock(t2 + ms(400), 0.0, 5.0), (0.0, 5.0));
+    }
     use std::cell::RefCell;
     use std::rc::Rc;
 

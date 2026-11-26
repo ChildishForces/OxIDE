@@ -47,6 +47,7 @@ EventLoop<UiEvent>
 
 - **Normal operation:**
   - `ControlFlow::Wait`; events wake the loop.
+  - **One axis per trackpad gesture** (D-364): `WidgetTree::scroll` drops the minor axis of precise scrolls; the first 4 px of a gesture decide it, a 150 ms pause or a new gesture (`scroll_began`, from winit's `TouchPhase::Started`, unless within 40 ms of the last event: momentum) decides again. Scroll views inside scroll views (a code block in a chat message) don't both move.
   - `Waker::wake` posts one `UiEvent::Wake` at a time: wakes sent before the view handles it merge into it (D-360), so `View::wake` must drain everything waiting.
   - After each callback, `flush` turns `cx.redraw` into `window.request_redraw()`.
   - `about_to_wait` requests another frame while the last `update` returned true. This is "redraw on demand", which gives 0% CPU at idle.

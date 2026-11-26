@@ -719,8 +719,11 @@ impl<D: WindowDelegate> View for KitWindow<D> {
                     }
                 }
             }
-            WindowEvent::MouseWheel { delta, .. } => {
+            WindowEvent::MouseWheel { delta, phase, .. } => {
                 let Some(pos) = cx.cursor else { return };
+                if *phase == winit::event::TouchPhase::Started {
+                    self.tree.scroll_began();
+                }
                 let (dx, dy, precise) = match delta {
                     MouseScrollDelta::PixelDelta(p) => {
                         (-(p.x as f32) / cx.scale, -(p.y as f32) / cx.scale, true)
@@ -890,8 +893,11 @@ impl<D: WindowDelegate> View for KitWindow<D> {
                         }
                     }
                 }
-                WindowEvent::MouseWheel { delta, .. } => {
+                WindowEvent::MouseWheel { delta, phase, .. } => {
                     let Some(pos) = w.cursor else { return };
+                    if *phase == winit::event::TouchPhase::Started {
+                        w.tree.scroll_began();
+                    }
                     let s = w.scale.max(0.5);
                     let (dx, dy, precise) = match delta {
                         MouseScrollDelta::PixelDelta(p) => {
