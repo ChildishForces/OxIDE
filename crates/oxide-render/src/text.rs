@@ -197,6 +197,9 @@ pub struct ShapedLine {
     /// For wrapped blocks: each line's first byte and its top and bottom
     /// (physical px), for hit testing.
     rows: Vec<(u32, f32, f32)>,
+    /// Each row's width (physical px), for selections that run to a
+    /// wrapped row's end (D-359).
+    row_widths: Vec<f32>,
     decorations: Vec<Decoration>,
     /// Physical px.
     pub width: f32,
@@ -247,6 +250,41 @@ impl ShapedLine {
             .partition_point(|r| r.0 as usize <= byte)
             .saturating_sub(1);
         self.rows.get(i).map_or((0.0, self.height), |r| (r.1, r.2))
+    }
+
+    /// Where bytes `from..to` are, row by row (D-359: a selection):
+    /// `(x0, x1, top, bottom)` in physical px from the block's origin; a
+    /// range running on past a row's end takes the row to its end.
+    pub fn spans(&self, from: usize, to: usize) -> Vec<(f32, f32, f32, f32)> {
+        if from >= to {
+            return Vec::new();
+        }
+        let len = self.clusters.last().map_or(0, |c| c.0 as usize);
+        if self.rows.is_empty() {
+            let x1 = if to >= len {
+                self.width
+            } else {
+                self.x_for_byte(to)
+            };
+            return vec![(self.x_for_byte(from), x1, 0.0, self.height)];
+        }
+        let mut out = Vec::new();
+        for (k, &(start, top, bottom)) in self.rows.iter().enumerate() {
+            let start = start as usize;
+            let end = self.rows.get(k + 1).map_or(usize::MAX, |r| r.0 as usize);
+            let (s, e) = (from.max(start), to.min(end));
+            if s >= e {
+                continue;
+            }
+            let x0 = if s == start { 0.0 } else { self.x_for_byte(s) };
+            let x1 = if e >= end || e >= len {
+                self.row_widths.get(k).copied().unwrap_or(self.width)
+            } else {
+                self.x_for_byte(e)
+            };
+            out.push((x0, x1.max(x0), top, bottom));
+        }
+        out
     }
 
     /// Byte offset of the cluster boundary nearest to `x` (physical px).
@@ -610,6 +648,7 @@ impl TextSystem {
         let mut clusters = Vec::new();
         let mut decorations = Vec::new();
         let mut rows = Vec::new();
+        let mut row_widths = Vec::new();
         let mut top = 0.0f32;
         let mut last_run;
         let mut baseline = 0.0;
@@ -621,6 +660,7 @@ impl TextSystem {
             }
             let lh = line.metrics().line_height;
             rows.push((line.text_range().start as u32, top, top + lh));
+            row_widths.push(line.metrics().advance);
             top += lh;
             // A run wrapped over lines shows up on each with the same
             // index: record its clusters once per line.
@@ -703,6 +743,7 @@ impl TextSystem {
             scale,
             clusters,
             rows,
+            row_widths,
             decorations,
             width,
             baseline,

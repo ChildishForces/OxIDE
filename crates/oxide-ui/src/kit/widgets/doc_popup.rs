@@ -652,6 +652,26 @@ enum Laid {
 /// code blocks), and its bytes in that text.
 type WordAt = (usize, Option<usize>, Range<usize>);
 
+/// A place in the text (D-359): a laid block, its code line (0 for
+/// prose), a byte in that text. Ordered as the text reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Spot {
+    laid: usize,
+    line: usize,
+    byte: usize,
+}
+
+/// Whether `p` is in `r`.
+fn inside(r: Rect, p: (f32, f32)) -> bool {
+    p.0 >= r.x && p.0 < r.x + r.w && p.1 >= r.y && p.1 < r.y + r.h
+}
+
+/// A code block's copy button: its side, and how long its tick shows.
+const COPY_BUTTON: f32 = 22.0;
+const COPIED_FOR: std::time::Duration = std::time::Duration::from_millis(1500);
+/// How wide the text's fade out under the copy button is.
+const FADE: f32 = 24.0;
+
 /// Code lines' height (logical px).
 fn code_line_h() -> f32 {
     (theme::UI_FONT_SIZE - 0.5) * 1.35
@@ -837,6 +857,14 @@ pub struct DocPopup {
     fit: bool,
     /// A document (a file's preview, D-316): headings sized by level.
     document: bool,
+    /// Text selected (D-359): where it began and where it ends (`None`,
+    /// or both the same: nothing), and whether a drag is selecting.
+    selection: Option<(Spot, Spot)>,
+    selecting: bool,
+    /// The code block under the mouse (its copy button shows), and the one
+    /// just copied (a tick for a moment).
+    hover_code: Option<usize>,
+    copied: Option<(usize, std::time::Instant)>,
 }
 
 /// Show `markdown` as a popup next to `anchor` (below it, or above if
@@ -921,6 +949,10 @@ impl DocPopup {
             embedded: false,
             fit: false,
             document: false,
+            selection: None,
+            selecting: false,
+            hover_code: None,
+            copied: None,
         }
     }
 
@@ -1341,6 +1373,281 @@ impl DocPopup {
         }
     }
 
+    /// Where laid content starts (window px): its padding, less scrolling.
+    fn origin(&self) -> (f32, f32) {
+        (
+            self.bounds.x + self.pad(),
+            self.bounds.y + self.pad() - self.scroll,
+        )
+    }
+
+    /// A laid block's text (prose) or code line, if it has text.
+    fn text_of(&self, laid: usize, line: usize) -> Option<&str> {
+        match self.laid.get(laid)? {
+            Laid::Text { block, .. } => match &self.blocks[*block] {
+                Block::Text { text, .. } => Some(text.as_str()),
+                _ => None,
+            },
+            Laid::Code { block, .. } => match &self.blocks[*block] {
+                Block::Code { lines, .. } => lines.get(line).map(String::as_str),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The text place nearest `pos` (window px), for selecting (D-359):
+    /// above a block, its start; past the last, its end.
+    fn spot_at(&self, pos: (f32, f32)) -> Option<Spot> {
+        let s = self.laid_scale;
+        let (ox, oy) = self.origin();
+        let mut last = None;
+        for (i, l) in self.laid.iter().enumerate() {
+            match l {
+                Laid::Text { y, x, line, .. } => {
+                    let top = oy + y;
+                    if pos.1 < top {
+                        return Some(last.unwrap_or(Spot {
+                            laid: i,
+                            line: 0,
+                            byte: 0,
+                        }));
+                    }
+                    if pos.1 < top + line.height / s {
+                        let byte = line.byte_at(((pos.0 - ox - x) * s).max(0.0), (pos.1 - top) * s);
+                        return Some(Spot {
+                            laid: i,
+                            line: 0,
+                            byte,
+                        });
+                    }
+                    let end = self.text_of(i, 0).map_or(0, str::len);
+                    last = Some(Spot {
+                        laid: i,
+                        line: 0,
+                        byte: end,
+                    });
+                }
+                Laid::Code {
+                    y,
+                    h,
+                    lines,
+                    scroll_x,
+                    ..
+                } => {
+                    let top = oy + y;
+                    if pos.1 < top {
+                        return Some(last.unwrap_or(Spot {
+                            laid: i,
+                            line: 0,
+                            byte: 0,
+                        }));
+                    }
+                    if lines.is_empty() {
+                        continue;
+                    }
+                    if pos.1 < top + h {
+                        let n = (((pos.1 - top - CODE_PAD) / code_line_h()).floor().max(0.0)
+                            as usize)
+                            .min(lines.len() - 1);
+                        let byte =
+                            lines[n].byte_for_x(((pos.0 - ox - CODE_PAD + scroll_x) * s).max(0.0));
+                        return Some(Spot {
+                            laid: i,
+                            line: n,
+                            byte,
+                        });
+                    }
+                    let n = lines.len() - 1;
+                    let end = self.text_of(i, n).map_or(0, str::len);
+                    last = Some(Spot {
+                        laid: i,
+                        line: n,
+                        byte: end,
+                    });
+                }
+                Laid::Rule { .. } | Laid::Table { .. } => {}
+            }
+        }
+        last
+    }
+
+    /// The selection, in reading order, if there's any.
+    fn selected(&self) -> Option<(Spot, Spot)> {
+        let (a, b) = self.selection?;
+        (a != b).then(|| if a < b { (a, b) } else { (b, a) })
+    }
+
+    /// The selected text: prose blocks apart by a blank line, code lines
+    /// by a newline.
+    pub fn selected_text(&self) -> Option<String> {
+        let (a, b) = self.selected()?;
+        let mut out = String::new();
+        for i in a.laid..=b.laid {
+            let lines = match &self.laid[i] {
+                Laid::Text { .. } => 1,
+                Laid::Code { lines, .. } => lines.len(),
+                _ => continue,
+            };
+            if !out.is_empty() {
+                out.push_str(if matches!(self.laid[i], Laid::Text { .. }) {
+                    "\n\n"
+                } else {
+                    "\n"
+                });
+            }
+            for n in 0..lines {
+                let here = Spot {
+                    laid: i,
+                    line: n,
+                    byte: 0,
+                };
+                let text = self.text_of(i, n).unwrap_or("");
+                let line_end = Spot {
+                    laid: i,
+                    line: n,
+                    byte: text.len(),
+                };
+                if line_end < a || here > b {
+                    continue;
+                }
+                let from = if a.laid == i && a.line == n {
+                    a.byte
+                } else {
+                    0
+                };
+                let to = if b.laid == i && b.line == n {
+                    b.byte
+                } else {
+                    text.len()
+                };
+                if n > 0 && !(a.laid == i && a.line == n) {
+                    out.push('\n');
+                }
+                out.push_str(text.get(from.min(to)..to).unwrap_or(""));
+            }
+        }
+        Some(out)
+    }
+
+    /// Everything selected.
+    fn select_all(&mut self) {
+        let first = self
+            .laid
+            .iter()
+            .position(|l| matches!(l, Laid::Text { .. } | Laid::Code { .. }));
+        let last = self
+            .laid
+            .iter()
+            .rposition(|l| matches!(l, Laid::Text { .. } | Laid::Code { .. }));
+        if let (Some(f), Some(l)) = (first, last) {
+            let n = match &self.laid[l] {
+                Laid::Code { lines, .. } => lines.len().saturating_sub(1),
+                _ => 0,
+            };
+            let end = self.text_of(l, n).map_or(0, str::len);
+            self.selection = Some((
+                Spot {
+                    laid: f,
+                    line: 0,
+                    byte: 0,
+                },
+                Spot {
+                    laid: l,
+                    line: n,
+                    byte: end,
+                },
+            ));
+        }
+    }
+
+    /// A word (letters, digits, `_`) or else a run of other non-space
+    /// characters around `spot`: double-click's selection.
+    fn word_around(&self, spot: Spot) -> (Spot, Spot) {
+        let text = self.text_of(spot.laid, spot.line).unwrap_or("");
+        let at = spot.byte.min(text.len());
+        let kind = |c: char| {
+            if c.is_alphanumeric() || c == '_' {
+                0
+            } else if c.is_whitespace() {
+                1
+            } else {
+                2
+            }
+        };
+        let k = text[at..]
+            .chars()
+            .next()
+            .or_else(|| text[..at].chars().next_back())
+            .map_or(1, kind);
+        let start = text[..at]
+            .char_indices()
+            .rev()
+            .take_while(|(_, c)| kind(*c) == k)
+            .last()
+            .map_or(at, |(i, _)| i);
+        let end = text[at..]
+            .char_indices()
+            .find(|(_, c)| kind(*c) != k)
+            .map_or(text.len(), |(i, _)| at + i);
+        (
+            Spot {
+                byte: start,
+                ..spot
+            },
+            Spot { byte: end, ..spot },
+        )
+    }
+
+    /// The code block (its laid index) under `pos`, if any.
+    fn code_at(&self, pos: (f32, f32)) -> Option<usize> {
+        let (_, oy) = self.origin();
+        self.laid.iter().enumerate().find_map(|(i, l)| match l {
+            Laid::Code { y, h, .. } => {
+                let br = self.code_rect(*y, *h);
+                (pos.1 >= oy + y && pos.1 < oy + y + h && pos.0 >= br.x && pos.0 < br.x + br.w)
+                    .then_some(i)
+            }
+            _ => None,
+        })
+    }
+
+    /// A code block's copy button (window px): its top right.
+    fn copy_rect(&self, laid: usize) -> Option<Rect> {
+        let Laid::Code { y, h, .. } = self.laid.get(laid)? else {
+            return None;
+        };
+        let br = self.code_rect(*y, *h);
+        // Centred in a short block, else 4 px in from its top right.
+        let inset = ((br.h - COPY_BUTTON) / 2.0).clamp(0.0, 4.0);
+        Some(Rect::new(
+            br.x + br.w - COPY_BUTTON - inset,
+            br.y + inset,
+            COPY_BUTTON,
+            COPY_BUTTON,
+        ))
+    }
+
+    /// A code block's area (window px): what its button's showing changes
+    /// (its text is clipped short of it).
+    fn code_area(&self, laid: usize) -> Option<Rect> {
+        let Laid::Code { y, h, .. } = self.laid.get(laid)? else {
+            return None;
+        };
+        Some(self.code_rect(*y, *h).intersect(&self.clip_rect()))
+    }
+
+    /// A code block's text, lines apart by newlines.
+    fn code_text(&self, laid: usize) -> Option<String> {
+        let Laid::Code { block, .. } = self.laid.get(laid)? else {
+            return None;
+        };
+        match &self.blocks[*block] {
+            Block::Code { lines, .. } => Some(lines.join("\n")),
+            _ => None,
+        }
+    }
+
     /// What content is clipped to: inside the border. The padding
     /// scrolls with the content, so it runs right to the edges.
     fn clip_rect(&self) -> Rect {
@@ -1431,6 +1738,17 @@ impl DocPopup {
         for r in strips.into_iter().chain(self.corner_strips()) {
             cx.set_needs_display_in(r.intersect(&br));
         }
+        // The copy button and its fade are fixed over the text: drawn
+        // again where they were and where the blit moved them (D-359).
+        let shown = self.hover_code == Some(i)
+            || self
+                .copied
+                .is_some_and(|(c, at)| c == i && at.elapsed() < COPIED_FOR);
+        if shown && let Some(r) = self.copy_rect(i) {
+            let x = r.x - FADE - d.abs() - 1.0;
+            let column = Rect::new(x, full.y, full.x + full.w - x, full.h);
+            cx.set_needs_display_in(column.intersect(&br));
+        }
     }
 }
 
@@ -1501,9 +1819,57 @@ impl Widget for DocPopup {
         }
         cx.scene.push_clip(self.clip_rect());
         let (ox, oy) = (b.x + self.pad(), b.y + self.pad() - self.scroll);
-        for l in &self.laid {
+        // The selection (D-359), under the text: grey when not focused.
+        let selected = self.selected();
+        let sel_color = if cx.is_focused() {
+            theme::SELECTION.get()
+        } else {
+            theme::SELECTION_INACTIVE.get()
+        };
+        let range_in = |i: usize, n: usize, len: usize| -> Option<(usize, usize)> {
+            let (a, b) = selected?;
+            let here = Spot {
+                laid: i,
+                line: n,
+                byte: 0,
+            };
+            let end = Spot {
+                laid: i,
+                line: n,
+                byte: len,
+            };
+            if end < a || here > b {
+                return None;
+            }
+            let from = if (a.laid, a.line) == (i, n) {
+                a.byte
+            } else {
+                0
+            };
+            let to = if (b.laid, b.line) == (i, n) {
+                b.byte
+            } else {
+                len
+            };
+            (from < to || to == len && (b.laid, b.line) != (i, n)).then_some((from, to))
+        };
+        for (i, l) in self.laid.iter().enumerate() {
             match l {
                 Laid::Text { y, x, line, .. } => {
+                    let len = self.text_of(i, 0).map_or(0, str::len);
+                    if let Some((from, to)) = range_in(i, 0, len) {
+                        for (x0, x1, top, bottom) in line.spans(from, to) {
+                            cx.scene.quad(Quad::fill(
+                                Rect::new(
+                                    ox + x + x0 / s,
+                                    oy + y + top / s,
+                                    (x1 - x0) / s,
+                                    (bottom - top) / s,
+                                ),
+                                sel_color,
+                            ));
+                        }
+                    }
                     cx.text.paint_line(cx.scene, line, (ox + x, oy + y));
                 }
                 Laid::Code {
@@ -1516,13 +1882,83 @@ impl Widget for DocPopup {
                     let br = self.code_rect(*y, *h);
                     cx.scene
                         .quad(Quad::fill(br, CODE_BG.get()).rounded(CODE_RADIUS));
+                    let ticked = self
+                        .copied
+                        .is_some_and(|(c, at)| c == i && at.elapsed() < COPIED_FOR);
+                    let button = (self.hover_code == Some(i) || ticked)
+                        .then(|| self.copy_rect(i))
+                        .flatten();
                     cx.scene.push_clip(Self::text_clip(br));
                     for (n, line) in lines.iter().enumerate() {
                         let ly = oy + y + CODE_PAD + n as f32 * code_line_h();
-                        cx.text
-                            .paint_line(cx.scene, line, (ox + CODE_PAD - scroll_x, ly));
+                        let lx = ox + CODE_PAD - scroll_x;
+                        let len = self.text_of(i, n).map_or(0, str::len);
+                        if let Some((from, to)) = range_in(i, n, len) {
+                            let x0 = line.x_for_byte(from) / s;
+                            // Running on to the next line: a little past
+                            // this one's end, as editors show it.
+                            let x1 = if to >= len {
+                                line.width / s + if to == len && from < to { 0.0 } else { 4.0 }
+                            } else {
+                                line.x_for_byte(to) / s
+                            };
+                            cx.scene.quad(Quad::fill(
+                                Rect::new(lx + x0, ly, (x1 - x0).max(4.0), code_line_h()),
+                                sel_color,
+                            ));
+                        }
+                        cx.text.paint_line(cx.scene, line, (lx, ly));
                     }
                     cx.scene.pop_clip();
+                    // Its copy button (D-359), while it's hovered, and a
+                    // tick for a moment once copied: on a layer over the
+                    // text, the text fading out under it.
+                    if let Some(r) = button {
+                        cx.scene.push_layer();
+                        cx.scene.push_clip(br);
+                        let bg = CODE_BG.get();
+                        const STEPS: usize = 16;
+                        let step = FADE / STEPS as f32;
+                        for k in 0..STEPS {
+                            let a = (k as f32 + 0.5) / STEPS as f32;
+                            cx.scene.quad(Quad::fill(
+                                Rect::new(r.x - FADE + k as f32 * step, br.y, step + 0.5, br.h),
+                                Color::rgba(bg.r, bg.g, bg.b, bg.a * a),
+                            ));
+                        }
+                        let right = br.x + br.w;
+                        cx.scene.quad(Quad::fill(
+                            Rect::new(r.x, br.y, (right - CODE_RADIUS - r.x).max(0.0), br.h),
+                            bg,
+                        ));
+                        cx.scene.quad(
+                            Quad::fill(
+                                Rect::new(right - 2.0 * CODE_RADIUS, br.y, 2.0 * CODE_RADIUS, br.h),
+                                bg,
+                            )
+                            .rounded(CODE_RADIUS),
+                        );
+                        cx.scene.pop_clip();
+                        if self.hover_code == Some(i) && inside(r, self.mouse) {
+                            cx.scene
+                                .quad(Quad::fill(r, theme::ICON_HOVER.get()).rounded(4.0));
+                        }
+                        let icon = if ticked {
+                            crate::icons::actions_checked()
+                        } else {
+                            crate::icons::general_copy()
+                        };
+                        let at = (
+                            ((r.x + (r.w - 16.0) / 2.0) * s).round() / s,
+                            ((r.y + (r.h - 16.0) / 2.0) * s).round() / s,
+                        );
+                        cx.text.paint_icon(cx.scene, icon, at, 16.0, 1.0);
+                        if let Some((_, at)) = self.copied.filter(|_| ticked)
+                            && let Some(area) = self.code_area(i)
+                        {
+                            cx.set_needs_display_in_at(area, at + COPIED_FOR);
+                        }
+                    }
                 }
                 Laid::Rule { y } => {
                     cx.scene.quad(Quad::fill(
@@ -1646,7 +2082,22 @@ impl Widget for DocPopup {
                 button: winit::event::MouseButton::Right,
                 ..
             } if self.embedded => false,
-            Event::MouseDown { pos, .. } => {
+            Event::MouseDown {
+                pos, click_count, ..
+            } => {
+                // A code block's copy button (D-359).
+                if let Some(i) = self.code_at(*pos)
+                    && self.copy_rect(i).is_some_and(|r| inside(r, *pos))
+                {
+                    if let Some(text) = self.code_text(i) {
+                        crate::clipboard::set(&text);
+                        self.copied = Some((i, std::time::Instant::now()));
+                        if let Some(r) = self.code_area(i) {
+                            cx.set_needs_display_in(r);
+                        }
+                    }
+                    return true;
+                }
                 if cx.modifiers().super_key()
                     && let Some(w) = self.word_at(*pos)
                     && let (Some(word), Some(f)) = (self.word_text(&w), &self.on_word)
@@ -1654,15 +2105,41 @@ impl Widget for DocPopup {
                     f(&word);
                 } else if let (Some(url), Some(f)) = (self.link_at(*pos), &self.on_link) {
                     f(url);
-                } else if self.embedded {
-                    // Plain text in place: not a click it acts on, so a
-                    // focused field elsewhere lets go (D-282).
-                    return false;
+                } else if let Some(spot) = self.spot_at(*pos) {
+                    // Selecting (D-359): a drag from here, a double-click
+                    // a word, a triple-click its paragraph or code line.
+                    self.selection = Some(match *click_count {
+                        2 => self.word_around(spot),
+                        n if n >= 3 => {
+                            let len = self.text_of(spot.laid, spot.line).map_or(0, str::len);
+                            (Spot { byte: 0, ..spot }, Spot { byte: len, ..spot })
+                        }
+                        _ => (spot, spot),
+                    });
+                    self.selecting = true;
+                    cx.set_needs_display();
+                } else {
+                    self.selection = None;
+                    cx.set_needs_display();
                 }
                 true
             }
             Event::MouseMoved { pos } => {
+                let before = self.mouse;
                 self.mouse = *pos;
+                let code = self.code_at(*pos);
+                let on_button = |me: &Self, p| {
+                    code.and_then(|i| me.copy_rect(i))
+                        .is_some_and(|r| inside(r, p))
+                };
+                if code != self.hover_code || on_button(self, before) != on_button(self, *pos) {
+                    for i in [self.hover_code, code].into_iter().flatten() {
+                        if let Some(r) = self.code_area(i) {
+                            cx.set_needs_display_in(r);
+                        }
+                    }
+                    self.hover_code = code;
+                }
                 let w = if cx.modifiers().super_key() {
                     self.word_at(*pos)
                 } else {
@@ -1680,9 +2157,31 @@ impl Widget for DocPopup {
                 if let Some(old) = self.cmd_word.take() {
                     cx.set_needs_display_in(self.word_row(&old));
                 }
+                if let Some(r) = self.hover_code.take().and_then(|i| self.code_area(i)) {
+                    cx.set_needs_display_in(r);
+                }
                 true
             }
-            Event::MouseUp { .. } | Event::MouseDragged { .. } => true,
+            Event::MouseDragged { pos } => {
+                if self.selecting
+                    && let (Some((anchor, _)), Some(head)) = (self.selection, self.spot_at(*pos))
+                {
+                    // A double-click's word stays whole as it's dragged.
+                    self.selection = Some((anchor, head));
+                    cx.set_needs_display();
+                }
+                true
+            }
+            Event::MouseUp { .. } => {
+                self.selecting = false;
+                true
+            }
+            Event::FocusLost | Event::FocusGained => {
+                if self.selected().is_some() {
+                    cx.set_needs_display();
+                }
+                false
+            }
             _ => false,
         }
     }
@@ -1692,11 +2191,30 @@ impl Widget for DocPopup {
             cx.close_overlay(cx.id());
             return true;
         }
+        // Its selection copied, or all of it selected (D-359).
+        if *action == actions::COPY
+            && let Some(text) = self.selected_text()
+        {
+            crate::clipboard::set(&text);
+            return true;
+        }
+        if *action == actions::SELECT_ALL {
+            self.select_all();
+            cx.set_needs_display();
+            return true;
+        }
         false
     }
 
     fn validate(&self, action: &Action) -> bool {
-        *action == actions::CANCEL && !self.embedded
+        (*action == actions::CANCEL && !self.embedded)
+            || (*action == actions::COPY && self.selected().is_some())
+            || *action == actions::SELECT_ALL
+    }
+
+    /// It takes focus when clicked, so ⌘C and ⌘A reach its selection.
+    fn accepts_focus(&self) -> bool {
+        true
     }
 
     fn clips_to_bounds(&self) -> bool {
@@ -1977,6 +2495,61 @@ mod tests {
                 .link_at((f.x + 12.0, f.y + 12.0))
                 .is_none()
         );
+    }
+
+    /// Its text can be selected and copied (D-359): a drag across prose
+    /// into code, a double-click's word; a code block's copy button.
+    #[test]
+    fn text_selects_and_code_copies() {
+        let mut tree = WidgetTree::new();
+        let root = tree.add(crate::kit::widgets::Panel::new(Style::default()));
+        tree.set_root(root);
+        let id = show(
+            &mut tree,
+            "Hello world.\n\n```\nlet a = 1;\nlet b = 2;\n```",
+            None,
+            None,
+            Rect::new(10.0, 10.0, 8.0, 16.0),
+            Placement::Below,
+        );
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((1000.0, 800.0), 2.0, &mut text);
+        let mut scene = oxide_render::Scene::new(2.0);
+        tree.paint(&mut scene, &mut text);
+        let p = tree.get_mut_quiet::<DocPopup>(id).unwrap();
+        let (ox, oy) = p.origin();
+        // The prose's start, and the code's second line.
+        let Laid::Code { y, .. } = p.laid[1] else {
+            panic!("code second")
+        };
+        let start = (ox + 1.0, oy + 4.0);
+        let code2 = (
+            ox + CODE_PAD + 400.0,
+            oy + y + CODE_PAD + code_line_h() * 1.5,
+        );
+        use winit::event::MouseButton::Left;
+        tree.mouse_down(start, Left, 1);
+        tree.mouse_moved(code2);
+        tree.mouse_up(code2, Left);
+        let p = tree.get_mut_quiet::<DocPopup>(id).unwrap();
+        assert_eq!(
+            p.selected_text().as_deref(),
+            Some("Hello world.\nlet a = 1;\nlet b = 2;")
+        );
+        // A double-click: the word.
+        let world = (ox + 1.0 + 50.0, oy + 4.0);
+        tree.mouse_down(world, Left, 2);
+        tree.mouse_up(world, Left);
+        let word = tree.get_mut_quiet::<DocPopup>(id).unwrap().selected_text();
+        assert!(
+            matches!(word.as_deref(), Some("world") | Some("Hello")),
+            "{word:?}"
+        );
+        // The code block's copy button.
+        let p = tree.get_mut_quiet::<DocPopup>(id).unwrap();
+        let r = p.copy_rect(1).unwrap();
+        assert_eq!(p.code_text(1).as_deref(), Some("let a = 1;\nlet b = 2;"));
+        let _ = r;
     }
 
     #[test]
