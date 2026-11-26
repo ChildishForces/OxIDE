@@ -4302,6 +4302,25 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Kitchen sink:** an example of `oxide-ui` (`cargo run --release -p oxide-ui --example kitchen-sink`). It lives beside the widgets and needs nothing else, so it's not a product crate or a spike. It has 19 stories, a live Dark/Light switch (`theme::set_current`, `WidgetTree::theme_changed`) and an event log. `--story`, `--light` and `--snapshot` are for checking a story headless. The tab story's bars reorder on drag, so the fix can be tried there. Sample files are of types the platform has icons for (JSON, TOML, YAML, Markdown, text): language icons come from language crates.
 - **Verified:** tests (the sweep, the rewritten quarter test); snapshots of every story, and of Light; workspace tests, clippy (examples included) and the three `--verify-partial` runs clean. **Not verified:** a live drag in the kitchen sink or OxIDE after the fix. Snapshots can't drag, so the fix rests on the sweep test.
 
+### D-370 · XML, and JavaScript, JSX, TypeScript and TSX
+- **What (Chris):** "basic XML and TS, TSX, JS and JSX support". Chris chose (user) editing plus the language server when it's installed (no profile, no npm run configurations yet), and one crate for the four JS/TS languages.
+- **`oxide-lang-xml`:** tree-sitter-xml 0.7 with its query adapted. The built-in entities pattern moves before the general one, CDATA delimiters become punctuation, and values' quotes keep the value's colour (IntelliJ's way; upstream captured them as punctuation). Elements fold, give sticky headers, and are symbols labelled by their start tag. Comments are `<!-- -->`. XML formats open as XML, from SVG and XSLT to property lists, interface files and project files. No server: lemminx is Java.
+- **`oxide-lang-typescript`:** tree-sitter-javascript 0.25 (JS with JSX) and tree-sitter-typescript 0.23.2 (TS, TSX). Upstream's queries put `(identifier) @variable` first, which under OxIDE's first-match rule would make every identifier a plain variable. They're curated into `javascript.scm` (literals, keywords, definitions, calls, builtins, constants, properties, then identifiers), `jsx.scm` (tags, components as types, attributes, brackets as tags), `typescript.scm` (declarations' names, types, type parameters, decorators, signatures, TS keywords) and `javascript-params.scm`. The last is JS only: TypeScript's grammar wraps parameters in `required_parameter`, and the pattern is impossible there, which its query compiler caught. Each grammar gets them in first-match order. Structure: declarations, signatures, fields and top-level variables are symbols; a function body's variables are locals.
+- **The server, and a surprise:** npm's `typescript` is now 7.0, the native port, which has no `tsserver.js`. `typescript-language-server` refuses to initialise against it ("provides no tsserver.js"), and OxIDE then showed "Starting typescript-language-server…" for ever. So:
+  - TypeScript 7's `tsc` is a language server itself (`--lsp --stdio`). A new platform hook, `LanguageServer::launch_for` (the program and arguments for a root, before `program_for`), lets the language run the project's own TypeScript 7 when `node_modules/typescript` says 7 or later.
+  - Otherwise it runs `typescript-language-server --stdio` from the project's `node_modules/.bin` (`program_for`, walking up) or wherever it's installed (PATH, Volta, Bun, npm-global and the agents' folders). `npx_package` is `None`: OxIDE never installs it.
+  - A refused `initialize` is now `LspEvent::InitializeFailed`: the server shows as failed with the reason, not "Starting…".
+- **Verified:**
+  - tests: queries load for all three grammars; roles coloured in TS (keyword, type, method, builtin type, function, parameter, constant, string); JSX in JS and TSX (tag, attribute, component, function); Structure and locals; XML tags, attributes and values; element symbols; finding the server in `node_modules`; TypeScript 7 serving itself and 5 not;
+  - snapshots of a temp project with `.tsx`, `.ts`, `.js` and `.xml` files, coloured as intended (an invalid XML sample showed its parse error, correctly);
+  - the servers live in temp projects, installed there only: TypeScript 7.0.2's `tsc --lsp` and `typescript-language-server` with TypeScript 5.9.3 each reported a type error (the underline, "1 problem", the error stripe);
+  - workspace tests, clippy and the profile boundary (it caught a `std::process` in a test) are clean.
+- **Not done:**
+  - their own file icons (the platform's script and XML icons serve);
+  - injections (CSS, HTML or GraphQL in tagged templates, JSDoc, regex);
+  - JS/TS run configurations and a Node/npm profile;
+  - debugging.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

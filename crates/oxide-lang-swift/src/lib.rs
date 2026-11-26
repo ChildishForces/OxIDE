@@ -76,6 +76,7 @@ impl Language for Swift {
                 document_languages: Vec::new(),
                 home_dirs: Vec::new(),
                 program_for: Some(program_for),
+                launch_for: None,
                 init_options: None,
                 reports_status: false,
                 settings: json!({}),

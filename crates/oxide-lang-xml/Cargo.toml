@@ -1,0 +1,15 @@
+[package]
+name = "oxide-lang-xml"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# XML (ADR 0006, D-370): its grammar, highlighting, folding, outline and
+# comments. No language server, no profile.
+[dependencies]
+oxide-workbench.workspace = true
+oxide-syntax.workspace = true
+# Its tree-sitter grammar; C, MIT (D-072).
+tree-sitter-xml = "0.7"

@@ -58,6 +58,7 @@ impl Language for Yaml {
                 document_languages: Vec::new(),
                 home_dirs: Vec::new(),
                 program_for: None,
+                launch_for: None,
                 init_options: None,
                 // Asked for by section (`yaml`, `http`, `editor`).
                 settings: json!({

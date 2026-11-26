@@ -248,6 +248,11 @@ pub struct LanguageServer {
     /// Swift's `.swift-version`; D-331). Given `command` and the root;
     /// `None` keeps `command`.
     pub program_for: Option<fn(&str, &Path) -> Option<String>>,
+    /// The program and its arguments for a server rooted at a folder, when
+    /// the folder chooses both (D-370: a project's own TypeScript 7 is its
+    /// own server, `tsc --lsp --stdio`); `None` from it: `program_for`,
+    /// then `command`, as usual. Before `program_for`.
+    pub launch_for: Option<LaunchFor>,
     /// Executable, e.g. `"rust-analyzer"`.
     pub command: String,
     /// Its arguments (a Node server's `--stdio`; D-329).
@@ -285,6 +290,10 @@ impl LanguageServer {
     }
 }
 
+/// A server's program and arguments for its root, if the root chooses
+/// them ([`LanguageServer::launch_for`]).
+pub type LaunchFor = fn(&Path) -> Option<(String, Vec<String>)>;
+
 /// A server's root for a file without a build system of its own (D-329):
 /// the nearest folder above it with `.git`, else its own folder, so a
 /// repository gets one server.
@@ -302,6 +311,13 @@ pub fn repository_root(file: &Path) -> Option<PathBuf> {
 /// How to start `s` (D-329): its command and arguments; a program with an
 /// npm package, from where it's installed, else through `npx`.
 pub fn server_command(s: &LanguageServer, root: &Path) -> oxide_lsp::ServerCommand {
+    if let Some((program, args)) = s.launch_for.and_then(|f| f(root)) {
+        return oxide_lsp::ServerCommand {
+            program,
+            args,
+            env: Vec::new(),
+        };
+    }
     if let Some(program) = s.program_for.and_then(|f| f(&s.command, root)) {
         return oxide_lsp::ServerCommand {
             program,
@@ -495,6 +511,7 @@ mod tests {
             document_languages: Vec::new(),
             home_dirs: Vec::new(),
             program_for: None,
+            launch_for: None,
             init_options: None,
             reports_status: false,
             settings: json!({ "a": 1, "check": { "on": false, "keep": true } }),

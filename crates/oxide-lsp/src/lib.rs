@@ -429,6 +429,9 @@ pub enum LspEvent {
         server: String,
         semantic_legend: Option<SemanticLegend>,
     },
+    /// `initialize` refused (D-370): why. The server won't work; it's
+    /// shut down.
+    InitializeFailed { message: String },
     /// Work-done progress (rust-analyzer: indexing, cache priming…).
     /// Several can run at once, told apart by `token`.
     Progress {
@@ -1549,6 +1552,11 @@ fn handle(
             let id = id.as_i64()?;
             let kind = shared.pending.lock().unwrap().remove(&id)?; // cancelled: drop
             if let Some(e) = msg.get("error") {
+                if matches!(kind, Pending::Initialize) {
+                    return Some(LspEvent::InitializeFailed {
+                        message: e["message"].as_str().unwrap_or("error").to_string(),
+                    });
+                }
                 return Some(LspEvent::RequestFailed {
                     id,
                     message: e["message"].as_str().unwrap_or("error").to_string(),

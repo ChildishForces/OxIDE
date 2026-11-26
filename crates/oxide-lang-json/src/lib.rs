@@ -108,6 +108,7 @@ impl Language for Json {
                 document_languages: Vec::new(),
                 home_dirs: Vec::new(),
                 program_for: None,
+                launch_for: None,
                 // It downloads schemas itself and formats.
                 init_options: Some(json!({
                     "provideFormatter": true,

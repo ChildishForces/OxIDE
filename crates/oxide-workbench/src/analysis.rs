@@ -1894,7 +1894,20 @@ impl Analysis {
                 }
             }
             LspEvent::Exited => {
-                self.servers[s].progress = Some("exited".into());
+                // Exited after refusing to start: keep why.
+                if !self.servers[s]
+                    .progress
+                    .as_deref()
+                    .is_some_and(|p| p.starts_with("failed: "))
+                {
+                    self.servers[s].progress = Some("exited".into());
+                }
+                self.servers[s].work.clear();
+            }
+            // It refused to start (D-370): failed, saying why, not
+            // "Starting…" for ever.
+            LspEvent::InitializeFailed { message } => {
+                self.servers[s].progress = Some(format!("failed: {message}"));
                 self.servers[s].work.clear();
             }
         }
@@ -1925,6 +1938,9 @@ impl Analysis {
                 let (state, detail) = match (&s.client, s.progress.as_deref()) {
                     (None, p) => (ServerState::Failed, p.unwrap_or("Not running").to_string()),
                     (_, Some("exited")) => (ServerState::Failed, "Exited".into()),
+                    (_, Some(p)) if p.starts_with("failed: ") => {
+                        (ServerState::Failed, p["failed: ".len()..].to_string())
+                    }
                     (_, Some("starting")) => (ServerState::Starting, "Starting…".into()),
                     _ if !s.work.is_empty() => {
                         let t = &s.work[0].1;

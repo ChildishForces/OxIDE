@@ -4039,6 +4039,8 @@ dependencies = [
  "oxide-lang-rust",
  "oxide-lang-swift",
  "oxide-lang-toml",
+ "oxide-lang-typescript",
+ "oxide-lang-xml",
  "oxide-lang-yaml",
  "oxide-profile-rust",
  "oxide-profile-swift",
@@ -4149,6 +4151,27 @@ dependencies = [
  "oxide-workbench",
  "serde_json",
  "tree-sitter-toml-ng",
+]
+
+[[package]]
+name = "oxide-lang-typescript"
+version = "0.0.0"
+dependencies = [
+ "oxide-render",
+ "oxide-syntax",
+ "oxide-workbench",
+ "serde_json",
+ "tree-sitter-javascript",
+ "tree-sitter-typescript",
+]
+
+[[package]]
+name = "oxide-lang-xml"
+version = "0.0.0"
+dependencies = [
+ "oxide-syntax",
+ "oxide-workbench",
+ "tree-sitter-xml",
 ]
 
 [[package]]
@@ -6637,6 +6660,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tree-sitter-javascript"
+version = "0.25.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "68204f2abc0627a90bdf06e605f5c470aa26fdcb2081ea553a04bdad756693f5"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
 name = "tree-sitter-json"
 version = "0.24.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6697,6 +6730,26 @@ name = "tree-sitter-toml-ng"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e9adc2c898ae49730e857d75be403da3f92bb81d8e37a2f918a08dd10de5ebb1"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-typescript"
+version = "0.23.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c5f76ed8d947a75cc446d5fccd8b602ebf0cde64ccf2ffa434d873d7a575eff"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-xml"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e670041f591d994f54d597ddcd8f4ebc930e282c4c76a42268743b71f0c8b6b3"
 dependencies = [
  "cc",
  "tree-sitter-language",
