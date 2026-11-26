@@ -1,0 +1,7 @@
+# OxIDE run configurations shared with the project (Edit Configurations…).
+[[configuration]]
+name = "UI Kitchen Sink"
+type = "cargo"
+command = "cargo"
+args = "run --release -p oxide-ui --example kitchen-sink"
+cwd = "$PROJECT_DIR$"

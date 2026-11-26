@@ -890,4 +890,24 @@ mod tests {
         assert!(markers(&dir.join("src/routes/mod.rs"), "fn main() {}\n").is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// The repository's own shared configuration, the UI kitchen sink
+    /// (`.oxide/run.toml`), reads as a Cargo configuration.
+    #[test]
+    fn the_repositorys_kitchen_sink_configuration_reads() {
+        let root = std::path::Path::new("../..");
+        let text = std::fs::read_to_string(root.join(".oxide/run.toml")).unwrap();
+        let configs = oxide_workbench::run_configs::RunConfigs::parse_shared(&text, root).unwrap();
+        let sink = configs
+            .iter()
+            .find(|c| c.name == "UI Kitchen Sink")
+            .expect("the kitchen sink's configuration");
+        assert_eq!(sink.kind, "cargo");
+        assert_eq!(sink.values["command"], "cargo");
+        assert_eq!(
+            sink.values["args"],
+            "run --release -p oxide-ui --example kitchen-sink"
+        );
+        assert_eq!(sink.values[CWD], "../..");
+    }
 }
