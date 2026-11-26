@@ -588,6 +588,20 @@ impl Settings {
     }
 }
 
+/// Opened with no folder, reopen the last project (else the welcome
+/// screen, D-376).
+pub const STARTUP_REOPEN: &str = "system.reopen_last_project";
+
+/// Whether the app reopens the last project, from the global settings
+/// file (read before any window exists).
+pub fn reopen_last_project() -> bool {
+    let mut s = Settings::new(platform());
+    if let Some(dir) = crate::state::data_dir() {
+        s.load(&dir.join("settings.toml"));
+    }
+    s.bool(STARTUP_REOPEN)
+}
+
 /// The platform's own settings (D-160).
 pub fn platform() -> Vec<SettingDef> {
     let defs = vec![
@@ -634,6 +648,13 @@ pub fn platform() -> Vec<SettingDef> {
             true,
         )
         .help("A vertical bar where content is taller than its view, a horizontal one where it's wider."),
+        SettingDef::bool(
+            STARTUP_REOPEN,
+            "Reopen last project on startup",
+            "Appearance & Behavior/System Settings",
+            true,
+        )
+        .help("Opened with no folder, OxIDE reopens the last project. Off: the welcome screen, with the recent projects."),
         // Editor.
         SettingDef::int("editor.font.size", "Font size", "Editor/Font", 13, 8, 32),
         SettingDef::int(

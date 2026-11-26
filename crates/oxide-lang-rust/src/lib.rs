@@ -14,6 +14,7 @@
 pub mod highlight;
 pub mod run;
 pub mod runnables;
+pub mod templates;
 
 use std::path::{Path, PathBuf};
 
@@ -46,6 +47,7 @@ impl Language for Rust {
             }],
             highlighters: Vec::new(),
             previews: Vec::new(),
+            project_templates: crate::templates::all(),
             comments: vec![CommentContribution {
                 extensions: vec!["rs"],
                 line: Some("//"),

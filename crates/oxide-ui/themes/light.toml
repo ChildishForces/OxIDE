@@ -279,6 +279,15 @@ bright_magenta = "#d659ff"
 bright_cyan = "#31c4b3"
 bright_white = "#d2d4d9"
 
+[welcome]
+project_icon_1 = "#4f86d6"
+project_icon_2 = "#5aa165"
+project_icon_3 = "#d08a4a"
+project_icon_4 = "#a072cc"
+project_icon_5 = "#c4a23c"
+project_icon_6 = "#47a39e"
+project_icon_text = "#ffffff"
+
 # IntelliJ Light's editor scheme.
 [syntax]
 keyword = "#0033b3"

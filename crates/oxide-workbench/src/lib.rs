@@ -73,6 +73,7 @@ pub mod test_runner;
 pub mod themes;
 mod usages;
 mod watch;
+pub mod welcome;
 mod workspace_edit;
 
 use std::cell::RefCell;
@@ -154,6 +155,13 @@ pub mod workbench_actions {
     pub const LOCAL_HISTORY_REVERT: Action = Action::new("localHistory.revert");
     /// File ▸ Open… (D-375): a folder, opened in a new window.
     pub const OPEN_PROJECT: Action = Action::new("ide.openProject");
+    /// File ▸ New Project… and Clone Repository… (D-376), also the
+    /// welcome screen's.
+    pub const NEW_PROJECT: Action = Action::new("ide.newProject");
+    pub const CLONE_REPOSITORY: Action = Action::new("ide.cloneRepository");
+    /// File ▸ Close Project (D-376): the window closes and the welcome
+    /// screen opens.
+    pub const CLOSE_PROJECT: Action = Action::new("ide.closeProject");
 }
 use workbench_actions::*;
 
@@ -387,6 +395,12 @@ enum CtxAct {
     /// A message's action in a chat (D-265); a prompt sent in one.
     AgentMessage(usize, usize, agents::MessageAct),
     AgentSend(usize, String),
+}
+
+/// File ▸ New Project… or Clone Repository…'s dialog (D-376).
+enum ProjectDialog {
+    New(welcome::NewProjectDialog),
+    Clone(welcome::CloneDialog),
 }
 
 /// A name being asked for (D-244): a new file or folder in a folder, or
@@ -721,11 +735,15 @@ pub struct Workbench {
     /// chose, by chat (D-285).
     choose_files: Option<usize>,
     /// File ▸ Open… asked, and the folder chosen (`Some(None)`: cancelled;
-    /// D-375). With `no_project`, the window only stands in until a project
-    /// is chosen (an app opened with none): it closes either way.
+    /// D-375).
     open_asked: bool,
     open_chosen: Rc<RefCell<Option<Option<PathBuf>>>>,
-    no_project: bool,
+    /// New Project's templates, the languages' (D-376), and its or Clone
+    /// Repository's dialog while open.
+    project_templates: Vec<language::ProjectTemplate>,
+    project_dialog: Option<ProjectDialog>,
+    /// File ▸ Close Project asked (D-376): handled on the next frame.
+    close_asked: bool,
     chosen: Rc<RefCell<Vec<Chosen>>>,
     /// Active profiles' names, shown in the status bar.
     pub profiles: Vec<&'static str>,
@@ -1627,7 +1645,9 @@ impl Workbench {
             choose_files: None,
             open_asked: false,
             open_chosen: Rc::default(),
-            no_project: false,
+            project_templates: Vec::new(),
+            project_dialog: None,
+            close_asked: false,
             chosen: Rc::default(),
             profiles: Vec::new(),
             analysis: Analysis::new(Vec::new()),
@@ -7022,10 +7042,7 @@ impl Workbench {
         if !self.persist {
             return;
         }
-        // Not the stand-in of an app opened with no project (D-375).
-        if !self.no_project {
-            let _ = state::opened(&self.root_dir);
-        }
+        let _ = state::opened(&self.root_dir);
         // Global settings, and the project's overrides (ADR 0008).
         if let Some(dir) = state::data_dir() {
             self.settings.load(&dir.join("settings.toml"));
@@ -7559,6 +7576,9 @@ impl Workbench {
             (PROJECT_NEW, "New…"),
             (LOCAL_HISTORY_REVERT, "Revert to Revision…"),
             (OPEN_PROJECT, "Open…"),
+            (NEW_PROJECT, "New Project…"),
+            (CLONE_REPOSITORY, "Clone Repository…"),
+            (CLOSE_PROJECT, "Close Project"),
             (agents::NEW_SESSION, "New Agent Session"),
             (agents::ADD_TO_CHAT, "Add to Agent Chat"),
         ] {
@@ -7635,8 +7655,14 @@ impl Workbench {
                     .iter()
                     .any(|i| matches!(i, MenuItem::Action(a) if *a == OPEN_PROJECT))
             {
-                file.items.insert(0, MenuItem::Action(OPEN_PROJECT));
-                file.items.insert(1, MenuItem::Separator);
+                // And New Project…, Clone Repository…, Close Project (D-376).
+                for (i, a) in [NEW_PROJECT, OPEN_PROJECT, CLONE_REPOSITORY, CLOSE_PROJECT]
+                    .into_iter()
+                    .enumerate()
+                {
+                    file.items.insert(i, MenuItem::Action(a));
+                }
+                file.items.insert(4, MenuItem::Separator);
             }
             // File › Local History (D-219).
             if let Some(file) = bar.menus.iter_mut().find(|m| m.title == "File")
@@ -9985,12 +10011,9 @@ pub fn set_label(tree: &mut WidgetTree, id: WidgetId, text: String) {
 
 impl Workbench {
     /// The workbench's own actions (no host context needed).
-    /// Opened with no project (an app from the Dock with none to reopen,
-    /// D-375): ask for one at once; this window closes once it's chosen,
-    /// or if asking is cancelled.
-    pub fn ask_for_project(&mut self) {
-        self.no_project = true;
-        self.open_asked = true;
+    /// New Project's templates (D-376), from the languages.
+    pub fn set_project_templates(&mut self, templates: Vec<language::ProjectTemplate>) {
+        self.project_templates = templates;
     }
 
     pub fn perform_action_without_cx(&mut self, tree: &mut WidgetTree, action: &Action) -> bool {
@@ -10023,6 +10046,25 @@ impl Workbench {
         // with or go back to.
         if *action == OPEN_PROJECT {
             self.open_asked = true;
+            return true;
+        }
+        // File ▸ New Project…, Clone Repository… (D-376): the welcome
+        // screen's dialogs; what they make opens in another window.
+        if *action == NEW_PROJECT || *action == CLONE_REPOSITORY {
+            if self.project_dialog.is_none() {
+                self.project_dialog = Some(if *action == NEW_PROJECT {
+                    ProjectDialog::New(welcome::NewProjectDialog::show(
+                        tree,
+                        self.project_templates.clone(),
+                    ))
+                } else {
+                    ProjectDialog::Clone(welcome::CloneDialog::show(tree))
+                });
+            }
+            return true;
+        }
+        if *action == CLOSE_PROJECT {
+            self.close_asked = true;
             return true;
         }
         if *action == LOCAL_HISTORY || *action == LOCAL_HISTORY_REVERT {
@@ -10686,15 +10728,38 @@ impl WindowDelegate for Workbench {
             });
         }
         let chosen = self.open_chosen.borrow_mut().take();
-        if let Some(folder) = chosen {
-            if let Some(folder) = &folder
-                && let Err(e) = oxide_ui::open_instance(folder)
+        if let Some(Some(folder)) = chosen
+            && let Err(e) = oxide_ui::open_instance(&folder)
+        {
+            self.notice = Some(format!("Can't open {}: {e}", folder.display()));
+        }
+        // New Project, Clone Repository (D-376).
+        let made = match &mut self.project_dialog {
+            Some(ProjectDialog::New(d)) => {
+                let r = d.sync(tree, cx);
+                if let Some(e) = d.take_error() {
+                    self.notice = Some(e);
+                }
+                r
+            }
+            Some(ProjectDialog::Clone(d)) => d.sync(tree, cx),
+            None => None,
+        };
+        if let Some(made) = made {
+            self.project_dialog = None;
+            if let Some(folder) = made
+                && let Err(e) = oxide_ui::open_instance(&folder)
             {
                 self.notice = Some(format!("Can't open {}: {e}", folder.display()));
             }
-            // A window that only stood in for a project goes either way.
-            if self.no_project && (folder.is_some() || self.notice.is_none()) {
-                std::process::exit(0);
+        }
+        // File ▸ Close Project (D-376): saved as on quitting, then the
+        // welcome screen in place of this window.
+        if std::mem::take(&mut self.close_asked) {
+            self.will_exit(tree);
+            match oxide_ui::open_instance_with(&[std::ffi::OsStr::new("--welcome")]) {
+                Ok(()) => std::process::exit(0),
+                Err(e) => self.notice = Some(format!("Can't show the welcome screen: {e}")),
             }
         }
         if let Some(chat) = self.choose_files.take() {

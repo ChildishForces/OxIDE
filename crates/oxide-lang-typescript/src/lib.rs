@@ -22,6 +22,7 @@
 pub mod run;
 mod runnables;
 mod server;
+pub mod templates;
 
 use server::{native_server, project_program};
 
@@ -186,6 +187,7 @@ impl Language for TypeScript {
                 line: Some("//"),
                 block: Some(("/*", "*/")),
             }],
+            project_templates: templates::all(),
             ..Default::default()
         }
     }

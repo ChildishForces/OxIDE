@@ -269,6 +269,23 @@ pub fn recent() -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
+/// Take `root` out of the recent projects (the welcome screen's Remove
+/// from Recent Projects, D-376).
+pub fn forget(root: &Path) -> std::io::Result<()> {
+    let Some(dir) = data_dir() else {
+        return Ok(());
+    };
+    let list: Vec<String> = recent()
+        .iter()
+        .filter(|p| p.as_path() != root)
+        .map(|p| p.to_string_lossy().into())
+        .collect();
+    write(
+        &dir.join("recent.json"),
+        &json!({ "version": 1, "projects": list }),
+    )
+}
+
 /// Put `root` first in the recent projects.
 pub fn opened(root: &Path) -> std::io::Result<()> {
     let Some(dir) = data_dir() else {

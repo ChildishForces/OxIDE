@@ -1,0 +1,565 @@
+//! New Project and Clone Repository (D-376): declarative forms (ADR 0003)
+//! in the kit's modal `Dialog`, shown by the welcome screen and by a
+//! project's File menu alike. Each ends with a folder to open, or nothing.
+
+use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use oxide_ui::kit::view::{
+    Component, State, View, ViewCx, ViewExt, button, label, picker, text_field, toggle,
+};
+use oxide_ui::kit::widgets::{Dialog, TextField};
+use oxide_ui::kit::{WidgetId, WidgetTree};
+use oxide_ui::{Cx, Waker, hstack, vstack};
+
+use crate::language::ProjectTemplate;
+
+/// Where new projects and clones go by default: beside the most recent
+/// project, else the home folder.
+pub fn default_location() -> PathBuf {
+    crate::state::recent()
+        .iter()
+        .filter(|p| p.is_dir())
+        .find_map(|p| p.parent().map(Path::to_path_buf))
+        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from("/"))
+}
+
+/// `~/x` as the home folder's `x`.
+fn expand(text: &str) -> PathBuf {
+    let t = text.trim();
+    if let Some(rest) = t.strip_prefix("~")
+        && let Some(home) = std::env::var_os("HOME")
+    {
+        return PathBuf::from(home).join(rest.trim_start_matches('/'));
+    }
+    PathBuf::from(t)
+}
+
+/// What's wrong with making a project in `dir`, if anything: a folder
+/// that exists already must be empty.
+fn folder_error(dir: &Path) -> Option<String> {
+    if dir.as_os_str().is_empty() || !dir.is_absolute() {
+        return Some("Choose where it goes".into());
+    }
+    let full = std::fs::read_dir(dir).is_ok_and(|mut e| e.next().is_some());
+    full.then(|| {
+        format!(
+            "{} already exists and isn't empty",
+            super::recent::tilde(dir)
+        )
+    })
+}
+
+/// The first `T` under `id`, depth first.
+fn find<T: oxide_ui::kit::Widget + 'static>(
+    tree: &mut WidgetTree,
+    id: WidgetId,
+) -> Option<WidgetId> {
+    if tree.get_mut_quiet::<T>(id).is_some() {
+        return Some(id);
+    }
+    for c in tree.children(id).to_vec() {
+        if let Some(f) = find::<T>(tree, c) {
+            return Some(f);
+        }
+    }
+    None
+}
+
+/// A "Choose…" button's folder sheet: asked for by the form, opened by the
+/// dialog's owner (it needs the window), answered into `field`.
+#[derive(Default)]
+struct Chooser {
+    asked: Cell<bool>,
+    answer: Rc<RefCell<Option<PathBuf>>>,
+}
+
+impl Chooser {
+    /// Open the sheet if asked; put its answer in `field`.
+    fn sync(&self, cx: &Cx, field: Option<State<String>>) {
+        if self.asked.take() {
+            let (answer, waker) = (self.answer.clone(), cx.waker());
+            oxide_ui::choose_folder(&cx.window, "Choose", move |p| {
+                *answer.borrow_mut() = p;
+                waker.wake();
+            });
+        }
+        if let Some(p) = self.answer.borrow_mut().take()
+            && let Some(f) = field
+        {
+            f.set(super::recent::tilde(&p));
+        }
+    }
+}
+
+// ── New Project ─────────────────────────────────────────────────────────
+
+#[derive(Default)]
+struct NewHandles {
+    template: Option<State<String>>,
+    name: Option<State<String>>,
+    location: Option<State<String>>,
+    git: Option<State<bool>>,
+}
+
+#[derive(Clone)]
+struct NewForm {
+    templates: Rc<Vec<ProjectTemplate>>,
+    location: String,
+    handles: Rc<RefCell<NewHandles>>,
+    chooser: Rc<Chooser>,
+}
+
+impl PartialEq for NewForm {
+    fn eq(&self, o: &Self) -> bool {
+        Rc::ptr_eq(&self.handles, &o.handles) && self.location == o.location
+    }
+}
+
+impl NewForm {
+    fn template(&self, value: &str) -> Option<&ProjectTemplate> {
+        value
+            .parse::<usize>()
+            .ok()
+            .and_then(|i| self.templates.get(i))
+    }
+}
+
+/// The folder a new project named `name` in `location` gets.
+fn new_folder(location: &str, name: &str) -> PathBuf {
+    expand(location).join(name.trim())
+}
+
+fn name_error(name: &str) -> Option<String> {
+    let n = name.trim();
+    if n.is_empty() {
+        Some("Enter a name".into())
+    } else if n.contains('/') || n.contains('\\') || n == "." || n == ".." {
+        Some("A name can't contain / or \\".into())
+    } else {
+        None
+    }
+}
+
+impl Component for NewForm {
+    fn body(&self, cx: &mut ViewCx) -> impl View {
+        let template = cx.state(|| "0".to_string());
+        let name = cx.state(|| "untitled".to_string());
+        let location = cx.state(|| self.location.clone());
+        let git = cx.state(|| true);
+        {
+            let mut h = self.handles.borrow_mut();
+            h.template = Some(template);
+            h.name = Some(name);
+            h.location = Some(location);
+            h.git = Some(git);
+        }
+        let options: Vec<(String, String)> = self
+            .templates
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let title = if t.group.is_empty() {
+                    t.name.to_string()
+                } else {
+                    format!("{} — {}", t.group, t.name)
+                };
+                (i.to_string(), title)
+            })
+            .collect();
+        let description = self
+            .template(&template.get())
+            .map(|t| t.description)
+            .unwrap_or_default();
+        let dir = new_folder(&location.get(), &name.get());
+        let problem = name_error(&name.get()).or_else(|| folder_error(&dir));
+        let chooser = self.chooser.clone();
+        vstack![
+            label("Template:").size(12.0).secondary(),
+            picker(options, template).width(392.0),
+            label(description).size(12.0).secondary(),
+            label("Name:").size(12.0).secondary(),
+            text_field("", name).width(392.0),
+            label("Location:").size(12.0).secondary(),
+            hstack![
+                text_field("", location).width(300.0),
+                button("Choose…").on_click(move || chooser.asked.set(true)),
+            ]
+            .spacing(8.0),
+            toggle("Create Git repository", git),
+            match problem {
+                Some(e) => label(e).size(12.0).color(oxide_ui::theme::ERROR_TEXT),
+                None => label(format!("Creates {}", super::recent::tilde(&dir)))
+                    .size(12.0)
+                    .secondary(),
+            },
+        ]
+        .spacing(8.0)
+        .padding(4.0)
+        .frame(Some(400.0), None)
+    }
+}
+
+/// An open New Project dialog.
+pub struct NewProjectDialog {
+    pub overlay: WidgetId,
+    choice: Rc<Cell<Option<usize>>>,
+    handles: Rc<RefCell<NewHandles>>,
+    templates: Rc<Vec<ProjectTemplate>>,
+    chooser: Rc<Chooser>,
+    error: Option<String>,
+}
+
+impl NewProjectDialog {
+    /// Show it with `templates` (an empty project first, then the
+    /// languages').
+    pub fn show(tree: &mut WidgetTree, templates: Vec<ProjectTemplate>) -> Self {
+        let mut all = vec![ProjectTemplate {
+            group: "",
+            name: "Empty project",
+            description: "An empty folder.",
+            files: |_| Vec::new(),
+        }];
+        all.extend(templates);
+        let templates = Rc::new(all);
+        let handles: Rc<RefCell<NewHandles>> = Rc::default();
+        let chooser: Rc<Chooser> = Rc::default();
+        let form = NewForm {
+            templates: templates.clone(),
+            location: super::recent::tilde(&default_location()),
+            handles: handles.clone(),
+            chooser: chooser.clone(),
+        };
+        let (overlay, choice) = Dialog::show_with(
+            tree,
+            "New Project",
+            &[],
+            Some(Box::new(move |tree: &mut WidgetTree, body: WidgetId| {
+                let host = oxide_ui::kit::view::hosting(tree, body, form);
+                // The name, selected to type over.
+                if let Some(f) = find::<TextField>(tree, host) {
+                    if let Some(t) = tree.get_mut::<TextField>(f) {
+                        t.input.select_all();
+                    }
+                    tree.set_focus(Some(f));
+                }
+            })),
+            &["Create", "Cancel"],
+            0,
+            1,
+        );
+        Self {
+            overlay,
+            choice,
+            handles,
+            templates,
+            chooser,
+            error: None,
+        }
+    }
+
+    /// Each frame: `Some(Some(folder))` once made, `Some(None)` if
+    /// cancelled.
+    pub fn sync(&mut self, tree: &mut WidgetTree, cx: &Cx) -> Option<Option<PathBuf>> {
+        let (template, name, location, git) = {
+            let h = self.handles.borrow();
+            (h.template?, h.name?, h.location?, h.git?)
+        };
+        self.chooser.sync(cx, Some(location));
+        let dir = new_folder(&location.get(), &name.get());
+        let ok = name_error(&name.get()).is_none() && folder_error(&dir).is_none();
+        Dialog::set_default_enabled(tree, self.overlay, ok);
+        let c = self.choice.take()?;
+        if c != 0 {
+            tree.close_overlay(self.overlay);
+            return Some(None);
+        }
+        let t = template
+            .get()
+            .parse::<usize>()
+            .ok()
+            .and_then(|i| self.templates.get(i))
+            .cloned()?;
+        match create(&dir, &t, &name.get(), git.get()) {
+            Ok(()) => {
+                tree.close_overlay(self.overlay);
+                Some(Some(dir))
+            }
+            Err(e) => {
+                self.error = Some(e);
+                None
+            }
+        }
+    }
+
+    /// Why the last Create failed.
+    pub fn take_error(&mut self) -> Option<String> {
+        self.error.take()
+    }
+}
+
+/// Make the project: its folder, `template`'s files, and a Git repository
+/// if asked (a failed `git init` leaves the project without one).
+pub fn create(dir: &Path, template: &ProjectTemplate, name: &str, git: bool) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("Can't make {}: {e}", dir.display()))?;
+    for (rel, text) in (template.files)(name.trim()) {
+        let path = dir.join(&rel);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("Can't make {rel}: {e}"))?;
+        }
+        std::fs::write(&path, text).map_err(|e| format!("Can't write {rel}: {e}"))?;
+    }
+    if git {
+        let _ = oxide_git::cli::git(dir, &["init", "-q"]);
+    }
+    Ok(())
+}
+
+// ── Clone Repository ────────────────────────────────────────────────────
+
+#[derive(Default)]
+struct CloneHandles {
+    url: Option<State<String>>,
+    dir: Option<State<String>>,
+    status: Option<State<String>>,
+    failed: Option<State<bool>>,
+}
+
+#[derive(Clone)]
+struct CloneForm {
+    handles: Rc<RefCell<CloneHandles>>,
+    chooser: Rc<Chooser>,
+}
+
+impl PartialEq for CloneForm {
+    fn eq(&self, o: &Self) -> bool {
+        Rc::ptr_eq(&self.handles, &o.handles)
+    }
+}
+
+impl Component for CloneForm {
+    fn body(&self, cx: &mut ViewCx) -> impl View {
+        let url = cx.state(String::new);
+        let dir = cx.state(String::new);
+        let status = cx.state(String::new);
+        let failed = cx.state(|| false);
+        {
+            let mut h = self.handles.borrow_mut();
+            h.url = Some(url);
+            h.dir = Some(dir);
+            h.status = Some(status);
+            h.failed = Some(failed);
+        }
+        let chooser = self.chooser.clone();
+        let text = status.get();
+        vstack![
+            label("URL:").size(12.0).secondary(),
+            text_field("https://github.com/user/repository.git", url).width(392.0),
+            label("Directory:").size(12.0).secondary(),
+            hstack![
+                text_field("", dir).width(300.0),
+                button("Choose…").on_click(move || chooser.asked.set(true)),
+            ]
+            .spacing(8.0),
+            (!text.is_empty()).then(|| {
+                let l = label(text).size(12.0);
+                if failed.get() {
+                    l.color(oxide_ui::theme::ERROR_TEXT)
+                } else {
+                    l.secondary()
+                }
+            }),
+        ]
+        .spacing(8.0)
+        .padding(4.0)
+        .frame(Some(400.0), None)
+    }
+}
+
+/// A clone on its thread.
+struct Cloning {
+    cancel: Arc<AtomicBool>,
+    progress: Arc<Mutex<String>>,
+    done: Arc<Mutex<Option<Result<(), String>>>>,
+    dest: PathBuf,
+}
+
+/// An open Clone Repository dialog.
+pub struct CloneDialog {
+    pub overlay: WidgetId,
+    choice: Rc<Cell<Option<usize>>>,
+    handles: Rc<RefCell<CloneHandles>>,
+    chooser: Rc<Chooser>,
+    location: PathBuf,
+    /// The directory as last suggested from the URL: while the field
+    /// still says it, a new URL suggests another.
+    suggested: String,
+    cloning: Option<Cloning>,
+}
+
+impl CloneDialog {
+    pub fn show(tree: &mut WidgetTree) -> Self {
+        let handles: Rc<RefCell<CloneHandles>> = Rc::default();
+        let chooser: Rc<Chooser> = Rc::default();
+        let form = CloneForm {
+            handles: handles.clone(),
+            chooser: chooser.clone(),
+        };
+        let (overlay, choice) = Dialog::show_with(
+            tree,
+            "Clone Repository",
+            &[],
+            Some(Box::new(move |tree: &mut WidgetTree, body: WidgetId| {
+                let host = oxide_ui::kit::view::hosting(tree, body, form);
+                if let Some(f) = find::<TextField>(tree, host) {
+                    tree.set_focus(Some(f));
+                }
+            })),
+            &["Clone", "Cancel"],
+            0,
+            1,
+        );
+        Self {
+            overlay,
+            choice,
+            handles,
+            chooser,
+            location: default_location(),
+            suggested: String::new(),
+            cloning: None,
+        }
+    }
+
+    /// Each frame: `Some(Some(folder))` once cloned, `Some(None)` if
+    /// cancelled.
+    pub fn sync(&mut self, tree: &mut WidgetTree, cx: &Cx) -> Option<Option<PathBuf>> {
+        let (url, dir, status, failed) = {
+            let h = self.handles.borrow();
+            (h.url?, h.dir?, h.status?, h.failed?)
+        };
+        self.chooser.sync(cx, Some(dir));
+        // The directory follows the URL until it's edited.
+        let u = url.get();
+        if dir.get() == self.suggested {
+            let name = oxide_git::cli::repository_name(&u);
+            let s = if name.is_empty() {
+                String::new()
+            } else {
+                super::recent::tilde(&self.location.join(name))
+            };
+            if s != self.suggested {
+                dir.set(s.clone());
+                self.suggested = s;
+            }
+        }
+        if let Some(c) = &self.cloning {
+            let line = c.progress.lock().map(|p| p.clone()).unwrap_or_default();
+            if !line.is_empty() && status.get() != line {
+                status.set(line);
+            }
+            let done = c.done.lock().ok().and_then(|mut d| d.take());
+            match done {
+                Some(Ok(())) => {
+                    let dest = c.dest.clone();
+                    tree.close_overlay(self.overlay);
+                    return Some(Some(dest));
+                }
+                Some(Err(e)) => {
+                    self.cloning = None;
+                    status.set(e);
+                    failed.set(true);
+                }
+                None => {}
+            }
+        }
+        let dest = expand(&dir.get());
+        let ok = self.cloning.is_none() && !u.trim().is_empty() && folder_error(&dest).is_none();
+        Dialog::set_default_enabled(tree, self.overlay, ok);
+        let c = self.choice.take()?;
+        if c != 0 {
+            if let Some(c) = self.cloning.take() {
+                c.cancel.store(true, Ordering::Relaxed);
+            }
+            tree.close_overlay(self.overlay);
+            return Some(None);
+        }
+        if !ok {
+            return None;
+        }
+        failed.set(false);
+        status.set("Cloning…".into());
+        self.cloning = Some(start_clone(u.trim().to_string(), dest, cx.waker()));
+        None
+    }
+}
+
+fn start_clone(url: String, dest: PathBuf, waker: Waker) -> Cloning {
+    let c = Cloning {
+        cancel: Arc::default(),
+        progress: Arc::default(),
+        done: Arc::default(),
+        dest: dest.clone(),
+    };
+    let (cancel, progress, done) = (c.cancel.clone(), c.progress.clone(), c.done.clone());
+    std::thread::Builder::new()
+        .name("clone".into())
+        .spawn(move || {
+            let mut last = std::time::Instant::now();
+            let r = oxide_git::cli::clone(&url, &dest, &cancel, |line| {
+                if let Ok(mut p) = progress.lock() {
+                    *p = line.to_string();
+                }
+                // At most ~10 wakes a second for progress.
+                if last.elapsed().as_millis() > 100 {
+                    last = std::time::Instant::now();
+                    waker.wake();
+                }
+            });
+            if let Ok(mut d) = done.lock() {
+                *d = Some(r);
+            }
+            waker.wake();
+        })
+        .ok();
+    c
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn creates_a_project_from_a_template() {
+        let dir = std::env::temp_dir().join(format!("oxide-new-project-{}", line!()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let t = ProjectTemplate {
+            group: "Test",
+            name: "App",
+            description: "",
+            files: |name| vec![("src/main.txt".into(), format!("hello {name}"))],
+        };
+        assert_eq!(folder_error(&dir), None);
+        create(&dir, &t, " demo ", true).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("src/main.txt")).unwrap(),
+            "hello demo"
+        );
+        assert!(dir.join(".git").is_dir());
+        assert!(folder_error(&dir).unwrap().contains("isn't empty"));
+        assert!(name_error("a/b").is_some());
+        assert!(name_error("  ").is_some());
+        assert_eq!(name_error("demo"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tilde_paths_expand() {
+        let home = std::env::var("HOME").unwrap();
+        assert_eq!(expand("~/x"), PathBuf::from(&home).join("x"));
+        assert_eq!(expand("/a/b"), PathBuf::from("/a/b"));
+    }
+}

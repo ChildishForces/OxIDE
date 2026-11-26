@@ -249,34 +249,39 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let mut paths = Vec::new();
     let mut snapshot = None;
+    let mut welcome = false;
     while let Some(a) = args.next() {
         match a.as_str() {
             "--snapshot" => snapshot = args.next().map(PathBuf::from),
+            // The welcome screen, not a project (Close Project, D-376).
+            "--welcome" => welcome = true,
             // Old macOS's process serial number, from a Finder launch.
             a if a.starts_with("-psn_") => {}
             _ => paths.extend(std::fs::canonicalize(&a).ok()),
         }
     }
     // Opened as an app (from the Dock or the Finder, where the folder is
-    // `/`) with no folder named: the last project still on disk, else none
-    // yet: a stand-in folder, and the window asks for one (D-375).
+    // `/`) with no folder named: the last project still on disk, unless
+    // that's turned off; else the welcome screen (D-375, D-376).
     let cwd = std::env::current_dir().unwrap_or_default();
     let as_app = paths.is_empty()
         && snapshot.is_none()
         && (oxide_ui::app_bundle().is_some() || cwd == std::path::Path::new("/"));
-    let mut no_project = false;
-    let start = match paths.first() {
-        Some(p) => p.clone(),
-        None if as_app => oxide_workbench::state::recent()
+    let last = || {
+        oxide_workbench::state::recent()
             .into_iter()
             .find(|p| p.is_dir())
-            .unwrap_or_else(|| {
-                no_project = true;
-                let empty = std::env::temp_dir().join("oxide-no-project");
-                let _ = std::fs::create_dir_all(&empty);
-                empty
-            }),
-        None => cwd,
+    };
+    let start = match paths.first() {
+        _ if welcome => None,
+        Some(p) => Some(p.clone()),
+        None if as_app => oxide_workbench::settings::reopen_last_project()
+            .then(last)
+            .flatten(),
+        None => Some(cwd),
+    };
+    let Some(start) = start else {
+        return run_welcome(snapshot);
     };
     // A tool's project file (an `.xcodeproj`) opens its folder (ADR 0016).
     let opened = profile::opens_as(&profiles(), &start);
@@ -342,9 +347,7 @@ fn main() {
     let base_configs = configs.clone();
     wb.add_settings(defs, configs);
     wb.set_language_servers(languages.language_servers);
-    if no_project {
-        wb.ask_for_project();
-    }
+    wb.set_project_templates(std::mem::take(&mut languages.project_templates));
     wb.set_excluded(excluded.clone());
     wb.set_run_markers(run_markers);
     wb.set_debugging(std::mem::take(&mut languages.debug_adapters));
@@ -429,6 +432,41 @@ fn main() {
             title,
             size: (1400.0, 900.0),
             background: theme::SHELL.into(),
+            snapshot,
+            transparent_titlebar: true,
+        },
+    );
+}
+
+/// The welcome screen (D-376): no project, the recent ones to choose from.
+fn run_welcome(snapshot: Option<PathBuf>) {
+    let mut settings =
+        oxide_workbench::settings::Settings::new(oxide_workbench::settings::platform());
+    if let Some(dir) = oxide_workbench::state::data_dir() {
+        settings.load(&dir.join("settings.toml"));
+    }
+    oxide_workbench::themes::reload();
+    theme::set_current(oxide_workbench::themes::find(
+        &settings.text("appearance.theme"),
+    ));
+    let templates = language::contributions(&languages()).project_templates;
+    let mut tree = WidgetTree::new();
+    let welcome = oxide_workbench::welcome::Welcome::build(
+        &mut tree,
+        &format!("Version {}", env!("CARGO_PKG_VERSION")),
+        templates,
+    );
+    let title = "Welcome to OxIDE".to_string();
+    let mut window = KitWindow::new(title.clone(), tree, welcome);
+    window
+        .delegate
+        .install(&mut window.registry, &mut window.menu_bar);
+    oxide_ui::run(
+        window,
+        HostOptions {
+            title,
+            size: (820.0, 560.0),
+            background: theme::BG.into(),
             snapshot,
             transparent_titlebar: true,
         },

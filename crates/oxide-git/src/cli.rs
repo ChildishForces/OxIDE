@@ -422,3 +422,162 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// Clone `url` into `dest` (a folder that doesn't exist yet, D-376):
+/// `git clone --progress`, telling `progress` each of git's progress lines
+/// ("Receiving objects:  45% (…)"). Setting `cancel` stops it and removes
+/// what was cloned so far.
+pub fn clone(
+    url: &str,
+    dest: &Path,
+    cancel: &std::sync::atomic::AtomicBool,
+    mut progress: impl FnMut(&str),
+) -> Result<(), String> {
+    use std::io::Read;
+    use std::sync::atomic::Ordering;
+    let parent = dest.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(parent).map_err(|e| format!("can't make {}: {e}", parent.display()))?;
+    let mut child = Command::new(git_path())
+        .args(["-c", "color.ui=false", "clone", "--progress", "--", url])
+        .arg(dest)
+        .current_dir(parent)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("can't run git: {e}"))?;
+    let mut err = child.stderr.take().expect("piped");
+    // git's stderr on a thread: progress lines end in `\r`, the rest `\n`.
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    let reader = std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        let mut line = Vec::new();
+        while let Ok(n) = err.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            for &b in &buf[..n] {
+                if b == b'\r' || b == b'\n' {
+                    if !line.is_empty() {
+                        let _ = tx.send(String::from_utf8_lossy(&line).into_owned());
+                        line.clear();
+                    }
+                } else {
+                    line.push(b);
+                }
+            }
+        }
+        if !line.is_empty() {
+            let _ = tx.send(String::from_utf8_lossy(&line).into_owned());
+        }
+    });
+    let mut last = Vec::new();
+    let status = loop {
+        while let Ok(l) = rx.try_recv() {
+            progress(&l);
+            last.push(l);
+            if last.len() > 20 {
+                last.remove(0);
+            }
+        }
+        if cancel.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = reader.join();
+            let _ = std::fs::remove_dir_all(dest);
+            return Err("Cancelled".into());
+        }
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) => {
+                let _ = rx
+                    .recv_timeout(std::time::Duration::from_millis(50))
+                    .map(|l| {
+                        progress(&l);
+                        last.push(l);
+                    });
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    };
+    let _ = reader.join();
+    last.extend(rx.try_iter());
+    if status.success() {
+        Ok(())
+    } else {
+        // git's message: its `fatal:` lines, else the last it said.
+        let fatal: Vec<&str> = last
+            .iter()
+            .map(String::as_str)
+            .filter(|l| l.starts_with("fatal:") || l.starts_with("error:"))
+            .collect();
+        Err(if fatal.is_empty() {
+            last.last()
+                .cloned()
+                .unwrap_or_else(|| "git clone failed".into())
+        } else {
+            fatal.join("\n")
+        })
+    }
+}
+
+/// The folder a clone of `url` gets by default: its last part, without
+/// `.git` (`https://github.com/a/b.git` → `b`).
+pub fn repository_name(url: &str) -> String {
+    let u = url.trim().trim_end_matches('/');
+    let last = u.rsplit(['/', ':']).next().unwrap_or(u);
+    last.strip_suffix(".git").unwrap_or(last).to_string()
+}
+
+#[cfg(test)]
+mod clone_tests {
+    use super::*;
+
+    #[test]
+    fn repository_names() {
+        assert_eq!(repository_name("https://github.com/a/b.git"), "b");
+        assert_eq!(repository_name("git@github.com:a/my-repo.git"), "my-repo");
+        assert_eq!(repository_name("https://example.com/x/y/"), "y");
+        assert_eq!(repository_name("repo"), "repo");
+    }
+
+    /// A local repository clones, with progress, and a bad URL fails with
+    /// git's message.
+    #[test]
+    fn clones_a_local_repository() {
+        let tmp = std::env::temp_dir().join(format!("oxide-clone-test-{}", line!()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let src = tmp.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        git(&src, &["init", "-q"]).unwrap();
+        std::fs::write(src.join("a.txt"), "a").unwrap();
+        git(&src, &["add", "."]).unwrap();
+        git(
+            &src,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-qm",
+                "a",
+            ],
+        )
+        .unwrap();
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let dest = tmp.join("out/copy");
+        clone(src.to_str().unwrap(), &dest, &cancel, |_| {}).unwrap();
+        assert!(dest.join("a.txt").is_file());
+        let e = clone(
+            tmp.join("missing").to_str().unwrap(),
+            &tmp.join("x"),
+            &cancel,
+            |_| {},
+        )
+        .unwrap_err();
+        assert!(e.contains("fatal"), "{e}");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}

@@ -364,6 +364,18 @@ tokens! {
     ANSI_BRIGHT_MAGENTA = "terminal.bright_magenta";
     ANSI_BRIGHT_CYAN = "terminal.bright_cyan";
     ANSI_BRIGHT_WHITE = "terminal.bright_white";
+
+    // ── Welcome screen (D-376) ──
+    /// The recent projects' icons: a project's initials on one of these,
+    /// chosen by its name.
+    PROJECT_ICON_1 = "welcome.project_icon_1";
+    PROJECT_ICON_2 = "welcome.project_icon_2";
+    PROJECT_ICON_3 = "welcome.project_icon_3";
+    PROJECT_ICON_4 = "welcome.project_icon_4";
+    PROJECT_ICON_5 = "welcome.project_icon_5";
+    PROJECT_ICON_6 = "welcome.project_icon_6";
+    /// The initials on them.
+    PROJECT_ICON_TEXT = "welcome.project_icon_text";
 }
 
 /// The 16 ANSI colours, in order.
@@ -404,6 +416,16 @@ pub const CONSOLE_ANSI: [Token; 16] = [
     CONSOLE_BRIGHT_MAGENTA,
     CONSOLE_BRIGHT_CYAN,
     CONSOLE_BRIGHT_WHITE,
+];
+
+/// The welcome screen's project icon colours, in order.
+pub const PROJECT_ICONS: [Token; 6] = [
+    PROJECT_ICON_1,
+    PROJECT_ICON_2,
+    PROJECT_ICON_3,
+    PROJECT_ICON_4,
+    PROJECT_ICON_5,
+    PROJECT_ICON_6,
 ];
 
 /// The log graph's lane colours, in order.

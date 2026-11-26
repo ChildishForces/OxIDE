@@ -4422,6 +4422,58 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - opening a folder in the same window rather than a new instance;
   - a first launch's tools missing until the shell answers (the usual folders cover rustup, Homebrew and nvm).
 
+### D-376 · A welcome screen: recent projects, New Project, Open, Clone Repository, Close Project
+- **Why (Chris):** "We should have a welcome screen with recent projects, etc." Chris chose (user):
+  - reopen the last project by default, with a setting;
+  - the welcome screen offers Open…, Clone Repository… and New Project…;
+  - File ▸ Close Project goes back to the welcome screen.
+- **The window** (`oxide-workbench/src/welcome/`, `oxide --welcome`), as IntelliJ's:
+  - the app's name and version on the left;
+  - a search field (it filters by name or folder; ↑, ↓ and Enter work the list), and New Project, Open and Clone Repository buttons;
+  - the recent projects, each with:
+    - an icon of its initials, on one of six theme colours (`welcome.project_icon_*`) chosen from its name;
+    - its name and folder (`~` for home);
+    - folders that are gone dimmed, with "Not found";
+  - a double-click or Enter opens a project; a right-click offers Open, Show in Finder, Copy Path and Remove from Recent Projects (`state::forget`).
+  - Opening a project starts its window (another instance, D-375) and quits the welcome screen.
+- **When it shows:**
+  - the app is opened from the Dock or the Finder with no folder, and either:
+    - Appearance & Behavior ▸ System Settings' "Reopen last project on startup" (`system.reopen_last_project`, on by default) is off, or
+    - no recent project is still on disk;
+  - after File ▸ Close Project, which saves as quitting does, starts `oxide --welcome` and quits.
+
+  This replaces D-375's stand-in window that asked for a folder at once.
+- **New Project…** (also in a project's File menu; what it makes opens in a new window):
+  - a template, a name, a location (beside the most recent project by default, with Choose…) and "Create Git repository" (`git init`, on by default);
+  - Create is disabled while the name is empty or the folder exists and isn't empty;
+  - templates are a new language contribution (`ProjectTemplate`), only files written into the folder, with no tools run:
+    - **Empty project** (the platform's);
+    - Rust: Binary and Library (what `cargo new` writes);
+    - TypeScript Application (`package.json`, `tsconfig.json`, `src/index.ts`; Node 23.6+ runs it directly) and JavaScript Application;
+    - Swift: Executable and Library packages (Swift Testing tests).
+  - Templates are the language's rather than a profile's: no profile is active before a project exists, and like run configuration templates (ADR 0011) they're how a program in the language starts.
+- **Clone Repository…:**
+  - a URL, and a directory that follows the URL (`~/Development/<repository>`) until edited;
+  - `oxide_git::cli::clone` runs `git clone --progress` on a thread, and its progress lines show in the dialog (at most about 10 wakes a second);
+  - Cancel kills git and removes the partial folder; a failure shows git's `fatal:` lines in red;
+  - credentials come from git's own helper, and git never prompts (ADR 0007).
+- **Measured, verified:**
+  - snapshots of the dark and light themes, the search filter, a missing project, and both dialogs;
+  - `OXIDE_VERIFY_LAYOUT=1` reported no mismatches;
+  - unit tests:
+    - the list (filtering, removing, selection, opening);
+    - initials;
+    - creating from a template (with `git init`), and folder and name checks;
+    - cloning a local repository, and a bad URL's error;
+    - each language's package names and valid JSON.
+
+  Not verified: clicking through the live app, the folder sheets (they need a window), and cloning over the network.
+- **Revisit:**
+  - opening a project in the same process instead of a new instance (the welcome window would close in place);
+  - focusing a project that's already open in another window, rather than opening it twice;
+  - a sidebar of pages (Customize, Plugins) once there's more than projects;
+  - TypeScript 7's `@typescript/native-preview` in the template once it's released as `typescript`.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

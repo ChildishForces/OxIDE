@@ -18,6 +18,7 @@
 pub mod previews;
 pub mod run;
 pub mod runnables;
+pub mod templates;
 pub mod toolchains;
 pub mod xcode;
 
@@ -127,6 +128,7 @@ impl Language for Swift {
                         .expect("our own SVG"),
                 )),
             ],
+            project_templates: templates::all(),
             ..Default::default()
         }
     }

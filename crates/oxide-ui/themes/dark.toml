@@ -280,6 +280,15 @@ bright_magenta = "#ed7eed"
 bright_cyan = "#00e5e5"
 bright_white = "#ffffff"
 
+[welcome]
+project_icon_1 = "#3d6fb5"
+project_icon_2 = "#4b8a55"
+project_icon_3 = "#b0703a"
+project_icon_4 = "#8a5bb0"
+project_icon_5 = "#a8892f"
+project_icon_6 = "#3b8a86"
+project_icon_text = "#ffffff"
+
 # Tree-sitter capture names (and the semantic tokens mapped to them). A
 # longer name falls back to its prefix: `function.method.call` → `function`.
 # `{}` marks a name as known with the default text style.

@@ -163,16 +163,22 @@ pub fn app_bundle() -> Option<std::path::PathBuf> {
 /// instance of the bundle through LaunchServices (`open -n`), else the
 /// program started again.
 pub fn open_instance(folder: &std::path::Path) -> std::io::Result<()> {
+    open_instance_with(&[folder.as_os_str()])
+}
+
+/// Start another copy of the app with `args` (a folder, or `--welcome`
+/// for the welcome screen, D-376).
+pub fn open_instance_with(args: &[&std::ffi::OsStr]) -> std::io::Result<()> {
     use std::process::{Command, Stdio};
     let mut cmd = match app_bundle() {
         Some(bundle) if cfg!(target_os = "macos") => {
             let mut c = Command::new("/usr/bin/open");
-            c.arg("-n").arg(bundle).arg("--args").arg(folder);
+            c.arg("-n").arg(bundle).arg("--args").args(args);
             c
         }
         _ => {
             let mut c = Command::new(std::env::current_exe()?);
-            c.arg(folder);
+            c.args(args);
             c
         }
     };

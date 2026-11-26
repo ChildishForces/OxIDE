@@ -73,6 +73,22 @@ pub struct LanguageContributions {
     pub comments: Vec<CommentContribution>,
     /// A preview of its files beside their editor (D-316).
     pub previews: Vec<PreviewContribution>,
+    /// New Project's templates for the language (D-376).
+    pub project_templates: Vec<ProjectTemplate>,
+}
+
+/// A kind of new project (D-376): New Project lists them by language.
+/// Only files, written into the new folder: no tools run.
+#[derive(Clone)]
+pub struct ProjectTemplate {
+    /// Its group in the list: the language's name ("Rust").
+    pub group: &'static str,
+    /// What it makes ("Application").
+    pub name: &'static str,
+    pub description: &'static str,
+    /// The files for a project named `name`: paths relative to its folder
+    /// (`/`-separated), and their text.
+    pub files: fn(name: &str) -> Vec<(String, String)>,
 }
 
 /// A preview of a language's files (D-316): their editor tab can show it
@@ -405,6 +421,7 @@ pub fn contributions(languages: &[Box<dyn Language>]) -> LanguageContributions {
         all.settings.extend(c.settings);
         all.server_config.extend(c.server_config);
         all.debug_adapters.extend(c.debug_adapters);
+        all.project_templates.extend(c.project_templates);
         all.config_types.extend(c.config_types);
         all.comments.extend(c.comments);
         all.previews.extend(c.previews);
