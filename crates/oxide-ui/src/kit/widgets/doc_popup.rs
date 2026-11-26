@@ -642,6 +642,10 @@ enum Laid {
         scroll_x: f32,
         /// Index into `blocks`.
         block: usize,
+        /// How many of its lines show, and whether it folds (`None`:
+        /// short) and is unfolded (D-362).
+        shown: usize,
+        fold: Option<bool>,
     },
     Rule {
         y: f32,
@@ -669,8 +673,17 @@ fn inside(r: Rect, p: (f32, f32)) -> bool {
 /// A code block's copy button: its side, and how long its tick shows.
 const COPY_BUTTON: f32 = 22.0;
 const COPIED_FOR: std::time::Duration = std::time::Duration::from_millis(1500);
-/// How wide the text's fade out under the copy button is.
-const FADE: f32 = 24.0;
+/// How far the copy button's round fade reaches past it (D-362): the
+/// text under it fades out over this much around the button, not down
+/// the block's whole side.
+const FADE: f32 = 10.0;
+/// Code blocks longer than this many lines show only these at first, an
+/// Expand bar under them (D-362).
+const MAX_CODE_LINES: usize = 12;
+/// The Expand / Show less bar's height, and the fade over a folded
+/// block's last lines.
+const BAR_H: f32 = 22.0;
+const FOLD_FADE: f32 = 28.0;
 
 /// Code lines' height (logical px).
 fn code_line_h() -> f32 {
@@ -865,6 +878,10 @@ pub struct DocPopup {
     /// just copied (a tick for a moment).
     hover_code: Option<usize>,
     copied: Option<(usize, std::time::Instant)>,
+    /// Long code blocks unfolded (by block), and the one whose Expand bar
+    /// is under the mouse (D-362).
+    unfolded: std::collections::HashSet<usize>,
+    hover_bar: Option<usize>,
 }
 
 /// Show `markdown` as a popup next to `anchor` (below it, or above if
@@ -953,6 +970,8 @@ impl DocPopup {
             selecting: false,
             hover_code: None,
             copied: None,
+            unfolded: Default::default(),
+            hover_bar: None,
         }
     }
 
@@ -1158,7 +1177,15 @@ impl DocPopup {
                     };
                     let shaped = shaped.clone();
                     let lh = mono.size * mono.line_height;
-                    let h = lines.len() as f32 * lh + 2.0 * CODE_PAD;
+                    // A long one folds to its first lines (D-362).
+                    let fold = (lines.len() > MAX_CODE_LINES).then(|| self.unfolded.contains(&i));
+                    let shown = if fold == Some(false) {
+                        MAX_CODE_LINES
+                    } else {
+                        lines.len()
+                    };
+                    let bar = if fold.is_some() { BAR_H } else { 0.0 };
+                    let h = shown as f32 * lh + 2.0 * CODE_PAD + bar;
                     let text_w = shaped.iter().map(|l| l.width / scale).fold(0.0, f32::max);
                     w = w.max(text_w + 2.0 * CODE_PAD);
                     self.laid.push(Laid::Code {
@@ -1168,6 +1195,8 @@ impl DocPopup {
                         text_w,
                         scroll_x: 0.0,
                         block: i,
+                        shown,
+                        fold,
                     });
                     y += h;
                 }
@@ -1304,6 +1333,7 @@ impl DocPopup {
                     lines,
                     scroll_x,
                     block,
+                    shown,
                     ..
                 } => {
                     if pos.1 < oy + y || pos.1 >= oy + y + h {
@@ -1314,7 +1344,8 @@ impl DocPopup {
                         return None;
                     }
                     let n = ((pos.1 - oy - y - CODE_PAD) / code_line_h()).floor();
-                    if n < 0.0 || n as usize >= lines.len() {
+                    // Not a folded block's hidden lines (D-362).
+                    if n < 0.0 || n as usize >= lines.len().min(*shown) {
                         return None;
                     }
                     let n = n as usize;
@@ -1433,6 +1464,7 @@ impl DocPopup {
                     h,
                     lines,
                     scroll_x,
+                    shown,
                     ..
                 } => {
                     let top = oy + y;
@@ -1449,7 +1481,7 @@ impl DocPopup {
                     if pos.1 < top + h {
                         let n = (((pos.1 - top - CODE_PAD) / code_line_h()).floor().max(0.0)
                             as usize)
-                            .min(lines.len() - 1);
+                            .min(*shown.max(&1) - 1);
                         let byte =
                             lines[n].byte_for_x(((pos.0 - ox - CODE_PAD + scroll_x) * s).max(0.0));
                         return Some(Spot {
@@ -1618,14 +1650,37 @@ impl DocPopup {
             return None;
         };
         let br = self.code_rect(*y, *h);
-        // Centred in a short block, else 4 px in from its top right.
-        let inset = ((br.h - COPY_BUTTON) / 2.0).clamp(0.0, 4.0);
+        // At its top right, however tall it is (D-362).
+        let inset = 4.0;
         Some(Rect::new(
             br.x + br.w - COPY_BUTTON - inset,
             br.y + inset,
             COPY_BUTTON,
             COPY_BUTTON,
         ))
+    }
+
+    /// A folding code block's Expand / Show less bar (window px), and
+    /// whether it's unfolded.
+    fn bar_rect(&self, laid: usize) -> Option<(Rect, bool)> {
+        let Laid::Code {
+            y,
+            h,
+            fold: Some(open),
+            ..
+        } = self.laid.get(laid)?
+        else {
+            return None;
+        };
+        let br = self.code_rect(*y, *h);
+        Some((Rect::new(br.x, br.y + br.h - BAR_H, br.w, BAR_H), *open))
+    }
+
+    /// Where a code block's lines show (window px): above its bar.
+    fn lines_rect(&self, y: f32, h: f32, fold: Option<bool>) -> Rect {
+        let br = self.code_rect(y, h);
+        let bar = if fold.is_some() { BAR_H } else { 0.0 };
+        Rect::new(br.x, br.y, br.w, br.h - bar)
     }
 
     /// A code block's area (window px): what its button's showing changes
@@ -1710,6 +1765,7 @@ impl DocPopup {
             h,
             text_w,
             scroll_x,
+            fold,
             ..
         } = &mut self.laid[i]
         else {
@@ -1722,12 +1778,12 @@ impl DocPopup {
         }
         let d = *scroll_x - target;
         *scroll_x = target;
-        let (y, h) = (*y, *h);
+        let (y, h, fold) = (*y, *h, *fold);
         let full = self.code_rect(y, h);
         let br = full.intersect(&self.clip_rect());
         // Blit only where text is drawn (`text_clip`), clear of the block's
         // rounded corners and the popup's.
-        let t = Self::text_clip(full);
+        let t = Self::text_clip(self.lines_rect(y, h, fold));
         let blit = Rect::new(t.x, t.y + CODE_RADIUS, t.w, t.h - 2.0 * CODE_RADIUS)
             .intersect(&self.blit_rect());
         cx.scroll_rect(blit, d, 0.0);
@@ -1745,9 +1801,15 @@ impl DocPopup {
                 .copied
                 .is_some_and(|(c, at)| c == i && at.elapsed() < COPIED_FOR);
         if shown && let Some(r) = self.copy_rect(i) {
-            let x = r.x - FADE - d.abs() - 1.0;
-            let column = Rect::new(x, full.y, full.x + full.w - x, full.h);
-            cx.set_needs_display_in(column.intersect(&br));
+            let reach = 2.0 * FADE + d.abs() + 1.0;
+            let x = r.x - reach;
+            let around = Rect::new(x, full.y, full.x + full.w - x, r.y + r.h + reach - full.y);
+            cx.set_needs_display_in(around.intersect(&br));
+        }
+        // A folded block's fade over its last lines is fixed too (D-362).
+        if fold == Some(false) {
+            let fade = Rect::new(t.x, t.y + t.h - FOLD_FADE - 1.0, t.w, FOLD_FADE + 1.0);
+            cx.set_needs_display_in(fade.intersect(&br));
         }
     }
 }
@@ -1877,6 +1939,8 @@ impl Widget for DocPopup {
                     h,
                     lines,
                     scroll_x,
+                    shown,
+                    fold,
                     ..
                 } => {
                     let br = self.code_rect(*y, *h);
@@ -1888,8 +1952,9 @@ impl Widget for DocPopup {
                     let button = (self.hover_code == Some(i) || ticked)
                         .then(|| self.copy_rect(i))
                         .flatten();
-                    cx.scene.push_clip(Self::text_clip(br));
-                    for (n, line) in lines.iter().enumerate() {
+                    let text_area = Self::text_clip(self.lines_rect(*y, *h, *fold));
+                    cx.scene.push_clip(text_area);
+                    for (n, line) in lines.iter().enumerate().take(*shown) {
                         let ly = oy + y + CODE_PAD + n as f32 * code_line_h();
                         let lx = ox + CODE_PAD - scroll_x;
                         let len = self.text_of(i, n).map_or(0, str::len);
@@ -1910,35 +1975,50 @@ impl Widget for DocPopup {
                         cx.text.paint_line(cx.scene, line, (lx, ly));
                     }
                     cx.scene.pop_clip();
-                    // Its copy button (D-359), while it's hovered, and a
-                    // tick for a moment once copied: on a layer over the
-                    // text, the text fading out under it.
-                    if let Some(r) = button {
+                    let bg = CODE_BG.get();
+                    let tint = |a: f32| Color::rgba(bg.r, bg.g, bg.b, bg.a * a);
+                    // Over the text, on a layer of its own (shapes paint
+                    // under text within one): a folded block's last lines
+                    // fading out, and the copy button (D-359, D-362).
+                    if *fold == Some(false) || button.is_some() {
                         cx.scene.push_layer();
-                        cx.scene.push_clip(br);
-                        let bg = CODE_BG.get();
-                        const STEPS: usize = 16;
-                        let step = FADE / STEPS as f32;
+                    }
+                    if *fold == Some(false) {
+                        const STEPS: usize = 14;
+                        let step = FOLD_FADE / STEPS as f32;
+                        let top = text_area.y + text_area.h - FOLD_FADE;
                         for k in 0..STEPS {
-                            let a = (k as f32 + 0.5) / STEPS as f32;
+                            let a = (k as f32 + 1.0) / STEPS as f32;
                             cx.scene.quad(Quad::fill(
-                                Rect::new(r.x - FADE + k as f32 * step, br.y, step + 0.5, br.h),
-                                Color::rgba(bg.r, bg.g, bg.b, bg.a * a),
+                                Rect::new(
+                                    text_area.x,
+                                    top + k as f32 * step,
+                                    text_area.w,
+                                    step + 0.5,
+                                )
+                                .intersect(&text_area),
+                                tint(a * a.sqrt()),
                             ));
                         }
-                        let right = br.x + br.w;
-                        cx.scene.quad(Quad::fill(
-                            Rect::new(r.x, br.y, (right - CODE_RADIUS - r.x).max(0.0), br.h),
+                    }
+                    if let Some(r) = button {
+                        // A round fade under it: solid behind the button,
+                        // gone `2 × FADE` out. Kept off the block's rounded
+                        // corner (two clips that don't overlap), where it
+                        // would square it off.
+                        let glow = Quad::fill(
+                            Rect::new(r.x - FADE, r.y - FADE, r.w + 2.0 * FADE, r.h + 2.0 * FADE),
                             bg,
-                        ));
-                        cx.scene.quad(
-                            Quad::fill(
-                                Rect::new(right - 2.0 * CODE_RADIUS, br.y, 2.0 * CODE_RADIUS, br.h),
-                                bg,
-                            )
-                            .rounded(CODE_RADIUS),
-                        );
-                        cx.scene.pop_clip();
+                        )
+                        .rounded(r.w / 2.0 + FADE)
+                        .blur(FADE);
+                        let below = Rect::new(br.x, br.y + CODE_RADIUS, br.w, br.h - CODE_RADIUS);
+                        let beside = Rect::new(br.x, br.y, br.w - CODE_RADIUS, CODE_RADIUS);
+                        for clip in [below, beside] {
+                            cx.scene.push_clip(clip.intersect(&text_area));
+                            cx.scene.quad(glow);
+                            cx.scene.pop_clip();
+                        }
                         if self.hover_code == Some(i) && inside(r, self.mouse) {
                             cx.scene
                                 .quad(Quad::fill(r, theme::ICON_HOVER.get()).rounded(4.0));
@@ -1958,6 +2038,46 @@ impl Widget for DocPopup {
                         {
                             cx.set_needs_display_in_at(area, at + COPIED_FOR);
                         }
+                    }
+                    // The bar: "Show all N lines" folded, "Show less" not.
+                    if let Some((bar, open)) = self.bar_rect(i) {
+                        cx.scene.quad(Quad::fill(
+                            Rect::new(bar.x + CODE_PAD, bar.y, bar.w - 2.0 * CODE_PAD, 1.0),
+                            theme::BORDER.get(),
+                        ));
+                        let hovered = self.hover_bar == Some(i);
+                        if hovered {
+                            cx.scene.quad(
+                                Quad::fill(
+                                    Rect::new(bar.x + 2.0, bar.y + 2.0, bar.w - 4.0, bar.h - 4.0),
+                                    theme::ICON_HOVER.get(),
+                                )
+                                .rounded(CODE_RADIUS),
+                            );
+                        }
+                        let label = if open {
+                            "Show less".to_string()
+                        } else {
+                            format!("Show all {} lines", lines.len())
+                        };
+                        let color = if hovered {
+                            theme::UI_TEXT.get()
+                        } else {
+                            theme::UI_TEXT_SECONDARY.get()
+                        };
+                        let style = ui_style(theme::UI_FONT_SIZE - 1.0);
+                        let shaped = cx.text.shape_line(&label, &[], color, &style, s);
+                        let icon = if open {
+                            crate::icons::chevron_up()
+                        } else {
+                            crate::icons::chevron_down()
+                        };
+                        let w = 16.0 + 2.0 + shaped.width / s;
+                        let x = ((bar.x + (bar.w - w) / 2.0) * s).round() / s;
+                        let iy = ((bar.y + (bar.h - 16.0) / 2.0) * s).round() / s;
+                        cx.text.paint_icon(cx.scene, icon, (x, iy), 16.0, 1.0);
+                        let ty = ((bar.y + (bar.h - shaped.height / s) / 2.0) * s).round() / s;
+                        cx.text.paint_line(cx.scene, &shaped, (x + 18.0, ty));
                     }
                 }
                 Laid::Rule { y } => {
@@ -2085,6 +2205,24 @@ impl Widget for DocPopup {
             Event::MouseDown {
                 pos, click_count, ..
             } => {
+                // A long code block's Expand / Show less bar (D-362):
+                // laid out again, its holder too (it's a new height).
+                if let Some(i) = self.code_at(*pos)
+                    && let Some((bar, open)) = self.bar_rect(i)
+                    && inside(bar, *pos)
+                    && let Laid::Code { block, .. } = self.laid[i]
+                {
+                    if open {
+                        self.unfolded.remove(&block);
+                    } else {
+                        self.unfolded.insert(block);
+                    }
+                    self.laid.clear();
+                    self.sizes.clear();
+                    cx.set_needs_layout();
+                    cx.set_needs_display();
+                    return true;
+                }
                 // A code block's copy button (D-359).
                 if let Some(i) = self.code_at(*pos)
                     && self.copy_rect(i).is_some_and(|r| inside(r, *pos))
@@ -2140,6 +2278,15 @@ impl Widget for DocPopup {
                     }
                     self.hover_code = code;
                 }
+                let bar = code.filter(|&i| self.bar_rect(i).is_some_and(|(r, _)| inside(r, *pos)));
+                if bar != self.hover_bar {
+                    for i in [self.hover_bar, bar].into_iter().flatten() {
+                        if let Some((r, _)) = self.bar_rect(i) {
+                            cx.set_needs_display_in(r.intersect(&self.clip_rect()));
+                        }
+                    }
+                    self.hover_bar = bar;
+                }
                 let w = if cx.modifiers().super_key() {
                     self.word_at(*pos)
                 } else {
@@ -2160,6 +2307,7 @@ impl Widget for DocPopup {
                 if let Some(r) = self.hover_code.take().and_then(|i| self.code_area(i)) {
                     cx.set_needs_display_in(r);
                 }
+                self.hover_bar = None;
                 true
             }
             Event::MouseDragged { pos } => {
@@ -2550,6 +2698,75 @@ mod tests {
         let r = p.copy_rect(1).unwrap();
         assert_eq!(p.code_text(1).as_deref(), Some("let a = 1;\nlet b = 2;"));
         let _ = r;
+    }
+
+    #[test]
+    fn long_code_folds_and_unfolds() {
+        let mut tree = WidgetTree::new();
+        let root = tree.add(crate::kit::widgets::Panel::new(Style::default()));
+        tree.set_root(root);
+        let code: Vec<String> = (0..30).map(|n| format!("let x{n} = {n};")).collect();
+        let id = show(
+            &mut tree,
+            &format!("```\n{}\n```", code.join("\n")),
+            None,
+            None,
+            Rect::new(10.0, 10.0, 8.0, 16.0),
+            Placement::Below,
+        );
+        let mut text = oxide_render::TextSystem::new();
+        let paint = |tree: &mut WidgetTree, text: &mut oxide_render::TextSystem| {
+            tree.layout((1000.0, 2000.0), 2.0, text);
+            let mut scene = oxide_render::Scene::new(2.0);
+            tree.paint(&mut scene, text);
+        };
+        paint(&mut tree, &mut text);
+        let p = tree.get_mut_quiet::<DocPopup>(id).unwrap();
+        let Laid::Code { shown, fold, h, .. } = p.laid[0] else {
+            panic!("code")
+        };
+        assert_eq!((shown, fold), (MAX_CODE_LINES, Some(false)));
+        let folded_h = h;
+        // The copy button at the top right, the bar at the bottom.
+        let br = p.code_rect(0.0, h);
+        let c = p.copy_rect(0).unwrap();
+        assert_eq!(
+            (c.y - p.code_rect(0.0, h).y, br.x + br.w - (c.x + c.w)),
+            (4.0, 4.0)
+        );
+        let (bar, open) = p.bar_rect(0).unwrap();
+        assert!(!open);
+        // Everything copies, hidden lines too.
+        assert_eq!(p.code_text(0).unwrap().lines().count(), 30);
+        let at = (bar.x + bar.w / 2.0, bar.y + bar.h / 2.0);
+        use winit::event::MouseButton::Left;
+        tree.mouse_down(at, Left, 1);
+        tree.mouse_up(at, Left);
+        paint(&mut tree, &mut text);
+        let p = tree.get_mut_quiet::<DocPopup>(id).unwrap();
+        let Laid::Code { shown, fold, h, .. } = p.laid[0] else {
+            panic!("code")
+        };
+        assert_eq!((shown, fold), (30, Some(true)));
+        assert!(h > folded_h + 17.0 * 10.0, "{h} vs {folded_h}");
+        // And back (scrolled to the bar: the popup's now at its height
+        // limit).
+        p.scroll = (p.content_h + 2.0 * p.pad() - p.bounds.h).max(0.0);
+        let (bar, open) = p.bar_rect(0).unwrap();
+        assert!(open);
+        assert!(inside(p.bounds, (bar.x + 1.0, bar.y + bar.h / 2.0)));
+        let at = (bar.x + bar.w / 2.0, bar.y + bar.h / 2.0);
+        tree.mouse_down(at, Left, 1);
+        tree.mouse_up(at, Left);
+        paint(&mut tree, &mut text);
+        let p = tree.get_mut_quiet::<DocPopup>(id).unwrap();
+        assert!(matches!(
+            p.laid[0],
+            Laid::Code {
+                fold: Some(false),
+                ..
+            }
+        ));
     }
 
     #[test]
