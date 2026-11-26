@@ -1,0 +1,13 @@
+[package]
+name = "oxide-lang-csv"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# CSV and TSV (D-387): read and written as a table beside their text, the
+# file's own separator, quoting and line endings kept. No tooling.
+[dependencies]
+oxide-render.workspace = true
+oxide-workbench.workspace = true

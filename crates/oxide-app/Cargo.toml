@@ -16,6 +16,7 @@ oxide-editor.workspace = true
 oxide-workbench.workspace = true
 oxide-plugins.workspace = true
 oxide-lang-mermaid.workspace = true
+oxide-lang-csv.workspace = true
 oxide-lang-rust.workspace = true
 oxide-lang-markdown.workspace = true
 oxide-lang-css.workspace = true

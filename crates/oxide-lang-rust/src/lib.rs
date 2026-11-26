@@ -49,6 +49,7 @@ impl Language for Rust {
             previews: Vec::new(),
             project_templates: crate::templates::all(),
             diagrams: Vec::new(),
+            tables: Vec::new(),
             comments: vec![CommentContribution {
                 extensions: vec!["rs"],
                 line: Some("//"),

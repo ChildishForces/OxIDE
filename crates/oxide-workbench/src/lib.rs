@@ -73,6 +73,7 @@ mod stripe;
 mod structure;
 mod syntax;
 pub mod syntax_theme;
+pub mod table_file;
 mod terminal;
 pub mod test_runner;
 pub mod themes;
@@ -400,6 +401,8 @@ enum CtxAct {
     /// A message's action in a chat (D-265); a prompt sent in one.
     AgentMessage(usize, usize, agents::MessageAct),
     AgentSend(usize, String),
+    /// A table's row or column command (D-387): the table view, what.
+    Table(WidgetId, editors::TableAct),
     /// Mark Directory as ▸ (D-382): a folder, its new kind (`None`:
     /// unmarked).
     MarkFolder(PathBuf, Option<oxide_ui::tree::FolderKind>),
@@ -426,6 +429,8 @@ enum FilePrompt {
     CopyAs(PathBuf, PathBuf),
     /// An agent session's new title (its id, D-261).
     RenameSession(String),
+    /// A table column's new title (D-387): the table view, the column.
+    RenameColumn(WidgetId, usize),
 }
 
 /// A move under way (D-248): files or folders (from, to), waiting for the
@@ -3026,6 +3031,10 @@ impl Workbench {
                 .collect();
             self.start_move(tree, moves);
         }
+        let tables: Vec<_> = self.editors.table_menus.borrow_mut().drain(..).collect();
+        if let Some((view, at, spot)) = tables.into_iter().last() {
+            self.show_table_menu(tree, view, at, spot);
+        }
         for (editor, path) in self.all_docs() {
             let at = tree
                 .get_mut_quiet::<EditorView>(editor)
@@ -3415,6 +3424,124 @@ impl Workbench {
         self.show_ctx_menu(tree, entries, acts, at);
     }
 
+    /// A table's context menu (D-387): rows, columns and the header.
+    fn show_table_menu(
+        &mut self,
+        tree: &mut WidgetTree,
+        view: WidgetId,
+        at: (f32, f32),
+        spot: oxide_ui::kit::widgets::TableSpot,
+    ) {
+        use editors::TableAct as T;
+        use oxide_ui::kit::actions as a;
+        use oxide_ui::kit::widgets::{MenuEntry, MenuRow, TableSpot};
+        let areas: Vec<&editors::EditorArea> = std::iter::once(&self.editors)
+            .chain(&self.other_groups)
+            .collect();
+        let Some((model, _)) = editors::table_of(&areas, view) else {
+            return;
+        };
+        let header = model.borrow().has_header();
+        let column = match spot {
+            TableSpot::Header(c) => Some(c),
+            TableSpot::Cell(c) => Some(c.column),
+            TableSpot::Empty => None,
+        };
+        let on_cell = matches!(spot, TableSpot::Cell(_));
+        let mut acts: Vec<CtxAct> = Vec::new();
+        let mut row = |title: &str, keys: &str, act: CtxAct, on: bool| {
+            acts.push(act);
+            MenuEntry::Item(MenuRow::new(title, acts.len() - 1).keys(keys).enabled(on))
+        };
+        let t = |act| CtxAct::Table(view, act);
+        let entries = vec![
+            row("Copy", "⌘C", CtxAct::Action(a::COPY), on_cell),
+            row("Paste", "⌘V", CtxAct::Action(a::PASTE), on_cell),
+            MenuEntry::Separator,
+            row(
+                "Insert Row Above",
+                "",
+                t(T::InsertRow { below: false }),
+                true,
+            ),
+            row(
+                "Insert Row Below",
+                "",
+                t(T::InsertRow { below: true }),
+                true,
+            ),
+            row("Delete Rows", "", t(T::DeleteRows), on_cell),
+            MenuEntry::Separator,
+            row(
+                "Insert Column Left",
+                "",
+                t(T::InsertColumn { right: false }),
+                column.is_some(),
+            ),
+            row(
+                "Insert Column Right",
+                "",
+                t(T::InsertColumn { right: true }),
+                true,
+            ),
+            row(
+                "Rename Column…",
+                "",
+                t(T::RenameColumn(column.unwrap_or(0))),
+                header && column.is_some(),
+            ),
+            row("Delete Column", "", t(T::DeleteColumn), column.is_some()),
+            MenuEntry::Separator,
+            row(
+                if header {
+                    "First Row Isn't a Header"
+                } else {
+                    "Use First Row as Header"
+                },
+                "",
+                t(T::Header(!header)),
+                true,
+            ),
+        ];
+        // The column clicked becomes the active one, so Insert and Delete
+        // Column act on it.
+        if let (TableSpot::Header(c), Some(tv)) = (
+            spot,
+            tree.get_mut::<oxide_ui::kit::widgets::TableView>(view),
+        ) {
+            tv.select_column(c);
+        }
+        self.show_ctx_menu(tree, entries, acts, at);
+    }
+
+    fn run_table_act(&mut self, tree: &mut WidgetTree, view: WidgetId, act: editors::TableAct) {
+        use editors::TableAct as T;
+        use oxide_ui::kit::widgets::TableView;
+        if let T::Header(on) = act {
+            let areas: Vec<&editors::EditorArea> = std::iter::once(&self.editors)
+                .chain(&self.other_groups)
+                .collect();
+            if let Some((model, _)) = editors::table_of(&areas, view) {
+                model.borrow_mut().set_has_header(on);
+            }
+            if let Some(t) = tree.get_mut::<TableView>(view) {
+                let m = t.model().clone();
+                t.set_model(m);
+            }
+            return;
+        }
+        let Some(t) = tree.get_mut::<TableView>(view) else {
+            return;
+        };
+        match act {
+            T::InsertRow { below } => t.insert_row(below),
+            T::DeleteRows => t.delete_rows(),
+            T::InsertColumn { right } => t.insert_column(right, "New Column"),
+            T::DeleteColumn => t.delete_column(),
+            T::RenameColumn(_) | T::Header(_) => {}
+        }
+    }
+
     /// Do a context menu row (D-244).
     fn run_ctx_act(&mut self, tree: &mut WidgetTree, act: CtxAct) {
         let anchor = || {
@@ -3557,6 +3684,18 @@ impl Workbench {
                 );
                 self.rollback_confirm = Some((dialog, choice, chat, path));
             }
+            CtxAct::Table(view, editors::TableAct::RenameColumn(col)) => {
+                let at = anchor();
+                let title = tree
+                    .get_mut_quiet::<oxide_ui::kit::widgets::TableView>(view)
+                    .map(|t| t.model().borrow().header(col))
+                    .unwrap_or_default();
+                let n = title.chars().count();
+                self.file_prompt
+                    .show_titled_with(tree, at, "Rename Column", "Title", &title, 0..n);
+                self.file_prompt_for = Some(FilePrompt::RenameColumn(view, col));
+            }
+            CtxAct::Table(view, act) => self.run_table_act(tree, view, act),
             CtxAct::RenameSession(id, title) => {
                 let at = anchor();
                 let n = title.chars().count();
@@ -3636,6 +3775,11 @@ impl Workbench {
                 }
             }
             FilePrompt::RenameSession(id) => self.agents.rename(&id, name),
+            FilePrompt::RenameColumn(view, col) => {
+                if let Some(t) = tree.get_mut::<oxide_ui::kit::widgets::TableView>(view) {
+                    t.rename_column(col, name);
+                }
+            }
         }
     }
 
@@ -6672,6 +6816,17 @@ impl Workbench {
     }
 
     /// Languages' previews (D-316), for files opened from now.
+    /// Table languages (CSV, TSV; D-387), for files opened from now. All
+    /// groups' tables queue their right-clicks in one place.
+    pub fn set_tables(&mut self, tables: Vec<language::TableContribution>) {
+        let tables = Rc::new(tables);
+        self.editors.tables = tables.clone();
+        for g in &mut self.other_groups {
+            g.tables = tables.clone();
+            g.table_menus = self.editors.table_menus.clone();
+        }
+    }
+
     pub fn set_previews(&mut self, previews: Vec<language::PreviewContribution>) {
         let previews = Rc::new(previews);
         self.editors.previews = previews.clone();
@@ -7219,6 +7374,8 @@ impl Workbench {
         let mut group = EditorArea::new(tree);
         group.icons = self.editors.icons.clone();
         group.previews = self.editors.previews.clone();
+        group.tables = self.editors.tables.clone();
+        group.table_menus = self.editors.table_menus.clone();
         group.live = self.editors.live.clone();
         group.colors = self.editors.colors.clone();
         let old = self.editors.container;
@@ -10909,6 +11066,24 @@ impl Workbench {
                 oxide_ui::kit::Placement::Below,
             );
             return true;
+        }
+        // A table's Undo and Redo are its text's (D-387): one history.
+        if (*action == actions::UNDO || *action == actions::REDO)
+            && let Some(view) = tree.focused()
+        {
+            let areas: Vec<&editors::EditorArea> = std::iter::once(&self.editors)
+                .chain(&self.other_groups)
+                .collect();
+            if let Some((_, editor)) = editors::table_of(&areas, view) {
+                if let Some(e) = tree.get_mut::<EditorView>(editor) {
+                    if *action == actions::UNDO {
+                        e.buffer.undo();
+                    } else {
+                        e.buffer.redo();
+                    }
+                }
+                return true;
+            }
         }
         // Editing essentials that need the syntax tree or the workbench
         // (D-251).

@@ -334,6 +334,18 @@ impl TableView {
         );
     }
 
+    /// Make column `column` the active one (its header right-clicked),
+    /// keeping the row.
+    pub fn select_column(&mut self, column: usize) {
+        self.select(
+            At {
+                row: self.cursor.row,
+                col: column,
+            },
+            false,
+        );
+    }
+
     /// Rename column `column`'s header.
     pub fn rename_column(&mut self, column: usize, header: &str) {
         self.model.borrow_mut().set_header(column, header);

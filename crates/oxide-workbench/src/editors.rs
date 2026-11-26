@@ -41,14 +41,6 @@ pub enum PreviewMode {
 
 impl PreviewMode {
     const ALL: [PreviewMode; 3] = [PreviewMode::Editor, PreviewMode::Both, PreviewMode::Preview];
-
-    fn title(self) -> &'static str {
-        match self {
-            PreviewMode::Editor => "Editor",
-            PreviewMode::Both => "Editor and Preview",
-            PreviewMode::Preview => "Preview",
-        }
-    }
 }
 
 /// A file's preview beside its editor (D-316): the split, what it shows,
@@ -75,13 +67,31 @@ pub enum PreviewContent {
         version: Option<u64>,
         to_markup: fn(&str) -> String,
     },
+    /// The text as an editable table (D-387): the table view, the text's
+    /// version last read, the table's version last written, the table, how
+    /// to read and write the text, and a filter asked for.
+    Table {
+        view: WidgetId,
+        version: Option<u64>,
+        written: u64,
+        model: Rc<std::cell::RefCell<crate::table_file::FileTable>>,
+        table: crate::language::TableContribution,
+        extension: String,
+        filter: Rc<std::cell::RefCell<Option<String>>>,
+    },
 }
 
 /// What a preview pane is made of (a profile's live previews are in the
 /// Preview tool window since D-352).
 enum PaneKind {
     Markup(fn(&str) -> String),
+    Table(crate::language::TableContribution, String, TableMenus),
 }
+
+/// Tables' right-clicks (D-387): the table, where, and on what; the
+/// workbench shows the menu.
+pub type TableMenus =
+    Rc<std::cell::RefCell<Vec<(WidgetId, (f32, f32), oxide_ui::kit::widgets::TableSpot)>>>;
 
 /// Tab clicks, queued by the tab bar's callbacks for the workbench.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -96,6 +106,102 @@ pub enum TabRequest {
     Reorder(usize, usize),
     /// An editor tab dragged (it may go to another group, D-344).
     Drag(oxide_ui::kit::widgets::TabDrag),
+}
+
+/// A table's context-menu command (D-387).
+#[derive(Clone, Debug, PartialEq)]
+pub enum TableAct {
+    InsertRow {
+        below: bool,
+    },
+    DeleteRows,
+    InsertColumn {
+        right: bool,
+    },
+    DeleteColumn,
+    /// Rename… asks for the column's new title.
+    RenameColumn(usize),
+    /// Use (or stop using) the first row as the header.
+    Header(bool),
+}
+
+/// The table, and the editor whose text it shows, of table view `view`.
+pub fn table_of(
+    areas: &[&EditorArea],
+    view: WidgetId,
+) -> Option<(
+    Rc<std::cell::RefCell<crate::table_file::FileTable>>,
+    WidgetId,
+)> {
+    areas
+        .iter()
+        .flat_map(|a| &a.docs)
+        .find_map(|d| match &d.preview {
+            Some(Preview {
+                content: PreviewContent::Table { view: v, model, .. },
+                ..
+            }) if *v == view => Some((model.clone(), d.editor)),
+            _ => None,
+        })
+}
+
+/// A table pane and its file's text in step (D-387): the table changed
+/// (an edit, a row inserted): written back as one edit to the text, so
+/// undo takes it back whole; the text changed (typing, undo, a file read
+/// again): read into the table again. A filter asked for goes to the view.
+/// Kept in step while hidden too, so the text is never stale.
+fn sync_table(tree: &mut WidgetTree, editor: WidgetId, content: &mut PreviewContent) {
+    use oxide_ui::kit::widgets::{TableModel, TableView};
+    let PreviewContent::Table {
+        view,
+        version,
+        written,
+        model,
+        table,
+        extension,
+        filter,
+    } = content
+    else {
+        return;
+    };
+    let view = *view;
+    if let Some(f) = filter.borrow_mut().take()
+        && let Some(t) = tree.get_mut::<TableView>(view)
+    {
+        t.set_filter(&f);
+    }
+    let Some(e) = tree.get_mut_quiet::<EditorView>(editor) else {
+        return;
+    };
+    let now = model.borrow().version();
+    if version.is_some() && now != *written {
+        // The table's change into the text.
+        let old = e.buffer.text();
+        let new = (table.write)(&model.borrow().text, &old, extension);
+        if let Some((range, text)) = crate::table_file::diff(&old, &new) {
+            let rects = e.apply_edits_keeping_caret(vec![(range, text)]);
+            for r in rects {
+                tree.invalidate(r);
+            }
+        }
+        *written = now;
+        if let Some(e) = tree.get_mut_quiet::<EditorView>(editor) {
+            *version = Some(e.buffer.version());
+        }
+        return;
+    }
+    let v = e.buffer.version();
+    if *version == Some(v) {
+        return;
+    }
+    // The text's change into the table.
+    let text = e.buffer.text();
+    model.borrow_mut().replace((table.read)(&text, extension));
+    *written = model.borrow().version();
+    *version = Some(v);
+    if let Some(t) = tree.get_mut::<TableView>(view) {
+        t.set_model(model.clone());
+    }
 }
 
 /// Move item `from` to `to` in a tab model, and the selection with the tab
@@ -179,6 +285,9 @@ pub struct EditorArea {
     pub icons: Rc<Vec<crate::language::FileIcon>>,
     /// Languages' previews (D-316), by extension.
     pub previews: Rc<Vec<crate::language::PreviewContribution>>,
+    /// Table languages (CSV, TSV; D-387), and their tables' right-clicks.
+    pub tables: Rc<Vec<crate::language::TableContribution>>,
+    pub table_menus: TableMenus,
     /// Profiles' live previews (D-333).
     pub live: Rc<Vec<LivePreviewContribution>>,
     /// Title colours by file (their Git status, D-152), shared by every
@@ -219,7 +328,57 @@ fn previewed(
     let host = tree.add_child(deck, Panel::new(host_style));
     let editor = tree.add(view);
     let pane = tree.add(Panel::new(fill_column()).background(theme::BG));
+    // The view menu's titles: a table's text is "Text" (D-387).
+    let titles: [&str; 3] = match kind {
+        PaneKind::Markup(_) => ["Editor", "Editor and Preview", "Preview"],
+        PaneKind::Table(..) => ["Text", "Text and Table", "Table"],
+    };
     let content = match kind {
+        // A filter over an editable table (D-387).
+        PaneKind::Table(table, extension, menus) => {
+            use oxide_ui::kit::widgets::{SearchField, TableView};
+            let bar = tree.add_child(
+                pane,
+                Panel::new(Style {
+                    flex_shrink: 0.0,
+                    padding: Rect {
+                        left: LengthPercentage::length(8.0),
+                        right: LengthPercentage::length(8.0),
+                        top: LengthPercentage::length(6.0),
+                        bottom: LengthPercentage::length(6.0),
+                    },
+                    size: oxide_ui::kit::taffy::Size {
+                        width: oxide_ui::kit::taffy::Dimension::length(260.0),
+                        height: oxide_ui::kit::taffy::Dimension::auto(),
+                    },
+                    ..Default::default()
+                }),
+            );
+            let filter: Rc<std::cell::RefCell<Option<String>>> = Rc::default();
+            let f = filter.clone();
+            tree.add_child(
+                bar,
+                SearchField::new("Filter rows")
+                    .on_change(move |_, text| *f.borrow_mut() = Some(text.to_string())),
+            );
+            let model = Rc::new(std::cell::RefCell::new(
+                crate::table_file::FileTable::default(),
+            ));
+            let shared: oxide_ui::kit::widgets::SharedModel = model.clone();
+            let view = tree.add_child(pane, TableView::new(shared).labeled("Table"));
+            if let Some(t) = tree.get_mut_quiet::<TableView>(view) {
+                t.set_on_menu(move |_, at, spot| menus.borrow_mut().push((view, at, spot)));
+            }
+            PreviewContent::Table {
+                view,
+                version: None,
+                written: 0,
+                model,
+                table,
+                extension,
+                filter,
+            }
+        }
         // The text rendered, padded, scrolling.
         PaneKind::Markup(to_markup) => {
             let pad = LengthPercentage::length(20.0);
@@ -273,15 +432,9 @@ fn previewed(
     );
     tree.add_child(
         menu,
-        PopUpButton::new(
-            PreviewMode::ALL
-                .iter()
-                .map(|m| m.title().to_string())
-                .collect(),
-            1,
-        )
-        .chevron()
-        .on_change(move |_, i| a.set(PreviewMode::ALL.get(i).copied())),
+        PopUpButton::new(titles.iter().map(|t| t.to_string()).collect(), 1)
+            .chevron()
+            .on_change(move |_, i| a.set(PreviewMode::ALL.get(i).copied())),
     );
     let preview = Preview {
         split,
@@ -375,6 +528,8 @@ impl EditorArea {
             requests,
             icons: Rc::default(),
             previews: Rc::default(),
+            tables: Rc::default(),
+            table_menus: Rc::default(),
             live: Rc::default(),
             colors: Rc::default(),
         }
@@ -419,10 +574,16 @@ impl EditorArea {
         // Live previews (a profile's) aren't in the tab: they go to the
         // Preview tool window from the gutter (D-352).
         let kind = self
-            .previews
+            .tables
             .iter()
-            .find(|p| p.extensions.iter().any(|x| x.eq_ignore_ascii_case(ext)))
-            .map(|p| PaneKind::Markup(p.to_markup));
+            .find(|t| t.extensions.iter().any(|x| x.eq_ignore_ascii_case(ext)))
+            .map(|t| PaneKind::Table(t.clone(), ext.to_string(), self.table_menus.clone()))
+            .or_else(|| {
+                self.previews
+                    .iter()
+                    .find(|p| p.extensions.iter().any(|x| x.eq_ignore_ascii_case(ext)))
+                    .map(|p| PaneKind::Markup(p.to_markup))
+            });
         let (editor, host, preview) = match kind {
             Some(kind) => {
                 let (editor, host, preview) = previewed(tree, self.deck, view, kind);
@@ -603,11 +764,18 @@ impl EditorArea {
                 tree.set_needs_layout();
             }
             let shown = p.mode != PreviewMode::Editor && !tree.is_hidden(host);
+            if let PreviewContent::Table { .. } = &p.content {
+                sync_table(tree, d.editor, &mut p.content);
+                continue;
+            }
             let PreviewContent::Markup {
                 view,
                 version: version_seen,
                 to_markup,
-            } = &mut p.content;
+            } = &mut p.content
+            else {
+                continue;
+            };
             let (view, to_markup) = (*view, *to_markup);
             if !shown {
                 continue;
@@ -635,8 +803,9 @@ impl EditorArea {
     /// diagrams carry its colours, D-384).
     pub fn refresh_previews(&mut self) {
         for d in &mut self.docs {
-            if let Some(p) = d.preview.as_mut() {
-                let PreviewContent::Markup { version, .. } = &mut p.content;
+            if let Some(p) = d.preview.as_mut()
+                && let PreviewContent::Markup { version, .. } = &mut p.content
+            {
                 *version = None;
             }
         }
@@ -834,8 +1003,81 @@ mod tests {
     use oxide_ui::kit::widgets::{DocPopup, is_flex_visible, is_pane_visible};
 
     fn plain(tree: &mut WidgetTree, p: &Preview) -> String {
-        let PreviewContent::Markup { view, .. } = &p.content;
+        let PreviewContent::Markup { view, .. } = &p.content else {
+            unreachable!("a Markdown preview")
+        };
         tree.get_mut_quiet::<DocPopup>(*view).unwrap().plain_text()
+    }
+
+    /// A table file (D-387): opens as text and a table; an edit in the
+    /// table is one edit to the text, and typing in the text reads the
+    /// table again.
+    #[test]
+    fn a_table_file_and_its_text_stay_in_step() {
+        use crate::language::{TableContribution, TableText};
+        use oxide_ui::kit::widgets::{TableModel, TableView};
+        fn read(text: &str, _: &str) -> TableText {
+            let mut rows: Vec<Vec<String>> = text
+                .lines()
+                .map(|l| l.split(',').map(str::to_string).collect())
+                .collect();
+            let header = Some(rows.remove(0));
+            TableText { header, rows }
+        }
+        fn write(t: &TableText, _: &str, _: &str) -> String {
+            t.header
+                .iter()
+                .chain(&t.rows)
+                .map(|r| r.join(",") + "\n")
+                .collect()
+        }
+        let mut tree = WidgetTree::new();
+        let mut area = EditorArea::new(&mut tree);
+        area.tables = Rc::new(vec![TableContribution {
+            extensions: vec!["csv"],
+            read,
+            write,
+        }]);
+        let text = "name,age\nAda,36\nGrace,85\n";
+        let path = Path::new("/p/a.csv");
+        let e = EditorView::new(text, Some(path.into()), Box::new(|_| Vec::new()));
+        let i = area.add_view(&mut tree, path, e);
+        area.sync_previews(&mut tree, &no_styler(), None);
+        let editor = area.docs[i].editor;
+        let Some(Preview {
+            content: PreviewContent::Table { view, model, .. },
+            mode,
+            ..
+        }) = &area.docs[i].preview
+        else {
+            panic!("a table pane");
+        };
+        let (view, model) = (*view, model.clone());
+        assert_eq!(*mode, PreviewMode::Both);
+        assert_eq!(model.borrow().header(1), "age");
+        assert_eq!(model.borrow().cell(1, 0), "Grace");
+        // The table edited: one edit to the text, undone whole.
+        model.borrow_mut().set_cell(0, 1, "37");
+        area.sync_previews(&mut tree, &no_styler(), None);
+        let e = tree.get_mut::<EditorView>(editor).unwrap();
+        assert_eq!(e.buffer.text(), "name,age\nAda,37\nGrace,85\n");
+        e.buffer.undo();
+        assert_eq!(e.buffer.text(), text);
+        area.sync_previews(&mut tree, &no_styler(), None);
+        assert_eq!(model.borrow().cell(0, 1), "36", "undo reaches the table");
+        // Typing in the text: the table read again.
+        let e = tree.get_mut::<EditorView>(editor).unwrap();
+        let end = e.buffer.len_chars();
+        e.buffer
+            .apply_edits(vec![(end..end, "Alan,41\n".into())], end);
+        area.sync_previews(&mut tree, &no_styler(), None);
+        assert_eq!(model.borrow().rows(), 3);
+        // Through the view: a row inserted is written too.
+        let t = tree.get_mut::<TableView>(view).unwrap();
+        t.insert_row(true);
+        area.sync_previews(&mut tree, &no_styler(), None);
+        let e = tree.get_mut::<EditorView>(editor).unwrap();
+        assert_eq!(e.buffer.text().lines().count(), 5);
     }
 
     /// A file whose language previews it opens with the preview beside it

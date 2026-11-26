@@ -83,6 +83,29 @@ pub struct LanguageContributions {
     /// Draws the language's code blocks in documents as pictures (a
     /// diagram language's, D-384).
     pub diagrams: Vec<DiagramContribution>,
+    /// Shows its files as an editable table beside their text (CSV, TSV;
+    /// D-387).
+    pub tables: Vec<TableContribution>,
+}
+
+/// A file's rows as a table (D-387): its header (if its first row is
+/// one) and the rows under it, each a cell per column. The language reads
+/// and writes its text; the workbench edits the table.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TableText {
+    pub header: Option<Vec<String>>,
+    pub rows: Vec<Vec<String>>,
+}
+
+/// A table language (D-387): the files it reads (by extension), how its
+/// text becomes a [`TableText`], and how one is written back in the style
+/// of the text it came from (`original`: its separator, quoting, line
+/// endings).
+#[derive(Clone)]
+pub struct TableContribution {
+    pub extensions: Vec<&'static str>,
+    pub read: fn(text: &str, extension: &str) -> TableText,
+    pub write: fn(table: &TableText, original: &str, extension: &str) -> String,
 }
 
 /// A diagram language (D-384): the names its code blocks are fenced with
@@ -516,6 +539,7 @@ pub fn contributions(languages: &[Box<dyn Language>]) -> LanguageContributions {
         all.debug_adapters.extend(c.debug_adapters);
         all.project_templates.extend(c.project_templates);
         all.diagrams.extend(c.diagrams);
+        all.tables.extend(c.tables);
         all.config_types.extend(c.config_types);
         all.comments.extend(c.comments);
         all.previews.extend(c.previews);

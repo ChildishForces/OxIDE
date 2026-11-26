@@ -60,6 +60,7 @@ fn builtin_languages() -> Vec<Box<dyn Language>> {
         Box::new(oxide_lang_swift::Swift),
         // Diagrams in documents (D-384).
         Box::new(oxide_lang_mermaid::Mermaid),
+        Box::new(oxide_lang_csv::Csv),
     ]
 }
 
@@ -404,6 +405,7 @@ fn main() {
     wb.set_grammars(languages.grammars);
     wb.set_comments(std::mem::take(&mut languages.comments));
     wb.set_previews(std::mem::take(&mut languages.previews));
+    wb.set_tables(std::mem::take(&mut languages.tables));
     wb.set_symbol_icons(languages.symbol_icons);
     {
         let shared = shared.clone();

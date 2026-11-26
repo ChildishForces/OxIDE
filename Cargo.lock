@@ -4678,6 +4678,7 @@ dependencies = [
  "oxide-agent-opencode",
  "oxide-editor",
  "oxide-lang-css",
+ "oxide-lang-csv",
  "oxide-lang-json",
  "oxide-lang-markdown",
  "oxide-lang-mermaid",
@@ -4744,6 +4745,14 @@ dependencies = [
  "serde_json",
  "tree-sitter-css",
  "tree-sitter-scss",
+]
+
+[[package]]
+name = "oxide-lang-csv"
+version = "0.1.0"
+dependencies = [
+ "oxide-render",
+ "oxide-workbench",
 ]
 
 [[package]]

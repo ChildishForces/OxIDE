@@ -4802,6 +4802,32 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - Snapshots of the story: a range selected; sorted by age, a cell being edited.
 - **Not yet:** undo inside the table on its own (in a file, the text's undo covers it, milestone 2), a resize cursor over header edges, multi-column sort, a header's own rename UI (the API exists).
 
+### D-387 · CSV and TSV files open as text and an editable table (milestone 2)
+
+Chris asked for an editable, windowed table for CSV, TSV and the like, and chose: such files open as text with a Table view (as IntelliJ's Markdown editor and preview), every feature group (cells; rows and columns; selection, copy and paste; sort, filter, resize), CSV and TSV detected automatically.
+
+- **The language API:** `LanguageContributions::tables`, a `TableContribution` per language: the extensions it reads, `read(text, ext) -> TableText` (an optional header and the rows) and `write(table, original, ext) -> String`, which writes in the original's style. The platform names no format.
+- **`oxide-lang-csv`:** `.csv`, `.tsv`, `.tab`.
+  - **Reading:** RFC 4180 (quoted fields hold delimiters, doubled quotes and line breaks).
+  - **The dialect:** `.tsv`/`.tab` are tab-separated. A `.csv` file's delimiter is whichever of `,` `;` tab `|` splits the first ten lines into the same number of fields, the most fields winning (`,` otherwise). Its line ending and final newline are kept.
+  - **A header** is guessed: the first row has no numbers, and either a column is numeric below it or its cells are distinct and non-empty; the file needs more than one row.
+  - **Writing** quotes only what needs it. An unchanged table writes back the same bytes (tests).
+  - IntelliJ's expui CSV file icon (Apache-2.0, licence kept).
+- **The workbench:** the preview split (D-316) gets a second kind of pane, `PreviewContent::Table`:
+  - a filter field over a `TableView`, whose model is `table_file::FileTable` (the `TableText`, padded square for ragged rows; columns are "Column N" without a header);
+  - the view menu reads Text / Text and Table / Table.
+- **Keeping the two in step (`sync_table`, every frame, also while hidden):**
+  - the table changed (its version): written with `write`, and the change from the old text to the new goes in as **one** minimal edit (`table_file::diff`, the common prefix and suffix trimmed). Undo takes a table edit back whole, and the language server and Local History see an ordinary edit;
+  - the text changed (typing, undo, a reload): read again into the table;
+  - the header chosen from the menu (Use First Row as Header / First Row Isn't a Header) is kept through reads.
+- **Undo and Redo** with the table focused are the text's (one history, as IntelliJ's).
+- **The right-click menu:** Copy, Paste; Insert Row Above or Below, Delete Rows; Insert Column Left or Right ("New Column"), Rename Column…, Delete Column; the header toggle. A right-clicked header becomes the active column (`TableView::select_column`). All groups' tables queue their right-clicks in one place (`EditorArea::table_menus`).
+- **Verified:**
+  - tests: the CSV crate's (RFC 4180 fields, dialects, headers, round trips); `FileTable`'s (ragged rows, the header moved, columns with the header, the minimal diff); and an editor-area test in which a table edit becomes the text, undo reaches the table, typing reads it again, and a row inserted through the view is written;
+  - snapshots of a temp project: the CSV beside its table; a cell typed into, then a second edit undone with the table focused (the file kept the first); a filter; the header menu; a column inserted and the header toggled, each written to the file as expected;
+  - kit-spike `--verify-partial`: 0 differing pixels.
+- **Not yet:** reading is whole-file on each text change, fine for the thousands of rows typical of hand-edited files but not for 100 MB exports (a windowed model, reading on the syntax thread, would be the next step); `#` comment lines read as rows; quoted multi-line fields aren't sniffed for the delimiter (quotes are respected, line breaks inside them aren't). The database module would supply its own `TableModel`.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
