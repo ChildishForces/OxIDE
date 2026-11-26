@@ -50,6 +50,7 @@ mod merge;
 mod navigation;
 mod notifications;
 mod params;
+pub mod plugins_page;
 mod preview_panel;
 mod problems;
 pub mod profile;
@@ -754,6 +755,11 @@ pub struct Workbench {
     /// Asking whether a plugin may run its language server (D-379): the
     /// server's spec, the dialog, and the answer.
     consent_dialog: Option<ConsentDialog>,
+    /// Settings ▸ Plugins (D-381): who manages plugins (the app's), the
+    /// page while it shows, and Restart OxIDE asked.
+    plugin_manager: Option<Box<dyn plugins_page::PluginManager>>,
+    plugins_page: Option<plugins_page::PluginsPage>,
+    restart_asked: bool,
     chosen: Rc<RefCell<Vec<Chosen>>>,
     /// Active profiles' names, shown in the status bar.
     pub profiles: Vec<&'static str>,
@@ -1664,6 +1670,9 @@ impl Workbench {
             project_dialog: None,
             close_asked: false,
             consent_dialog: None,
+            plugin_manager: None,
+            plugins_page: None,
+            restart_asked: false,
             chosen: Rc::default(),
             profiles: Vec::new(),
             analysis: Analysis::new(Vec::new()),
@@ -1942,12 +1951,34 @@ impl Workbench {
                 self.build_keymap_page(tree, parent);
             }
             Some(settings_dialog::PageEvent::HideKeymap) => self.keymap_page = None,
+            Some(settings_dialog::PageEvent::ShowPlugins(parent)) => {
+                if let (Some(m), Some(t)) = (&self.plugin_manager, self.settings_dialog.tree(tree))
+                {
+                    self.plugins_page = Some(plugins_page::PluginsPage::build(t, parent, &**m));
+                }
+            }
+            Some(settings_dialog::PageEvent::HidePlugins) => self.plugins_page = None,
             None => {}
         }
         if let Some(p) = &mut self.keymap_page
             && let Some(t) = self.settings_dialog.tree(tree)
         {
             p.sync(t);
+        }
+        if let (Some(p), Some(m)) = (&mut self.plugins_page, &self.plugin_manager)
+            && let Some(t) = self.settings_dialog.tree(tree)
+        {
+            let wake = self.waker.clone();
+            let asked = p.sync(t, &**m, move || {
+                if let Some(w) = &wake {
+                    w.wake();
+                }
+            });
+            // Restart OxIDE (D-381): saved as on quitting, then this
+            // project in a new instance.
+            if asked == Some(plugins_page::PageOutcome::Restart) {
+                self.restart_asked = true;
+            }
         }
         let Some(outcome) = outcome else { return };
         use settings_dialog::Outcome;
@@ -1966,6 +1997,7 @@ impl Workbench {
             return;
         }
         self.keymap_page = None;
+        self.plugins_page = None;
         self.settings_dialog.close(tree);
         if self.persist {
             self.save_state(tree);
@@ -10063,6 +10095,11 @@ pub fn set_label(tree: &mut WidgetTree, id: WidgetId, text: String) {
 
 impl Workbench {
     /// The workbench's own actions (no host context needed).
+    /// Who lists, installs and removes plugins (Settings ▸ Plugins, D-381).
+    pub fn set_plugin_manager(&mut self, m: Box<dyn plugins_page::PluginManager>) {
+        self.plugin_manager = Some(m);
+    }
+
     /// Inspections and actions contributed as code (plugins', D-380).
     pub fn set_extensions(&mut self, e: extensions::Extensions) {
         self.extensions = std::sync::Arc::new(e);
@@ -11026,6 +11063,15 @@ impl WindowDelegate for Workbench {
             tree.close_overlay(overlay);
             self.consent_dialog = None;
             self.analysis.consent_answered(spec, c == 1);
+        }
+        // Restart OxIDE (Settings ▸ Plugins, D-381): saved, then this
+        // project again in a new instance.
+        if std::mem::take(&mut self.restart_asked) {
+            self.will_exit(tree);
+            match oxide_ui::open_instance(&self.root_dir) {
+                Ok(()) => std::process::exit(0),
+                Err(e) => self.notice = Some(format!("Can't restart: {e}")),
+            }
         }
         // File ▸ Close Project (D-376): saved as on quitting, then the
         // welcome screen in place of this window.

@@ -41,6 +41,9 @@ use crate::settings::{Kind, Scope, SettingDef, Settings};
 
 /// The page that isn't generated from declarations.
 pub const KEYMAP_PAGE: &str = "Keymap";
+/// The installed plugins (ADR 0018, D-381): built by the workbench, as
+/// the Keymap page is.
+pub const PLUGINS_PAGE: &str = "Plugins";
 
 /// The window's size (OpenIDEA's), its smallest, and its sidebar's share.
 const SIZE: (f32, f32) = (980.0, 720.0);
@@ -99,15 +102,16 @@ pub enum Outcome {
 /// Every page's path, in OpenIDEA's order of the top groups (the Keymap
 /// among them), each group before what's under it.
 fn page_paths(defs: &[SettingDef]) -> Vec<String> {
-    const ORDER: [&str; 6] = [
+    const ORDER: [&str; 7] = [
         "Appearance & Behavior",
         "Keymap",
         "Editor",
+        "Plugins",
         "Version Control",
         "Languages & Frameworks",
         "Tools",
     ];
-    let mut paths: Vec<String> = vec![KEYMAP_PAGE.to_string()];
+    let mut paths: Vec<String> = vec![KEYMAP_PAGE.to_string(), PLUGINS_PAGE.to_string()];
     for d in defs {
         let parts: Vec<&str> = d.page.split('/').collect();
         for n in 1..=parts.len() {
@@ -163,6 +167,9 @@ fn page_text(defs: &[SettingDef], path: &str) -> String {
     let mut t = path.replace('/', " ").to_lowercase();
     if path == KEYMAP_PAGE {
         t.push_str(" shortcuts keys keystrokes");
+    }
+    if path == PLUGINS_PAGE {
+        t.push_str(" extensions install languages inspections actions");
     }
     for d in defs.iter().filter(|d| d.page == path) {
         for s in [d.title, d.help, d.section] {
@@ -1450,6 +1457,8 @@ struct Open {
     page: Option<Hosted<Page>>,
     group: Option<WidgetId>,
     pub keymap: Option<WidgetId>,
+    /// The Plugins page's parent while it shows.
+    pub plugins: Option<WidgetId>,
     reqs: Reqs,
     draft: Draft,
     /// The values as last applied (what Cancel and Reset go back to).
@@ -1478,6 +1487,9 @@ pub enum PageEvent {
     ShowKeymap(WidgetId),
     /// The Keymap page was left: it's gone.
     HideKeymap,
+    /// The Plugins page was selected, or left (D-381).
+    ShowPlugins(WidgetId),
+    HidePlugins,
 }
 
 #[derive(Default)]
@@ -1826,6 +1838,7 @@ impl SettingsDialog {
             page: None,
             group: None,
             keymap: None,
+            plugins: None,
             reqs,
             draft: Draft(Rc::new(RefCell::new(settings.clone()))),
             original: settings.clone(),
@@ -2127,6 +2140,9 @@ impl SettingsDialog {
             if o.keymap.take().is_some() {
                 event = Some(PageEvent::HideKeymap);
             }
+            if o.plugins.take().is_some() {
+                event = Some(PageEvent::HidePlugins);
+            }
             for c in tree.children(o.doc).to_vec() {
                 tree.remove(c);
             }
@@ -2143,7 +2159,18 @@ impl SettingsDialog {
                 .filter(|d| d.page == path)
                 .cloned()
                 .collect();
-            if path == KEYMAP_PAGE {
+            if path == PLUGINS_PAGE {
+                let parent = tree.add_child(
+                    o.doc,
+                    panel(Style {
+                        flex_direction: FlexDirection::Column,
+                        flex_grow: 1.0,
+                        ..Default::default()
+                    }),
+                );
+                o.plugins = Some(parent);
+                event = Some(PageEvent::ShowPlugins(parent));
+            } else if path == KEYMAP_PAGE {
                 let parent = tree.add_child(
                     o.doc,
                     panel(Style {
@@ -2284,6 +2311,7 @@ mod tests {
                 "> Appearance & Behavior",
                 "Keymap",
                 "> Editor",
+                "Plugins",
                 "> Version Control",
                 "> Languages & Frameworks"
             ]
@@ -2293,7 +2321,7 @@ mod tests {
             .into();
         let rows = tree_rows(&paths, &d, &open, &[]);
         assert_eq!(
-            &shape(&rows)[4..],
+            &shape(&rows)[5..],
             ["v Languages & Frameworks", "  v Lang", "    Tool"]
         );
         let t = terms("minimap");

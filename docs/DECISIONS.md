@@ -4607,6 +4607,33 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
     - the TODO squiggled, in the Problems view and in the status bar's count.
   - Tests compile without the real data folder's cache (`extensions_cached_in(.., None)`). A first version of the test wrote there; that file was removed.
 
+### D-381 · Plugin API milestone 4: Settings ▸ Plugins, Install from Disk, and the authoring guide
+- **Settings ▸ Plugins** (`plugins_page.rs`, a page the workbench builds, as the Keymap page; between Editor and Version Control):
+  - each plugin: a switch with its name, its version, Show in Finder, and Remove (installed plugins only, after a confirmation);
+  - its description, what it contributes ("Zig language, with zls", "1 inspection · 2 actions"), and any manifest error in red;
+  - Install from Disk… (a `.oxideplugin` sheet on the Settings window);
+  - after a change, "Changes apply when OxIDE restarts." and Restart OxIDE (saves, opens the project in a new instance, quits).
+  - The workbench names no plugin system: the app gives it a `PluginManager`; `oxide_plugins::manage::Manager` implements it.
+- **Install:** a `.oxideplugin` is a zip of a plugin's folder (`plugin.toml` at the top or in one top folder):
+  - unpacked into a staging folder beside the installed plugins;
+  - its manifest checked;
+  - then it replaces any installed plugin of its id;
+  - entries that would leave the folder (`../`) are refused (`enclosed_name`).
+  - The `zip` crate is used without default features: deflate only, through flate2's pure-Rust backend (`cargo tree` shows no C library).
+- **Remove** deletes the folder and forgets the plugin's consent answers. Switching a plugin off writes `plugins.json`.
+- **Guide:** [`plugins.md`](plugins.md) covers the folder, `plugin.toml` (languages, servers, inspections, actions), building a grammar, Neovim-style queries, the component interface with a Rust example, what code may do, and what's not in v1.
+- **Verified:**
+  - unit tests:
+    - the page with a fake manager: switching, Remove after confirming, Install, Restart, and the restart note appearing;
+    - installs, flat and in a top folder, replacing an older one;
+    - an escaping path refused; a zip without a manifest refused;
+    - summaries of the two example plugins;
+  - a snapshot of the page with Zig installed and Text Tools on the development path.
+- **Not verified:**
+  - clicking in the Settings window from a snapshot (scripted clicks reach the main window only);
+  - the file sheet;
+  - a `.oxideplugin` made with the `zip` command (the tests make theirs with the `zip` crate).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

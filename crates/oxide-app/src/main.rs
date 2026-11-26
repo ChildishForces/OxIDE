@@ -376,6 +376,8 @@ fn main() {
     wb.set_project_templates(std::mem::take(&mut languages.project_templates));
     // Plugins' inspections and actions (D-380).
     wb.set_extensions(oxide_plugins::extensions(&plugins()));
+    // Settings ▸ Plugins (D-381).
+    wb.set_plugin_manager(Box::new(oxide_plugins::manage::Manager::default()));
     wb.set_excluded(excluded.clone());
     wb.set_run_markers(run_markers);
     wb.set_debugging(std::mem::take(&mut languages.debug_adapters));

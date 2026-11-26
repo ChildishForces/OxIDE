@@ -356,6 +356,14 @@ A **computed choice** (`SettingDef::choice_with`, `Kind::Computed`, D-331) lists
 
 A changed server command or server settings restarts that server (`Analysis::reconfigure`). Profiles' background tasks hear `settings_changed`.
 
+**Plugins (ADR 0018, D-378 to D-381).** `oxide-plugins` finds plugins (the data folder's `plugins/`, `OXIDE_PLUGIN_PATH`):
+- their languages become `PluginLanguage`s, contributions like a built-in language's;
+- their inspections and actions become `extensions::Extensions`, run by `extensions::Runner` on worker threads; problems go to `Analysis::set_inspected`, edits are one undo step;
+- a plugin's language server waits for the user's consent (`consent.rs`, `LanguageServer::consent`);
+- Settings ▸ Plugins (`plugins_page.rs`) goes through the app's `PluginManager`.
+
+How to write one: [`plugins.md`](plugins.md).
+
 **Alert sounds (D-377).** `sounds.rs`: an event (an agent finishing its queue or needing input, a run or tests ending, the debugger stopping at a breakpoint) calls `sounds::event`. The workbench plays the sound Appearance & Behavior ▸ Sounds sets for it (`oxide_ui::play_sound`, from `oxide_ui::system_sounds`) from `will_draw` and `wake`. A sound chosen in the Settings draft plays as a preview.
 
 ## Mouse cursor in the editor

@@ -12,6 +12,7 @@
 //! `&'static str`): plugins load once at startup in v1.
 
 pub mod host;
+pub mod manage;
 pub mod manifest;
 
 use std::collections::HashSet;

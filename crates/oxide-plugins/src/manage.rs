@@ -1,0 +1,249 @@
+//! Settings ▸ Plugins' side (D-381): listing, switching, removing and
+//! installing plugins, for the workbench's `PluginManager`.
+//!
+//! A `.oxideplugin` file is a zip of a plugin's folder: `plugin.toml` at
+//! its top, or in its one top folder. Installing unpacks it into a fresh
+//! folder beside the installed ones, checks its manifest, then replaces
+//! any installed plugin of its id. Paths that would leave the folder are
+//! refused.
+
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use oxide_workbench::plugins_page::{PluginInfo, PluginManager};
+
+use crate::{Plugin, State, discover, plugins_dir, search_dirs};
+
+/// The data folder's plugins (and `OXIDE_PLUGIN_PATH`'s, listed but not
+/// removable).
+#[derive(Default)]
+pub struct Manager {
+    /// Where plugins are installed; `None`: the data folder's `plugins/`.
+    pub dir: Option<PathBuf>,
+}
+
+impl Manager {
+    fn installed_dir(&self) -> Option<PathBuf> {
+        self.dir.clone().or_else(plugins_dir)
+    }
+
+    fn dirs(&self) -> Vec<PathBuf> {
+        match &self.dir {
+            Some(d) => vec![d.clone()],
+            None => search_dirs(),
+        }
+    }
+
+    fn plugins(&self) -> Vec<Plugin> {
+        discover(&self.dirs(), &State::load())
+    }
+}
+
+/// What a plugin adds, in a line.
+pub fn summary(p: &Plugin) -> String {
+    let Ok(m) = &p.manifest else {
+        return String::new();
+    };
+    let mut parts: Vec<String> = Vec::new();
+    for l in &m.languages {
+        parts.push(match &l.server {
+            Some(s) => format!("{} language, with {}", l.name, s.command),
+            None => format!("{} language", l.name),
+        });
+    }
+    let n = |k: usize, one: &str, many: &str| {
+        if k == 1 {
+            format!("1 {one}")
+        } else {
+            format!("{k} {many}")
+        }
+    };
+    if !m.inspections.is_empty() {
+        parts.push(n(m.inspections.len(), "inspection", "inspections"));
+    }
+    if !m.actions.is_empty() {
+        parts.push(n(m.actions.len(), "action", "actions"));
+    }
+    parts.join(" · ")
+}
+
+impl PluginManager for Manager {
+    fn list(&self) -> Vec<PluginInfo> {
+        let installed = self.installed_dir();
+        self.plugins()
+            .into_iter()
+            .map(|p| {
+                let (name, version, description) = match &p.manifest {
+                    Ok(m) => (m.name.clone(), m.version.clone(), m.description.clone()),
+                    Err(_) => (p.id(), String::new(), String::new()),
+                };
+                PluginInfo {
+                    id: p.id(),
+                    name,
+                    version,
+                    description,
+                    contributes: summary(&p),
+                    error: p.manifest.as_ref().err().cloned(),
+                    enabled: p.enabled,
+                    removable: installed.as_ref().is_some_and(|d| p.dir.starts_with(d)),
+                    folder: p.dir.clone(),
+                }
+            })
+            .collect()
+    }
+
+    fn set_enabled(&self, id: &str, enabled: bool) -> Result<(), String> {
+        let mut s = State::load();
+        if enabled {
+            s.disabled.remove(id);
+        } else {
+            s.disabled.insert(id.to_string());
+        }
+        s.save().map_err(|e| e.to_string())
+    }
+
+    fn remove(&self, id: &str) -> Result<(), String> {
+        let installed = self.installed_dir().ok_or("no data folder")?;
+        let p = self
+            .plugins()
+            .into_iter()
+            .find(|p| p.id() == id && p.dir.starts_with(&installed))
+            .ok_or_else(|| format!("{id} isn't installed"))?;
+        std::fs::remove_dir_all(&p.dir).map_err(|e| e.to_string())?;
+        let _ = oxide_workbench::consent::forget(&format!("{id}@"));
+        Ok(())
+    }
+
+    fn install(&self, file: &Path) -> Result<String, String> {
+        let dir = self.installed_dir().ok_or("no data folder")?;
+        install_into(&dir, file)
+    }
+}
+
+/// Unpack `file` into `dir`/<its id>; returns its name.
+pub fn install_into(dir: &Path, file: &Path) -> Result<String, String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let staging = dir.join(format!(".installing-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&staging);
+    let r = unpack(file, &staging).and_then(|root| {
+        let text = std::fs::read_to_string(root.join("plugin.toml"))
+            .map_err(|_| "no plugin.toml in it".to_string())?;
+        let m = crate::Manifest::parse(&text).map_err(|e| format!("plugin.toml: {e}"))?;
+        let target = dir.join(&m.id);
+        if target.exists() {
+            std::fs::remove_dir_all(&target).map_err(|e| e.to_string())?;
+        }
+        std::fs::rename(&root, &target).map_err(|e| e.to_string())?;
+        Ok(m.name)
+    });
+    let _ = std::fs::remove_dir_all(&staging);
+    r
+}
+
+/// Unpack the zip `file` into `into`; returns the plugin's folder (the
+/// top, or its one top folder).
+fn unpack(file: &Path, into: &Path) -> Result<PathBuf, String> {
+    let f = std::fs::File::open(file).map_err(|e| e.to_string())?;
+    let mut zip = zip::ZipArchive::new(f).map_err(|e| format!("not a plugin file: {e}"))?;
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
+        let Some(rel) = entry.enclosed_name() else {
+            let name = entry.name().map(|n| n.into_owned()).unwrap_or_default();
+            return Err(format!("{name} would be outside the plugin"));
+        };
+        let out = into.join(rel);
+        if entry.is_dir() {
+            std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+            continue;
+        }
+        if let Some(p) = out.parent() {
+            std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+        }
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+        std::fs::write(&out, bytes).map_err(|e| e.to_string())?;
+    }
+    if into.join("plugin.toml").is_file() {
+        return Ok(into.to_path_buf());
+    }
+    let tops: Vec<PathBuf> = std::fs::read_dir(into)
+        .map_err(|e| e.to_string())?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.file_name().is_some_and(|n| n != "__MACOSX"))
+        .collect();
+    match tops.as_slice() {
+        [one] if one.join("plugin.toml").is_file() => Ok(one.clone()),
+        _ => Err("no plugin.toml in it".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn zip_of(path: &Path, files: &[(&str, &str)]) {
+        let f = std::fs::File::create(path).unwrap();
+        let mut z = zip::ZipWriter::new(f);
+        for (name, text) in files {
+            z.start_file(*name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            z.write_all(text.as_bytes()).unwrap();
+        }
+        z.finish().unwrap();
+    }
+
+    const MANIFEST: &str = "id = \"demo\"\nname = \"Demo\"\nversion = \"1.0.0\"\n";
+
+    /// A plugin file installs (in a top folder or not), replaces an older
+    /// install, and one that would write outside its folder is refused.
+    #[test]
+    fn plugin_files_install() {
+        let base = std::env::temp_dir().join(format!("oxide-install-{}", line!()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let dir = base.join("plugins");
+        let file = base.join("demo.oxideplugin");
+        zip_of(
+            &file,
+            &[("demo/plugin.toml", MANIFEST), ("demo/readme.txt", "hi")],
+        );
+        assert_eq!(install_into(&dir, &file).unwrap(), "Demo");
+        assert!(dir.join("demo/readme.txt").is_file());
+        // Again, flat this time: replaces it.
+        zip_of(&file, &[("plugin.toml", MANIFEST), ("new.txt", "x")]);
+        install_into(&dir, &file).unwrap();
+        assert!(dir.join("demo/new.txt").is_file());
+        assert!(!dir.join("demo/readme.txt").exists());
+        // Outside its folder.
+        zip_of(&file, &[("plugin.toml", MANIFEST), ("../escape.txt", "x")]);
+        assert!(install_into(&dir, &file).unwrap_err().contains("outside"));
+        assert!(!dir.join("escape.txt").exists() && !base.join("escape.txt").exists());
+        // Not a plugin.
+        zip_of(&file, &[("other.txt", "x")]);
+        assert!(
+            install_into(&dir, &file)
+                .unwrap_err()
+                .contains("plugin.toml")
+        );
+        // Listed, removable, and removed.
+        let m = Manager {
+            dir: Some(dir.clone()),
+        };
+        let list = m.list();
+        assert_eq!(list.len(), 1);
+        assert!(list[0].removable);
+        m.remove("demo").unwrap();
+        assert!(m.list().is_empty());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn summaries() {
+        let plugins = discover(&[PathBuf::from("../../plugins")], &State::default());
+        let by = |id: &str| summary(plugins.iter().find(|p| p.id() == id).unwrap());
+        assert_eq!(by("zig"), "Zig language, with zls");
+        assert_eq!(by("text-tools"), "1 inspection · 2 actions");
+    }
+}

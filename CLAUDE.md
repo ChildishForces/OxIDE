@@ -63,7 +63,7 @@ These rules apply to anyone (human or agent) working in this repo.
 |---|---|
 | `crates/` | Product crates. Platform: `oxide-render`, `oxide-ui` (incl. `kit`), `oxide-text`, `oxide-editor`, `oxide-lsp`, `oxide-acp` (coding agents' protocol, ADR 0014), `oxide-syntax`, `oxide-terminal`, `oxide-git`, `oxide-dap`, `oxide-index` (Find in Files' trigram index), `oxide-workbench`, `oxide-plugins` (the plugin loader, ADR 0018). Languages: `oxide-lang-rust`, `oxide-lang-markdown`, `oxide-lang-css` (CSS and SCSS), `oxide-lang-json`, `oxide-lang-toml`, `oxide-lang-yaml`, `oxide-lang-swift`, `oxide-lang-xml`, `oxide-lang-typescript` (JS, JSX, TS and TSX). Profiles: `oxide-profile-rust`, `oxide-profile-swift`, `oxide-profile-typescript` (JavaScript and TypeScript: the engine, Node, Bun or Deno). Agents: `oxide-agent-claude`, `oxide-agent-codex`, `oxide-agent-gemini`, `oxide-agent-opencode`. App: `oxide-app` (the `oxide` binary) |
 | `spikes/` | Experiments that measure and verify things. Each has a README |
-| `plugins/` | WASM plugins, built for `wasm32-wasip2` in their own workspaces (excluded from the main workspace) |
+| `plugins/` | Example plugins (ADR 0018): `lang-zig` (a language pack), `text-tools` (a component, built for `wasm32-wasip2` in its own workspace). How to write one: [`docs/plugins.md`](docs/plugins.md) |
 | `wit/` | The plugin interface (`oxide:plugin`) |
 | `fixtures/` | Sample projects to measure against (e.g. `axum-service`), each its own Cargo workspace, excluded from ours |
 | `tools/` | Helper scripts for measurements (e.g. `coretext-sample.js`, the native text reference) |
@@ -75,6 +75,7 @@ These rules apply to anyone (human or agent) working in this repo.
 - [`ui.md`](docs/ui.md): the host, IME and the tree;
 - [`core.md`](docs/core.md): salsa, threading and language servers;
 - [`workbench.md`](docs/workbench.md): the IDE frame, tool windows, editor tabs and the app.
+- [`plugins.md`](docs/plugins.md): writing a plugin (the manifest, grammars, queries, components).
 
 ## Architecture rules
 

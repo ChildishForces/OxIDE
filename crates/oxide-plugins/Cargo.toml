@@ -22,3 +22,6 @@ toml = "1"
 # network or environment, only what a component's std needs.
 wasmtime = { version = "48", default-features = false, features = ["component-model", "cranelift", "runtime", "parallel-compilation", "std"] }
 wasmtime-wasi = "48"
+# `.oxideplugin` files (zips) for Install from Disk (D-381): deflate only,
+# through flate2's pure-Rust backend.
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }

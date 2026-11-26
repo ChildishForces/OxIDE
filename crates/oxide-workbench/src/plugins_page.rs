@@ -1,0 +1,466 @@
+//! Settings ▸ Plugins (ADR 0018 §7, D-381): the installed plugins, each
+//! with what it contributes, any load error, a switch, and Remove; and
+//! Install from Disk… for a `.oxideplugin` file. Changes apply on restart
+//! (v1): the page says so and offers Restart OxIDE.
+//!
+//! The workbench doesn't know plugins: the app gives it a
+//! [`PluginManager`] (`oxide-plugins` implements it).
+
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use oxide_ui::kit::taffy::{
+    AlignItems, Dimension, FlexDirection, LengthPercentage, LengthPercentageAuto, Rect, Size, Style,
+};
+use oxide_ui::kit::widgets::{Button, Dialog, Label, Panel, Toggle};
+use oxide_ui::kit::{WidgetId, WidgetTree};
+use oxide_ui::theme;
+
+/// A plugin as the page shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PluginInfo {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    /// What it adds, in a line ("Zig language · zls · 2 actions").
+    pub contributes: String,
+    /// Why it can't load.
+    pub error: Option<String>,
+    pub enabled: bool,
+    /// Installed in the data folder (not a development path): it can be
+    /// removed.
+    pub removable: bool,
+    pub folder: PathBuf,
+}
+
+/// Lists, switches, removes and installs plugins.
+pub trait PluginManager {
+    fn list(&self) -> Vec<PluginInfo>;
+    fn set_enabled(&self, id: &str, enabled: bool) -> Result<(), String>;
+    /// Delete an installed plugin (and forget the answers about running its
+    /// programs).
+    fn remove(&self, id: &str) -> Result<(), String>;
+    /// Install a `.oxideplugin` file (replacing an installed plugin of its
+    /// id); returns its name.
+    fn install(&self, file: &Path) -> Result<String, String>;
+}
+
+/// What the page's controls asked for.
+#[derive(Clone, Debug, PartialEq)]
+enum Req {
+    Toggle(String, bool),
+    Remove(String, String),
+    Install,
+    Restart,
+    Reveal(PathBuf),
+}
+
+/// What the page asks of the workbench.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PageOutcome {
+    /// Restart OxIDE on the same project.
+    Restart,
+}
+
+/// Remove's question on screen: the plugin, the dialog, the answer.
+type Confirm = (String, WidgetId, Rc<std::cell::Cell<Option<usize>>>);
+
+pub struct PluginsPage {
+    parent: WidgetId,
+    reqs: Rc<RefCell<Vec<Req>>>,
+    /// Something changed since the page opened: restart to apply.
+    changed: bool,
+    status: Option<(String, bool)>,
+    /// Remove's confirmation: (plugin id, dialog, choice).
+    confirm: Option<Confirm>,
+    /// The file picker's answer.
+    chosen: Rc<RefCell<Option<Vec<PathBuf>>>>,
+}
+
+fn px(v: f32) -> LengthPercentage {
+    LengthPercentage::length(v)
+}
+
+fn column(gap: f32) -> Style {
+    Style {
+        flex_direction: FlexDirection::Column,
+        gap: Size {
+            width: px(0.0),
+            height: px(gap),
+        },
+        ..Default::default()
+    }
+}
+
+fn row(gap: f32) -> Style {
+    Style {
+        flex_direction: FlexDirection::Row,
+        align_items: AlignItems::CENTER,
+        gap: Size {
+            width: px(gap),
+            height: px(0.0),
+        },
+        ..Default::default()
+    }
+}
+
+impl PluginsPage {
+    pub fn build(tree: &mut WidgetTree, parent: WidgetId, manager: &dyn PluginManager) -> Self {
+        let mut page = Self {
+            parent,
+            reqs: Rc::default(),
+            changed: false,
+            status: None,
+            confirm: None,
+            chosen: Rc::default(),
+        };
+        page.rebuild(tree, manager);
+        page
+    }
+
+    fn rebuild(&mut self, tree: &mut WidgetTree, manager: &dyn PluginManager) {
+        for c in tree.children(self.parent).to_vec() {
+            tree.remove(c);
+        }
+        let body = tree.add_child(
+            self.parent,
+            Panel::new(Style {
+                padding: Rect {
+                    left: px(0.0),
+                    right: px(0.0),
+                    top: px(4.0),
+                    bottom: px(16.0),
+                },
+                ..column(14.0)
+            }),
+        );
+        // The bar: Install from Disk…, and the restart note.
+        let bar = tree.add_child(body, Panel::new(row(10.0)));
+        let r = self.reqs.clone();
+        tree.add_child(
+            bar,
+            Button::new("Install from Disk…").on_click(move |_| r.borrow_mut().push(Req::Install)),
+        );
+        if self.changed {
+            tree.add_child(
+                bar,
+                Label::new("Changes apply when OxIDE restarts.").color(theme::UI_TEXT_SECONDARY),
+            );
+            let r = self.reqs.clone();
+            tree.add_child(
+                bar,
+                Button::new("Restart OxIDE")
+                    .default_button()
+                    .on_click(move |_| r.borrow_mut().push(Req::Restart)),
+            );
+        }
+        if let Some((text, error)) = &self.status {
+            tree.add_child(
+                body,
+                Label::new(text.clone()).color(if *error {
+                    theme::ERROR_TEXT
+                } else {
+                    theme::UI_TEXT_SECONDARY
+                }),
+            );
+        }
+        let plugins = manager.list();
+        if plugins.is_empty() {
+            tree.add_child(
+                body,
+                Label::new(
+                    "No plugins installed. A plugin adds a language (highlighting, structure, a language server), inspections or actions.",
+                )
+                .color(theme::UI_TEXT_SECONDARY),
+            );
+        }
+        for p in plugins {
+            let card = tree.add_child(
+                body,
+                Panel::new(Style {
+                    padding: Rect {
+                        left: px(12.0),
+                        right: px(12.0),
+                        top: px(10.0),
+                        bottom: px(10.0),
+                    },
+                    margin: Rect {
+                        left: LengthPercentageAuto::length(0.0),
+                        right: LengthPercentageAuto::length(16.0),
+                        top: LengthPercentageAuto::length(0.0),
+                        bottom: LengthPercentageAuto::length(0.0),
+                    },
+                    ..column(4.0)
+                })
+                .background(theme::CARD)
+                .rounded(8.0),
+            );
+            let head = tree.add_child(card, Panel::new(row(8.0)));
+            let r = self.reqs.clone();
+            let id = p.id.clone();
+            tree.add_child(
+                head,
+                Toggle::new(p.name.clone(), p.enabled)
+                    .on_change(move |_, on| r.borrow_mut().push(Req::Toggle(id.clone(), on))),
+            );
+            tree.add_child(
+                head,
+                Label::new(p.version.clone())
+                    .size(12.0)
+                    .color(theme::UI_TEXT_SECONDARY),
+            );
+            tree.add_child(
+                head,
+                Panel::new(Style {
+                    flex_grow: 1.0,
+                    size: Size {
+                        width: Dimension::auto(),
+                        height: Dimension::length(1.0),
+                    },
+                    ..Default::default()
+                }),
+            );
+            let r = self.reqs.clone();
+            let folder = p.folder.clone();
+            tree.add_child(
+                head,
+                Button::new(if cfg!(target_os = "macos") {
+                    "Show in Finder"
+                } else {
+                    "Show Folder"
+                })
+                .on_click(move |_| r.borrow_mut().push(Req::Reveal(folder.clone()))),
+            );
+            if p.removable {
+                let r = self.reqs.clone();
+                let (id, name) = (p.id.clone(), p.name.clone());
+                tree.add_child(
+                    head,
+                    Button::new("Remove").on_click(move |_| {
+                        r.borrow_mut().push(Req::Remove(id.clone(), name.clone()))
+                    }),
+                );
+            }
+            if !p.description.is_empty() {
+                tree.add_child(card, Label::new(p.description.clone()));
+            }
+            if !p.contributes.is_empty() {
+                tree.add_child(
+                    card,
+                    Label::new(p.contributes.clone())
+                        .size(12.0)
+                        .color(theme::UI_TEXT_SECONDARY),
+                );
+            }
+            if let Some(e) = &p.error {
+                tree.add_child(
+                    card,
+                    Label::new(format!("Can't load: {e}"))
+                        .size(12.0)
+                        .color(theme::ERROR_TEXT),
+                );
+            }
+        }
+    }
+
+    /// Each frame while it shows: handle what was asked (`tree` is the
+    /// Settings window's: the file picker is a sheet on it).
+    pub fn sync(
+        &mut self,
+        tree: &mut WidgetTree,
+        manager: &dyn PluginManager,
+        wake: impl Fn() + 'static,
+    ) -> Option<PageOutcome> {
+        let mut rebuild = false;
+        let mut out = None;
+        let mut wake = Some(wake);
+        if let Some((id, overlay, choice)) = &self.confirm
+            && let Some(c) = choice.take()
+        {
+            let (id, overlay) = (id.clone(), *overlay);
+            tree.close_overlay(overlay);
+            self.confirm = None;
+            if c == 1 {
+                self.status = Some(match manager.remove(&id) {
+                    Ok(()) => {
+                        self.changed = true;
+                        ("Removed.".into(), false)
+                    }
+                    Err(e) => (format!("Couldn't remove it: {e}"), true),
+                });
+                rebuild = true;
+            }
+        }
+        if let Some(files) = self.chosen.borrow_mut().take() {
+            for f in files {
+                self.status = Some(match manager.install(&f) {
+                    Ok(name) => {
+                        self.changed = true;
+                        (format!("Installed {name}."), false)
+                    }
+                    Err(e) => (format!("Couldn't install {}: {e}", f.display()), true),
+                });
+            }
+            rebuild = true;
+        }
+        let reqs: Vec<Req> = self.reqs.borrow_mut().drain(..).collect();
+        for r in reqs {
+            match r {
+                Req::Toggle(id, on) => {
+                    if let Err(e) = manager.set_enabled(&id, on) {
+                        self.status = Some((e, true));
+                    }
+                    self.changed = true;
+                    rebuild = true;
+                }
+                Req::Remove(id, name) => {
+                    let (overlay, choice) = Dialog::show(
+                        tree,
+                        &format!("Remove {name}?"),
+                        &["Its folder is deleted, and OxIDE forgets what you allowed it to run."],
+                        &["Cancel", "Remove"],
+                        0,
+                        0,
+                    );
+                    self.confirm = Some((id, overlay, choice));
+                }
+                Req::Install => {
+                    if let Some(w) = tree.native_window()
+                        && let Some(wake) = wake.take()
+                    {
+                        let chosen = self.chosen.clone();
+                        oxide_ui::choose_files(w, "Install", &["oxideplugin"], move |files| {
+                            *chosen.borrow_mut() = Some(files);
+                            wake();
+                        });
+                    }
+                }
+                Req::Restart => out = Some(PageOutcome::Restart),
+                Req::Reveal(folder) => {
+                    oxide_ui::reveal_in_file_manager(&folder);
+                }
+            }
+        }
+        if rebuild {
+            self.rebuild(tree, manager);
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    #[derive(Default)]
+    struct Fake {
+        plugins: RefCell<Vec<PluginInfo>>,
+        calls: RefCell<Vec<String>>,
+    }
+
+    impl PluginManager for Fake {
+        fn list(&self) -> Vec<PluginInfo> {
+            self.plugins.borrow().clone()
+        }
+        fn set_enabled(&self, id: &str, enabled: bool) -> Result<(), String> {
+            self.calls
+                .borrow_mut()
+                .push(format!("enable {id} {enabled}"));
+            for p in self.plugins.borrow_mut().iter_mut().filter(|p| p.id == id) {
+                p.enabled = enabled;
+            }
+            Ok(())
+        }
+        fn remove(&self, id: &str) -> Result<(), String> {
+            self.calls.borrow_mut().push(format!("remove {id}"));
+            self.plugins.borrow_mut().retain(|p| p.id != id);
+            Ok(())
+        }
+        fn install(&self, file: &Path) -> Result<String, String> {
+            self.calls
+                .borrow_mut()
+                .push(format!("install {}", file.display()));
+            Ok("New".into())
+        }
+    }
+
+    fn labels(tree: &mut WidgetTree, id: WidgetId, out: &mut Vec<String>) {
+        if let Some(l) = tree.get_mut_quiet::<Label>(id) {
+            out.push(l.text().to_string());
+        }
+        if let Some(b) = tree.get_mut_quiet::<Button>(id) {
+            out.push(format!("[{}]", b.title()));
+        }
+        for c in tree.children(id).to_vec() {
+            labels(tree, c, out);
+        }
+    }
+
+    /// Switching a plugin off, removing one (after asking) and installing
+    /// one each reach the manager; the page then offers a restart.
+    #[test]
+    fn the_page_manages_plugins() {
+        let fake = Fake::default();
+        fake.plugins.borrow_mut().push(PluginInfo {
+            id: "zig".into(),
+            name: "Zig".into(),
+            version: "0.1.0".into(),
+            description: "Zig support".into(),
+            contributes: "Zig language, with zls".into(),
+            error: None,
+            enabled: true,
+            removable: true,
+            folder: "/p/zig".into(),
+        });
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Panel::new(Style::default()));
+        tree.set_root(root);
+        let mut page = PluginsPage::build(&mut tree, root, &fake);
+        let mut text = Vec::new();
+        labels(&mut tree, root, &mut text);
+        assert!(
+            text.contains(&"Zig language, with zls".to_string()),
+            "{text:?}"
+        );
+        assert!(text.contains(&"[Remove]".to_string()));
+        assert!(!text.iter().any(|t| t.contains("Restart")));
+
+        page.reqs
+            .borrow_mut()
+            .push(Req::Toggle("zig".into(), false));
+        assert_eq!(page.sync(&mut tree, &fake, || {}), None);
+        assert_eq!(fake.calls.borrow().as_slice(), ["enable zig false"]);
+        let mut text = Vec::new();
+        labels(&mut tree, root, &mut text);
+        assert!(text.contains(&"[Restart OxIDE]".to_string()), "{text:?}");
+
+        page.reqs
+            .borrow_mut()
+            .push(Req::Remove("zig".into(), "Zig".into()));
+        page.sync(&mut tree, &fake, || {});
+        let (_, _, choice) = page.confirm.clone().expect("it asks first");
+        choice.set(Some(1));
+        page.sync(&mut tree, &fake, || {});
+        assert_eq!(fake.calls.borrow().last().unwrap(), "remove zig");
+        assert!(fake.plugins.borrow().is_empty());
+
+        *page.chosen.borrow_mut() = Some(vec!["/d/new.oxideplugin".into()]);
+        page.sync(&mut tree, &fake, || {});
+        assert_eq!(
+            fake.calls.borrow().last().unwrap(),
+            "install /d/new.oxideplugin"
+        );
+        let mut text = Vec::new();
+        labels(&mut tree, root, &mut text);
+        assert!(text.contains(&"Installed New.".to_string()), "{text:?}");
+
+        page.reqs.borrow_mut().push(Req::Restart);
+        assert_eq!(
+            page.sync(&mut tree, &fake, || {}),
+            Some(PageOutcome::Restart)
+        );
+    }
+}
