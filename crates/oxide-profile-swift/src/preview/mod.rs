@@ -507,10 +507,55 @@ fn run(cmd: &mut Command, cancel: &AtomicBool, what: &str) -> Result<std::proces
     Err(short_error(first))
 }
 
+/// A `swift`/`swiftc` named by its path in a toolchain (D-361) isn't
+/// xcrun's shim: nothing tells it the SDK, where Apple platforms keep the
+/// standard library ("unable to load standard library for target"). Given
+/// none (`SDKROOT` or `-sdk`), it gets the macOS SDK of the Xcode it comes
+/// from, else xcrun's (D-363).
+fn with_mac_sdk(cmd: &mut Command) {
+    let exe = Path::new(cmd.get_program());
+    let tool = exe
+        .file_name()
+        .is_some_and(|n| n == "swift" || n == "swiftc");
+    let named = cmd.get_envs().any(|(k, _)| k == "SDKROOT")
+        || cmd.get_args().any(|a| a == "-sdk" || a == "--sdk");
+    if !tool || named || std::env::var_os("SDKROOT").is_some() {
+        return;
+    }
+    if let Some(sdk) = mac_sdk_for(exe) {
+        cmd.env("SDKROOT", sdk);
+    }
+}
+
+/// The macOS SDK matching the compiler at `exe`: its Xcode's
+/// (`….app/Contents/Developer/Toolchains/…`), else xcrun's.
+fn mac_sdk_for(exe: &Path) -> Option<PathBuf> {
+    let own = exe
+        .ancestors()
+        .find(|a| a.file_name().is_some_and(|n| n == "Developer"))
+        .map(|d| d.join("Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk"))
+        .filter(|p| p.is_dir());
+    if own.is_some() {
+        return own;
+    }
+    static XCRUN: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    XCRUN
+        .get_or_init(|| {
+            let out = Command::new("xcrun")
+                .args(["--sdk", "macosx", "--show-sdk-path"])
+                .output()
+                .ok()?;
+            let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            (out.status.success() && !p.is_empty()).then(|| PathBuf::from(p))
+        })
+        .clone()
+}
+
 /// `cmd`, cancellable, its output read line by line as it comes: each
 /// line's step (`step_of`) goes to the thread's progress sink.
 fn run_streaming(cmd: &mut Command, cancel: &AtomicBool) -> std::io::Result<std::process::Output> {
     use std::sync::mpsc;
+    with_mac_sdk(cmd);
     let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

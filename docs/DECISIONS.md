@@ -4212,6 +4212,12 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **The copy button:** always 4 px in from the top right (a short block used to centre it). Under it, instead of a 24 px strip fading down the block's whole right side, a round fade: a circle of the block's colour, blurred (`Quad::blur`, solid to the button's edge, gone 20 px out). Two non-overlapping clips keep it off the block's rounded corner, where it would square the corner off. A sideways scroll repaints the area round it (and a folded block's bottom fade) after its blit.
 - **Verified:** a test (folds at 12 with the bar, the button 4 px from the corner, unfolds to 30 lines on a click and folds back); snapshots of the Markdown preview of a temp file, showing the bar, the fade, and the button over long lines with the text fading round it only; workspace tests, clippy, and the three `--verify-partial` runs clean. Not seen by me: how it looks in a live chat.
 
+### D-363 · Preview builds name the macOS SDK
+- **What (Chris):** after D-361, a macOS preview failed with "unable to load standard library for this target".
+- **Why:** D-361 gave preview builds Xcode's compiler by its full path (`…/XcodeDefault.xctoolchain/usr/bin/swiftc`). Unlike xcrun's shim (`/usr/bin/swiftc`), that binary isn't told an SDK, and on Apple platforms the standard library is in the SDK. Reproduced: `swiftc` by that path without `SDKROOT` fails on the host source with exactly this error, and with it compiles. My own check for D-361 showed this error and I misread it as passing.
+- **Fix:** every preview build goes through `run_streaming`, which now gives a `swift`/`swiftc` that names no SDK (no `SDKROOT`, no `-sdk`) the macOS SDK of the Xcode the compiler comes from (`….app/Contents/Developer/Platforms/MacOSX.platform/…/MacOSX.sdk`), else xcrun's. Simulator builds already set theirs; `xcodebuild`, `xcrun` and `codesign` are left alone.
+- **Verified:** the compile with and without `SDKROOT`, as above. A snapshot of a temp copy of `fixtures/swift-package` from a cold start (the gutter ▶ clicked): host compiled 3.7 s, `swift build` 5.0 s, preview library 2.5 s, built in 11.9 s, first frame 440 ms later, the card showing. Workspace tests and clippy are clean. Not verified: an Xcode project's macOS preview, or Chris's project.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
