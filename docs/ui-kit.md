@@ -273,3 +273,7 @@ Colours come from the current theme, a TOML file (`oxide-ui/themes/dark.toml` an
 - **The SwiftUI-style declarative layer.**
 - **Context menus.**
 - **Declarative:** keyed `ForEach`, list/scroll/split wrappers, environment values, animated state changes.
+
+## The kitchen sink (D-369)
+
+`crates/oxide-ui/examples/kitchen_sink.rs` (`cargo run --release -p oxide-ui --example kitchen-sink`) is a storybook of the kit: a sidebar of stories (Label, Button, Link, Icon bar, Toggle, Segmented control, Pop-up button, Text field, Search field, Tabs, List, Tree, Scroll view, Split view, Panel, Markdown, Popups and menus, Progress, Fade in), each showing a widget in its states, with a Dark/Light switch that changes the theme live and a log of what the widgets report (clicks, toggles, selections, tab reorders). `--story NAME` opens on one, `--light` starts in the Light theme, `--snapshot out.png` renders one frame. A story is a `Story { name, about, build }`; widgets that need the tree (a dialog, a context menu, reordering tabs) ask through `Request`s handled in `will_draw`. Not yet in it: `InlineEdit`, `SurfaceView`, `ExpansionView`, the search popups and Find Action, and the declarative `kit::view` layer.

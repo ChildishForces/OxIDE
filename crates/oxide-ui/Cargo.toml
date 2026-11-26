@@ -38,3 +38,8 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std"
 # The file picker's completion handler (D-285).
 block2 = "0.6"
 raw-window-handle = "0.6"
+
+# The UI kitchen sink (D-369): `cargo run -p oxide-ui --example kitchen-sink`.
+[[example]]
+name = "kitchen-sink"
+path = "examples/kitchen_sink.rs"

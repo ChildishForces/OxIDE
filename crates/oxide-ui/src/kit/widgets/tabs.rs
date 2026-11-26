@@ -315,24 +315,47 @@ impl TabBar {
     /// this bar's tabs, the one dragged from here left out.
     pub fn slot_at(&self, x: f32) -> usize {
         let x = x - self.bounds.x + self.scroll;
-        // A tab gives way once the pointer is a quarter of the way into
-        // it, from the side it comes from (D-358): those after the slot
-        // shown at their quarter, those before at their three quarters.
         let current = self.drop_slot.map(|(s, _)| s);
-        self.layout
+        let n = self.slot_for(x, current);
+        // Moved only to a slot that holds where the pointer is: measured
+        // with the tabs where that slot puts them, it must give itself
+        // again, else the slot would swap back and forth each frame
+        // (D-369).
+        match current {
+            Some(c) if n != c && self.slot_for(x, Some(n)) != n => c,
+            _ => n,
+        }
+    }
+
+    /// The slot for bar x `x` (from the bar's left, scrolled) with the
+    /// slot shown at `current`: the tabs counted that the pointer is past,
+    /// each where it's drawn then (the dragged tab takes no room, the slot
+    /// does). A tab gives way once the pointer is a quarter of the way
+    /// into it, from the side it comes from (D-358): one after the slot at
+    /// its quarter, one before at its three quarters; with no slot, at
+    /// its middle.
+    fn slot_for(&self, x: f32, current: Option<usize>) -> usize {
+        let gap = self.drop_slot.map_or(0.0, |(_, w)| w + SPACING);
+        let mut left = LEFT;
+        let mut count = 0;
+        for (k, (_, &(_, w))) in self
+            .layout
             .iter()
             .enumerate()
             .filter(|(i, _)| Some(*i) != self.dragging)
             .enumerate()
-            .filter(|(k, (_, (tx, w)))| {
-                let at = match current {
-                    Some(c) if *k < c => 0.75,
-                    Some(_) => 0.25,
-                    None => 0.5,
-                };
-                tx + w * at < x
-            })
-            .count()
+        {
+            let (shown, at) = match current {
+                Some(c) if k < c => (left, 0.75),
+                Some(_) => (left + gap, 0.25),
+                None => (left, 0.5),
+            };
+            if shown + w * at < x {
+                count += 1;
+            }
+            left += w + SPACING;
+        }
+        count
     }
 
     /// Whether window point `pos` is over the bar (or near enough above
@@ -1231,18 +1254,56 @@ mod tests {
     #[test]
     fn tabs_give_way_a_quarter_in() {
         let mut bar = TabBar::new();
-        bar.layout = vec![(0.0, 100.0), (104.0, 100.0), (208.0, 100.0)];
+        bar.layout = vec![(6.0, 100.0), (110.0, 100.0), (214.0, 100.0)];
         bar.bounds = Rect::new(0.0, 0.0, 400.0, 38.0);
         bar.dragging = Some(0);
-        // Over its own place: slot 0. Moving right, the next tab (104..204)
-        // gives way past 129, not its middle (154).
+        // Over its own place: slot 0 (6..106), the next tab drawn after it
+        // (110..210) gives way a quarter in (135), not at its middle.
         bar.drop_slot = Some((0, 100.0));
-        assert_eq!(bar.slot_at(120.0), 0);
-        assert_eq!(bar.slot_at(130.0), 1);
-        // Back left from slot 1: that tab returns past its three quarters.
+        assert_eq!(bar.slot_at(130.0), 0);
+        assert_eq!(bar.slot_at(140.0), 1);
+        // Back left from slot 1, that tab now at 6..106: it returns past
+        // its three quarters (81).
         bar.drop_slot = Some((1, 100.0));
-        assert_eq!(bar.slot_at(180.0), 1);
-        assert_eq!(bar.slot_at(178.0), 0);
+        assert_eq!(bar.slot_at(85.0), 1);
+        assert_eq!(bar.slot_at(78.0), 0);
+    }
+
+    /// The slot never swaps back and forth with the pointer still (D-369):
+    /// tabs are measured where they're drawn (the dragged one taking no
+    /// room, the slot taking its width), and a move holds only if the new
+    /// slot gives itself again. Dragging a middle tab right and back, the
+    /// slot only follows the pointer's way, and stays put at each point.
+    #[test]
+    fn the_slot_holds_still_under_a_still_pointer() {
+        let mut bar = TabBar::new();
+        // Four tabs, the second dragged; widths unlike, as in a real bar.
+        bar.layout = vec![(6.0, 80.0), (90.0, 120.0), (214.0, 70.0), (288.0, 140.0)];
+        bar.bounds = Rect::new(0.0, 0.0, 600.0, 38.0);
+        bar.dragging = Some(1);
+        bar.drop_slot = Some((0, 120.0));
+        let mut last = 0;
+        let sweep: Vec<f32> = (0..=110)
+            .map(|i| i as f32 * 4.0)
+            .chain((0..=110).rev().map(|i| i as f32 * 4.0))
+            .collect();
+        let mut rightward = true;
+        for (n, &x) in sweep.iter().enumerate() {
+            if n > 110 {
+                rightward = false;
+            }
+            let slot = bar.slot_at(x);
+            if rightward {
+                assert!(slot >= last, "right at {x}: {last} then {slot}");
+            } else {
+                assert!(slot <= last, "left at {x}: {last} then {slot}");
+            }
+            bar.drop_slot = Some((slot, 120.0));
+            // Asked again at the same point: the same.
+            assert_eq!(bar.slot_at(x), slot, "still at {x}");
+            last = slot;
+        }
+        assert_eq!(last, 0, "back to the start");
     }
 
     #[test]
