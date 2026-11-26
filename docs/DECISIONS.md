@@ -4383,6 +4383,10 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Conclusion:** the performance cost of language plugins is real but small, and confined to opening files. It isn't a reason against plugins. The harder questions are D-043's sandbox (languages need read-only project files and starting programs), UI contributions (the component API, D-061), and the API surface. For an ADR (Chris decides): built-in languages could compile natively against the same API that third-party WASM plugins use.
 - **Not measured:** memory, and on-disk caching of compiled grammars. The CLI downloaded a WASI SDK and wasm-opt into `~/.cache/tree-sitter` to build the grammars.
 
+### D-374 · The plugin findings kept as a document
+- **What (Chris):** "Place these findings in a document, that we can revisit." Chris chose the repository (user).
+- [`plugins-and-languages.md`](plugins-and-languages.md) collects D-043's plugin-call measurements and D-373's grammar spike. It sets out what a language contributes and what each part would cost as a plugin, the harder questions (sandbox and capabilities, native integrations, UI, API surface), options A–D with a suggested path for C (one API, built-ins compiled natively, third parties as WASM), open questions, and how to reproduce the numbers. It's background for the ADR still to be written; the decision itself is Chris's.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
