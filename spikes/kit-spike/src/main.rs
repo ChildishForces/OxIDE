@@ -1066,6 +1066,106 @@ fn verify_partial(tree: &mut WidgetTree, ids: &Ids) -> bool {
         drop(surface);
     }
 
+    // The editable table (D-386): scrolling moves its cells under a fixed
+    // header and row numbers, by the smallest steps and bigger ones;
+    // selection, typing and sorting repaint their cells.
+    {
+        use oxide_ui::kit::widgets::{MemoryTable, TableView};
+        use oxide_ui::kit::{Event, actions};
+        use std::cell::Cell;
+        use std::rc::Rc;
+        use winit::event::MouseButton;
+        let table: Rc<Cell<Option<WidgetId>>> = Rc::default();
+        let pressed = |a: oxide_ui::kit::Action, _times: usize| {
+            let tb = table.clone();
+            Box::new(move |t: &mut WidgetTree| {
+                t.set_focus(tb.get());
+                t.perform_action(&a);
+            }) as Box<dyn Fn(&mut WidgetTree)>
+        };
+        let tb = table.clone();
+        steps.push((
+            "table: added",
+            Box::new(move |t: &mut WidgetTree| {
+                let rows = (0..300)
+                    .map(|r| (0..9).map(|c| format!("r{r} c{c} value")).collect())
+                    .collect();
+                let headers = (0..9).map(|c| format!("column {c}")).collect();
+                let doc = t.children(detail_scroll)[0];
+                let holder = t.add_child(
+                    doc,
+                    Panel::new(Style {
+                        size: oxide_ui::kit::taffy::Size {
+                            width: oxide_ui::kit::taffy::Dimension::length(420.0),
+                            height: oxide_ui::kit::taffy::Dimension::length(220.0),
+                        },
+                        ..Default::default()
+                    }),
+                );
+                t.detach(holder);
+                t.insert_at(doc, 0, holder);
+                let id = t.add_child(
+                    holder,
+                    TableView::new(MemoryTable::new(headers, rows).shared()),
+                );
+                tb.set(Some(id));
+            }),
+        ));
+        let scroll = |dx: f32, dy: f32| {
+            let tb = table.clone();
+            Box::new(move |t: &mut WidgetTree| {
+                let f = t.frame(tb.get().unwrap());
+                // As a mouse wheel's: steps this quick would be one
+                // trackpad gesture, held to one axis (D-364).
+                t.scroll((f.x + 200.0, f.y + 120.0), dx, dy, false);
+            }) as Box<dyn Fn(&mut WidgetTree)>
+        };
+        steps.push(("table: down 1 px", scroll(0.0, 1.0)));
+        steps.push(("table: right 1 px", scroll(1.0, 0.0)));
+        steps.push(("table: down 37 px", scroll(0.0, 37.0)));
+        steps.push(("table: right 53 px", scroll(53.0, 0.0)));
+        steps.push(("table: diagonal 17 px", scroll(17.0, 23.0)));
+        steps.push(("table: back up 9 px", scroll(0.0, -9.0)));
+        let click = |dx: f32, dy: f32, shift: bool| {
+            let tb = table.clone();
+            Box::new(move |t: &mut WidgetTree| {
+                let id = tb.get().unwrap();
+                let f = t.frame(id);
+                t.set_focus(Some(id));
+                let p = (f.x + 120.0 + dx, f.y + 60.0 + dy);
+                if shift {
+                    t.perform_action(&actions::MOVE_DOWN_SEL);
+                } else {
+                    t.mouse_down(p, MouseButton::Left, 1);
+                    t.mouse_up(p, MouseButton::Left);
+                }
+            }) as Box<dyn Fn(&mut WidgetTree)>
+        };
+        steps.push(("table: a cell selected", click(0.0, 0.0, false)));
+        steps.push(("table: down one row", pressed(actions::MOVE_DOWN, 1)));
+        steps.push(("table: selection extended", click(0.0, 0.0, true)));
+        steps.push(("table: right one cell", pressed(actions::MOVE_RIGHT, 1)));
+        let tb = table.clone();
+        steps.push((
+            "table: typed into a cell",
+            Box::new(move |t: &mut WidgetTree| {
+                t.set_focus(tb.get());
+                t.key_event(&Event::Ime(winit::event::Ime::Commit("x".into())));
+            }),
+        ));
+        steps.push(("table: committed", pressed(actions::INSERT_NEWLINE, 1)));
+        let tb = table.clone();
+        steps.push((
+            "table: sorted by a header",
+            Box::new(move |t: &mut WidgetTree| {
+                let f = t.frame(tb.get().unwrap());
+                let p = (f.x + 120.0, f.y + 10.0);
+                t.mouse_down(p, MouseButton::Left, 1);
+                t.mouse_up(p, MouseButton::Left);
+            }),
+        ));
+    }
+
     let to_px = |r: oxide_render::Rect, round: bool| {
         let f = |v: f32, up: bool| {
             if round {

@@ -21,6 +21,7 @@ pub mod segmented;
 pub mod shimmer;
 mod split;
 mod surface;
+mod table;
 mod tabs;
 mod text_field;
 mod toggle;
@@ -53,6 +54,7 @@ pub use split::{
     set_split_gap, split, split_contents, split_view,
 };
 pub use surface::{MARGIN as SURFACE_MARGIN, OnInput, SurfaceInput, SurfaceView};
+pub use table::{CellRef, MemoryTable, SharedModel, TableModel, TableSpot, TableView};
 pub use tabs::{
     CloseAllCallback, TAB_BAR_HEIGHT, TabBar, TabCallback, TabDrag, TabDragCallback, TabItem,
     TabMenuCallback, TabReorderCallback,

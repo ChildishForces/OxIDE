@@ -26,6 +26,7 @@ use oxide_ui::kit::widgets::{
     MenuEntry, MenuRow, Panel, PopUpButton, PopupItem, PopupList, SearchField, SegmentedControl,
     Shimmer, Spinner, TabBar, TabItem, TextField, Toggle, Tooltip, scroll_view, split_view,
 };
+use oxide_ui::kit::widgets::{MemoryTable, TableSpot, TableView};
 use oxide_ui::kit::{KitWindow, WidgetId, WidgetTree, WindowDelegate};
 use oxide_ui::tree::{FileTree, FolderKind, Node, ScanRules, TreeView};
 use oxide_ui::{Cx, HostOptions, icons, theme};
@@ -95,6 +96,11 @@ const STORIES: &[Story] = &[
         build: lists,
     },
     Story {
+        name: "Table",
+        about: "Editable and windowed, 10,000 rows: select, type to edit, ⌘C/⌘V as TSV, sort, filter, resize.",
+        build: tables,
+    },
+    Story {
         name: "Tree",
         about: "A file tree with icons and right-aligned details (lines added and removed); long names scroll out from under them.",
         build: trees,
@@ -150,6 +156,9 @@ enum Request {
     Replay(WidgetId),
     /// Switch the theme (0: Dark, 1: Light).
     Theme(usize),
+    /// A table's rows filtered; its right-click menu (D-386).
+    TableFilter(WidgetId, String),
+    TableMenu(WidgetId, (f32, f32), TableSpot),
 }
 
 type Requests = Rc<RefCell<Vec<Request>>>;
@@ -584,6 +593,86 @@ fn trees(tree: &mut WidgetTree, doc: WidgetId, r: &Requests) {
     }
 }
 
+/// 10,000 rows of made-up people (D-386).
+fn people() -> MemoryTable {
+    const FIRST: [&str; 10] = [
+        "Ada", "Grace", "Alan", "Linus", "Barbara", "Edsger", "Margaret", "Dennis", "Frances",
+        "Ken",
+    ];
+    const CITY: [&str; 8] = [
+        "London", "New York", "Helsinki", "Zürich", "Tokyo", "Lagos", "Lima", "Oslo",
+    ];
+    let rows = (0..10_000)
+        .map(|i: usize| {
+            vec![
+                (i + 1).to_string(),
+                format!("{} {}", FIRST[i % 10], (b'A' + (i / 10 % 26) as u8) as char),
+                (18 + (i * 7) % 60).to_string(),
+                CITY[(i * 3) % 8].to_string(),
+                format!("{}@example.com", FIRST[i % 10].to_lowercase()),
+            ]
+        })
+        .collect();
+    MemoryTable::new(
+        ["id", "name", "age", "city", "email"]
+            .map(String::from)
+            .to_vec(),
+        rows,
+    )
+}
+
+fn tables(tree: &mut WidgetTree, doc: WidgetId, r: &Requests) {
+    let b = section(
+        tree,
+        doc,
+        "Filter, then edit; right-click for rows and columns",
+    );
+    let holder = tree.add_child(
+        b,
+        Panel::new(Style {
+            flex_direction: FlexDirection::Column,
+            gap: Size {
+                width: px(0.0),
+                height: px(8.0),
+            },
+            size: Size {
+                width: Dimension::length(640.0),
+                height: Dimension::length(420.0),
+            },
+            ..Default::default()
+        }),
+    );
+    let table = TableView::new(people().shared()).labeled("People");
+    let (r1, r2) = (r.clone(), r.clone());
+    let filter_box = tree.add_child(holder, Panel::new(sized(260.0, 28.0)));
+    let frame = tree.add_child(
+        holder,
+        Panel::new(Style {
+            flex_grow: 1.0,
+            min_size: Size {
+                width: LengthPercentageAuto::length(0.0),
+                height: LengthPercentageAuto::length(0.0),
+            },
+            ..Default::default()
+        })
+        .border(1.0, theme::BORDER)
+        .clipping(),
+    );
+    let id = tree.add_child(frame, table);
+    if let Some(t) = tree.get_mut_quiet::<TableView>(id) {
+        t.set_on_menu(move |_, at, spot| {
+            r2.borrow_mut().push(Request::TableMenu(id, at, spot));
+        });
+    }
+    tree.add_child(
+        filter_box,
+        SearchField::new("Filter rows").on_change(move |_, text| {
+            r1.borrow_mut()
+                .push(Request::TableFilter(id, text.to_string()));
+        }),
+    );
+}
+
 fn scrolls(tree: &mut WidgetTree, doc: WidgetId, _: &Requests) {
     let b = section(tree, doc, "50 rows in a 200 px view");
     let holder = tree.add_child(
@@ -879,6 +968,8 @@ struct Sink {
     lines: Vec<String>,
     requests: Requests,
     menu_chosen: Rc<Cell<Option<usize>>>,
+    /// A table's open menu: the table and the choice.
+    table_menu: Option<(WidgetId, Rc<Cell<Option<usize>>>)>,
 }
 
 impl Sink {
@@ -917,6 +1008,21 @@ impl WindowDelegate for Sink {
         {
             self.show(tree, i);
         }
+        if let Some((id, chosen)) = &self.table_menu
+            && let Some(i) = chosen.take()
+        {
+            let id = *id;
+            self.table_menu = None;
+            if let Some(t) = tree.get_mut::<TableView>(id) {
+                match i {
+                    0 | 1 => t.insert_row(i == 1),
+                    2 => t.delete_rows(),
+                    3 | 4 => t.insert_column(i == 4, "new"),
+                    _ => t.delete_column(),
+                }
+            }
+            self.note(tree, format!("Table: menu item {i}"));
+        }
         if let Some(i) = self.menu_chosen.take() {
             self.note(tree, format!("Context menu: item {i}"));
         }
@@ -936,6 +1042,27 @@ impl WindowDelegate for Sink {
                 }
                 Request::Menu(at) => {
                     ContextMenu::show(tree, menu_entries(), at, self.menu_chosen.clone());
+                }
+                Request::TableFilter(id, text) => {
+                    if let Some(t) = tree.get_mut::<TableView>(id) {
+                        t.set_filter(&text);
+                    }
+                }
+                Request::TableMenu(id, at, spot) => {
+                    let row = |t: &str, i| MenuEntry::Item(MenuRow::new(t, i));
+                    let on_cell = !matches!(spot, TableSpot::Empty);
+                    let entries = vec![
+                        row("Insert Row Above", 0),
+                        row("Insert Row Below", 1),
+                        MenuEntry::Item(MenuRow::new("Delete Rows", 2).enabled(on_cell)),
+                        MenuEntry::Separator,
+                        row("Insert Column Left", 3),
+                        row("Insert Column Right", 4),
+                        MenuEntry::Item(MenuRow::new("Delete Column", 5).enabled(on_cell)),
+                    ];
+                    let chosen: Rc<Cell<Option<usize>>> = Rc::default();
+                    ContextMenu::show(tree, entries, at, chosen.clone());
+                    self.table_menu = Some((id, chosen));
                 }
                 Request::Reorder(bar, from, to) => {
                     if let Some(b) = tree.get_mut::<TabBar>(bar) {
@@ -1108,6 +1235,7 @@ fn main() {
         lines: Vec::new(),
         requests,
         menu_chosen: Rc::default(),
+        table_menu: None,
     };
     sink.show(&mut tree, story);
     oxide_ui::run(

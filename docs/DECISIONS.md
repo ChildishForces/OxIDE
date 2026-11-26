@@ -4765,6 +4765,43 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - kit-spike (46 steps) and ui-spike (19 steps) `--verify-partial`: 0 differing pixels;
   - fmt, clippy, all tests.
 
+### D-386 · An editable, windowed table: milestone 1, the `TableView` widget
+- **Why (Chris):** "We need to create an editable windowed table view - for editing CSV, TSV, etc. But also will be useful for if/when we implement a database module." Chris chose (user):
+  - CSV/TSV open as text with a Table view, as IntelliJ's Edit as Table and OxIDE's Markdown split;
+  - every feature group: editing cells, rows and columns, selection with copy and paste, sort, filter and resize;
+  - CSV and TSV, auto-detected.
+- **Milestones**, each committed:
+  1. the reusable widget (this entry);
+  2. CSV/TSV: a language crate (separator, quoting and header detected, written back in the same style), the tab's Text / Text and Table / Table menu, table edits applied to the text as one undo step.
+- **`oxide_ui::kit::widgets::TableView`**, over a `TableModel` trait:
+  - the trait has rows, columns, headers, cells, editable, set cell or header, insert and remove rows and columns, and a version;
+  - `MemoryTable` is a model in memory; a database's results can sit behind the same trait later.
+- **Windowed:**
+  - only rows and columns in view are shaped (cached by model cell, pruned past 4,000) and drawn;
+  - scrolling moves pixels (`scroll_rect`): rows with their row numbers, columns with the header, the corner fixed, the scrollbars drawn again over what moved;
+  - offsets in whole device pixels.
+- **Selection and editing:**
+  - a click selects a cell; ⇧-click, ⇧-arrows or a drag extend it to a range; the row numbers select whole rows;
+  - Enter or a double-click edits; typing replaces the cell; Enter commits and goes down; Tab and ⇧Tab commit and go across; Escape cancels; ⌫ clears the selection;
+  - editing uses the platform's `TextInput` in the cell (IME included);
+  - ⌘C and ⌘X copy as tab-separated rows (as spreadsheets do), ⌘V pastes them from the active cell, adding rows past the end; one value pasted fills a selected range.
+- **Sort and filter are views:**
+  - clicking a header cycles ascending, descending, off (numbers by value, else text without case) with an arrow;
+  - `set_filter` keeps rows containing the text in any cell;
+  - the model's order isn't touched, and the active cell follows its row;
+  - row numbers are the model's rows, so a sorted or filtered row still says where it is in the file.
+- **Columns:**
+  - starting widths are measured from the header and the first 200 rows (40–320 px);
+  - dragging a header's right edge resizes a column.
+- **Rows and columns:** `insert_row` (above or below), `delete_rows`, `insert_column` (left or right), `delete_column` and `rename_column`. A right-click tells the owner where (`on_menu`: a cell, a header, or below the rows), and the owner shows the menu.
+- **Kitchen sink:** a Table story with 10,000 rows, a filter field and the right-click menu.
+- **Verified:**
+  - unit tests: sort and filter as views; editing from the keyboard; ranges copied, pasted and cleared; rows and columns inserted and deleted; scrolling both ways;
+  - kit-spike `--verify-partial`, 14 new steps: added; scrolled 1 px down and across, 37 and 53 px, diagonally and back; a cell selected, moved, extended, typed into, committed; sorted. All 60 steps 0 differing pixels.
+  - The steps scroll as a mouse wheel does, since steps that quick would be one trackpad gesture held to one axis (D-364).
+  - Snapshots of the story: a range selected; sorted by age, a cell being edited.
+- **Not yet:** undo inside the table on its own (in a file, the text's undo covers it, milestone 2), a resize cursor over header edges, multi-column sort, a header's own rename UI (the API exists).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
