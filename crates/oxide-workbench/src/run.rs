@@ -784,6 +784,24 @@ impl Run {
                             run.tree.borrow_mut().finish();
                             self.results_version += 1;
                         }
+                        // Its sound (D-377): tests by their results, a
+                        // program by its exit code; none when stopped.
+                        {
+                            use crate::sounds::{SoundEvent, event};
+                            match (&t.tests, code) {
+                                (_, None) => {}
+                                (Some(run), Some(code)) => {
+                                    let c = run.tree.borrow().counts();
+                                    event(if c.failed > 0 || code != 0 {
+                                        SoundEvent::TestsFailed
+                                    } else {
+                                        SoundEvent::TestsPassed
+                                    });
+                                }
+                                (None, Some(0)) => event(SoundEvent::RunSucceeded),
+                                (None, Some(_)) => event(SoundEvent::RunFailed),
+                            }
+                        }
                         let line = match code {
                             Some(code) => format!("Process finished with exit code {code}"),
                             None => "Process finished (stopped)".to_string(),

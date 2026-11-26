@@ -2038,6 +2038,11 @@ impl Agents {
                 if let Some(i) = self.chats.iter().position(|c| c.turn == Some(request)) {
                     self.chats[i].turn = None;
                     self.chats[i].log.end_turn();
+                    // Its queue done (not stopped by the user): a sound
+                    // (D-377).
+                    if stop_reason != "cancelled" && self.chats[i].queued.is_empty() {
+                        crate::sounds::event(crate::sounds::SoundEvent::AgentFinished);
+                    }
                     let why = match stop_reason.as_str() {
                         "end_turn" => None,
                         "cancelled" => Some("Stopped"),
@@ -2110,6 +2115,9 @@ impl Agents {
                     if c.turn == Some(request) {
                         c.turn = None;
                         c.log.end_turn();
+                        if c.queued.is_empty() {
+                            crate::sounds::event(crate::sounds::SoundEvent::AgentFinished);
+                        }
                     }
                     c.log.push(Entry::Note {
                         text: message,
@@ -2176,6 +2184,7 @@ impl Agents {
                         answered: None,
                         plan: plan.is_some(),
                     });
+                    crate::sounds::event(crate::sounds::SoundEvent::AgentNeedsInput);
                 }
                 None => {
                     if let Some(c) = self.client(a) {
@@ -2266,6 +2275,7 @@ impl Agents {
                 let qs = question::questions(&message, &fields);
                 match self.chat_of(a, &session_id) {
                     Some(i) if !qs.is_empty() => {
+                        crate::sounds::event(crate::sounds::SoundEvent::AgentNeedsInput);
                         let title = qs[0].text().to_string();
                         let c = &mut self.chats[i];
                         c.log.push(Entry::Question {

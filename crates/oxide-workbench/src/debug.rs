@@ -1865,6 +1865,14 @@ impl Debug {
                         s.phase = Phase::Running;
                     }
                     "stopped" => {
+                        // A breakpoint or an exception, not a step or a
+                        // pause asked for: a sound (D-377).
+                        if !matches!(
+                            body["reason"].as_str(),
+                            Some("step" | "pause" | "entry" | "goto")
+                        ) {
+                            crate::sounds::event(crate::sounds::SoundEvent::DebuggerStopped);
+                        }
                         let st = protocol::stopped(&body);
                         s.phase = Phase::Stopped;
                         s.thread = st.thread.or(s.thread);

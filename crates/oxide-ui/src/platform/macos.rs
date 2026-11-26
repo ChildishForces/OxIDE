@@ -624,3 +624,107 @@ pub fn set_window_frame(window: &winit::window::Window, frame: ScreenFrame) {
         w.setFrame_display(r, false);
     }
 }
+
+thread_local! {
+    /// Sounds by file, kept so a sound plays to its end and a repeat
+    /// doesn't read the file again (D-377).
+    static SOUNDS: std::cell::RefCell<std::collections::HashMap<std::path::PathBuf, objc2::rc::Retained<objc2_app_kit::NSSound>>> =
+        Default::default();
+}
+
+/// Play the sound file at `path` (AIFF, CAF, M4A…) at `volume` (0 to 1),
+/// through `NSSound`, from its start. False if it can't be read.
+pub fn play_sound(path: &std::path::Path, volume: f32) -> bool {
+    use objc2::AllocAnyThread;
+    use objc2_app_kit::NSSound;
+    use objc2_foundation::NSString;
+    SOUNDS.with(|s| {
+        let mut s = s.borrow_mut();
+        if !s.contains_key(path) {
+            let file = NSString::from_str(&path.to_string_lossy());
+            let Some(sound) =
+                NSSound::initWithContentsOfFile_byReference(NSSound::alloc(), &file, true)
+            else {
+                return false;
+            };
+            s.insert(path.to_path_buf(), sound);
+        }
+        let sound = &s[path];
+        if sound.isPlaying() {
+            sound.stop();
+        }
+        sound.setVolume(volume.clamp(0.0, 1.0));
+        sound.play()
+    })
+}
+
+/// The system's sounds: macOS's alert sounds, Messages' and the alert
+/// tones, then the user's own (`~/Library/Sounds`). (file, name to show).
+pub fn system_sounds() -> Vec<(std::path::PathBuf, String)> {
+    use std::path::{Path, PathBuf};
+    let mut out: Vec<(PathBuf, String)> = Vec::new();
+    let list = |dir: &Path| -> Vec<PathBuf> {
+        let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                    ["aiff", "aif", "caf", "wav", "m4a", "m4r", "mp3"]
+                        .contains(&e.to_ascii_lowercase().as_str())
+                })
+            })
+            .collect();
+        files.sort();
+        files
+    };
+    let stem = |p: &Path| {
+        p.file_stem()
+            .map(|s| {
+                s.to_string_lossy()
+                    .trim_end_matches("-EncoreInfinitum")
+                    .to_string()
+            })
+            .unwrap_or_default()
+    };
+    for f in list(Path::new("/System/Library/Sounds")) {
+        let name = stem(&f);
+        out.push((f, name));
+    }
+    let messages = [
+        (
+            "/System/Library/PrivateFrameworks/ToneLibrary.framework/Versions/A/Resources/AlertTones/ReceivedMessage.caf",
+            "Messages: Received",
+        ),
+        (
+            "/System/Library/Components/CoreAudio.component/Contents/SharedSupport/SystemSounds/system/SentMessage.caf",
+            "Messages: Sent",
+        ),
+    ];
+    for (f, name) in messages {
+        if Path::new(f).is_file() {
+            out.push((PathBuf::from(f), name.to_string()));
+        }
+    }
+    let tones = Path::new(
+        "/System/Library/PrivateFrameworks/ToneLibrary.framework/Versions/A/Resources/AlertTones",
+    );
+    for (sub, group) in [
+        ("Modern", "Alert tone"),
+        ("EncoreInfinitum", "Alert tone"),
+        ("Classic", "Classic alert tone"),
+    ] {
+        for f in list(&tones.join(sub)) {
+            let name = format!("{group}: {}", stem(&f));
+            out.push((f, name));
+        }
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        for f in list(&Path::new(&home).join("Library/Sounds")) {
+            let name = format!("My sounds: {}", stem(&f));
+            out.push((f, name));
+        }
+    }
+    out
+}

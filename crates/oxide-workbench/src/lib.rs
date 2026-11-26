@@ -62,6 +62,7 @@ mod semantic;
 mod services;
 pub mod settings;
 mod settings_dialog;
+pub mod sounds;
 pub mod state;
 mod status;
 mod stripe;
@@ -999,6 +1000,8 @@ pub struct Workbench {
     theme_name: String,
     themes_changed: std::sync::Arc<std::sync::atomic::AtomicBool>,
     settings_dialog: settings_dialog::SettingsDialog,
+    /// Alert sounds for events (D-377).
+    sounds: sounds::Sounds,
     /// The keymap before overrides, the actions it can show, the overrides
     /// applied to the window's keymap, and the Keymap page while it shows
     /// (D-162).
@@ -1770,6 +1773,7 @@ impl Workbench {
             theme_name: String::new(),
             themes_changed: Default::default(),
             settings_dialog: Default::default(),
+            sounds: Default::default(),
             keymap_data: None,
             keymap_applied: None,
             keymap_page: None,
@@ -10717,6 +10721,13 @@ impl WindowDelegate for Workbench {
         // `OXIDE_TRACE_STALLS`: name any step that's slow;
         // `OXIDE_TRACE_STEPS`: what each costs.
         let mut step = Step::new();
+        // Events' sounds (D-377), and a sound chosen in Settings.
+        self.sounds
+            .play_pending(&self.settings, tree.is_window_focused());
+        match self.settings_dialog.draft() {
+            Some(d) => self.sounds.preview(&d.borrow()),
+            None => self.sounds.forget_draft(),
+        }
         // + ▸ Files…: the picker as a sheet; what's chosen comes back
         // through `chosen` and a wake (D-285).
         // File ▸ Open… (D-375): a folder, then another window on it.
@@ -11104,6 +11115,10 @@ impl WindowDelegate for Workbench {
         self.run_terminal(tree);
         self.run_runs(tree);
         self.run_debug(tree);
+        // Runs, tests and the debugger may have ended or stopped: their
+        // sounds now, even if no frame comes soon (D-377).
+        self.sounds
+            .play_pending(&self.settings, tree.is_window_focused());
         self.run_watch(tree);
         self.apply_preview_parse(tree);
         step.done("wake: terminal, runs, debug, watch");

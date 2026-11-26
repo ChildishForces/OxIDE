@@ -143,6 +143,13 @@ mod other {
     pub fn invalidate_shadow(_window: &winit::window::Window) {}
     pub fn order_above(_window: &winit::window::Window, _owner: &winit::window::Window) {}
     pub fn set_presents_with_transaction(_surface: &wgpu::Surface<'_>, _on: bool) {}
+    /// No sounds yet off macOS (D-377).
+    pub fn play_sound(_path: &std::path::Path, _volume: f32) -> bool {
+        false
+    }
+    pub fn system_sounds() -> Vec<(std::path::PathBuf, String)> {
+        Vec::new()
+    }
 }
 #[cfg(not(target_os = "macos"))]
 pub use other::*;

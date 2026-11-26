@@ -356,6 +356,8 @@ A **computed choice** (`SettingDef::choice_with`, `Kind::Computed`, D-331) lists
 
 A changed server command or server settings restarts that server (`Analysis::reconfigure`). Profiles' background tasks hear `settings_changed`.
 
+**Alert sounds (D-377).** `sounds.rs`: an event (an agent finishing its queue or needing input, a run or tests ending, the debugger stopping at a breakpoint) calls `sounds::event`. The workbench plays the sound Appearance & Behavior ▸ Sounds sets for it (`oxide_ui::play_sound`, from `oxide_ui::system_sounds`) from `will_draw` and `wake`. A sound chosen in the Settings draft plays as a preview.
+
 ## Mouse cursor in the editor
 
 Dragging the scrollbar's thumb scrolls (it follows the mouse from where it was grabbed); a press elsewhere in the track centres the thumb there (D-146).

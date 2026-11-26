@@ -4474,6 +4474,38 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - a sidebar of pages (Customize, Plugins) once there's more than projects;
   - TypeScript 7's `@typescript/native-preview` in the template once it's released as `typescript`.
 
+### D-377 · Alert sounds for events
+- **Why (Chris):** "please allow configuration of alert sounds for events. Like for one, I'd like the iMessage ping to happen when Agent finishes its queue."
+- **Settings, Appearance & Behavior ▸ Sounds:** one sound for each event, chosen from the system's sounds (None by default for all, so testers aren't surprised). The events:
+  - an AI agent finished its queue: a turn ended, not stopped by the user, with nothing queued after it; a failed turn counts too;
+  - an AI agent needs input: a permission request or a question;
+  - a run finished (exit code 0) or failed (any other code); a run stopped by the user is silent;
+  - tests passed or failed (any failure, or a non-zero exit);
+  - the debugger stopped at a breakpoint or an exception (not a step, a pause, entry or goto).
+
+  Under Options: Volume (70% by default), and "Only while OxIDE is in the background".
+- **The sounds** (`oxide_ui::system_sounds`, macOS), found on disk when the page opens:
+  - macOS's alert sounds (`/System/Library/Sounds`);
+  - **Messages: Received** (the iMessage ping, ToneLibrary's `ReceivedMessage.caf`) and Messages: Sent;
+  - the alert tones (Modern, Encore and Classic);
+  - the user's own (`~/Library/Sounds`).
+
+  A setting whose file is gone shows as missing (computed choices, D-331). Choosing a sound in the Settings draft plays it once, as a preview.
+- **Playing:** `oxide_ui::play_sound` through `NSSound` (objc2-app-kit's `NSSound` feature; no new dependency), each file kept once loaded. A sound already playing restarts. Off macOS there are no sounds yet: an empty list, and a no-op.
+- **How events reach it:**
+  - agents, runs, tests and the debugger call `sounds::event(..)` (a UI-thread queue, each event once until played);
+  - the workbench plays the first event that has a sound, from `will_draw` and at the end of `wake`;
+  - a hidden window's frames still run at 10 Hz, so a background agent's sound plays.
+- **Verified:**
+  - unit tests: the queue, the settings' defaults, and the system list including Messages: Received loading through `NSSound` at volume 0;
+  - a snapshot of the Sounds page.
+
+  Not heard: no live run checked the sounds by ear.
+- **Revisit:**
+  - sounds on Windows and Linux;
+  - more events (a build ending, Git push or pull, a language server crashing);
+  - per-agent or per-configuration sounds.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

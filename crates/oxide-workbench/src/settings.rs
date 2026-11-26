@@ -782,6 +782,8 @@ pub fn platform() -> Vec<SettingDef> {
             Some((_, sec)) => d.section(sec),
             None => d,
         })
+        // Alert sounds (D-377).
+        .chain(crate::sounds::settings())
         .collect()
 }
 
