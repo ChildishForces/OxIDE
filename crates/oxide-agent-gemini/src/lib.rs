@@ -19,6 +19,7 @@ pub fn agent() -> AgentContribution {
         command: command(&agents::program_dirs()),
         default_enabled: false,
         limits: None,
+        subagents: None,
     }
 }
 

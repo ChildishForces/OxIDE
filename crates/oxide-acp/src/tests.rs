@@ -5,6 +5,7 @@ fn shared_with(pending: &[(RequestId, Pending)]) -> Shared {
         pending: Mutex::new(pending.iter().copied().collect()),
         next_id: AtomicI64::new(10),
         system_prompt: Default::default(),
+        mcp_acp: Default::default(),
     }
 }
 
@@ -33,6 +34,7 @@ fn decodes_initialize_and_a_new_session() {
             delete_session: false,
             fork_session: false,
             system_prompt: false,
+            mcp_servers: false,
             auth_methods: Vec::new(),
         })
     );
@@ -242,7 +244,8 @@ echo "bye" >&2"#;
         events[1],
         AcpEvent::Update {
             session_id: "s".into(),
-            update: SessionUpdate::AgentChunk("hello".into())
+            update: SessionUpdate::AgentChunk("hello".into()),
+            meta: Value::Null,
         }
     );
     assert!(
@@ -324,4 +327,38 @@ fn decodes_a_form_of_questions_and_its_withdrawal() {
         handle(&gone, &s),
         Some(AcpEvent::Withdrawn { id: json!(12) })
     );
+}
+
+/// MCP-over-ACP (D-368): the agent's `mcp/message` requests, and an
+/// update's `_meta` passed on.
+#[test]
+fn decodes_mcp_requests_and_update_meta() {
+    let s = shared_with(&[]);
+    let req: Value = serde_json::from_str(
+        r#"{"jsonrpc":"2.0","id":7,"method":"mcp/message","params":{
+        "sessionId":"s","serverId":"oxide-ide","requestId":3,"method":"tools/call",
+        "params":{"name":"preview_status","arguments":{}},"toolCallId":"t1"}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        handle(&req, &s),
+        Some(AcpEvent::McpRequest {
+            id: json!(7),
+            session_id: Some("s".into()),
+            server_id: "oxide-ide".into(),
+            method: "tools/call".into(),
+            params: json!({ "name": "preview_status", "arguments": {} }),
+            tool_call_id: Some("t1".into()),
+        })
+    );
+    let update: Value = serde_json::from_str(
+        r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s",
+        "update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"x"},
+        "_meta":{"someAgent":{"parent":"p"}}}}}"#,
+    )
+    .unwrap();
+    let Some(AcpEvent::Update { meta, .. }) = handle(&update, &s) else {
+        panic!("an update")
+    };
+    assert_eq!(meta["someAgent"]["parent"], "p");
 }

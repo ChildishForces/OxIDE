@@ -113,6 +113,42 @@ impl PreviewPanel {
         tree.set_needs_layout();
     }
 
+    /// What it shows and what its session is doing (D-368).
+    pub fn status(&self) -> Option<PreviewStatus> {
+        let (pane, _, file) = self.shown.as_ref()?;
+        Some(PreviewStatus {
+            file: file.clone(),
+            previews: pane.markers.iter().map(|m| m.name.clone()).collect(),
+            selected: pane.asked_preview.get().unwrap_or(pane.selected),
+            devices: pane.devices.clone(),
+            device: pane.device.clone(),
+            dark: pane.asked_dark.get().unwrap_or(pane.dark),
+            state: pane.state.clone(),
+            generation: pane.generation,
+        })
+    }
+
+    /// Show on the device at `index` of the status's list (rebuilt there).
+    pub fn choose_device(&self, index: usize) {
+        if let Some((pane, _, _)) = &self.shown {
+            pane.asked_device.set(Some(index));
+        }
+    }
+
+    /// Light or dark.
+    pub fn set_dark(&self, dark: bool) {
+        if let Some((pane, _, _)) = &self.shown {
+            pane.asked_dark.set(Some(dark));
+        }
+    }
+
+    /// Rebuild from scratch (its Refresh button).
+    pub fn refresh(&self) {
+        if let Some((pane, _, _)) = &self.shown {
+            pane.asked_refresh.set(true);
+        }
+    }
+
     /// Each frame: the pane synced (its file's editor if it's open, the
     /// session running while the window shows).
     pub fn sync(
@@ -168,6 +204,40 @@ pub(crate) struct LivePane {
     sent: Option<u64>,
     seen: Option<(u64, std::time::Instant)>,
     saved: Option<u64>,
+    /// What its session last said, and how many times it has (D-368: the
+    /// agents' tools wait on it).
+    state: PaneState,
+    generation: u64,
+}
+
+/// What a preview pane is doing (D-368).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum PaneState {
+    /// Nothing started (the window hasn't shown, or no previews).
+    #[default]
+    Idle,
+    /// Building or starting: the step.
+    Working(String),
+    Ready,
+    /// Why it failed (a compile error, a crash), whole.
+    Failed(String),
+}
+
+/// What the Preview window shows (D-368), for the agents' tools.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PreviewStatus {
+    pub file: PathBuf,
+    /// The file's previews' names, and the one shown.
+    pub previews: Vec<String>,
+    pub selected: usize,
+    /// The devices there are (ids and names), and the one shown on
+    /// (`None`: the first, or the only place).
+    pub devices: Vec<(String, String)>,
+    pub device: Option<String>,
+    pub dark: bool,
+    pub state: PaneState,
+    /// Bumped with each thing the session says.
+    pub generation: u64,
 }
 
 impl LivePane {
@@ -322,6 +392,8 @@ impl LivePane {
             });
             let id = session.surface();
             self.session = Some(session);
+            self.state = PaneState::Working("Starting".into());
+            self.generation += 1;
             self.canvas_sent = None;
             self.sent = Some(version);
             self.saved = saved;
@@ -393,6 +465,8 @@ impl LivePane {
                     }
                 }
                 PreviewEvent::Working(what) => {
+                    self.state = PaneState::Working(what.clone());
+                    self.generation += 1;
                     if let Some(v) = tree.get_mut::<SurfaceView>(self.canvas) {
                         v.set_dimmed(true);
                     }
@@ -400,6 +474,8 @@ impl LivePane {
                     self.set_progress(tree, Some(&what));
                 }
                 PreviewEvent::Ready => {
+                    self.state = PaneState::Ready;
+                    self.generation += 1;
                     if let Some(v) = tree.get_mut::<SurfaceView>(self.canvas) {
                         v.set_dimmed(false);
                     }
@@ -407,6 +483,8 @@ impl LivePane {
                     self.set_progress(tree, None);
                 }
                 PreviewEvent::Failed(why) => {
+                    self.state = PaneState::Failed(why.clone());
+                    self.generation += 1;
                     if let Some(v) = tree.get_mut::<SurfaceView>(self.canvas) {
                         v.set_dimmed(true);
                     }
@@ -576,6 +654,8 @@ fn live_pane(
         sent: None,
         seen: None,
         saved: None,
+        state: PaneState::Idle,
+        generation: 0,
     }
 }
 
@@ -607,6 +687,46 @@ mod tests {
     /// reaches it, another of the file's previews is picked in the same
     /// session, Refresh sends the text, and another file's preview
     /// replaces it (the first session stopped).
+    /// What the agents' tools read and set (D-368): the file, its
+    /// previews, the state and its generation; refresh and appearance.
+    #[test]
+    fn the_panel_reports_its_state_for_agents() {
+        let log: Rc<RefCell<Log>> = Rc::default();
+        let mut tree = WidgetTree::new();
+        let mut panel = PreviewPanel::new(&mut tree);
+        tree.set_root(panel.root);
+        assert!(panel.status().is_none(), "nothing sent");
+        let text = "@preview(\"One\") {}\n@preview(\"Two\") {}\n";
+        let editor = tree.add_child(
+            panel.root,
+            EditorView::new(
+                text,
+                Some(PathBuf::from("/p/a.pv")),
+                Box::new(|_| Vec::new()),
+            ),
+        );
+        let wake: Wake = std::sync::Arc::new(|| {});
+        panel.send(
+            &mut tree,
+            Path::new("/p/a.pv"),
+            1,
+            contribution(log.clone()),
+        );
+        panel.sync(&mut tree, Some(editor), true, Some(&wake));
+        let s = panel.status().unwrap();
+        assert_eq!(s.file, PathBuf::from("/p/a.pv"));
+        assert_eq!(s.previews, ["One", "Two"]);
+        assert_eq!(s.selected, 1);
+        assert!(s.generation > 0, "started: {s:?}");
+        assert!(s.dark);
+        panel.set_dark(false);
+        assert!(!panel.status().unwrap().dark, "asked shows at once");
+        panel.refresh();
+        panel.sync(&mut tree, Some(editor), true, Some(&wake));
+        assert_eq!(log.borrow().dark, [false]);
+        assert_eq!(log.borrow().texts.len(), 1, "rebuilt once");
+    }
+
     #[test]
     fn sent_previews_run_in_the_panel() {
         let log: Rc<RefCell<Log>> = Rc::default();

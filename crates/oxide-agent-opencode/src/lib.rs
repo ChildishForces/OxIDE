@@ -21,6 +21,7 @@ pub fn agent() -> AgentContribution {
         command: command(&dirs),
         default_enabled: false,
         limits: None,
+        subagents: None,
     }
 }
 

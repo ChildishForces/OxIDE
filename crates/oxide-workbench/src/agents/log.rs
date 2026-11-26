@@ -1258,6 +1258,11 @@ pub(super) struct Log {
     shown: Vec<Shown>,
     /// The working line, if shown (its label).
     working: Option<(WidgetId, &'static str)>,
+    /// Subagents (D-368): the tool calls that launched one, and the work
+    /// each did (its messages, thoughts and tool calls) by its launch's
+    /// id, shown folded under the launch rather than in the log's flow.
+    pub subagents: HashSet<String>,
+    pub children: std::collections::HashMap<String, Vec<Entry>>,
 }
 
 /// Rows shown at first, and added each time earlier ones are asked for
@@ -1291,6 +1296,94 @@ impl Log {
 
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
+    }
+
+    /// The tool call `id` launched a subagent: it shows as one, its work
+    /// under it (D-368).
+    pub fn mark_subagent(&mut self, id: &str) {
+        if self.subagents.insert(id.to_string()) {
+            self.dirty = true;
+        }
+    }
+
+    /// An update a subagent made, under its launch `parent`: what it says
+    /// and thinks streams into its own entries, its tool calls are kept
+    /// there. Returns a tool call it reported or changed (for the
+    /// session's changes).
+    pub fn child_update(&mut self, parent: &str, u: SessionUpdate) -> Option<ToolCall> {
+        self.subagents.insert(parent.to_string());
+        let list = self.children.entry(parent.to_string()).or_default();
+        // Thinking ends when anything else comes, as in the log.
+        let close = |list: &mut Vec<Entry>| {
+            if let Some(Entry::Thought { done, .. }) = list.last_mut()
+                && done.is_none()
+            {
+                *done = Some(now_ms());
+            }
+        };
+        let mut changed = None;
+        match u {
+            SessionUpdate::AgentChunk(t) => match list.last_mut() {
+                Some(Entry::Agent { text }) => text.push_str(&t),
+                _ => {
+                    close(list);
+                    list.push(Entry::Agent { text: t });
+                }
+            },
+            SessionUpdate::ThoughtChunk(t) => match list.last_mut() {
+                Some(Entry::Thought {
+                    text, done: None, ..
+                }) => text.push_str(&t),
+                _ => {
+                    close(list);
+                    list.push(Entry::Thought {
+                        text: t,
+                        at: now_ms(),
+                        done: None,
+                    });
+                }
+            },
+            SessionUpdate::ToolCall(call) => {
+                close(list);
+                let done = (call.status == "completed" || call.status == "failed").then(now_ms);
+                changed = Some(call.clone());
+                list.push(Entry::Tool {
+                    call,
+                    at: now_ms(),
+                    done,
+                });
+            }
+            SessionUpdate::ToolCallUpdate(p) => {
+                self.dirty = true;
+                return self.apply_patch(&p);
+            }
+            // Its plan, modes and the rest are the session's.
+            _ => {}
+        }
+        self.dirty = true;
+        changed
+    }
+
+    /// A tool call's change, wherever it is: in the log, or in a
+    /// subagent's work. Returns the call as it is now.
+    pub fn apply_patch(&mut self, p: &oxide_acp::ToolCallPatch) -> Option<ToolCall> {
+        let mut lists: Vec<&mut Vec<Entry>> = vec![&mut self.entries];
+        lists.extend(self.children.values_mut());
+        for list in lists {
+            for e in list.iter_mut().rev() {
+                if let Entry::Tool { call, done, .. } = e
+                    && call.id == p.id
+                {
+                    call.apply(p);
+                    if done.is_none() && (call.status == "completed" || call.status == "failed") {
+                        *done = Some(now_ms());
+                    }
+                    self.dirty = true;
+                    return Some(call.clone());
+                }
+            }
+        }
+        None
     }
 
     /// A compaction's progress: its line updated, else a new one.
@@ -1447,6 +1540,7 @@ impl Log {
                 let key = match &row {
                     Row::Entry(i) => {
                         entry_sig(&e[*i], &mut h);
+                        self.subagent_sig(&e[*i], &mut h);
                         if let Entry::Agent { text: t, .. } = &e[*i] {
                             text = hash(t);
                             (self.latest_reply() == Some(*i), self.can_fork).hash(&mut h);
@@ -1463,6 +1557,7 @@ impl Log {
                     Row::Run(a, b) => {
                         for x in &e[*a..=*b] {
                             entry_sig(x, &mut h);
+                            self.subagent_sig(x, &mut h);
                         }
                         let key = format!("run:{a}");
                         let working = busy && *b == last;
@@ -1489,6 +1584,7 @@ impl Log {
                         open.hash(&mut h);
                         for x in &e[*a..=*b] {
                             entry_sig(x, &mut h);
+                            self.subagent_sig(x, &mut h);
                             if let Entry::Agent { text: t, .. } = x {
                                 t.len().hash(&mut h);
                             }
@@ -1770,82 +1866,10 @@ impl Log {
                 with_menu(tree, column, clicks, i)
             }
             Entry::Thought { text, at, done } => {
-                let live = done.is_none() && busy;
-                let first = text
-                    .lines()
-                    .map(|l| l.trim().trim_matches(['*', '_', '#']))
-                    .find(|l| !l.is_empty())
-                    .unwrap_or("Thinking");
-                let label = if live { "Thinking" } else { first };
-                let took = done.map(|d| d.saturating_sub(*at)).filter(|&ms| ms >= 1000);
-                let column = tree.add_child(parent, Panel::new(column_style(2.0)));
-                tree.add_child(
-                    column,
-                    FoldLine::new(Some(open), toggle)
-                        .part(label, MUTED, true)
-                        .right(&took.map(duration).unwrap_or_default())
-                        .live(live),
-                );
-                if open {
-                    let body = ruled_body(tree, column);
-                    tree.add_child(
-                        body,
-                        DocPopup::embedded(&format!("*{}*", text.trim()), None),
-                    );
-                } else if live {
-                    // Streaming: its last lines, fading upwards.
-                    let body = ruled_body(tree, column);
-                    tree.add_child(body, ThoughtTail::new(text));
-                }
-                column
+                thought_row(tree, parent, text, *at, *done, open, toggle, busy)
             }
             Entry::Tool { call, at, done } => {
-                let running = call.status != "completed" && call.status != "failed";
-                let (mut added, mut removed) = (0, 0);
-                for c in &call.content {
-                    if let ToolContent::Diff { old, new, .. } = c {
-                        let (a, r) = diff_counts(old.as_deref().unwrap_or(""), new);
-                        added += a;
-                        removed += r;
-                    }
-                }
-                let has_body = call.output.as_ref().is_some_and(|o| !o.trim().is_empty())
-                    || call.content.iter().any(|c| match c {
-                        ToolContent::Text(t) => !t.trim().is_empty(),
-                        ToolContent::Diff { .. } => true,
-                        ToolContent::Terminal(_) => false,
-                    });
-                let took = done
-                    .map(|d| d.saturating_sub(*at))
-                    .filter(|&ms| ms >= 1000)
-                    .map(duration)
-                    .unwrap_or_default();
-                let mut line = FoldLine::new(has_body.then_some(open), toggle)
-                    .icon(kind_icon(&call.kind).clone())
-                    .part(&short_title(call, root), FG, true);
-                if added + removed > 0 {
-                    line = line.part(&format!("+{added}"), ADDED, false).part(
-                        &format!("\u{2212}{removed}"),
-                        REMOVED,
-                        false,
-                    );
-                }
-                // A command's exit code (OpenIDEA's badge).
-                if let Some(code) = call.exit_code {
-                    line = line.badge(&format!("exit {code}"), code == 0);
-                }
-                let column = tree.add_child(parent, Panel::new(column_style(2.0)));
-                tree.add_child(
-                    column,
-                    line.right(&took)
-                        .status(step_status(call))
-                        .live(running && busy),
-                );
-                if open && has_body {
-                    let body = ruled_body(tree, column);
-                    tool_body(tree, body, call, clicks);
-                }
-                column
+                self.tool_row(tree, parent, call, *at, *done, &key, clicks, busy, root)
             }
             Entry::Permission {
                 answered,
@@ -1880,6 +1904,190 @@ impl Log {
             Entry::Compaction { status, error, .. } => {
                 compaction_line(tree, parent, status, error.as_deref())
             }
+        }
+    }
+
+    /// A tool call's row (`key` its fold's key): its kind, title, lines
+    /// changed, exit code and time; open, what it gave. One that launched
+    /// a subagent shows as one (D-368).
+    #[allow(clippy::too_many_arguments)]
+    fn tool_row(
+        &self,
+        tree: &mut WidgetTree,
+        parent: WidgetId,
+        call: &ToolCall,
+        at: u64,
+        done: Option<u64>,
+        key: &str,
+        clicks: &Rc<RefCell<Vec<ChatClick>>>,
+        busy: bool,
+        root: &Path,
+    ) -> WidgetId {
+        if self.subagents.contains(&call.id) {
+            return self.subagent_row(tree, parent, call, at, done, clicks, busy, root);
+        }
+        let open = self.open.contains(key);
+        let c = clicks.clone();
+        let k = key.to_string();
+        let toggle = move || c.borrow_mut().push(ChatClick::Fold(k.clone()));
+        let running = call.status != "completed" && call.status != "failed";
+        let (mut added, mut removed) = (0, 0);
+        for c in &call.content {
+            if let ToolContent::Diff { old, new, .. } = c {
+                let (a, r) = diff_counts(old.as_deref().unwrap_or(""), new);
+                added += a;
+                removed += r;
+            }
+        }
+        let has_body = call.output.as_ref().is_some_and(|o| !o.trim().is_empty())
+            || call.content.iter().any(|c| match c {
+                ToolContent::Text(t) => !t.trim().is_empty(),
+                ToolContent::Diff { .. } => true,
+                ToolContent::Terminal(_) => false,
+            });
+        let took = done
+            .map(|d| d.saturating_sub(at))
+            .filter(|&ms| ms >= 1000)
+            .map(duration)
+            .unwrap_or_default();
+        let mut line = FoldLine::new(has_body.then_some(open), toggle)
+            .icon(kind_icon(&call.kind).clone())
+            .part(&short_title(call, root), FG, true);
+        if added + removed > 0 {
+            line = line.part(&format!("+{added}"), ADDED, false).part(
+                &format!("\u{2212}{removed}"),
+                REMOVED,
+                false,
+            );
+        }
+        // A command's exit code (OpenIDEA's badge).
+        if let Some(code) = call.exit_code {
+            line = line.badge(&format!("exit {code}"), code == 0);
+        }
+        let column = tree.add_child(parent, Panel::new(column_style(2.0)));
+        tree.add_child(
+            column,
+            line.right(&took)
+                .status(step_status(call))
+                .live(running && busy),
+        );
+        if open && has_body {
+            let body = ruled_body(tree, column);
+            tool_body(tree, body, call, clicks);
+        }
+        column
+    }
+
+    /// A subagent (D-368): its kind, what it was asked, a summary of its
+    /// work so far and, while it runs, what it's doing; open, its work
+    /// (each step as in the log, its messages) and then its report.
+    #[allow(clippy::too_many_arguments)]
+    fn subagent_row(
+        &self,
+        tree: &mut WidgetTree,
+        parent: WidgetId,
+        call: &ToolCall,
+        at: u64,
+        done: Option<u64>,
+        clicks: &Rc<RefCell<Vec<ChatClick>>>,
+        busy: bool,
+        root: &Path,
+    ) -> WidgetId {
+        let key = format!("sub:{}", call.id);
+        let open = self.open.contains(&key);
+        let c = clicks.clone();
+        let k = key.clone();
+        let toggle = move || c.borrow_mut().push(ChatClick::Fold(k.clone()));
+        let children: &[Entry] = self.children.get(&call.id).map_or(&[], Vec::as_slice);
+        let running = call.status != "completed" && call.status != "failed";
+        let live = running && busy;
+        let (kind, asked) = subagent_of(call);
+        let took = done
+            .map(|d| d.saturating_sub(at))
+            .filter(|&ms| ms >= 1000)
+            .map(duration)
+            .unwrap_or_default();
+        let mut line = FoldLine::new(Some(open), toggle)
+            .icon(oxide_ui::icons::tool_window_agents().clone())
+            .part(&kind, FG, true)
+            .part(&asked, MUTED, true);
+        if !children.is_empty() {
+            line = changes_line(line, &work(children), true);
+        }
+        let now = if live { current(children, root) } else { None };
+        let column = tree.add_child(parent, Panel::new(column_style(2.0)));
+        tree.add_child(
+            column,
+            line.part(now.as_deref().unwrap_or(""), SUBTLE, true)
+                .right(&took)
+                .status(step_status(call))
+                .live(live),
+        );
+        if open {
+            let body = ruled_body(tree, column);
+            for (k, e) in children.iter().enumerate() {
+                self.child_row(tree, body, &call.id, k, e, clicks, busy, root);
+            }
+            // Its report, once it's done.
+            if !running {
+                tool_body(tree, body, call, clicks);
+            }
+        }
+        column
+    }
+
+    /// One entry of a subagent's work (`k`th under the launch `launch`).
+    #[allow(clippy::too_many_arguments)]
+    fn child_row(
+        &self,
+        tree: &mut WidgetTree,
+        parent: WidgetId,
+        launch: &str,
+        k: usize,
+        e: &Entry,
+        clicks: &Rc<RefCell<Vec<ChatClick>>>,
+        busy: bool,
+        root: &Path,
+    ) -> WidgetId {
+        let key = format!("sub:{launch}:{k}");
+        let open = self.open.contains(&key);
+        let c = clicks.clone();
+        let kk = key.clone();
+        let toggle = move || c.borrow_mut().push(ChatClick::Fold(kk.clone()));
+        match e {
+            Entry::Agent { text } => {
+                let column = tree.add_child(parent, Panel::new(column_style(4.0)));
+                tree.add_child(column, DocPopup::embedded(text, None));
+                column
+            }
+            Entry::Thought { text, at, done } => {
+                thought_row(tree, parent, text, *at, *done, open, toggle, busy)
+            }
+            Entry::Tool { call, at, done } => {
+                self.tool_row(tree, parent, call, *at, *done, &key, clicks, busy, root)
+            }
+            _ => tree.add_child(parent, Panel::new(column_style(0.0))),
+        }
+    }
+
+    /// What a row's widgets depend on besides its entries: the work of
+    /// any subagents among them and which of its folds are open (D-368).
+    fn subagent_sig(&self, e: &Entry, h: &mut std::collections::hash_map::DefaultHasher) {
+        let Entry::Tool { call, .. } = e else { return };
+        if !self.subagents.contains(&call.id) {
+            return;
+        }
+        true.hash(h);
+        let prefix = format!("sub:{}", call.id);
+        for k in self.open.iter().filter(|k| k.starts_with(&prefix)) {
+            k.hash(h);
+        }
+        for c in self.children.get(&call.id).into_iter().flatten() {
+            entry_sig(c, h);
+            if let Entry::Agent { text } = c {
+                text.hash(h);
+            }
+            self.subagent_sig(c, h);
         }
     }
 
@@ -2068,6 +2276,74 @@ fn column_style(gap: f32) -> Style {
         },
         ..Default::default()
     }
+}
+
+/// A thought's row: its first line (or "Thinking" while it streams),
+/// folded; open, all of it.
+#[allow(clippy::too_many_arguments)]
+fn thought_row(
+    tree: &mut WidgetTree,
+    parent: WidgetId,
+    text: &str,
+    at: u64,
+    done: Option<u64>,
+    open: bool,
+    toggle: impl FnMut() + 'static,
+    busy: bool,
+) -> WidgetId {
+    let live = done.is_none() && busy;
+    let first = text
+        .lines()
+        .map(|l| l.trim().trim_matches(['*', '_', '#']))
+        .find(|l| !l.is_empty())
+        .unwrap_or("Thinking");
+    let label = if live { "Thinking" } else { first };
+    let took = done.map(|d| d.saturating_sub(at)).filter(|&ms| ms >= 1000);
+    let column = tree.add_child(parent, Panel::new(column_style(2.0)));
+    tree.add_child(
+        column,
+        FoldLine::new(Some(open), toggle)
+            .part(label, MUTED, true)
+            .right(&took.map(duration).unwrap_or_default())
+            .live(live),
+    );
+    if open {
+        let body = ruled_body(tree, column);
+        tree.add_child(
+            body,
+            DocPopup::embedded(&format!("*{}*", text.trim()), None),
+        );
+    } else if live {
+        // Streaming: its last lines, fading upwards.
+        let body = ruled_body(tree, column);
+        tree.add_child(body, ThoughtTail::new(text));
+    }
+    column
+}
+
+/// A subagent's kind ("Explore", else "Agent") and what it was asked
+/// (its description, else the call's title), from the launch's input.
+fn subagent_of(call: &ToolCall) -> (String, String) {
+    let input = call.raw_input.as_ref();
+    let field = |k: &str| {
+        input
+            .and_then(|v| v[k].as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    let kind = field("subagent_type")
+        .map(|k| {
+            let mut c = k.chars();
+            c.next()
+                .map(|f| f.to_uppercase().chain(c).collect())
+                .unwrap_or(k)
+        })
+        .unwrap_or_else(|| "Agent".into());
+    (
+        kind,
+        field("description").unwrap_or_else(|| call.title.clone()),
+    )
 }
 
 /// A summary line: the work's counts, then its lines added and removed.
@@ -2369,7 +2645,7 @@ fn compaction_line(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     fn tool(kind: &str, status: &str) -> Entry {
@@ -2601,10 +2877,13 @@ mod tests {
         );
     }
 
-    fn all_labels(tree: &mut WidgetTree, w: WidgetId) -> Vec<String> {
+    pub(in crate::agents) fn all_labels(tree: &mut WidgetTree, w: WidgetId) -> Vec<String> {
         let mut out = Vec::new();
         if let Some(l) = tree.get_mut_quiet::<Label>(w) {
             out.push(l.text().to_string());
+        }
+        if let Some(l) = tree.get_mut_quiet::<FoldLine>(w) {
+            out.push(l.label.clone());
         }
         for c in tree.children(w).to_vec() {
             out.extend(all_labels(tree, c));

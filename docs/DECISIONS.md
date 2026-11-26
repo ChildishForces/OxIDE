@@ -4269,6 +4269,33 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **Not measured:** the terminal, open-files and cache changes live. The display slept (or the windows were covered) before I could: 11–13 frames presented in 6 s, nothing painted. The step trace's "after" figures were taken in that state and aren't used here.
 - **Seen, not fixed:** three times in a 10 s scroll the display took about 21 ms to hand over the next drawable (`acquiring a swapchain image`), each dropping two or three frames. It's outside our frame work; the cause is unknown (the window was in the background).
 
+### D-368 · Subagents in the chat; the IDE's Preview tools for agents; the sparkle; changes-list fixes
+- **What (Chris):**
+  - "make the AI agents panel icon a sparkle, rather than a chat icon";
+  - "support for subagents in the chat dialog";
+  - "a skill to control the Preview panel from within the agent";
+  - in the Changes sidebar, "for new files, no point in adding the −0";
+  - "we can scroll on the x axis in changes … make sure that we can scroll the list far enough to reveal the full item + the LOC changes".
+- **Icon:** a four-point sparkle with a small one beside it, in the stripe icons' outline style (`toolWindowAgents.svg`; it's also the custom agent's icon and the subagent line's).
+- **Subagents:** before this, a subagent's messages streamed into the main reply and its tool calls into the log's flow, mixed with the main agent's.
+  - **Two ways were possible.** One is ACP's subagent RFD: declare `subagents`, and each subagent becomes a child session announced by `subagent_update`, its launch call replaced by linked messages. The other is what the Claude Code adapter already does without that capability: it stamps each update a subagent makes with the launch call's id (`_meta.claudeCode.parentToolUseId`) and names each call's tool (`toolName`). I took the second, much smaller: the RFD form is still unstable and its routing in the adapter is involved.
+  - **Platform side:** `oxide-acp` passes each update's `_meta` on (`AcpEvent::Update::meta`), and the agent contribution reads it (`AgentContribution::subagents`), so the platform names no agent. `Log::children` holds each subagent's entries by launch id, and `apply_patch` finds a call wherever it is.
+  - **Drawing:** the launch is drawn as a subagent: the sparkle, the kind (`subagent_type`, capitalised), the description, a summary of its work, what it's doing while it runs, then on opening its steps, messages and report. Rows' signatures include their subagents' work and folds.
+  - **Changes:** subagents' edits reach the Changes sidebar.
+  - Other agents get it when they say how, through their contribution.
+- **Preview "skill": an MCP server served over ACP, not a skill file.** Claude Code's skills are files the agent reads; they can't act on the IDE. The adapter takes MCP servers that the client serves over the ACP connection itself (`mcpCapabilities.acp`, `mcp/message`, MCP 2026-07-28), so OxIDE answers the agent's tool calls directly: no process, port or file. `oxide-acp`:
+  - offers the servers set with `set_mcp_servers` in `session/new`, `load` and `fork`, to agents that say they take them;
+  - decodes `mcp/message` (`AcpEvent::McpRequest`);
+  - answers with `respond_mcp`.
+
+  `agent_tools.rs` describes the `oxide` server and its five tools. `server/discover` carries instructions saying when to use them, which is the skill part. `preview_show` and `preview_refresh` answer once the build is done, with its error if it failed, so an agent can edit, preview and read errors in one loop while you watch the preview update. The pane keeps its state and a generation (`PaneState`, `PreviewStatus`).
+- **Changes sidebar:** a new file's −0 column is left empty, so the columns still line up; this applies in the session list and the worktree list. In `TreeView`, a row with details now counts the details' width in how far the rows scroll sideways, so a long name scrolls clear of them. The test fails without the fix: the name ended at x=212 under counts starting at 143.
+- **Verified:**
+  - tests for subagent routing and drawing (folded, then open), the panel's status and commands, the scroll past the details, MCP request and `_meta` decoding, and the server's description;
+  - workspace tests with `OXIDE_VERIFY_LAYOUT=panic`, clippy, the profile boundary (it caught a `CARGO_PKG_VERSION`), and the three `--verify-partial` runs clean;
+  - a snapshot of the stripe with the sparkle (enlarged once to match the bell).
+- **Not verified:** a real Claude Code session using subagents or the Preview tools. I didn't run one, since it uses Chris's account. The adapter's protocol was read from its source (0.112.0). The server answers `server/discover` with `supportedVersions`, `capabilities` and `_meta`'s `serverInfo` as MCP 2026-07-28 has it, untested against Claude Code. Also untested: subagents in a replayed (loaded) session, and nested subagents (handled the same way, by their launch id, but not exercised).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

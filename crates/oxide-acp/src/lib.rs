@@ -241,6 +241,8 @@ pub enum AcpEvent {
         /// Sessions take a client's system prompt
         /// (`sessionCapabilities.systemPrompt`; D-322).
         system_prompt: bool,
+        /// It calls MCP servers the client serves (`mcpCapabilities.acp`).
+        mcp_servers: bool,
         auth_methods: Vec<AuthMethod>,
     },
     /// `session/new` or `session/load` answered.
@@ -253,6 +255,21 @@ pub enum AcpEvent {
     Update {
         session_id: String,
         update: SessionUpdate,
+        /// The update's `_meta`: agents' own fields, e.g. which subagent
+        /// made it (read by the agent's contribution; D-368).
+        meta: Value,
+    },
+    /// A request to an MCP server the client serves over this connection
+    /// (MCP-over-ACP, `mcp/message`; D-368). Answer with
+    /// [`AcpClient::respond_mcp`].
+    McpRequest {
+        id: Value,
+        session_id: Option<String>,
+        server_id: String,
+        /// The MCP method (`server/discover`, `tools/list`, `tools/call`).
+        method: String,
+        params: Value,
+        tool_call_id: Option<String>,
     },
     /// A prompt's turn ended: `end_turn`, `max_tokens`,
     /// `max_turn_requests`, `refusal`, `cancelled`.
@@ -676,6 +693,9 @@ struct Shared {
     next_id: AtomicI64,
     /// The agent takes a client's system prompt (D-322).
     system_prompt: std::sync::atomic::AtomicBool,
+    /// The agent calls MCP servers the client serves over the connection
+    /// (`mcpCapabilities.acp`; D-368).
+    mcp_acp: std::sync::atomic::AtomicBool,
 }
 
 /// Decode one message from the agent; `None` for what isn't reported.
@@ -721,6 +741,14 @@ fn handle(msg: &Value, shared: &Shared) -> Option<AcpEvent> {
                         fields: elicit_fields(&p["requestedSchema"]),
                     })
                 }
+                "mcp/message" => Some(AcpEvent::McpRequest {
+                    id: id.clone(),
+                    session_id: opt_str(&p["sessionId"]),
+                    server_id: p["serverId"].as_str().unwrap_or("").to_string(),
+                    method: p["method"].as_str().unwrap_or("").to_string(),
+                    params: p["params"].clone(),
+                    tool_call_id: opt_str(&p["toolCallId"]),
+                }),
                 "fs/write_text_file" => Some(AcpEvent::WriteFile {
                     id: id.clone(),
                     session_id,
@@ -736,6 +764,7 @@ fn handle(msg: &Value, shared: &Shared) -> Option<AcpEvent> {
             Some(AcpEvent::Update {
                 session_id: p["sessionId"].as_str().unwrap_or("").to_string(),
                 update: session_update(&p["update"]),
+                meta: p["update"].get("_meta").cloned().unwrap_or(Value::Null),
             })
         }
         // A request of the agent's withdrawn (D-322).
@@ -778,6 +807,13 @@ fn handle(msg: &Value, shared: &Shared) -> Option<AcpEvent> {
                         let on = r["agentCapabilities"]["sessionCapabilities"]["systemPrompt"]
                             .is_object();
                         shared.system_prompt.store(on, Ordering::Relaxed);
+                        on
+                    },
+                    mcp_servers: {
+                        let on = r["agentCapabilities"]["mcpCapabilities"]["acp"]
+                            .as_bool()
+                            .unwrap_or(false);
+                        shared.mcp_acp.store(on, Ordering::Relaxed);
                         on
                     },
                     auth_methods: r["authMethods"].as_array().map_or_else(Vec::new, |a| {
@@ -826,6 +862,9 @@ pub struct AcpClient {
     /// Text appended to the agent's system prompt in its sessions, if it
     /// takes one (D-322).
     instructions: Mutex<Option<String>>,
+    /// MCP servers the client serves to sessions started or loaded from
+    /// now on: (name, server id) (D-368).
+    mcp_servers: Mutex<Vec<(String, String)>>,
 }
 
 impl AcpClient {
@@ -855,6 +894,7 @@ impl AcpClient {
             pending: Mutex::new(HashMap::new()),
             next_id: AtomicI64::new(0),
             system_prompt: Default::default(),
+            mcp_acp: Default::default(),
         });
         let wake = Arc::new(wake);
 
@@ -942,6 +982,7 @@ impl AcpClient {
             shared,
             child: Mutex::new(child),
             instructions: Mutex::new(None),
+            mcp_servers: Mutex::new(Vec::new()),
         };
         let id = client.next_id(Pending::Initialize);
         client.send(json!({
@@ -989,8 +1030,38 @@ impl AcpClient {
         *self.instructions.lock().unwrap() = text.filter(|t| !t.trim().is_empty());
     }
 
+    /// MCP servers the client serves over the connection, offered to
+    /// sessions started or loaded from now on if the agent calls such
+    /// servers (`mcpCapabilities.acp`): (name, server id). Their requests
+    /// arrive as [`AcpEvent::McpRequest`].
+    pub fn set_mcp_servers(&self, servers: Vec<(String, String)>) {
+        *self.mcp_servers.lock().unwrap() = servers;
+    }
+
+    /// Answer an [`AcpEvent::McpRequest`]: the MCP result, or an MCP error
+    /// (`code`, `message`) carried in a successful response, as the
+    /// binding has it.
+    pub fn respond_mcp(&self, id: &Value, outcome: Result<Value, (i64, String)>) {
+        self.respond(
+            id,
+            match outcome {
+                Ok(result) => json!({ "result": result }),
+                Err((code, message)) => json!({ "error": { "code": code, "message": message } }),
+            },
+        );
+    }
+
     /// A session request's params, with the instructions where they go.
     fn session_params(&self, mut params: Value) -> Value {
+        if self.shared.mcp_acp.load(Ordering::Relaxed) {
+            params["mcpServers"] = self
+                .mcp_servers
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(name, id)| json!({ "type": "acp", "name": name, "serverId": id }))
+                .collect();
+        }
         if self.shared.system_prompt.load(Ordering::Relaxed)
             && let Some(t) = self.instructions.lock().unwrap().clone()
         {

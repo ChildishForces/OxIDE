@@ -1736,7 +1736,12 @@ impl Widget for TreeView {
                 }
                 None => cx.text.paint_line(cx.scene, line, (lx, ly)),
             }
-            let right = indent + label_x + line.width / s + 8.0;
+            let mut right = indent + label_x + line.width / s + 8.0;
+            // A label clipped short of the details: wide enough to scroll
+            // it out from under them, the details still showing (D-368).
+            if let Some(dl) = details_left.filter(|_| has_details) {
+                right += (bounds.x + bounds.w - (dl - 8.0)).max(0.0);
+            }
             self.content_w = self.content_w.max(right);
             if let (Some(dl), Some(Some(cols))) = (details_left, self.node_details.get(id as usize))
             {
@@ -2422,6 +2427,42 @@ mod tests {
             assert_eq!(v.foot_strength(), strength, "{left} px left");
         }
         assert_eq!(v.backdrop_area(frame), None, "at the end: nothing blurred");
+    }
+
+    /// A long name on a row with details (lines added and removed) is
+    /// clipped short of them; scrolled all the way, its end shows clear
+    /// of them (D-368).
+    #[test]
+    fn long_names_scroll_out_from_under_their_details() {
+        use crate::kit::WidgetTree;
+        let mut view = sample();
+        view.tree.nodes[3].name = "a_very_long_file_name_that_runs_on_past_the_counts.rs".into();
+        let mut details = vec![None; view.tree.nodes.len()];
+        details[3] = Some(vec!["+120".to_string(), "\u{2212}4".to_string()]);
+        view.set_node_details(details);
+        view.expand_all();
+        let mut tree = WidgetTree::new();
+        let id = tree.add(view);
+        tree.set_root(id);
+        let mut text = oxide_render::TextSystem::new();
+        let mut scene = oxide_render::Scene::new(1.0);
+        tree.layout((220.0, 200.0), 1.0, &mut text);
+        tree.invalidate_all();
+        tree.paint(&mut scene, &mut text);
+        let v = tree.get_mut_quiet::<TreeView>(id).unwrap();
+        let b = v.bounds;
+        let details_left = v.details_left(b).unwrap();
+        let label_w = v.labels.get(&3).expect("shaped").width;
+        v.scroll_x = v.max_scroll_x();
+        let row = v.rows.iter().position(|&n| n == 3).unwrap();
+        let _ = row;
+        let node = v.tree.nodes[3].clone();
+        let indent = LEFT + v.level(&node) * INDENT;
+        let end = b.x + indent + v.label_x(3) + label_w - v.scroll_x;
+        assert!(
+            end <= details_left - 8.0,
+            "scrolled all the way, the name ends ({end}) clear of the details ({details_left})"
+        );
     }
 
     /// Rows wider than the view scroll sideways (D-227): the content's

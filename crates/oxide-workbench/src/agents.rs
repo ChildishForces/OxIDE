@@ -62,6 +62,23 @@ pub struct AgentContribution {
     /// The account's limits from a `usage_update`'s `_meta`, if this agent
     /// reports them there (D-264); `None` from it: none in that update.
     pub limits: Option<LimitsReader>,
+    /// Which subagent an update is from, read from its `_meta`, if this
+    /// agent says (D-368): its work then shows under the tool call that
+    /// launched it.
+    pub subagents: Option<SubagentReader>,
+}
+
+/// Reads an update's `_meta` for subagents (D-368).
+pub type SubagentReader = fn(&Value) -> Subagent;
+
+/// What an update's `_meta` says about subagents.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Subagent {
+    /// The update is a subagent's: the id of the tool call that launched
+    /// it.
+    pub parent: Option<String>,
+    /// The tool call it reports launches a subagent.
+    pub launches: bool,
 }
 
 /// Reads an agent's account limits from a `usage_update`'s `_meta`.
@@ -414,6 +431,9 @@ pub enum Effect {
         path: PathBuf,
         content: String,
     },
+    /// Run one of the IDE's tools for an agent (D-368); answer with
+    /// [`Agents::answer_tool`].
+    Tool(crate::agent_tools::ToolCall),
     /// Show what a file was before the agent's edits (`steps`, see
     /// [`revert`]) against now.
     Review { path: PathBuf, steps: Vec<Step> },
@@ -863,7 +883,7 @@ pub const SETTINGS_PAGE: &str = "Tools/AI Agents";
 pub const CUSTOM: &str = "custom";
 
 /// The ACP client's name for itself.
-const CLIENT: (&str, &str) = ("OxIDE", "0.0.0");
+pub(crate) const CLIENT: (&str, &str) = ("OxIDE", "0.0.0");
 
 impl Agents {
     /// The project's agents and its remembered sessions (`store`: the
@@ -1133,6 +1153,13 @@ impl Agents {
     /// The agents contributed (for their settings).
     pub fn contributions(&self) -> &[AgentContribution] {
         &self.agents
+    }
+
+    /// Answer a call of the IDE's tools (D-368) with its result.
+    pub fn answer_tool(&self, call: &crate::agent_tools::ToolCall, result: Value) {
+        if let Some(c) = self.client(call.agent) {
+            c.respond_mcp(&call.id, Ok(result));
+        }
     }
 
     /// Which agents are on (`on(id)`, from Settings, D-261).
@@ -1667,6 +1694,11 @@ impl Agents {
                                     client.set_instructions(
                                         self.ask_questions.then(|| ASK_QUESTIONS.to_string()),
                                     );
+                                    // The IDE's tools (D-368).
+                                    client.set_mcp_servers(vec![(
+                                        crate::agent_tools::SERVER_NAME.into(),
+                                        crate::agent_tools::SERVER_ID.into(),
+                                    )]);
                                     client
                                 },
                                 ready: false,
@@ -1967,9 +1999,36 @@ impl Agents {
                 }
                 // Prompts typed while it opened go on the next poll.
             }
-            AcpEvent::Update { session_id, update } => {
+            AcpEvent::Update {
+                session_id,
+                update,
+                meta,
+            } => {
                 if let Some(i) = self.chat_of(a, &session_id) {
-                    self.update(i, update);
+                    let sub = self.agents[a]
+                        .subagents
+                        .map(|read| read(&meta))
+                        .unwrap_or_default();
+                    let id = match &update {
+                        SessionUpdate::ToolCall(c) => Some(c.id.clone()),
+                        SessionUpdate::ToolCallUpdate(p) => Some(p.id.clone()),
+                        _ => None,
+                    };
+                    if sub.launches
+                        && let Some(id) = &id
+                    {
+                        self.chats[i].log.mark_subagent(id);
+                    }
+                    match sub.parent {
+                        // A subagent's: under its launch (D-368).
+                        Some(parent) => {
+                            let c = &mut self.chats[i];
+                            if let Some(call) = c.log.child_update(&parent, update) {
+                                note_changes(c, &call);
+                            }
+                        }
+                        None => self.update(i, update),
+                    }
                 }
             }
             AcpEvent::PromptDone {
@@ -2124,6 +2183,41 @@ impl Agents {
                     }
                 }
             },
+            // The IDE's tool server (D-368): what it is and its tools here,
+            // calls by the workbench.
+            AcpEvent::McpRequest {
+                id,
+                server_id,
+                method,
+                params,
+                ..
+            } => {
+                use crate::agent_tools as tools;
+                let answer = match method.as_str() {
+                    _ if server_id != tools::SERVER_ID => {
+                        Some(Err((-32602, format!("no server {server_id}"))))
+                    }
+                    "server/discover" => Some(Ok(tools::discover())),
+                    "tools/list" => Some(Ok(tools::list())),
+                    "ping" => Some(Ok(json!({}))),
+                    "tools/call" => {
+                        let (name, arguments) = tools::call_of(&params);
+                        out.push(Effect::Tool(tools::ToolCall {
+                            agent: a,
+                            id: id.clone(),
+                            name,
+                            arguments,
+                        }));
+                        None
+                    }
+                    other => Some(Err((-32601, format!("Method not found: {other}")))),
+                };
+                if let Some(answer) = answer
+                    && let Some(c) = self.client(a)
+                {
+                    c.respond_mcp(&id, answer);
+                }
+            }
             AcpEvent::ReadFile {
                 id,
                 path,
@@ -2285,24 +2379,11 @@ impl Agents {
                     done,
                 });
             }
+            // In the log, or in a subagent's work (an update that didn't
+            // say whose it is).
             SessionUpdate::ToolCallUpdate(p) => {
-                let mut finished = None;
-                for e in c.log.entries.iter_mut().rev() {
-                    if let Entry::Tool { call, done, .. } = e
-                        && call.id == p.id
-                    {
-                        call.apply(&p);
-                        if done.is_none() && (call.status == "completed" || call.status == "failed")
-                        {
-                            *done = Some(log::now_ms());
-                        }
-                        finished = Some(call.clone());
-                        break;
-                    }
-                }
-                if let Some(call) = finished {
+                if let Some(call) = c.log.apply_patch(&p) {
                     note_changes(c, &call);
-                    c.log.dirty = true;
                 }
             }
             SessionUpdate::Plan(entries) => {
@@ -5286,6 +5367,131 @@ mod tests {
     /// A compaction mid-turn (D-305): one line that follows its status,
     /// the summary sent after it as your message not shown, every earlier
     /// message kept; your next message shows again.
+    /// A subagent's work (D-368): its updates, which the agent's
+    /// contribution says are a subagent's, go under the tool call that
+    /// launched it, not into the log's flow; a change to one of its calls
+    /// finds it there; and the launch shows as a subagent, its work
+    /// folded under it.
+    #[test]
+    fn a_subagents_work_goes_under_its_launch() {
+        fn read(meta: &Value) -> Subagent {
+            Subagent {
+                parent: meta["parent"].as_str().map(str::to_string),
+                launches: meta["launch"].as_bool().unwrap_or(false),
+            }
+        }
+        let agent = AgentContribution {
+            id: "fake",
+            name: "Fake".into(),
+            icon: None,
+            command: Err("not run".into()),
+            default_enabled: true,
+            limits: None,
+            subagents: Some(read),
+        };
+        let mut tree = WidgetTree::new();
+        let mut agents = Agents::new(std::env::temp_dir(), vec![agent], None);
+        agents.new_session(&mut tree, Some(0));
+        agents.chats[0].session = Some("s".into());
+        let call = |id: &str, title: &str, status: &str| ToolCall {
+            id: id.into(),
+            title: title.into(),
+            kind: "read".into(),
+            status: status.into(),
+            content: Vec::new(),
+            locations: Vec::new(),
+            raw_input: Some(
+                json!({ "subagent_type": "explore", "description": "Find the parser" }),
+            ),
+            output: None,
+            exit_code: None,
+        };
+        let send = |agents: &mut Agents, update: SessionUpdate, meta: Value| {
+            agents.event(
+                0,
+                AcpEvent::Update {
+                    session_id: "s".into(),
+                    update,
+                    meta,
+                },
+            );
+        };
+        send(
+            &mut agents,
+            SessionUpdate::UserChunk("look".into()),
+            Value::Null,
+        );
+        send(
+            &mut agents,
+            SessionUpdate::ToolCall(call("launch", "Find the parser", "in_progress")),
+            json!({ "launch": true }),
+        );
+        let theirs = json!({ "parent": "launch" });
+        send(
+            &mut agents,
+            SessionUpdate::AgentChunk("Looking ".into()),
+            theirs.clone(),
+        );
+        send(
+            &mut agents,
+            SessionUpdate::AgentChunk("around.".into()),
+            theirs.clone(),
+        );
+        send(
+            &mut agents,
+            SessionUpdate::ToolCall(call("r1", "Read lib.rs", "in_progress")),
+            theirs.clone(),
+        );
+        // A change to its call that doesn't say whose it is.
+        send(
+            &mut agents,
+            SessionUpdate::ToolCallUpdate(oxide_acp::ToolCallPatch {
+                id: "r1".into(),
+                status: Some("completed".into()),
+                ..Default::default()
+            }),
+            Value::Null,
+        );
+        let log = &agents.chats[0].log;
+        // The log has your message and the launch only (after the note
+        // that this test's agent can't start).
+        assert!(matches!(
+            log.entries.as_slice(),
+            [Entry::Note { .. }, Entry::User { .. }, Entry::Tool { call, .. }] if call.id == "launch"
+        ));
+        assert!(log.subagents.contains("launch"));
+        let theirs = &log.children["launch"];
+        assert!(matches!(&theirs[0], Entry::Agent { text } if text == "Looking around."));
+        assert!(matches!(
+            &theirs[1],
+            Entry::Tool { call, done: Some(_), .. } if call.status == "completed"
+        ));
+        // Drawn: one row for the launch, as a subagent; open, its work.
+        let doc = tree.add(Panel::new(Style::default()));
+        let clicks: Rc<RefCell<Vec<ChatClick>>> = Rc::default();
+        let log = &mut agents.chats[0].log;
+        log.sync(&mut tree, doc, &clicks, true, &std::env::temp_dir());
+        let labels = log::tests::all_labels(&mut tree, doc);
+        assert!(
+            labels
+                .iter()
+                .any(|l| l.contains("Explore") && l.contains("Find the parser")),
+            "{labels:?}"
+        );
+        assert!(
+            !labels.iter().any(|l| l.contains("Read lib.rs")),
+            "folded: {labels:?}"
+        );
+        log.open.insert("sub:launch".into());
+        log.dirty = true;
+        log.sync(&mut tree, doc, &clicks, true, &std::env::temp_dir());
+        let labels = log::tests::all_labels(&mut tree, doc);
+        assert!(
+            labels.iter().any(|l| l.contains("Read lib.rs")),
+            "open: {labels:?}"
+        );
+    }
+
     #[test]
     fn a_compaction_is_a_line_not_your_message() {
         let agent = AgentContribution {
@@ -5295,6 +5501,7 @@ mod tests {
             command: Err("not run".into()),
             default_enabled: true,
             limits: None,
+            subagents: None,
         };
         let mut tree = WidgetTree::new();
         let mut agents = Agents::new(std::env::temp_dir(), vec![agent], None);
@@ -5399,6 +5606,7 @@ done"#,
             }),
             default_enabled: true,
             limits: None,
+            subagents: None,
         };
         let mut tree = WidgetTree::new();
         let mut agents = Agents::new(dir.clone(), vec![agent], None);
@@ -5515,6 +5723,7 @@ done"##,
             }),
             default_enabled: true,
             limits: None,
+            subagents: None,
         };
         let mut tree = WidgetTree::new();
         let mut agents = Agents::new(dir.clone(), vec![agent], None);
@@ -5611,6 +5820,7 @@ done"#;
             }),
             default_enabled: true,
             limits: None,
+            subagents: None,
         };
         let store = dir.join("agents.json");
         std::fs::write(
@@ -5693,6 +5903,7 @@ done"#,
             }),
             default_enabled: true,
             limits: None,
+            subagents: None,
         };
         let mut tree = WidgetTree::new();
         let mut agents = Agents::new(dir.clone(), vec![agent], None);
@@ -5949,6 +6160,7 @@ done"#,
             }),
             default_enabled: true,
             limits: None,
+            subagents: None,
         };
         let store = dir.join("state/agents.json");
         let mut agents = Agents::new(root.clone(), vec![agent], Some(store));
@@ -6059,6 +6271,7 @@ done"#,
             command: Err("none".into()),
             default_enabled: true,
             limits: None,
+            subagents: None,
         };
         let mut agents = Agents::new("/p".into(), vec![agent], None);
         let mut tree = WidgetTree::new();
@@ -6088,6 +6301,7 @@ done"#,
             command: Err("none".into()),
             default_enabled: true,
             limits: None,
+            subagents: None,
         };
         let mut agents = Agents::new("/p".into(), vec![agent], None);
         let mut tree = WidgetTree::new();
@@ -6144,6 +6358,7 @@ done"#,
             command: Err("none".into()),
             default_enabled: true,
             limits: None,
+            subagents: None,
         };
         let mut agents = Agents::new("/p".into(), vec![agent], None);
         let mut tree = WidgetTree::new();
@@ -6196,6 +6411,7 @@ done"#,
             command: Err("none".into()),
             default_enabled: true,
             limits: None,
+            subagents: None,
         };
         let mut agents = Agents::new(dir.clone(), vec![agent], None);
         let mut tree = WidgetTree::new();
@@ -6235,6 +6451,7 @@ done"#,
             command: Err("none".into()),
             default_enabled: true,
             limits: None,
+            subagents: None,
         };
         let mut agents = Agents::new("/p".into(), vec![agent], None);
         let mut tree = WidgetTree::new();
@@ -6267,6 +6484,7 @@ done"#,
             command: Err("none".into()),
             default_enabled: true,
             limits: None,
+            subagents: None,
         };
         let mut agents = Agents::new("/p".into(), vec![agent], None);
         let mut tree = WidgetTree::new();
@@ -6312,6 +6530,7 @@ done"#,
             command: Err("none".into()),
             default_enabled: true,
             limits: None,
+            subagents: None,
         };
         let mut agents = Agents::new("/p".into(), vec![agent], None);
         let mut tree = WidgetTree::new();
@@ -6368,6 +6587,7 @@ done"#,
             command: Err("none".into()),
             default_enabled: true,
             limits: None,
+            subagents: None,
         };
         let mut agents = Agents::new("/p".into(), vec![agent], None);
         let mut tree = WidgetTree::new();
@@ -6431,6 +6651,7 @@ done"#,
             command: Err("none".into()),
             default_enabled: true,
             limits: None,
+            subagents: None,
         };
         let mut agents = Agents::new("/p".into(), vec![agent], None);
         let mut tree = WidgetTree::new();
@@ -6488,6 +6709,7 @@ done"#,
             command: custom_command(""),
             default_enabled: on,
             limits: None,
+            subagents: None,
         };
         let mut a = Agents::new(
             "/p".into(),

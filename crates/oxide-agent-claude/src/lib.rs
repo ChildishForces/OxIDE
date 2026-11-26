@@ -26,6 +26,22 @@ pub fn agent() -> AgentContribution {
         command: command(&agents::program_dirs()),
         default_enabled: true,
         limits: Some(limits),
+        subagents: Some(subagents),
+    }
+}
+
+/// Subagents (D-368): the adapter stamps each update a subagent makes
+/// with the id of the Agent (or, before, Task) tool call that launched it,
+/// in `_meta.claudeCode.parentToolUseId`, and names the tool of each call
+/// in `_meta.claudeCode.toolName`.
+pub fn subagents(meta: &Value) -> agents::Subagent {
+    let claude = &meta["claudeCode"];
+    agents::Subagent {
+        parent: claude["parentToolUseId"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        launches: matches!(claude["toolName"].as_str(), Some("Agent" | "Task")),
     }
 }
 

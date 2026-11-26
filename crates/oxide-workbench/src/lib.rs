@@ -17,6 +17,7 @@
 //! status segments are contributed: built-in generic ones (Project) by the
 //! app, language ones by Language Profiles.
 
+pub mod agent_tools;
 pub mod agents;
 mod analysis;
 mod background;
@@ -666,6 +667,9 @@ pub struct Workbench {
     /// height, and the project's name in it.
     title_row: WidgetId,
     title_height: f32,
+    /// The agents' tool calls waiting on the preview (D-368): each with
+    /// the pane's generation when asked, and when.
+    preview_waits: Vec<(agent_tools::ToolCall, u64, std::time::Instant)>,
     /// What the agents' open-files list was last made for: the active
     /// file and every tab's.
     open_files_for: (Option<PathBuf>, Vec<PathBuf>),
@@ -1585,6 +1589,7 @@ impl Workbench {
             title_row,
             title_height: 0.0,
             open_files_for: (None, Vec::new()),
+            preview_waits: Vec::new(),
             title_label,
             stripes: [left_stripe, right_stripe],
             main,
@@ -5479,6 +5484,7 @@ impl Workbench {
             command: agents::custom_command(""),
             default_enabled: false,
             limits: None,
+            subagents: None,
         });
         // Keys live as long as the settings (declared once a run).
         let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
@@ -5587,9 +5593,189 @@ impl Workbench {
         }
     }
 
+    /// One of the IDE's tools, called by an agent (D-368): the Preview
+    /// window driven. Calls that start a build answer once it's done.
+    fn run_agent_tool(&mut self, tree: &mut WidgetTree, call: agent_tools::ToolCall) {
+        use agent_tools::text;
+        let args = call.arguments.clone();
+        let fail = |me: &Self, why: String| me.agents.answer_tool(&call, text(why, true));
+        match call.name.as_str() {
+            "preview_list" | "preview_show" => {
+                let Some(file) = args["file"].as_str().filter(|f| !f.is_empty()) else {
+                    return fail(self, "Say which file (`file`).".into());
+                };
+                let path = if Path::new(file).is_absolute() {
+                    PathBuf::from(file)
+                } else {
+                    self.root_dir.join(file)
+                };
+                let Some(c) = self.editors.live.iter().find(|c| c.handles(&path)).cloned() else {
+                    return fail(
+                        self,
+                        format!("{file}: the IDE has no previews for this kind of file."),
+                    );
+                };
+                // Its text as it is in an editor, else on disk.
+                let open = self
+                    .all_docs()
+                    .into_iter()
+                    .find(|(_, p)| *p == path)
+                    .and_then(|(e, _)| tree.get_mut_quiet::<EditorView>(e))
+                    .map(|e| e.buffer.text());
+                let Some(source) = open.or_else(|| std::fs::read_to_string(&path).ok()) else {
+                    return fail(self, format!("{file}: no such file."));
+                };
+                let markers = (c.find)(&path, &source);
+                let listed = || {
+                    markers
+                        .iter()
+                        .enumerate()
+                        .map(|(i, m)| format!("{i}: {} (line {})", m.name, m.line + 1))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                };
+                if markers.is_empty() {
+                    return fail(self, format!("{file} has no previews."));
+                }
+                if call.name == "preview_list" {
+                    return self.agents.answer_tool(&call, text(listed(), false));
+                }
+                let index = match &args["preview"] {
+                    serde_json::Value::Null => Some(0),
+                    serde_json::Value::Number(n) => n.as_u64().map(|n| n as usize),
+                    serde_json::Value::String(s) => markers
+                        .iter()
+                        .position(|m| m.name.eq_ignore_ascii_case(s.trim()))
+                        .or_else(|| s.trim().parse().ok()),
+                    _ => None,
+                }
+                .filter(|&i| i < markers.len());
+                let Some(index) = index else {
+                    return fail(self, format!("No such preview. {file} has:\n{}", listed()));
+                };
+                self.preview_panel.send(tree, &path, index, c);
+                let action = Self::preview_action();
+                self.show_tool_window(tree, &action, false);
+                self.wait_for_preview(tree, call);
+            }
+            "preview_configure" => {
+                let Some(status) = self.preview_panel.status() else {
+                    return fail(self, "Nothing is showing: show a preview first.".into());
+                };
+                let mut changed = false;
+                if let Some(d) = args["device"].as_str().map(str::trim) {
+                    let found = status.devices.iter().position(|(id, name)| {
+                        id.eq_ignore_ascii_case(d) || name.eq_ignore_ascii_case(d)
+                    });
+                    match found {
+                        Some(i) => {
+                            self.preview_panel.choose_device(i);
+                            changed = true;
+                        }
+                        None => {
+                            let names: Vec<&str> =
+                                status.devices.iter().map(|(_, n)| n.as_str()).collect();
+                            return fail(
+                                self,
+                                if names.is_empty() {
+                                    "This preview shows in one place only.".into()
+                                } else {
+                                    format!("No device {d}. There are: {}.", names.join(", "))
+                                },
+                            );
+                        }
+                    }
+                }
+                match args["appearance"].as_str() {
+                    Some("dark") => {
+                        self.preview_panel.set_dark(true);
+                        changed = true;
+                    }
+                    Some("light") => {
+                        self.preview_panel.set_dark(false);
+                        changed = true;
+                    }
+                    Some(other) => {
+                        return fail(self, format!("No appearance {other}: light or dark."));
+                    }
+                    None => {}
+                }
+                if changed {
+                    self.wait_for_preview(tree, call);
+                } else {
+                    let s = preview_report(&self.root_dir, Some(&status));
+                    self.agents.answer_tool(&call, text(s, false));
+                }
+            }
+            "preview_refresh" => {
+                if self.preview_panel.status().is_none() {
+                    return fail(self, "Nothing is showing: show a preview first.".into());
+                }
+                self.preview_panel.refresh();
+                self.wait_for_preview(tree, call);
+            }
+            "preview_status" => {
+                let status = self.preview_panel.status();
+                let s = preview_report(&self.root_dir, status.as_ref());
+                self.agents.answer_tool(&call, text(s, false));
+            }
+            other => fail(self, format!("No tool {other}.")),
+        }
+    }
+
+    /// Answer `call` once the preview has settled (D-368): built or
+    /// failed after what it asked, or nothing happened for a while.
+    fn wait_for_preview(&mut self, tree: &mut WidgetTree, call: agent_tools::ToolCall) {
+        let generation = self.preview_panel.status().map_or(0, |s| s.generation);
+        self.preview_waits
+            .push((call, generation, std::time::Instant::now()));
+        self.run_preview_waits(tree);
+    }
+
+    /// The agents' tool calls waiting on the preview, answered once it
+    /// settles (each frame while any wait; a timed redraw keeps checking).
+    fn run_preview_waits(&mut self, tree: &mut WidgetTree) {
+        if self.preview_waits.is_empty() {
+            return;
+        }
+        use preview_panel::PaneState;
+        let now = std::time::Instant::now();
+        let status = self.preview_panel.status();
+        let waits = std::mem::take(&mut self.preview_waits);
+        for (call, generation, asked) in waits {
+            let waited = now.duration_since(asked);
+            let quiet = waited >= std::time::Duration::from_secs(2);
+            let settled = match &status {
+                Some(s) => match s.state {
+                    PaneState::Ready | PaneState::Failed(_) => s.generation > generation || quiet,
+                    PaneState::Idle => waited >= std::time::Duration::from_secs(5),
+                    PaneState::Working(_) => false,
+                },
+                None => quiet,
+            };
+            if settled || waited >= std::time::Duration::from_secs(180) {
+                let failed = status
+                    .as_ref()
+                    .is_some_and(|s| matches!(s.state, PaneState::Failed(_)));
+                let report = preview_report(&self.root_dir, status.as_ref());
+                self.agents
+                    .answer_tool(&call, agent_tools::text(report, failed));
+            } else {
+                self.preview_waits.push((call, generation, asked));
+            }
+        }
+        if !self.preview_waits.is_empty() {
+            tree.invalidate_at(
+                oxide_render::Rect::new(0.0, 0.0, 1.0, 1.0),
+                now + std::time::Duration::from_millis(250),
+            );
+        }
+    }
+
     /// Do what the agents ask (ADR 0014, D-261).
     fn agent_effect(&mut self, tree: &mut WidgetTree, effect: agents::Effect) {
         match &effect {
+            agents::Effect::Tool(call) => self.run_agent_tool(tree, call.clone()),
             agents::Effect::ShowTab {
                 container,
                 title,
@@ -10565,6 +10751,7 @@ impl WindowDelegate for Workbench {
                 None => {}
             }
         }
+        self.run_preview_waits(tree);
         step.done("requests, tabs, menus");
         self.run_analysis(tree);
         step.done("run_analysis");
@@ -10886,6 +11073,45 @@ fn name_matches(path: &Path, patterns: &str) -> bool {
             }
             None => name == p,
         })
+}
+
+/// What the Preview window shows, for an agent (D-368): its file, its
+/// preview, device and appearance, and how its build went.
+fn preview_report(root: &Path, s: Option<&preview_panel::PreviewStatus>) -> String {
+    use preview_panel::PaneState;
+    let Some(s) = s else {
+        return "The Preview window shows nothing yet: show a file's preview with preview_show."
+            .into();
+    };
+    let file = s.file.strip_prefix(root).unwrap_or(&s.file).display();
+    let mut out = format!(
+        "File: {file}\nPreview: {} ({} of {}: {})\n",
+        s.previews.get(s.selected).map_or("?", String::as_str),
+        s.selected + 1,
+        s.previews.len(),
+        s.previews.join(", ")
+    );
+    if !s.devices.is_empty() {
+        let on = s
+            .device
+            .as_ref()
+            .and_then(|d| s.devices.iter().find(|(id, _)| id == d))
+            .or(s.devices.first())
+            .map_or("?", |(_, n)| n.as_str());
+        let all: Vec<&str> = s.devices.iter().map(|(_, n)| n.as_str()).collect();
+        out.push_str(&format!("Device: {on} (devices: {})\n", all.join(", ")));
+    }
+    out.push_str(&format!(
+        "Appearance: {}\n",
+        if s.dark { "dark" } else { "light" }
+    ));
+    out.push_str(&match &s.state {
+        PaneState::Idle => "State: not started (the Preview window isn't showing)".to_string(),
+        PaneState::Working(step) => format!("State: building ({step})"),
+        PaneState::Ready => "State: ready, the preview shows".to_string(),
+        PaneState::Failed(why) => format!("State: failed\n{why}"),
+    });
+    out
 }
 
 /// Times the steps of a frame's work. `OXIDE_TRACE_STALLS`: a step over

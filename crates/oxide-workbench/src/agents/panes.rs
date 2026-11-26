@@ -236,6 +236,20 @@ pub(super) fn listed(changes: &[Change], last_turn: bool) -> Vec<(PathBuf, Vec<S
         .collect()
 }
 
+/// A file's columns: its lines added and removed; a new file's only its
+/// added (it can't have lost any: no "−0", D-368). The column stays,
+/// empty, so the others line up.
+fn line_counts(added: usize, removed: usize, new: bool) -> Vec<String> {
+    vec![
+        format!("+{added}"),
+        if new {
+            String::new()
+        } else {
+            format!("\u{2212}{removed}")
+        },
+    ]
+}
+
 /// A file's lines added and removed over its edits.
 pub(super) fn step_counts(steps: &[Step]) -> (usize, usize) {
     steps.iter().fold((0, 0), |(a, r), (old, new)| {
@@ -335,7 +349,7 @@ pub(super) fn sync_changes(
             depth: 1,
         });
         let (a, r) = step_counts(steps);
-        details.push(Some(vec![format!("+{a}"), format!("\u{2212}{r}")]));
+        details.push(Some(line_counts(a, r, made)));
         icons.push(Some(oxide_ui::icons::for_file(&name).clone()));
     }
     if let Some(v) = tree.get_mut::<TreeView>(p.list) {
@@ -465,10 +479,7 @@ pub(super) fn sync_git(
             let (label, span, icon) = file_row(f);
             push(nodes, label, parent, depth, false);
             spans.push(Some(span));
-            details.push(Some(vec![
-                format!("+{}", f.added),
-                format!("\u{2212}{}", f.removed),
-            ]));
+            details.push(Some(line_counts(f.added, f.removed, f.status == 'A')));
             icons.push(Some(icon));
             iconless.push(false);
             rows.push(Some(f.path.clone()));
