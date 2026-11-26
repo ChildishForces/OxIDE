@@ -1,0 +1,17 @@
+[package]
+name = "oxide-lang-wit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# WIT, the WebAssembly component model's interface language (plugins'
+# `wit/`, ADR 0018): grammar, highlighting, folding, symbols, comments.
+[dependencies]
+oxide-workbench.workspace = true
+oxide-syntax.workspace = true
+# Its tree-sitter grammar, the Bytecode Alliance's; C, Apache-2.0 WITH
+# LLVM-exception (D-072). v1.4.0 isn't on crates.io (its 0.2 there is
+# another grammar, stale), so pinned from git.
+tree-sitter-wit = { git = "https://github.com/bytecodealliance/tree-sitter-wit", rev = "f777cdbe11281ccc68ffa30bd7ea34cdf4ddbec6" }

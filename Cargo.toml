@@ -36,6 +36,8 @@ oxide-lang-yaml = { path = "crates/oxide-lang-yaml" }
 oxide-lang-xml = { path = "crates/oxide-lang-xml" }
 oxide-lang-mermaid = { path = "crates/oxide-lang-mermaid" }
 oxide-lang-csv = { path = "crates/oxide-lang-csv" }
+oxide-lang-bash = { path = "crates/oxide-lang-bash" }
+oxide-lang-wit = { path = "crates/oxide-lang-wit" }
 oxide-lang-typescript = { path = "crates/oxide-lang-typescript" }
 oxide-profile-typescript = { path = "crates/oxide-profile-typescript" }
 oxide-lang-swift = { path = "crates/oxide-lang-swift" }

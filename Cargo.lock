@@ -4677,6 +4677,7 @@ dependencies = [
  "oxide-agent-gemini",
  "oxide-agent-opencode",
  "oxide-editor",
+ "oxide-lang-bash",
  "oxide-lang-css",
  "oxide-lang-csv",
  "oxide-lang-json",
@@ -4686,6 +4687,7 @@ dependencies = [
  "oxide-lang-swift",
  "oxide-lang-toml",
  "oxide-lang-typescript",
+ "oxide-lang-wit",
  "oxide-lang-xml",
  "oxide-lang-yaml",
  "oxide-plugins",
@@ -4734,6 +4736,16 @@ dependencies = [
  "oxide-text",
  "regex",
  "regex-syntax",
+]
+
+[[package]]
+name = "oxide-lang-bash"
+version = "0.1.0"
+dependencies = [
+ "oxide-syntax",
+ "oxide-workbench",
+ "serde_json",
+ "tree-sitter-bash",
 ]
 
 [[package]]
@@ -4828,6 +4840,15 @@ dependencies = [
  "serde_json",
  "tree-sitter-javascript",
  "tree-sitter-typescript",
+]
+
+[[package]]
+name = "oxide-lang-wit"
+version = "0.1.0"
+dependencies = [
+ "oxide-syntax",
+ "oxide-workbench",
+ "tree-sitter-wit",
 ]
 
 [[package]]
@@ -7541,6 +7562,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tree-sitter-bash"
+version = "0.25.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9e5ec769279cc91b561d3df0d8a5deb26b0ad40d183127f409494d6d8fc53062"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
 name = "tree-sitter-css"
 version = "0.25.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7631,6 +7662,15 @@ name = "tree-sitter-typescript"
 version = "0.23.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c5f76ed8d947a75cc446d5fccd8b602ebf0cde64ccf2ffa434d873d7a575eff"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-wit"
+version = "1.4.0"
+source = "git+https://github.com/bytecodealliance/tree-sitter-wit?rev=f777cdbe11281ccc68ffa30bd7ea34cdf4ddbec6#f777cdbe11281ccc68ffa30bd7ea34cdf4ddbec6"
 dependencies = [
  "cc",
  "tree-sitter-language",

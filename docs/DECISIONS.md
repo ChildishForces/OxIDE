@@ -4828,6 +4828,39 @@ Chris asked for an editable, windowed table for CSV, TSV and the like, and chose
   - kit-spike `--verify-partial`: 0 differing pixels.
 - **Not yet:** reading is whole-file on each text change, fine for the thousands of rows typical of hand-edited files but not for 100 MB exports (a windowed model, reading on the syntax thread, would be the next step); `#` comment lines read as rows; quoted multi-line fields aren't sniffed for the delimiter (quotes are respected, line breaks inside them aren't). The database module would supply its own `TableModel`.
 
+### D-388 · Shell scripts and WIT as languages
+
+Chris asked for Bash, and highlighting for `.wit` files.
+
+- **`oxide-lang-bash`, "Shell Script":**
+  - **Files:** `.sh`, `.bash`, `.zsh`, `.ksh`, `.command`, `.bats`, using tree-sitter-bash 0.25 (MIT). zsh uses the Bash grammar, which reads most of it. Code blocks named `bash`, `sh`, `shell`, `zsh` or `console` are coloured in Markdown too.
+  - **Highlighting**, curated for the first-match rule in IntelliJ's Shell Script colours:
+    - keywords, plus the builtins that change the shell (`set`, `source`, `exit`, `return`, `trap`, …), as keywords;
+    - `$VARS`, `${…}` and assigned names purple, with the brackets of `${ }`, `$( )`, `<( )` and `$(( ))` in the keyword colour;
+    - strings and heredocs green, function names yellow;
+    - commands and operators left plain.
+  - **Structure:** functions fold and are symbols; so do `if`, loops and `case` blocks. Comments are `#`.
+  - **Language server:** bash-language-server (`start`, installed or through npx). It gives ShellCheck's diagnostics when `shellcheck` is installed.
+- **`oxide-lang-wit`, "WIT":** the WebAssembly component model's interface language, which our plugin interface (`wit/`) is written in.
+  - **The grammar:** the Bytecode Alliance's tree-sitter-wit 1.4.0 (Apache-2.0 WITH LLVM-exception), pinned by git revision because it isn't on crates.io.
+  - **Rejected:** crates.io's `tree-sitter-wit` 0.2.0 is a different, stale grammar. Its generated parser fails on worlds' `export name: func(…)`, and it has no `async`, `future`, `stream` or feature gates.
+  - **Highlighting**, curated from upstream's Neovim query (which uses last-match):
+    - declared names (interfaces, worlds, records, variants, enums, flags, resources, types) in the type colour;
+    - functions yellow; fields purple; cases as constants;
+    - builtin types; package paths; versions as numbers;
+    - `@since`/`@unstable`/`@deprecated` gates as attributes;
+    - `///` and `/** */` as doc comments.
+  - **Structure:** items fold and are symbols. Comments are `//` and `/* */`. No language server.
+- **Verified:**
+  - tests: grammars and queries load; each language's captures on a sample; shell functions as symbols, both ways of writing them; `wit/oxide-plugin.wit` parses with no errors, its symbols `types`, `host`, `plugin`;
+  - snapshots of a temp project with a build script and the plugin interface.
+- **Not yet:**
+  - files are matched by extension only, so `.bashrc`, `.zshrc` and extensionless scripts with a `#!` line aren't recognised. That needs file names and a first-line match on `GrammarContribution`, a platform change;
+  - WIT has no file icon.
+- **Licence files:**
+  - `LICENSE-intellij.txt` beside IntelliJ's icons holds JetBrains' "Open-Source Build Terms", not the Apache License 2.0 that the icons' sources and our READMEs name. The copy in `oxide-lang-csv/icons` (D-387) now has the Apache text.
+  - The copies in `oxide-lang-swift`, `oxide-lang-typescript` and `oxide-profile-swift` are left for Chris to decide.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
