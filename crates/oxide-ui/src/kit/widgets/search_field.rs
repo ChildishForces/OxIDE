@@ -259,7 +259,7 @@ impl Widget for SearchField {
         let focused = cx.is_focused() && cx.is_window_focused();
         if !self.bare {
             cx.scene
-                .quad(Quad::fill(b, theme::POPUP.get()).rounded(4.0));
+                .quad(Quad::fill(b, theme::FIELD.get()).rounded(4.0));
         }
         if self.bare {
         } else if self.error {

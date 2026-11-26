@@ -41,6 +41,49 @@ pub type CodeStyler = Rc<dyn Fn(&str, &str) -> Vec<Vec<(Range<usize>, SpanStyle)
 /// else the SVG or why it can't be drawn.
 pub type DiagramRenderer = Rc<dyn Fn(&str, &str) -> Option<Result<String, String>>>;
 
+/// A list level's indent, and the least room its bullet takes.
+const LIST_STEP: f32 = 16.0;
+
+/// The length of the bullet ("• ", "12. ") `text` starts with, if any.
+fn marker_len(text: &str) -> usize {
+    if text.starts_with("• ") {
+        return "• ".len();
+    }
+    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+    if digits > 0 && text[digits..].starts_with(". ") {
+        digits + 2
+    } else {
+        0
+    }
+}
+
+type Links = Vec<(Range<usize>, String)>;
+
+/// A list item's text with its bullet in front again (rows of text).
+fn with_marker(
+    marker: &str,
+    text: String,
+    spans: Vec<(Range<usize>, SpanStyle)>,
+    links: Links,
+) -> (String, Vec<(Range<usize>, SpanStyle)>, Links) {
+    if marker.is_empty() {
+        return (text, spans, links);
+    }
+    let prefix = format!("{marker} ");
+    let k = prefix.len();
+    (
+        prefix + &text,
+        spans
+            .into_iter()
+            .map(|(r, s)| (r.start + k..r.end + k, s))
+            .collect(),
+        links
+            .into_iter()
+            .map(|(r, l)| (r.start + k..r.end + k, l))
+            .collect(),
+    )
+}
+
 /// A diagram's padding inside its box.
 const DIAGRAM_PAD: f32 = 12.0;
 
@@ -54,6 +97,9 @@ enum Block {
         heading: u8,
         /// Link text (bytes) and where it goes.
         links: Vec<(Range<usize>, String)>,
+        /// A list item's bullet ("•", "12."), drawn apart so the whole
+        /// item's text hangs beside it; empty otherwise.
+        marker: String,
     },
     Code {
         lines: Vec<String>,
@@ -192,16 +238,20 @@ fn parse(
                  indent: f32,
                  heading: u8| {
         let t = text.trim_end().to_string();
+        // A list item's bullet comes off its text (it's drawn apart).
+        let k = if indent > 0.0 { marker_len(&t) } else { 0 };
+        let (marker, t) = (t[..k].trim_end().to_string(), t[k..].to_string());
         if !t.trim().is_empty() {
             let len = t.len();
             let spans = std::mem::take(spans)
                 .into_iter()
-                .filter(|(r, _)| r.start < len)
-                .map(|(r, s)| (r.start..r.end.min(len), s))
+                .filter(|(r, _)| r.end > k && r.start < len + k)
+                .map(|(r, s)| (r.start.max(k) - k..r.end.min(len + k) - k, s))
                 .collect();
             let links = std::mem::take(links)
                 .into_iter()
-                .filter(|(r, _)| r.start < len)
+                .filter(|(r, _)| r.start >= k && r.start < len + k)
+                .map(|(r, l)| (r.start - k..r.end - k, l))
                 .collect();
             blocks.push(Block::Text {
                 text: t,
@@ -209,13 +259,14 @@ fn parse(
                 indent,
                 heading,
                 links,
+                marker,
             });
         }
         text.clear();
         spans.clear();
         links.clear();
     };
-    let indent = |lists: &Vec<Option<u64>>| lists.len() as f32 * 14.0;
+    let indent = |lists: &Vec<Option<u64>>| lists.len() as f32 * LIST_STEP;
     // A table being read: its alignments, rows, the row, header rows.
     let mut table: Option<TableRead> = None;
     let mut in_head = false;
@@ -313,6 +364,7 @@ fn parse(
                                 indent: 0.0,
                                 heading: 0,
                                 links: Vec::new(),
+                                marker: String::new(),
                             });
                             continue;
                         }
@@ -527,9 +579,13 @@ pub fn render_rows(markdown: &str, styler: Option<&CodeStyler>, cols: usize) -> 
                 spans,
                 indent,
                 links,
+                marker,
                 ..
             } => {
-                let indent = (indent / 7.0).round() as usize;
+                // Rows of text show the bullet as text, its item's later
+                // rows hanging under the text.
+                let (text, spans, links) = with_marker(&marker, text, spans, links);
+                let indent = (indent / LIST_STEP * 2.0).round() as usize;
                 // A list item's later rows hang under its text, not its
                 // bullet ("• ", "12. ").
                 let hang = if text.starts_with("• ") {
@@ -718,6 +774,8 @@ enum Laid {
         line: Rc<ShapedLine>,
         /// Index into `blocks`.
         block: usize,
+        /// A list item's bullet and its x (logical px).
+        bullet: Option<(f32, Rc<ShapedLine>)>,
     },
     Code {
         y: f32,
@@ -1155,6 +1213,7 @@ impl DocPopup {
                     indent: 0.0,
                     heading: 0,
                     links: Vec::new(),
+                    marker: String::new(),
                 }
             })
             .collect();
@@ -1166,6 +1225,9 @@ impl DocPopup {
         let mut out = Vec::new();
         for b in &self.blocks {
             match b {
+                Block::Text { text, marker, .. } if !marker.is_empty() => {
+                    out.push(format!("{marker} {text}"))
+                }
                 Block::Text { text, .. } => out.push(text.clone()),
                 Block::Code { lines, .. } => out.push(lines.join("\n")),
                 Block::Rule => out.push("---".into()),
@@ -1225,6 +1287,7 @@ impl DocPopup {
                     spans,
                     indent,
                     heading: h,
+                    marker,
                     ..
                 } => {
                     let style = match *h {
@@ -1244,6 +1307,46 @@ impl DocPopup {
                         unreachable!()
                     };
                     let (block, last) = &mut **p;
+                    // A list's text hangs beside its bullet, every row of
+                    // it; paragraphs after an item's first line up too.
+                    let bullet = (!marker.is_empty()).then(|| {
+                        Rc::new(text.shape_line(
+                            marker,
+                            &[],
+                            theme::POPUP_PROSE.get(),
+                            style,
+                            scale,
+                        ))
+                    });
+                    // Numbers are measured as zeros and right-aligned, so
+                    // "1." and "2." items' text lines up (as browsers do).
+                    let numbered = marker.starts_with(|c: char| c.is_ascii_digit());
+                    let room = if numbered {
+                        let zeros: String = marker
+                            .chars()
+                            .map(|c| if c.is_ascii_digit() { '0' } else { c })
+                            .collect();
+                        text.shape_line(&zeros, &[], theme::POPUP_PROSE.get(), style, scale)
+                            .width
+                            / scale
+                    } else {
+                        bullet.as_ref().map_or(0.0, |b| b.width / scale)
+                    };
+                    let hang = if *indent > 0.0 {
+                        (room + 6.0).max(LIST_STEP)
+                    } else {
+                        0.0
+                    };
+                    let bullet_x = |b: &ShapedLine| {
+                        let w = b.width / scale;
+                        if numbered {
+                            indent + hang - 6.0 - w
+                        } else {
+                            *indent
+                        }
+                    };
+                    let bullet = bullet.map(|b| (bullet_x(&b), b));
+                    let indent = &(indent + hang);
                     let width = inner - indent;
                     let line = match last {
                         Some((line, holds)) if holds.contains(&width) => line.clone(),
@@ -1261,6 +1364,7 @@ impl DocPopup {
                         x: *indent,
                         line,
                         block: i,
+                        bullet,
                     });
                     y += lh;
                 }
@@ -1422,7 +1526,10 @@ impl DocPopup {
             self.bounds.y + self.pad() - self.scroll,
         );
         for l in &self.laid {
-            let Laid::Text { y, x, line, block } = l else {
+            let Laid::Text {
+                y, x, line, block, ..
+            } = l
+            else {
                 continue;
             };
             let (top, left) = (oy + y, ox + x);
@@ -1451,7 +1558,9 @@ impl DocPopup {
         );
         for (i, l) in self.laid.iter().enumerate() {
             match l {
-                Laid::Text { y, x, line, block } => {
+                Laid::Text {
+                    y, x, line, block, ..
+                } => {
                     let (top, left) = (oy + y, ox + x);
                     if pos.1 < top || pos.1 >= top + line.height / s || pos.0 < left {
                         continue;
@@ -2059,7 +2168,12 @@ impl Widget for DocPopup {
         };
         for (i, l) in self.laid.iter().enumerate() {
             match l {
-                Laid::Text { y, x, line, .. } => {
+                Laid::Text {
+                    y, x, line, bullet, ..
+                } => {
+                    if let Some((bx, b)) = bullet {
+                        cx.text.paint_line(cx.scene, b, (ox + bx, oy + y));
+                    }
                     let len = self.text_of(i, 0).map_or(0, str::len);
                     if let Some((from, to)) = range_in(i, 0, len) {
                         for (x0, x1, top, bottom) in line.spans(from, to) {
@@ -2767,7 +2881,15 @@ mod tests {
                 _ => "",
             })
             .collect();
-        assert_eq!(texts, ["• one", "• two items", "1. first", "2. second"]);
+        assert_eq!(texts, ["one", "two items", "first", "second"]);
+        let markers: Vec<&str> = blocks[4..]
+            .iter()
+            .map(|b| match b {
+                Block::Text { marker, .. } => marker.as_str(),
+                _ => "",
+            })
+            .collect();
+        assert_eq!(markers, ["•", "•", "1.", "2."]);
     }
 
     #[test]

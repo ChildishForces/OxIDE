@@ -388,9 +388,11 @@ fn text_fields(tree: &mut WidgetTree, doc: WidgetId, r: &Requests) {
     let r1 = r.clone();
     tree.add_child(
         b,
-        TextField::new("Placeholder").on_change(move |_, t| log(&r1, format!("Text: {t}"))),
+        TextField::new("Placeholder")
+            .width(220.0)
+            .on_change(move |_, t| log(&r1, format!("Text: {t}"))),
     );
-    let mut filled = TextField::new("Name");
+    let mut filled = TextField::new("Name").width(220.0);
     filled.set_text("oxide-ui");
     tree.add_child(b, filled);
     tree.add_child(b, TextField::new("120 px").width(120.0));
@@ -731,8 +733,13 @@ Some prose with `inline code`, **bold**, *italic* and a [link](https://example.c
 ## A list
 
 - A list item
-- Another, with more words so that it wraps onto a second line in a narrow column
-- A third
+- Another, with more words so that it wraps onto a second line, which starts under the item's text rather than under its bullet
+- A third, with a list inside:
+  - Nested, and long enough that its second line hangs under its own text too, one level further in than its parent's
+  - Another nested item
+
+1. Numbered, with a long first item whose later lines line up with its text, not with its number, however wide the number is
+2. A second step
 
 ### A table
 

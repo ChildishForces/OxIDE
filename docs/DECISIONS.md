@@ -4869,6 +4869,29 @@ D-388 found that the `LICENSE-intellij.txt` files next to icons ported from Inte
 - **Added:** `oxide-lang-typescript/icons/README.md`, which was missing. It says where the icons came from and how they were modified (renamed only), as the porting rule asks. They are the same files as Swift's.
 - **When porting from IntelliJ again:** take the licence text from the Apache License itself (or from the intellij-community source tree's Apache text), not from the repository's root `LICENSE.txt`.
 
+### D-390 · Text fields take the inactive selected tab's colour (user)
+
+Chris asked for text inputs on the background of a tab that is active but not focused.
+
+- **The token:** `field.background` is now a reference to `tabs.selected` in both themes: `#26282c` dark (was `#45494a`) and `#e9eaee` light (was white). A theme that changes the tab colour changes the fields with it.
+- **`SearchField`** (non-bare) now draws on `field.background`; it drew on the popup colour before. `TextField` already used the token.
+- **The kitchen sink:** the Text field story's first two fields had no width and shrank to nothing in their wrapping row. They're now 220 px wide.
+
+### D-391 · A list item's whole text hangs beside its bullet
+
+Chris asked for list items' indent to apply to the whole item: a wrapped item's later lines started under its bullet.
+
+- **The bullet is apart from the text:** `parse` takes the bullet ("•", "12.") off a list item's text into `Block::Text::marker`. Spans and links shift with the text.
+- **Layout:** the bullet is shaped on its own and drawn at the item's indent, and the text, every row of it, at the indent plus the bullet's room. That room is the bullet's width plus 6 px, at least 16 px.
+- **Indents:** levels are 16 px apart (was 14), so a nested bullet sits under its parent's text. A later paragraph in an item lines up with the item's text.
+- **Numbers** are measured as if every digit were 0 and right-aligned, as browsers do, so "1." and "2." items' text lines up.
+- **Rows of text** (`render_rows`) put the bullet back in front, and their existing hang applies. `plain_text` (accessibility, tests) includes it.
+- **Copy:** copying a selection copies the text without bullets.
+- **Verified:**
+  - the renderer's tests, including the list markers split from their texts;
+  - the kitchen sink's Markdown story, now with long, nested and numbered items: wrapped lines start under their text at each level, and numbered items line up;
+  - kit-spike `--verify-partial`: 0 differing pixels.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

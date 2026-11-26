@@ -103,7 +103,7 @@ disabled = "#2b2d30"
 disabled_border = "#43454a"
 
 [field]
-background = "#45494a"
+background = "tabs.selected"
 border = "#646464"
 inline_selection = "#214283"
 
