@@ -608,8 +608,8 @@ fn prepare(
         // In an Xcode project (D-342; on a simulator, D-350).
         return prepare_xcode(root, file, device, cancel);
     };
-    let swift = oxide_lang_swift::tool_for("swift", root);
-    let swiftc = oxide_lang_swift::tool_for("swiftc", root);
+    let swift = oxide_lang_swift::sdk_tool_for("swift", root);
+    let swiftc = oxide_lang_swift::sdk_tool_for("swiftc", root);
     // On a simulator: the package built for it, with its SDK (D-343).
     let sim = match device {
         Device::Mac => None,
@@ -741,7 +741,7 @@ fn prepare_xcode(
     let container = oxide_lang_swift::xcode::active_now(&project)
         .ok_or("No Xcode workspace or project here")?;
     let dir = container.path.parent().unwrap_or(&project).to_path_buf();
-    let swiftc = oxide_lang_swift::tool_for("swiftc", root);
+    let swiftc = oxide_lang_swift::sdk_tool_for("swiftc", root);
     // On a simulator (D-350): the scheme built for it, the file's
     // arguments (the index's are this Mac's) moved to its SDK and build
     // folders, and the bridge to show it.
@@ -1379,7 +1379,7 @@ fn prepare_simulator(udid: String, root: PathBuf) {
             let _ = simctl(&["boot", &udid]);
             let _ = simctl(&["bootstatus", &udid, "-b"]);
             let cancel = AtomicBool::new(false);
-            let swiftc = oxide_lang_swift::tool_for("swiftc", &root);
+            let swiftc = oxide_lang_swift::sdk_tool_for("swiftc", &root);
             if let Ok(sdk) = simulator_sdk(&cancel) {
                 let key = format!("{swiftc}\n{}", sdk.display());
                 if let Ok((dir, true)) =

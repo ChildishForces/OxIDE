@@ -1327,8 +1327,20 @@ impl Renderer {
         dx: i32,
         dy: i32,
     ) {
+        // Inside both textures: a rect laid out for a size the window is
+        // only moving to (a resize or zoom step) can reach past them, which
+        // wgpu rejects with a panic.
+        let (tw, th) = (
+            target.width().min(scratch.width()) as i32,
+            target.height().min(scratch.height()) as i32,
+        );
         let [x, y, w, h] = rect;
-        let (x, y, w, h) = (x as i32, y as i32, w as i32, h as i32);
+        let (x0, y0) = ((x as i32).min(tw), (y as i32).min(th));
+        let (x1, y1) = ((x as i32 + w as i32).min(tw), (y as i32 + h as i32).min(th));
+        let (x, y, w, h) = (x0, y0, x1 - x0, y1 - y0);
+        if w <= 0 || h <= 0 {
+            return;
+        }
         // The source part that stays inside `rect` after moving.
         let sx0 = x.max(x - dx);
         let sy0 = y.max(y - dy);

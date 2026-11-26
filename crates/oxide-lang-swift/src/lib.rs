@@ -152,6 +152,26 @@ pub fn tool_for(name: &str, root: &Path) -> String {
     program_for(name, root).unwrap_or_else(|| name.to_string())
 }
 
+/// `name` for building against Xcode's SDKs (SwiftUI previews): the
+/// chosen toolchain, or with Automatic the selected Xcode's, since a
+/// SDK can only be read by the compiler it shipped with (swiftly's 6.2
+/// on PATH can't import Xcode 27's Foundation; D-361). Else as
+/// [`tool_for`].
+pub fn sdk_tool_for(name: &str, root: &Path) -> String {
+    let chosen = CHOSEN.read().map(|c| c.clone()).unwrap_or_default();
+    if chosen.is_empty() || chosen == "auto" {
+        let xcode = toolchains::scan(&toolchains::Places::system())
+            .into_iter()
+            .find(|t| matches!(t.kind, toolchains::Kind::Xcode { selected: true }))
+            .map(|t| t.bin.join(name))
+            .filter(|p| p.is_file());
+        if let Some(p) = xcode {
+            return p.to_string_lossy().into_owned();
+        }
+    }
+    tool_for(name, root)
+}
+
 /// The `.swift` file icon (for views that list files themselves: the
 /// Xcode view, D-337).
 pub fn file_icon() -> oxide_render::Icon {
