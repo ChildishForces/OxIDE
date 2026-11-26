@@ -105,6 +105,8 @@ pub struct Terminal {
     sessions: Vec<(WidgetId, usize)>,
     /// Which tabs show a spinner (a command running in them, D-131).
     shown_busy: Vec<bool>,
+    /// When the shells were last asked whether they run a command.
+    busy_checked: Option<std::time::Instant>,
     selected: Option<usize>,
     /// The tool window was shown last time (to start a session on showing).
     was_shown: bool,
@@ -309,9 +311,11 @@ impl Terminal {
             }
         }
         // Output, and shells that exited.
+        let mut output = opened;
         for (i, (view, _)) in self.sessions.iter().enumerate() {
             if let Some(v) = tree.get_mut_quiet::<TerminalView>(*view) {
                 let rects = v.poll();
+                output |= !rects.is_empty() || v.session.exited;
                 if v.session.exited {
                     closing.push(i);
                 }
@@ -321,9 +325,20 @@ impl Terminal {
             }
         }
         // A command started or finished: spinners on or off. Checked when
-        // anything happens (output, input), never polled.
-        if self.busy(tree) != self.shown_busy {
-            self.refresh(tree, bar);
+        // a shell says something, and at most every 250 ms otherwise (a
+        // command that prints nothing as it starts), not on every frame:
+        // it asks the system about each shell's processes (D-367).
+        let now = std::time::Instant::now();
+        let due = self
+            .busy_checked
+            .is_none_or(|t| now.duration_since(t) >= std::time::Duration::from_millis(250));
+        if (output || due || self.sessions.len() != self.shown_busy.len())
+            && !self.sessions.is_empty()
+        {
+            self.busy_checked = Some(now);
+            if self.busy(tree) != self.shown_busy {
+                self.refresh(tree, bar);
+            }
         }
         closing.sort_unstable();
         closing.dedup();

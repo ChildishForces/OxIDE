@@ -666,6 +666,9 @@ pub struct Workbench {
     /// height, and the project's name in it.
     title_row: WidgetId,
     title_height: f32,
+    /// What the agents' open-files list was last made for: the active
+    /// file and every tab's.
+    open_files_for: (Option<PathBuf>, Vec<PathBuf>),
     title_label: WidgetId,
     /// The left and right tool window stripes.
     stripes: [WidgetId; 2],
@@ -1581,6 +1584,7 @@ impl Workbench {
             closing_splits: Vec::new(),
             title_row,
             title_height: 0.0,
+            open_files_for: (None, Vec::new()),
             title_label,
             stripes: [left_stripe, right_stripe],
             main,
@@ -10445,6 +10449,9 @@ impl WindowDelegate for Workbench {
     }
 
     fn will_draw(&mut self, tree: &mut WidgetTree, cx: &Cx) {
+        // `OXIDE_TRACE_STALLS`: name any step that's slow;
+        // `OXIDE_TRACE_STEPS`: what each costs.
+        let mut step = Step::new();
         // + ▸ Files…: the picker as a sheet; what's chosen comes back
         // through `chosen` and a wake (D-285).
         if let Some(chat) = self.choose_files.take() {
@@ -10456,16 +10463,29 @@ impl WindowDelegate for Workbench {
         }
         // The files open in editors, the active one first, for the `@`
         // lookup (D-287).
-        let active = self.editors.active().map(|d| d.path.clone());
-        let mut open: Vec<PathBuf> = active.iter().cloned().collect();
-        open.extend(
-            self.editors
+        // Worked out when the tabs or the active one change, not every
+        // frame: it asks the disk about each (D-367).
+        let active = self.editors.active().map(|d| &d.path);
+        let same = self.open_files_for.0.as_ref() == active
+            && self.open_files_for.1.len() == self.editors.docs.len()
+            && self
+                .editors
                 .docs
                 .iter()
-                .map(|d| d.path.clone())
-                .filter(|p| p.is_file() && Some(p) != active.as_ref()),
-        );
-        self.agents.set_open_files(open);
+                .zip(&self.open_files_for.1)
+                .all(|(d, p)| d.path == *p);
+        if !same {
+            let active = active.cloned();
+            let all: Vec<PathBuf> = self.editors.docs.iter().map(|d| d.path.clone()).collect();
+            let mut open: Vec<PathBuf> = active.iter().cloned().collect();
+            open.extend(
+                all.iter()
+                    .filter(|p| p.is_file() && Some(*p) != active.as_ref())
+                    .cloned(),
+            );
+            self.agents.set_open_files(open);
+            self.open_files_for = (active, all);
+        }
         let picked: Vec<Chosen> = self.chosen.borrow_mut().drain(..).collect();
         for (chat, paths) in picked {
             for p in paths {
@@ -10545,8 +10565,7 @@ impl WindowDelegate for Workbench {
                 None => {}
             }
         }
-        // `OXIDE_TRACE_STALLS`: name any step that's slow.
-        let mut step = Step::new();
+        step.done("requests, tabs, menus");
         self.run_analysis(tree);
         step.done("run_analysis");
         self.run_search(tree);
@@ -10601,16 +10620,19 @@ impl WindowDelegate for Workbench {
         // A group's last tab, closed: gone now if the group stayed (one
         // that went keeps it while it slides out, D-344).
         self.editors.finish_leaving(tree);
+        step.done("editors.finish_leaving");
         for g in &mut self.other_groups {
             g.finish_leaving(tree);
         }
         // Each split's close-all button, while there are several (D-344).
         let several = !self.other_groups.is_empty();
         self.editors.show_close_all(tree, several);
+        step.done("editors.show_close_all");
         for g in &self.other_groups {
             g.show_close_all(tree, several);
         }
         self.editors.sync_previews(tree);
+        step.done("editors.sync_previews");
         for g in &mut self.other_groups {
             g.sync_previews(tree);
         }
@@ -10626,17 +10648,26 @@ impl WindowDelegate for Workbench {
             self.preview_panel.sync(tree, editor, shown, wake.as_ref());
         }
         self.editors.sync_modified(tree);
+        step.done("editors.sync_modified");
         for g in &mut self.other_groups {
             g.sync_modified(tree);
         }
         self.remember_folds(tree);
+        step.done("remember_folds");
         self.run_history(tree);
+        step.done("run_history");
         self.sync_left_split(tree);
+        step.done("sync_left_split");
         self.run_tool_controls(tree);
+        step.done("run_tool_controls");
         self.run_context_menus(tree);
+        step.done("run_context_menus");
         self.track_recent();
+        step.done("track_recent");
         self.sync_bookmarks(tree);
+        step.done("sync_bookmarks");
         self.run_list_popup(tree);
+        step.done("run_list_popup");
         // File structure (D-218): the tool window follows the active file;
         // a symbol chosen in the popup is gone to.
         {
@@ -10693,8 +10724,11 @@ impl WindowDelegate for Workbench {
         step.done("find and tabs");
         self.sync_problems(tree);
         step.done("sync_problems");
+        step.done("sync_problems");
         self.update_status(tree);
         step.done("update_status");
+        step.done("update_status");
+        step.done("the rest");
     }
 
     fn search_everywhere(
@@ -10854,20 +10888,57 @@ fn name_matches(path: &Path, patterns: &str) -> bool {
         })
 }
 
-/// Times the steps of a frame's work for `OXIDE_TRACE_STALLS`: a step
-/// over 2 ms is reported by name.
-struct Step(Option<std::time::Instant>);
+/// Times the steps of a frame's work. `OXIDE_TRACE_STALLS`: a step over
+/// 2 ms is reported by name. `OXIDE_TRACE_STEPS`: every 600 frames, each
+/// step's mean and worst time over them, costliest first (D-367), for
+/// finding what the per-frame housekeeping spends when nothing is slow.
+struct Step(Option<std::time::Instant>, bool);
+
+thread_local! {
+    static STEP_TOTALS: RefCell<Vec<(&'static str, f64, f32, u32)>> = const { RefCell::new(Vec::new()) };
+}
+
+fn trace_steps() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("OXIDE_TRACE_STEPS").is_some())
+}
 
 impl Step {
     fn new() -> Self {
-        Self(oxide_ui::host::trace_stalls().then(std::time::Instant::now))
+        let totals = trace_steps();
+        let on = totals || oxide_ui::host::trace_stalls();
+        Self(on.then(std::time::Instant::now), totals)
     }
 
-    fn done(&mut self, what: &str) {
+    fn done(&mut self, what: &'static str) {
         if let Some(t) = self.0 {
             let ms = t.elapsed().as_secs_f32() * 1000.0;
-            if ms > 2.0 {
+            if ms > 2.0 && oxide_ui::host::trace_stalls() {
                 eprintln!("slow step: {what} took {ms:.1} ms");
+            }
+            if self.1 {
+                STEP_TOTALS.with(|totals| {
+                    let mut totals = totals.borrow_mut();
+                    let i = match totals.iter().position(|t| t.0 == what) {
+                        Some(i) => i,
+                        None => {
+                            totals.push((what, 0.0, 0.0, 0));
+                            totals.len() - 1
+                        }
+                    };
+                    let e = &mut totals[i];
+                    e.1 += ms as f64;
+                    e.2 = e.2.max(ms);
+                    e.3 += 1;
+                    if e.3 >= 600 {
+                        totals.sort_by(|a, b| b.1.total_cmp(&a.1));
+                        eprintln!("steps over 600 frames (mean, worst ms):");
+                        for (name, sum, worst, n) in totals.iter().filter(|t| t.3 > 0) {
+                            eprintln!("  {name:<40} {:.3}  {worst:.2}", sum / *n as f64);
+                        }
+                        totals.clear();
+                    }
+                });
             }
             self.0 = Some(std::time::Instant::now());
         }

@@ -432,16 +432,24 @@ pub(crate) fn scopes_at(
         .take_while(|c| *c == ' ' || *c == '\t')
         .count();
     let at = start + indent;
-    let mut node = tree.root_node().descendant_for_byte_range(at, at);
+    let Some(target) = tree.root_node().descendant_for_byte_range(at, at) else {
+        return Vec::new();
+    };
+    // Down from the root to it, not up by `parent()`: tree-sitter finds a
+    // parent by searching from the root each time, so the climb cost the
+    // depth squared, every scroll frame (D-367).
     let mut out = Vec::new();
+    let mut node = Some(tree.root_node());
     while let Some(n) = node {
         let (a, b) = (n.start_position().row, n.end_position().row);
         if b > a && grammar.scope_kinds.contains(&n.kind()) {
             out.push((a, b));
         }
-        node = n.parent();
+        if n.id() == target.id() {
+            break;
+        }
+        node = n.child_with_descendant(target);
     }
-    out.reverse();
     out
 }
 

@@ -4256,6 +4256,19 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - **The first frame after idle:** it waits about 23 ms for a swapchain image (the display ramping up).
 - **Revisit:** if a widget's size goes stale, look for a size changed without `get_mut`.
 
+### D-367 · Scroll frames: scopes walked down, per-frame system calls gone, highlighted rows cached
+- **What (Chris: "can you see any further opportunities?", then "get fired in"):** a profile of scrolling on D-366's build, and the three things it pointed at.
+- **Live numbers D-366 lacked** (screen unlocked; scroll 24 px a frame, the 12,431-line file): paint 1.17 → 0.84 ms, frame CPU mean 2.05 → 1.81 ms, p99 3.50 → 3.01. Caret moves and edits are still unmeasured: the bench windows opened in the background without keyboard focus, and I didn't take it.
+- **Sticky headers (about 20% of a scroll frame's active time):** `scopes_at` climbed from the line's node to the root by `Node::parent()`, which tree-sitter answers by searching from the root each time, so the climb cost the depth squared, and `sticky()` runs up to three times a frame. It now walks down from the root with `child_with_descendant`. Measured live: scroll frame CPU mean 1.81 → 1.30 ms, paint 0.84 → 0.57 ms, `sticky` 27 samples → 7.
+- **Per-frame housekeeping:** `OXIDE_TRACE_STEPS` (new) prints each `will_draw`/`wake` step's mean and worst time every 600 frames; the rest of `will_draw` is now timed too. It showed, of about 0.25 ms a frame:
+  - `run_terminal` 0.082 ms: with a terminal open, each shell was asked on every frame whether it runs a command (a system call), though the comment said "never polled". Now on output, and at most every 250 ms otherwise.
+  - 0.042 ms before the timed steps: every frame, each open tab's path was checked on disk (`is_file`) for the chat's `@` lookup. Now only when the tabs or the active one change; a file deleted while open stays in that list until then.
+- **Highlighted rows cached:** a row's styles were worked out again each time it was repainted (60–90 µs a row: the rows under sticky headers on every scroll frame; the minimap and the editor each asking for the same lines). `Styles` now keeps them per state: parses adopted, semantic token sets, edits applied (a new counter, bumped where edits reach the tree and tokens) and the theme's generation. Those are the only places that state changes (`DocSyntax::edited` and `parsed` are its only writers).
+- **Looked at, not changed:** the instance upload (13% in the first profile) sends only what's drawn; after culling it fell to 7 samples of about 125, most of it the minimap, which repaints whole each scroll frame.
+- **Verified:** workspace tests with `OXIDE_VERIFY_LAYOUT=panic`; the three `--verify-partial` runs clean; a snapshot of typing `/*` at the top of a file (every line below turns comment-coloured once the parse lands: the cache goes with the edit and the parse).
+- **Not measured:** the terminal, open-files and cache changes live. The display slept (or the windows were covered) before I could: 11–13 frames presented in 6 s, nothing painted. The step trace's "after" figures were taken in that state and aren't used here.
+- **Seen, not fixed:** three times in a 10 s scroll the display took about 21 ms to hand over the next drawable (`acquiring a swapchain image`), each dropping two or three frames. It's outside our frame work; the cause is unknown (the window was in the background).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

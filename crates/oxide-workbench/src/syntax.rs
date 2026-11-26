@@ -46,22 +46,33 @@ struct Styles {
     semantic: Rc<RefCell<Rows>>,
     /// Bumped with each new set of semantic tokens (D-299).
     semantic_gen: Rc<std::cell::Cell<u64>>,
+    /// Bumped with each edit applied to the tree and the tokens.
+    edits: Rc<std::cell::Cell<u64>>,
+    /// Rows already worked out, for one state of the tree, the tokens and
+    /// the theme (D-367): a row is asked for again whenever it's
+    /// repainted (the rows under sticky headers on every scroll frame,
+    /// the minimap's as well as the editor's), and each ask ran the
+    /// grammar's queries, 60–90 µs a row.
+    cache: RefCell<(StylesKey, HashMap<usize, RowStyles>)>,
 }
+
+/// What a [`Styles`]' rows depend on: parses adopted, semantic token
+/// sets, edits applied, and the theme's generation.
+type StylesKey = (u64, u64, u64, u64);
+type RowStyles = Vec<(Range<usize>, SpanStyle)>;
 
 impl Styles {
-    /// The grammar's styles for `rows`, with injected layers painted
-    /// over (each keeps the colour below where it has none).
-    fn grammar(&self, rope: &Rope, rows: Range<usize>) -> Rows {
-        let Some(syntax) = &self.syntax else {
-            return vec![Vec::new(); rows.len()];
-        };
-        let layers = syntax.borrow().highlight_layers(rope, rows.clone());
-        crate::syntax_theme::layer_styles(layers, rows.len())
+    fn key(&self) -> StylesKey {
+        (
+            self.syntax.as_ref().map_or(0, |s| s.borrow().parses()),
+            self.semantic_gen.get(),
+            self.edits.get(),
+            oxide_ui::theme::generation(),
+        )
     }
-}
 
-impl LineStyles for Styles {
-    fn line_styles(&self, rope: &Rope, rows: Range<usize>) -> Vec<Vec<(Range<usize>, SpanStyle)>> {
+    /// `rows`, not from the cache.
+    fn compute(&self, rope: &Rope, rows: Range<usize>) -> Vec<RowStyles> {
         let semantic = self.semantic.borrow();
         self.grammar(rope, rows.clone())
             .into_iter()
@@ -75,6 +86,39 @@ impl LineStyles for Styles {
                     .map(|(r, h): (Range<usize>, Highlight)| (r, h.span_style()))
                     .collect()
             })
+            .collect()
+    }
+
+    /// The grammar's styles for `rows`, with injected layers painted
+    /// over (each keeps the colour below where it has none).
+    fn grammar(&self, rope: &Rope, rows: Range<usize>) -> Rows {
+        let Some(syntax) = &self.syntax else {
+            return vec![Vec::new(); rows.len()];
+        };
+        let layers = syntax.borrow().highlight_layers(rope, rows.clone());
+        crate::syntax_theme::layer_styles(layers, rows.len())
+    }
+}
+
+impl LineStyles for Styles {
+    fn line_styles(&self, rope: &Rope, rows: Range<usize>) -> Vec<Vec<(Range<usize>, SpanStyle)>> {
+        let key = self.key();
+        let mut cache = self.cache.borrow_mut();
+        if cache.0 != key || cache.1.len() > 20_000 {
+            *cache = (key, HashMap::new());
+        }
+        // The rows not there yet, from the first to the last of them in
+        // one go (a run of them is one query).
+        let missing = |c: &HashMap<usize, RowStyles>, r: &usize| !c.contains_key(r);
+        if let (Some(a), Some(b)) = (
+            rows.clone().find(|r| missing(&cache.1, r)),
+            rows.clone().rev().find(|r| missing(&cache.1, r)),
+        ) {
+            for (row, styles) in (a..b + 1).zip(self.compute(rope, a..b + 1)) {
+                cache.1.insert(row, styles);
+            }
+        }
+        rows.map(|r| cache.1.get(&r).cloned().unwrap_or_default())
             .collect()
     }
 
@@ -126,6 +170,8 @@ struct Doc {
     parse: Option<(u64, Rc<RefCell<DocSyntax>>)>,
     semantic: Rc<RefCell<Rows>>,
     semantic_gen: Rc<std::cell::Cell<u64>>,
+    /// Bumped as edits are applied (the styles' cache goes).
+    edits: Rc<std::cell::Cell<u64>>,
 }
 
 /// A contributed grammar, loaded the first time it's needed (on any
@@ -259,10 +305,13 @@ impl Syntax {
             });
             let semantic = Rc::new(RefCell::new(Rows::new()));
             let semantic_gen: Rc<std::cell::Cell<u64>> = Rc::default();
+            let edits: Rc<std::cell::Cell<u64>> = Rc::default();
             editor.set_line_styles(Rc::new(Styles {
                 syntax: parse.as_ref().map(|(_, s)| s.clone()),
                 semantic: semantic.clone(),
                 semantic_gen: semantic_gen.clone(),
+                edits: edits.clone(),
+                cache: Default::default(),
             }));
             if let Some((_, s)) = &parse {
                 editor.set_scopes(Rc::new(DocScopes(s.clone())));
@@ -282,6 +331,7 @@ impl Syntax {
                     parse,
                     semantic,
                     semantic_gen,
+                    edits,
                 },
             );
             opened.push(*id);
@@ -291,6 +341,7 @@ impl Syntax {
                 continue;
             }
             let Some(c) = changes.get(id) else { continue };
+            doc.edits.set(doc.edits.get() + 1);
             semantic::edited(&mut doc.semantic.borrow_mut(), c);
             let (Some(service), Some((doc_id, syntax))) = (&self.service, &doc.parse) else {
                 continue;
