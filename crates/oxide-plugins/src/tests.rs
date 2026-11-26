@@ -47,6 +47,12 @@ fn a_language_pack_highlights_and_has_symbols() {
     assert_eq!(c.grammars[0].extensions, ["zig", "zon"]);
     assert_eq!(c.comments[0].line, Some("//"));
     assert_eq!(c.file_icons.len(), 1, "its icon loads");
+    // Its server asks first, by the plugin's id and version.
+    let server = &c.language_servers[0];
+    assert_eq!(server.command, "zls");
+    let consent = server.consent.as_ref().expect("a plugin's server asks");
+    assert_eq!(consent.key, "zig@0.1.0");
+    assert_eq!(consent.who, "The Zig plugin");
     let grammar = Arc::new((c.grammars[0].make)().expect("the grammar and queries load"));
     let rope = Rope::from_str(SAMPLE);
     let doc = SyntaxDoc::new(grammar.clone(), &Languages::none(), &rope);

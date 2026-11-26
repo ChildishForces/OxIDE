@@ -161,6 +161,7 @@ impl Language for TypeScript {
                 reports_status: false,
                 root_for: repository_root,
                 semantic_capture: standard_semantic_capture,
+                consent: None,
             }],
             symbol_icons: ["JavaScript", "TypeScript", "TSX"]
                 .into_iter()

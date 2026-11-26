@@ -4551,6 +4551,24 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - disabled and broken plugins;
   - Lua patterns into regexes.
 
+### D-379 · Plugin API milestone 2: a plugin's language server runs only once the user allows it
+- **What (ADR 0018 §6, Chris's "ask once per plugin"):** `LanguageServer` has a new `consent: Option<Consent>` (who asks, and the key the answer is kept by). Built-in languages give `None`. A plugin's server gives "The <name> plugin" and `<id>@<version>`.
+- **Asking** (`Analysis::server_for`):
+  - a server that needs consent and has no answer for its command line is held: the document waits, as it does for any server not yet started;
+  - the workbench shows a modal question: "Allow the Zig plugin to run a program?", the command line, where the program was found, and that it runs with the user's permissions;
+  - Allow is the default button, Don't Allow the cancel (Escape);
+  - a program that isn't installed isn't asked about: it's "not found", as a built-in's is.
+- **Answers** are kept in the data folder's `consent.json` by key, with the command line. A new plugin version or another command asks again. Denied servers show "not allowed" in Language Services. The answers are cached for the run, so `will_draw` doesn't read the file each frame. `consent::forget` (for Settings ▸ Plugins, M4) clears a plugin's.
+- **Plugins' servers:** the manifest's `[language.server]` (command, arguments, settings and initialization options from TOML tables) becomes a `LanguageServer`:
+  - rooted by `repository_root`;
+  - standard semantic tokens.
+- **Verified:**
+  - unit tests: answers by key and command; the Zig pack's server and consent key;
+  - snapshots:
+    - the question on opening a Zig file;
+    - Allow: zls ran, with inlay hints, semantic colours and a green status, and the answer was saved;
+    - Don't Allow (Escape): saved as denied, and no zls process.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

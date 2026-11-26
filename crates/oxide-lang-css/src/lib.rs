@@ -119,6 +119,7 @@ impl Language for Css {
                 reports_status: false,
                 root_for: repository_root,
                 semantic_capture: standard_semantic_capture,
+                consent: None,
             }],
             settings: vec![
                 SettingDef::bool("css.validate", "Validate style sheets", PAGE, true)

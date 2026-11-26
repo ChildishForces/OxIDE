@@ -76,6 +76,7 @@ impl Language for Yaml {
                 reports_status: false,
                 root_for: repository_root,
                 semantic_capture: standard_semantic_capture,
+                consent: None,
             }],
             settings: vec![
                 SettingDef::bool("yaml.schema_store", "Use SchemaStore's schemas", PAGE, true)

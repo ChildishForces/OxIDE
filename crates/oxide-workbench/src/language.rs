@@ -298,6 +298,20 @@ pub struct LanguageServer {
     /// ones; map those first and fall back to
     /// [`standard_semantic_capture`].
     pub semantic_capture: fn(ty: &str, modifiers: &[&str]) -> Option<&'static str>,
+    /// Ask the user before starting it (a plugin's server, ADR 0018 §6):
+    /// who wants it run, and what the answer is remembered by. Built-in
+    /// languages' servers need none.
+    pub consent: Option<Consent>,
+}
+
+/// Who asks to run a language server, and what the answer is kept by
+/// (ADR 0018): a plugin's name, and its id and version. The answer is
+/// asked again when the key or the command changes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Consent {
+    /// Shown in the question: "The Zig plugin".
+    pub who: String,
+    pub key: String,
 }
 
 impl LanguageServer {
@@ -539,6 +553,7 @@ mod tests {
             settings: json!({ "a": 1, "check": { "on": false, "keep": true } }),
             root_for: |_| None,
             semantic_capture: standard_semantic_capture,
+            consent: None,
         }];
         tune_servers(
             &mut s,

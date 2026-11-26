@@ -27,6 +27,7 @@ mod breadcrumbs;
 mod build;
 mod commit;
 mod completion;
+pub mod consent;
 mod console;
 pub mod debug;
 mod debug_breakpoints;
@@ -398,6 +399,10 @@ enum CtxAct {
     AgentSend(usize, String),
 }
 
+/// The consent question on screen (D-379): the server's spec, the
+/// dialog, and the answer.
+type ConsentDialog = (usize, WidgetId, Rc<std::cell::Cell<Option<usize>>>);
+
 /// File ▸ New Project… or Clone Repository…'s dialog (D-376).
 enum ProjectDialog {
     New(welcome::NewProjectDialog),
@@ -745,6 +750,9 @@ pub struct Workbench {
     project_dialog: Option<ProjectDialog>,
     /// File ▸ Close Project asked (D-376): handled on the next frame.
     close_asked: bool,
+    /// Asking whether a plugin may run its language server (D-379): the
+    /// server's spec, the dialog, and the answer.
+    consent_dialog: Option<ConsentDialog>,
     chosen: Rc<RefCell<Vec<Chosen>>>,
     /// Active profiles' names, shown in the status bar.
     pub profiles: Vec<&'static str>,
@@ -1651,6 +1659,7 @@ impl Workbench {
             project_templates: Vec::new(),
             project_dialog: None,
             close_asked: false,
+            consent_dialog: None,
             chosen: Rc::default(),
             profiles: Vec::new(),
             analysis: Analysis::new(Vec::new()),
@@ -10763,6 +10772,49 @@ impl WindowDelegate for Workbench {
             {
                 self.notice = Some(format!("Can't open {}: {e}", folder.display()));
             }
+        }
+        // A plugin's language server, asked about before it first runs
+        // (D-379).
+        if self.consent_dialog.is_none()
+            && let Some((spec, ask)) = self.analysis.consent_ask()
+        {
+            let mut lines = vec![format!(
+                "{} wants to start its language server: {}",
+                ask.consent.who, ask.command
+            )];
+            if let Some(r) = &ask.resolved {
+                lines.push(format!("Found at {r}."));
+            }
+            lines.push(
+                "It runs with your permissions, as programs you start do. OxIDE remembers your answer until the plugin's version or the command changes."
+                    .into(),
+            );
+            let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+            let (overlay, choice) = oxide_ui::kit::widgets::Dialog::show(
+                tree,
+                &format!("Allow {} to run a program?", {
+                    // "The Zig plugin" → "the Zig plugin".
+                    let mut w = ask.consent.who.clone();
+                    if let Some(c) = w.get(..1) {
+                        let lower = c.to_lowercase();
+                        w.replace_range(..1, &lower);
+                    }
+                    w
+                }),
+                &refs,
+                &["Don't Allow", "Allow"],
+                1,
+                0,
+            );
+            self.consent_dialog = Some((spec, overlay, choice));
+        }
+        if let Some((spec, overlay, choice)) = &self.consent_dialog
+            && let Some(c) = choice.take()
+        {
+            let (spec, overlay) = (*spec, *overlay);
+            tree.close_overlay(overlay);
+            self.consent_dialog = None;
+            self.analysis.consent_answered(spec, c == 1);
         }
         // File ▸ Close Project (D-376): saved as on quitting, then the
         // welcome screen in place of this window.

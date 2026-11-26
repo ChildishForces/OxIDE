@@ -83,6 +83,7 @@ impl Language for Swift {
                 settings: json!({}),
                 root_for: project_root,
                 semantic_capture,
+                consent: None,
             }],
             symbol_icons: vec![SymbolIcons {
                 grammar: "Swift",

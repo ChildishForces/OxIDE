@@ -166,6 +166,9 @@ fn leak_all(v: &[String]) -> Vec<&'static str> {
 /// A plugin's language, as the workbench sees any language.
 pub struct PluginLanguage {
     pub plugin: String,
+    /// The plugin's name and version (asking before its server runs).
+    pub plugin_name: String,
+    pub plugin_version: String,
     pub dir: PathBuf,
     pub def: manifest::LanguageDef,
 }
@@ -179,6 +182,8 @@ pub fn languages(plugins: &[Plugin]) -> Vec<PluginLanguage> {
         .flat_map(|(p, m)| {
             m.languages.iter().map(|l| PluginLanguage {
                 plugin: m.id.clone(),
+                plugin_name: m.name.clone(),
+                plugin_version: m.version.clone(),
                 dir: p.dir.clone(),
                 def: l.clone(),
             })
@@ -232,6 +237,38 @@ impl PluginLanguage {
     }
 }
 
+impl PluginLanguage {
+    /// Its language server, which runs only once the user allows it
+    /// (ADR 0018 §6): the consent is keyed by the plugin's id and version.
+    fn server(
+        &self,
+        srv: &manifest::ServerDef,
+        extensions: Vec<&'static str>,
+    ) -> oxide_workbench::language::LanguageServer {
+        let json = |t: &Option<toml::Table>| t.as_ref().and_then(|t| serde_json::to_value(t).ok());
+        oxide_workbench::language::LanguageServer {
+            language_id: leak(&self.def.id),
+            extensions,
+            document_languages: Vec::new(),
+            home_dirs: Vec::new(),
+            program_for: None,
+            launch_for: None,
+            command: srv.command.clone(),
+            args: leak_all(&srv.args),
+            npx_package: None,
+            init_options: json(&srv.init_options),
+            reports_status: false,
+            settings: json(&srv.settings).unwrap_or(serde_json::Value::Null),
+            root_for: oxide_workbench::language::repository_root,
+            semantic_capture: oxide_workbench::language::standard_semantic_capture,
+            consent: Some(oxide_workbench::language::Consent {
+                who: format!("The {} plugin", self.plugin_name),
+                key: format!("{}@{}", self.plugin, self.plugin_version),
+            }),
+        }
+    }
+}
+
 impl Language for PluginLanguage {
     fn id(&self) -> &'static str {
         leak(&self.def.id)
@@ -251,6 +288,8 @@ impl Language for PluginLanguage {
         }
         let me = Arc::new(PluginLanguage {
             plugin: self.plugin.clone(),
+            plugin_name: self.plugin_name.clone(),
+            plugin_version: self.plugin_version.clone(),
             dir: self.dir.clone(),
             def: d.clone(),
         });
@@ -268,6 +307,12 @@ impl Language for PluginLanguage {
         });
         LanguageContributions {
             grammars: vec![grammar],
+            language_servers: d
+                .server
+                .as_ref()
+                .map(|srv| self.server(srv, extensions.clone()))
+                .into_iter()
+                .collect(),
             file_icons: icon
                 .map(|icon| FileIcon {
                     names: leak_all(&d.file_names),

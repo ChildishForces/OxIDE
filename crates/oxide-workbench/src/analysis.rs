@@ -418,6 +418,11 @@ pub struct Analysis {
     /// Other views of a document (splits, D-107) → the view it's
     /// registered under. Set by the workbench each frame.
     pub aliases: HashMap<WidgetId, WidgetId>,
+    /// Servers that need the user's consent (a plugin's, D-379): asked
+    /// and waiting, by spec; answered this run, by spec (so the file isn't
+    /// read each frame).
+    consent_pending: Vec<(usize, crate::consent::Ask)>,
+    consent_known: HashMap<usize, bool>,
 }
 
 /// Something to rename: editor, its chars, where it is (LSP), and the
@@ -490,7 +495,24 @@ impl Analysis {
             diagnostics_generation: 0,
             checked: Default::default(),
             aliases: HashMap::new(),
+            consent_pending: Vec::new(),
+            consent_known: HashMap::new(),
         }
+    }
+
+    /// A server waiting for the user's consent, to ask about (D-379).
+    pub fn consent_ask(&self) -> Option<(usize, crate::consent::Ask)> {
+        self.consent_pending.first().cloned()
+    }
+
+    /// The user answered about `spec`'s server: remembered, and it starts
+    /// (or doesn't) on the next frame.
+    pub fn consent_answered(&mut self, spec: usize, allowed: bool) {
+        if let Some(i) = self.consent_pending.iter().position(|(p, _)| *p == spec) {
+            let (_, ask) = self.consent_pending.remove(i);
+            let _ = crate::consent::remember(&ask.consent, &ask.command, allowed);
+        }
+        self.consent_known.insert(spec, allowed);
     }
 
     fn server_for(&mut self, path: &Path, waker: &Waker) -> Option<usize> {
@@ -515,17 +537,72 @@ impl Analysis {
             return Some(i);
         }
         let s = &self.specs[spec];
+        let cmd = crate::language::server_command(s, &root);
+        // A plugin's server: only once the user allows it (D-379).
+        let mut refused = false;
+        let mut missing = false;
+        if let Some(c) = &s.consent {
+            use crate::consent::{self, Answer};
+            let line = consent::command_line(&s.command, &s.args);
+            let answer = match self.consent_known.get(&spec) {
+                Some(true) => Answer::Allowed,
+                Some(false) => Answer::Denied,
+                None if self.consent_pending.iter().any(|(p, _)| *p == spec) => {
+                    return None;
+                }
+                None => {
+                    let a = consent::answer(c, &line);
+                    if a != Answer::Unknown {
+                        self.consent_known.insert(spec, a == Answer::Allowed);
+                    }
+                    a
+                }
+            };
+            match answer {
+                Answer::Allowed => {}
+                Answer::Denied => refused = true,
+                Answer::Unknown => {
+                    // Nothing to ask about if it isn't installed.
+                    let program = Path::new(&cmd.program);
+                    let found = if program.is_absolute() {
+                        program.is_file()
+                    } else {
+                        crate::agents::find_program(&cmd.program).is_some()
+                    };
+                    if !found {
+                        missing = true;
+                    } else {
+                        let resolved = (cmd.program != s.command).then(|| cmd.program.clone());
+                        self.consent_pending.push((
+                            spec,
+                            consent::Ask {
+                                consent: c.clone(),
+                                command: line,
+                                resolved,
+                            },
+                        ));
+                        return None;
+                    }
+                }
+            }
+        }
         let w = waker.clone();
-        let client = LspClient::spawn_with(
-            &crate::language::server_command(s, &root),
-            &root,
-            s.settings.clone(),
-            s.init_options.clone(),
-            move || w.wake(),
-        )
-        .ok();
+        let client = if refused || missing {
+            None
+        } else {
+            LspClient::spawn_with(
+                &cmd,
+                &root,
+                s.settings.clone(),
+                s.init_options.clone(),
+                move || w.wake(),
+            )
+            .ok()
+        };
         let progress = if client.is_some() {
             Some("starting".into())
+        } else if refused {
+            Some("not allowed".into())
         } else {
             Some(format!("{} not found", s.command))
         };

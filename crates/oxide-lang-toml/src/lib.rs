@@ -141,6 +141,7 @@ impl Language for Toml {
                 reports_status: false,
                 root_for: repository_root,
                 semantic_capture: standard_semantic_capture,
+                consent: None,
             }],
             settings: vec![
                 SettingDef::bool("toml.schemas.enabled", "Validate against JSON schemas", PAGE, true)

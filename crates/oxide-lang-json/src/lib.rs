@@ -126,6 +126,7 @@ impl Language for Json {
                 reports_status: false,
                 root_for: repository_root,
                 semantic_capture: standard_semantic_capture,
+                consent: None,
             }],
             settings: vec![
                 SettingDef::bool("json.schemas.enabled", "Validate against JSON schemas", PAGE, true)
