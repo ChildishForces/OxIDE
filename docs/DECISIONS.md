@@ -4908,6 +4908,23 @@ Chris asked for a proper component for Agent Sessions' New Session button, in th
   - snapshots of the story and of Agent Sessions with the pointer over the button.
 - **Unchanged:** the panel's other flat buttons (Settings) still tint on hover.
 
+### D-393 · iPhone previews show the device's rounded screen (user)
+
+Chris asked for the iPhone preview to have the screen's curved corners, as each device has them.
+
+- **Where the radius comes from:** the simulator device type's own capabilities. `SimDeviceType.capabilities["capabilities"]["DeviceCornerRadius"]` comes from the type's `capabilities.plist`: 62 pt for an iPhone 17 Pro, 0 for an iPhone SE. Apple's data covers every device, including future ones, so there's no table to keep. The dictionary is nested one level in Xcode 27, which a read-only probe of `SimDeviceType` found; the bridge reads both levels.
+- **The bridge** (`bridge.swift`) sends `{"event":"screen","corner":62}` on each load. The profile turns it into `PreviewEvent::Screen { corner_radius }`, a new live-preview event.
+- **The pane:**
+  - **Frames:** `SurfaceView::set_corner_radius` (points). A frame is drawn with that radius scaled with it, and the hairline round it follows. Without a radius (My Mac) it keeps its 3 px rounding.
+  - **Native layers** (a live window, D-347): `NativeLayer::corner_radius` rounds the `CALayerHost` in its own points, with Core Animation's continuous corner curve (the iPhone's shape), masking to it.
+  - **Choosing another device** resets the radius until the new one reports.
+- **Verified:**
+  - a unit test: the layer's radius in its own points, a half-size frame's halved, 3 px without one;
+  - a snapshot of a temp copy of `fixtures/swift-package` on the iPhone 18 Pro simulator, with the frame rounded as the device is. Before the nesting fix it was square;
+  - the workspace tests, clippy, and kit-spike's and ui-spike's `--verify-partial`.
+- **Not verified:** the native-layer path in a live window. Headless snapshots use frames, and I didn't open a live window on your screen to drive the device menu.
+- **Snapshot note:** the preview window's pop-ups (device, appearance) don't draw in headless snapshots, though they work: Down and Enter chose the device here.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

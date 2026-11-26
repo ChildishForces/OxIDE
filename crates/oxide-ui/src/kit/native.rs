@@ -24,6 +24,9 @@ pub struct NativeLayer {
     /// Its own size, in points.
     pub size: (f32, f32),
     pub opacity: f32,
+    /// Its corners' radius in its own points (a device's rounded screen,
+    /// D-393), on a continuous curve; 0 for square.
+    pub corner_radius: f32,
 }
 
 /// A layer and the parts of it that show (window px): its rect clipped by

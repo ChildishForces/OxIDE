@@ -493,6 +493,9 @@ pub fn sync_native_layers(window: &winit::window::Window, layers: &[crate::kit::
             // +1 instance.
             let host: Retained<CALayer> = unsafe { msg_send![host_class, new] };
             host.setAnchorPoint(CGPoint::new(0.0, 0.0));
+            // A device's rounded screen (D-393) is a continuous curve.
+            // SAFETY: a constant Core Animation defines.
+            host.setCornerCurve(unsafe { objc2_quartz_core::kCACornerCurveContinuous });
             clip.addSublayer(&host);
             state.container.addSublayer(&clip);
             state.pieces.push(Piece { clip, host, id: 0 });
@@ -514,6 +517,9 @@ pub fn sync_native_layers(window: &winit::window::Window, layers: &[crate::kit::
                 1.0
             };
             piece.host.setBounds(rect(0.0, 0.0, l.size.0, l.size.1));
+            // Rounded in its own points; the zoom scales it with it.
+            piece.host.setCornerRadius(l.corner_radius as f64);
+            piece.host.setMasksToBounds(l.corner_radius > 0.0);
             let (dx, dy) = (l.rect.x - visible.x, l.rect.y - visible.y);
             let y = if flipped {
                 dy

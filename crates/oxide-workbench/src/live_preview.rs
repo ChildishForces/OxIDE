@@ -37,6 +37,10 @@ pub enum PreviewEvent {
     /// The preview's own layer, shown by the platform (D-347): its id and
     /// size in points. It replaces the frames until another comes.
     Layer { id: u32, width: f32, height: f32 },
+    /// The device's screen: its corners' radius in points (an iPhone's
+    /// rounded display, D-393; 0 for square ones). Frames and layers are
+    /// shown rounded so.
+    Screen { corner_radius: f32 },
     /// Building or starting (the last frame stays, dimmed): what's
     /// happening.
     Working(String),

@@ -2562,6 +2562,7 @@ mod tests {
                 rect: frame,
                 size: (40.0, 40.0),
                 opacity: 1.0,
+                corner_radius: 0.0,
             })
         }
         crate::impl_as_any!();

@@ -402,6 +402,22 @@ var warned = false
 /// The device's screen, set up the first time it's asked for (after the
 /// HID client loaded SimulatorKit); `nil` if it can't be.
 var screenTried = false
+/// The device's screen corner radius in points (D-393), from its type's
+/// capabilities (`DeviceCornerRadius`: 62 for an iPhone 17 Pro, 0 for an
+/// iPhone SE), so the pane rounds the preview as the device does.
+func screenCornerRadius() -> Double {
+    guard let d = simDevice(udid),
+          d.responds(to: NSSelectorFromString("deviceType")),
+          let type = d.value(forKey: "deviceType") as? NSObject,
+          type.responds(to: NSSelectorFromString("capabilities")),
+          let caps = type.value(forKey: "capabilities") as? NSDictionary
+    else { return 0 }
+    // The type's capabilities.plist sits under "capabilities" (Xcode 27).
+    let inner = caps["capabilities"] as? NSDictionary
+    let r = (inner?["DeviceCornerRadius"] ?? caps["DeviceCornerRadius"]) as? NSNumber
+    return r?.doubleValue ?? 0
+}
+
 var deviceScreenShown: Screen?
 func deviceScreen() -> Screen? {
     if !screenTried {
@@ -454,6 +470,7 @@ func handle(_ c: [String: Any]) {
     let cmd = c["cmd"] as? String ?? ""
     switch cmd {
     case "load":
+        emit(["event": "screen", "corner": screenCornerRadius()])
         var c = c
         // Its own screen if asked and it can be, else the app's frames.
         if c["layers"] as? Bool == true, let s = deviceScreen(), let size = s.size {

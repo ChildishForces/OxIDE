@@ -84,6 +84,9 @@ pub struct SurfaceView {
     layer: Option<(u32, (f32, f32))>,
     /// Dimmed (the frame is out of date: a build is under way).
     dim: bool,
+    /// The device's screen corners' radius in the frame's points (an
+    /// iPhone's, D-393); 0: the frame's own small rounding.
+    corner: f32,
     label: String,
     on_input: Option<OnInput>,
     /// Where the frame was last drawn (window px), for mapping input.
@@ -100,6 +103,7 @@ impl SurfaceView {
             frame_scale: 1.0,
             layer: None,
             dim: false,
+            corner: 0.0,
             label: String::new(),
             on_input: None,
             shown: Rect::default(),
@@ -138,6 +142,27 @@ impl SurfaceView {
 
     pub fn has_layer(&self) -> bool {
         self.layer.is_some()
+    }
+
+    /// The device's screen corners' radius in the frame's points (0 for
+    /// square screens): the frame is shown rounded so, scaled with it.
+    /// Through `tree.get_mut` (repaints it).
+    pub fn set_corner_radius(&mut self, radius: f32) {
+        self.corner = radius.max(0.0);
+    }
+
+    pub fn corner_radius(&self) -> f32 {
+        self.corner
+    }
+
+    /// The radius the frame is drawn with in `shown` (window px).
+    fn shown_radius(&self, shown: Rect) -> f32 {
+        let (fw, _) = self.frame_points();
+        if self.corner > 0.0 && fw > 0.0 {
+            self.corner * shown.w / fw
+        } else {
+            3.0
+        }
     }
 
     pub fn set_dimmed(&mut self, dim: bool) {
@@ -268,18 +293,20 @@ impl Widget for SurfaceView {
         if self.layer.is_some() {
             return;
         }
-        // A hairline around it, then the frame, dimmed while out of date.
+        // A hairline around it, then the frame, dimmed while out of date;
+        // rounded as the device's screen is.
+        let radius = self.shown_radius(r);
         cx.scene.quad(
             Quad::fill(
                 Rect::new(r.x - 1.0, r.y - 1.0, r.w + 2.0, r.h + 2.0),
                 Color::TRANSPARENT,
             )
             .border(1.0, theme::BORDER.get())
-            .rounded(4.0),
+            .rounded(radius + 1.0),
         );
         if let Some(id) = self.surface {
             cx.scene
-                .surface(id, r, if self.dim { 0.5 } else { 1.0 }, 3.0);
+                .surface(id, r, if self.dim { 0.5 } else { 1.0 }, radius);
         }
     }
 
@@ -291,6 +318,7 @@ impl Widget for SurfaceView {
             rect,
             size,
             opacity: if self.dim { 0.5 } else { 1.0 },
+            corner_radius: self.corner,
         })
     }
 
@@ -443,8 +471,17 @@ mod tests {
                 rect: Rect::new(105.0, 100.0, 390.0, 200.0),
                 size: (390.0, 200.0),
                 opacity: 0.5,
+                corner_radius: 0.0,
             })
         );
+        // A device's rounded screen (D-393): the layer in its own points,
+        // a frame scaled with it (half size: half the radius).
+        v.set_corner_radius(62.0);
+        assert_eq!(v.native_layer(bounds, 2.0).unwrap().corner_radius, 62.0);
+        let half = Rect::new(0.0, 0.0, 195.0, 100.0);
+        assert_eq!(v.shown_radius(half), 31.0);
+        v.set_corner_radius(0.0);
+        assert_eq!(v.shown_radius(half), 3.0, "square screens: the frame's own");
         // Input maps by its size.
         assert_eq!(v.frame_points(), (390.0, 200.0));
         v.set_layer(None);

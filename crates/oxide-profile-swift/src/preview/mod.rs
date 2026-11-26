@@ -1677,6 +1677,15 @@ fn read_frames(
                 drop(ev);
                 (shared.wake)();
             }
+            Some("screen") => {
+                let corner_radius = v["corner"].as_f64().unwrap_or(0.0) as f32;
+                shared
+                    .events
+                    .lock()
+                    .unwrap()
+                    .push(PreviewEvent::Screen { corner_radius });
+                (shared.wake)();
+            }
             Some("layer") if current(shared) => {
                 shown("layer");
                 let (Some(id), Some(w), Some(h)) =

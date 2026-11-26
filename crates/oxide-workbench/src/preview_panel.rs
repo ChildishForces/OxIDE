@@ -285,6 +285,8 @@ impl LivePane {
             if let Some(v) = tree.get_mut::<SurfaceView>(self.canvas) {
                 v.set_surface(None);
                 v.set_layer(None);
+                // Square until the new device says otherwise.
+                v.set_corner_radius(0.0);
             }
         }
     }
@@ -457,6 +459,11 @@ impl LivePane {
                 } => {
                     if let Some(v) = tree.get_mut::<SurfaceView>(self.canvas) {
                         v.frame_arrived(width, height, scale);
+                    }
+                }
+                PreviewEvent::Screen { corner_radius } => {
+                    if let Some(v) = tree.get_mut::<SurfaceView>(self.canvas) {
+                        v.set_corner_radius(corner_radius);
                     }
                 }
                 PreviewEvent::Layer { id, width, height } => {
