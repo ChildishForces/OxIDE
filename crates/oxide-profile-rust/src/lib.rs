@@ -68,6 +68,7 @@ impl LanguageProfile for RustProfile {
         Contributions {
             // Cargo's build output.
             excluded_dirs: vec!["target"],
+            folder_kinds: vec![folder_kind],
             // Agents' worktrees build into the project's own target folder
             // (D-267): no build from scratch per worktree. Cargo locks it,
             // so builds in two at once take turns.
@@ -623,6 +624,20 @@ impl BackgroundTask for CargoSync {
             return self.rx.is_some();
         }
         false
+    }
+}
+
+/// A package's folders (D-382): beside its manifest, `src` and `examples`
+/// are sources, `tests` and `benches` test sources.
+fn folder_kind(name: &str, siblings: &[&str]) -> Option<oxide_ui::tree::FolderKind> {
+    use oxide_ui::tree::FolderKind;
+    if !siblings.contains(&"Cargo.toml") {
+        return None;
+    }
+    match name {
+        "src" | "examples" => Some(FolderKind::Sources),
+        "tests" | "benches" => Some(FolderKind::TestSources),
+        _ => None,
     }
 }
 

@@ -356,6 +356,8 @@ A **computed choice** (`SettingDef::choice_with`, `Kind::Computed`, D-331) lists
 
 A changed server command or server settings restarts that server (`Analysis::reconfigure`). Profiles' background tasks hear `settings_changed`.
 
+**Folders' kinds (D-382).** `folders.rs` keeps excluded names (the platform's and the profiles'), the profiles' `folder_kinds`, and the user's marks (workspace state). From them come the Project view's `ScanRules` (excluded folders shown, read when expanded; sources, tests, resources and generated marked with their icons) and the one exclusion list (`oxide_index::is_excluded`: names, `/paths`, `!/paths`) that search, the index and the watcher use. The Project view's menu has Mark Directory as ▸.
+
 **Plugins (ADR 0018, D-378 to D-381).** `oxide-plugins` finds plugins (the data folder's `plugins/`, `OXIDE_PLUGIN_PATH`):
 - their languages become `PluginLanguage`s, contributions like a built-in language's;
 - their inspections and actions become `extensions::Extensions`, run by `extensions::Runner` on worker threads; problems go to `Analysis::set_inspected`, edits are one undo step;

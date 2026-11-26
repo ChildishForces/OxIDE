@@ -55,11 +55,13 @@ pub struct Watch {
 }
 
 impl Watch {
-    /// Watch `root`, ignoring folders named in `excluded`. `wake` is
+    /// Watch `root`, ignoring excluded folders (`oxide_index::is_excluded`'s
+    /// form); a rescan reads the tree with `rules` (D-382). `wake` is
     /// called (on the debounce thread) when a batch is ready.
     pub fn start(
         root: &Path,
         excluded: Vec<String>,
+        rules: oxide_ui::tree::ScanRules,
         wake: impl Fn() + Send + 'static,
     ) -> notify::Result<Self> {
         let (raw_tx, raw) = channel::<notify::Result<notify::Event>>();
@@ -120,8 +122,7 @@ impl Watch {
                     paths.sort();
                     paths.dedup();
                     let rescan = structural.then(|| {
-                        let names: Vec<&str> = excluded.iter().map(String::as_str).collect();
-                        let tree = FileTree::scan_with(&root, &names).unwrap_or_else(|_| {
+                        let tree = FileTree::scan_rules(&root, &rules).unwrap_or_else(|_| {
                             FileTree::scan_with(&root, &[]).unwrap_or(empty(&root))
                         });
                         (tree, crate::search::walk(&root, &excluded))
@@ -145,14 +146,12 @@ impl Watch {
     }
 }
 
-/// Is `path` inside a folder named in `excluded` (below `root`)?
+/// Is `path` inside an excluded folder (below `root`; names anywhere,
+/// `/paths` from the root, D-382)?
 fn is_excluded(root: &Path, path: &Path, excluded: &[String]) -> bool {
-    let Ok(rel) = path.strip_prefix(root) else {
-        // FSEvents reports real paths; `root` may go through a symlink.
-        return false;
-    };
-    rel.components()
-        .any(|c| excluded.iter().any(|x| c.as_os_str() == x.as_str()))
+    path.strip_prefix(root).is_ok_and(|rel| {
+        oxide_index::in_excluded(&rel.to_string_lossy().replace('\\', "/"), excluded)
+    })
 }
 
 /// A tree with only the root, if scanning fails.
@@ -168,6 +167,8 @@ fn empty(root: &Path) -> FileTree {
             children: Vec::new(),
             is_dir: true,
             depth: 0,
+            kind: None,
+            unloaded: false,
         }],
     }
 }
@@ -259,9 +260,14 @@ mod tests {
         // FSEvents reports canonical paths (/private/var/… on macOS).
         let root = root.canonicalize().unwrap();
         let (wake_tx, woken) = channel();
-        let watch = Watch::start(&root, vec!["target".into()], move || {
-            let _ = wake_tx.send(());
-        })
+        let watch = Watch::start(
+            &root,
+            vec!["target".into()],
+            Default::default(),
+            move || {
+                let _ = wake_tx.send(());
+            },
+        )
         .unwrap();
         // FSEvents may report events from just before the stream started.
         std::thread::sleep(Duration::from_millis(300));

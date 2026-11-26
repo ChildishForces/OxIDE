@@ -217,6 +217,10 @@ impl Workbench {
             .flat_map(|p| p.contributions.file_icons.iter().cloned())
             .collect();
         icons.extend(self.profile_state.base_icons.iter().cloned());
+        let kinds: Vec<oxide_ui::tree::KindOf> = parts
+            .iter()
+            .flat_map(|p| p.contributions.folder_kinds.iter().copied())
+            .collect();
         let mut excluded = self.profile_state.base_excluded.clone();
         excluded.extend(
             parts
@@ -266,7 +270,13 @@ impl Workbench {
         self.sync_available(tree, &Self::preview_action());
         // Excluded folders: the Project view, search, the index and the
         // watcher without (or with) them.
-        if excluded != self.excluded {
+        let kinds_changed = kinds.len() != self.folders.kinds.len()
+            || kinds
+                .iter()
+                .zip(&self.folders.kinds)
+                .any(|(a, b)| !std::ptr::fn_addr_eq(*a, *b));
+        if excluded != self.folders.names || kinds_changed {
+            self.folders.kinds = kinds;
             self.set_excluded(excluded.clone());
             if !first {
                 self.rescan_project(tree);
@@ -283,10 +293,9 @@ impl Workbench {
 
     /// The Project view and file list scanned again (excluded folders
     /// changed), and the watcher restarted with them.
-    fn rescan_project(&mut self, tree: &mut WidgetTree) {
+    pub(crate) fn rescan_project(&mut self, tree: &mut WidgetTree) {
         let root: PathBuf = self.root_dir.clone();
-        let names: Vec<&str> = self.excluded.iter().map(String::as_str).collect();
-        if let Ok(t) = oxide_ui::tree::FileTree::scan_with(&root, &names) {
+        if let Ok(t) = oxide_ui::tree::FileTree::scan_rules(&root, &self.folders.rules()) {
             let files = crate::search::walk(&root, &self.excluded);
             self.apply_rescan(tree, t, files);
         }
@@ -294,8 +303,13 @@ impl Workbench {
             && self.watch.is_some()
         {
             let ww = w.clone();
-            self.watch =
-                crate::watch::Watch::start(&root, self.excluded.clone(), move || ww.wake()).ok();
+            self.watch = crate::watch::Watch::start(
+                &root,
+                self.excluded.clone(),
+                self.folders.rules(),
+                move || ww.wake(),
+            )
+            .ok();
         }
     }
 

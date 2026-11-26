@@ -164,6 +164,8 @@ fn empty_tree() -> FileTree {
             children: Vec::new(),
             is_dir: true,
             depth: 0,
+            kind: None,
+            unloaded: false,
         }],
     }
 }
@@ -730,6 +732,8 @@ fn build(
             children: Vec::new(),
             is_dir: usage.is_none(),
             depth,
+            kind: None,
+            unloaded: false,
         });
         tab.tree.nodes[parent as usize].children.push(id);
         tab.iconless.push(icon.is_none());

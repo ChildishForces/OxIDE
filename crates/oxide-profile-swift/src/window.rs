@@ -129,6 +129,8 @@ fn node(name: &str, parent: u32, depth: u16, is_dir: bool) -> Node {
         children: Vec::new(),
         is_dir,
         depth,
+        kind: None,
+        unloaded: false,
     }
 }
 

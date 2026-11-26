@@ -94,6 +94,9 @@ pub struct Contributions {
     /// Folder names to leave out of the project view and search (build
     /// output, e.g. `target`).
     pub excluded_dirs: Vec<&'static str>,
+    /// What folders are from their names and what's beside them (D-382):
+    /// sources, tests, resources (`src` beside `Cargo.toml`).
+    pub folder_kinds: Vec<oxide_ui::tree::KindOf>,
     /// Icons for the tool's project files (manifests, lock files; D-112).
     pub file_icons: Vec<FileIcon>,
     /// Settings merged over a language server's own, by its
@@ -382,6 +385,7 @@ pub fn activate(
         all.actions.extend(c.actions);
         all.tasks.extend(c.tasks);
         all.excluded_dirs.extend(c.excluded_dirs);
+        all.folder_kinds.extend(c.folder_kinds);
         all.file_icons.extend(c.file_icons);
         all.server_settings.extend(c.server_settings);
         all.settings.extend(c.settings);

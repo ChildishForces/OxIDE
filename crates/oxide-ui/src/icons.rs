@@ -20,6 +20,13 @@ macro_rules! icon {
 
 icon!(folder, "folder.svg");
 icon!(module, "module.svg");
+// Folders' kinds (D-382): sources, tests, resources, generated, excluded.
+icon!(source_root, "sourceRoot.svg");
+icon!(test_root, "testRoot.svg");
+icon!(resources_root, "resourcesRoot.svg");
+icon!(test_resources_root, "testResourcesRoot.svg");
+icon!(generated_source, "generatedSource.svg");
+icon!(exclude_root, "excludeRoot.svg");
 icon!(chevron_right, "chevronRight.svg");
 icon!(chevron_down, "chevronDown.svg");
 icon!(chevron_up, "chevronUp.svg");

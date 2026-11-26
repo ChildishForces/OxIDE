@@ -57,6 +57,7 @@ impl LanguageProfile for TypeScriptProfile {
     fn activate(&self, _root: &Path) -> Contributions {
         Contributions {
             excluded_dirs: vec!["node_modules"],
+            folder_kinds: vec![folder_kind],
             settings: vec![
                 SettingDef::choice(
                     RUNTIME,
@@ -90,6 +91,20 @@ impl LanguageProfile for TypeScriptProfile {
             .filter(|d| MARKERS.iter().any(|m| d.join(m).is_file()))
             .last()
             .map(Path::to_path_buf)
+    }
+}
+
+/// A package's folders (D-382): beside `package.json`, `src` is sources
+/// and `test`, `tests` and `__tests__` test sources.
+fn folder_kind(name: &str, siblings: &[&str]) -> Option<oxide_ui::tree::FolderKind> {
+    use oxide_ui::tree::FolderKind;
+    if !siblings.contains(&"package.json") {
+        return None;
+    }
+    match name {
+        "src" => Some(FolderKind::Sources),
+        "test" | "tests" | "__tests__" => Some(FolderKind::TestSources),
+        _ => None,
     }
 }
 

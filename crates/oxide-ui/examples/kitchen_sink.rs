@@ -27,7 +27,7 @@ use oxide_ui::kit::widgets::{
     Shimmer, Spinner, TabBar, TabItem, TextField, Toggle, Tooltip, scroll_view, split_view,
 };
 use oxide_ui::kit::{KitWindow, WidgetId, WidgetTree, WindowDelegate};
-use oxide_ui::tree::{FileTree, Node, TreeView};
+use oxide_ui::tree::{FileTree, FolderKind, Node, ScanRules, TreeView};
 use oxide_ui::{Cx, HostOptions, icons, theme};
 
 /// A story: its name in the sidebar, what it shows, and how it's built
@@ -482,6 +482,8 @@ fn file_tree() -> FileTree {
         children: vec![1, 5],
         is_dir: true,
         depth: 0,
+        kind: None,
+        unloaded: false,
     }];
     let mut add = |name: &str, parent: u32, is_dir: bool, depth: u16, children: Vec<u32>| {
         nodes.push(Node {
@@ -490,6 +492,8 @@ fn file_tree() -> FileTree {
             children,
             is_dir,
             depth,
+            kind: None,
+            unloaded: false,
         })
     };
     add("src", 0, true, 1, vec![2, 3, 4]); // 1
@@ -535,6 +539,49 @@ fn trees(tree: &mut WidgetTree, doc: WidgetId, r: &Requests) {
     view.set_node_details(details);
     view.expand_all();
     tree.add_child(holder, view);
+
+    // Every kind of folder (D-382), from a scratch folder: the excluded
+    // one is read when it's expanded.
+    let b = section(
+        tree,
+        doc,
+        "Folders by kind: sources, tests, resources, generated, excluded (read when expanded)",
+    );
+    let holder = tree.add_child(
+        b,
+        Panel::new(sized(300.0, 236.0)).border(1.0, theme::BORDER),
+    );
+    let root = std::env::temp_dir().join("oxide-kitchen-sink-folders");
+    for (dir, file) in [
+        ("src", "main.rs"),
+        ("tests", "smoke.rs"),
+        ("resources", "logo.svg"),
+        ("test-resources", "fixture.json"),
+        ("generated", "bindings.rs"),
+        ("target/debug", "app"),
+        ("docs", "guide.md"),
+    ] {
+        let _ = std::fs::create_dir_all(root.join(dir));
+        let _ = std::fs::write(root.join(dir).join(file), "");
+    }
+    let mut rules = ScanRules::default();
+    for (path, kind) in [
+        ("src", FolderKind::Sources),
+        ("tests", FolderKind::TestSources),
+        ("resources", FolderKind::Resources),
+        ("test-resources", FolderKind::TestResources),
+        ("generated", FolderKind::GeneratedSources),
+        ("target", FolderKind::Excluded),
+    ] {
+        rules.marks.insert(path.into(), Some(kind));
+    }
+    if let Ok(files) = FileTree::scan_rules(&root, &rules) {
+        let r2 = r.clone();
+        let mut view = TreeView::new(files)
+            .on_open(move |_, p| log(&r2, format!("Tree: open {}", p.display())));
+        view.set_scan_rules(rules);
+        tree.add_child(holder, view);
+    }
 }
 
 fn scrolls(tree: &mut WidgetTree, doc: WidgetId, _: &Requests) {

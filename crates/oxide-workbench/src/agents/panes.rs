@@ -347,6 +347,8 @@ pub(super) fn sync_changes(
             children: Vec::new(),
             is_dir: false,
             depth: 1,
+            kind: None,
+            unloaded: false,
         });
         let (a, r) = step_counts(steps);
         details.push(Some(line_counts(a, r, made)));
@@ -418,6 +420,8 @@ pub(super) fn sync_git(
             children: Vec::new(),
             is_dir: dir,
             depth,
+            kind: None,
+            unloaded: false,
         });
         nodes[parent as usize].children.push(id);
         id

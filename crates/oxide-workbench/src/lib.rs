@@ -36,6 +36,7 @@ mod editors;
 pub mod extensions;
 mod find;
 mod find_in_files;
+pub mod folders;
 mod gear;
 mod git;
 mod history;
@@ -399,6 +400,9 @@ enum CtxAct {
     /// A message's action in a chat (D-265); a prompt sent in one.
     AgentMessage(usize, usize, agents::MessageAct),
     AgentSend(usize, String),
+    /// Mark Directory as ▸ (D-382): a folder, its new kind (`None`:
+    /// unmarked).
+    MarkFolder(PathBuf, Option<oxide_ui::tree::FolderKind>),
 }
 
 /// The consent question on screen (D-379): the server's spec, the
@@ -755,6 +759,9 @@ pub struct Workbench {
     /// Asking whether a plugin may run its language server (D-379): the
     /// server's spec, the dialog, and the answer.
     consent_dialog: Option<ConsentDialog>,
+    /// What the project's folders are (D-382): excluded names, profiles'
+    /// kinds, the user's marks.
+    folders: folders::Folders,
     /// Settings ▸ Plugins (D-381): who manages plugins (the app's), the
     /// page while it shows, and Restart OxIDE asked.
     plugin_manager: Option<Box<dyn plugins_page::PluginManager>>,
@@ -1670,6 +1677,7 @@ impl Workbench {
             project_dialog: None,
             close_asked: false,
             consent_dialog: None,
+            folders: Default::default(),
             plugin_manager: None,
             plugins_page: None,
             restart_asked: false,
@@ -2744,6 +2752,43 @@ impl Workbench {
         MenuRow::submenu("Copy Path/Reference…", rows).into()
     }
 
+    /// Mark Directory as ▸ (D-382): each kind it isn't, and unmarking the
+    /// one it is ("Cancel Exclusion" for excluded, IntelliJ's).
+    fn mark_rows(
+        path: &Path,
+        now: Option<oxide_ui::tree::FolderKind>,
+        acts: &mut Vec<CtxAct>,
+    ) -> oxide_ui::kit::widgets::MenuEntry {
+        use oxide_ui::kit::widgets::{MenuEntry, MenuRow};
+        use oxide_ui::tree::FolderKind;
+        let mut rows: Vec<MenuEntry> = Vec::new();
+        for k in FolderKind::ALL {
+            if Some(k) == now {
+                continue;
+            }
+            if k == FolderKind::Excluded {
+                rows.push(MenuEntry::Separator);
+            }
+            acts.push(CtxAct::MarkFolder(path.to_path_buf(), Some(k)));
+            rows.push(
+                MenuRow::new(k.title(), acts.len() - 1)
+                    .icon(k.icon())
+                    .into(),
+            );
+        }
+        if let Some(k) = now {
+            rows.push(MenuEntry::Separator);
+            let title = if k == FolderKind::Excluded {
+                "Cancel Exclusion".to_string()
+            } else {
+                format!("Unmark as {}", k.title())
+            };
+            acts.push(CtxAct::MarkFolder(path.to_path_buf(), None));
+            rows.push(MenuRow::new(title, acts.len() - 1).into());
+        }
+        MenuRow::submenu("Mark Directory as", rows).into()
+    }
+
     /// Open In ▸ Finder and Terminal, for a file or folder.
     fn open_in_rows(path: &Path, acts: &mut Vec<CtxAct>) -> oxide_ui::kit::widgets::MenuEntry {
         use oxide_ui::kit::widgets::MenuRow;
@@ -2839,6 +2884,11 @@ impl Workbench {
         }
         entries.push(MenuEntry::Separator);
         entries.push(Self::open_in_rows(path, &mut acts));
+        // Mark Directory as ▸ (D-382), for a folder other than the root.
+        if path.is_dir() && !is_root {
+            let now = self.folder_kind(path);
+            entries.push(Self::mark_rows(path, now, &mut acts));
+        }
         self.show_ctx_menu(tree, entries, acts, at);
     }
 
@@ -3046,6 +3096,7 @@ impl Workbench {
                 self.file_clipboard = Some((p, false));
             }
             CtxAct::PasteInto(dir) => self.paste_file(tree, &dir),
+            CtxAct::MarkFolder(dir, kind) => self.mark_folder(tree, &dir, kind),
             CtxAct::CopyAbsolute(p) => oxide_ui::clipboard::set(&p.display().to_string()),
             CtxAct::CopyRelative(p) => {
                 let rel = p.strip_prefix(&self.root_dir).unwrap_or(&p);
@@ -5498,7 +5549,13 @@ impl Workbench {
                 let p = e.path();
                 let file_name = e.file_name().to_string_lossy().into_owned();
                 if p.is_dir() {
-                    if !file_name.starts_with('.') && !self.excluded.contains(&file_name) {
+                    let rel = p
+                        .strip_prefix(&self.root_dir)
+                        .map(|r| r.to_string_lossy().replace('\\', "/"))
+                        .unwrap_or_default();
+                    if !file_name.starts_with('.')
+                        && !oxide_index::is_excluded(&rel, &self.excluded)
+                    {
                         stack.push(p);
                     }
                     continue;
@@ -6252,13 +6309,81 @@ impl Workbench {
         self.symbol_icons = icons;
     }
 
+    /// Folder names to exclude (the platform's and the profiles'; D-382):
+    /// with the user's marks, what the Project view, search, the index and
+    /// the watcher leave out.
     pub fn set_excluded(&mut self, dirs: Vec<String>) {
-        self.excluded = dirs.clone();
-        self.search.set_excluded(dirs);
+        self.folders.names = dirs;
+        self.apply_folders();
+    }
+
+    /// Profiles' folder kinds (sources, tests…; D-382).
+    pub fn set_folder_kinds(&mut self, kinds: Vec<oxide_ui::tree::KindOf>) {
+        self.folders.kinds = kinds;
+    }
+
+    /// The folder rules changed: search and the index follow.
+    fn apply_folders(&mut self) {
+        self.excluded = self.folders.excluded();
+        self.search.set_excluded(self.excluded.clone());
         // The index leaves them out too: build it again without them.
         if self.index.is_some() {
             self.start_index();
         }
+    }
+
+    /// What the folder `dir` is now: marked, else what the profiles say
+    /// (D-382).
+    fn folder_kind(&self, dir: &Path) -> Option<oxide_ui::tree::FolderKind> {
+        let rel = dir
+            .strip_prefix(&self.root_dir)
+            .ok()?
+            .to_string_lossy()
+            .replace('\\', "/");
+        if let Some(m) = self.folders.marks.get(&rel) {
+            return *m;
+        }
+        let siblings: Vec<String> = dir
+            .parent()
+            .and_then(|p| std::fs::read_dir(p).ok())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        let siblings: Vec<&str> = siblings.iter().map(String::as_str).collect();
+        self.folders.profile_kind(&rel, &siblings)
+    }
+
+    /// Mark Directory as ▸ (D-382): `dir` becomes `kind` (`None`:
+    /// unmarked), kept with the project; everything reads the folders again.
+    fn mark_folder(
+        &mut self,
+        tree: &mut WidgetTree,
+        dir: &Path,
+        kind: Option<oxide_ui::tree::FolderKind>,
+    ) {
+        let Ok(rel) = dir.strip_prefix(&self.root_dir) else {
+            return;
+        };
+        let rel = rel.to_string_lossy().replace('\\', "/");
+        if rel.is_empty() {
+            return;
+        }
+        let siblings: Vec<String> = dir
+            .parent()
+            .and_then(|p| std::fs::read_dir(p).ok())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        let siblings: Vec<&str> = siblings.iter().map(String::as_str).collect();
+        let profile = self.folders.profile_kind(&rel, &siblings);
+        self.folders.mark(&rel, kind, profile);
+        self.apply_folders();
+        self.rescan_project(tree);
+        self.save_state(tree);
     }
 
     /// Start (or restart) the trigram index for Find in Files (ADR 0012),
@@ -7067,6 +7192,7 @@ impl Workbench {
             .cloned()
             .collect();
         ws.branches = self.branch_memory.to_json();
+        ws.folders = self.folders.marks_json();
         // Where Find in Files' and Settings' windows were (ADR 0013,
         // D-324), each its own key.
         let mut windows = serde_json::Map::new();
@@ -7126,6 +7252,12 @@ impl Workbench {
         self.recent_files = ws.recent.clone();
         self.bookmarks = ws.bookmarks.clone();
         self.branch_memory = branches::model::Memory::from_json(&ws.branches);
+        // Folders marked (D-382): read again with them.
+        self.folders.set_marks_json(&ws.folders);
+        if !self.folders.marks.is_empty() {
+            self.apply_folders();
+            self.rescan_project(tree);
+        }
         self.load_run_configs(&ws.run);
         // Breakpoints and watches (D-180).
         self.debug
@@ -7278,6 +7410,7 @@ impl Workbench {
                 && view.tree.root == self.root_dir
                 && let Some(t) = files_tree.take()
             {
+                view.set_scan_rules(self.folders.rules());
                 view.set_tree(t);
                 let f = tree.frame(body);
                 tree.invalidate(f);
@@ -7488,7 +7621,12 @@ impl Workbench {
             let sw = w.clone();
             self.search.start(std::sync::Arc::new(move || sw.wake()));
             let ww = w.clone();
-            match watch::Watch::start(&self.root_dir, self.excluded.clone(), move || ww.wake()) {
+            match watch::Watch::start(
+                &self.root_dir,
+                self.excluded.clone(),
+                self.folders.rules(),
+                move || ww.wake(),
+            ) {
                 Ok(watch) => self.watch = Some(watch),
                 Err(e) => eprintln!("not watching {}: {e}", self.root_dir.display()),
             }
@@ -8184,7 +8322,15 @@ impl Workbench {
                         let p = e.path();
                         (!p.is_dir(), e.file_name().to_string_lossy().into_owned(), p)
                     })
-                    .filter(|(file, name, _)| *file || !self.excluded.contains(name))
+                    .filter(|(file, _, p)| {
+                        *file
+                            || !oxide_index::is_excluded(
+                                &p.strip_prefix(&self.root_dir)
+                                    .map(|r| r.to_string_lossy().replace('\\', "/"))
+                                    .unwrap_or_default(),
+                                &self.excluded,
+                            )
+                    })
                     .collect();
                 rows.sort_by_key(|(file, name, _)| (*file, name.to_lowercase()));
                 rows.into_iter()
@@ -11692,6 +11838,40 @@ mod tests {
         let mut text = oxide_render::TextSystem::new();
         tree.layout((1200.0, 800.0), 1.0, &mut text);
         (tree, wb, dir)
+    }
+
+    /// Mark Directory as (D-382): a mark reaches search's exclusions and
+    /// the saved state; unmarking a profile's excluded folder keeps it in;
+    /// the menu offers the other kinds and the way back.
+    #[test]
+    fn folders_are_marked() {
+        use oxide_ui::tree::FolderKind;
+        let (mut tree, mut wb, dir) = bench();
+        std::fs::create_dir_all(dir.join("gen")).unwrap();
+        std::fs::create_dir_all(dir.join("target")).unwrap();
+        wb.set_excluded(vec!["target".into()]);
+        wb.mark_folder(&mut tree, &dir.join("gen"), Some(FolderKind::Excluded));
+        assert!(oxide_index::is_excluded("gen", &wb.excluded));
+        wb.mark_folder(&mut tree, &dir.join("target"), None);
+        assert!(!oxide_index::is_excluded("target", &wb.excluded));
+        let saved = wb.capture_state(&mut tree).folders;
+        assert_eq!(saved["gen"], "excluded");
+        assert_eq!(saved["target"], "none");
+        // Marked back to what the profile says: the mark goes.
+        wb.mark_folder(&mut tree, &dir.join("target"), Some(FolderKind::Excluded));
+        assert!(wb.capture_state(&mut tree).folders.get("target").is_none());
+        // The menu: every other kind, then the way back.
+        let mut acts = Vec::new();
+        let entry = Workbench::mark_rows(&dir.join("gen"), Some(FolderKind::Excluded), &mut acts);
+        let oxide_ui::kit::widgets::MenuEntry::Item(row) = entry else {
+            panic!("a submenu")
+        };
+        assert_eq!(row.title, "Mark Directory as");
+        assert_eq!(acts.len(), 6, "five kinds and Cancel Exclusion");
+        assert_eq!(
+            acts.last(),
+            Some(&CtxAct::MarkFolder(dir.join("gen"), None))
+        );
     }
 
     fn perform(wb: &mut Workbench, tree: &mut WidgetTree, a: &Action) {

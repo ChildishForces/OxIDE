@@ -66,6 +66,113 @@ const DRAG_START: f32 = 4.0;
 pub type IconFor = Box<dyn Fn(&str, bool) -> Option<oxide_render::Icon>>;
 const SEARCH_HEIGHT: f32 = 26.0;
 
+/// What a folder is to its project (IntelliJ's Mark Directory as, D-382).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FolderKind {
+    Sources,
+    TestSources,
+    Resources,
+    TestResources,
+    GeneratedSources,
+    /// Build output and the like: shown, but left out of search and
+    /// indexing; its contents are read only when it's expanded.
+    Excluded,
+}
+
+impl FolderKind {
+    pub const ALL: [FolderKind; 6] = [
+        FolderKind::Sources,
+        FolderKind::TestSources,
+        FolderKind::Resources,
+        FolderKind::TestResources,
+        FolderKind::GeneratedSources,
+        FolderKind::Excluded,
+    ];
+
+    pub fn icon(self) -> &'static oxide_render::Icon {
+        match self {
+            FolderKind::Sources => crate::icons::source_root(),
+            FolderKind::TestSources => crate::icons::test_root(),
+            FolderKind::Resources => crate::icons::resources_root(),
+            FolderKind::TestResources => crate::icons::test_resources_root(),
+            FolderKind::GeneratedSources => crate::icons::generated_source(),
+            FolderKind::Excluded => crate::icons::exclude_root(),
+        }
+    }
+
+    /// As Mark Directory as names it.
+    pub fn title(self) -> &'static str {
+        match self {
+            FolderKind::Sources => "Sources Root",
+            FolderKind::TestSources => "Test Sources Root",
+            FolderKind::Resources => "Resources Root",
+            FolderKind::TestResources => "Test Resources Root",
+            FolderKind::GeneratedSources => "Generated Sources Root",
+            FolderKind::Excluded => "Excluded",
+        }
+    }
+
+    /// Its name in saved state.
+    pub fn key(self) -> &'static str {
+        match self {
+            FolderKind::Sources => "sources",
+            FolderKind::TestSources => "test-sources",
+            FolderKind::Resources => "resources",
+            FolderKind::TestResources => "test-resources",
+            FolderKind::GeneratedSources => "generated-sources",
+            FolderKind::Excluded => "excluded",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.key() == key)
+    }
+}
+
+/// Finds a folder's kind from its name and the names beside it (a
+/// profile's: `src` beside a package manifest is a sources root). No disk.
+pub type KindOf = fn(name: &str, siblings: &[&str]) -> Option<FolderKind>;
+
+/// How a project's folders are read (D-382).
+#[derive(Clone, Default)]
+pub struct ScanRules {
+    /// Never shown (`.git`): folder names.
+    pub hidden: Vec<String>,
+    /// Shown as excluded, their contents read only when expanded: folder
+    /// names anywhere, or paths from the root written `/a/b`.
+    pub excluded: Vec<String>,
+    /// Folder extensions listed as items without their contents (macOS
+    /// bundles a tool treats as one file, D-336).
+    pub bundles: Vec<String>,
+    /// Profiles' kinds, asked in turn.
+    pub kind_of: Vec<KindOf>,
+    /// The user's marks, by path from the root (`a/b`): a kind, or `None`
+    /// to unmark a folder a profile would mark. Over everything else.
+    pub marks: std::collections::BTreeMap<String, Option<FolderKind>>,
+}
+
+impl ScanRules {
+    /// A folder's kind: marked, else excluded, else a profile's.
+    fn kind(&self, rel: &str, name: &str, siblings: &[&str]) -> Option<FolderKind> {
+        if let Some(m) = self.marks.get(rel) {
+            return *m;
+        }
+        let excluded = self.excluded.iter().any(|x| match x.strip_prefix('/') {
+            Some(p) => p == rel,
+            None => x == name,
+        });
+        if excluded {
+            return Some(FolderKind::Excluded);
+        }
+        self.kind_of.iter().find_map(|f| f(name, siblings))
+    }
+
+    fn is_bundle(&self, name: &str) -> bool {
+        name.rsplit_once('.')
+            .is_some_and(|(_, ext)| self.bundles.iter().any(|b| b == ext))
+    }
+}
+
 #[derive(Clone)]
 pub struct Node {
     pub name: Box<str>,
@@ -73,6 +180,11 @@ pub struct Node {
     pub children: Vec<u32>,
     pub is_dir: bool,
     pub depth: u16,
+    /// A folder's kind (D-382).
+    pub kind: Option<FolderKind>,
+    /// A folder whose contents haven't been read yet (an excluded one's):
+    /// [`FileTree::load`] reads them when it's expanded.
+    pub unloaded: bool,
 }
 
 #[derive(Clone)]
@@ -88,68 +200,141 @@ impl FileTree {
         Self::scan_with(root, &[])
     }
 
-    /// Like [`FileTree::scan`], skipping directories named in `exclude`
-    /// (IntelliJ's excluded folders, e.g. `target`, `.git`). An entry
-    /// `*.ext` lists folders with that extension as items, without their
-    /// contents: macOS bundles a tool treats as one file (D-336).
+    /// Like [`FileTree::scan`], leaving out directories named in `exclude`
+    /// altogether (`.git`). An entry `*.ext` lists folders with that
+    /// extension as items, without their contents: macOS bundles a tool
+    /// treats as one file (D-336). See [`FileTree::scan_rules`] for
+    /// excluded folders that show.
     pub fn scan_with(root: &Path, exclude: &[&str]) -> io::Result<Self> {
-        let bundles: Vec<&str> = exclude
-            .iter()
-            .filter_map(|e| e.strip_prefix("*."))
-            .collect();
-        let is_bundle = |name: &str| {
-            name.rsplit_once('.')
-                .is_some_and(|(_, ext)| bundles.contains(&ext))
+        let rules = ScanRules {
+            hidden: exclude
+                .iter()
+                .filter(|e| !e.starts_with("*."))
+                .map(|e| e.to_string())
+                .collect(),
+            bundles: exclude
+                .iter()
+                .filter_map(|e| e.strip_prefix("*."))
+                .map(str::to_string)
+                .collect(),
+            ..Default::default()
         };
+        Self::scan_rules(root, &rules)
+    }
+
+    /// Scan `root` with `rules` (D-382): hidden folders left out, every
+    /// folder given its kind, excluded ones listed but not read.
+    pub fn scan_rules(root: &Path, rules: &ScanRules) -> io::Result<Self> {
         let name = root.file_name().map_or_else(
             || root.display().to_string(),
             |n| n.to_string_lossy().into_owned(),
         );
-        let mut nodes = vec![Node {
+        let nodes = vec![Node {
             name: name.into(),
             parent: 0,
             children: Vec::new(),
             is_dir: true,
             depth: 0,
+            kind: None,
+            unloaded: false,
         }];
-        let mut stack = vec![(root.to_path_buf(), 0u32)];
-        while let Some((dir, id)) = stack.pop() {
-            let Ok(entries) = std::fs::read_dir(&dir) else {
-                continue;
-            };
-            let mut children: Vec<(String, bool)> = entries
-                .filter_map(Result::ok)
-                .map(|e| {
-                    let name = e.file_name().to_string_lossy().into_owned();
-                    let is_dir = e.file_type().is_ok_and(|t| t.is_dir()) && !is_bundle(&name);
-                    (name, is_dir)
-                })
-                .filter(|(name, is_dir)| !(*is_dir && exclude.contains(&name.as_str())))
-                .collect();
-            children.sort_by(|a, b| {
-                b.1.cmp(&a.1)
-                    .then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase()))
-            });
-            let depth = nodes[id as usize].depth + 1;
-            for (name, is_dir) in children {
-                let child = nodes.len() as u32;
-                if is_dir {
-                    stack.push((dir.join(&name), child));
-                }
-                nodes.push(Node {
-                    name: name.into(),
-                    parent: id,
-                    children: Vec::new(),
-                    is_dir,
-                    depth,
-                });
-                nodes[id as usize].children.push(child);
-            }
-        }
-        Ok(Self {
+        let mut tree = Self {
             root: root.to_path_buf(),
             nodes,
-        })
+        };
+        let mut stack = vec![0u32];
+        while let Some(id) = stack.pop() {
+            stack.extend(tree.read_dir(id, rules, true));
+        }
+        Ok(tree)
+    }
+
+    /// Read folder `id`'s entries into the tree; returns its subfolders to
+    /// read in turn (none inside an excluded folder: those wait, `loaded`
+    /// false). `recurse` false reads one level only.
+    fn read_dir(&mut self, id: u32, rules: &ScanRules, recurse: bool) -> Vec<u32> {
+        let rel = self.path(id);
+        let dir = if id == 0 {
+            self.root.clone()
+        } else {
+            self.root.join(&rel)
+        };
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return Vec::new();
+        };
+        let mut children: Vec<(String, bool)> = entries
+            .filter_map(Result::ok)
+            .map(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                let is_dir = e.file_type().is_ok_and(|t| t.is_dir()) && !rules.is_bundle(&name);
+                (name, is_dir)
+            })
+            .filter(|(name, is_dir)| !(*is_dir && rules.hidden.iter().any(|h| h == name)))
+            .collect();
+        children.sort_by(|a, b| {
+            b.1.cmp(&a.1)
+                .then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase()))
+        });
+        let names: Vec<&str> = children.iter().map(|(n, _)| n.as_str()).collect();
+        // Inside an excluded folder nothing is read ahead.
+        let inside_excluded = {
+            let mut p = id;
+            let mut ex = false;
+            loop {
+                if self.nodes[p as usize].kind == Some(FolderKind::Excluded) {
+                    ex = true;
+                    break;
+                }
+                if p == 0 {
+                    break;
+                }
+                p = self.nodes[p as usize].parent;
+            }
+            ex
+        };
+        let depth = self.nodes[id as usize].depth + 1;
+        let mut next = Vec::new();
+        for (name, is_dir) in &children {
+            let child = self.nodes.len() as u32;
+            let child_rel = if rel.is_empty() {
+                name.clone()
+            } else {
+                format!("{rel}/{name}")
+            };
+            let kind = is_dir
+                .then(|| rules.kind(&child_rel, name, &names))
+                .flatten();
+            let unloaded =
+                *is_dir && (inside_excluded || kind == Some(FolderKind::Excluded) || !recurse);
+            if *is_dir && !unloaded {
+                next.push(child);
+            }
+            self.nodes.push(Node {
+                name: name.as_str().into(),
+                parent: id,
+                children: Vec::new(),
+                is_dir: *is_dir,
+                depth,
+                kind,
+                unloaded,
+            });
+            self.nodes[id as usize].children.push(child);
+        }
+        self.nodes[id as usize].unloaded = false;
+        next
+    }
+
+    /// Read an unloaded folder's contents (an excluded folder, expanded;
+    /// D-382), one level. Returns whether anything was read.
+    pub fn load(&mut self, id: u32, rules: &ScanRules) -> bool {
+        let Some(n) = self.nodes.get(id as usize) else {
+            return false;
+        };
+        if !n.is_dir || !n.unloaded {
+            return false;
+        }
+        self.read_dir(id, rules, false);
+        true
     }
 
     /// The node at `path` (absolute, under the root), if the tree has it
@@ -315,6 +500,9 @@ pub struct TreeView {
     extra: Vec<u32>,
     anchor: Option<u32>,
     clear_on_up: bool,
+    /// How folders read when expanded are scanned (an excluded folder's
+    /// contents, D-382).
+    scan_rules: ScanRules,
     /// An icon per node, before `icon_for` (symbols by kind).
     node_icons: Vec<Option<oxide_render::Icon>>,
     /// Icons by name (Language Profiles add theirs); folders and generic
@@ -463,6 +651,7 @@ impl TreeView {
             clear_on_up: false,
             node_icons: Vec::new(),
             icon_for: None,
+            scan_rules: ScanRules::default(),
             root_path: String::new(),
             colors: HashMap::new(),
             inset_top: 0.0,
@@ -500,9 +689,18 @@ impl TreeView {
         self
     }
 
+    /// The rules the tree was scanned with, for folders read later.
+    pub fn set_scan_rules(&mut self, rules: ScanRules) {
+        self.scan_rules = rules;
+    }
+
     fn icon(&self, id: u32, node: &Node) -> oxide_render::Icon {
         if let Some(Some(i)) = self.node_icons.get(id as usize) {
             return i.clone();
+        }
+        // A folder's kind (D-382).
+        if let Some(k) = node.kind {
+            return k.icon().clone();
         }
         if let Some(i) = self
             .icon_for
@@ -856,6 +1054,11 @@ impl TreeView {
             return;
         }
         if expand {
+            // An excluded folder's contents, read now (D-382).
+            if self.tree.load(id, &self.scan_rules) {
+                self.expanded.resize(self.tree.nodes.len(), false);
+                self.labels.clear();
+            }
             self.expanded[id as usize] = true;
             let rows = self.visible_descendants(id);
             self.rows.splice(row + 1..row + 1, rows);
@@ -888,6 +1091,16 @@ impl TreeView {
         self.clear_extra();
         // Widths again from the new rows (the caller repaints the view).
         self.content_w = 0.0;
+        let mut tree = tree;
+        // Excluded folders that were open: read again (D-382), and any
+        // open inside them.
+        let mut i = 0;
+        while i < tree.nodes.len() {
+            if tree.nodes[i].unloaded && expanded.contains(&tree.path(i as u32)) {
+                tree.load(i as u32, &self.scan_rules);
+            }
+            i += 1;
+        }
         self.expanded = (0..tree.nodes.len())
             .map(|i| i == 0 || (tree.nodes[i].is_dir && expanded.contains(&tree.path(i as u32))))
             .collect();
@@ -908,8 +1121,9 @@ impl TreeView {
 
     pub fn expand_all(&mut self) {
         let selected = self.selected_node();
+        // Not into unread (excluded) folders: they stay closed (D-382).
         for (i, n) in self.tree.nodes.iter().enumerate() {
-            self.expanded[i] = n.is_dir;
+            self.expanded[i] = n.is_dir && !n.unloaded;
         }
         self.reset_rows();
         self.selected = self.rows.iter().position(|&r| r == selected).unwrap_or(0);
@@ -1610,7 +1824,7 @@ impl Widget for TreeView {
             let x = bounds.x + indent - self.scroll_x;
             let label_x = self.label_x(id);
             let iy = y + (row_height() - ICON) / 2.0;
-            if node.is_dir && !node.children.is_empty() {
+            if node.is_dir && (node.unloaded || !node.children.is_empty()) {
                 let chevron = if self.expanded[id as usize] {
                     crate::icons::chevron_down()
                 } else {
@@ -2275,6 +2489,94 @@ impl Widget for TreeView {
 #[cfg(test)]
 #[allow(clippy::single_range_in_vec_init)]
 mod tests {
+
+    /// Folder kinds (D-382): a profile's from names and siblings, excluded
+    /// ones listed but not read until expanded, hidden ones left out, and
+    /// marks over both.
+    #[test]
+    fn folders_have_kinds_and_excluded_ones_load_when_expanded() {
+        let root = std::env::temp_dir().join(format!("oxide-tree-kinds-{}", line!()));
+        let _ = std::fs::remove_dir_all(&root);
+        for d in ["src", "tests", "target/debug/deps", ".git", "gen", "docs"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        std::fs::write(root.join("project.manifest"), "").unwrap();
+        std::fs::write(root.join("src/main.rs"), "").unwrap();
+        std::fs::write(root.join("target/debug/out"), "").unwrap();
+        fn by_manifest(name: &str, siblings: &[&str]) -> Option<FolderKind> {
+            if !siblings.contains(&"project.manifest") {
+                return None;
+            }
+            match name {
+                "src" => Some(FolderKind::Sources),
+                "tests" => Some(FolderKind::TestSources),
+                _ => None,
+            }
+        }
+        let mut rules = ScanRules {
+            hidden: vec![".git".into()],
+            excluded: vec!["target".into()],
+            kind_of: vec![by_manifest],
+            ..Default::default()
+        };
+        rules
+            .marks
+            .insert("gen".into(), Some(FolderKind::GeneratedSources));
+        rules
+            .marks
+            .insert("docs".into(), Some(FolderKind::Excluded));
+        let tree = FileTree::scan_rules(&root, &rules).unwrap();
+        let kind = |t: &FileTree, path: &str| {
+            let id = t.find(&root.join(path)).unwrap();
+            (t.nodes[id as usize].kind, t.nodes[id as usize].unloaded)
+        };
+        assert!(tree.find(&root.join(".git")).is_none(), "hidden");
+        assert_eq!(kind(&tree, "src"), (Some(FolderKind::Sources), false));
+        assert_eq!(kind(&tree, "tests"), (Some(FolderKind::TestSources), false));
+        assert_eq!(
+            kind(&tree, "gen"),
+            (Some(FolderKind::GeneratedSources), false)
+        );
+        assert_eq!(kind(&tree, "docs"), (Some(FolderKind::Excluded), true));
+        assert_eq!(kind(&tree, "target"), (Some(FolderKind::Excluded), true));
+        assert!(
+            tree.find(&root.join("target/debug")).is_none(),
+            "not read yet"
+        );
+
+        // Expanding it reads one level; its folders wait in turn.
+        let mut view = TreeView::new(tree);
+        view.set_scan_rules(rules.clone());
+        let row = view
+            .rows
+            .iter()
+            .position(|&r| view.tree.nodes[r as usize].name.as_ref() == "target")
+            .unwrap();
+        view.set_expanded(row, true);
+        assert_eq!(
+            kind(&view.tree, "target"),
+            (Some(FolderKind::Excluded), false)
+        );
+        assert_eq!(kind(&view.tree, "target/debug"), (None, true));
+        let debug = view
+            .rows
+            .iter()
+            .position(|&r| view.tree.nodes[r as usize].name.as_ref() == "debug")
+            .unwrap();
+        view.set_expanded(debug, true);
+        assert!(view.tree.find(&root.join("target/debug/out")).is_some());
+        assert!(view.tree.find(&root.join("target/debug/deps")).is_some());
+
+        // A rescan keeps the open excluded folders open, read again.
+        view.set_tree(FileTree::scan_rules(&root, &rules).unwrap());
+        assert!(view.tree.find(&root.join("target/debug/out")).is_some());
+
+        // Unmarking a profile's kind.
+        rules.marks.insert("src".into(), None);
+        let tree = FileTree::scan_rules(&root, &rules).unwrap();
+        assert_eq!(kind(&tree, "src"), (None, false));
+        let _ = std::fs::remove_dir_all(&root);
+    }
     use super::*;
 
     /// `*.ext` in the exclusions: such folders are items, unopened.
@@ -2307,6 +2609,8 @@ mod tests {
             children,
             is_dir: true,
             depth,
+            kind: None,
+            unloaded: false,
         };
         let tree = FileTree {
             root: PathBuf::from("/x/a.rs"),
@@ -2346,6 +2650,8 @@ mod tests {
             children: vec![1, 2, 3],
             is_dir: true,
             depth: 0,
+            kind: None,
+            unloaded: false,
         }];
         let mut add = |name: &str, parent: u32, is_dir: bool, depth: u16, children: Vec<u32>| {
             nodes.push(Node {
@@ -2354,6 +2660,8 @@ mod tests {
                 children,
                 is_dir,
                 depth,
+                kind: None,
+                unloaded: false,
             });
         };
         add("a", 0, true, 1, vec![4, 5]); // 1

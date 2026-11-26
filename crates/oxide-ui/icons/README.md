@@ -72,3 +72,9 @@ For the title bar's branch widget and its popup (D-317): IntelliJ's expui `vcs/c
 For the Settings window (D-324): IntelliJ's expui `general/left`, `general/right` and `status/info`, as `generalLeft.svg`, `generalRight.svg` and `statusInfo.svg` (dark variants, renamed, unchanged).
 
 For the Notifications tool window (D-326): IntelliJ's expui `toolwindows/notifications` (20×20) and `status/error`, as `toolWindowNotifications.svg` and `statusError.svg` (dark variants, renamed, unchanged).
+
+Folders' kinds (D-382): `nodes/sourceRoot`, `testRoot`, `resourcesRoot`,
+`generatedSource` and `excludeRoot` (dark variants, from OpenIDEA's copy of
+the expui set). `testResourcesRoot.svg` is **modified**: `resourcesRoot`
+with its lines in the test colour (`#57965C`), as the New UI has no test
+resources icon.

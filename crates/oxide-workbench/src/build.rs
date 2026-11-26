@@ -635,6 +635,8 @@ fn root_node(children: Vec<u32>) -> Node {
         children,
         is_dir: true,
         depth: 0,
+        kind: None,
+        unloaded: false,
     }
 }
 
@@ -675,6 +677,8 @@ fn show_tree(tree: &mut WidgetTree, list: WidgetId, run: &ViewRun) {
             },
             is_dir: k == 0,
             depth: if k == 0 { 1 } else { 2 },
+            kind: None,
+            unloaded: false,
         });
         icons.push(Some(
             match state {

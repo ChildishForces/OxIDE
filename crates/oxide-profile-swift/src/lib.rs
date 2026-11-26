@@ -100,6 +100,7 @@ impl LanguageProfile for SwiftProfile {
         Contributions {
             // Xcode's bundles are one item each in the Project view (D-336).
             excluded_dirs: vec![".build", ".swiftpm", "*.xcodeproj", "*.xcworkspace"],
+            folder_kinds: vec![folder_kind],
             settings: vec![
                 SettingDef::choice_with(
                     xcode::CONTAINER,
@@ -866,6 +867,20 @@ impl BackgroundTask for SwiftPmSync {
         };
         self.spawn(waker.clone(), before);
         true
+    }
+}
+
+/// A package's folders (D-382): beside `Package.swift`, `Sources` is
+/// sources and `Tests` test sources.
+fn folder_kind(name: &str, siblings: &[&str]) -> Option<oxide_ui::tree::FolderKind> {
+    use oxide_ui::tree::FolderKind;
+    if !siblings.contains(&"Package.swift") {
+        return None;
+    }
+    match name {
+        "Sources" => Some(FolderKind::Sources),
+        "Tests" => Some(FolderKind::TestSources),
+        _ => None,
     }
 }
 

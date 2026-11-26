@@ -135,6 +135,7 @@ type SharedViews = std::rc::Rc<std::cell::RefCell<ProjectViews>>;
 fn project_tool_window(
     root: PathBuf,
     excluded: Vec<String>,
+    folder_kinds: Vec<oxide_ui::tree::KindOf>,
     shared: SharedViews,
     views: Vec<profile::ProjectView>,
 ) -> ToolWindow {
@@ -205,8 +206,14 @@ fn project_tool_window(
         open: true,
         title_accessory: switch,
         content: Box::new(move |tree: &mut WidgetTree, wb| {
-            let excluded: Vec<&str> = excluded.iter().map(String::as_str).collect();
-            let files = FileTree::scan_with(&root, &excluded)
+            // Excluded folders shown, sources and tests marked (D-382).
+            let rules = oxide_workbench::folders::Folders {
+                names: excluded.clone(),
+                kinds: folder_kinds.clone(),
+                ..Default::default()
+            }
+            .rules();
+            let files = FileTree::scan_rules(&root, &rules)
                 .unwrap_or_else(|_| FileTree::scan(&root).expect("scan"));
             let handle = wb.clone();
             let menus = wb.clone();
@@ -214,9 +221,10 @@ fn project_tool_window(
             // Profiles' file icons first (D-112), then the generic ones;
             // the active profiles' (D-345).
             let icons = shared.clone();
+            let mut view = TreeView::new(files);
+            view.set_scan_rules(rules);
             let files = tree.add(
-                TreeView::new(files)
-                    .expanding()
+                view.expanding()
                     .icons(move |name, is_dir| {
                         (!is_dir)
                             .then(|| language::file_icon(&icons.borrow().icons, name))
@@ -351,9 +359,16 @@ fn main() {
             .collect(),
         ..Default::default()
     }));
+    // What the profiles tell folders are (D-382).
+    let folder_kinds: Vec<oxide_ui::tree::KindOf> = parts
+        .iter()
+        .filter(|p| auto.contains(&p.id))
+        .flat_map(|p| p.contributions.folder_kinds.iter().copied())
+        .collect();
     let mut tool_windows = vec![project_tool_window(
         root.clone(),
         excluded.clone(),
+        folder_kinds.clone(),
         shared.clone(),
         project_views,
     )];
@@ -378,6 +393,7 @@ fn main() {
     wb.set_extensions(oxide_plugins::extensions(&plugins()));
     // Settings ▸ Plugins (D-381).
     wb.set_plugin_manager(Box::new(oxide_plugins::manage::Manager::default()));
+    wb.set_folder_kinds(folder_kinds);
     wb.set_excluded(excluded.clone());
     wb.set_run_markers(run_markers);
     wb.set_debugging(std::mem::take(&mut languages.debug_adapters));

@@ -10,4 +10,5 @@ license.workspace = true
 # JavaScript engine (Node, Bun or Deno), node_modules left out.
 [dependencies]
 oxide-workbench.workspace = true
+oxide-ui.workspace = true
 oxide-lang-typescript.workspace = true

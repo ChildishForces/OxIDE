@@ -3885,6 +3885,8 @@ impl Agents {
             children: (1..1 + records.len() as u32).collect(),
             is_dir: true,
             depth: 0,
+            kind: None,
+            unloaded: false,
         }];
         let mut details = vec![None];
         let mut icons = vec![None];
@@ -3895,6 +3897,8 @@ impl Agents {
                 children: Vec::new(),
                 is_dir: false,
                 depth: 1,
+                kind: None,
+                unloaded: false,
             });
             details.push(Some(vec![ago(r.updated)]));
             icons.push(
@@ -4199,6 +4203,8 @@ fn root_node(children: Vec<u32>) -> Node {
         children,
         is_dir: true,
         depth: 0,
+        kind: None,
+        unloaded: false,
     }
 }
 

@@ -4634,6 +4634,49 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - the file sheet;
   - a `.oxideplugin` made with the `zip` command (the tests make theirs with the `zip` crate).
 
+### D-382 · Folder kinds: sources, tests, resources, generated, excluded; Mark Directory as
+- **Why (Chris):** "please make sure we have all the special folder types (excluded, etc) for the tree view and that they work in project." Chris chose (user):
+  - excluded folders shown and marked, not hidden;
+  - Mark Directory as, saved per project.
+- **The kinds** (`oxide_ui::tree::FolderKind`), each with IntelliJ's New UI icon:
+  - Sources Root (blue);
+  - Test Sources Root (green);
+  - Resources Root and Test Resources Root (test resources: the resources icon in the test green, a **modified** icon, noted in `icons/README.md`);
+  - Generated Sources Root;
+  - Excluded (orange).
+- **The tree:**
+  - `FileTree::scan_rules(root, &ScanRules)` leaves out hidden folders (`.git`, `.hg`, `.svn`, `.idea`) and gives every folder its kind;
+  - an excluded folder is listed but not read (`Node::unloaded`); `TreeView` reads it one level at a time when it's expanded (`FileTree::load`), and reads open ones again after a rescan;
+  - Expand All doesn't open excluded folders;
+  - `scan_with(root, names)` keeps its old meaning (names hidden) for other callers.
+- **Where kinds come from** (`oxide-workbench/src/folders.rs`), later winning:
+  - **profiles' excluded names** (`target`, `node_modules`, `.build`, `.swiftpm`; bundles stay `*.ext`);
+  - **profiles' `folder_kinds`** (`KindOf`: a folder's name and the names beside it, no disk):
+    - Rust: `src` and `examples` beside `Cargo.toml` are sources; `tests` and `benches` are tests;
+    - Swift: `Sources` and `Tests` beside `Package.swift`;
+    - JavaScript/TypeScript: `src` beside `package.json` is sources; `test`, `tests` and `__tests__` are tests;
+  - **the user's marks**, by path from the root, kept in the workspace state (`folders`: path → kind or `none`).
+- **Excluded means excluded everywhere:** one rule, `oxide_index::is_excluded` (and `in_excluded` for paths inside), now serves search, Find in Files' index, the watcher, Go to File, the run-markers scan and breadcrumbs:
+  - a plain name is excluded anywhere;
+  - `/a/b` is a folder marked excluded;
+  - `!/a/b` keeps a folder in that a name would exclude (Cancel Exclusion on one `target`).
+- **Mark Directory as ▸** in the Project view's menu for folders: the other kinds with their icons, then "Unmark as …" (or "Cancel Exclusion"). Marking back to what the profiles say drops the mark. A change reads the folders again, rebuilds search and the index, restarts the watcher, and saves.
+- **The kitchen sink's Tree story** has every kind, from a scratch folder, with the excluded one read on expanding.
+- **Verified:**
+  - unit tests:
+    - the tree: kinds from a profile function, hidden, excluded unread then loaded level by level, kept open across a rescan, a mark unmarking;
+    - the rules: names anywhere, `/paths`, `!/paths`;
+    - folders: rules split, marks over profiles, marks saved and read back;
+    - the workbench: marking reaches search's exclusions and the saved state; the menu's rows.
+  - snapshots:
+    - the kitchen sink's every kind;
+    - a scratch copy of `fixtures/axum-service`: `src` sources, `tests` and `benches` tests, `target` excluded;
+    - the menu offering Cancel Exclusion on `target`;
+    - marks saved in the state applied on reopening.
+  - `ui-spike` and `kit-spike --verify-partial`: 0 differing pixels.
+  - `editor-spike --verify-partial` stops at its "close it: `*/`" step: the click meant to place the caret misses, so nothing is typed and no rows are recoloured. It fails the same way at 9aa587d, before the plugin and folder work, so it's an older break (to look into).
+- **Not verified:** choosing a row in a submenu from a snapshot. Scripted clicks and Enter open and light submenu rows but don't choose them, Mark Directory as and the existing New ▸ alike. The context menu's own tests cover choosing in submenus.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

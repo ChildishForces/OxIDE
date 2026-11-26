@@ -17,10 +17,10 @@ use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use crate::MAX_FILE;
 use crate::grams::{Gram, Scratch};
 use crate::plan::{Q, meets};
 use crate::posting::Posting;
-use crate::{MAX_FILE, walk};
 
 /// A file's place in the base.
 const IN_BASE: u8 = 1;
@@ -291,15 +291,12 @@ impl Index {
         if rel.is_empty() {
             return;
         }
-        if rel
-            .split('/')
-            .any(|part| self.excluded.iter().any(|x| x == part))
-        {
+        if crate::in_excluded(&rel, &self.excluded) {
             return;
         }
         match std::fs::metadata(path) {
             Ok(m) if m.is_dir() => {
-                for f in walk(path, &self.excluded) {
+                for f in crate::walk_in(&self.root, path, &self.excluded) {
                     self.update(&path.join(f), scratch);
                 }
             }
@@ -579,6 +576,7 @@ impl Index {
 mod tests {
     use super::*;
     use crate::plan::plan;
+    use crate::walk;
 
     fn temp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("oxide-index-{name}-{}", std::process::id()));

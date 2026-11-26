@@ -45,6 +45,8 @@ impl ListPopup {
             children: (1..=rows.len() as u32).collect(),
             is_dir: true,
             depth: 0,
+            kind: None,
+            unloaded: false,
         }];
         let mut icons = vec![None];
         let mut spans = vec![None];
@@ -61,6 +63,8 @@ impl ListPopup {
                 children: Vec::new(),
                 is_dir: false,
                 depth: 1,
+                kind: None,
+                unloaded: false,
             });
             icons.push(r.icon.clone());
             spans.push((!muted.is_empty()).then(|| {

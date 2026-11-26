@@ -128,6 +128,9 @@ pub struct Workspace {
     /// The Branches popup's favorites, recent branches, options and
     /// expansion (D-318).
     pub branches: Value,
+    /// Folders marked (Mark Directory as, D-382): path from the root →
+    /// kind, or `none`.
+    pub folders: Value,
 }
 
 impl Workspace {
@@ -160,6 +163,7 @@ impl Workspace {
                 "line": l,
             })).collect::<Vec<_>>(),
             "branches": self.branches,
+            "folders": self.folders,
         })
     }
 
@@ -211,6 +215,7 @@ impl Workspace {
                 .unwrap_or_default(),
             debug: v["debug"].clone(),
             branches: v["branches"].clone(),
+            folders: v["folders"].clone(),
             recent: v["recent"]
                 .as_array()
                 .map(|a| {
@@ -343,6 +348,7 @@ mod tests {
             ],
             bookmarks: vec![(PathBuf::from("/p/app/src/main.rs"), 41)],
             branches: json!({ "recent": ["main"] }),
+            folders: Value::Null,
         };
         let v = ws.to_json(root);
         assert_eq!(Workspace::from_json(&v, root), Some(ws));

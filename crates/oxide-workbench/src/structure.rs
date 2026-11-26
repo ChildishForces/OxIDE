@@ -54,6 +54,8 @@ pub fn outline(
         children: Vec::new(),
         is_dir: true,
         depth: 0,
+        kind: None,
+        unloaded: false,
     }];
     let mut icons = vec![Some(file_icon.clone())];
     let mut marks = vec![None];
@@ -84,6 +86,8 @@ pub fn outline(
                 children: Vec::new(),
                 is_dir: false,
                 depth,
+                kind: None,
+                unloaded: false,
             });
             queue.push_back((id, Some(sym.start)));
         }
@@ -193,6 +197,8 @@ impl Structure {
                         children: Vec::new(),
                         is_dir: true,
                         depth: 0,
+                        kind: None,
+                        unloaded: false,
                     }],
                 };
                 let mut v = TreeView::new(empty).on_open_node(move |_, n| {

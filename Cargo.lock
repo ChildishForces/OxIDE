@@ -4488,6 +4488,7 @@ name = "oxide-profile-typescript"
 version = "0.1.0"
 dependencies = [
  "oxide-lang-typescript",
+ "oxide-ui",
  "oxide-workbench",
 ]
 

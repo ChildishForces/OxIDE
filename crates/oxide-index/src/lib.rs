@@ -29,25 +29,67 @@ use std::path::Path;
 /// data files.
 pub const MAX_FILE: u64 = 2 * 1024 * 1024;
 
+/// Whether the folder at `rel` (its path from the project's root,
+/// `/`-separated) is excluded. `excluded` holds folder names, excluded
+/// wherever they are (`target`), and folders marked by path, written from
+/// the root with a leading `/` (`/crates/gen`; D-382); `!/a/b` keeps a
+/// folder in that a name would exclude.
+pub fn is_excluded(rel: &str, excluded: &[String]) -> bool {
+    // `!/a/b`: that folder isn't, whatever its name (the user unmarked it).
+    if excluded
+        .iter()
+        .any(|x| x.strip_prefix("!/").is_some_and(|p| p == rel))
+    {
+        return false;
+    }
+    let name = rel.rsplit('/').next().unwrap_or(rel);
+    excluded.iter().any(|x| match x.strip_prefix('/') {
+        Some(path) => path == rel,
+        None => x == name,
+    })
+}
+
+/// Whether `rel` (a file or folder) is in an excluded folder, or is one.
+pub fn in_excluded(rel: &str, excluded: &[String]) -> bool {
+    let mut end = 0;
+    for part in rel.split('/') {
+        end += part.len();
+        if is_excluded(&rel[..end], excluded) {
+            return true;
+        }
+        end += 1;
+    }
+    false
+}
+
 /// Every file under `root` (paths relative to it, `/`-separated, sorted),
-/// leaving out folders named in `excluded`.
+/// leaving out excluded folders ([`is_excluded`]).
 pub fn walk(root: &Path, excluded: &[String]) -> Vec<String> {
+    walk_in(root, root, excluded)
+}
+
+/// Every file under `dir`, a folder in `root` (paths relative to `dir`),
+/// leaving out excluded folders.
+pub fn walk_in(root: &Path, dir: &Path, excluded: &[String]) -> Vec<String> {
     let mut out = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&d) else {
             continue;
         };
         for e in entries.flatten() {
             let Ok(kind) = e.file_type() else { continue };
             let path = e.path();
             if kind.is_dir() {
-                let name = e.file_name();
-                if !excluded.iter().any(|x| name == x.as_str()) {
+                let rel = path
+                    .strip_prefix(root)
+                    .map(|r| r.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_default();
+                if !is_excluded(&rel, excluded) {
                     stack.push(path);
                 }
             } else if kind.is_file()
-                && let Ok(rel) = path.strip_prefix(root)
+                && let Ok(rel) = path.strip_prefix(dir)
             {
                 out.push(rel.to_string_lossy().replace('\\', "/"));
             }
@@ -55,4 +97,25 @@ pub fn walk(root: &Path, excluded: &[String]) -> Vec<String> {
     }
     out.sort();
     out
+}
+
+#[cfg(test)]
+mod excluded_tests {
+    use super::*;
+
+    #[test]
+    fn names_anywhere_and_paths_from_the_root() {
+        let ex = vec!["target".to_string(), "/crates/gen".to_string()];
+        assert!(is_excluded("target", &ex));
+        assert!(is_excluded("crates/a/target", &ex));
+        assert!(is_excluded("crates/gen", &ex));
+        assert!(!is_excluded("other/crates/gen", &ex));
+        assert!(!is_excluded("gen", &ex));
+        assert!(in_excluded("crates/gen/x.rs", &ex));
+        assert!(in_excluded("a/target/debug/b", &ex));
+        assert!(!in_excluded("src/target.rs", &ex));
+        let ex = vec!["target".to_string(), "!/target".to_string()];
+        assert!(!is_excluded("target", &ex));
+        assert!(is_excluded("a/target", &ex));
+    }
 }
