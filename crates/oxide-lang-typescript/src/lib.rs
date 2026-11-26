@@ -19,7 +19,9 @@
 //!   doesn't install it (`npm i -g typescript-language-server
 //!   typescript`); without it, editing works without code insight.
 
-use std::path::{Path, PathBuf};
+mod server;
+
+use server::{native_server, project_program};
 
 use oxide_workbench::language::{
     CommentContribution, GrammarContribution, Language, LanguageContributions, LanguageServer,
@@ -211,48 +213,6 @@ fn tsx() -> Result<oxide_syntax::Grammar, String> {
     )?)
 }
 
-/// The project's own TypeScript as its server, when it's TypeScript 7 or
-/// later (D-370): the native port has no `tsserver.js`, so
-/// `typescript-language-server` can't drive it, but its `tsc` is a
-/// language server itself (`tsc --lsp --stdio`). The nearest
-/// `node_modules/typescript` above the root decides; `None` for an older
-/// one, or none (then `typescript-language-server`). Reads files only.
-fn native_server(root: &Path) -> Option<(String, Vec<String>)> {
-    let mut dir: Option<&Path> = Some(root);
-    while let Some(d) = dir {
-        let modules = d.join("node_modules");
-        if let Ok(text) = std::fs::read_to_string(modules.join("typescript/package.json")) {
-            let v: serde_json::Value = serde_json::from_str(&text).ok()?;
-            let major: u32 = v["version"].as_str()?.split('.').next()?.parse().ok()?;
-            let tsc = modules.join(".bin/tsc");
-            return (major >= 7 && tsc.is_file()).then(|| {
-                (
-                    tsc.to_string_lossy().into_owned(),
-                    vec!["--lsp".into(), "--stdio".into()],
-                )
-            });
-        }
-        dir = d.parent();
-    }
-    None
-}
-
-/// The server from the project's own `node_modules/.bin` (the project's
-/// root or a folder above it), as editors find it there first; else
-/// `None`, and it's looked for on PATH and in the usual folders. Only
-/// looks at files (D-174: language crates run no tools).
-fn project_program(command: &str, root: &Path) -> Option<String> {
-    let mut dir: Option<&Path> = Some(root);
-    while let Some(d) = dir {
-        let p: PathBuf = d.join("node_modules").join(".bin").join(command);
-        if p.is_file() {
-            return Some(p.to_string_lossy().into_owned());
-        }
-        dir = d.parent();
-    }
-    None
-}
-
 /// IntelliJ's node icons for a symbol (see icons/README.md).
 fn symbol_icon(kind: &str, _parent: Option<&str>) -> Option<oxide_render::Icon> {
     use std::sync::OnceLock;
@@ -411,43 +371,5 @@ mod tests {
             assert_eq!(capture(make, text, 1, "Button").as_deref(), Some("type"));
             assert_eq!(capture(make, text, 0, "App").as_deref(), Some("function"));
         }
-    }
-
-    /// A project's TypeScript 7 is its own server; an older one leaves it
-    /// to `typescript-language-server` (D-370).
-    #[test]
-    fn typescript_7_is_its_own_server() {
-        let dir = std::env::temp_dir().join("oxide-ts-native-server-test");
-        let _ = std::fs::remove_dir_all(&dir);
-        let ts = dir.join("node_modules/typescript");
-        std::fs::create_dir_all(&ts).unwrap();
-        std::fs::create_dir_all(dir.join("node_modules/.bin")).unwrap();
-        std::fs::create_dir_all(dir.join("src")).unwrap();
-        std::fs::write(dir.join("node_modules/.bin/tsc"), "").unwrap();
-        std::fs::write(ts.join("package.json"), r#"{ "version": "7.0.2" }"#).unwrap();
-        let (program, args) = native_server(&dir.join("src")).expect("TypeScript 7 serves");
-        assert_eq!(PathBuf::from(program), dir.join("node_modules/.bin/tsc"));
-        assert_eq!(args, ["--lsp", "--stdio"]);
-        std::fs::write(ts.join("package.json"), r#"{ "version": "5.9.3" }"#).unwrap();
-        assert_eq!(native_server(&dir), None, "TypeScript 5: the other server");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// The server is found in the project's `node_modules/.bin`, or one
-    /// above it.
-    #[test]
-    fn the_server_is_found_in_node_modules() {
-        let dir = std::env::temp_dir().join("oxide-ts-node-modules-test");
-        let bin = dir.join("node_modules/.bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        std::fs::create_dir_all(dir.join("packages/app")).unwrap();
-        std::fs::write(bin.join("typescript-language-server"), "").unwrap();
-        let found = project_program("typescript-language-server", &dir.join("packages/app"));
-        assert_eq!(
-            found.map(PathBuf::from),
-            Some(bin.join("typescript-language-server"))
-        );
-        assert_eq!(project_program("nothing-here", &dir), None);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

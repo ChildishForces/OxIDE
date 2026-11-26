@@ -1044,8 +1044,15 @@ impl LspClient {
         let _ = self.out.send(msg);
     }
 
+    /// A notification; `Value::Null`: one without params (`exit`), sent
+    /// with none, not `"params": null`, which strict servers refuse
+    /// (D-371: TypeScript 7's).
     fn notify(&self, method: &str, params: Value) {
-        self.send(json!({ "jsonrpc": "2.0", "method": method, "params": params }));
+        let mut msg = json!({ "jsonrpc": "2.0", "method": method });
+        if !params.is_null() {
+            msg["params"] = params;
+        }
+        self.send(msg);
     }
 
     pub fn did_open(&self, uri: &str, language: &str, version: i64, text: &str) {
@@ -1428,7 +1435,8 @@ impl LspClient {
     /// Ask the server to shut down and exit (doesn't wait).
     pub fn shutdown(&self) {
         let id = self.next_id(Pending::Ignore);
-        self.send(json!({ "jsonrpc": "2.0", "id": id, "method": "shutdown", "params": null }));
+        // No params (LSP's `void`): not `"params": null` (D-371).
+        self.send(json!({ "jsonrpc": "2.0", "id": id, "method": "shutdown" }));
         self.notify("exit", Value::Null);
     }
 }

@@ -4321,6 +4321,24 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - JS/TS run configurations and a Node/npm profile;
   - debugging.
 
+### D-371 · TypeScript 7 and before, both served, wherever they're installed
+- **What (Chris):** "Supporting 7 is of paramount importance. We need to add support for both 7 and < 7." D-370 handled both only in one case: TypeScript in the project, with `node` on PATH.
+- **Found:** TypeScript 7's `bin/tsc` is a Node script (`#!/usr/bin/env node`) that runs a native binary from a per-platform package (`@typescript/typescript-<os>-<arch>/lib/tsc`). From the Dock or Finder, PATH rarely has nvm's `node`, so D-370's server wouldn't start there. The binary runs fine on its own (`env -i PATH=/usr/bin:/bin …/tsc --version`).
+- **Now** (`oxide-lang-typescript/src/server.rs`, files only):
+  - **TypeScript 7+** serves itself with `--lsp --stdio`, run from its platform package's binary (hoisted beside it, or inside it); `bin/<tsc>` only if that's missing. The preview package `@typescript/native-preview` (`tsgo`) counts too.
+  - **TypeScript 6 and before** go through `typescript-language-server` (project's `node_modules/.bin`, else wherever it's installed), which drives their `tsserver`.
+  - **Which:** the project's TypeScript decides (nearest `node_modules` at or above the root), so a project pinned to 5 gets the older server even with a global 7. Without one in the project, a global install decides: its `tsc` or `tsgo`, found where programs are looked for and followed through links back to its package (npm's and nvm's `lib/node_modules`, Homebrew; Volta's shims to its image folder). Else `typescript-language-server`.
+- **LSP fix:** `shutdown` and `exit` went out with `"params": null`; TypeScript 7 answers that with an error (`expected no params, got null`). Both are now sent without `params`, as LSP's `void` means.
+- **Boundary rule:** `"tsc"` is forbidden in language crates (build tools belong to profiles). It's allowed in `server.rs` alone, which only finds TypeScript 7's language server by its files, as D-331 allowed `swift`. `ALLOWED_IN_LANGUAGES` in `profile_boundary.rs` names the file and the word.
+- **Verified:**
+  - tests on fake installs: the project's 7 by its native binary, its script without the platform package, the project's 5 winning over a global 7, the preview package, a global 7 through an npm-style link, a global 5 and none, Volta's image, `typescript-language-server` in `node_modules`;
+  - live, with real installs in temp folders and `env -i HOME=<empty> PATH=/usr/bin:/bin` (no `node`), each reporting the type error ("Type 'string' is not assignable to type 'number'."): the project's TypeScript 7.0.2; a global TypeScript 7 (installed into a temp prefix) for a project without one; and the project's TypeScript 5.9.3 through `typescript-language-server` (that one with `node` on PATH, which the older server needs). No errors in the TypeScript 7 traces after the `params` fix.
+  - workspace tests, clippy and the boundary test are clean.
+- **Not covered:**
+  - Yarn Plug'n'Play (no `node_modules`);
+  - Windows and Linux layouts, written for but not run;
+  - the older server without `node` on PATH (it's a Node program).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

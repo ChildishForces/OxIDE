@@ -64,6 +64,14 @@ const NOT_IN_LANGUAGES: &[&str] = &[
     "simctl",
 ];
 
+/// A forbidden word allowed in one file, and why.
+const ALLOWED_IN_LANGUAGES: &[(&str, &str)] = &[
+    // TypeScript 7's `tsc` is its language server (`tsc --lsp --stdio`),
+    // which a language contributes; only finding it lives here, by its
+    // files (D-371). Running it as a compiler stays a profile's.
+    ("oxide-lang-typescript/src/server.rs", "\"tsc\""),
+];
+
 /// Where a language crate's run configuration templates live (D-174).
 const RUN_TEMPLATES: &str = "src/run.rs";
 
@@ -140,6 +148,9 @@ fn language_crates_bring_no_tooling() {
             for (n, line) in std::fs::read_to_string(&f).unwrap().lines().enumerate() {
                 let code = line.split("//").next().unwrap_or("");
                 for word in NOT_IN_LANGUAGES {
+                    if ALLOWED_IN_LANGUAGES.contains(&(rel.as_str(), *word)) {
+                        continue;
+                    }
                     if code.to_lowercase().contains(&word.to_lowercase()) {
                         found.push(format!("{rel}:{}: `{word}`: {}", n + 1, line.trim()));
                     }
