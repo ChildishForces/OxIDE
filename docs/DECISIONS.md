@@ -4677,6 +4677,30 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - `editor-spike --verify-partial` stops at its "close it: `*/`" step: the click meant to place the caret misses, so nothing is typed and no rows are recoloured. It fails the same way at 9aa587d, before the plugin and folder work, so it's an older break (to look into).
 - **Not verified:** choosing a row in a submenu from a snapshot. Scripted clicks and Enter open and light submenu rows but don't choose them, Mark Directory as and the existing New ▸ alike. The context menu's own tests cover choosing in submenus.
 
+### D-383 · Moving tool windows by dragging, as IntelliJ: milestone 1, stripe buttons
+- **Why (Chris):** "Please start the work on being able to reposition panels. i.e. being able to drag terminal to the side, etc. Mimic IntelliJ in this behaviour."
+- **Milestones**, each committed:
+  1. dragging stripe buttons between the places that exist (Left Top, Left Bottom, Bottom, Right) and reordering within them (this entry);
+  2. IntelliJ's other two places, Right Bottom and Bottom Right (a right split and the bottom split side by side), in Move To ▸ too;
+  3. dragging a window by its header, with the dock area shown.
+- **A click or a drag:**
+  - a stripe button now toggles its window when the mouse is let go, not when it's pressed, and only if it hasn't moved 4 px;
+  - past that it's a drag (`StripeDrag::Move`, `Drop`, reported to the workbench).
+- **While dragging, as IntelliJ's stripes:**
+  - the button leaves its place, and a gap the size of a button opens where it would land, the other buttons moving apart;
+  - which group is chosen by the pointer:
+    - near the left stripe, by height: before the divider is Left Top; from it to the middle of the stripe's free space is Left Bottom; below that is the bottom windows' foot;
+    - near the window's right edge is the right stripe, which shows while it holds the gap.
+  - The button follows the pointer, and the area the window would dock to is tinted with the accent and outlined (`DockPreview`, an overlay the mouse goes through): the area's own frame when it shows, else that side at about its usual size.
+- **Dropping:**
+  - moves the window there (`move_tool_window`, D-241; it shows there if it showed) and its button into the gap;
+  - the area's windows take the buttons' order;
+  - dropped anywhere else, nothing moves.
+- **Kept:** the buttons' order per project (`stripes` in the workspace state: ids, left stripe then right), applied after the moved windows (`anchors`) when the project opens.
+- **Verified:**
+  - a workbench test: a click toggles without a drag; a drag shows the preview; dropping by the right edge moves Project to the right; dropping at the top of the left stripe puts Problems first there; the order saved;
+  - snapshots mid-drag of Project held by the right stripe (its gap between two buttons, the right side tinted) and by the left stripe's foot (its gap among the bottom windows, the bottom tinted).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

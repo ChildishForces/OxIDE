@@ -131,6 +131,9 @@ pub struct Workspace {
     /// Folders marked (Mark Directory as, D-382): path from the root →
     /// kind, or `none`.
     pub folders: Value,
+    /// Tool windows' ids in stripe order (D-383): left stripe top to
+    /// bottom, then the right.
+    pub stripes: Vec<String>,
 }
 
 impl Workspace {
@@ -164,6 +167,7 @@ impl Workspace {
             })).collect::<Vec<_>>(),
             "branches": self.branches,
             "folders": self.folders,
+            "stripes": self.stripes,
         })
     }
 
@@ -216,6 +220,14 @@ impl Workspace {
             debug: v["debug"].clone(),
             branches: v["branches"].clone(),
             folders: v["folders"].clone(),
+            stripes: v["stripes"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|s| s.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default(),
             recent: v["recent"]
                 .as_array()
                 .map(|a| {
@@ -349,6 +361,7 @@ mod tests {
             bookmarks: vec![(PathBuf::from("/p/app/src/main.rs"), 41)],
             branches: json!({ "recent": ["main"] }),
             folders: Value::Null,
+            stripes: Vec::new(),
         };
         let v = ws.to_json(root);
         assert_eq!(Workspace::from_json(&v, root), Some(ws));

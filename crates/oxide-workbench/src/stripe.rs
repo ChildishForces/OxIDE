@@ -1,6 +1,8 @@
 //! A tool-window stripe button: an icon (or a short label) in a rounded square,
 //! highlighted while its tool window is shown. Clicking sends the tool
-//! window's toggle action along the responder chain.
+//! window's toggle action along the responder chain; dragging it moves the
+//! tool window, as IntelliJ's (D-383): the button reports where it's
+//! dragged and dropped, and [`DockPreview`] shows where it would go.
 
 use oxide_render::{Icon, Quad, Rect};
 use oxide_ui::kit::taffy::{Dimension, Style};
@@ -26,7 +28,26 @@ pub struct StripeButton {
     right: bool,
     /// A count over its icon (unread notifications, D-326).
     badge: Option<String>,
+    /// Where drags are reported (D-383), where the press was, and whether
+    /// it has become a drag.
+    drags: Option<Drags>,
+    pressed: Option<(f32, f32)>,
+    dragging: bool,
 }
+
+/// A stripe button's drag (D-383), for the workbench.
+#[derive(Clone, Debug, PartialEq)]
+pub enum StripeDrag {
+    /// Dragged to a point (window px): its tool window's action, its icon.
+    Move(Action, (f32, f32)),
+    /// Let go there.
+    Drop(Action, (f32, f32)),
+}
+
+pub type Drags = std::rc::Rc<std::cell::RefCell<Vec<StripeDrag>>>;
+
+/// How far the mouse moves with the button down before it's a drag.
+const DRAG_START: f32 = 4.0;
 
 impl StripeButton {
     pub fn new(label: &str, title: &str, action: Action) -> Self {
@@ -40,7 +61,26 @@ impl StripeButton {
             keys: None,
             right: false,
             badge: None,
+            drags: None,
+            pressed: None,
+            dragging: false,
         }
+    }
+
+    /// Report drags to `drags` (D-383).
+    pub fn on_drag(mut self, drags: Drags) -> Self {
+        self.drags = Some(drags);
+        self
+    }
+
+    /// Its icon (the drag's picture).
+    pub fn icon_ref(&self) -> Option<&Icon> {
+        self.icon.as_ref()
+    }
+
+    /// Its short label, for a button without an icon.
+    pub fn label(&self) -> &str {
+        &self.label
     }
 
     /// In the right stripe.
@@ -99,6 +139,75 @@ impl StripeButton {
         self.icon = icon;
         self
     }
+}
+
+impl StripeButton {
+    fn toggle(&mut self, cx: &mut EventCx) {
+        if let Some(c) = &self.clicked {
+            c.set(true);
+        }
+        cx.dispatch_action(self.action.clone());
+    }
+}
+
+/// What a stripe button's drag would do (D-383), drawn over the window:
+/// where its window would dock (a tinted area), where its button would go
+/// (a line in the stripe), and the button itself under the pointer. The
+/// mouse goes through it.
+pub struct DockPreview {
+    pub icon: Option<Icon>,
+    pub label: String,
+    /// The pointer (window px).
+    pub at: (f32, f32),
+    /// The line where the button would go, and the area it would dock to;
+    /// none where it can't go.
+    pub slot: Option<Rect>,
+    pub area: Option<Rect>,
+}
+
+impl Widget for DockPreview {
+    fn hit_testable(&self) -> bool {
+        false
+    }
+
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let accent = theme::ACCENT.get();
+        if let Some(a) = self.area {
+            cx.scene.quad(
+                Quad::fill(a, accent.with_alpha(0.10))
+                    .rounded(theme::metrics().island_radius)
+                    .border(1.0, accent.with_alpha(0.6)),
+            );
+        }
+        if let Some(l) = self.slot {
+            cx.scene.quad(Quad::fill(l, accent).rounded(1.0));
+        }
+        // The button, under the pointer.
+        let (w, h) = theme::metrics().stripe_button;
+        let b = Rect::new(self.at.0 - w / 2.0, self.at.1 - h / 2.0, w, h);
+        let m = theme::metrics();
+        let inner = Rect::new(b.x + 4.0, b.y + 4.0, b.w - 8.0, b.h - 8.0);
+        cx.scene.quad(
+            Quad::fill(inner, theme::STRIPE_SELECTED.get().with_alpha(0.85))
+                .rounded(m.stripe_radius),
+        );
+        let s = cx.scale;
+        if let Some(icon) = &self.icon {
+            let size = m.stripe_icon.min(inner.w);
+            let x = ((inner.x + (inner.w - size) / 2.0) * s).round() / s;
+            let y = ((inner.y + (inner.h - size) / 2.0) * s).round() / s;
+            cx.text.paint_icon(cx.scene, icon, (x, y), size, 0.9);
+        } else {
+            let line = cx
+                .text
+                .shape_line(&self.label, &[], theme::TEXT.get(), &ui_style(11.0), s);
+            let x = inner.x + (inner.w - line.width / s) / 2.0;
+            let y = inner.y + (inner.h - line.height / s) / 2.0;
+            cx.text.paint_line(cx.scene, &line, (x, y));
+        }
+    }
+
+    oxide_ui::impl_as_any!();
 }
 
 impl Widget for StripeButton {
@@ -208,11 +317,47 @@ impl Widget for StripeButton {
                 cx.set_needs_display();
                 true
             }
-            Event::MouseDown { .. } => {
-                if let Some(c) = &self.clicked {
-                    c.set(true);
+            // A click toggles its window on release; a drag moves the
+            // window instead (D-383).
+            Event::MouseDown { pos, .. } => {
+                self.pressed = Some(*pos);
+                self.dragging = false;
+                if self.drags.is_none() {
+                    self.toggle(cx);
                 }
-                cx.dispatch_action(self.action.clone());
+                true
+            }
+            Event::MouseDragged { pos } => {
+                let (Some(start), Some(drags)) = (self.pressed, &self.drags) else {
+                    return true;
+                };
+                if !self.dragging
+                    && ((pos.0 - start.0).powi(2) + (pos.1 - start.1).powi(2)).sqrt() >= DRAG_START
+                {
+                    self.dragging = true;
+                }
+                if self.dragging {
+                    drags
+                        .borrow_mut()
+                        .push(StripeDrag::Move(self.action.clone(), *pos));
+                    cx.set_needs_display();
+                }
+                true
+            }
+            Event::MouseUp { pos, .. } => {
+                let was = self.pressed.take();
+                if self.drags.is_none() || was.is_none() {
+                    return true;
+                }
+                if std::mem::take(&mut self.dragging) {
+                    if let Some(d) = &self.drags {
+                        d.borrow_mut()
+                            .push(StripeDrag::Drop(self.action.clone(), *pos));
+                    }
+                    cx.set_needs_display();
+                } else {
+                    self.toggle(cx);
+                }
                 true
             }
             _ => false,

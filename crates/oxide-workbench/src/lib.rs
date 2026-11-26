@@ -727,6 +727,12 @@ pub struct Workbench {
     /// Set by a stripe button just before it sends its toggle action: a
     /// click hides a shown tool window even when it isn't focused.
     stripe_clicked: Rc<std::cell::Cell<bool>>,
+    /// Stripe buttons' drags (D-383), and the preview while one goes on.
+    stripe_drags: stripe::Drags,
+    dock_preview: Option<WidgetId>,
+    /// While a button is dragged: the gap it would land in, and the
+    /// button (hidden meanwhile), as IntelliJ's stripes open up.
+    drag_gap: Option<(WidgetId, WidgetId)>,
     /// The background tasks indicator and its popup (D-118).
     background: background::Background,
     /// The language servers' button and popup, beside it (D-123).
@@ -1431,6 +1437,7 @@ impl Workbench {
         tool_windows.insert(0, notifications.tool_window());
         let mut registered = Vec::new();
         let stripe_clicked: Rc<std::cell::Cell<bool>> = Rc::default();
+        let stripe_drags: stripe::Drags = Rc::default();
         let mut bottom_buttons = Vec::new();
         let mut split_buttons = Vec::new();
         let mut panel_edges = Vec::new();
@@ -1449,7 +1456,8 @@ impl Workbench {
                 .right(tw.anchor == Anchor::Right)
                 .icon(tw.icon.clone())
                 .keys(tw.keys.as_deref())
-                .on_click(stripe_clicked.clone());
+                .on_click(stripe_clicked.clone())
+                .on_drag(stripe_drags.clone());
             let button = if tw.anchor == Anchor::Bottom {
                 let b = tree.add(button);
                 bottom_buttons.push(b);
@@ -1665,6 +1673,9 @@ impl Workbench {
             status_segments: Vec::new(),
             handle,
             stripe_clicked,
+            stripe_drags,
+            dock_preview: None,
+            drag_gap: None,
             highlighter_for,
             registered,
             profile_actions: Vec::new(),
@@ -2568,6 +2579,384 @@ impl Workbench {
             self.show_tool_window(tree, &act, true);
         }
         tree.set_needs_layout();
+    }
+
+    /// The buttons of `to`'s group, top to bottom (D-383): the left
+    /// stripe's first group, its second, its foot, or the right stripe.
+    fn group_buttons(&self, tree: &WidgetTree, to: Anchor) -> Vec<WidgetId> {
+        let [left, right] = self.stripes;
+        let gap = self.drag_gap.map(|(g, _)| g);
+        let keep = |v: &[WidgetId]| v.iter().copied().filter(|c| Some(*c) != gap).collect();
+        if to == Anchor::Right {
+            return keep(tree.children(right));
+        }
+        let kids = tree.children(left);
+        let sep = kids
+            .iter()
+            .position(|c| *c == self.stripe_separator)
+            .unwrap_or(0);
+        let spacer = kids
+            .iter()
+            .position(|c| *c == self.stripe_spacer)
+            .unwrap_or(sep);
+        match to {
+            Anchor::Left => keep(&kids[..sep]),
+            Anchor::LeftSplit => keep(&kids[sep + 1..spacer]),
+            _ => keep(&kids[spacer + 1..]),
+        }
+    }
+
+    /// Put the drag's gap at `to`'s `index` (none: out of the stripes).
+    fn place_gap(&mut self, tree: &mut WidgetTree, slot: Option<(Anchor, usize)>) {
+        let Some((gap, button)) = self.drag_gap else {
+            return;
+        };
+        let Some((to, index)) = slot else {
+            if tree.parent(gap).is_some() {
+                tree.detach(gap);
+                self.place_button_tidy(tree);
+            }
+            return;
+        };
+        let others: Vec<WidgetId> = self
+            .group_buttons(tree, to)
+            .into_iter()
+            .filter(|b| *b != button)
+            .collect();
+        let parent = self.stripes[usize::from(to == Anchor::Right)];
+        let anchor_child = match others.get(index) {
+            Some(next) => Some((*next, 0)),
+            None => others.last().map(|l| (*l, 1)),
+        };
+        // Where it goes among the stripe's children, without it.
+        let was = tree
+            .parent(gap)
+            .map(|p| (p, tree.children(p).iter().position(|c| *c == gap)));
+        tree.detach(gap);
+        let kids = tree.children(parent).to_vec();
+        let at = match anchor_child {
+            Some((c, after)) => kids.iter().position(|k| *k == c).map_or(0, |p| p + after),
+            None => match to {
+                Anchor::Left | Anchor::Right => 0,
+                Anchor::LeftSplit => kids
+                    .iter()
+                    .position(|k| *k == self.stripe_separator)
+                    .map_or(0, |p| p + 1),
+                Anchor::Bottom => kids.len(),
+            },
+        };
+        tree.insert_at(parent, at, gap);
+        let now = Some((parent, Some(at)));
+        if was != now {
+            self.place_button_tidy(tree);
+        }
+    }
+
+    /// Where a stripe button dragged to `pos` would go (D-383): its group,
+    /// its place in it (not counting `dragged`), and the line marking it.
+    /// Near the left stripe: its first group, its second, or its foot (the
+    /// bottom windows) by height; near the right edge: the right stripe.
+    fn drop_slot(
+        &self,
+        tree: &WidgetTree,
+        dragged: WidgetId,
+        pos: (f32, f32),
+    ) -> Option<(Anchor, usize, oxide_render::Rect)> {
+        let [left, right] = self.stripes;
+        let lf = tree.frame(left);
+        let main = tree.frame(tree.parent(left)?);
+        let (bw, bh) = theme::metrics().stripe_button;
+        let near = bw * 1.5;
+        let anchor = if pos.0 <= lf.x + lf.w + near {
+            // By height: before the divider, between it and the middle of
+            // the space, or after.
+            let sep = tree.frame(self.stripe_separator);
+            let spacer = tree.frame(self.stripe_spacer);
+            let first = self.group_buttons(tree, Anchor::Left);
+            let first_end = first
+                .iter()
+                .filter(|b| **b != dragged)
+                .map(|b| tree.frame(*b))
+                .map(|f| f.y + f.h)
+                .fold(lf.y, f32::max);
+            let split_top = if sep.h > 0.0 {
+                sep.y
+            } else {
+                first_end + bh * 0.5
+            };
+            if pos.1 < split_top {
+                Anchor::Left
+            } else if pos.1 < spacer.y + spacer.h / 2.0 {
+                Anchor::LeftSplit
+            } else {
+                Anchor::Bottom
+            }
+        } else if pos.0 >= main.x + main.w - near {
+            Anchor::Right
+        } else {
+            return None;
+        };
+        let stripe = if anchor == Anchor::Right {
+            let rf = tree.frame(right);
+            // A hidden right stripe: where it would be.
+            if rf.w > 0.0 {
+                rf
+            } else {
+                oxide_render::Rect::new(main.x + main.w - bw, main.y, bw, main.h)
+            }
+        } else {
+            lf
+        };
+        let buttons: Vec<oxide_render::Rect> = self
+            .group_buttons(tree, anchor)
+            .into_iter()
+            .filter(|b| *b != dragged)
+            .map(|b| tree.frame(b))
+            .collect();
+        let index = buttons.iter().filter(|f| f.y + f.h / 2.0 < pos.1).count();
+        let y = match (
+            buttons.get(index),
+            index.checked_sub(1).and_then(|i| buttons.get(i)),
+        ) {
+            (Some(next), _) => next.y - 1.0,
+            (None, Some(prev)) => prev.y + prev.h + 1.0,
+            (None, None) => match anchor {
+                Anchor::Left | Anchor::Right => stripe.y + 4.0,
+                Anchor::LeftSplit => {
+                    let sep = tree.frame(self.stripe_separator);
+                    if sep.h > 0.0 {
+                        sep.y + sep.h + 4.0
+                    } else {
+                        pos.1
+                    }
+                }
+                Anchor::Bottom => stripe.y + stripe.h - 4.0,
+            },
+        };
+        let line = oxide_render::Rect::new(stripe.x + 6.0, y - 1.0, stripe.w - 12.0, 2.0);
+        Some((anchor, index, line))
+    }
+
+    /// Where a window docked at `to` would be (D-383): its area's frame if
+    /// it shows, else that side of the window at about its usual size.
+    fn dock_area(&self, tree: &mut WidgetTree, to: Anchor) -> Option<oxide_render::Rect> {
+        let a = to.index();
+        if self.areas[a].shown.is_some() && self.area_visible(tree, a) {
+            let f = tree.frame(self.areas[a].deck);
+            if f.w > 0.0 && f.h > 0.0 {
+                return Some(f);
+            }
+        }
+        let [left, right] = self.stripes;
+        let main = tree.frame(tree.parent(left)?);
+        let lf = tree.frame(left);
+        let rf = tree.frame(right);
+        let gap = theme::metrics().island_gap;
+        let x0 = lf.x + lf.w;
+        let x1 = if rf.w > 0.0 { rf.x } else { main.x + main.w } - gap;
+        let w = 300.0_f32.min((x1 - x0) / 3.0);
+        let h = 260.0_f32.min(main.h / 3.0);
+        Some(match to {
+            Anchor::Left => oxide_render::Rect::new(x0, main.y, w, main.h - gap),
+            Anchor::LeftSplit => {
+                oxide_render::Rect::new(x0, main.y + main.h / 2.0, w, main.h / 2.0 - gap)
+            }
+            Anchor::Bottom => oxide_render::Rect::new(x0, main.y + main.h - h - gap, x1 - x0, h),
+            Anchor::Right => oxide_render::Rect::new(x1 - w, main.y, w, main.h - gap),
+        })
+    }
+
+    /// Stripe buttons dragged (D-383): the preview follows; a drop moves
+    /// the window to its group and place there, and saves.
+    fn run_stripe_drags(&mut self, tree: &mut WidgetTree) {
+        let drags: Vec<stripe::StripeDrag> = self.stripe_drags.borrow_mut().drain(..).collect();
+        for d in drags {
+            let (action, pos, drop) = match d {
+                stripe::StripeDrag::Move(a, p) => (a, p, false),
+                stripe::StripeDrag::Drop(a, p) => (a, p, true),
+            };
+            let Some((a, w)) = self.find_tool_window(&action) else {
+                continue;
+            };
+            let button = self.areas[a].windows[w].2;
+            // The button leaves its place; a gap opens where it would go.
+            if self.drag_gap.is_none() {
+                let (bw, bh) = theme::metrics().stripe_button;
+                let gap = tree.add(Panel::new(Style {
+                    flex_shrink: 0.0,
+                    size: oxide_ui::kit::taffy::Size {
+                        width: Dimension::length(bw),
+                        height: Dimension::length(bh),
+                    },
+                    ..Default::default()
+                }));
+                tree.set_hidden(button, true);
+                self.drag_gap = Some((gap, button));
+            }
+            let slot = self.drop_slot(tree, button, pos);
+            if drop {
+                if let Some(p) = self.dock_preview.take() {
+                    tree.close_overlay(p);
+                }
+                if let Some((gap, b)) = self.drag_gap.take() {
+                    tree.remove(gap);
+                    tree.set_hidden(b, false);
+                }
+                if let Some((to, index, _)) = slot {
+                    self.move_to_slot(tree, &action, to, index);
+                    self.save_state(tree);
+                } else {
+                    self.place_button_tidy(tree);
+                }
+                continue;
+            }
+            self.place_gap(tree, slot.map(|(to, i, _)| (to, i)));
+            let area = slot.and_then(|(to, ..)| self.dock_area(tree, to));
+            let (icon, label) = tree
+                .get_mut_quiet::<StripeButton>(button)
+                .map(|b| (b.icon_ref().cloned(), b.label().to_string()))
+                .unwrap_or_default();
+            let preview = stripe::DockPreview {
+                icon,
+                label,
+                at: pos,
+                // The stripe's gap shows where it goes.
+                slot: None,
+                area,
+            };
+            match self.dock_preview {
+                Some(p) if tree.is_overlay(p) => {
+                    if let Some(v) = tree.get_mut::<stripe::DockPreview>(p) {
+                        *v = preview;
+                    }
+                    tree.invalidate_all();
+                }
+                _ => {
+                    self.dock_preview = Some(tree.show_overlay(
+                        preview,
+                        oxide_render::Rect::default(),
+                        oxide_ui::kit::OverlayOptions {
+                            placement: oxide_ui::kit::Placement::Fill,
+                            gap: 0.0,
+                            takes_keys_first: false,
+                            dismiss_on_outside_click: false,
+                        },
+                    ));
+                }
+            }
+        }
+    }
+
+    /// Move a tool window to `to`'s group at `index` (D-383): to that
+    /// area if it's elsewhere (showing there if it showed), then its
+    /// button to that place, the area's windows in the buttons' order.
+    fn move_to_slot(&mut self, tree: &mut WidgetTree, action: &Action, to: Anchor, index: usize) {
+        self.move_tool_window(tree, action, to, true);
+        let Some((a, w)) = self.find_tool_window(action) else {
+            return;
+        };
+        let button = self.areas[a].windows[w].2;
+        let others: Vec<WidgetId> = self
+            .group_buttons(tree, to)
+            .into_iter()
+            .filter(|b| *b != button)
+            .collect();
+        let parent = self.stripes[usize::from(to == Anchor::Right)];
+        let kids = tree.children(parent).to_vec();
+        let at = match others.get(index) {
+            Some(next) => kids.iter().position(|c| c == next).unwrap_or(0),
+            None => match others.last() {
+                Some(last) => kids.iter().position(|c| c == last).map_or(0, |p| p + 1),
+                None => kids.iter().position(|c| *c == button).unwrap_or(0),
+            },
+        };
+        let cur = kids.iter().position(|c| *c == button).unwrap_or(0);
+        if cur != at && cur + 1 != at {
+            tree.detach(button);
+            let at = if at > cur { at - 1 } else { at };
+            tree.insert_at(parent, at, button);
+        }
+        self.sort_area_by_stripe(tree, a);
+        self.place_button_tidy(tree);
+    }
+
+    /// An area's windows in their buttons' order, its shown one kept.
+    fn sort_area_by_stripe(&mut self, tree: &WidgetTree, a: usize) {
+        let to = [
+            Anchor::Left,
+            Anchor::Bottom,
+            Anchor::Right,
+            Anchor::LeftSplit,
+        ][a];
+        let order = self.group_buttons(tree, to);
+        let shown = self.areas[a]
+            .shown
+            .map(|s| self.areas[a].windows[s].0.clone());
+        self.areas[a]
+            .windows
+            .sort_by_key(|(_, _, b)| order.iter().position(|o| o == b).unwrap_or(usize::MAX));
+        self.areas[a].shown =
+            shown.and_then(|s| self.areas[a].windows.iter().position(|(act, ..)| *act == s));
+    }
+
+    /// After buttons moved: the divider shows with a second group, the
+    /// right stripe with a button, and both repaint.
+    fn place_button_tidy(&mut self, tree: &mut WidgetTree) {
+        let [left, right] = self.stripes;
+        let kids = tree.children(left).to_vec();
+        let pos = |id: WidgetId| kids.iter().position(|c| *c == id).unwrap_or(0);
+        let split_empty = pos(self.stripe_spacer) == pos(self.stripe_separator) + 1;
+        tree.set_hidden(self.stripe_separator, split_empty);
+        self.sync_right_stripe(tree);
+        tree.set_needs_layout();
+        for id in [left, right] {
+            let f = tree.frame(id);
+            tree.invalidate(f);
+        }
+    }
+
+    /// The tool windows' ids in stripe order (D-383): left stripe top to
+    /// bottom, then the right.
+    fn stripe_order(&self, tree: &WidgetTree) -> Vec<String> {
+        let ids: std::collections::HashMap<WidgetId, String> = self
+            .areas
+            .iter()
+            .flat_map(|a| a.windows.iter())
+            .filter_map(|(act, _, b)| {
+                Some((*b, act.as_str().strip_prefix("toolwindow.")?.to_string()))
+            })
+            .collect();
+        self.stripes
+            .iter()
+            .flat_map(|s| tree.children(*s).iter())
+            .filter_map(|b| ids.get(b).cloned())
+            .collect()
+    }
+
+    /// Buttons in a saved order (D-383): each group sorted by it, windows
+    /// not in it keeping their place after those that are.
+    fn apply_stripe_order(&mut self, tree: &mut WidgetTree, order: &[String]) {
+        if order.is_empty() {
+            return;
+        }
+        let rank: std::collections::HashMap<String, usize> = order
+            .iter()
+            .enumerate()
+            .map(|(i, id)| (format!("toolwindow.{id}"), i))
+            .collect();
+        for to in [
+            Anchor::Left,
+            Anchor::LeftSplit,
+            Anchor::Bottom,
+            Anchor::Right,
+        ] {
+            let a = to.index();
+            let mut wins = self.areas[a].windows.clone();
+            wins.sort_by_key(|(act, ..)| rank.get(act.as_str()).copied().unwrap_or(usize::MAX));
+            for (i, (act, ..)) in wins.iter().enumerate() {
+                self.move_to_slot(tree, &act.clone(), to, i);
+            }
+        }
     }
 
     /// A stripe button to `to`'s place (D-241): the left stripe's first or
@@ -7193,6 +7582,7 @@ impl Workbench {
             .collect();
         ws.branches = self.branch_memory.to_json();
         ws.folders = self.folders.marks_json();
+        ws.stripes = self.stripe_order(tree);
         // Where Find in Files' and Settings' windows were (ADR 0013,
         // D-324), each its own key.
         let mut windows = serde_json::Map::new();
@@ -7317,6 +7707,9 @@ impl Workbench {
                 self.move_tool_window(tree, &action, to, false);
             }
         }
+        // Their buttons in the order they were dragged to (D-383).
+        let order = ws.stripes.clone();
+        self.apply_stripe_order(tree, &order);
         for a in 0..4 {
             // The left split's is a share of the column (D-222); a
             // height from before (D-220, D-221) goes back to half.
@@ -11124,6 +11517,10 @@ impl WindowDelegate for Workbench {
         let mut step = Step::new();
         // Plugins' inspections and actions (D-380).
         self.run_extensions(tree);
+        // Stripe buttons dragged (D-383).
+        if !self.stripe_drags.borrow().is_empty() {
+            self.run_stripe_drags(tree);
+        }
         // Events' sounds (D-377), and a sound chosen in Settings.
         self.sounds
             .play_pending(&self.settings, tree.is_window_focused());
@@ -11872,6 +12269,76 @@ mod tests {
             acts.last(),
             Some(&CtxAct::MarkFolder(dir.join("gen"), None))
         );
+    }
+
+    /// Dragging a stripe button (D-383): a click still toggles; a drag
+    /// shows the preview; dropping by the right edge moves the window
+    /// there; dropping at the top of the left stripe puts it first there;
+    /// the order is saved.
+    #[test]
+    fn stripe_buttons_drag_to_move_and_reorder() {
+        use winit::event::MouseButton;
+        let (mut tree, mut wb, _dir) = bench();
+        let mut text = oxide_render::TextSystem::new();
+        let centre = |tree: &WidgetTree, id: WidgetId| {
+            let f = tree.frame(id);
+            (f.x + f.w / 2.0, f.y + f.h / 2.0)
+        };
+        let project = wb.areas[0].windows[0].2;
+        let problems = wb.areas[1].windows[0].2;
+        // A click: no drag, the toggle goes out.
+        let p = centre(&tree, project);
+        tree.mouse_down(p, MouseButton::Left, 1);
+        tree.mouse_up(p, MouseButton::Left);
+        assert!(wb.stripe_clicked.take(), "a click toggles");
+        assert!(wb.stripe_drags.borrow().is_empty());
+        // Dragged to the right edge: the preview, then the move.
+        let main = tree.frame(tree.parent(wb.stripes[0]).unwrap());
+        let to = (main.x + main.w - 4.0, main.y + 40.0);
+        tree.mouse_down(p, MouseButton::Left, 1);
+        tree.mouse_moved((p.0 + 30.0, p.1));
+        tree.mouse_moved(to);
+        wb.run_stripe_drags(&mut tree);
+        let preview = wb.dock_preview.expect("a preview while dragging");
+        assert!(tree.is_overlay(preview));
+        tree.mouse_up(to, MouseButton::Left);
+        wb.run_stripe_drags(&mut tree);
+        assert!(!tree.is_overlay(preview), "gone on dropping");
+        assert!(!wb.stripe_clicked.take(), "a drag doesn't toggle");
+        assert_eq!(
+            wb.find_tool_window(&Action::new("toolwindow.project"))
+                .map(|(a, _)| a),
+            Some(Anchor::Right.index())
+        );
+        tree.layout((1200.0, 800.0), 1.0, &mut text);
+        // Problems dragged to the top of the left stripe: first there.
+        let q = centre(&tree, problems);
+        let lf = tree.frame(wb.stripes[0]);
+        let top = (lf.x + lf.w / 2.0, lf.y + 2.0);
+        tree.mouse_down(q, MouseButton::Left, 1);
+        tree.mouse_moved((q.0, q.1 - 30.0));
+        tree.mouse_moved(top);
+        tree.mouse_up(top, MouseButton::Left);
+        wb.run_stripe_drags(&mut tree);
+        assert_eq!(
+            wb.find_tool_window(&Action::new("toolwindow.problems")),
+            Some((Anchor::Left.index(), 0))
+        );
+        assert_eq!(
+            wb.group_buttons(&tree, Anchor::Left).first(),
+            Some(&problems)
+        );
+        // Saved in stripe order: problems first on the left, project on
+        // the right (after every left one).
+        let order = wb.capture_state(&mut tree).stripes;
+        assert_eq!(order.first().map(String::as_str), Some("problems"));
+        assert!(order.iter().any(|o| o == "project"));
+        let right: Vec<&str> = order
+            .iter()
+            .skip_while(|o| *o != "project")
+            .map(String::as_str)
+            .collect();
+        assert_eq!(right.first(), Some(&"project"));
     }
 
     fn perform(wb: &mut Workbench, tree: &mut WidgetTree, a: &Action) {
