@@ -3,7 +3,8 @@ resolver = "3"
 members = ["crates/*", "spikes/*"]
 # Plugins build for wasm32-wasip2 in their own workspaces; fixtures are
 # sample projects for measurements.
-exclude = ["plugins", "fixtures"]
+# grammar-wasm-spike: its own workspace (tree-sitter's `wasm` feature, D-373).
+exclude = ["plugins", "fixtures", "spikes/grammar-wasm-spike"]
 
 [workspace.package]
 version = "0.0.0"

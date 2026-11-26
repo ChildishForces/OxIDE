@@ -4369,6 +4369,20 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - watch mode;
   - Deno's own `Deno.test` (not asked; `deno test` runs it, but its ▶ isn't found).
 
+### D-373 · Spike: grammars as WASM plugins cost about 2× when opening a file, almost nothing when typing
+- **Why (Chris):** "I am wondering, in fact, if language support should also be through plugins too. Would that have a significant drop in performance?" A language's data (queries, scopes, icons, a server's command) and its rarely run code (finding programs, building commands, reading test output) would cost nothing measurable as a plugin (D-043: 1.5 µs a call). The one hot path a plugin language would own is its tree-sitter grammar, so that was measured.
+- **Spike:** `spikes/grammar-wasm-spike` (its own workspace; the `wasm` feature would otherwise reach the product's tree-sitter). It ran tree-sitter-rust 0.24.2 and tree-sitter-typescript 0.23.2, native against compiled to WASM (`tree-sitter build --wasm`) and loaded through tree-sitter 0.27's `wasm` feature (wasmtime 48, Zed's way). The test files were six real files of 150 to 39,000 lines (OxIDE's Rust; TypeScript `.d.ts` files up to `lib.dom.d.ts`), checked to give identical trees and captures. Two runs, M4 Max:
+  - **Opening a file (full parse):** WASM is **1.7–2.4× slower**. That's 2.9 → 5 ms for 1,400 lines of Rust, 28 → 48–51 ms for 12,700, and 35 → 78–84 ms for 39,000 lines of TypeScript. TypeScript suffers a little more than Rust.
+  - **Typing (reparse after a one-character edit):** **1.0–1.4×**, at most 0.17 ms for Rust and 0.55 ms for the 39k-line file. The worst case was 1.8× (0.73 → 1.28 ms) on a type-heavy `.d.ts`.
+  - **Highlight queries:** identical. The query engine is native either way, and a WASM grammar's trees are ordinary trees.
+  - **Loading a grammar:** 18–32 ms each (compiling 1.1–1.4 MB of WASM), against nothing for native. Grammars already load lazily on first use (`Entry::get`), so that's a one-off per language.
+- **What it would mean for OxIDE:**
+  - Typing is unaffected: reparses run on the syntax thread and stay well under a frame.
+  - Opening: D-209 parses files up to 5,000 lines on the UI thread when that fits in 16 ms. At WASM speed, roughly 4,000–5,000-line files would miss that and get their colours a frame or two later, from the syntax thread. Larger files already parse there and would take about twice as long to colour.
+  - Each language's first file pays about 20–30 ms to compile its grammar, unless compiled modules are cached on disk, which wasmtime supports but tree-sitter's API doesn't expose.
+- **Conclusion:** the performance cost of language plugins is real but small, and confined to opening files. It isn't a reason against plugins. The harder questions are D-043's sandbox (languages need read-only project files and starting programs), UI contributions (the component API, D-061), and the API surface. For an ADR (Chris decides): built-in languages could compile natively against the same API that third-party WASM plugins use.
+- **Not measured:** memory, and on-disk caching of compiled grammars. The CLI downloaded a WASI SDK and wasm-opt into `~/.cache/tree-sitter` to build the grammars.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
