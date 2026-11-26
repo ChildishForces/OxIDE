@@ -34,6 +34,14 @@ const CODE_BG: crate::theme::Token = theme::CODE_BLOCK;
 /// byte ranges and styles. Empty for languages it doesn't know.
 pub type CodeStyler = Rc<dyn Fn(&str, &str) -> Vec<Vec<(Range<usize>, SpanStyle)>>>;
 
+/// Renders a code block of a diagram language as an SVG picture (D-384):
+/// given its language and text, `None` if that language isn't a diagram's,
+/// else the SVG or why it can't be drawn.
+pub type DiagramRenderer = Rc<dyn Fn(&str, &str) -> Option<Result<String, String>>>;
+
+/// A diagram's padding inside its box.
+const DIAGRAM_PAD: f32 = 12.0;
+
 #[derive(Clone, Debug, PartialEq)]
 enum Block {
     Text {
@@ -50,6 +58,13 @@ enum Block {
         styles: Vec<Vec<(Range<usize>, SpanStyle)>>,
     },
     Rule,
+    /// A diagram (D-384): its language and source, and the SVG drawn from
+    /// them.
+    Diagram {
+        lang: String,
+        source: String,
+        svg: Rc<str>,
+    },
     /// A table (D-269): its columns' alignments, and its rows (the first
     /// `head` of them the header), each a cell per column.
     Table {
@@ -127,7 +142,11 @@ fn fade(c: Color) -> Color {
 }
 
 /// Parse Markdown into blocks.
-fn parse(markdown: &str, styler: Option<&CodeStyler>) -> Vec<Block> {
+fn parse(
+    markdown: &str,
+    styler: Option<&CodeStyler>,
+    diagrams: Option<&DiagramRenderer>,
+) -> Vec<Block> {
     let mut blocks = Vec::new();
     let (mut text, mut spans) = (String::new(), Vec::new());
     let (mut bold, mut italic, mut link) = (0, 0, 0);
@@ -240,6 +259,35 @@ fn parse(markdown: &str, styler: Option<&CodeStyler>) -> Vec<Block> {
             Md::End(TagEnd::CodeBlock) => {
                 if let Some((lang, body)) = code.take() {
                     let body = body.trim_end_matches('\n').to_string();
+                    // A diagram's language: its picture, or its source with
+                    // why it can't be drawn (D-384).
+                    match diagrams.and_then(|d| d(&lang, &body)) {
+                        Some(Ok(svg)) => {
+                            blocks.push(Block::Diagram {
+                                lang,
+                                source: body,
+                                svg: svg.into(),
+                            });
+                            continue;
+                        }
+                        Some(Err(e)) => {
+                            let message = format!("Can't draw this diagram: {e}");
+                            let len = message.len();
+                            blocks.push(Block::Code {
+                                lines: body.lines().map(str::to_string).collect(),
+                                styles: Vec::new(),
+                            });
+                            blocks.push(Block::Text {
+                                text: message,
+                                spans: vec![(0..len, SpanStyle::from(theme::ERROR_TEXT.get()))],
+                                indent: 0.0,
+                                heading: 0,
+                                links: Vec::new(),
+                            });
+                            continue;
+                        }
+                        None => {}
+                    }
                     let styles = styler.map(|s| s(&lang, &body)).unwrap_or_default();
                     blocks.push(Block::Code {
                         lines: body.lines().map(str::to_string).collect(),
@@ -423,7 +471,7 @@ pub fn render_rows(markdown: &str, styler: Option<&CodeStyler>, cols: usize) -> 
     let cols = cols.max(8);
     let mut rows: Vec<DocRow> = Vec::new();
     let mut last_list = false;
-    for block in parse(markdown, styler) {
+    for block in parse(markdown, styler, None) {
         let in_list = matches!(&block, Block::Text { indent, .. } if *indent > 0.0);
         if !rows.is_empty() && !(in_list && last_list) {
             rows.push(DocRow {
@@ -435,6 +483,14 @@ pub fn render_rows(markdown: &str, styler: Option<&CodeStyler>, cols: usize) -> 
             });
         }
         last_list = in_list;
+        // Rows of text can't hold a picture: a diagram's source, as code.
+        let block = match block {
+            Block::Diagram { source, .. } => Block::Code {
+                lines: source.lines().map(str::to_string).collect(),
+                styles: Vec::new(),
+            },
+            b => b,
+        };
         match block {
             Block::Text {
                 text,
@@ -517,6 +573,8 @@ pub fn render_rows(markdown: &str, styler: Option<&CodeStyler>, cols: usize) -> 
                     });
                 }
             }
+            // Made code above.
+            Block::Diagram { .. } => {}
             Block::Rule => rows.push(DocRow {
                 kind: DocRowKind::Rule,
                 text: String::new(),
@@ -650,6 +708,14 @@ enum Laid {
     Rule {
         y: f32,
     },
+    /// A diagram (D-384): its box's top and height, and the picture's size
+    /// in it (logical px).
+    Diagram {
+        y: f32,
+        h: f32,
+        size: (f32, f32),
+        block: usize,
+    },
 }
 
 /// An identifier in the popup: which laid block, which code line (for
@@ -723,6 +789,12 @@ enum Prepared {
     /// it holds at (it fit at its columns' natural widths, so any width as
     /// wide lays it out the same; D-286).
     Table(Vec<Vec<oxide_render::TextBlock>>, Option<(f32, TableLaid)>),
+    /// A diagram's picture, and its raster at a width (device px) shown
+    /// as a surface (D-384); `None` if its SVG doesn't parse.
+    Diagram(
+        Option<Rc<oxide_render::SvgImage>>,
+        Option<(u32, oxide_render::Surface)>,
+    ),
 }
 
 /// A table's cell padding (OpenIDEA's 4 × 8 px) and its columns' least
@@ -836,6 +908,8 @@ fn lay_out_table(
 
 pub struct DocPopup {
     blocks: Vec<Block>,
+    /// Draws diagrams' code blocks as pictures (D-384).
+    diagrams: Option<DiagramRenderer>,
     on_link: Option<OnLink>,
     /// Called with an identifier ⌘-clicked in code (go to its
     /// declaration).
@@ -947,7 +1021,7 @@ pub fn show_with(
 impl DocPopup {
     pub fn new(markdown: &str, styler: Option<&CodeStyler>) -> Self {
         Self {
-            blocks: parse(markdown, styler),
+            blocks: parse(markdown, styler, None),
             on_link: None,
             on_word: None,
             cmd_word: None,
@@ -955,6 +1029,7 @@ impl DocPopup {
             laid: Vec::new(),
             laid_scale: 0.0,
             prepared: Vec::new(),
+            diagrams: None,
             prepared_scale: 0.0,
             sizes: Vec::new(),
             max_w: MAX_WIDTH,
@@ -999,8 +1074,14 @@ impl DocPopup {
     }
 
     /// Replace the text (a message streaming in); re-measure it then.
+    /// Draw code blocks of diagram languages as pictures (D-384), from the
+    /// next [`set_markdown`](Self::set_markdown).
+    pub fn set_diagrams(&mut self, diagrams: Option<DiagramRenderer>) {
+        self.diagrams = diagrams;
+    }
+
     pub fn set_markdown(&mut self, markdown: &str, styler: Option<&CodeStyler>) {
-        let blocks = parse(markdown, styler);
+        let blocks = parse(markdown, styler, self.diagrams.as_ref());
         // Blocks that came out the same keep their shaping and wraps: a
         // streaming reply shapes only what grew (D-307).
         let same = self
@@ -1058,6 +1139,9 @@ impl DocPopup {
                 Block::Text { text, .. } => out.push(text.clone()),
                 Block::Code { lines, .. } => out.push(lines.join("\n")),
                 Block::Rule => out.push("---".into()),
+                Block::Diagram { lang, source, .. } => {
+                    out.push(format!("```{lang}\n{source}\n```"))
+                }
                 Block::Table { rows, .. } => {
                     for r in rows {
                         let cells: Vec<&str> = r.iter().map(|c| c.text.as_str()).collect();
@@ -1202,6 +1286,32 @@ impl DocPopup {
                 Block::Rule => {
                     self.laid.push(Laid::Rule { y });
                     y += 1.0;
+                }
+                Block::Diagram { svg, .. } => {
+                    // Parsed once; as wide as it is, or as the space.
+                    let slot = &mut prepared[i];
+                    if !matches!(slot, Some(Prepared::Diagram(..))) {
+                        *slot = Some(Prepared::Diagram(
+                            oxide_render::SvgImage::parse(svg).ok().map(Rc::new),
+                            None,
+                        ));
+                    }
+                    let Some(Prepared::Diagram(image, _)) = slot else {
+                        unreachable!()
+                    };
+                    let (cw, ch) = image.as_ref().map_or((0.0, 0.0), |i| i.size());
+                    let avail = (inner - 2.0 * DIAGRAM_PAD).max(1.0);
+                    let iw = cw.min(avail);
+                    let ih = if cw > 0.0 { ch * iw / cw } else { 0.0 };
+                    let h = ih + 2.0 * DIAGRAM_PAD;
+                    w = w.max(iw + 2.0 * DIAGRAM_PAD);
+                    self.laid.push(Laid::Diagram {
+                        y,
+                        h,
+                        size: (iw, ih),
+                        block: i,
+                    });
+                    y += h;
                 }
                 Block::Table { aligns, rows, head } => {
                     // Each cell shaped once (D-268), wrapped to its column.
@@ -1355,7 +1465,7 @@ impl DocPopup {
                     let r = ident_at(&text[n], at)?;
                     return Some((i, Some(n), r));
                 }
-                Laid::Rule { .. } | Laid::Table { .. } => {}
+                Laid::Rule { .. } | Laid::Table { .. } | Laid::Diagram { .. } => {}
             }
         }
         None
@@ -1394,7 +1504,7 @@ impl DocPopup {
     fn word_text(&self, (i, n, r): &WordAt) -> Option<String> {
         let block = match &self.laid[*i] {
             Laid::Text { block, .. } | Laid::Code { block, .. } => *block,
-            Laid::Rule { .. } | Laid::Table { .. } => return None,
+            Laid::Rule { .. } | Laid::Table { .. } | Laid::Diagram { .. } => return None,
         };
         match (&self.blocks[block], n) {
             (Block::Text { text, .. }, None) => text.get(r.clone()).map(str::to_string),
@@ -1497,7 +1607,7 @@ impl DocPopup {
                         byte: end,
                     });
                 }
-                Laid::Rule { .. } | Laid::Table { .. } => {}
+                Laid::Rule { .. } | Laid::Table { .. } | Laid::Diagram { .. } => {}
             }
         }
         last
@@ -2082,6 +2192,39 @@ impl Widget for DocPopup {
                         theme::BORDER.get(),
                     ));
                 }
+                // On a box as a code block's, centred (D-384): rasterized
+                // at the width it shows at, again only when that changes.
+                Laid::Diagram {
+                    y,
+                    h,
+                    size: (iw, ih),
+                    block,
+                } => {
+                    let (y, h, iw, ih, block) = (*y, *h, *iw, *ih, *block);
+                    let r = Rect::new(ox, oy + y, self.content_w, h);
+                    if !cx.scene.shows(r) {
+                        continue;
+                    }
+                    cx.scene
+                        .quad(Quad::fill(r, theme::CODE_BLOCK.get()).rounded(CODE_RADIUS));
+                    let x = ((r.x + (r.w - iw) / 2.0) * s).round() / s;
+                    let pic = Rect::new(x, r.y + DIAGRAM_PAD, iw, ih);
+                    let px = (iw * s).round().max(1.0) as u32;
+                    if let Some(Some(Prepared::Diagram(Some(image), raster))) =
+                        self.prepared.get_mut(block)
+                    {
+                        if raster.as_ref().is_none_or(|(w, _)| *w != px) {
+                            let surface = oxide_render::Surface::new();
+                            if let Some(frame) = image.rasterize(px) {
+                                surface.set_frame(frame);
+                            }
+                            *raster = Some((px, surface));
+                        }
+                        if let Some((_, surface)) = raster {
+                            cx.scene.surface(surface.id(), pic, 1.0, 0.0);
+                        }
+                    }
+                }
                 // A 1 px border round it and between its cells, the header
                 // on a tint (D-269).
                 Laid::Table {
@@ -2392,7 +2535,7 @@ mod tests {
     /// right; in fixed rows, columns padded to line up.
     #[test]
     fn tables_are_parsed_laid_out_and_rowed() {
-        let blocks = parse(TABLE, None);
+        let blocks = parse(TABLE, None, None);
         let [Block::Table { aligns, rows, head }] = &blocks[..] else {
             panic!("{blocks:?}");
         };
@@ -2548,7 +2691,7 @@ mod tests {
                 .map(|l| vec![(0..l.len().min(3), SpanStyle::default())])
                 .collect()
         });
-        let blocks = parse(HOVER, Some(&styled));
+        let blocks = parse(HOVER, Some(&styled), None);
         let kinds: Vec<&str> = blocks
             .iter()
             .map(|b| match b {
@@ -2556,6 +2699,7 @@ mod tests {
                 Block::Code { .. } => "code",
                 Block::Rule => "rule",
                 Block::Table { .. } => "table",
+                Block::Diagram { .. } => "diagram",
             })
             .collect();
         assert_eq!(
@@ -3053,5 +3197,34 @@ mod tests {
         assert!((120.0..=MAX_WIDTH).contains(&w));
         assert_eq!(h, MAX_HEIGHT, "long docs scroll");
         assert!(p.content_h > MAX_HEIGHT);
+    }
+
+    /// A diagram language's code block becomes a picture; one that can't
+    /// be drawn stays code with the reason under it; other code is code
+    /// (D-384).
+    #[test]
+    fn diagram_blocks_become_pictures() {
+        let diagrams: DiagramRenderer = Rc::new(|lang, code| {
+            (lang == "dia").then(|| {
+                if code.contains("bad") {
+                    Err("no such shape".into())
+                } else {
+                    Ok(format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><text>{code}</text></svg>"))
+                }
+            })
+        });
+        let md = "```dia\nA --> B\n```\n\n```dia\nbad\n```\n\n```rust\nfn x() {}\n```\n";
+        let blocks = parse(md, None, Some(&diagrams));
+        assert!(
+            matches!(&blocks[0], Block::Diagram { lang, source, .. } if lang == "dia" && source == "A --> B")
+        );
+        assert!(matches!(&blocks[1], Block::Code { .. }));
+        assert!(matches!(&blocks[2], Block::Text { text, .. } if text.contains("no such shape")));
+        assert!(matches!(&blocks[3], Block::Code { .. }));
+        // Copied as its source.
+        let mut p = DocPopup::new("", None);
+        p.set_diagrams(Some(diagrams));
+        p.set_markdown(md, None);
+        assert!(p.plain_text().starts_with("```dia\nA --> B\n```"));
     }
 }

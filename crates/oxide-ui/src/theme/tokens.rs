@@ -376,6 +376,22 @@ tokens! {
     PROJECT_ICON_6 = "welcome.project_icon_6";
     /// The initials on them.
     PROJECT_ICON_TEXT = "welcome.project_icon_text";
+
+    // ── Diagrams in documents (D-384), as pele's colour variables ──
+    /// Shapes (a flowchart's boxes, a sequence's actors), their outline
+    /// and text.
+    DIAGRAM_NODE = "diagram.node";
+    DIAGRAM_NODE_BORDER = "diagram.node_border";
+    DIAGRAM_TEXT = "diagram.text";
+    /// Lines and arrows, and labels on them.
+    DIAGRAM_LINE = "diagram.line";
+    /// Groups (subgraphs, clusters).
+    DIAGRAM_GROUP = "diagram.group";
+    /// Notes, and their outline.
+    DIAGRAM_NOTE = "diagram.note";
+    DIAGRAM_NOTE_BORDER = "diagram.note_border";
+    /// Emphasis (a second kind of shape, active states).
+    DIAGRAM_ACCENT = "diagram.accent";
 }
 
 /// The 16 ANSI colours, in order.

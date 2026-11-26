@@ -4701,6 +4701,47 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - a workbench test: a click toggles without a drag; a drag shows the preview; dropping by the right edge moves Project to the right; dropping at the top of the left stripe puts Problems first there; the order saved;
   - snapshots mid-drag of Project held by the right stripe (its gap between two buttons, the right side tinted) and by the left stripe's foot (its gap among the bottom windows, the bottom tinted).
 
+### D-384 · Mermaid diagrams and coloured code blocks in Markdown previews
+- **Why (Chris):** "add mermaid diagram support to markdown, as well as specific language code blocks. Ideally I'd like to have something like https://pele.run". pele.run turned out to be a Mermaid-to-SVG library with its own layout, themed by a few flat colour variables, not a Markdown site. Chris chose (user):
+  - **merman**, themed like pele: pure Rust, MIT OR Apache-2.0, following mermaid.js 12, used by Zed;
+  - **syntax colours** for code blocks.
+
+  Not chosen: language labels with a copy button, fixing code-fence colours in the editor, line numbers.
+- **Code blocks:** the Markdown preview now passes the syntax layer's `code_styler` to the doc renderer, so each fenced block is coloured by its language's grammar (Rust, TypeScript, JSON, TOML, YAML, Swift, CSS, XML, plugin languages), as hovers and chat already were.
+- **Diagrams, as a language (D-070):**
+  - `LanguageContributions::diagrams` (`DiagramContribution { names, render }`) draws a fenced block as SVG in the theme's colours (`DiagramColors`);
+  - `oxide-lang-mermaid` contributes `mermaid`/`mmd`, a preview for `.mmd` and `.mermaid` files, and `%%` comments;
+  - merman is built with no default features, so its ELK layout (EPL-2.0) is left out: all its diagram types, the SVG output, and the cytoscape layout;
+  - it renders through Mermaid's `base` theme with OxIDE's colours, through merman's `resvg_safe` pipeline;
+  - the renderer is kept per thread and made again only when the colours change.
+- **Theme:** new keys `diagram.node`, `node_border`, `text`, `line`, `group`, `note`, `note_border`, `accent`, in both built-in themes (pele's variables, OxIDE's values); the document's code-block colour is the background. A theme switch renders previews again.
+- **Drawing:**
+  - `oxide_render::SvgImage` parses the SVG once with the bundled Inter (resvg's `text` feature; fontdb and rustybuzz, pure Rust, no system fonts) and rasterizes to a width, straight-alpha;
+  - the doc renderer has a `Diagram` block, on a box like a code block's, centred, as wide as it is or as the column, raster-cached by width and shown as a `Surface` (D-333);
+  - a diagram that can't be drawn shows its source with merman's message under it in red;
+  - copied text keeps its fenced source; rendered doc comments in the editor show the source as code.
+- **Measured (M4 Max):**
+  - in a spike, merman laid out a flowchart in 2.0 ms and a sequence diagram in 1.0 ms; resvg rasterized them at 2× in 1.7 ms and 7.3 ms;
+  - unchanged blocks keep their raster (D-307), so typing elsewhere in the file redraws no diagram;
+  - **the stripped binary grew from 54.1 MB to 78.1 MB** (merman with every diagram type). Fewer diagram types would shrink it.
+- **A side effect:** merman turns on serde_json's `preserve_order` feature, and features apply across the workspace. JSON objects now keep their written order everywhere:
+  - package.json scripts list in file order, as IntelliJ does (a test updated);
+  - a test that matched serialised JSON text now checks keys whatever their order.
+- **Verified:**
+  - tests:
+    - an SVG with text rasterizes;
+    - fenced diagram blocks become pictures, failures stay code with the reason, and copied text keeps the source;
+    - merman draws flowchart, sequence, class, state, ER, pie and gantt in the given colours, and rejects mistakes;
+  - snapshots:
+    - Rust and TypeScript blocks coloured in the preview;
+    - a flowchart in the dark theme;
+    - a sequence diagram and a broken flowchart's message in the light theme;
+  - kit-spike `--verify-partial`: 0 differing pixels.
+- **To improve:**
+  - edge labels ("yes", "no") have no background under them, so they sit on their lines;
+  - a wide diagram scaled down to the column makes its text small (no zoom or sideways scroll yet);
+  - code fences in the Markdown *editor* colour only some languages (TypeScript, not Rust): not asked for, noted.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

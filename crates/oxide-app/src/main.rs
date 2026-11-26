@@ -58,6 +58,8 @@ fn builtin_languages() -> Vec<Box<dyn Language>> {
         Box::new(oxide_lang_xml::Xml),
         Box::new(oxide_lang_typescript::TypeScript),
         Box::new(oxide_lang_swift::Swift),
+        // Diagrams in documents (D-384).
+        Box::new(oxide_lang_mermaid::Mermaid),
     ]
 }
 
@@ -389,6 +391,7 @@ fn main() {
     wb.add_settings(defs, configs);
     wb.set_language_servers(languages.language_servers);
     wb.set_project_templates(std::mem::take(&mut languages.project_templates));
+    wb.set_diagrams(std::mem::take(&mut languages.diagrams));
     // Plugins' inspections and actions (D-380).
     wb.set_extensions(oxide_plugins::extensions(&plugins()));
     // Settings ▸ Plugins (D-381).

@@ -771,6 +771,8 @@ pub struct Workbench {
     /// Settings ▸ Plugins (D-381): who manages plugins (the app's), the
     /// page while it shows, and Restart OxIDE asked.
     plugin_manager: Option<Box<dyn plugins_page::PluginManager>>,
+    /// Draws diagram languages' code blocks (D-384).
+    diagrams: Option<oxide_ui::kit::widgets::DiagramRenderer>,
     plugins_page: Option<plugins_page::PluginsPage>,
     restart_asked: bool,
     chosen: Rc<RefCell<Vec<Chosen>>>,
@@ -1690,6 +1692,7 @@ impl Workbench {
             consent_dialog: None,
             folders: Default::default(),
             plugin_manager: None,
+            diagrams: None,
             plugins_page: None,
             restart_asked: false,
             chosen: Rc::default(),
@@ -1956,6 +1959,11 @@ impl Workbench {
         self.theme_name = name;
         theme::set_current(themes::find(&self.theme_name));
         tree.theme_changed();
+        // Diagrams in previews carry the theme's colours (D-384).
+        self.editors.refresh_previews();
+        for g in &mut self.other_groups {
+            g.refresh_previews();
+        }
         self.analysis.theme_changed();
     }
 
@@ -10639,6 +10647,11 @@ impl Workbench {
         self.plugin_manager = Some(m);
     }
 
+    /// Diagram languages (D-384): their code blocks drawn in previews.
+    pub fn set_diagrams(&mut self, diagrams: Vec<language::DiagramContribution>) {
+        self.diagrams = (!diagrams.is_empty()).then(|| language::diagram_renderer(&diagrams));
+    }
+
     /// Inspections and actions contributed as code (plugins', D-380).
     pub fn set_extensions(&mut self, e: extensions::Extensions) {
         self.extensions = std::sync::Arc::new(e);
@@ -11803,10 +11816,13 @@ impl WindowDelegate for Workbench {
         for g in &self.other_groups {
             g.show_close_all(tree, several);
         }
-        self.editors.sync_previews(tree);
+        // Code blocks coloured by their language (D-384); a cheap handle.
+        let styler = self.syntax.code_styler();
+        let diagrams = self.diagrams.clone();
+        self.editors.sync_previews(tree, &styler, diagrams.as_ref());
         step.done("editors.sync_previews");
         for g in &mut self.other_groups {
-            g.sync_previews(tree);
+            g.sync_previews(tree, &styler, diagrams.as_ref());
         }
         // The Preview tool window (D-352): its file's editor if it's open,
         // its session running while it shows.

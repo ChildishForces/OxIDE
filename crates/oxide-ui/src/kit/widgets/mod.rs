@@ -29,7 +29,7 @@ mod tooltip;
 pub use basic::{Button, Callback, Hairline, Label, Panel, Spinner, ui_style};
 pub use context_menu::{ContextMenu, MenuEntry, MenuRow};
 pub use dialog::Dialog;
-pub use doc_popup::{CodeStyler, DocPopup, DocRow, DocRowKind, render_rows};
+pub use doc_popup::{CodeStyler, DiagramRenderer, DocPopup, DocRow, DocRowKind, render_rows};
 pub use expansion::{Expansion, ExpansionView};
 pub use fade_in::FadeIn;
 pub use find_action::{FindAction, FindActionEntry};

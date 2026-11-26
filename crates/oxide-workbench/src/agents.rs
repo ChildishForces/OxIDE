@@ -5644,7 +5644,9 @@ done"#,
         };
         ask(&mut agents, &mut tree);
         assert!(
-            wire().contains(r#""systemPrompt":{"content":[{"text":"You're working inside an IDE"#),
+            // Whatever order serde_json keeps keys in (D-384).
+            wire().contains(r#""systemPrompt":{"#)
+                && wire().contains(r#""text":"You're working inside an IDE"#),
             "{}",
             wire()
         );

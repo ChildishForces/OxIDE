@@ -1,0 +1,16 @@
+[package]
+name = "oxide-lang-mermaid"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# Mermaid diagrams (D-384): code blocks fenced `mermaid` drawn as pictures
+# in Markdown previews (and `.mmd` files previewed), with merman: pure
+# Rust, MIT OR Apache-2.0, following mermaid.js. Its ELK layout (EPL-2.0)
+# is left out: no default features.
+[dependencies]
+oxide-workbench.workspace = true
+merman = { version = "0.11", default-features = false, features = ["all-diagrams", "svg", "layout-cytoscape"] }
+serde_json = "1"

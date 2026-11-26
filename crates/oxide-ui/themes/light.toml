@@ -279,6 +279,16 @@ bright_magenta = "#d659ff"
 bright_cyan = "#31c4b3"
 bright_white = "#d2d4d9"
 
+[diagram]
+node = "#f3f3f3"
+node_border = "#8a8a8a"
+text = "#1f1f1f"
+line = "#6e6e6e"
+group = "#f7f7f7"
+note = "#fff5d6"
+note_border = "#d9b45a"
+accent = "#e3ebfc"
+
 [welcome]
 project_icon_1 = "#4f86d6"
 project_icon_2 = "#5aa165"

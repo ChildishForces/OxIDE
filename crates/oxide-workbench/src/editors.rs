@@ -562,7 +562,12 @@ impl EditorArea {
 
     /// Each frame: previews follow their view menus and their texts
     /// (D-316), rendered again only when the text changed while shown.
-    pub fn sync_previews(&mut self, tree: &mut WidgetTree) {
+    pub fn sync_previews(
+        &mut self,
+        tree: &mut WidgetTree,
+        styler: &oxide_ui::kit::widgets::CodeStyler,
+        diagrams: Option<&oxide_ui::kit::widgets::DiagramRenderer>,
+    ) {
         for d in &mut self.docs {
             let (Some(p), Some(host)) = (d.preview.as_mut(), d.host) else {
                 continue;
@@ -617,9 +622,23 @@ impl EditorArea {
             *version_seen = Some(version);
             let markup = to_markup(&e.buffer.text());
             if let Some(v) = tree.get_mut::<oxide_ui::kit::widgets::DocPopup>(view) {
-                v.set_markdown(&markup, None);
+                // Code blocks coloured by their language, diagrams drawn
+                // (D-384).
+                v.set_diagrams(diagrams.cloned());
+                v.set_markdown(&markup, Some(styler));
             }
             tree.set_needs_layout();
+        }
+    }
+
+    /// Render every preview again on its next sync (the theme changed:
+    /// diagrams carry its colours, D-384).
+    pub fn refresh_previews(&mut self) {
+        for d in &mut self.docs {
+            if let Some(p) = d.preview.as_mut() {
+                let PreviewContent::Markup { version, .. } = &mut p.content;
+                *version = None;
+            }
         }
     }
 
@@ -807,6 +826,10 @@ impl EditorArea {
 
 #[cfg(test)]
 mod tests {
+    fn no_styler() -> oxide_ui::kit::widgets::CodeStyler {
+        std::rc::Rc::new(|_, _| Vec::new())
+    }
+
     use super::*;
     use oxide_ui::kit::widgets::{DocPopup, is_flex_visible, is_pane_visible};
 
@@ -842,7 +865,7 @@ mod tests {
         );
         assert!(area.docs[rs].host.is_none() && area.docs[rs].preview.is_none());
         area.select(&mut tree, i);
-        area.sync_previews(&mut tree);
+        area.sync_previews(&mut tree, &no_styler(), None);
         let d = &area.docs[i];
         let (host, editor) = (d.host.unwrap(), d.editor);
         assert!(
@@ -857,22 +880,22 @@ mod tests {
         let e = tree.get_mut::<EditorView>(editor).unwrap();
         let end = e.buffer.len_chars();
         e.buffer.apply_edits(vec![(end..end, "More\n".into())], end);
-        area.sync_previews(&mut tree);
+        area.sync_previews(&mut tree, &no_styler(), None);
         let p = area.docs[i].preview.as_ref().unwrap();
         assert_eq!(plain(&mut tree, p), "Title\nBody More");
         // Preview alone: the editor's side hidden.
         p.asked.set(Some(PreviewMode::Preview));
-        area.sync_previews(&mut tree);
+        area.sync_previews(&mut tree, &no_styler(), None);
         let split = area.docs[i].preview.as_ref().unwrap().split;
         assert!(!is_flex_visible(&mut tree, split) && is_pane_visible(&mut tree, split));
         // The editor alone: the preview hidden, and not rendered while so.
         let p = area.docs[i].preview.as_ref().unwrap();
         p.asked.set(Some(PreviewMode::Editor));
-        area.sync_previews(&mut tree);
+        area.sync_previews(&mut tree, &no_styler(), None);
         assert!(is_flex_visible(&mut tree, split) && !is_pane_visible(&mut tree, split));
         let e = tree.get_mut::<EditorView>(editor).unwrap();
         e.buffer.apply_edits(vec![(0..0, "x".into())], 0);
-        area.sync_previews(&mut tree);
+        area.sync_previews(&mut tree, &no_styler(), None);
         let p = area.docs[i].preview.as_ref().unwrap();
         assert_eq!(plain(&mut tree, p), "Title\nBody More");
         // Closed: the host goes with it.

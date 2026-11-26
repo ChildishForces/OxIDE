@@ -80,6 +80,74 @@ pub struct LanguageContributions {
     pub previews: Vec<PreviewContribution>,
     /// New Project's templates for the language (D-376).
     pub project_templates: Vec<ProjectTemplate>,
+    /// Draws the language's code blocks in documents as pictures (a
+    /// diagram language's, D-384).
+    pub diagrams: Vec<DiagramContribution>,
+}
+
+/// A diagram language (D-384): the names its code blocks are fenced with
+/// (`mermaid`), and how to draw one as SVG in the theme's colours.
+#[derive(Clone)]
+pub struct DiagramContribution {
+    pub names: Vec<&'static str>,
+    pub render: fn(source: &str, colors: &DiagramColors) -> Result<String, String>,
+}
+
+/// The theme's diagram colours (`#rrggbb`), as pele's colour variables:
+/// the theme's `[diagram]` keys, and its document background.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct DiagramColors {
+    pub dark: bool,
+    pub background: String,
+    pub node: String,
+    pub node_border: String,
+    pub text: String,
+    pub line: String,
+    pub group: String,
+    pub note: String,
+    pub note_border: String,
+    pub accent: String,
+    /// The family for its text (the bundled UI font).
+    pub font: String,
+}
+
+impl DiagramColors {
+    /// From the current theme.
+    pub fn current() -> Self {
+        use oxide_ui::theme;
+        let hex = |t: theme::Token| {
+            let c = t.get();
+            let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+            format!("#{:02x}{:02x}{:02x}", b(c.r), b(c.g), b(c.b))
+        };
+        Self {
+            dark: theme::current().dark,
+            background: hex(theme::CODE_BLOCK),
+            node: hex(theme::DIAGRAM_NODE),
+            node_border: hex(theme::DIAGRAM_NODE_BORDER),
+            text: hex(theme::DIAGRAM_TEXT),
+            line: hex(theme::DIAGRAM_LINE),
+            group: hex(theme::DIAGRAM_GROUP),
+            note: hex(theme::DIAGRAM_NOTE),
+            note_border: hex(theme::DIAGRAM_NOTE_BORDER),
+            accent: hex(theme::DIAGRAM_ACCENT),
+            font: "Inter".into(),
+        }
+    }
+}
+
+/// Every diagram language's code blocks drawn as pictures in the
+/// theme's colours at the time (D-384).
+pub fn diagram_renderer(
+    diagrams: &[DiagramContribution],
+) -> oxide_ui::kit::widgets::DiagramRenderer {
+    let diagrams = diagrams.to_vec();
+    std::rc::Rc::new(move |lang: &str, code: &str| {
+        let d = diagrams
+            .iter()
+            .find(|d| d.names.iter().any(|n| n.eq_ignore_ascii_case(lang)))?;
+        Some((d.render)(code, &DiagramColors::current()))
+    })
 }
 
 /// A kind of new project (D-376): New Project lists them by language.
@@ -441,6 +509,7 @@ pub fn contributions(languages: &[Box<dyn Language>]) -> LanguageContributions {
         all.server_config.extend(c.server_config);
         all.debug_adapters.extend(c.debug_adapters);
         all.project_templates.extend(c.project_templates);
+        all.diagrams.extend(c.diagrams);
         all.config_types.extend(c.config_types);
         all.comments.extend(c.comments);
         all.previews.extend(c.previews);

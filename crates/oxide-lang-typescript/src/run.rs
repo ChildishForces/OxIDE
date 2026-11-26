@@ -1294,7 +1294,8 @@ noise
         let (_, a) = script_command(Runtime::Deno, &dir, "dev", &[]);
         assert_eq!(a, ["task", "dev"]);
         let found: Vec<String> = detect_scripts(&dir).into_iter().map(|(n, _)| n).collect();
-        assert_eq!(found, ["pnpm run build", "pnpm run dev"]);
+        // In package.json's order (serde_json keeps it: D-384).
+        assert_eq!(found, ["pnpm run dev", "pnpm run build"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -48,6 +48,7 @@ impl Language for Rust {
             highlighters: Vec::new(),
             previews: Vec::new(),
             project_templates: crate::templates::all(),
+            diagrams: Vec::new(),
             comments: vec![CommentContribution {
                 extensions: vec!["rs"],
                 line: Some("//"),

@@ -13,6 +13,8 @@ mod icon;
 mod renderer;
 mod scene;
 pub mod surface;
+mod svg_image;
+pub use svg_image::SvgImage;
 mod text;
 
 pub use gpu::GpuContext;

@@ -12,9 +12,10 @@ parley.workspace = true
 swash.workspace = true
 etagere.workspace = true
 bytemuck.workspace = true
-# SVG icons (D-112): parsed by usvg, rasterized by tiny-skia. Pure Rust;
-# no text or raster-image support (icons need neither).
-resvg = { version = "0.50", default-features = false }
+# SVG icons (D-112) and diagrams (D-384): parsed by usvg, rasterized by
+# tiny-skia. Pure Rust. Text (diagrams' labels) through fontdb and
+# rustybuzz with the bundled fonts only; no system fonts, no raster images.
+resvg = { version = "0.50", default-features = false, features = ["text"] }
 
 [dev-dependencies]
 # GPU tests (backdrop blur, D-138) need a device; blocking is fine there.
