@@ -4387,6 +4387,41 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **What (Chris):** "Place these findings in a document, that we can revisit." Chris chose the repository (user).
 - [`plugins-and-languages.md`](plugins-and-languages.md) collects D-043's plugin-call measurements and D-373's grammar spike. It sets out what a language contributes and what each part would cost as a plugin, the harder questions (sandbox and capabilities, native integrations, UI, API surface), options A–D with a suggested path for C (one API, built-ins compiled natively, third parties as WASM), open questions, and how to reproduce the numbers. It's background for the ADR still to be written; the decision itself is Chris's.
 
+### D-375 · A macOS app for the alpha: OxIDE.app, signed, notarized, in a DMG
+- **What (Chris):** "time to get an alpha build in people's hands. I need to build this into a macos application." Chris chose these (user):
+  - bundle ID `com.childishforces.OxIDE`;
+  - Apple Silicon only, macOS 14 or later;
+  - version 0.1.0;
+  - the Icon Composer icon (`packaging/macos/OxideLogo.icon`);
+  - notarization through the keychain profile `oxide-notary`.
+- **`tools/make-app.sh [--build N] [--no-notarize]`:**
+  1. builds `oxide` for `aarch64-apple-darwin` with `MACOSX_DEPLOYMENT_TARGET=14.0`, in its own `target/app` so the development build isn't rebuilt;
+  2. compiles the icon with `actool` (`Assets.car` plus an `.icns` fallback);
+  3. assembles `dist/OxIDE.app` (`packaging/macos/Info.plist`, version from `Cargo.toml`, the binary stripped of symbols);
+  4. signs with the keychain's Developer ID Application certificate, with the hardened runtime and a timestamp;
+  5. notarizes and staples the app;
+  6. makes `dist/OxIDE-<version>.dmg` (the app, an Applications link, `Read Me.txt` from `README-alpha.txt`), then signs, notarizes and staples it;
+  7. checks both with `spctl`.
+
+  The workspace version is now 0.1.0. `dist/` is ignored by git.
+- **Opening as an app** (`oxide-app`):
+  - an app opened from the Dock or the Finder (inside a bundle, or with `/` as its folder) and given no folder reopens the most recent project still on disk;
+  - with none, it shows a folder sheet over a stand-in window, and quits if that's cancelled;
+  - the stand-in folder isn't remembered as a recent project.
+- **File ▸ Open… (`ide.openProject`):** a folder sheet (`oxide_ui::choose_folder`, an `NSOpenPanel` sheet: a modal panel before winit's event loop would clash over `NSApp`). The chosen folder opens in a new instance (`oxide_ui::open_instance`: `open -n <bundle> --args <folder>`, or the executable itself outside a bundle), as the CLI does today. A window that only asked for a project closes once another opens.
+- **`PATH`:** the Dock gives an app `/usr/bin:/bin:/usr/sbin:/sbin`, so rustup's, Homebrew's and nvm's programs wouldn't be found. Asking the login shell takes about 0.5 s (measured: 0.47–0.51 s with Chris's zsh), too long for startup. So `oxide-app/src/shell_path.rs` builds `PATH` from three sources:
+  - the login shell's `PATH` as saved at the last launch (`shell-path` in the data folder);
+  - `/etc/paths(.d)` and the usual install folders (Homebrew, `~/.cargo/bin`, `~/.local/bin`, Bun, Deno, Volta, swiftly, pnpm);
+  - the inherited `PATH`.
+
+  It sets this first thing in `main`, while there's one thread. A thread then asks `$SHELL -l -i` again (5 s limit) for next time.
+- **Not bundled:** language servers, debug adapters, Git and toolchains are found on the tester's machine, as in development. There's no auto-update yet. The read-me says so.
+- **Revisit:** before a wider release:
+  - a universal (Intel) build if testers need one;
+  - Sparkle-style updates;
+  - opening a folder in the same window rather than a new instance;
+  - a first launch's tools missing until the shell answers (the usual folders cover rustup, Homebrew and nvm).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

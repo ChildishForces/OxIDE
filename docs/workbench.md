@@ -554,3 +554,5 @@ cargo run --release -p oxide-app -- [DIR | FILE] [FILE…] [--snapshot out.png]
 ```
 
 The project root is the folder given; for a file, the project a profile says it belongs to (`LanguageProfile::project_root`; the Rust profile answers with its Cargo workspace), else the nearest folder above it with `.git`, else its folder (`profile::project_root`, D-127). Further files open in tabs. The Project view excludes `.git`, `target`, `node_modules` and `.idea`.
+
+**As a macOS app (D-375).** `tools/make-app.sh` builds `dist/OxIDE.app` and `dist/OxIDE-<version>.dmg`, signed, notarized and stapled (`--no-notarize` skips Apple). Opened from the Dock or the Finder with no folder, the app reopens the most recent project still on disk, else asks for one with a folder sheet. File ▸ Open… (`ide.openProject`) opens a folder in a new instance (`oxide_ui::open_instance`). The Dock's short `PATH` is widened first thing in `main` (`oxide-app/src/shell_path.rs`): the login shell's `PATH` saved at the last launch, plus the usual install folders; a thread asks the shell again for next time.

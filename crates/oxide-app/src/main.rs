@@ -10,6 +10,8 @@
 
 use std::path::PathBuf;
 
+mod shell_path;
+
 use oxide_ui::kit::{KitWindow, WidgetTree};
 use oxide_ui::tree::{FileTree, TreeView};
 use oxide_ui::{HostOptions, theme};
@@ -236,6 +238,13 @@ fn main() {
         }
         return;
     }
+    // Opened from the Dock or the Finder: the shell's `PATH`, not the
+    // Dock's (D-375).
+    if oxide_ui::app_bundle().is_some()
+        || std::env::current_dir().is_ok_and(|d| d == std::path::Path::new("/"))
+    {
+        shell_path::widen();
+    }
     oxide_ui::host::started();
     let mut args = std::env::args().skip(1);
     let mut paths = Vec::new();
@@ -243,13 +252,32 @@ fn main() {
     while let Some(a) = args.next() {
         match a.as_str() {
             "--snapshot" => snapshot = args.next().map(PathBuf::from),
+            // Old macOS's process serial number, from a Finder launch.
+            a if a.starts_with("-psn_") => {}
             _ => paths.extend(std::fs::canonicalize(&a).ok()),
         }
     }
-    let start = paths
-        .first()
-        .cloned()
-        .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+    // Opened as an app (from the Dock or the Finder, where the folder is
+    // `/`) with no folder named: the last project still on disk, else none
+    // yet: a stand-in folder, and the window asks for one (D-375).
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let as_app = paths.is_empty()
+        && snapshot.is_none()
+        && (oxide_ui::app_bundle().is_some() || cwd == std::path::Path::new("/"));
+    let mut no_project = false;
+    let start = match paths.first() {
+        Some(p) => p.clone(),
+        None if as_app => oxide_workbench::state::recent()
+            .into_iter()
+            .find(|p| p.is_dir())
+            .unwrap_or_else(|| {
+                no_project = true;
+                let empty = std::env::temp_dir().join("oxide-no-project");
+                let _ = std::fs::create_dir_all(&empty);
+                empty
+            }),
+        None => cwd,
+    };
     // A tool's project file (an `.xcodeproj`) opens its folder (ADR 0016).
     let opened = profile::opens_as(&profiles(), &start);
     let root = opened.root.clone();
@@ -314,6 +342,9 @@ fn main() {
     let base_configs = configs.clone();
     wb.add_settings(defs, configs);
     wb.set_language_servers(languages.language_servers);
+    if no_project {
+        wb.ask_for_project();
+    }
     wb.set_excluded(excluded.clone());
     wb.set_run_markers(run_markers);
     wb.set_debugging(std::mem::take(&mut languages.debug_adapters));

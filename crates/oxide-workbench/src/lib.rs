@@ -152,6 +152,8 @@ pub mod workbench_actions {
     /// File ▸ Local History ▸ Show History, Revert… (D-219).
     pub const LOCAL_HISTORY: Action = Action::new("localHistory.show");
     pub const LOCAL_HISTORY_REVERT: Action = Action::new("localHistory.revert");
+    /// File ▸ Open… (D-375): a folder, opened in a new window.
+    pub const OPEN_PROJECT: Action = Action::new("ide.openProject");
 }
 use workbench_actions::*;
 
@@ -718,6 +720,12 @@ pub struct Workbench {
     /// A chat whose file picker opens on the next frame, and what pickers
     /// chose, by chat (D-285).
     choose_files: Option<usize>,
+    /// File ▸ Open… asked, and the folder chosen (`Some(None)`: cancelled;
+    /// D-375). With `no_project`, the window only stands in until a project
+    /// is chosen (an app opened with none): it closes either way.
+    open_asked: bool,
+    open_chosen: Rc<RefCell<Option<Option<PathBuf>>>>,
+    no_project: bool,
     chosen: Rc<RefCell<Vec<Chosen>>>,
     /// Active profiles' names, shown in the status bar.
     pub profiles: Vec<&'static str>,
@@ -1617,6 +1625,9 @@ impl Workbench {
             tasks: Vec::new(),
             waker: None,
             choose_files: None,
+            open_asked: false,
+            open_chosen: Rc::default(),
+            no_project: false,
             chosen: Rc::default(),
             profiles: Vec::new(),
             analysis: Analysis::new(Vec::new()),
@@ -7011,7 +7022,10 @@ impl Workbench {
         if !self.persist {
             return;
         }
-        let _ = state::opened(&self.root_dir);
+        // Not the stand-in of an app opened with no project (D-375).
+        if !self.no_project {
+            let _ = state::opened(&self.root_dir);
+        }
         // Global settings, and the project's overrides (ADR 0008).
         if let Some(dir) = state::data_dir() {
             self.settings.load(&dir.join("settings.toml"));
@@ -7544,6 +7558,7 @@ impl Workbench {
             (SELECT_OPENED_FILE, "Select Opened File"),
             (PROJECT_NEW, "New…"),
             (LOCAL_HISTORY_REVERT, "Revert to Revision…"),
+            (OPEN_PROJECT, "Open…"),
             (agents::NEW_SESSION, "New Agent Session"),
             (agents::ADD_TO_CHAT, "Add to Agent Chat"),
         ] {
@@ -7613,6 +7628,16 @@ impl Workbench {
                 app.items.insert(at + 1, MenuItem::Action(SETTINGS));
             }
             // A Git menu, after Run (D-152).
+            // File › Open… first (D-375).
+            if let Some(file) = bar.menus.iter_mut().find(|m| m.title == "File")
+                && !file
+                    .items
+                    .iter()
+                    .any(|i| matches!(i, MenuItem::Action(a) if *a == OPEN_PROJECT))
+            {
+                file.items.insert(0, MenuItem::Action(OPEN_PROJECT));
+                file.items.insert(1, MenuItem::Separator);
+            }
             // File › Local History (D-219).
             if let Some(file) = bar.menus.iter_mut().find(|m| m.title == "File")
                 && !file
@@ -9960,6 +9985,14 @@ pub fn set_label(tree: &mut WidgetTree, id: WidgetId, text: String) {
 
 impl Workbench {
     /// The workbench's own actions (no host context needed).
+    /// Opened with no project (an app from the Dock with none to reopen,
+    /// D-375): ask for one at once; this window closes once it's chosen,
+    /// or if asking is cancelled.
+    pub fn ask_for_project(&mut self) {
+        self.no_project = true;
+        self.open_asked = true;
+    }
+
     pub fn perform_action_without_cx(&mut self, tree: &mut WidgetTree, action: &Action) -> bool {
         if let Some(w) = &self.waker
             && self.tasks.iter_mut().any(|(t, _)| t.perform(action, w))
@@ -9988,6 +10021,10 @@ impl Workbench {
         }
         // Local History (D-219): the active file's revisions, to compare
         // with or go back to.
+        if *action == OPEN_PROJECT {
+            self.open_asked = true;
+            return true;
+        }
         if *action == LOCAL_HISTORY || *action == LOCAL_HISTORY_REVERT {
             let Some(d) = self.editors.active() else {
                 return false;
@@ -10640,6 +10677,26 @@ impl WindowDelegate for Workbench {
         let mut step = Step::new();
         // + ▸ Files…: the picker as a sheet; what's chosen comes back
         // through `chosen` and a wake (D-285).
+        // File ▸ Open… (D-375): a folder, then another window on it.
+        if std::mem::take(&mut self.open_asked) {
+            let (chosen, waker) = (self.open_chosen.clone(), cx.waker());
+            oxide_ui::choose_folder(&cx.window, "Open", move |folder| {
+                *chosen.borrow_mut() = Some(folder);
+                waker.wake();
+            });
+        }
+        let chosen = self.open_chosen.borrow_mut().take();
+        if let Some(folder) = chosen {
+            if let Some(folder) = &folder
+                && let Err(e) = oxide_ui::open_instance(folder)
+            {
+                self.notice = Some(format!("Can't open {}: {e}", folder.display()));
+            }
+            // A window that only stood in for a project goes either way.
+            if self.no_project && (folder.is_some() || self.notice.is_none()) {
+                std::process::exit(0);
+            }
+        }
         if let Some(chat) = self.choose_files.take() {
             let (chosen, waker) = (self.chosen.clone(), cx.waker());
             oxide_ui::choose_files(&cx.window, "Attach", IMAGE_TYPES, move |paths| {

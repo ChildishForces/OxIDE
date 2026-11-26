@@ -87,6 +87,15 @@ mod other {
         done(Vec::new());
     }
 
+    /// Not yet here (D-375): nothing chosen.
+    pub fn choose_folder(
+        _window: &winit::window::Window,
+        _prompt: &str,
+        done: impl FnOnce(Option<std::path::PathBuf>) + 'static,
+    ) {
+        done(None);
+    }
+
     /// Not yet here (D-285).
     pub fn clipboard_png() -> Option<Vec<u8>> {
         None
@@ -137,3 +146,39 @@ mod other {
 }
 #[cfg(not(target_os = "macos"))]
 pub use other::*;
+
+/// The app bundle this program runs from (`…/OxIDE.app`), if it does.
+pub fn app_bundle() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let macos = exe.parent()?;
+    let contents = macos.parent()?;
+    let bundle = contents.parent()?;
+    (macos.file_name()? == "MacOS"
+        && contents.file_name()? == "Contents"
+        && bundle.extension()? == "app")
+        .then(|| bundle.to_path_buf())
+}
+
+/// Open `folder` in another copy of the app (File ▸ Open…, D-375): a new
+/// instance of the bundle through LaunchServices (`open -n`), else the
+/// program started again.
+pub fn open_instance(folder: &std::path::Path) -> std::io::Result<()> {
+    use std::process::{Command, Stdio};
+    let mut cmd = match app_bundle() {
+        Some(bundle) if cfg!(target_os = "macos") => {
+            let mut c = Command::new("/usr/bin/open");
+            c.arg("-n").arg(bundle).arg("--args").arg(folder);
+            c
+        }
+        _ => {
+            let mut c = Command::new(std::env::current_exe()?);
+            c.arg(folder);
+            c
+        }
+    };
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|_| ())
+}

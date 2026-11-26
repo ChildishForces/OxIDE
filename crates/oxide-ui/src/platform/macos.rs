@@ -246,6 +246,40 @@ pub fn choose_files(
     panel.beginSheetModalForWindow_completionHandler(&w, &handler);
 }
 
+/// Let the user pick a folder, in a sheet on `window` (File ▸ Open…,
+/// D-375): `done` gets it, or `None` if cancelled (as `choose_files`).
+pub fn choose_folder(
+    window: &winit::window::Window,
+    prompt: &str,
+    done: impl FnOnce(Option<std::path::PathBuf>) + 'static,
+) {
+    use objc2_app_kit::NSOpenPanel;
+    use objc2_foundation::{MainThreadMarker, NSString};
+    let (Some(w), Some(mtm)) = (ns_window(window), MainThreadMarker::new()) else {
+        done(None);
+        return;
+    };
+    let panel = NSOpenPanel::openPanel(mtm);
+    panel.setCanChooseFiles(false);
+    panel.setCanChooseDirectories(true);
+    panel.setCanCreateDirectories(true);
+    panel.setAllowsMultipleSelection(false);
+    panel.setPrompt(Some(&NSString::from_str(prompt)));
+    let done = std::cell::RefCell::new(Some(done));
+    let p = panel.clone();
+    let handler = block2::RcBlock::new(move |response: isize| {
+        let path = (response == 1)
+            .then(|| p.URL())
+            .flatten()
+            .and_then(|u| u.path())
+            .map(|s| std::path::PathBuf::from(s.to_string()));
+        if let Some(f) = done.borrow_mut().take() {
+            f(path);
+        }
+    });
+    panel.beginSheetModalForWindow_completionHandler(&w, &handler);
+}
+
 /// The pasteboard's image as PNG data, if it holds one (a screenshot
 /// copied with ⌃⇧⌘4; D-285).
 pub fn clipboard_png() -> Option<Vec<u8>> {

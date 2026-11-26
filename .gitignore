@@ -3,3 +3,4 @@
 
 # Fixture build output
 fixtures/*/target/
+/dist
