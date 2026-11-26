@@ -47,6 +47,7 @@ EventLoop<UiEvent>
 
 - **Normal operation:**
   - `ControlFlow::Wait`; events wake the loop.
+  - `Waker::wake` posts one `UiEvent::Wake` at a time: wakes sent before the view handles it merge into it (D-360), so `View::wake` must drain everything waiting.
   - After each callback, `flush` turns `cx.redraw` into `window.request_redraw()`.
   - `about_to_wait` requests another frame while the last `update` returned true. This is "redraw on demand", which gives 0% CPU at idle.
 - **Occluded (D-022):**

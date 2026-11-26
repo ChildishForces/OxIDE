@@ -423,13 +423,19 @@ struct SwiftPmSync {
     question: Option<(oxide_ui::kit::WidgetId, Rc<std::cell::Cell<Option<usize>>>)>,
     /// Actions for the workbench (restart the language servers).
     actions: Vec<Action>,
+    /// The active container, found when the setting or the folder's
+    /// containers change, not on every wake: finding it walks the folder,
+    /// which every poll did, milliseconds a time (D-360).
+    active: Option<xcode::Container>,
+    /// The container whose `buildServer.json` was last checked.
+    bsp_for: Option<PathBuf>,
 }
 
 impl SwiftPmSync {
     /// The active Xcode container and the folder its `buildServer.json`
     /// goes in (where sourcekit-lsp roots).
     fn xcode_root(&self) -> Option<(PathBuf, PathBuf)> {
-        let c = xcode::active(&self.root, &self.container)?;
+        let c = self.active.clone()?;
         let dir = c.path.parent()?.to_path_buf();
         Some((dir, c.path))
     }
@@ -467,9 +473,15 @@ impl SwiftPmSync {
             }
             return;
         }
-        let Some((dir, _)) = self.xcode_root() else {
+        let Some((dir, container)) = self.xcode_root() else {
             return;
         };
+        // Once per container (and after `buildServer.json` changes), not
+        // on every wake: it reads files.
+        if self.bsp_for.as_ref() == Some(&container) {
+            return;
+        }
+        self.bsp_for = Some(container);
         if bsp::is_ours(&dir) {
             // The program or the container may have moved.
             self.set_up_build_server();
@@ -508,6 +520,8 @@ impl SwiftPmSync {
             asked: false,
             question: None,
             actions: Vec::new(),
+            active: None,
+            bsp_for: None,
         };
         let mut sync = sync;
         sync.refresh_xcode();
@@ -517,7 +531,7 @@ impl SwiftPmSync {
     /// The Xcode view's model, read again for the active container (or
     /// for `force`: its project files changed).
     fn refresh_navigator(&mut self, force: bool) {
-        let active = xcode::active(&self.root, &self.container).map(|c| c.path);
+        let active = self.active.as_ref().map(|c| c.path.clone());
         if !force && active == self.navigator_for {
             return;
         }
@@ -531,9 +545,11 @@ impl SwiftPmSync {
     /// The folder's Xcode containers into the window, the active one
     /// marked (ADR 0016).
     fn refresh_xcode(&mut self) {
+        let all = xcode::containers(&self.root);
+        self.active = xcode::pick(&all, &self.root, &self.container);
         self.refresh_navigator(false);
-        let active = xcode::active(&self.root, &self.container);
-        let rows: Vec<window::XcodeRow> = xcode::containers(&self.root)
+        let active = self.active.clone();
+        let rows: Vec<window::XcodeRow> = all
             .into_iter()
             .map(|c| {
                 let on = active.as_ref() == Some(&c);
@@ -787,12 +803,36 @@ impl BackgroundTask for SwiftPmSync {
     fn files_changed(&mut self, paths: &[PathBuf], waker: &Waker) {
         // A project file, or a file in the folder (synchronized folders
         // list what's on disk): the Xcode view reads it again.
-        if self.navigator_for.is_some()
-            && paths.iter().any(|p| {
-                !p.components()
-                    .any(|c| c.as_os_str() == ".build" || c.as_os_str() == ".git")
+        // Not build output, which a build (or a preview's) writes by the
+        // thousand: each would read the project files again (D-360).
+        let built = |p: &PathBuf| {
+            p.components().any(|c| {
+                let c = c.as_os_str().to_string_lossy();
+                matches!(
+                    c.as_ref(),
+                    ".build" | ".git" | ".swiftpm" | "DerivedData" | "build"
+                )
             })
+        };
+        let mine: Vec<&PathBuf> = paths.iter().filter(|p| !built(p)).collect();
+        if mine
+            .iter()
+            .any(|p| p.file_name().is_some_and(|n| n == bsp::FILE))
         {
+            self.bsp_for = None;
+        }
+        let container = |p: &&&PathBuf| {
+            p.components().any(|c| {
+                let c = Path::new(c.as_os_str());
+                c.extension()
+                    .is_some_and(|x| x == "xcodeproj" || x == "xcworkspace")
+            })
+        };
+        if mine.iter().any(|p| container(&p)) {
+            // A container added, removed or edited: find them again.
+            self.refresh_xcode();
+            self.refresh_navigator(true);
+        } else if self.navigator_for.is_some() && !mine.is_empty() {
             self.refresh_navigator(true);
         }
         if self.sync_on_change

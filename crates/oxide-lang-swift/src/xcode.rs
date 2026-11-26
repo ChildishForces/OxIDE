@@ -86,7 +86,11 @@ pub fn containers(root: &Path) -> Vec<Container> {
 /// The active container: the one the setting names (a path in `root`),
 /// else the first found.
 pub fn active(root: &Path, setting: &str) -> Option<Container> {
-    let all = containers(root);
+    pick(&containers(root), root, setting)
+}
+
+/// [`active`] among containers already found.
+pub fn pick(all: &[Container], root: &Path, setting: &str) -> Option<Container> {
     let chosen = (!setting.is_empty() && setting != "auto")
         .then(|| all.iter().find(|c| c.path == root.join(setting)))
         .flatten();

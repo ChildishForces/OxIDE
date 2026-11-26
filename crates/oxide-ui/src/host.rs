@@ -100,9 +100,18 @@ pub enum UiEvent {
 #[derive(Clone)]
 pub struct Waker(EventLoopProxy<UiEvent>);
 
+/// Whether a wake is on its way to the UI thread: wakes in between merge
+/// into it (D-360), so a burst of them (a watcher, a build's output) runs
+/// [`View::wake`] once rather than once each, which kept the UI thread
+/// busy for seconds. Cleared just before the view handles it, so a wake
+/// sent while it does is never lost.
+static WAKE_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 impl Waker {
     pub fn wake(&self) {
-        let _ = self.0.send_event(UiEvent::Wake);
+        if !WAKE_PENDING.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            let _ = self.0.send_event(UiEvent::Wake);
+        }
     }
 }
 
@@ -1671,7 +1680,10 @@ impl<V: View> Host<V> {
                 }
                 accesskit_winit::WindowEvent::AccessibilityDeactivated => {}
             },
-            UiEvent::Wake => self.view.wake(cx),
+            UiEvent::Wake => {
+                WAKE_PENDING.swap(false, std::sync::atomic::Ordering::AcqRel);
+                self.view.wake(cx)
+            }
             UiEvent::Menu(id) => self.view.menu_item(cx, &id),
         }
         self.flush(event_loop);
