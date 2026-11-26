@@ -199,6 +199,9 @@ impl DoubleAlt {
 
 impl WindowDelegate for () {}
 
+/// How long a zoom takes (D-356; about AppKit's own).
+const ZOOM_SECS: f64 = 0.28;
+
 pub struct KitWindow<D: WindowDelegate = ()> {
     pub tree: WidgetTree,
     pub delegate: D,
@@ -232,6 +235,12 @@ pub struct KitWindow<D: WindowDelegate = ()> {
     started: Option<Instant>,
     /// The native layers shown over the window (D-347), as last synced.
     native_layers: Vec<super::PlacedLayer>,
+    /// A zoom under way (D-356): since when, from and to which frame.
+    zoom: Option<(
+        Instant,
+        crate::platform::ScreenFrame,
+        crate::platform::ScreenFrame,
+    )>,
 }
 
 /// `OXIDE_BENCH_ACTIONS=moveRight,moveLeft OXIDE_BENCH_SECS=5`: perform
@@ -318,6 +327,7 @@ impl<D: WindowDelegate> KitWindow<D> {
                 .unwrap_or_default(),
             started: None,
             native_layers: Vec::new(),
+            zoom: None,
         }
     }
 
@@ -467,8 +477,30 @@ impl<D: WindowDelegate> View for KitWindow<D> {
                 cx.request_redraw();
             }
         }
+        // A zoom (D-356): the window's frame a step on each frame, so each
+        // size is drawn as it shows (live resize's path, D-048).
+        let zooming = if let Some((start, from, to)) = self.zoom {
+            let t = (start.elapsed().as_secs_f64() / ZOOM_SECS).min(1.0);
+            // Ease in and out (cubic).
+            let e = if t < 0.5 {
+                4.0 * t * t * t
+            } else {
+                1.0 - (-2.0 * t + 2.0).powi(3) / 2.0
+            };
+            let mut f = [0.0; 4];
+            for i in 0..4 {
+                f[i] = (from[i] + (to[i] - from[i]) * e).round();
+            }
+            crate::platform::set_window_frame(&cx.window, f);
+            if t >= 1.0 {
+                self.zoom = None;
+            }
+            true
+        } else {
+            false
+        };
         let t0 = Instant::now();
-        let driving = self.delegate.update(&mut self.tree, cx, dt);
+        let driving = self.delegate.update(&mut self.tree, cx, dt) || zooming;
         let t1 = Instant::now();
         let benching = self.bench_step(cx);
         let mut animating = self.tree.update(dt) || driving || benching;
@@ -685,7 +717,21 @@ impl<D: WindowDelegate> View for KitWindow<D> {
                             && pos.1 < cx.titlebar_height
                             && cx.window.fullscreen().is_none()
                         {
-                            crate::platform::title_bar_double_clicked(&cx.window);
+                            use crate::platform::DoubleClick;
+                            match crate::platform::title_bar_double_click() {
+                                DoubleClick::Zoom => {
+                                    // Animated here, frame by frame, so the
+                                    // content keeps up (D-356).
+                                    if let Some((from, to)) =
+                                        crate::platform::zoom_frames(&cx.window)
+                                    {
+                                        self.zoom = Some((Instant::now(), from, to));
+                                        cx.request_redraw();
+                                    }
+                                }
+                                DoubleClick::Minimize => crate::platform::minimize(&cx.window),
+                                DoubleClick::Nothing => {}
+                            }
                         }
                         handled
                     }

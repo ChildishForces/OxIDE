@@ -106,7 +106,21 @@ mod other {
     }
     pub fn configure_popup(_window: &winit::window::Window) {}
     /// Elsewhere the system's title bar handles it.
-    pub fn title_bar_double_clicked(_window: &winit::window::Window) {}
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub enum DoubleClick {
+        Zoom,
+        Minimize,
+        Nothing,
+    }
+    pub fn title_bar_double_click() -> DoubleClick {
+        DoubleClick::Nothing
+    }
+    pub fn minimize(_window: &winit::window::Window) {}
+    pub type ScreenFrame = [f64; 4];
+    pub fn zoom_frames(_window: &winit::window::Window) -> Option<(ScreenFrame, ScreenFrame)> {
+        None
+    }
+    pub fn set_window_frame(_window: &winit::window::Window, _frame: ScreenFrame) {}
     /// Not here yet (D-347): previews send frames instead.
     pub fn native_layers_supported() -> bool {
         false

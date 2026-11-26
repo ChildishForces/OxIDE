@@ -4164,6 +4164,11 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - the session reads its tools' output as it comes (`run_streaming`) and turns lines into steps (`step_of`): `swift build`'s `[2 / 6] Greeter`, `xcodebuild`'s tasks (`SwiftCompile` → "Compiling ContentView.swift · Notes", `SwiftEmitModule`, `CompileC`, `Ld` → "Linking …", `CodeSign`, `ProcessInfoPlistFile`, `Resolve Package Graph`…; `-quiet` dropped to get them), its own ("Compiling the preview", "Linking the preview") and the simulator bridge's (`{"event":"progress"}`: starting the simulator, installing, launching); repeats are skipped, and only the newest build's reach the pane.
 - **Verified:** a test of the line parsing; a snapshot mid-build (spinner, "Compiling the preview", the refresh icon); the curve outside the window and a drag from it (harness).
 
+### D-356 · The title bar's zoom animates with the content
+- **What (Chris: "when double clicking the window enlarges, but the IDE stays in its initial small position until the animation finishes, at which point it jumps… let's get those animating together"):** D-351 called AppKit's `performZoom:`, whose animation resizes the window without our content following until it ends.
+- **Now:** `KitWindow` runs the zoom itself: `platform::zoom_frames` gives the frames (to the screen's visible frame; already there, back to the frame kept from before, else three quarters of the screen, centred), and each frame's update sets the next one (`set_window_frame`, 0.28 s, cubic ease in and out). Each step is a resize: the host draws it at once and presents it in the resize's Core Animation transaction (D-048), as in a live resize, so the window and the IDE move together; the steps follow the display. Fill is treated as Zoom (both end at the visible frame). Minimize stays AppKit's.
+- **Not verified:** live (it needs a real window on Chris's screen); the green button still uses AppKit's own zoom.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

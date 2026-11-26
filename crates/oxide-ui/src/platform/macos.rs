@@ -500,46 +500,92 @@ pub fn sync_native_layers(window: &winit::window::Window, layers: &[crate::kit::
     CATransaction::commit();
 }
 
-/// A double-click on the window's title bar (D-351): what System Settings
-/// says ("Double-click a window's title bar to"): zoom (the default),
-/// fill the screen, minimize, or nothing.
-pub fn title_bar_double_clicked(window: &winit::window::Window) {
+/// What a double-click on the title bar does (D-351), as System Settings
+/// says ("Double-click a window's title bar to").
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DoubleClick {
+    /// Zoom (the default) or Fill: to the screen's visible frame and back.
+    Zoom,
+    Minimize,
+    Nothing,
+}
+
+pub fn title_bar_double_click() -> DoubleClick {
     use objc2::msg_send;
     use objc2::rc::Retained;
-    use objc2::runtime::{AnyClass, AnyObject, NSObjectProtocol, Sel};
+    use objc2::runtime::{AnyClass, AnyObject};
     use objc2_foundation::NSString;
-    let Some(w) = ns_window(window) else { return };
-    let action = AnyClass::get(c"NSUserDefaults").and_then(|c| {
-        // SAFETY: `+[NSUserDefaults standardUserDefaults]` and
-        // `-stringForKey:`, both returning objects (or nil).
-        let defaults: Option<Retained<AnyObject>> = unsafe { msg_send![c, standardUserDefaults] };
-        let defaults = defaults?;
-        let key = NSString::from_str("AppleActionOnDoubleClick");
-        let value: Option<Retained<NSString>> =
-            unsafe { msg_send![&*defaults, stringForKey: &*key] };
-        let legacy = NSString::from_str("AppleMiniaturizeOnDoubleClick");
-        let minimize: bool = unsafe { msg_send![&*defaults, boolForKey: &*legacy] };
-        Some(value.map(|v| v.to_string()).unwrap_or_else(|| {
-            if minimize {
-                "Minimize".into()
-            } else {
-                "Maximize".into()
-            }
-        }))
-    });
-    match action.as_deref() {
-        Some("Minimize") => w.performMiniaturize(None),
-        Some("None") | Some("Do Nothing") => {}
-        Some("Fill") => {
-            let fill = Sel::register(c"_zoomFill:");
-            // SAFETY: AppKit's own action for "Fill" (private), if it's
-            // there; else a zoom.
-            if w.respondsToSelector(fill) {
-                let _: () = unsafe { msg_send![&*w, _zoomFill: std::ptr::null::<AnyObject>()] };
-            } else {
-                w.performZoom(None);
-            }
-        }
-        _ => w.performZoom(None),
+    let Some(c) = AnyClass::get(c"NSUserDefaults") else {
+        return DoubleClick::Zoom;
+    };
+    // SAFETY: `+[NSUserDefaults standardUserDefaults]`, `-stringForKey:`
+    // and `-boolForKey:`.
+    let defaults: Option<Retained<AnyObject>> = unsafe { msg_send![c, standardUserDefaults] };
+    let Some(defaults) = defaults else {
+        return DoubleClick::Zoom;
+    };
+    let key = NSString::from_str("AppleActionOnDoubleClick");
+    let value: Option<Retained<NSString>> = unsafe { msg_send![&*defaults, stringForKey: &*key] };
+    let legacy = NSString::from_str("AppleMiniaturizeOnDoubleClick");
+    let minimize: bool = unsafe { msg_send![&*defaults, boolForKey: &*legacy] };
+    match value.map(|v| v.to_string()).as_deref() {
+        Some("Minimize") => DoubleClick::Minimize,
+        Some("None") | Some("Do Nothing") => DoubleClick::Nothing,
+        None if minimize => DoubleClick::Minimize,
+        _ => DoubleClick::Zoom,
+    }
+}
+
+pub fn minimize(window: &winit::window::Window) {
+    if let Some(w) = ns_window(window) {
+        w.performMiniaturize(None);
+    }
+}
+
+/// A window's frame in screen points (AppKit's: origin at the bottom left
+/// of the main screen): x, y, width, height.
+pub type ScreenFrame = [f64; 4];
+
+thread_local! {
+    /// Each window's frame before it was zoomed (D-356), to go back to.
+    static UNZOOMED: std::cell::RefCell<std::collections::HashMap<usize, ScreenFrame>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// Where a zoom goes from and to (D-356): to the screen's visible frame,
+/// or, already there, back to the frame before (else a smaller one,
+/// centred). We animate it ourselves, so the content keeps up.
+pub fn zoom_frames(window: &winit::window::Window) -> Option<(ScreenFrame, ScreenFrame)> {
+    let w = ns_window(window)?;
+    let screen = w.screen()?;
+    let f = w.frame();
+    let v = screen.visibleFrame();
+    let from = [f.origin.x, f.origin.y, f.size.width, f.size.height];
+    let full = [v.origin.x, v.origin.y, v.size.width, v.size.height];
+    let key = window_key(&w);
+    let zoomed = from.iter().zip(&full).all(|(a, b)| (a - b).abs() < 2.0);
+    let to = if zoomed {
+        UNZOOMED.with(|u| u.borrow_mut().remove(&key)).unwrap_or([
+            full[0] + full[2] * 0.125,
+            full[1] + full[3] * 0.125,
+            full[2] * 0.75,
+            full[3] * 0.75,
+        ])
+    } else {
+        UNZOOMED.with(|u| u.borrow_mut().insert(key, from));
+        full
+    };
+    Some((from, to))
+}
+
+/// Put the window at `frame` (screen points), drawing it at once.
+pub fn set_window_frame(window: &winit::window::Window, frame: ScreenFrame) {
+    use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+    if let Some(w) = ns_window(window) {
+        let r = CGRect::new(
+            CGPoint::new(frame[0], frame[1]),
+            CGSize::new(frame[2], frame[3]),
+        );
+        w.setFrame_display(r, true);
     }
 }
