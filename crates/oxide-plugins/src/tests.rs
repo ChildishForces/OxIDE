@@ -100,3 +100,74 @@ fn a_broken_plugin_is_listed() {
     assert!(plugins[0].manifest.is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn text_tools() -> oxide_workbench::extensions::Extensions {
+    let plugins = discover(&[repo_plugins()], &State::default());
+    let p = plugins.iter().find(|p| p.id() == "text-tools").unwrap();
+    assert!(p.manifest.is_ok(), "{:?}", p.manifest);
+    let only: Vec<Plugin> = vec![p.clone()];
+    // Not the real data folder's cache.
+    extensions_cached_in(&only, None)
+}
+
+/// The Text Tools component: its inspection finds TODOs (byte ranges in
+/// the text), its actions edit, and a runaway call is stopped by the
+/// deadline without taking the plugin down.
+#[test]
+fn a_component_inspects_and_acts() {
+    use oxide_workbench::extensions::*;
+    let ext = text_tools();
+    assert_eq!(ext.inspections.len(), 1);
+    assert_eq!(ext.actions.len(), 2);
+    assert_eq!(
+        ext.actions[0].action.as_str(),
+        "plugin.text-tools.sort-lines"
+    );
+    assert_eq!(ext.actions[0].menu, MenuPlace::Edit);
+
+    let text = "fn main() {\n    // TODO: tidy up\n    let x = 1; # not a comment TODO\n}\n";
+    let t = std::time::Instant::now();
+    let found = (ext.inspections[0].inspect)(std::path::Path::new("/p/a.rs"), text).unwrap();
+    eprintln!(
+        "first inspection (compiles or loads the component): {:?}",
+        t.elapsed()
+    );
+    assert_eq!(found.len(), 2);
+    assert_eq!(&text[found[0].bytes.clone()], "TODO: tidy up");
+    assert_eq!(found[0].severity, Severity::WeakWarning);
+    let t = std::time::Instant::now();
+    (ext.inspections[0].inspect)(std::path::Path::new("/p/a.rs"), text).unwrap();
+    eprintln!("a later inspection: {:?}", t.elapsed());
+
+    let sort = &ext.actions[0];
+    let out = (sort.run)(ActionContext {
+        path: "/p/list.txt".into(),
+        text: "c\nb\na\nz\n".into(),
+        selection: 0..5,
+    })
+    .unwrap();
+    assert_eq!(out.edits, [(0..6, "a\nb\nc\n".to_string())]);
+    let dedupe = &ext.actions[1];
+    let out = (dedupe.run)(ActionContext {
+        path: "/p/list.txt".into(),
+        text: "a\nb\na\n".into(),
+        selection: 0..0,
+    })
+    .unwrap();
+    assert_eq!(out.edits, [(0..6, "a\nb\n".to_string())]);
+    assert_eq!(out.message.as_deref(), Some("Removed 1 duplicate line"));
+
+    // A runaway call: interrupted at its deadline (2 s), then the plugin
+    // works again with a fresh instance.
+    let t = std::time::Instant::now();
+    let e = (ext.inspections[0].inspect)(std::path::Path::new("/p/a.rs"), "__OXIDE_SPIN__");
+    assert!(e.is_err());
+    let took = t.elapsed();
+    assert!(took < std::time::Duration::from_secs(5), "{took:?}");
+    assert_eq!(
+        (ext.inspections[0].inspect)(std::path::Path::new("/p/a.rs"), "// TODO x")
+            .unwrap()
+            .len(),
+        1
+    );
+}

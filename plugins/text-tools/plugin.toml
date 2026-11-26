@@ -1,0 +1,22 @@
+# An example plugin with code (ADR 0018): one inspection and two actions,
+# in a WebAssembly component built from src/ (./build.sh).
+id = "text-tools"
+name = "Text Tools"
+version = "0.1.0"
+description = "TODO and FIXME comments as weak warnings; Sort Lines and Remove Duplicate Lines."
+authors = ["OxIDE"]
+component = "text_tools.wasm"
+
+[[inspection]]
+id = "todo"
+name = "TODO comment"
+
+[[action]]
+id = "sort-lines"
+title = "Sort Lines"
+menu = "edit"
+
+[[action]]
+id = "remove-duplicate-lines"
+title = "Remove Duplicate Lines"
+menu = "edit"

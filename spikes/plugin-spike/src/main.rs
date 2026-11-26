@@ -25,7 +25,7 @@ use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 
 wasmtime::component::bindgen!({
     world: "inspection",
-    path: "../../wit",
+    path: "wit",
 });
 
 use oxide::plugin::types::Severity;

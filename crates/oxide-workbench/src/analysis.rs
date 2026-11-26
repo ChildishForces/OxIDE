@@ -423,6 +423,9 @@ pub struct Analysis {
     /// read each frame).
     consent_pending: Vec<(usize, crate::consent::Ask)>,
     consent_known: HashMap<usize, bool>,
+    /// Plugins' inspections' problems, by editor (D-380): shown with the
+    /// server's, or alone for a file no server has.
+    inspected: HashMap<WidgetId, Vec<oxide_lsp::Diagnostic>>,
 }
 
 /// Something to rename: editor, its chars, where it is (LSP), and the
@@ -497,6 +500,7 @@ impl Analysis {
             aliases: HashMap::new(),
             consent_pending: Vec::new(),
             consent_known: HashMap::new(),
+            inspected: HashMap::new(),
         }
     }
 
@@ -647,6 +651,8 @@ impl Analysis {
             })
             .map(|(id, _)| *id)
             .collect();
+        self.inspected
+            .retain(|id, _| open_docs.iter().any(|(d, _)| d == id));
         for id in gone {
             let doc = self.docs.remove(&id).unwrap();
             if let Some(c) = &self.servers[doc.server].client {
@@ -875,6 +881,9 @@ impl Analysis {
             return;
         };
         let mut all = doc.pulled.clone();
+        if let Some(found) = self.inspected.get(&id) {
+            all.extend(found.iter().cloned());
+        }
         // Without duplicates: by range and message (hashed, not copied).
         let key = |d: &oxide_lsp::Diagnostic| {
             use std::hash::{Hash, Hasher};
@@ -2143,11 +2152,62 @@ impl Analysis {
         self.lookups_pending.retain(|(s, ..)| *s != i);
     }
 
-    /// The language server's diagnostics for the editor's document.
+    /// The editor's document's problems: its language server's and
+    /// inspections' (a file no server has: inspections' alone).
     pub fn diagnostics_of(&self, editor: WidgetId) -> &[oxide_lsp::Diagnostic] {
-        self.docs
-            .get(&self.primary(editor))
-            .map_or(&[], |d| &d.diagnostics)
+        let primary = self.primary(editor);
+        match self.docs.get(&primary) {
+            Some(d) => &d.diagnostics,
+            None => self.inspected.get(&primary).map_or(&[], Vec::as_slice),
+        }
+    }
+
+    /// Inspections found `found` in the editor's document (D-380): shown
+    /// with its other problems.
+    pub fn set_inspected(
+        &mut self,
+        tree: &mut WidgetTree,
+        id: WidgetId,
+        found: Vec<oxide_lsp::Diagnostic>,
+    ) {
+        self.inspected.insert(id, found);
+        if self.docs.contains_key(&id) {
+            self.show_diagnostics(tree, id);
+            return;
+        }
+        self.diagnostics_generation += 1;
+        let Some(editor) = tree.get_mut_quiet::<EditorView>(id) else {
+            return;
+        };
+        let rope = editor.buffer.rope().clone();
+        let converted: Vec<EditorDiagnostic> = self.inspected[&id]
+            .iter()
+            .filter(|d| matches!(d.severity, Severity::Error | Severity::Warning))
+            .map(|d| {
+                let (line, start, end) = underline(&rope, &d.range);
+                EditorDiagnostic {
+                    line,
+                    start,
+                    end,
+                    message: d.message.clone(),
+                }
+            })
+            .collect();
+        let views: Vec<WidgetId> = std::iter::once(id)
+            .chain(
+                self.aliases
+                    .iter()
+                    .filter(|(_, p)| **p == id)
+                    .map(|(v, _)| *v),
+            )
+            .collect();
+        for v in views {
+            if let Some(e) = tree.get_mut_quiet::<EditorView>(v) {
+                for r in e.set_diagnostics(converted.clone()) {
+                    tree.invalidate(r);
+                }
+            }
+        }
     }
 
     /// How many problems a document shows (its squiggles).

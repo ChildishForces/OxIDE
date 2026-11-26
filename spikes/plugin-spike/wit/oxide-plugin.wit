@@ -1,0 +1,41 @@
+// OxIDE plugin API, Phase 0 draft (DECISIONS.md D-043).
+//
+// Plugins are WebAssembly components. The host owns all state and calls
+// into plugins with plain data; plugins call back only through `host`.
+package oxide:plugin@0.1.0;
+
+interface types {
+    enum severity {
+        error,
+        warning,
+        weak-warning,
+    }
+
+    /// A problem found by an inspection. Positions are 0-based; `start` and
+    /// `end` are byte offsets within `line`.
+    record problem {
+        line: u32,
+        start: u32,
+        end: u32,
+        severity: severity,
+        message: string,
+    }
+}
+
+interface host {
+    /// Write to the IDE log.
+    log: func(message: string);
+}
+
+/// An inspection plugin: looks at one file and reports problems, like an
+/// IntelliJ `LocalInspectionTool`.
+world inspection {
+    use types.{problem};
+    import host;
+
+    /// Human-readable name shown in Settings | Inspections.
+    export name: func() -> string;
+
+    /// Inspect `text` (the full contents of `path`).
+    export inspect: func(path: string, text: string) -> list<problem>;
+}

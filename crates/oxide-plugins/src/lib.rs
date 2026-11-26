@@ -11,6 +11,7 @@
 //! Strings a plugin names live for the whole run (the language API takes
 //! `&'static str`): plugins load once at startup in v1.
 
+pub mod host;
 pub mod manifest;
 
 use std::collections::HashSet;
@@ -329,6 +330,106 @@ impl Language for PluginLanguage {
             ..Default::default()
         }
     }
+}
+
+/// The enabled plugins' inspections and actions (D-380), each calling
+/// into its plugin's component on a worker thread. Actions are named
+/// `plugin.<plugin id>.<action id>`.
+pub fn extensions(plugins: &[Plugin]) -> oxide_workbench::extensions::Extensions {
+    extensions_cached_in(
+        plugins,
+        oxide_workbench::state::data_dir().map(|d| d.join("plugin-cache")),
+    )
+}
+
+/// [`extensions`], their compiled code cached in `cache` (none: compiled
+/// each run).
+pub fn extensions_cached_in(
+    plugins: &[Plugin],
+    cache: Option<PathBuf>,
+) -> oxide_workbench::extensions::Extensions {
+    use oxide_workbench::extensions::*;
+    let mut out = Extensions::default();
+    for p in plugins.iter().filter(|p| p.enabled) {
+        let Ok(m) = &p.manifest else { continue };
+        let Some(component) = &m.component else {
+            continue;
+        };
+        let code = Arc::new(host::Code::new(&m.id, p.dir.join(component), cache.clone()));
+        for i in &m.inspections {
+            let (code, id) = (code.clone(), i.id.clone());
+            out.inspections.push(InspectionContribution {
+                name: i.name.clone(),
+                extensions: i.extensions.clone(),
+                inspect: Arc::new(move |path, text| {
+                    Ok(code
+                        .inspect(&id, path, text)?
+                        .into_iter()
+                        .filter_map(|pr| problem(pr, text.len()))
+                        .collect())
+                }),
+            });
+        }
+        for a in &m.actions {
+            let (code, id) = (code.clone(), a.id.clone());
+            out.actions.push(ActionContribution {
+                action: oxide_ui_action(&format!("plugin.{}.{}", m.id, a.id)),
+                title: a.title.clone(),
+                keys: a.keys.clone(),
+                menu: match a.menu.as_deref() {
+                    Some("edit") => MenuPlace::Edit,
+                    Some("none") => MenuPlace::None,
+                    _ => MenuPlace::Code,
+                },
+                extensions: a.extensions.clone(),
+                run: Arc::new(move |c: ActionContext| {
+                    let len = c.text.len();
+                    let r = code.run_action(
+                        &id,
+                        &host::ActionContext {
+                            path: c.path.to_string_lossy().into_owned(),
+                            text: c.text,
+                            selection_start: c.selection.start as u32,
+                            selection_end: c.selection.end as u32,
+                        },
+                    )?;
+                    let mut edits = Vec::new();
+                    for e in r.edits {
+                        let (a, b) = (e.start as usize, e.end as usize);
+                        if a > b || b > len {
+                            return Err(format!("an edit outside the text ({a}..{b})"));
+                        }
+                        edits.push((a..b, e.text));
+                    }
+                    Ok(ActionOutcome {
+                        edits,
+                        message: r.message,
+                    })
+                }),
+            });
+        }
+    }
+    out
+}
+
+/// A plugin's problem, if its range is inside the text.
+fn problem(p: host::Problem, len: usize) -> Option<oxide_workbench::extensions::Problem> {
+    use oxide_workbench::extensions::Severity as S;
+    let (a, b) = (p.start as usize, p.end as usize);
+    (a <= b && b <= len).then_some(oxide_workbench::extensions::Problem {
+        bytes: a..b,
+        severity: match p.severity {
+            host::Severity::Error => S::Error,
+            host::Severity::Warning => S::Warning,
+            host::Severity::WeakWarning => S::WeakWarning,
+        },
+        message: p.message,
+    })
+}
+
+/// An action for a plugin's id.
+fn oxide_ui_action(id: &str) -> oxide_ui::kit::Action {
+    oxide_ui::kit::Action(std::borrow::Cow::Owned(id.to_string()))
 }
 
 /// The plugins' languages as the app's language list takes them.

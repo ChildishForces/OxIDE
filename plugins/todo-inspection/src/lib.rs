@@ -9,7 +9,7 @@
 
 wit_bindgen::generate!({
     world: "inspection",
-    path: "../../wit",
+    path: "../../spikes/plugin-spike/wit",
 });
 
 use oxide::plugin::host;

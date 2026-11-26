@@ -1,0 +1,21 @@
+[package]
+name = "text-tools"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "LicenseRef-Proprietary"
+
+# An example code plugin (ADR 0018, D-380): an inspection and two actions,
+# compiled to a WebAssembly component. Build it with `./build.sh`.
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = "0.63"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+
+[workspace]

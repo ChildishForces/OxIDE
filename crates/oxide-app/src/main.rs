@@ -23,15 +23,27 @@ use oxide_workbench::{Anchor, ToolWindow, Workbench};
 /// then the enabled plugins' (ADR 0018).
 fn languages() -> Vec<Box<dyn Language>> {
     let mut all = builtin_languages();
-    let plugins =
-        oxide_plugins::discover(&oxide_plugins::search_dirs(), &oxide_plugins::State::load());
-    for p in &plugins {
-        if let Err(e) = &p.manifest {
-            eprintln!("plugin {}: {e}", p.dir.display());
-        }
-    }
-    all.extend(oxide_plugins::boxed(oxide_plugins::languages(&plugins)));
+    all.extend(oxide_plugins::boxed(oxide_plugins::languages(&plugins())));
     all
+}
+
+/// The installed plugins (ADR 0018), read once.
+fn plugins() -> Vec<oxide_plugins::Plugin> {
+    static PLUGINS: std::sync::OnceLock<Vec<oxide_plugins::Plugin>> = std::sync::OnceLock::new();
+    PLUGINS
+        .get_or_init(|| {
+            let plugins = oxide_plugins::discover(
+                &oxide_plugins::search_dirs(),
+                &oxide_plugins::State::load(),
+            );
+            for p in &plugins {
+                if let Err(e) = &p.manifest {
+                    eprintln!("plugin {}: {e}", p.dir.display());
+                }
+            }
+            plugins
+        })
+        .clone()
 }
 
 fn builtin_languages() -> Vec<Box<dyn Language>> {
@@ -362,6 +374,8 @@ fn main() {
     wb.add_settings(defs, configs);
     wb.set_language_servers(languages.language_servers);
     wb.set_project_templates(std::mem::take(&mut languages.project_templates));
+    // Plugins' inspections and actions (D-380).
+    wb.set_extensions(oxide_plugins::extensions(&plugins()));
     wb.set_excluded(excluded.clone());
     wb.set_run_markers(run_markers);
     wb.set_debugging(std::mem::take(&mut languages.debug_adapters));

@@ -4569,6 +4569,44 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
     - Allow: zls ran, with inlay hints, semantic colours and a green status, and the answer was saved;
     - Don't Allow (Escape): saved as denied, and no zls process.
 
+### D-380 · Plugin API milestone 3: inspections and actions in a WebAssembly component
+- **The interface:** `wit/oxide-plugin.wit` is now `oxide:plugin@1.0.0` (ADR 0018 §4). Its world `plugin` imports `host.log`, and exports:
+  - `inspect(inspection, path, text) -> list<problem>` (byte ranges, severity, message);
+  - `run-action(action, context) -> result<action-result, string>` (the file's path, text and selection in; edits and a message out).
+
+  The Phase 0 draft (`inspection`, `@0.1.0`) moved into `spikes/plugin-spike/wit/` with the spike and its example plugin.
+- **The host** (`oxide_plugins::host::Code`):
+  - wasmtime 48, the copy tree-sitter's `wasm` feature brings (`cargo tree` shows one wasmtime in the app), with the component model on;
+  - WASI p2 with no files, network, environment or arguments;
+  - one engine and a 10 ms epoch clock thread;
+  - each plugin's `Store` is made on its first call, one call at a time;
+  - deadlines: 2 s an inspection, 5 s an action; an instance that traps is dropped and the next call makes a new one (D-043);
+  - compiled code is cached in the data folder's `plugin-cache/`, keyed by the component's bytes and the engine's compatibility hash;
+  - edits and problems outside the text are refused.
+- **The workbench's side (`extensions.rs`, no plugin named):**
+  - `InspectionContribution` and `ActionContribution`, closures run on worker threads (built-in code could contribute them too);
+  - a `Runner` inspects the active file when it opens and after typing pauses for 400 ms (one inspection at a time; it asks for a frame when the pause ends);
+  - results apply only to the text version they were made for;
+  - inspections' problems go to `Analysis::set_inspected`: shown with a language server's, or alone for a file no server has, in the editor and the Problems view;
+  - actions have titles, keys (never a plain key) and a place in the Edit or Code menu, and are enabled only for the files they apply to;
+  - an action's edits apply as one undo step (`apply_edits_keeping_caret`), its message shows as a notice, and if the text changed meanwhile nothing is applied.
+  - The app passes `oxide_plugins::extensions(&plugins())` to `Workbench::set_extensions`.
+- **Weak warnings** show as warnings for now: the editor and the Problems view only show errors and warnings (as Information, they'd be invisible). Revisit with a weak style.
+- **Example:** `plugins/text-tools`, Rust with `wit-bindgen` 0.63, built by `build.sh` for `wasm32-wasip2` (80 KB):
+  - a `todo` inspection;
+  - Sort Lines and Remove Duplicate Lines in the Edit menu;
+  - for the tests, `__OXIDE_SPIN__` makes `inspect` loop forever.
+- **Measured (M4 Max):**
+  - the first call compiled the component in 14.5 ms (no cache); later calls took 3.6 µs;
+  - a runaway call was stopped at its 2 s deadline, and the next call worked on a new instance;
+  - the release binary is 72.4 MB, from 62.6 at M1 (wasmtime's component model and WASI, about 10 MB).
+- **Verified:**
+  - unit tests: the runner (new files at once, edits after the pause, other extensions left alone, actions reporting back); the component (TODO ranges, both actions' edits and message, the deadline and recovery);
+  - snapshots of a text file:
+    - Remove Duplicate Lines then Sort Lines through their actions, the notice counted;
+    - the TODO squiggled, in the Problems view and in the status bar's count.
+  - Tests compile without the real data folder's cache (`extensions_cached_in(.., None)`). A first version of the test wrote there; that file was removed.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

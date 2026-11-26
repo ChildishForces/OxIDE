@@ -1,8 +1,12 @@
-// OxIDE plugin API, Phase 0 draft (DECISIONS.md D-043).
+// OxIDE's plugin interface, v1 (ADR 0018, D-380).
 //
-// Plugins are WebAssembly components. The host owns all state and calls
-// into plugins with plain data; plugins call back only through `host`.
-package oxide:plugin@0.1.0;
+// A plugin's code is a WebAssembly component. The host owns all state and
+// calls in with plain data; a plugin calls back only through `host`. It
+// has no files, network or environment. Its languages (grammars, queries,
+// a language server) are data in its `plugin.toml`, not code.
+//
+// Positions are UTF-8 byte offsets into the text given.
+package oxide:plugin@1.0.0;
 
 interface types {
     enum severity {
@@ -11,31 +15,52 @@ interface types {
         weak-warning,
     }
 
-    /// A problem found by an inspection. Positions are 0-based; `start` and
-    /// `end` are byte offsets within `line`.
+    /// A problem an inspection found: `start..end` bytes in the file.
     record problem {
-        line: u32,
         start: u32,
         end: u32,
         severity: severity,
         message: string,
     }
+
+    /// What an action is run on: the active file, and its selection
+    /// (`selection-start == selection-end` for a caret).
+    record action-context {
+        path: string,
+        text: string,
+        selection-start: u32,
+        selection-end: u32,
+    }
+
+    /// Replace `start..end` (bytes, in the text as given) with `text`.
+    record edit {
+        start: u32,
+        end: u32,
+        text: string,
+    }
+
+    /// What an action did: edits to the file (applied together, one undo
+    /// step), and a message to show, if any.
+    record action-result {
+        edits: list<edit>,
+        message: option<string>,
+    }
 }
 
 interface host {
-    /// Write to the IDE log.
+    /// Write to OxIDE's log (stderr).
     log: func(message: string);
 }
 
-/// An inspection plugin: looks at one file and reports problems, like an
-/// IntelliJ `LocalInspectionTool`.
-world inspection {
-    use types.{problem};
+world plugin {
+    use types.{problem, action-context, action-result};
     import host;
 
-    /// Human-readable name shown in Settings | Inspections.
-    export name: func() -> string;
+    /// Run the inspection `inspection` (an id from `plugin.toml`) on a
+    /// file's text. Return nothing for an inspection you don't have.
+    export inspect: func(inspection: string, path: string, text: string) -> list<problem>;
 
-    /// Inspect `text` (the full contents of `path`).
-    export inspect: func(path: string, text: string) -> list<problem>;
+    /// Run the action `action` (an id from `plugin.toml`). An error is
+    /// shown to the user.
+    export run-action: func(action: string, context: action-context) -> result<action-result, string>;
 }

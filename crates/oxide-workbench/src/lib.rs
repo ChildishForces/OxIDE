@@ -33,6 +33,7 @@ pub mod debug;
 mod debug_breakpoints;
 mod diff;
 mod editors;
+pub mod extensions;
 mod find;
 mod find_in_files;
 mod gear;
@@ -1010,6 +1011,9 @@ pub struct Workbench {
     settings_dialog: settings_dialog::SettingsDialog,
     /// Alert sounds for events (D-377).
     sounds: sounds::Sounds,
+    /// Plugins' inspections and actions (D-380), and their runner.
+    extensions: std::sync::Arc<extensions::Extensions>,
+    runner: extensions::Runner,
     /// The keymap before overrides, the actions it can show, the overrides
     /// applied to the window's keymap, and the Keymap page while it shows
     /// (D-162).
@@ -1783,6 +1787,8 @@ impl Workbench {
             themes_changed: Default::default(),
             settings_dialog: Default::default(),
             sounds: Default::default(),
+            extensions: Default::default(),
+            runner: Default::default(),
             keymap_data: None,
             keymap_applied: None,
             keymap_page: None,
@@ -7572,6 +7578,18 @@ impl Workbench {
                 registry.register_owned(action, title.to_string());
             }
         }
+        // Plugins' actions (D-380): titles, and keys if they ask for any
+        // (never a plain key).
+        for a in &self.extensions.actions {
+            if registry.title(&a.action).is_none() {
+                registry.register_owned(a.action.clone(), a.title.clone());
+            }
+            if let Some(k) = &a.keys
+                && k.contains('+')
+            {
+                keymap.bind(k, a.action.clone());
+            }
+        }
         for (action, title) in [
             (TOGGLE_MINIMAP, "Minimap"),
             (TOGGLE_COMPACT, "Compact Mode"),
@@ -7676,6 +7694,27 @@ impl Workbench {
                     file.items.insert(i, MenuItem::Action(a));
                 }
                 file.items.insert(4, MenuItem::Separator);
+            }
+            // Plugins' actions in the Edit or Code menu (D-380).
+            for a in &self.extensions.actions {
+                let title = match a.menu {
+                    extensions::MenuPlace::Edit => "Edit",
+                    extensions::MenuPlace::Code => "Code",
+                    extensions::MenuPlace::None => continue,
+                };
+                if let Some(m) = bar.menus.iter_mut().find(|m| m.title == title)
+                    && !m
+                        .items
+                        .iter()
+                        .any(|i| matches!(i, MenuItem::Action(x) if *x == a.action))
+                {
+                    if !m.items.iter().any(
+                        |i| matches!(i, MenuItem::Action(x) if x.as_str().starts_with("plugin.")),
+                    ) {
+                        m.items.push(MenuItem::Separator);
+                    }
+                    m.items.push(MenuItem::Action(a.action.clone()));
+                }
             }
             // File › Local History (D-219).
             if let Some(file) = bar.menus.iter_mut().find(|m| m.title == "File")
@@ -10024,6 +10063,169 @@ pub fn set_label(tree: &mut WidgetTree, id: WidgetId, text: String) {
 
 impl Workbench {
     /// The workbench's own actions (no host context needed).
+    /// Inspections and actions contributed as code (plugins', D-380).
+    pub fn set_extensions(&mut self, e: extensions::Extensions) {
+        self.extensions = std::sync::Arc::new(e);
+    }
+
+    /// Run a contributed action on the active file (D-380).
+    fn run_extension_action(&mut self, tree: &mut WidgetTree, action: &Action) -> bool {
+        let Some(a) = self.extensions.actions.iter().find(|a| a.action == *action) else {
+            return false;
+        };
+        let Some(d) = self.editors.active() else {
+            return true;
+        };
+        if !a.applies_to(&d.path) {
+            return true;
+        }
+        let path = d.path.clone();
+        let Some(e) = tree.get_mut_quiet::<EditorView>(d.editor) else {
+            return true;
+        };
+        let rope = e.buffer.rope().clone();
+        let sel = e
+            .buffer
+            .selections()
+            .first()
+            .copied()
+            .unwrap_or(oxide_text::Selection::caret(0));
+        let (a0, b0) = (sel.anchor.min(sel.head), sel.anchor.max(sel.head));
+        let context = extensions::ActionContext {
+            path,
+            text: rope.to_string(),
+            selection: rope.char_to_byte(a0)..rope.char_to_byte(b0),
+        };
+        let version = e.buffer.version();
+        let wake = self.waker.clone();
+        self.runner.run_action(a, context, version, move || {
+            if let Some(w) = &wake {
+                w.wake();
+            }
+        });
+        true
+    }
+
+    /// Plugins' inspections on the active file, and what inspections and
+    /// actions sent back (D-380). Each frame and on wakes: cheap when
+    /// nothing changed (a version compared).
+    fn run_extensions(&mut self, tree: &mut WidgetTree) {
+        if self.extensions.inspections.is_empty() && self.extensions.actions.is_empty() {
+            return;
+        }
+        if !self.extensions.inspections.is_empty()
+            && let Some(d) = self.editors.active()
+            && let Some(e) = tree.get_mut_quiet::<EditorView>(d.editor)
+        {
+            let wake = self.waker.clone();
+            let version = e.buffer.version();
+            let due = self.runner.maybe_inspect(
+                &self.extensions,
+                &d.path,
+                version,
+                || e.buffer.text(),
+                move || {
+                    if let Some(w) = &wake {
+                        w.wake();
+                    }
+                },
+            );
+            if let Some(due) = due {
+                // Look again when typing has paused.
+                let r = tree.frame(self.status_left);
+                tree.invalidate_at(r, due);
+            }
+        }
+        let inspected: Vec<_> = self
+            .runner
+            .inspected
+            .lock()
+            .map(|mut v| v.drain(..).collect())
+            .unwrap_or_default();
+        for (path, (version, found)) in inspected {
+            let Some(d) = self.editors.docs.iter().find(|d| d.path == path) else {
+                continue;
+            };
+            let id = d.editor;
+            let Some(e) = tree.get_mut_quiet::<EditorView>(id) else {
+                continue;
+            };
+            if e.buffer.version() != version {
+                continue;
+            }
+            let rope = e.buffer.rope().clone();
+            let pos = |byte: usize| {
+                let (line, character) = e
+                    .buffer
+                    .utf16_position(rope.byte_to_char(byte.min(rope.len_bytes())));
+                oxide_lsp::Position { line, character }
+            };
+            let diags: Vec<oxide_lsp::Diagnostic> = found
+                .into_iter()
+                .map(|(source, p)| oxide_lsp::Diagnostic {
+                    range: oxide_lsp::Range {
+                        start: pos(p.bytes.start),
+                        end: pos(p.bytes.end),
+                    },
+                    severity: match p.severity {
+                        extensions::Severity::Error => oxide_lsp::Severity::Error,
+                        extensions::Severity::Warning => oxide_lsp::Severity::Warning,
+                        // Shown as warnings until the editor and the
+                        // Problems view have a weak style (D-380).
+                        extensions::Severity::WeakWarning => oxide_lsp::Severity::Warning,
+                    },
+                    message: p.message,
+                    code: None,
+                    source: Some(source),
+                })
+                .collect();
+            self.analysis.set_inspected(tree, id, diags);
+        }
+        let acted: Vec<_> = self
+            .runner
+            .acted
+            .lock()
+            .map(|mut v| v.drain(..).collect())
+            .unwrap_or_default();
+        for (path, version, outcome) in acted {
+            let outcome = match outcome {
+                Ok(o) => o,
+                Err(e) => {
+                    self.notice = Some(format!("The plugin's action failed: {e}"));
+                    continue;
+                }
+            };
+            let editor = self
+                .editors
+                .docs
+                .iter()
+                .find(|d| d.path == path)
+                .map(|d| d.editor);
+            let Some(e) = editor.and_then(|id| tree.get_mut_quiet::<EditorView>(id)) else {
+                continue;
+            };
+            if !outcome.edits.is_empty() {
+                if e.buffer.version() != version {
+                    self.notice =
+                        Some("The file changed while the action ran; nothing was changed".into());
+                    continue;
+                }
+                let rope = e.buffer.rope().clone();
+                let edits: Vec<(std::ops::Range<usize>, String)> = outcome
+                    .edits
+                    .into_iter()
+                    .map(|(r, t)| (rope.byte_to_char(r.start)..rope.byte_to_char(r.end), t))
+                    .collect();
+                for r in e.apply_edits_keeping_caret(edits) {
+                    tree.invalidate(r);
+                }
+            }
+            if let Some(m) = outcome.message {
+                self.notice = Some(m);
+            }
+        }
+    }
+
     /// New Project's templates (D-376), from the languages.
     pub fn set_project_templates(&mut self, templates: Vec<language::ProjectTemplate>) {
         self.project_templates = templates;
@@ -10059,6 +10261,9 @@ impl Workbench {
         // with or go back to.
         if *action == OPEN_PROJECT {
             self.open_asked = true;
+            return true;
+        }
+        if self.run_extension_action(tree, action) {
             return true;
         }
         // File ▸ New Project…, Clone Repository… (D-376): the welcome
@@ -10613,6 +10818,10 @@ impl WindowDelegate for Workbench {
     }
 
     fn validate_action(&self, action: &Action) -> bool {
+        // A plugin's action, for the active file (D-380).
+        if let Some(a) = self.extensions.actions.iter().find(|a| a.action == *action) {
+            return self.editors.active().is_some_and(|d| a.applies_to(&d.path));
+        }
         ((*action == DIFF_NEXT || *action == DIFF_PREV)
             && self.editors.active().is_some_and(|a| {
                 self.diffs.iter().any(|d| d.container == a.editor)
@@ -10730,6 +10939,8 @@ impl WindowDelegate for Workbench {
         // `OXIDE_TRACE_STALLS`: name any step that's slow;
         // `OXIDE_TRACE_STEPS`: what each costs.
         let mut step = Step::new();
+        // Plugins' inspections and actions (D-380).
+        self.run_extensions(tree);
         // Events' sounds (D-377), and a sound chosen in Settings.
         self.sounds
             .play_pending(&self.settings, tree.is_window_focused());
@@ -11167,6 +11378,8 @@ impl WindowDelegate for Workbench {
         self.run_terminal(tree);
         self.run_runs(tree);
         self.run_debug(tree);
+        // Plugins' inspections and actions finished (D-380).
+        self.run_extensions(tree);
         // Runs, tests and the debugger may have ended or stopped: their
         // sounds now, even if no frame comes soon (D-377).
         self.sounds
