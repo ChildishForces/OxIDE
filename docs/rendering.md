@@ -107,6 +107,16 @@ The cost is at most **3 draw calls per non-empty layer**: quads, mask glyphs, th
 
 `Rect::UNCLIPPED` is the "no clip" sentinel: ±1,000,000 px.
 
+### 2.4 Culling by damage (D-366)
+
+A partial repaint draws every widget that touches a damage rect, and a widget draws all it shows: the editor repainted for a caret's row submits every visible row. The renderer's scissors would discard most of that after it was built and uploaded. So for a partial repaint the tree calls `Scene::set_damage(rects)`, and from then on:
+
+- `Scene::quad` and `Scene::sprite` drop a primitive that reaches none of the rects (each grown 2 px for anti-aliased edges and the scissors' rounding out to device pixels; a quad's `blur` counts as part of it);
+- `TextSystem::paint_line` returns at once for a line wholly outside them (a margin of the line's height around it);
+- `Scene::shows(area)` tells a widget whether anything drawn in `area` could show, against the rects exactly (an area only touching one doesn't): the editor skips its minimap and pulls styles only for rows that show.
+
+Nothing is culled inside a group (`push_group`), whose content is drawn elsewhere than it's shown, or in a full redraw.
+
 ---
 
 ## 3. Text: from string to positioned glyphs

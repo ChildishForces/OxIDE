@@ -766,6 +766,21 @@ impl TextSystem {
         opacity: f32,
     ) {
         let scale = scene.scale;
+        // Wholly outside what this frame repaints (D-366): nothing to
+        // submit. A margin of the line's height allows for ink past the
+        // pen and above or below the line box.
+        if line.width > 0.0 && line.height > 0.0 {
+            let m = line.height / scale;
+            let area = Rect::new(
+                origin.0 - m,
+                origin.1 - m / 2.0,
+                line.width / scale + 3.0 * m,
+                line.height / scale + m,
+            );
+            if !scene.shows(area) {
+                return;
+            }
+        }
         let clip = scene.current_clip();
         let clip_px = Rect::new(
             clip.x * scale,

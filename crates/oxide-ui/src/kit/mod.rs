@@ -231,7 +231,7 @@ impl EventCx<'_> {
     }
 
     pub fn set_needs_layout(&mut self) {
-        self.tree.needs_layout = true;
+        self.tree.set_needs_layout();
     }
 
     /// Become first responder (if this widget accepts focus).

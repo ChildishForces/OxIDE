@@ -288,6 +288,8 @@ pub struct EditorView {
     /// again, `MINI_RESTYLE_ROWS` a frame (D-205).
     mini_runs: HashMap<u64, (u64, MiniRuns)>,
     mini_generation: u64,
+    /// The minimap's lines' text hashes, for one version of the text.
+    mini_hashes: (u64, HashMap<usize, u64>),
     /// Dragging the minimap's slider: where in it it was grabbed.
     mini_grab: Option<f32>,
     mini_hover: bool,
@@ -1715,6 +1717,7 @@ impl EditorView {
             minimap: false,
             mini_runs: HashMap::new(),
             mini_generation: 0,
+            mini_hashes: (u64::MAX, HashMap::new()),
             mini_grab: None,
             mini_hover: false,
             scopes: None,
@@ -2767,6 +2770,11 @@ impl EditorView {
 
     fn draw_minimap(&mut self, cx: &mut DrawCx) {
         let m = self.minimap_rect();
+        // Not being repainted (a caret's row is): nothing to work out
+        // (its lines' text and hashes, 240 lines a time; D-366).
+        if !cx.scene.shows(m) {
+            return;
+        }
         cx.scene.quad(Quad::fill(m, theme::BG.get()));
         // A hairline on its left, the colour that separates the editor
         // from its tabs (D-149).
@@ -2781,14 +2789,29 @@ impl EditorView {
         let max_cols = ((m.w - 2.0 * MINI_INSET) / MINI_CHAR) as u16;
         // Lines whose text hasn't been seen with these styles: pull their
         // styles in contiguous batches.
-        let texts: Vec<(usize, String, u64)> = (first..last)
+        // Each line's text is read and hashed once per version of the
+        // text, not on every repaint (a scroll repaints it every frame;
+        // D-366): later only for lines whose runs aren't there.
+        let version = self.buffer.version();
+        if self.mini_hashes.0 != version || self.mini_hashes.1.len() > 50_000 {
+            self.mini_hashes = (version, HashMap::new());
+        }
+        let texts: Vec<(usize, Option<String>, u64)> = (first..last)
             .map(|row| {
                 let l = self.line_of_row(row);
+                if let Some(&h) = self.mini_hashes.1.get(&l) {
+                    return (l, None, h);
+                }
                 let t = self.buffer.line(l);
                 let h = hash(&t);
-                (l, t, h)
+                self.mini_hashes.1.insert(l, h);
+                (l, Some(t), h)
             })
             .collect();
+        let text_of = |me: &Self, k: usize| -> String {
+            let (l, t, _): &(usize, Option<String>, u64) = &texts[k];
+            t.clone().unwrap_or_else(|| me.buffer.line(*l))
+        };
         // New lines now; lines whose styles changed a few at a time, so a
         // parse landing doesn't re-highlight the whole minimap in one frame
         // (2-7 ms for 240 lines of a big file).
@@ -2827,7 +2850,7 @@ impl EditorView {
                 Some(st) => st.line_styles(&self.buffer.rope(), a..b),
                 None => (i..j)
                     .map(|k| {
-                        (self.highlight)(&texts[k].1)
+                        (self.highlight)(&text_of(self, k))
                             .into_iter()
                             .map(|(r, c)| (r, SpanStyle::from(c)))
                             .collect()
@@ -2835,9 +2858,10 @@ impl EditorView {
                     .collect(),
             };
             for (k, spans) in styles.into_iter().enumerate() {
-                let (_, t, h) = &texts[i + k];
+                let h = texts[i + k].2;
+                let t = text_of(self, i + k);
                 self.mini_runs
-                    .insert(*h, (generation, Self::mini_runs_of(t, &spans)));
+                    .insert(h, (generation, Self::mini_runs_of(&t, &spans)));
             }
             i = j;
         }
@@ -4195,16 +4219,38 @@ impl Widget for EditorView {
                 (row, line, sub)
             })
             .collect();
-        // Pull styles for exactly the lines being drawn, a run of
-        // consecutive lines at a time.
+        // Pull styles for exactly the lines being repainted (D-366: not
+        // every line in view when only a caret's row is; a line never
+        // styled is pulled too), a run of consecutive lines at a time.
+        // The others keep the styles they were last painted with, which
+        // is what `restyle` compares new ones against.
         if let Some(styles) = self.styles.clone() {
+            let line_h = self.line_h;
+            let scroll_y = self.scroll_y;
+            // A row is its gutter and text: not the minimap's column or
+            // the scrollbar's, which a scroll repaints top to bottom.
+            let right = if self.minimap {
+                self.minimap_rect().x
+            } else {
+                self.track_rect().x
+            };
+            let row_w = (right - bounds.x).max(0.0);
+            let pull: Vec<(usize, usize, usize)> = shown
+                .iter()
+                .copied()
+                .filter(|&(row, line, _)| {
+                    let y = bounds.y + row as f32 * line_h - scroll_y;
+                    !self.line_spans.contains_key(&line)
+                        || cx.scene.shows(Rect::new(bounds.x, y, row_w, line_h))
+                })
+                .collect();
             let mut i = 0;
-            while i < shown.len() {
+            while i < pull.len() {
                 let mut j = i + 1;
-                while j < shown.len() && shown[j].1 == shown[j - 1].1 + 1 {
+                while j < pull.len() && pull[j].1 == pull[j - 1].1 + 1 {
                     j += 1;
                 }
-                let (a, b) = (shown[i].1, shown[j - 1].1 + 1);
+                let (a, b) = (pull[i].1, pull[j - 1].1 + 1);
                 let rows = styles.line_styles(&self.buffer.rope(), a..b);
                 for (k, spans) in rows.into_iter().enumerate() {
                     self.line_spans.insert(a + k, spans);

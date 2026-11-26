@@ -4236,6 +4236,26 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
 - **How:** the curve has a level, 0 at rest, ½ hovered, 1 while dragged. Its stroke blends from tertiary to secondary label grey by that level (so dragged is the old hover colour, and hovered is halfway), 3 to 4 pt wide. A change of state eases it there over 0.15 s (ease-out cubic), stepped by a 120 Hz timer that stops once it arrives. There's no accent colour.
 - **Verified:** the host source compiles (`swiftc`); workspace tests and clippy are clean. Not seen by me: the animation itself.
 
+### D-366 · Drawing only what's repainted: culling by damage, incremental layout
+- **What (Chris):** "look for opportunities to optimise the UI so that it's even faster at drawing — a very comfortable 120fps at all times" (nothing was called slow).
+- **Measured first** (live windows with Chris's OK; a temp copy of `fixtures/axum-service` plus a 12,431-line file; `OXIDE_BENCH_ACTIONS`, then `sample`):
+  - scrolling 24 px a frame: 0 dropped, frame CPU mean 1.06 ms, p99 2.67 (paint 0.73);
+  - caret moves: mean 2.0 ms, p99 3.9 (layout 0.5, paint 0.87);
+  - newline and delete each frame: mean 0.85 ms.
+
+  All well inside 8.33 ms, the main thread about 85% waiting for vsync. Of the active time in the caret profile, paint was the largest part and about a third of the editor's was the minimap reading and hashing the ~240 lines it shows, on every repaint.
+- **Finding 1, everything was drawn for any repaint:** a widget touching a damage rect drew all it shows, and the scene kept it all, clipped only to the damage's bounding box (for a caret move, from the caret's row to the status bar). Now the scene drops quads and sprites outside the damage rects, `paint_line` skips whole lines outside them, and the editor skips its minimap and pulls syntax styles only for rows being repainted (rendering.md §2.4). `line_spans` now holds what each row was last painted with, which is what `restyle` compares against.
+- **A mistake caught by measuring:** my first row test counted the minimap's column (repainted every scroll frame) as touching every row, twice over: the row's rect ran the editor's full width, and the culling's 2 px margin made adjacent rects overlap. A temporary counter showed 30 rows highlighted per scroll frame (about 0.47 ms). Rows are now tested over the gutter and text only, against the exact rects: 6,433 rows down to 1,400 over the same 3 s scroll.
+- **Finding 2, every layout was a full layout:** any `get_mut` asks for layout, and each pass set every widget's style, which marks every node dirty. Now a style is set only if it changed, and only widgets changed through `get_mut` are marked for measuring; `set_needs_layout` still lays out everything. `OXIDE_VERIFY_LAYOUT` compares each incremental layout with a full one.
+- **Also:** the minimap's line hashes are kept per version of the text, so a scroll reads only lines new to it.
+- **Measured after:** the screen had locked by then, so no frames were presented and the editor had no focus. Under those conditions, same machine and runs interleaved, the scroll bench's paint went from 1.69–1.82 ms to 1.12–1.13 ms (about −36%), its total from 2.5 to 2.0 ms. The caret and edit benches did nothing without focus (layout 0.001 ms before and after), so **the caret-move and layout gains are unmeasured**; so is everything live. `/tmp/oxide-base-target/release/oxide` is the build before, for comparing once the screen is unlocked.
+- **Verified:** workspace tests with `OXIDE_VERIFY_LAYOUT=panic`; the three `--verify-partial` runs with the layout check on (106 steps, 0 differing pixels, 0 mismatches); a scripted workbench snapshot session (popups, tool windows, typing, the terminal) with no mismatch. The workbench has no pixel-exact partial verifier of its own, so culling there rests on the kit's and editor's.
+- **Not done:**
+  - **Hitches in Chris's earlier trace:** `run_git` at 2–137 ms (58 times) and `run_runs` at 240 ms. A temp clone with 210 changed files didn't reproduce them.
+  - **A highlight cache across pulls:** each single-row pull costs 60–90 µs, but semantic rows shifting on edits make its key risky.
+  - **The first frame after idle:** it waits about 23 ms for a swapchain image (the display ramping up).
+- **Revisit:** if a widget's size goes stale, look for a size changed without `get_mut`.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

@@ -199,8 +199,20 @@ pub struct Scene {
     pub(crate) groups: Vec<Group>,
     group_stack: Vec<u32>,
     clip_stack: Vec<Rect>,
+    /// The rects this frame repaints (logical px, a little grown), and
+    /// the same in physical px: what's drawn clear of them all is dropped
+    /// as it's submitted (D-366). Empty: everything is kept.
+    damage: Vec<Rect>,
+    damage_px: Vec<Rect>,
+    /// The rects as given, for [`shows`](Self::shows).
+    damage_exact: Vec<Rect>,
     /// Logical → physical pixel ratio.
     pub scale: f32,
+}
+
+/// Whether `a` and `b` share any area.
+fn overlap(a: &Rect, b: &Rect) -> bool {
+    a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
 }
 
 impl Scene {
@@ -210,6 +222,9 @@ impl Scene {
             groups: Vec::new(),
             group_stack: Vec::new(),
             clip_stack: Vec::new(),
+            damage: Vec::new(),
+            damage_px: Vec::new(),
+            damage_exact: Vec::new(),
             scale,
         }
     }
@@ -225,6 +240,9 @@ impl Scene {
         self.groups.clear();
         self.group_stack.clear();
         self.clip_stack.clear();
+        self.damage.clear();
+        self.damage_px.clear();
+        self.damage_exact.clear();
         self.scale = scale;
     }
 
@@ -293,8 +311,67 @@ impl Scene {
         self.clip_stack.last().copied().unwrap_or(Rect::UNCLIPPED)
     }
 
+    /// This frame repaints only `rects` (logical px; the renderer's
+    /// scissors): quads and sprites that reach none of them are dropped
+    /// when submitted instead of being built, uploaded and scissored away
+    /// (D-366). A widget repainted for a caret's row draws all it shows;
+    /// most of that is outside the damage. Call after [`clear`](Self::clear),
+    /// before drawing; not at all for a full redraw.
+    pub fn set_damage(&mut self, rects: &[Rect]) {
+        // Grown past anti-aliased edges and the scissors' rounding out to
+        // device pixels.
+        const MARGIN: f32 = 2.0;
+        let s = self.scale;
+        self.damage.clear();
+        self.damage_px.clear();
+        self.damage_exact.clear();
+        self.damage_exact.extend_from_slice(rects);
+        for r in rects {
+            let g = Rect::new(
+                r.x - MARGIN,
+                r.y - MARGIN,
+                r.w + 2.0 * MARGIN,
+                r.h + 2.0 * MARGIN,
+            );
+            self.damage.push(g);
+            self.damage_px
+                .push(Rect::new(g.x * s, g.y * s, g.w * s, g.h * s));
+        }
+    }
+
+    /// Whether culling by damage applies here: not inside a group, whose
+    /// content is drawn elsewhere than it's shown (its offset).
+    fn culls(&self) -> bool {
+        !self.damage.is_empty() && self.group_stack.is_empty()
+    }
+
+    /// Whether anything drawn in `area` (logical px) could show this
+    /// frame: for widgets to skip work for what's outside the damage.
+    /// Against the rects exactly: an area that only touches one (a row
+    /// beside the minimap's column) doesn't show. Give `area` any margin
+    /// what's drawn there needs.
+    pub fn shows(&self, area: Rect) -> bool {
+        !self.culls() || self.damage_exact.iter().any(|d| overlap(d, &area))
+    }
+
     pub fn quad(&mut self, mut quad: Quad) {
         quad.clip = quad.clip.intersect(&self.current_clip());
+        if self.culls() {
+            let b = quad.blur;
+            let area = Rect::new(
+                quad.bounds.x - b,
+                quad.bounds.y - b,
+                quad.bounds.w + 2.0 * b,
+                quad.bounds.h + 2.0 * b,
+            );
+            if !self
+                .damage
+                .iter()
+                .any(|d| overlap(d, &area) && overlap(d, &quad.clip))
+            {
+                return;
+            }
+        }
         self.layers.last_mut().unwrap().quads.push(quad);
     }
 
@@ -322,6 +399,14 @@ impl Scene {
     }
 
     pub(crate) fn sprite(&mut self, kind: AtlasKind, sprite: Sprite) {
+        if self.culls()
+            && !self
+                .damage_px
+                .iter()
+                .any(|d| overlap(d, &sprite.bounds) && overlap(d, &sprite.clip))
+        {
+            return;
+        }
         let layer = self.layers.last_mut().unwrap();
         match kind {
             AtlasKind::Mask => layer.sprites.push(sprite),

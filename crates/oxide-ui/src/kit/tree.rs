@@ -89,6 +89,11 @@ pub struct WidgetTree {
     tooltip_shown: Option<(WidgetId, WidgetId, String)>,
     /// The trackpad gesture's scroll axis (D-364).
     scroll_lock: ScrollLock,
+    /// What the next layout must work out again (D-366): everything, or
+    /// only the widgets changed through `get_mut` (and what their sizes
+    /// move); the rest keeps its cached layout.
+    layout_all: bool,
+    layout_dirty: Vec<WidgetId>,
     /// A clipped item waiting to be shown in full (owner, item, when) and
     /// the one shown (overlay, owner, key) (D-230).
     expansion_due: Option<(WidgetId, super::widgets::Expansion, Instant)>,
@@ -138,6 +143,12 @@ fn contains(r: &Rect, (x, y): (f32, f32)) -> bool {
 
 /// `OXIDE_TRACE_STALLS`: a widget's `draw` slower than this is reported.
 const SLOW_DRAW_MS: f32 = 4.0;
+
+/// Whether `OXIDE_VERIFY_LAYOUT` is set (see `WidgetTree::check_layout`).
+fn verify_layout() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("OXIDE_VERIFY_LAYOUT").is_some())
+}
 
 /// Predominant-axis scrolling, as `NSScrollView` does it (D-364): a
 /// trackpad gesture's first few px decide whether it scrolls across or
@@ -223,6 +234,8 @@ impl WidgetTree {
             tooltip_due: None,
             tooltip_shown: None,
             scroll_lock: ScrollLock::default(),
+            layout_all: true,
+            layout_dirty: Vec::new(),
             expansion_due: None,
             expansion_shown: None,
             tooltip_warm_until: None,
@@ -356,6 +369,8 @@ impl WidgetTree {
     /// Re-run layout before the next paint.
     pub fn set_needs_layout(&mut self) {
         self.needs_layout = true;
+        // Whose size changed isn't said: all of it.
+        self.layout_all = true;
     }
 
     /// Hide or show a widget and its subtree (`NSView.isHidden`). A hidden
@@ -479,6 +494,9 @@ impl WidgetTree {
         let area = self.drawn_area(id);
         self.invalidate(area);
         self.needs_layout = true;
+        if !self.layout_all && !self.layout_dirty.contains(&id) {
+            self.layout_dirty.push(id);
+        }
         self.widget_mut(id)?.as_any_mut().downcast_mut::<T>()
     }
 
@@ -1218,52 +1236,7 @@ impl WidgetTree {
 
     // ── Layout ──────────────────────────────────────────────────────────
 
-    /// Lay out the tree for a window of `size` logical px, if needed.
-    pub fn layout(&mut self, size: (f32, f32), scale: f32, text: &mut TextSystem) {
-        if size != self.size || scale != self.scale {
-            self.size = size;
-            self.scale = scale;
-            self.needs_layout = true;
-            self.full_redraw = true;
-        }
-        if !self.needs_layout {
-            return;
-        }
-        self.needs_layout = false;
-        let Some(root) = self.root else { return };
-
-        // Refresh styles (cheap; trees are small and this only runs when
-        // something asked for layout).
-        for slot in &mut self.slots {
-            if let Some(node) = &mut slot.node
-                && let Some(w) = &node.widget
-            {
-                let mut style = w.style();
-                if node.hidden {
-                    style.display = taffy::Display::None;
-                }
-                let _ = self.taffy.set_style(node.layout, style);
-            }
-        }
-        // The root fills the window node, whatever its own size says.
-        let root_layout = self.node(root).unwrap().layout;
-        let mut root_style = self.taffy.style(root_layout).cloned().unwrap_or_default();
-        root_style.size = taffy::Size {
-            width: taffy::Dimension::percent(1.0),
-            height: taffy::Dimension::percent(1.0),
-        };
-        let _ = self.taffy.set_style(root_layout, root_style);
-        let _ = self.taffy.set_style(
-            self.window_node,
-            taffy::Style {
-                size: taffy::Size {
-                    width: taffy::Dimension::length(size.0),
-                    height: taffy::Dimension::length(size.1),
-                },
-                ..Default::default()
-            },
-        );
-
+    fn compute_layout(&mut self, size: (f32, f32), scale: f32, text: &mut TextSystem) {
         let slots = &mut self.slots;
         let _ = self.taffy.compute_layout_with_measure(
             self.window_node,
@@ -1293,6 +1266,110 @@ impl WidgetTree {
                 })
             },
         );
+    }
+
+    /// `OXIDE_VERIFY_LAYOUT`: lay everything out again from nothing and
+    /// compare with the incremental layout just made. A difference is a
+    /// widget whose size changed without the tree being told (`get_mut`
+    /// or `set_needs_layout`): it's reported, and with `=panic` it panics.
+    fn check_layout(&mut self, size: (f32, f32), scale: f32, text: &mut TextSystem) {
+        let layouts = |me: &Self| -> Vec<Option<(f32, f32, f32, f32)>> {
+            me.slots
+                .iter()
+                .map(|s| {
+                    let l = me.taffy.layout(s.node.as_ref()?.layout).ok()?;
+                    Some((l.location.x, l.location.y, l.size.width, l.size.height))
+                })
+                .collect()
+        };
+        let quick = layouts(self);
+        for slot in &self.slots {
+            if let Some(node) = &slot.node {
+                let _ = self.taffy.mark_dirty(node.layout);
+            }
+        }
+        self.compute_layout(size, scale, text);
+        let full = layouts(self);
+        for (i, (q, f)) in quick.iter().zip(&full).enumerate() {
+            if q != f {
+                let name = self.slots[i]
+                    .node
+                    .as_ref()
+                    .and_then(|n| n.widget.as_ref())
+                    .map_or("?", |w| w.type_name());
+                let message = format!("layout mismatch: {name}: incremental {q:?}, full {f:?}");
+                if std::env::var("OXIDE_VERIFY_LAYOUT").is_ok_and(|v| v == "panic") {
+                    panic!("{message}");
+                }
+                eprintln!("{message}");
+            }
+        }
+    }
+
+    /// Lay out the tree for a window of `size` logical px, if needed.
+    pub fn layout(&mut self, size: (f32, f32), scale: f32, text: &mut TextSystem) {
+        if size != self.size || scale != self.scale {
+            // Sizes are measured at the scale.
+            self.layout_all |= scale != self.scale;
+            self.size = size;
+            self.scale = scale;
+            self.needs_layout = true;
+            self.full_redraw = true;
+        }
+        if !self.needs_layout {
+            return;
+        }
+        self.needs_layout = false;
+        let Some(root) = self.root else { return };
+
+        // Refresh styles. Only a style that changed is set (setting one
+        // marks its node and its ancestors for layout again), and only
+        // widgets changed through `get_mut` are measured again: the rest
+        // of the tree keeps taffy's cached layout (D-366). Before, every
+        // pass set every style, so every pass laid out everything.
+        let all = std::mem::replace(&mut self.layout_all, false);
+        let dirty = std::mem::take(&mut self.layout_dirty);
+        for (index, slot) in self.slots.iter_mut().enumerate() {
+            if let Some(node) = &mut slot.node
+                && let Some(w) = &node.widget
+            {
+                let mut style = w.style();
+                if node.hidden {
+                    style.display = taffy::Display::None;
+                }
+                // The root fills the window node, whatever its own size
+                // says.
+                if index == root.index as usize {
+                    style.size = taffy::Size {
+                        width: taffy::Dimension::percent(1.0),
+                        height: taffy::Dimension::percent(1.0),
+                    };
+                }
+                if all || self.taffy.style(node.layout).ok() != Some(&style) {
+                    let _ = self.taffy.set_style(node.layout, style);
+                }
+            }
+        }
+        for id in dirty {
+            if let Some(layout) = self.node(id).map(|n| n.layout) {
+                let _ = self.taffy.mark_dirty(layout);
+            }
+        }
+        let window_style = taffy::Style {
+            size: taffy::Size {
+                width: taffy::Dimension::length(size.0),
+                height: taffy::Dimension::length(size.1),
+            },
+            ..Default::default()
+        };
+        if self.taffy.style(self.window_node).ok() != Some(&window_style) {
+            let _ = self.taffy.set_style(self.window_node, window_style);
+        }
+
+        self.compute_layout(size, scale, text);
+        if verify_layout() {
+            self.check_layout(size, scale, text);
+        }
 
         // Absolute frames. A widget that moved or resized repaints its old
         // and new areas (plus overdraw), so a label growing by a few px
@@ -2085,6 +2162,11 @@ impl WidgetTree {
         // per-rect scissors keep pixels outside the rects untouched.
         let bbox = rects.iter().copied().reduce(union).unwrap();
         scene.push_clip(bbox);
+        // A partial repaint: what's drawn outside the rects is dropped as
+        // it's submitted (D-366).
+        if regions.is_some() {
+            scene.set_damage(&rects);
+        }
         let mut timers = std::mem::take(&mut self.timers);
         let mut rect_timers = std::mem::take(&mut self.rect_timers);
         self.draw_node(root, &rects, scene, text, &mut timers, &mut rect_timers);
