@@ -38,6 +38,7 @@ fn profiles() -> Vec<Box<dyn LanguageProfile>> {
     vec![
         Box::new(oxide_profile_rust::RustProfile),
         Box::new(oxide_profile_swift::SwiftProfile),
+        Box::new(oxide_profile_typescript::TypeScriptProfile),
     ]
 }
 

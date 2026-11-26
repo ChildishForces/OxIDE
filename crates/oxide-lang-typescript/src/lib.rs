@@ -19,13 +19,15 @@
 //!   doesn't install it (`npm i -g typescript-language-server
 //!   typescript`); without it, editing works without code insight.
 
+pub mod run;
+mod runnables;
 mod server;
 
 use server::{native_server, project_program};
 
 use oxide_workbench::language::{
     CommentContribution, GrammarContribution, Language, LanguageContributions, LanguageServer,
-    SymbolIcons, repository_root, standard_semantic_capture,
+    RunnablesContribution, SymbolIcons, repository_root, standard_semantic_capture,
 };
 
 const JAVASCRIPT: &str = include_str!("../queries/javascript.scm");
@@ -166,6 +168,19 @@ impl Language for TypeScript {
                     icon: symbol_icon,
                 })
                 .collect(),
+            // Tests' ▶ (D-372): describe/it/test in test files.
+            runnables: vec![RunnablesContribution {
+                language: "typescript",
+                extensions: all.clone(),
+                find: std::sync::Arc::new(runnables::find),
+            }],
+            // Its run configuration templates (D-372): a file, a package
+            // script, tests; on Node, Bun or Deno.
+            config_types: vec![
+                run::tests_type(None),
+                run::script_type(None),
+                run::file_type(None),
+            ],
             comments: vec![CommentContribution {
                 extensions: all,
                 line: Some("//"),

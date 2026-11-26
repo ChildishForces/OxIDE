@@ -4044,6 +4044,7 @@ dependencies = [
  "oxide-lang-yaml",
  "oxide-profile-rust",
  "oxide-profile-swift",
+ "oxide-profile-typescript",
  "oxide-ui",
  "oxide-workbench",
 ]
@@ -4213,6 +4214,14 @@ dependencies = [
  "oxide-ui",
  "oxide-workbench",
  "serde_json",
+]
+
+[[package]]
+name = "oxide-profile-typescript"
+version = "0.0.0"
+dependencies = [
+ "oxide-lang-typescript",
+ "oxide-workbench",
 ]
 
 [[package]]

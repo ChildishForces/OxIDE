@@ -4339,6 +4339,36 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - Windows and Linux layouts, written for but not run;
   - the older server without `node` on PATH (it's a Node program).
 
+### D-372 · JavaScript engines (Node, Bun, Deno) and test runners (Jest, Vitest, node:test, bun:test)
+- **What (Chris):** "for the TS profile we need to allow user to be able to select their JS engine (Node, Bun, Deno) and we should support Jest, node:test, Vitest, and bun:test."
+- **Where:** a new profile, `oxide-profile-typescript`, owns the project-level choice. The language crate's `run.rs` (ADR 0011: run configuration templates live with the language) owns the run configurations and test reading, the only place a language crate may run tools. The setting reaches it through the server configuration hook, as Swift's toolchain does; the hook runs on settings changes and profile activation, for the declared server, running or not.
+- **The engine:**
+  - per project: Automatic (Deno by `deno.json`/`deno.lock`, Bun by `bun.lock`/`bunfig.toml`, else Node), Node, Bun or Deno;
+  - per configuration: its own Runtime field, default "Project default".
+  - Programs come from the project's `node_modules/.bin` first (Deno and Bun come as npm packages too), then the usual folders and `~/.bun/bin`, `~/.deno/bin` and Volta's.
+- **Run configurations:** JavaScript File, Package Script (detected from scripts and tasks; package manager by lockfile on Node) and JavaScript Tests.
+- **Tests, measured against the real tools first** (Jest 30.5, Vitest 5.1, Node 24.14, Bun 1.4.5, Deno 2.9.6 in temp folders):
+  - **Reporters:** Jest and Vitest have reporter APIs, and Node has `--test-reporter`. So OxIDE ships three small reporters (`src/reporters/`, about 30 lines each) that stream `##oxide-test {json}` lines: started, then passed, failed (with the error) or skipped, named by file and `describe` path. IntelliJ does the same. They worked as written on all three, and Jest's and Vitest's also under Bun and Deno.
+  - **JUnit:** Bun has no reporter hook and, off a terminal, prints only failures (to stderr), but writes JUnit to `/dev/stdout`. Deno's `deno test` does the same for `node:test` files. Those are read from JUnit when the run ends.
+  - **Two traps found:** Jest's `--reporters` takes every argument after it, so it goes last. Deno puts a `describe`'s tests in JUnit under `ext:deno_node/testing.ts`, so they're given the file that ran.
+  - Tests are named `file::describe::test`, which makes the tree, Rerun Failed and the gutter's ✓/✗ agree.
+- **The gutter's ▶:** a scanner over `describe`/`it`/`test` calls with literal names, nested by braces, skipping comments, strings and templates. It covers modifiers and `each` tables, and skips dynamic names. It runs in test files: by name, folder, or a test import.
+- **Verified:**
+  - 18 new tests: the reporters' lines, Bun's and Deno's JUnit (recorded), each runner on each engine's command, Automatic's choices, scripts by lockfile and their detection, the scanner, test files, the profile's detection and project root.
+  - Live in OxIDE: the profile active, `npm run start` detected, the ▶ on every `describe`/`it`, and from the caret (Run Context Configuration) Vitest on Node, `node:test` on Node, `bun:test`, Jest on Node, and Vitest on Deno, each with its tree and gutter results. The Deno run had a test that fails unless `typeof Deno` is defined; it passed.
+  - Workspace tests, clippy and the boundary test are clean.
+- **Not verified:**
+  - **The ▶'s Run menu by click:** snapshots' clicks don't open it, for Rust's ▶ too (a snapshot limit); the keyboard route runs the same configurations.
+  - **The Settings page and the dialog's Runtime field by hand**, and the project setting overriding Automatic live (its hand-off is the one Swift uses).
+  - **Other combinations:** Jest on Bun from OxIDE (only from a shell) and `node:test` on Deno from OxIDE (its JUnit only).
+- **Not done:**
+  - debugging (Node's inspector, Bun's, Deno's);
+  - coverage;
+  - a package.json scripts tool window;
+  - Yarn PnP;
+  - watch mode;
+  - Deno's own `Deno.test` (not asked; `deno test` runs it, but its ▶ isn't found).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
