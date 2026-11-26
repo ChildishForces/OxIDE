@@ -47,7 +47,7 @@ impl Language for Yaml {
             grammars: vec![GrammarContribution {
                 names: vec!["yaml", "yml"],
                 extensions: vec!["yaml", "yml"],
-                make: grammar,
+                make: std::sync::Arc::new(grammar),
             }],
             language_servers: vec![LanguageServer {
                 language_id: "yaml",

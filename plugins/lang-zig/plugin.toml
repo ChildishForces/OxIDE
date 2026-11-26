@@ -1,0 +1,29 @@
+# An example language pack (ADR 0018): Zig's grammar, compiled to WASM,
+# with its upstream (Neovim-style) queries, and zls as its language server.
+id = "zig"
+name = "Zig"
+version = "0.1.0"
+description = "Zig: highlighting, folding, structure and comments, and zls (the Zig language server) if it's installed."
+authors = ["OxIDE"]
+
+[[language]]
+id = "zig"
+name = "Zig"
+extensions = ["zig", "zon"]
+grammar = "grammar/zig.wasm"
+highlights = "queries/highlights.scm"
+injections = "queries/injections.scm"
+query_style = "neovim"
+line_comment = "//"
+doc_comments = ["///", "//!"]
+icon = "icons/zig.svg"
+scopes = ["function_declaration", "struct_declaration", "enum_declaration", "union_declaration", "test_declaration", "block", "if_statement", "for_statement", "while_statement", "switch_expression"]
+fold_runs = ["comment"]
+symbols = [
+  { kind = "function_declaration", suffix = "()" },
+  { kind = "test_declaration" },
+  { kind = "variable_declaration" },
+]
+
+[language.server]
+command = "zls"

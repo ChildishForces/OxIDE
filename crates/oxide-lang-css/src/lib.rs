@@ -96,12 +96,12 @@ impl Language for Css {
                 GrammarContribution {
                     names: vec!["css"],
                     extensions: vec!["css"],
-                    make: css_grammar,
+                    make: std::sync::Arc::new(css_grammar),
                 },
                 GrammarContribution {
                     names: vec!["scss", "sass"],
                     extensions: vec!["scss"],
-                    make: scss_grammar,
+                    make: std::sync::Arc::new(scss_grammar),
                 },
             ],
             language_servers: vec![LanguageServer {

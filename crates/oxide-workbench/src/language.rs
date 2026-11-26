@@ -41,8 +41,13 @@ pub struct GrammarContribution {
     pub names: Vec<&'static str>,
     /// File extensions it highlights (none for grammars only injected).
     pub extensions: Vec<&'static str>,
-    pub make: fn() -> Result<oxide_syntax::Grammar, String>,
+    pub make: GrammarMaker,
 }
+
+/// Makes a grammar (a function for built-in languages; a closure over a
+/// plugin's files for plugins, ADR 0018).
+pub type GrammarMaker =
+    std::sync::Arc<dyn Fn() -> Result<oxide_syntax::Grammar, String> + Send + Sync>;
 
 /// What a language adds to the workbench.
 #[derive(Default)]

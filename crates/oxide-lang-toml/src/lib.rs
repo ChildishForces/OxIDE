@@ -115,7 +115,7 @@ impl Language for Toml {
             grammars: vec![GrammarContribution {
                 names: vec!["toml"],
                 extensions: vec!["toml"],
-                make: grammar,
+                make: std::sync::Arc::new(grammar),
             }],
             language_servers: vec![LanguageServer {
                 language_id: "toml",

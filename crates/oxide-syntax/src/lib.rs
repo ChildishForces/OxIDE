@@ -10,6 +10,9 @@
 //! `inject.rs`); highlighting returns one span layer per grammar and depth.
 
 mod inject;
+pub mod neovim;
+mod wasm;
+pub use wasm::load_wasm_language;
 mod service;
 
 /// Drop `value` on a background thread: for syntax trees, whose freeing
@@ -84,6 +87,12 @@ pub struct Grammar {
     /// Symbols' visibility (D-233): the modifier's node kind, and the
     /// language's reading of it.
     visibility: Option<(&'static str, VisibilityOf)>,
+    /// The last pattern that captures a node wins, as in Neovim's queries
+    /// (a plugin's, D-378); else the first, tree-sitter's rule.
+    last_pattern_wins: bool,
+    /// Captures that aren't colours (Neovim's `@spell`, `@nospell`,
+    /// `@conceal`, and `@_private` ones used only by predicates), by index.
+    not_colours: Vec<bool>,
 }
 
 /// Who can see a symbol (D-233), as IntelliJ marks it: from anywhere,
@@ -111,6 +120,11 @@ impl Grammar {
     pub fn new(name: &'static str, language: Language, highlights: &str) -> Result<Self, String> {
         let highlights = Query::new(&language, highlights)
             .map_err(|e| format!("{name} highlights query: {e}"))?;
+        let not_colours = highlights
+            .capture_names()
+            .iter()
+            .map(|n| n.starts_with('_') || ["spell", "nospell", "conceal"].contains(n))
+            .collect();
         Ok(Self {
             name,
             language,
@@ -125,6 +139,8 @@ impl Grammar {
             kind_fields: Vec::new(),
             locals: (Vec::new(), Vec::new()),
             visibility: None,
+            last_pattern_wins: false,
+            not_colours,
         })
     }
 
@@ -291,6 +307,13 @@ impl Grammar {
             out.push((first, l - 1, md));
         }
         out
+    }
+
+    /// Let the last pattern that captures a node win, as Neovim's queries
+    /// expect (D-378).
+    pub fn with_last_pattern_wins(mut self) -> Self {
+        self.last_pattern_wins = true;
+        self
     }
 
     /// The node kinds that open blocks for sticky headers (D-141).
@@ -960,10 +983,7 @@ impl SyntaxDoc {
     }
 
     pub fn new(grammar: Arc<Grammar>, languages: &Languages, rope: &Rope) -> Self {
-        let mut parser = Parser::new();
-        parser
-            .set_language(&grammar.language)
-            .expect("grammar matches the tree-sitter runtime");
+        let mut parser = wasm::parser_for(&grammar.language);
         let tree = parse(&mut parser, rope, None);
         let mut doc = Self {
             grammar,
@@ -988,10 +1008,7 @@ impl SyntaxDoc {
         budget: std::time::Duration,
     ) -> Option<Self> {
         let deadline = std::time::Instant::now() + budget;
-        let mut parser = Parser::new();
-        parser
-            .set_language(&grammar.language)
-            .expect("grammar matches the tree-sitter runtime");
+        let mut parser = wasm::parser_for(&grammar.language);
         let tree = parse_until(&mut parser, rope, None, Some(deadline));
         let (injections, _) = inject::update(
             &grammar,
@@ -1054,10 +1071,7 @@ impl SyntaxDoc {
         tree: Tree,
         injections: Vec<Injection>,
     ) -> Self {
-        let mut parser = Parser::new();
-        parser
-            .set_language(&grammar.language)
-            .expect("grammar matches the tree-sitter runtime");
+        let parser = wasm::parser_for(&grammar.language);
         Self {
             grammar,
             languages: languages.clone(),
@@ -1259,12 +1273,20 @@ fn captures(
     let mut found: Vec<(Range<usize>, usize, u32)> = Vec::new();
     while let Some((m, i)) = captures.next() {
         let c = m.captures()[*i];
+        if grammar.not_colours.get(c.index as usize) == Some(&true) {
+            continue;
+        }
         let r = c.node.byte_range();
         found.push((to_text(r.start)..to_text(r.end), m.pattern_index, c.index));
     }
     // Paint outer before inner, and later patterns before earlier ones,
-    // each overwriting: inner and earlier win.
-    found.sort_by_key(|f| std::cmp::Reverse((f.0.len(), f.1)));
+    // each overwriting: inner and earlier win (or later, for Neovim's
+    // queries).
+    if grammar.last_pattern_wins {
+        found.sort_by_key(|f| (std::cmp::Reverse(f.0.len()), f.1));
+    } else {
+        found.sort_by_key(|f| std::cmp::Reverse((f.0.len(), f.1)));
+    }
     found
 }
 

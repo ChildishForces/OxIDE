@@ -19,8 +19,22 @@ use oxide_workbench::language::{self, Language};
 use oxide_workbench::profile::{self, LanguageProfile};
 use oxide_workbench::{Anchor, ToolWindow, Workbench};
 
-/// Installed languages (ADR 0006): active in every project.
+/// Installed languages (ADR 0006): active in every project. Built in,
+/// then the enabled plugins' (ADR 0018).
 fn languages() -> Vec<Box<dyn Language>> {
+    let mut all = builtin_languages();
+    let plugins =
+        oxide_plugins::discover(&oxide_plugins::search_dirs(), &oxide_plugins::State::load());
+    for p in &plugins {
+        if let Err(e) = &p.manifest {
+            eprintln!("plugin {}: {e}", p.dir.display());
+        }
+    }
+    all.extend(oxide_plugins::boxed(oxide_plugins::languages(&plugins)));
+    all
+}
+
+fn builtin_languages() -> Vec<Box<dyn Language>> {
     vec![
         Box::new(oxide_lang_rust::Rust),
         Box::new(oxide_lang_markdown::Markdown),

@@ -97,7 +97,7 @@ impl Language for Json {
             grammars: vec![GrammarContribution {
                 names: vec!["json", "jsonc"],
                 extensions: vec!["json", "jsonc"],
-                make: grammar,
+                make: std::sync::Arc::new(grammar),
             }],
             language_servers: vec![LanguageServer {
                 language_id: "json",

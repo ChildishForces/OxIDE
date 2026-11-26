@@ -179,7 +179,7 @@ struct Doc {
 struct Entry {
     names: Vec<&'static str>,
     extensions: Vec<&'static str>,
-    make: fn() -> Result<Grammar, String>,
+    make: crate::language::GrammarMaker,
     loaded: OnceLock<Option<Arc<Grammar>>>,
 }
 

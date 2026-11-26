@@ -4506,6 +4506,51 @@ A re-run of `render-spike --bench 10` had 0 drops in 1,161 frames.
   - more events (a build ending, Git push or pull, a language server crashing);
   - per-agent or per-configuration sounds.
 
+### D-378 · The plugin API (ADR 0018); milestone 1: language packs with WASM grammars
+- **Why (Chris):** "work on the plugin API next please." Chris chose (user), each the recommended option:
+  - option C: one language API, two loaders;
+  - v1 is language packs plus inspections and actions;
+  - OxIDE asks once per plugin before running a program it names;
+  - plugins live in a folder, managed in Settings ▸ Plugins and installed from disk.
+
+  See [ADR 0018](adr/0018-plugin-api.md).
+- **Milestones**, each committed:
+  1. WASM grammars and language packs (this entry);
+  2. language servers behind the trust prompt;
+  3. the code host: inspections and actions;
+  4. Settings ▸ Plugins, Install from Disk, and an authoring guide.
+- **M1, WASM grammars in `oxide-syntax`:**
+  - tree-sitter's `wasm` feature is on; `load_wasm_language(name, bytes)` loads a grammar on one shared engine;
+  - every parser comes from `wasm::parser_for`, which gives it a `WasmStore` for a WASM language (the four places that made parsers now share it);
+  - measured on the Zig grammar (692 KB): loading takes 18 ms once per run; a parser with its store takes 3.9 ms, paid once per open file of a plugin language;
+  - a language loaded once parses on any thread, each parser with its own store.
+- **Neovim-style queries** (most published queries are; `oxide_syntax::neovim`):
+  - `Grammar::with_last_pattern_wins()`: Neovim lets the last pattern that captures a node win; tree-sitter and OxIDE's built-ins let the first;
+  - `#lua-match?` becomes `#match?` with an equivalent regex (character classes, escapes, lazy `-`), since tree-sitter would otherwise ignore the predicate and match everything;
+  - captures that aren't colours are skipped for every grammar: `@spell`, `@nospell`, `@conceal`, `@_private`. Without that, `(comment) @comment @spell` left comments uncoloured under last-wins.
+  - A manifest opts in with `query_style = "neovim"`.
+- **`oxide-plugins`** (a platform crate, in the boundary test):
+  - `plugin.toml` (`Manifest`, unknown keys are errors);
+  - `discover` searches the data folder's `plugins/` and `OXIDE_PLUGIN_PATH` (for developing a plugin without installing it); a broken manifest is listed with its error;
+  - `State` (`plugins.json`) holds the plugins turned off;
+  - `PluginLanguage` implements `Language`: grammar, queries, scopes, folds, symbols, doc comments, comment syntax, file icon.
+  - The language API's strings are `&'static str`, so a plugin's are kept for the run (`leak`, each text once); plugins load once at startup in v1.
+  - `GrammarContribution::make` is now a shared closure (`GrammarMaker`), so a plugin's grammar can close over its folder. The 13 built-in grammars are wrapped in `Arc::new`.
+- **Example:** `plugins/lang-zig`:
+  - tree-sitter-zig 1.1.2's grammar compiled with `tree-sitter build --wasm`, and its upstream queries, unmodified (MIT, `queries/LICENSE`);
+  - an icon of our own; `zls` named as its server (started from M2, after the trust prompt).
+  - Snapshot: a Zig file highlights as upstream intends, with its icon in the tab and tree and its symbols in breadcrumbs.
+- **Costs:**
+  - the workspace MSRV rises from 1.92 to 1.97 (wasmtime 48, from tree-sitter's `wasm` feature; the plugin host will use the same copy);
+  - the release binary grew from 51.2 to 62.6 MB (wasmtime and Cranelift);
+  - a full build takes about 1.5 minutes longer.
+- **Tests:**
+  - the manifest (reads; mistakes are errors);
+  - a WASM grammar parsing on two threads;
+  - the Zig pack's highlighting: keywords, functions, `@import`, doc comments, Neovim precedence (`i32` as `type.builtin`) and symbols;
+  - disabled and broken plugins;
+  - Lua patterns into regexes.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

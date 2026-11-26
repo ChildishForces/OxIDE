@@ -25,12 +25,12 @@ impl Language for Markdown {
                 GrammarContribution {
                     names: vec!["markdown", "md"],
                     extensions: vec!["md"],
-                    make: markdown_grammar,
+                    make: std::sync::Arc::new(markdown_grammar),
                 },
                 GrammarContribution {
                     names: vec!["markdown_inline"],
                     extensions: vec![],
-                    make: markdown_inline_grammar,
+                    make: std::sync::Arc::new(markdown_inline_grammar),
                 },
             ],
             comments: vec![CommentContribution {

@@ -1,8 +1,8 @@
 # Language support as plugins: findings
 
-**Status:** findings for a decision still to make (an ADR, Chris's call). Written
-2026-11-26 from D-043 (the plugin ABI) and D-373 (the grammar spike). Revisit
-when the plugin API v1 or the next language is planned.
+**Status:** decided: Chris chose option C ([ADR 0018](adr/0018-plugin-api.md), D-378). These
+are the findings behind it, written 2026-11-26 from D-043 (the plugin ABI) and
+D-373 (the grammar spike).
 
 ## The question
 

@@ -126,17 +126,17 @@ impl Language for TypeScript {
                 GrammarContribution {
                     names: vec!["javascript", "js", "jsx"],
                     extensions: JS_EXTENSIONS.to_vec(),
-                    make: javascript,
+                    make: std::sync::Arc::new(javascript),
                 },
                 GrammarContribution {
                     names: vec!["typescript", "ts"],
                     extensions: TS_EXTENSIONS.to_vec(),
-                    make: typescript,
+                    make: std::sync::Arc::new(typescript),
                 },
                 GrammarContribution {
                     names: vec!["tsx"],
                     extensions: TSX_EXTENSIONS.to_vec(),
-                    make: tsx,
+                    make: std::sync::Arc::new(tsx),
                 },
             ],
             language_servers: vec![LanguageServer {

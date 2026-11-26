@@ -43,7 +43,7 @@ impl Language for Rust {
             grammars: vec![GrammarContribution {
                 names: vec!["rust", "rs"],
                 extensions: vec!["rs"],
-                make: rust_grammar,
+                make: std::sync::Arc::new(rust_grammar),
             }],
             highlighters: Vec::new(),
             previews: Vec::new(),

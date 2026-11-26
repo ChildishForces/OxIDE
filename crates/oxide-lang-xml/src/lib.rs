@@ -52,7 +52,7 @@ impl Language for Xml {
             grammars: vec![GrammarContribution {
                 names: vec!["xml"],
                 extensions: EXTENSIONS.to_vec(),
-                make: grammar,
+                make: std::sync::Arc::new(grammar),
             }],
             comments: vec![CommentContribution {
                 extensions: EXTENSIONS.to_vec(),

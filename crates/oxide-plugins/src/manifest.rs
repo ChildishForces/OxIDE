@@ -1,0 +1,273 @@
+//! `plugin.toml` (ADR 0018): what a plugin is and what it contributes.
+//!
+//! ```toml
+//! id = "zig"
+//! name = "Zig"
+//! version = "0.1.0"
+//! description = "Highlighting, structure and zls for Zig."
+//! authors = ["Someone"]
+//!
+//! [[language]]
+//! id = "zig"
+//! name = "Zig"
+//! extensions = ["zig", "zon"]
+//! grammar = "grammar/zig.wasm"
+//! highlights = "queries/highlights.scm"
+//! line_comment = "//"
+//! scopes = ["function_declaration"]
+//! symbols = [{ kind = "function_declaration", suffix = "()" }]
+//!
+//! [language.server]
+//! command = "zls"
+//! ```
+//!
+//! Paths are relative to the plugin's folder. Unknown keys are errors, so
+//! a misspelling says so rather than doing nothing.
+
+use serde::Deserialize;
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Manifest {
+    /// Unique, stable: `[a-z0-9-.]`, e.g. `zig` or `acme.lint`.
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub authors: Vec<String>,
+    /// Its WebAssembly component (inspections and actions), if it has code.
+    #[serde(default)]
+    pub component: Option<String>,
+    #[serde(default, rename = "language")]
+    pub languages: Vec<LanguageDef>,
+    #[serde(default, rename = "inspection")]
+    pub inspections: Vec<InspectionDef>,
+    #[serde(default, rename = "action")]
+    pub actions: Vec<ActionDef>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct LanguageDef {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub extensions: Vec<String>,
+    /// Exact file names (`build.zig.zon`), besides extensions.
+    #[serde(default)]
+    pub file_names: Vec<String>,
+    /// The grammar's WASM module, from `tree-sitter build --wasm`.
+    pub grammar: String,
+    /// Its tree-sitter name (`tree_sitter_<name>` in the module); default:
+    /// the language's id.
+    #[serde(default)]
+    pub grammar_name: Option<String>,
+    /// Names it answers to in injections and Markdown code blocks;
+    /// default: its id and extensions.
+    #[serde(default)]
+    pub injection_names: Vec<String>,
+    pub highlights: String,
+    #[serde(default)]
+    pub injections: Option<String>,
+    /// How its queries are written: `tree-sitter` (default: the first
+    /// pattern that captures a node wins) or `neovim` (the last wins, and
+    /// `#lua-match?` is understood), as most published queries are.
+    #[serde(default)]
+    pub query_style: Option<String>,
+    /// Node kinds that open a block: sticky headers and folding.
+    #[serde(default)]
+    pub scopes: Vec<String>,
+    /// Node kinds that fold on their own (a block comment), and kinds
+    /// whose runs on consecutive lines fold together (line comments,
+    /// imports).
+    #[serde(default)]
+    pub folds: Vec<String>,
+    #[serde(default)]
+    pub fold_runs: Vec<String>,
+    /// Node kinds that are symbols (breadcrumbs, Structure).
+    #[serde(default)]
+    pub symbols: Vec<SymbolDef>,
+    #[serde(default)]
+    pub line_comment: Option<String>,
+    #[serde(default)]
+    pub block_comment: Option<[String; 2]>,
+    /// Line prefixes of doc comments (`///`), rendered in place.
+    #[serde(default)]
+    pub doc_comments: Vec<String>,
+    /// An SVG for its files in the Project view and tabs.
+    #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(default)]
+    pub server: Option<ServerDef>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SymbolDef {
+    pub kind: String,
+    /// After its name in labels (`()` for a function).
+    #[serde(default)]
+    pub suffix: String,
+}
+
+/// A language server: a program the user is asked about before it first
+/// runs (ADR 0018 §6).
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ServerDef {
+    /// The program: a name looked up on `PATH` (and the usual install
+    /// folders), or an absolute path.
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Its settings (`workspace/configuration` and
+    /// `didChangeConfiguration`).
+    #[serde(default)]
+    pub settings: Option<toml::Table>,
+    /// `initializationOptions`, if other than its settings.
+    #[serde(default)]
+    pub init_options: Option<toml::Table>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct InspectionDef {
+    /// Passed to the component's `inspect`.
+    pub id: String,
+    /// Shown with its problems.
+    pub name: String,
+    /// The files it looks at (all, if empty).
+    #[serde(default)]
+    pub extensions: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ActionDef {
+    /// Passed to the component's `run-action`; the action's id is
+    /// `plugin.<plugin id>.<id>`.
+    pub id: String,
+    pub title: String,
+    /// Keys, as the keymap writes them (`cmd+alt+s`).
+    #[serde(default)]
+    pub keys: Option<String>,
+    /// Which menu shows it: `code` (default), `edit` or `none`.
+    #[serde(default)]
+    pub menu: Option<String>,
+    /// The files it applies to (all, if empty).
+    #[serde(default)]
+    pub extensions: Vec<String>,
+}
+
+impl Manifest {
+    /// Read and check a manifest's text.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let m: Manifest = toml::from_str(text).map_err(|e| e.to_string())?;
+        m.check()?;
+        Ok(m)
+    }
+
+    fn check(&self) -> Result<(), String> {
+        let ok_id = |s: &str| {
+            !s.is_empty()
+                && s.chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "-._".contains(c))
+        };
+        if !ok_id(&self.id) {
+            return Err(format!(
+                "id {:?}: use lower-case letters, digits, '-', '.' and '_'",
+                self.id
+            ));
+        }
+        if self.name.trim().is_empty() {
+            return Err("name is empty".into());
+        }
+        for l in &self.languages {
+            if !ok_id(&l.id) {
+                return Err(format!("language id {:?} isn't valid", l.id));
+            }
+            if let Some(q) = &l.query_style
+                && !["tree-sitter", "neovim"].contains(&q.as_str())
+            {
+                return Err(format!(
+                    "language {}: query_style {q:?} isn't tree-sitter or neovim",
+                    l.id
+                ));
+            }
+            if l.extensions.is_empty() && l.file_names.is_empty() {
+                return Err(format!("language {}: no extensions or file names", l.id));
+            }
+        }
+        if (!self.inspections.is_empty() || !self.actions.is_empty()) && self.component.is_none() {
+            return Err("inspections and actions need a component".into());
+        }
+        for a in &self.actions {
+            if !ok_id(&a.id) {
+                return Err(format!("action id {:?} isn't valid", a.id));
+            }
+            if let Some(m) = &a.menu
+                && !["code", "edit", "none"].contains(&m.as_str())
+            {
+                return Err(format!(
+                    "action {}: menu {m:?} isn't code, edit or none",
+                    a.id
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_manifest_reads() {
+        let m = Manifest::parse(
+            r#"
+id = "zig"
+name = "Zig"
+version = "0.1.0"
+
+[[language]]
+id = "zig"
+name = "Zig"
+extensions = ["zig"]
+grammar = "grammar/zig.wasm"
+highlights = "queries/highlights.scm"
+block_comment = ["/*", "*/"]
+symbols = [{ kind = "function_declaration", suffix = "()" }]
+
+[language.server]
+command = "zls"
+settings = { enable_snippets = true }
+"#,
+        )
+        .unwrap();
+        let l = &m.languages[0];
+        assert_eq!(l.symbols[0].suffix, "()");
+        assert_eq!(l.server.as_ref().unwrap().command, "zls");
+        assert_eq!(l.block_comment.as_ref().unwrap()[1], "*/");
+    }
+
+    #[test]
+    fn mistakes_are_errors() {
+        let base = "name = \"X\"\nversion = \"1\"\n";
+        assert!(Manifest::parse(&format!("id = \"Bad Id\"\n{base}")).is_err());
+        assert!(
+            Manifest::parse(&format!("id = \"x\"\n{base}colour = 1\n"))
+                .unwrap_err()
+                .contains("colour")
+        );
+        assert!(
+            Manifest::parse(&format!(
+                "id = \"x\"\n{base}[[action]]\nid = \"a\"\ntitle = \"A\"\n"
+            ))
+            .unwrap_err()
+            .contains("component")
+        );
+    }
+}

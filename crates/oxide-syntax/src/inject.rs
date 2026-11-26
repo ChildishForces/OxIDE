@@ -566,12 +566,9 @@ pub(crate) fn update(
                     if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
                         return None;
                     }
-                    let parser = parsers.entry(g.name).or_insert_with(|| {
-                        let mut p = Parser::new();
-                        p.set_language(&g.language)
-                            .expect("grammar matches the tree-sitter runtime");
-                        p
-                    });
+                    let parser = parsers
+                        .entry(g.name)
+                        .or_insert_with(|| crate::wasm::parser_for(&g.language));
                     if parser.set_included_ranges(&ranges).is_err() {
                         continue;
                     }

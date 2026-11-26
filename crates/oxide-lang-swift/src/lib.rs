@@ -55,7 +55,7 @@ impl Language for Swift {
             grammars: vec![GrammarContribution {
                 names: vec!["swift"],
                 extensions: vec!["swift", "swiftinterface"],
-                make: grammar,
+                make: std::sync::Arc::new(grammar),
             }],
             comments: vec![CommentContribution {
                 extensions: vec!["swift", "swiftinterface"],

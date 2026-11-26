@@ -30,7 +30,7 @@ These rules apply to anyone (human or agent) working in this repo.
 - **Porting from IntelliJ CE (Apache-2.0) or `intellij-rust` (MIT) is allowed.** Keep their license and NOTICE text with the ported code and mark it as modified.
 - **Pure Rust.** A C/C++ dependency (e.g. Skia) needs a decision entry first. Platform bindings (objc2, etc.) are fine. Approved exceptions: native Linux menus (GTK/KDE via muda, D-057), fontconfig on Linux (D-071), and tree-sitter: its runtime in `oxide-syntax`, each grammar crate in its language crate (D-072, D-077, ADR 0006).
 - **macOS first, cross-platform by construction** (D-003). Only add dependencies that also support Windows and Linux. Put platform-specific code behind `cfg` in a `platform` module, with no-ops elsewhere.
-- **MSRV is 1.92** for the workspace. Exceptions: `spikes/plugin-spike` needs 1.97 (wasmtime) and `spikes/ra-spike` needs 1.98 (`ra_ap_*` track the latest stable).
+- **MSRV is 1.97** for the workspace (wasmtime, for plugins; D-378). Exception: `spikes/ra-spike` needs 1.98 (`ra_ap_*` track the latest stable).
 - **rust-analyzer runs out of process, over LSP** (the user's rustup binary; D-065). Don't add `ra_ap_*` to product crates.
 
 ### Languages and profiles (D-070, ADR 0006)
@@ -61,7 +61,7 @@ These rules apply to anyone (human or agent) working in this repo.
 
 | Path | Contents |
 |---|---|
-| `crates/` | Product crates. Platform: `oxide-render`, `oxide-ui` (incl. `kit`), `oxide-text`, `oxide-editor`, `oxide-lsp`, `oxide-acp` (coding agents' protocol, ADR 0014), `oxide-syntax`, `oxide-terminal`, `oxide-git`, `oxide-dap`, `oxide-index` (Find in Files' trigram index), `oxide-workbench`. Languages: `oxide-lang-rust`, `oxide-lang-markdown`, `oxide-lang-css` (CSS and SCSS), `oxide-lang-json`, `oxide-lang-toml`, `oxide-lang-yaml`, `oxide-lang-swift`, `oxide-lang-xml`, `oxide-lang-typescript` (JS, JSX, TS and TSX). Profiles: `oxide-profile-rust`, `oxide-profile-swift`, `oxide-profile-typescript` (JavaScript and TypeScript: the engine, Node, Bun or Deno). Agents: `oxide-agent-claude`, `oxide-agent-codex`, `oxide-agent-gemini`, `oxide-agent-opencode`. App: `oxide-app` (the `oxide` binary) |
+| `crates/` | Product crates. Platform: `oxide-render`, `oxide-ui` (incl. `kit`), `oxide-text`, `oxide-editor`, `oxide-lsp`, `oxide-acp` (coding agents' protocol, ADR 0014), `oxide-syntax`, `oxide-terminal`, `oxide-git`, `oxide-dap`, `oxide-index` (Find in Files' trigram index), `oxide-workbench`, `oxide-plugins` (the plugin loader, ADR 0018). Languages: `oxide-lang-rust`, `oxide-lang-markdown`, `oxide-lang-css` (CSS and SCSS), `oxide-lang-json`, `oxide-lang-toml`, `oxide-lang-yaml`, `oxide-lang-swift`, `oxide-lang-xml`, `oxide-lang-typescript` (JS, JSX, TS and TSX). Profiles: `oxide-profile-rust`, `oxide-profile-swift`, `oxide-profile-typescript` (JavaScript and TypeScript: the engine, Node, Bun or Deno). Agents: `oxide-agent-claude`, `oxide-agent-codex`, `oxide-agent-gemini`, `oxide-agent-opencode`. App: `oxide-app` (the `oxide` binary) |
 | `spikes/` | Experiments that measure and verify things. Each has a README |
 | `plugins/` | WASM plugins, built for `wasm32-wasip2` in their own workspaces (excluded from the main workspace) |
 | `wit/` | The plugin interface (`oxide:plugin`) |
@@ -143,7 +143,10 @@ The framework is AppKit-style retained widgets, chosen by Chris. A SwiftUI-style
   - library inputs get `Durability::HIGH`, and library-side queries must read **nothing** low-durability (D-041);
   - identifier interning is immortal (D-042).
 
-### Plugins (D-043)
+### Plugins (D-043, ADR 0018)
+
+- **One language API, two loaders:** a plugin's language becomes the same `LanguageContributions` a built-in one makes (`oxide_plugins::PluginLanguage`). A new contribution goes into `LanguageContributions` first, then into the manifest or WIT when plugins need it.
+- **Plugin grammars are WASM** (`oxide_syntax::load_wasm_language`); every parser comes from `wasm::parser_for`, which gives it a `WasmStore` when it needs one.
 
 - **Plugins are WASM components** described in WIT, run on wasmtime, each with its own `Store`, no filesystem or network access, and an epoch deadline.
 - **Calls run on worker threads.** Never reuse an instance that has trapped.
