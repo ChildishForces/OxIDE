@@ -4948,6 +4948,32 @@ Chris asked to implement dragging tool windows to rearrange them; this is D-383'
   - the test bench registers Problems twice.
 - **Next (milestone 3):** dragging a window by its header.
 
+### D-395 · Moving tool windows: milestone 3, dragging by the header (user)
+
+D-383's last milestone: a tool window moves when you drag its header, as in IntelliJ.
+
+- **A handle:** `Panel::on_drag` (oxide-ui) makes a panel draggable.
+  - A press on it, or on anything in it that doesn't take the mouse (the title), is held.
+  - Past 4 px, each move is a `PanelDrag::Move`, then a `Drop`. A press that doesn't move does nothing.
+  - Every tool window's header has one, sending `StripeDrag::Header` to the same queue as stripe buttons.
+- **Where it lands:**
+  - On a stripe, as a button would (D-383, D-394).
+  - Over the window, the nearest place (`region_slot`):
+    - the outer quarter of either side: its top half is the side's first area, its bottom half the second;
+    - the bottom quarter: its left half is Bottom Left, its right half Bottom Right;
+    - the middle (the editors') isn't a place, so dropping there changes nothing.
+  - It goes at the end of that place's group. In its own place it keeps its place, so a short drag doesn't reorder its button.
+- **While dragging:**
+  - the window's icon follows the pointer;
+  - the place it would dock to is tinted and outlined;
+  - its button's gap opens in the stripe group it would join (D-383).
+- **Dropping** moves it there, shown if it was. The move is saved as Move To's is.
+- **Verified:**
+  - a test: a press without a move is no drag; dragged over the editors, the preview shows and nothing moves; dragged to the right quarter's lower half, Project goes to Right Bottom, still shown, and is saved;
+  - snapshots of a temp project: mid-drag, Project's header held over the right lower quarter with that area tinted; after the drop, Project in the right column;
+  - the workspace tests, the workbench tests under `OXIDE_VERIFY_LAYOUT=panic`, clippy, and kit-spike's and ui-spike's `--verify-partial`.
+- **Not like IntelliJ:** IntelliJ can also float a window (drop it outside, or choose Float or Window). That isn't part of this.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

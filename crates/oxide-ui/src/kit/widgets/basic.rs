@@ -46,7 +46,25 @@ pub struct Panel {
     /// A frame around a field: its border shows the field's focus as a
     /// control's does (D-276), set by the owner (`set_focus_shown`).
     pub focus: Option<crate::kit::focus::FocusBorder>,
+    /// Dragged by its background or anything in it that doesn't take the
+    /// mouse (a tool window's header, D-395): told of each move past
+    /// `DRAG_START` and of the drop.
+    on_drag: Option<PanelDragCallback>,
+    /// Where the mouse went down, and whether it's dragging yet.
+    pressed: Option<((f32, f32), bool)>,
 }
+
+/// A panel's drag (window px).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PanelDrag {
+    Move((f32, f32)),
+    Drop((f32, f32)),
+}
+
+pub type PanelDragCallback = Box<dyn FnMut(PanelDrag)>;
+
+/// How far the mouse moves, pressed, before it's a drag.
+const DRAG_START: f32 = 4.0;
 
 impl Panel {
     pub fn new(style: Style) -> Self {
@@ -62,7 +80,17 @@ impl Panel {
             backdrop_from_bottom: false,
             layer: false,
             focus: None,
+            on_drag: None,
+            pressed: None,
         }
+    }
+
+    /// Dragged as a handle (D-395): `f` hears each move once the mouse
+    /// has gone `DRAG_START` px pressed, then the drop. A press that
+    /// doesn't move that far is just taken.
+    pub fn on_drag(mut self, f: impl FnMut(PanelDrag) + 'static) -> Self {
+        self.on_drag = Some(Box::new(f));
+        self
     }
 
     /// A frame around a field (a prompt's box): its border is a focusable
@@ -235,6 +263,43 @@ impl Widget for Panel {
         if let Some(l) = &self.label {
             cx.node.set_role(accesskit::Role::Group);
             cx.node.set_label(l.as_str());
+        }
+    }
+
+    fn event(&mut self, _cx: &mut EventCx, event: &Event) -> bool {
+        let Some(f) = &mut self.on_drag else {
+            return false;
+        };
+        match event {
+            Event::MouseDown {
+                pos,
+                button: winit::event::MouseButton::Left,
+                ..
+            } => {
+                self.pressed = Some((*pos, false));
+                true
+            }
+            Event::MouseDragged { pos } => {
+                let Some((start, dragging)) = &mut self.pressed else {
+                    return false;
+                };
+                if !*dragging
+                    && ((pos.0 - start.0).powi(2) + (pos.1 - start.1).powi(2)).sqrt() >= DRAG_START
+                {
+                    *dragging = true;
+                }
+                if *dragging {
+                    f(PanelDrag::Move(*pos));
+                }
+                true
+            }
+            Event::MouseUp { pos, .. } => {
+                if let Some((_, true)) = self.pressed.take() {
+                    f(PanelDrag::Drop(*pos));
+                }
+                true
+            }
+            _ => false,
         }
     }
 

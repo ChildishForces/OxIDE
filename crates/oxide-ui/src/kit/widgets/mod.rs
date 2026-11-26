@@ -28,7 +28,9 @@ mod text_field;
 mod toggle;
 
 mod tooltip;
-pub use basic::{Button, Callback, Hairline, Label, Panel, Spinner, ui_style};
+pub use basic::{
+    Button, Callback, Hairline, Label, Panel, PanelDrag, PanelDragCallback, Spinner, ui_style,
+};
 pub use context_menu::{ContextMenu, MenuEntry, MenuRow};
 pub use dialog::Dialog;
 pub use doc_popup::{CodeStyler, DiagramRenderer, DocPopup, DocRow, DocRowKind, render_rows};

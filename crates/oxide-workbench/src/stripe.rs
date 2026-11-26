@@ -42,6 +42,10 @@ pub enum StripeDrag {
     Move(Action, (f32, f32)),
     /// Let go there.
     Drop(Action, (f32, f32)),
+    /// Its window's header dragged (D-395): to a point, and whether it
+    /// was let go there. It can land on a stripe, as a button does, or
+    /// over the window, where the nearest place takes it.
+    Header(Action, (f32, f32), bool),
 }
 
 pub type Drags = std::rc::Rc<std::cell::RefCell<Vec<StripeDrag>>>;

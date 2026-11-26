@@ -1563,6 +1563,9 @@ impl Workbench {
                 areas[a].deck,
                 Panel::new(column(true)).labeled(tw.title.clone()),
             );
+            // Dragged by its header to another place (D-395).
+            let drags = stripe_drags.clone();
+            let header_action = action.clone();
             let header = tree.add_child(
                 content,
                 Panel::new(Style {
@@ -1580,6 +1583,17 @@ impl Workbench {
                         bottom: LengthPercentage::length(0.0),
                     },
                     ..Default::default()
+                })
+                .on_drag(move |d| {
+                    let (pos, drop) = match d {
+                        oxide_ui::kit::widgets::PanelDrag::Move(p) => (p, false),
+                        oxide_ui::kit::widgets::PanelDrag::Drop(p) => (p, true),
+                    };
+                    drags.borrow_mut().push(stripe::StripeDrag::Header(
+                        header_action.clone(),
+                        pos,
+                        drop,
+                    ));
                 }),
             );
             tree.add_child(
@@ -2842,6 +2856,54 @@ impl Workbench {
         Some((anchor, index, line))
     }
 
+    /// Where a header dragged over the window at `pos` would go (D-395):
+    /// the nearest place, at the end of its group. A side's quarter takes
+    /// it (its top or bottom half: the first area or the second), the
+    /// bottom quarter takes it (its left or right half); the middle, the
+    /// editors', doesn't.
+    fn region_slot(
+        &self,
+        tree: &WidgetTree,
+        dragged: WidgetId,
+        pos: (f32, f32),
+    ) -> Option<(Anchor, usize, oxide_render::Rect)> {
+        let [left, right] = self.stripes;
+        let main = tree.frame(tree.parent(left)?);
+        let lf = tree.frame(left);
+        let rf = tree.frame(right);
+        let x0 = lf.x + lf.w;
+        let x1 = if rf.w > 0.0 { rf.x } else { main.x + main.w };
+        let (w, h) = (x1 - x0, main.h);
+        if w <= 0.0 || h <= 0.0 || !(x0..x1).contains(&pos.0) {
+            return None;
+        }
+        let fx = (pos.0 - x0) / w;
+        let fy = (pos.1 - main.y) / h;
+        if !(0.0..=1.0).contains(&fy) {
+            return None;
+        }
+        let to = if fy > 0.75 {
+            if fx < 0.5 {
+                Anchor::Bottom
+            } else {
+                Anchor::BottomRight
+            }
+        } else if fx < 0.25 {
+            Anchor::at(0, usize::from(fy >= 0.5))
+        } else if fx > 0.75 {
+            Anchor::at(1, usize::from(fy >= 0.5))
+        } else {
+            return None;
+        };
+        // At the end of its group; in its own place, where it is.
+        let group = self.group_buttons(tree, to);
+        let index = group
+            .iter()
+            .position(|b| *b == dragged)
+            .unwrap_or_else(|| group.iter().filter(|b| **b != dragged).count());
+        Some((to, index, oxide_render::Rect::default()))
+    }
+
     /// Where a window docked at `to` would be (D-383): its area's frame if
     /// it shows, else that part of the window at about its usual size.
     fn dock_area(&self, tree: &mut WidgetTree, to: Anchor) -> Option<oxide_render::Rect> {
@@ -2883,9 +2945,10 @@ impl Workbench {
     fn run_stripe_drags(&mut self, tree: &mut WidgetTree) {
         let drags: Vec<stripe::StripeDrag> = self.stripe_drags.borrow_mut().drain(..).collect();
         for d in drags {
-            let (action, pos, drop) = match d {
-                stripe::StripeDrag::Move(a, p) => (a, p, false),
-                stripe::StripeDrag::Drop(a, p) => (a, p, true),
+            let (action, pos, drop, header) = match d {
+                stripe::StripeDrag::Move(a, p) => (a, p, false, false),
+                stripe::StripeDrag::Drop(a, p) => (a, p, true, false),
+                stripe::StripeDrag::Header(a, p, drop) => (a, p, drop, true),
             };
             let Some((a, w)) = self.find_tool_window(&action) else {
                 continue;
@@ -2905,7 +2968,11 @@ impl Workbench {
                 tree.set_hidden(button, true);
                 self.drag_gap = Some((gap, button));
             }
-            let slot = self.drop_slot(tree, button, pos);
+            let slot = self.drop_slot(tree, button, pos).or_else(|| {
+                header
+                    .then(|| self.region_slot(tree, button, pos))
+                    .flatten()
+            });
             if drop {
                 if let Some(p) = self.dock_preview.take() {
                     tree.close_overlay(p);
@@ -12704,6 +12771,64 @@ mod tests {
         );
         assert_eq!(ws.sizes[4], Some(0.5));
         assert_eq!(ws.shown[5].as_deref(), Some("terminal"));
+    }
+
+    /// Dragging a tool window by its header (D-395): over the right
+    /// quarter's lower half it goes to Right Bottom; over the editors it
+    /// stays; a press that doesn't move is no drag.
+    #[test]
+    fn tool_windows_drag_by_their_headers() {
+        use winit::event::MouseButton;
+        let (mut tree, mut wb, _dir) = bench();
+        let mut text = oxide_render::TextSystem::new();
+        let project = Action::new("toolwindow.project");
+        wb.show_tool_window(&mut tree, &project, false);
+        while tree.update(1.0 / 120.0) {
+            tree.layout((1200.0, 800.0), 1.0, &mut text);
+        }
+        tree.layout((1200.0, 800.0), 1.0, &mut text);
+        let (a, w) = wb.find_tool_window(&project).unwrap();
+        // Its header: the top of the window (over a tree's top, D-223).
+        let c = tree.frame(wb.areas[a].windows[w].1);
+        let p = (c.x + 120.0, c.y + PANEL_HEADER / 2.0);
+        // A press and release in place: nothing.
+        tree.mouse_down(p, MouseButton::Left, 1);
+        tree.mouse_up(p, MouseButton::Left);
+        assert!(wb.stripe_drags.borrow().is_empty());
+        // Over the editors: a preview, no place, nothing moves.
+        let main = tree.frame(tree.parent(wb.stripes[0]).unwrap());
+        let middle = (main.x + main.w / 2.0, main.y + main.h / 3.0);
+        tree.mouse_down(p, MouseButton::Left, 1);
+        tree.mouse_moved((p.0 + 20.0, p.1));
+        tree.mouse_moved(middle);
+        wb.run_stripe_drags(&mut tree);
+        assert!(wb.dock_preview.is_some(), "the window follows");
+        tree.mouse_up(middle, MouseButton::Left);
+        wb.run_stripe_drags(&mut tree);
+        assert_eq!(wb.find_tool_window(&project).map(|(a, _)| a), Some(a));
+        // Over the right quarter, low down: Right Bottom, shown there.
+        tree.layout((1200.0, 800.0), 1.0, &mut text);
+        let to = (main.x + main.w * 0.85, main.y + main.h * 0.6);
+        tree.mouse_down(p, MouseButton::Left, 1);
+        tree.mouse_moved((p.0 + 20.0, p.1));
+        tree.mouse_moved(to);
+        tree.mouse_up(to, MouseButton::Left);
+        wb.run_stripe_drags(&mut tree);
+        assert_eq!(
+            wb.find_tool_window(&project).map(|(a, _)| a),
+            Some(Anchor::RightSplit.index())
+        );
+        assert!(
+            wb.area_visible(&mut tree, Anchor::RightSplit.index()),
+            "still shown"
+        );
+        assert_eq!(
+            wb.capture_state(&mut tree)
+                .anchors
+                .get("project")
+                .map(String::as_str),
+            Some("right_split")
+        );
     }
 
     fn perform(wb: &mut Workbench, tree: &mut WidgetTree, a: &Action) {
