@@ -181,7 +181,16 @@ pub enum Anchor {
     /// of left stripe buttons, D-220): either fills the column alone, or
     /// both share it.
     LeftSplit,
+    /// In the right column under the `Right` one (IntelliJ's Right
+    /// Bottom, D-394), as `LeftSplit` is on the left.
+    RightSplit,
+    /// Beside the `Bottom` one, at the right (IntelliJ's Bottom Right,
+    /// D-394): its buttons at the right stripe's foot.
+    BottomRight,
 }
+
+/// How many areas: one per anchor.
+const AREAS: usize = 6;
 
 impl Anchor {
     fn index(self) -> usize {
@@ -190,8 +199,65 @@ impl Anchor {
             Anchor::Bottom => 1,
             Anchor::Right => 2,
             Anchor::LeftSplit => 3,
+            Anchor::RightSplit => 4,
+            Anchor::BottomRight => 5,
         }
     }
+
+    fn of_index(a: usize) -> Anchor {
+        [
+            Anchor::Left,
+            Anchor::Bottom,
+            Anchor::Right,
+            Anchor::LeftSplit,
+            Anchor::RightSplit,
+            Anchor::BottomRight,
+        ][a]
+    }
+
+    /// Its stripe: 0 left, 1 right (D-394).
+    fn side(self) -> usize {
+        match self {
+            Anchor::Left | Anchor::LeftSplit | Anchor::Bottom => 0,
+            Anchor::Right | Anchor::RightSplit | Anchor::BottomRight => 1,
+        }
+    }
+
+    /// Its group on its stripe: 0 the first, 1 the second (after the
+    /// divider), 2 the foot (the bottom windows').
+    fn group(self) -> usize {
+        match self {
+            Anchor::Left | Anchor::Right => 0,
+            Anchor::LeftSplit | Anchor::RightSplit => 1,
+            Anchor::Bottom | Anchor::BottomRight => 2,
+        }
+    }
+
+    fn at(side: usize, group: usize) -> Anchor {
+        match (side, group) {
+            (0, 0) => Anchor::Left,
+            (0, 1) => Anchor::LeftSplit,
+            (0, _) => Anchor::Bottom,
+            (_, 0) => Anchor::Right,
+            (_, 1) => Anchor::RightSplit,
+            _ => Anchor::BottomRight,
+        }
+    }
+}
+
+/// Areas that share a place (D-220, D-394): the first fills it alone,
+/// the second alone, or both share it, split. The left column, the right
+/// column and the bottom row; the first area's split shows the place, the
+/// second's divides it.
+const PAIRS: [(usize, usize); 3] = [(0, 3), (2, 4), (1, 5)];
+
+/// The pair `a` is in, and whether it's the pair's second.
+fn pair_of(a: usize) -> (usize, bool) {
+    let p = PAIRS
+        .iter()
+        .position(|(x, y)| *x == a || *y == a)
+        .unwrap_or(0);
+    (p, PAIRS[p].1 == a)
 }
 
 /// A tool window's own header control (D-241): its icon, its name (the
@@ -240,6 +306,8 @@ impl Anchor {
             Anchor::Bottom => "bottom",
             Anchor::Right => "right",
             Anchor::LeftSplit => "left_split",
+            Anchor::RightSplit => "right_split",
+            Anchor::BottomRight => "bottom_right",
         }
     }
 
@@ -249,6 +317,8 @@ impl Anchor {
             "bottom" => Anchor::Bottom,
             "right" => Anchor::Right,
             "left_split" => Anchor::LeftSplit,
+            "right_split" => Anchor::RightSplit,
+            "bottom_right" => Anchor::BottomRight,
             _ => return None,
         })
     }
@@ -258,16 +328,20 @@ impl Anchor {
         match self {
             Anchor::Left => "Left Top",
             Anchor::LeftSplit => "Left Bottom",
-            Anchor::Bottom => "Bottom",
-            Anchor::Right => "Right",
+            Anchor::Bottom => "Bottom Left",
+            Anchor::BottomRight => "Bottom Right",
+            Anchor::Right => "Right Top",
+            Anchor::RightSplit => "Right Bottom",
         }
     }
 
-    const ALL: [Anchor; 4] = [
+    const ALL: [Anchor; 6] = [
         Anchor::Left,
         Anchor::LeftSplit,
         Anchor::Bottom,
+        Anchor::BottomRight,
         Anchor::Right,
+        Anchor::RightSplit,
     ];
 }
 
@@ -714,7 +788,7 @@ pub struct Workbench {
     /// The view each file is registered under with the language servers
     /// and the syntax layer; other views of it are aliases.
     primaries: std::collections::HashMap<PathBuf, WidgetId>,
-    areas: [Area; 4],
+    areas: [Area; AREAS],
     status_left: WidgetId,
     /// The navigation bar in the status bar (D-143), and clicks on it.
     crumbs: WidgetId,
@@ -837,8 +911,10 @@ pub struct Workbench {
     /// The left split's share of the column (D-222; half at first,
     /// D-221), and the height it last set with the height it had to
     /// share: a drag sets a new share, a column resize keeps it.
-    left_split_fraction: f32,
-    left_split_set: Option<(f32, f32)>,
+    /// Each pair's second area's share of their place (D-222, D-394),
+    /// and the size last set and the room it was set in.
+    pair_fraction: [f32; 3],
+    pair_set: [Option<(f32, f32)>; 3],
     /// Tool windows' header controls (D-241): the window's toggle, the
     /// controls' box and what each does; their clicks (control box, button).
     tool_controls: Vec<(Action, WidgetId, Vec<ControlKind>)>,
@@ -848,8 +924,9 @@ pub struct Workbench {
     tool_menu: Option<OpenToolMenu>,
     /// The left stripe's divider before its second group, and the spacer
     /// before the bottom ones' buttons (where moved buttons go, D-241).
-    stripe_separator: WidgetId,
-    stripe_spacer: WidgetId,
+    /// Each stripe's divider (before its second group) and space (before
+    /// its foot, the bottom windows'; D-394).
+    stripe_marks: [(WidgetId, WidgetId); 2],
     /// Tool windows moved from where they start, by id (remembered).
     moved: std::collections::BTreeMap<String, Anchor>,
     /// The project tree's and the editor's context menus (D-244), the name
@@ -1254,15 +1331,8 @@ impl Workbench {
             main,
             Panel::new(stripe_style(false, 0.0)).background(theme::SHELL),
         );
-        // The bottom tool windows' buttons sit at the bottom of the left
-        // stripe, as in IntelliJ's new UI.
-        let spacer = Panel::new(Style {
-            flex_grow: 1.0,
-            ..Default::default()
-        });
-
         // left | (center: editor / bottom) | right
-        let decks: Vec<WidgetId> = (0..4)
+        let decks: Vec<WidgetId> = (0..AREAS)
             .map(|_| {
                 tree.add(
                     Panel::new(column(true))
@@ -1279,11 +1349,24 @@ impl Workbench {
         // (left | editors | right) over bottom, between the stripes: the
         // bottom tool windows span every column and push them all up, as
         // in IntelliJ's new UI (D-128).
+        // The right column: the right tool windows over the right split
+        // ones (D-394), as the left column.
+        let right_column = tree.add(Panel::new(column(true)));
+        let right_split = split(
+            tree,
+            right_column,
+            decks[2],
+            decks[4],
+            SplitOptions {
+                gap: Some(theme::metrics().island_gap),
+                ..SplitOptions::new(Axis::Vertical, Side::Trailing, LEFT_SPLIT_SIZE)
+            },
+        );
         let inner = split(
             tree,
             main,
             groups_box,
-            decks[2],
+            right_column,
             SplitOptions {
                 gap: Some(theme::metrics().island_gap),
                 ..SplitOptions::new(Axis::Horizontal, Side::Trailing, 300.0)
@@ -1315,11 +1398,24 @@ impl Workbench {
             },
         );
         tree.detach(outer);
+        // The bottom row: the bottom tool windows beside the bottom right
+        // ones (D-394), either alone filling it.
+        let bottom_row = tree.add(Panel::new(column(true)));
+        let bottom_split = split(
+            tree,
+            bottom_row,
+            decks[1],
+            decks[5],
+            SplitOptions {
+                gap: Some(theme::metrics().island_gap),
+                ..SplitOptions::new(Axis::Horizontal, Side::Trailing, 400.0)
+            },
+        );
         let bottom = split(
             tree,
             main,
             outer,
-            decks[1],
+            bottom_row,
             SplitOptions {
                 min: 60.0,
                 gap: Some(theme::metrics().island_gap),
@@ -1330,7 +1426,7 @@ impl Workbench {
             main,
             Panel::new(stripe_style(true, 0.0)).background(theme::SHELL),
         );
-        let splits = [outer, bottom, inner, left_split];
+        let splits = [outer, bottom, inner, left_split, right_split, bottom_split];
 
         // Status bar.
         let status = tree.add_child(
@@ -1372,7 +1468,7 @@ impl Workbench {
         let status_clicks: Rc<RefCell<Vec<status::Button>>> = Rc::default();
         let status_right = tree.add_child(status, status::Segments::new(status_clicks.clone()));
 
-        let mut areas: [Area; 4] = [0, 1, 2, 3].map(|i| Area {
+        let mut areas: [Area; AREAS] = [0, 1, 2, 3, 4, 5].map(|i| Area {
             split: splits[i],
             deck: decks[i],
             windows: Vec::new(),
@@ -1445,8 +1541,8 @@ impl Workbench {
         let mut registered = Vec::new();
         let stripe_clicked: Rc<std::cell::Cell<bool>> = Rc::default();
         let stripe_drags: stripe::Drags = Rc::default();
-        let mut bottom_buttons = Vec::new();
-        let mut split_buttons = Vec::new();
+        // Each stripe's groups (D-394): first, second, foot.
+        let mut groups: [[Vec<WidgetId>; 3]; 2] = Default::default();
         let mut panel_edges = Vec::new();
         let mut tool_controls = Vec::new();
         let control_clicks: Rc<RefCell<Vec<(usize, usize)>>> = Rc::default();
@@ -1454,28 +1550,14 @@ impl Workbench {
         for tw in tool_windows {
             let action = tw.action();
             let a = tw.anchor.index();
-            let stripe_parent = if tw.anchor == Anchor::Right {
-                right_stripe
-            } else {
-                left_stripe
-            };
             let button = StripeButton::new(&tw.stripe_label, &tw.title, action.clone())
-                .right(tw.anchor == Anchor::Right)
+                .right(tw.anchor.side() == 1)
                 .icon(tw.icon.clone())
                 .keys(tw.keys.as_deref())
                 .on_click(stripe_clicked.clone())
                 .on_drag(stripe_drags.clone());
-            let button = if tw.anchor == Anchor::Bottom {
-                let b = tree.add(button);
-                bottom_buttons.push(b);
-                b
-            } else if tw.anchor == Anchor::LeftSplit {
-                let b = tree.add(button);
-                split_buttons.push(b);
-                b
-            } else {
-                tree.add_child(stripe_parent, button)
-            };
+            let button = tree.add(button);
+            groups[tw.anchor.side()][tw.anchor.group()].push(button);
             // Header (title) over the content, as IntelliJ's tool windows.
             let content = tree.add_child(
                 areas[a].deck,
@@ -1606,42 +1688,60 @@ impl Workbench {
                 to_open.push(action);
             }
         }
-        // The left split ones after a divider, as IntelliJ's second group
-        // (always there, hidden without any: a window can be moved there,
-        // D-241).
-        let stripe_separator = {
-            let sep = tree.add_child(
-                left_stripe,
-                Panel::new(Style {
-                    flex_shrink: 0.0,
-                    size: oxide_ui::kit::taffy::Size {
-                        width: Dimension::auto(),
-                        height: Dimension::length(1.0),
-                    },
-                    margin: oxide_ui::kit::taffy::Rect {
-                        left: LengthPercentageAuto::length(9.0),
-                        right: LengthPercentageAuto::length(9.0),
-                        top: LengthPercentageAuto::length(4.0),
-                        bottom: LengthPercentageAuto::length(4.0),
-                    },
-                    ..Default::default()
-                })
-                .background(theme::BORDER)
-                .labeled("Separator"),
-            );
-            tree.set_hidden(sep, split_buttons.is_empty());
-            for b in split_buttons {
-                tree.append(left_stripe, b);
+        // Each stripe: its first group, a divider, the second group (as
+        // IntelliJ's; the divider hidden without any: a window can be
+        // moved there, D-241), a space, then the bottom windows' (D-394).
+        let stripe_marks: [(WidgetId, WidgetId); 2] = {
+            let mut marks = Vec::new();
+            for (side, stripe) in [left_stripe, right_stripe].into_iter().enumerate() {
+                let [first, second, foot] = std::mem::take(&mut groups[side]);
+                for b in first {
+                    tree.append(stripe, b);
+                }
+                let sep = tree.add_child(
+                    stripe,
+                    Panel::new(Style {
+                        flex_shrink: 0.0,
+                        size: oxide_ui::kit::taffy::Size {
+                            width: Dimension::auto(),
+                            height: Dimension::length(1.0),
+                        },
+                        margin: oxide_ui::kit::taffy::Rect {
+                            left: LengthPercentageAuto::length(9.0),
+                            right: LengthPercentageAuto::length(9.0),
+                            top: LengthPercentageAuto::length(4.0),
+                            bottom: LengthPercentageAuto::length(4.0),
+                        },
+                        ..Default::default()
+                    })
+                    .background(theme::BORDER)
+                    .labeled("Separator"),
+                );
+                tree.set_hidden(sep, second.is_empty());
+                for b in second {
+                    tree.append(stripe, b);
+                }
+                let spacer = tree.add_child(
+                    stripe,
+                    Panel::new(Style {
+                        flex_grow: 1.0,
+                        ..Default::default()
+                    }),
+                );
+                for b in foot {
+                    tree.append(stripe, b);
+                }
+                marks.push((sep, spacer));
             }
-            sep
+            [marks[0], marks[1]]
         };
-        let stripe_spacer = tree.add_child(left_stripe, spacer);
         // IntelliJ hides a stripe with no tool windows.
-        if tree.children(right_stripe).is_empty() {
+        let right_empty = tree
+            .children(right_stripe)
+            .iter()
+            .all(|c| *c == stripe_marks[1].0 || *c == stripe_marks[1].1);
+        if right_empty {
             tree.set_hidden(right_stripe, true);
-        }
-        for b in bottom_buttons {
-            tree.append(left_stripe, b);
         }
         // Areas start collapsed; tool windows marked `open` show.
         for area in &areas {
@@ -1724,15 +1824,14 @@ impl Workbench {
             history_seen: std::collections::HashMap::new(),
             history_choices: status::Choices::default(),
             tab_menu: None,
-            left_split_fraction: 0.5,
-            left_split_set: None,
+            pair_fraction: [0.5; 3],
+            pair_set: [None; 3],
             panel_edges,
             panel_edges_blur: false,
             tool_controls,
             control_clicks,
             tool_menu: None,
-            stripe_separator,
-            stripe_spacer,
+            stripe_marks,
             moved: std::collections::BTreeMap::new(),
             ctx_menu: None,
             file_prompt: status::GoToLine::default(),
@@ -2594,27 +2693,19 @@ impl Workbench {
         tree.set_needs_layout();
     }
 
-    /// The buttons of `to`'s group, top to bottom (D-383): the left
-    /// stripe's first group, its second, its foot, or the right stripe.
+    /// The buttons of `to`'s group, top to bottom (D-383, D-394): a
+    /// stripe's first group, its second, or its foot.
     fn group_buttons(&self, tree: &WidgetTree, to: Anchor) -> Vec<WidgetId> {
-        let [left, right] = self.stripes;
         let gap = self.drag_gap.map(|(g, _)| g);
         let keep = |v: &[WidgetId]| v.iter().copied().filter(|c| Some(*c) != gap).collect();
-        if to == Anchor::Right {
-            return keep(tree.children(right));
-        }
-        let kids = tree.children(left);
-        let sep = kids
-            .iter()
-            .position(|c| *c == self.stripe_separator)
-            .unwrap_or(0);
-        let spacer = kids
-            .iter()
-            .position(|c| *c == self.stripe_spacer)
-            .unwrap_or(sep);
-        match to {
-            Anchor::Left => keep(&kids[..sep]),
-            Anchor::LeftSplit => keep(&kids[sep + 1..spacer]),
+        let side = to.side();
+        let (sep, spacer) = self.stripe_marks[side];
+        let kids = tree.children(self.stripes[side]);
+        let sep = kids.iter().position(|c| *c == sep).unwrap_or(0);
+        let spacer = kids.iter().position(|c| *c == spacer).unwrap_or(sep);
+        match to.group() {
+            0 => keep(&kids[..sep]),
+            1 => keep(&kids[sep + 1..spacer]),
             _ => keep(&kids[spacer + 1..]),
         }
     }
@@ -2636,7 +2727,7 @@ impl Workbench {
             .into_iter()
             .filter(|b| *b != button)
             .collect();
-        let parent = self.stripes[usize::from(to == Anchor::Right)];
+        let parent = self.stripes[to.side()];
         let anchor_child = match others.get(index) {
             Some(next) => Some((*next, 0)),
             None => others.last().map(|l| (*l, 1)),
@@ -2647,15 +2738,14 @@ impl Workbench {
             .map(|p| (p, tree.children(p).iter().position(|c| *c == gap)));
         tree.detach(gap);
         let kids = tree.children(parent).to_vec();
+        let (sep, _) = self.stripe_marks[to.side()];
+        let after = |m: WidgetId| kids.iter().position(|k| *k == m).map_or(0, |p| p + 1);
         let at = match anchor_child {
             Some((c, after)) => kids.iter().position(|k| *k == c).map_or(0, |p| p + after),
-            None => match to {
-                Anchor::Left | Anchor::Right => 0,
-                Anchor::LeftSplit => kids
-                    .iter()
-                    .position(|k| *k == self.stripe_separator)
-                    .map_or(0, |p| p + 1),
-                Anchor::Bottom => kids.len(),
+            None => match to.group() {
+                0 => 0,
+                1 => after(sep),
+                _ => kids.len(),
             },
         };
         tree.insert_at(parent, at, gap);
@@ -2665,10 +2755,11 @@ impl Workbench {
         }
     }
 
-    /// Where a stripe button dragged to `pos` would go (D-383): its group,
-    /// its place in it (not counting `dragged`), and the line marking it.
-    /// Near the left stripe: its first group, its second, or its foot (the
-    /// bottom windows) by height; near the right edge: the right stripe.
+    /// Where a stripe button dragged to `pos` would go (D-383, D-394):
+    /// its group, its place in it (not counting `dragged`), and the line
+    /// marking it. Near a stripe, by height: before its divider is its
+    /// first group, from there to the middle of its free space its
+    /// second, below that its foot (the bottom windows').
     fn drop_slot(
         &self,
         tree: &WidgetTree,
@@ -2680,36 +2771,14 @@ impl Workbench {
         let main = tree.frame(tree.parent(left)?);
         let (bw, bh) = theme::metrics().stripe_button;
         let near = bw * 1.5;
-        let anchor = if pos.0 <= lf.x + lf.w + near {
-            // By height: before the divider, between it and the middle of
-            // the space, or after.
-            let sep = tree.frame(self.stripe_separator);
-            let spacer = tree.frame(self.stripe_spacer);
-            let first = self.group_buttons(tree, Anchor::Left);
-            let first_end = first
-                .iter()
-                .filter(|b| **b != dragged)
-                .map(|b| tree.frame(*b))
-                .map(|f| f.y + f.h)
-                .fold(lf.y, f32::max);
-            let split_top = if sep.h > 0.0 {
-                sep.y
-            } else {
-                first_end + bh * 0.5
-            };
-            if pos.1 < split_top {
-                Anchor::Left
-            } else if pos.1 < spacer.y + spacer.h / 2.0 {
-                Anchor::LeftSplit
-            } else {
-                Anchor::Bottom
-            }
+        let side = if pos.0 <= lf.x + lf.w + near {
+            0
         } else if pos.0 >= main.x + main.w - near {
-            Anchor::Right
+            1
         } else {
             return None;
         };
-        let stripe = if anchor == Anchor::Right {
+        let stripe = if side == 1 {
             let rf = tree.frame(right);
             // A hidden right stripe: where it would be.
             if rf.w > 0.0 {
@@ -2720,6 +2789,35 @@ impl Workbench {
         } else {
             lf
         };
+        let (sep_id, spacer_id) = self.stripe_marks[side];
+        let sep = tree.frame(sep_id);
+        let spacer = tree.frame(spacer_id);
+        let first_end = self
+            .group_buttons(tree, Anchor::at(side, 0))
+            .iter()
+            .filter(|b| **b != dragged)
+            .map(|b| tree.frame(*b))
+            .map(|f| f.y + f.h)
+            .fold(stripe.y, f32::max);
+        let split_top = if sep.h > 0.0 {
+            sep.y
+        } else {
+            first_end + bh * 0.5
+        };
+        // A hidden stripe has no space laid out: halves of its height.
+        let foot_top = if spacer.h > 0.0 || side == 0 || tree.frame(right).w > 0.0 {
+            spacer.y + spacer.h / 2.0
+        } else {
+            stripe.y + stripe.h / 2.0
+        };
+        let group = if pos.1 < split_top {
+            0
+        } else if pos.1 < foot_top {
+            1
+        } else {
+            2
+        };
+        let anchor = Anchor::at(side, group);
         let buttons: Vec<oxide_render::Rect> = self
             .group_buttons(tree, anchor)
             .into_iter()
@@ -2733,17 +2831,11 @@ impl Workbench {
         ) {
             (Some(next), _) => next.y - 1.0,
             (None, Some(prev)) => prev.y + prev.h + 1.0,
-            (None, None) => match anchor {
-                Anchor::Left | Anchor::Right => stripe.y + 4.0,
-                Anchor::LeftSplit => {
-                    let sep = tree.frame(self.stripe_separator);
-                    if sep.h > 0.0 {
-                        sep.y + sep.h + 4.0
-                    } else {
-                        pos.1
-                    }
-                }
-                Anchor::Bottom => stripe.y + stripe.h - 4.0,
+            (None, None) => match group {
+                0 => stripe.y + 4.0,
+                1 if sep.h > 0.0 => sep.y + sep.h + 4.0,
+                1 => pos.1,
+                _ => stripe.y + stripe.h - 4.0,
             },
         };
         let line = oxide_render::Rect::new(stripe.x + 6.0, y - 1.0, stripe.w - 12.0, 2.0);
@@ -2751,7 +2843,7 @@ impl Workbench {
     }
 
     /// Where a window docked at `to` would be (D-383): its area's frame if
-    /// it shows, else that side of the window at about its usual size.
+    /// it shows, else that part of the window at about its usual size.
     fn dock_area(&self, tree: &mut WidgetTree, to: Anchor) -> Option<oxide_render::Rect> {
         let a = to.index();
         if self.areas[a].shown.is_some() && self.area_visible(tree, a) {
@@ -2769,13 +2861,20 @@ impl Workbench {
         let x1 = if rf.w > 0.0 { rf.x } else { main.x + main.w } - gap;
         let w = 300.0_f32.min((x1 - x0) / 3.0);
         let h = 260.0_f32.min(main.h / 3.0);
+        let half = (x1 - x0) / 2.0;
         Some(match to {
             Anchor::Left => oxide_render::Rect::new(x0, main.y, w, main.h - gap),
             Anchor::LeftSplit => {
                 oxide_render::Rect::new(x0, main.y + main.h / 2.0, w, main.h / 2.0 - gap)
             }
-            Anchor::Bottom => oxide_render::Rect::new(x0, main.y + main.h - h - gap, x1 - x0, h),
             Anchor::Right => oxide_render::Rect::new(x1 - w, main.y, w, main.h - gap),
+            Anchor::RightSplit => {
+                oxide_render::Rect::new(x1 - w, main.y + main.h / 2.0, w, main.h / 2.0 - gap)
+            }
+            Anchor::Bottom => oxide_render::Rect::new(x0, main.y + main.h - h - gap, half, h),
+            Anchor::BottomRight => {
+                oxide_render::Rect::new(x0 + half, main.y + main.h - h - gap, half, h)
+            }
         })
     }
 
@@ -2874,7 +2973,7 @@ impl Workbench {
             .into_iter()
             .filter(|b| *b != button)
             .collect();
-        let parent = self.stripes[usize::from(to == Anchor::Right)];
+        let parent = self.stripes[to.side()];
         let kids = tree.children(parent).to_vec();
         let at = match others.get(index) {
             Some(next) => kids.iter().position(|c| c == next).unwrap_or(0),
@@ -2895,13 +2994,7 @@ impl Workbench {
 
     /// An area's windows in their buttons' order, its shown one kept.
     fn sort_area_by_stripe(&mut self, tree: &WidgetTree, a: usize) {
-        let to = [
-            Anchor::Left,
-            Anchor::Bottom,
-            Anchor::Right,
-            Anchor::LeftSplit,
-        ][a];
-        let order = self.group_buttons(tree, to);
+        let order = self.group_buttons(tree, Anchor::of_index(a));
         let shown = self.areas[a]
             .shown
             .map(|s| self.areas[a].windows[s].0.clone());
@@ -2912,19 +3005,29 @@ impl Workbench {
             shown.and_then(|s| self.areas[a].windows.iter().position(|(act, ..)| *act == s));
     }
 
-    /// After buttons moved: the divider shows with a second group, the
-    /// right stripe with a button, and both repaint.
+    /// After buttons moved: each stripe's divider shows with a second
+    /// group, the right stripe with a button, and both repaint.
     fn place_button_tidy(&mut self, tree: &mut WidgetTree) {
-        let [left, right] = self.stripes;
-        let kids = tree.children(left).to_vec();
-        let pos = |id: WidgetId| kids.iter().position(|c| *c == id).unwrap_or(0);
-        let split_empty = pos(self.stripe_spacer) == pos(self.stripe_separator) + 1;
-        tree.set_hidden(self.stripe_separator, split_empty);
+        self.sync_separators(tree);
         self.sync_right_stripe(tree);
         tree.set_needs_layout();
-        for id in [left, right] {
+        for id in self.stripes {
             let f = tree.frame(id);
             tree.invalidate(f);
+        }
+    }
+
+    /// Each stripe's divider shows only with buttons after it, in its
+    /// second group (D-394).
+    fn sync_separators(&self, tree: &mut WidgetTree) {
+        for (side, stripe) in self.stripes.into_iter().enumerate() {
+            let (sep, spacer) = self.stripe_marks[side];
+            let kids = tree.children(stripe).to_vec();
+            let pos = |id: WidgetId| kids.iter().position(|c| *c == id).unwrap_or(0);
+            let empty = pos(spacer) == pos(sep) + 1;
+            if tree.is_hidden(sep) != empty {
+                tree.set_hidden(sep, empty);
+            }
         }
     }
 
@@ -2957,12 +3060,7 @@ impl Workbench {
             .enumerate()
             .map(|(i, id)| (format!("toolwindow.{id}"), i))
             .collect();
-        for to in [
-            Anchor::Left,
-            Anchor::LeftSplit,
-            Anchor::Bottom,
-            Anchor::Right,
-        ] {
+        for to in Anchor::ALL {
             let a = to.index();
             let mut wins = self.areas[a].windows.clone();
             wins.sort_by_key(|(act, ..)| rank.get(act.as_str()).copied().unwrap_or(usize::MAX));
@@ -2972,42 +3070,30 @@ impl Workbench {
         }
     }
 
-    /// A stripe button to `to`'s place (D-241): the left stripe's first or
-    /// second group or its foot, or the right stripe. The divider shows
-    /// with a second group; a stripe with no buttons hides.
+    /// A stripe button to `to`'s place (D-241, D-394): a stripe's first or
+    /// second group (at its end) or its foot. The divider shows with a
+    /// second group; a stripe with no buttons hides.
     fn place_button(&mut self, tree: &mut WidgetTree, button: WidgetId, to: Anchor) {
-        let [left, right] = self.stripes;
+        let side = to.side();
+        let stripe = self.stripes[side];
         tree.detach(button);
         if let Some(b) = tree.get_mut_quiet::<StripeButton>(button) {
-            b.set_right(to == Anchor::Right);
+            b.set_right(side == 1);
         }
-        match to {
-            Anchor::Right => tree.append(right, button),
-            Anchor::Bottom => tree.append(left, button),
-            Anchor::Left | Anchor::LeftSplit => {
-                let before = if to == Anchor::Left {
-                    self.stripe_separator
-                } else {
-                    self.stripe_spacer
-                };
+        let (sep, spacer) = self.stripe_marks[side];
+        match to.group() {
+            2 => tree.append(stripe, button),
+            g => {
+                let before = if g == 0 { sep } else { spacer };
                 let at = tree
-                    .children(left)
+                    .children(stripe)
                     .iter()
                     .position(|c| *c == before)
                     .unwrap_or(0);
-                tree.insert_at(left, at, button);
+                tree.insert_at(stripe, at, button);
             }
         }
-        let kids = tree.children(left).to_vec();
-        let pos = |id: WidgetId| kids.iter().position(|c| *c == id).unwrap_or(0);
-        let split_empty = pos(self.stripe_spacer) == pos(self.stripe_separator) + 1;
-        tree.set_hidden(self.stripe_separator, split_empty);
-        self.sync_right_stripe(tree);
-        tree.set_needs_layout();
-        for id in [left, right] {
-            let f = tree.frame(id);
-            tree.invalidate(f);
-        }
+        self.place_button_tidy(tree);
     }
 
     /// Context menus (D-244): the project tree's right-clicks (through
@@ -4643,11 +4729,13 @@ impl Workbench {
         }
     }
 
-    /// The right stripe shows while one of its buttons does (an
-    /// unavailable window's is hidden; D-241, ADR 0014).
     fn sync_right_stripe(&self, tree: &mut WidgetTree) {
         let right = self.stripes[1];
-        let empty = tree.children(right).iter().all(|&b| tree.is_hidden(b));
+        let (sep, spacer) = self.stripe_marks[1];
+        let empty = tree
+            .children(right)
+            .iter()
+            .all(|&b| b == sep || b == spacer || tree.is_hidden(b));
         if tree.is_hidden(right) != empty {
             tree.set_hidden(right, empty);
             tree.set_needs_layout();
@@ -7707,9 +7795,9 @@ impl Workbench {
                 .and_then(|w| area.windows[w].0.as_str().strip_prefix("toolwindow."))
                 .map(str::to_string);
             ws.sizes[a] = oxide_ui::kit::widgets::pane_size(tree, area.split);
-            // The left split's is its share of the column (D-222).
-            if a == 3 {
-                ws.sizes[a] = Some(self.left_split_fraction);
+            // A pair's second is its share of their place (D-222, D-394).
+            if let (p, true) = pair_of(a) {
+                ws.sizes[a] = Some(self.pair_fraction[p]);
             }
         }
         ws.settings = self.settings.project_values();
@@ -7875,13 +7963,13 @@ impl Workbench {
         // Their buttons in the order they were dragged to (D-383).
         let order = ws.stripes.clone();
         self.apply_stripe_order(tree, &order);
-        for a in 0..4 {
-            // The left split's is a share of the column (D-222); a
+        for a in 0..AREAS {
+            // A pair's second is a share of their place (D-222, D-394); a
             // height from before (D-220, D-221) goes back to half.
-            if a == 3 {
+            if let (p, true) = pair_of(a) {
                 if let Some(f) = ws.sizes[a].filter(|f| *f > 0.0 && *f < 1.0) {
-                    self.left_split_fraction = f;
-                    self.left_split_set = None;
+                    self.pair_fraction[p] = f;
+                    self.pair_set[p] = None;
                 }
             } else if let Some(size) = ws.sizes[a] {
                 oxide_ui::kit::widgets::set_pane_size(tree, self.areas[a].split, size);
@@ -8623,97 +8711,105 @@ impl Workbench {
         self.focus_editor(tree);
     }
 
-    /// Keep the left split at its share of the column (D-221, D-222):
-    /// half at first; a drag of its divider sets a new share, and when
-    /// the column's height changes both panels keep theirs.
-    fn sync_left_split(&mut self, tree: &mut WidgetTree) {
-        let split = self.areas[3].split;
-        let Some(now) = oxide_ui::kit::widgets::pane_size(tree, split) else {
-            return;
-        };
-        if let Some((set, avail)) = self.left_split_set
-            && now != set
-            && avail > 0.0
-        {
-            // Dragged: its share of the height it had then.
-            self.left_split_fraction = (now / avail).clamp(0.05, 0.95);
-        }
-        let avail = tree.frame(split).h - theme::metrics().island_gap;
-        if avail <= 0.0 {
-            return;
-        }
-        let target = (self.left_split_fraction * avail).round();
-        if target != now {
-            oxide_ui::kit::widgets::set_pane_size(tree, split, target);
-        }
-        self.left_split_set = Some((target, avail));
-    }
-
-    /// Whether an area shows (or is sliding in). The left column's two
-    /// (D-220) show when the column does and their pane in it does.
-    fn area_visible(&self, tree: &mut WidgetTree, a: usize) -> bool {
-        let column = self.areas[0].split;
-        let left = self.areas[3].split;
-        match a {
-            0 => {
-                is_pane_visible(tree, column) && oxide_ui::kit::widgets::is_flex_visible(tree, left)
+    /// Keep each pair's second area at its share of their place (D-221,
+    /// D-222, D-394): half at first; a drag of its divider sets a new
+    /// share, and when the place's size changes both keep theirs. The
+    /// columns divide their height, the bottom row its width.
+    fn sync_pairs(&mut self, tree: &mut WidgetTree) {
+        for (p, (_, second)) in PAIRS.into_iter().enumerate() {
+            let split = self.areas[second].split;
+            let Some(now) = oxide_ui::kit::widgets::pane_size(tree, split) else {
+                continue;
+            };
+            if let Some((set, avail)) = self.pair_set[p]
+                && now != set
+                && avail > 0.0
+            {
+                // Dragged: its share of the room it had then.
+                self.pair_fraction[p] = (now / avail).clamp(0.05, 0.95);
             }
-            3 => is_pane_visible(tree, column) && is_pane_visible(tree, left),
-            _ => is_pane_visible(tree, self.areas[a].split),
+            let f = tree.frame(split);
+            let room = if second == Anchor::BottomRight.index() {
+                f.w
+            } else {
+                f.h
+            };
+            let avail = room - theme::metrics().island_gap;
+            if avail <= 0.0 {
+                continue;
+            }
+            let target = (self.pair_fraction[p] * avail).round();
+            if target != now {
+                oxide_ui::kit::widgets::set_pane_size(tree, split, target);
+            }
+            self.pair_set[p] = Some((target, avail));
         }
     }
 
-    /// Show or hide an area. The left column (D-220) slides in or out
-    /// when the first of its two opens or the last closes; while it shows,
-    /// the other one slides in under or over it, or out (the one left
-    /// growing to fill the column).
+    /// Whether an area shows (or is sliding in). A pair's two (D-220,
+    /// D-394) show when their place does and their part of it does.
+    fn area_visible(&self, tree: &mut WidgetTree, a: usize) -> bool {
+        let (p, second) = pair_of(a);
+        let (x, y) = PAIRS[p];
+        let place = self.areas[x].split;
+        let divide = self.areas[y].split;
+        is_pane_visible(tree, place)
+            && if second {
+                is_pane_visible(tree, divide)
+            } else {
+                oxide_ui::kit::widgets::is_flex_visible(tree, divide)
+            }
+    }
+
+    /// Show or hide an area. A pair's place (the left or right column,
+    /// the bottom row; D-220, D-394) slides in or out when the first of
+    /// its two opens or the last closes; while it shows, the other one
+    /// slides in beside it, or out (the one left growing to fill it).
     fn set_area_visible(&mut self, tree: &mut WidgetTree, a: usize, visible: bool, animated: bool) {
         use oxide_ui::kit::widgets::{is_flex_visible, set_flex_visible};
-        if a != 0 && a != 3 {
-            set_pane_visible(tree, self.areas[a].split, visible, animated);
+        self.sync_pairs(tree);
+        let (p, second) = pair_of(a);
+        let (x, y) = PAIRS[p];
+        let place = self.areas[x].split;
+        let divide = self.areas[y].split;
+        let mut want = [self.area_visible(tree, x), self.area_visible(tree, y)];
+        want[usize::from(second)] = visible;
+        let [first, other] = want;
+        if !first && !other {
+            set_pane_visible(tree, place, false, animated);
             return;
         }
-        self.sync_left_split(tree);
-        let column = self.areas[0].split;
-        let left = self.areas[3].split;
-        let mut want = [self.area_visible(tree, 0), self.area_visible(tree, 3)];
-        want[usize::from(a == 3)] = visible;
-        let [top, bottom] = want;
-        if !top && !bottom {
-            set_pane_visible(tree, column, false, animated);
-            return;
-        }
-        if !is_pane_visible(tree, column) {
-            // The column slides in already holding what it'll show.
-            if bottom {
-                set_pane_visible(tree, left, true, false);
-                set_flex_visible(tree, left, top, false);
+        if !is_pane_visible(tree, place) {
+            // The place slides in already holding what it'll show.
+            if other {
+                set_pane_visible(tree, divide, true, false);
+                set_flex_visible(tree, divide, first, false);
             } else {
-                set_flex_visible(tree, left, true, false);
-                set_pane_visible(tree, left, false, false);
+                set_flex_visible(tree, divide, true, false);
+                set_pane_visible(tree, divide, false, false);
             }
-            set_pane_visible(tree, column, true, animated);
+            set_pane_visible(tree, place, true, animated);
             return;
         }
-        match (top, bottom) {
+        match (first, other) {
             (true, false) => {
-                if !is_flex_visible(tree, left) {
-                    set_flex_visible(tree, left, true, false);
+                if !is_flex_visible(tree, divide) {
+                    set_flex_visible(tree, divide, true, false);
                 }
-                set_pane_visible(tree, left, false, animated);
+                set_pane_visible(tree, divide, false, animated);
             }
             (false, true) => {
-                if !is_pane_visible(tree, left) {
-                    set_pane_visible(tree, left, true, false);
+                if !is_pane_visible(tree, divide) {
+                    set_pane_visible(tree, divide, true, false);
                 }
-                set_flex_visible(tree, left, false, animated);
+                set_flex_visible(tree, divide, false, animated);
             }
             _ => {
-                if !is_flex_visible(tree, left) {
-                    set_flex_visible(tree, left, true, animated);
+                if !is_flex_visible(tree, divide) {
+                    set_flex_visible(tree, divide, true, animated);
                 }
-                if !is_pane_visible(tree, left) {
-                    set_pane_visible(tree, left, true, animated);
+                if !is_pane_visible(tree, divide) {
+                    set_pane_visible(tree, divide, true, animated);
                 }
             }
         }
@@ -11395,26 +11491,24 @@ impl Workbench {
         } else if *action == PROJECT_NEW {
             return self.show_project_new(tree);
         } else if *action == HIDE_ALL_TOOL_WINDOWS {
-            // The left column slides out as it is, both its areas in it.
-            let both = self.areas[0].shown.is_some() && self.areas[3].shown.is_some();
-            for a in [1, 2, 0, 3] {
-                if self.areas[a].shown.is_none() {
-                    continue;
-                }
-                if a == 3 && both {
-                    if let Some(w) = self.areas[3].shown.take() {
-                        Self::set_button_selected(tree, self.areas[3].windows[w].2, false);
+            // Each place slides out as it is, both of a pair's areas in it
+            // (D-220, D-394).
+            for (x, y) in PAIRS {
+                let both = self.areas[x].shown.is_some() && self.areas[y].shown.is_some();
+                if both {
+                    for a in [x, y] {
+                        if let Some(w) = self.areas[a].shown.take() {
+                            Self::set_button_selected(tree, self.areas[a].windows[w].2, false);
+                        }
                     }
-                    set_pane_visible(tree, self.areas[0].split, false, true);
+                    set_pane_visible(tree, self.areas[x].split, false, true);
                     continue;
                 }
-                if a == 0 && both {
-                    if let Some(w) = self.areas[0].shown.take() {
-                        Self::set_button_selected(tree, self.areas[0].windows[w].2, false);
+                for a in [x, y] {
+                    if self.areas[a].shown.is_some() {
+                        self.hide_area(tree, a);
                     }
-                    continue;
                 }
-                self.hide_area(tree, a);
             }
             self.focus_editor(tree);
         } else if *action == actions::SAVE_ALL {
@@ -12019,7 +12113,7 @@ impl WindowDelegate for Workbench {
         step.done("remember_folds");
         self.run_history(tree);
         step.done("run_history");
-        self.sync_left_split(tree);
+        self.sync_pairs(tree);
         step.done("sync_left_split");
         self.run_tool_controls(tree);
         step.done("run_tool_controls");
@@ -12530,6 +12624,86 @@ mod tests {
             .map(String::as_str)
             .collect();
         assert_eq!(right.first(), Some(&"project"));
+    }
+
+    /// IntelliJ's Right Bottom and Bottom Right (D-394): a button dragged
+    /// to the foot of the right stripe goes to Bottom Right, its window
+    /// filling the bottom row alone; Right Top and Right Bottom share the
+    /// right column; both are remembered.
+    #[test]
+    fn right_bottom_and_bottom_right_places() {
+        use winit::event::MouseButton;
+        let (mut tree, mut wb, _dir) = bench();
+        let mut text = oxide_render::TextSystem::new();
+        let mut settle = |tree: &mut WidgetTree| {
+            while tree.update(1.0 / 120.0) {
+                tree.layout((1200.0, 800.0), 1.0, &mut text);
+            }
+            tree.layout((1200.0, 800.0), 1.0, &mut text);
+        };
+        // (The bench registers Problems twice: Terminal is one window.)
+        let terminal = Action::new("toolwindow.terminal");
+        let button = wb.areas[1]
+            .windows
+            .iter()
+            .find(|w| w.0 == terminal)
+            .unwrap()
+            .2;
+        let f = tree.frame(button);
+        let p = (f.x + f.w / 2.0, f.y + f.h / 2.0);
+        let main = tree.frame(tree.parent(wb.stripes[0]).unwrap());
+        let foot = (main.x + main.w - 4.0, main.y + main.h - 10.0);
+        tree.mouse_down(p, MouseButton::Left, 1);
+        tree.mouse_moved((p.0 + 30.0, p.1));
+        tree.mouse_moved(foot);
+        wb.run_stripe_drags(&mut tree);
+        tree.mouse_up(foot, MouseButton::Left);
+        wb.run_stripe_drags(&mut tree);
+        assert_eq!(
+            wb.find_tool_window(&terminal).map(|(a, _)| a),
+            Some(Anchor::BottomRight.index())
+        );
+        assert_eq!(
+            wb.group_buttons(&tree, Anchor::BottomRight),
+            vec![button],
+            "at the right stripe's foot"
+        );
+        assert!(!tree.is_hidden(wb.stripes[1]), "the right stripe shows");
+        // Shown alone, it fills the bottom row.
+        wb.stripe_clicked.set(true);
+        perform(&mut wb, &mut tree, &terminal);
+        settle(&mut tree);
+        assert!(wb.area_visible(&mut tree, 5) && !wb.area_visible(&mut tree, 1));
+        let row = tree.frame(wb.areas[1].split);
+        let deck = tree.frame(wb.areas[5].deck);
+        assert!(deck.w > row.w * 0.8, "fills the row: {deck:?} in {row:?}");
+        // Project to Right Top, Structure to Right Bottom: they share the
+        // right column, Project above.
+        let project = Action::new("toolwindow.project");
+        let structure = Action::new("toolwindow.structure");
+        wb.move_tool_window(&mut tree, &project, Anchor::Right, false);
+        wb.move_tool_window(&mut tree, &structure, Anchor::RightSplit, false);
+        for a in [&project, &structure] {
+            wb.show_tool_window(&mut tree, a, false);
+        }
+        settle(&mut tree);
+        wb.sync_pairs(&mut tree);
+        settle(&mut tree);
+        let (t, b) = (tree.frame(wb.areas[2].deck), tree.frame(wb.areas[4].deck));
+        assert!(b.y > t.y + t.h, "under it: {t:?} {b:?}");
+        assert!((t.h - b.h).abs() <= 1.0, "half each");
+        assert_eq!(t.x, b.x);
+        let ws = wb.capture_state(&mut tree);
+        assert_eq!(
+            ws.anchors.get("terminal").map(String::as_str),
+            Some("bottom_right")
+        );
+        assert_eq!(
+            ws.anchors.get("structure").map(String::as_str),
+            Some("right_split")
+        );
+        assert_eq!(ws.sizes[4], Some(0.5));
+        assert_eq!(ws.shown[5].as_deref(), Some("terminal"));
     }
 
     fn perform(wb: &mut Workbench, tree: &mut WidgetTree, a: &Action) {
@@ -13362,7 +13536,7 @@ mod tests {
         let avail = tree.frame(wb.areas[3].split).h - theme::metrics().island_gap;
         let quarter = (avail / 4.0).round();
         oxide_ui::kit::widgets::set_pane_size(&mut tree, wb.areas[3].split, quarter);
-        wb.sync_left_split(&mut tree);
+        wb.sync_pairs(&mut tree);
         tree.layout((1200.0, 800.0), 1.0, &mut text_after);
         assert_eq!(tree.frame(bottom).h, quarter);
         let share = wb.capture_state(&mut tree).sizes[3].unwrap();
@@ -13370,7 +13544,7 @@ mod tests {
         // A taller window: still a quarter (D-222), and the top the rest.
         for height in [1000.0, 600.0] {
             tree.layout((1200.0, height), 1.0, &mut text_after);
-            wb.sync_left_split(&mut tree);
+            wb.sync_pairs(&mut tree);
             tree.layout((1200.0, height), 1.0, &mut text_after);
             let avail = tree.frame(wb.areas[3].split).h - theme::metrics().island_gap;
             let b = (avail * share).round();
@@ -13379,7 +13553,7 @@ mod tests {
             assert!((b / avail - 0.25).abs() < 0.002, "still a quarter");
         }
         tree.layout((1200.0, 800.0), 1.0, &mut text_after);
-        wb.sync_left_split(&mut tree);
+        wb.sync_pairs(&mut tree);
         tree.layout((1200.0, 800.0), 1.0, &mut text_after);
         // Project and Structure close: the column goes.
         for a in [&project, &structure] {

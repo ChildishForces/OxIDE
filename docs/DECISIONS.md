@@ -4925,6 +4925,29 @@ Chris asked for the iPhone preview to have the screen's curved corners, as each 
 - **Not verified:** the native-layer path in a live window. Headless snapshots use frames, and I didn't open a live window on your screen to drive the device menu.
 - **Snapshot note:** the preview window's pop-ups (device, appearance) don't draw in headless snapshots, though they work: Down and Enter chose the device here.
 
+### D-394 · Moving tool windows: milestone 2, Right Bottom and Bottom Right (user)
+
+Chris asked to implement dragging tool windows to rearrange them; this is D-383's second milestone.
+
+- **Six places, as IntelliJ's:** `Anchor` gains `RightSplit` (Right Bottom: the right column's lower half) and `BottomRight` (the bottom row's right half). Move To lists all six by IntelliJ's names: Left Top, Left Bottom, Bottom Left, Bottom Right, Right Top, Right Bottom.
+- **Pairs:** the left-column logic (D-220 to D-222) is now general (`PAIRS`).
+  - The left column, the right column and the bottom row each hold two areas: either alone fills the place, both split it.
+  - The place slides in when the first opens and out when the last closes, and a second slides in beside the first.
+  - Each pair keeps its second area's share (`pair_fraction`, half to start): the columns divide their height, the bottom row its width. A share dragged to stays when the window resizes.
+  - Hide All Tool Windows slides each place out as it is.
+- **Stripes:** both stripes now have the same groups: the top, a second after a divider (hidden while empty), and after a space the foot (the bottom windows': Bottom on the left, Bottom Right on the right).
+  - Dragging a stripe button works on either stripe by the same rule: before the divider is the first group; from it to the middle of the free space, the second; below that, the foot.
+  - The right stripe hides when it holds no visible buttons.
+- **Saved:** the workspace state's per-area arrays have six entries; files from before have four, and the new areas read as none. The `anchors` keys are `right_split` and `bottom_right`.
+- **Verified:**
+  - a test: Terminal dragged to the right stripe's foot goes to Bottom Right and fills the bottom row alone; Project at Right Top and Structure at Right Bottom share the right column half each; the anchors, share and shown window are saved;
+  - the existing D-220/D-383 tests, the workbench tests under `OXIDE_VERIFY_LAYOUT=panic`, clippy;
+  - snapshots of a temp project with buttons dragged (snapshot input `press`/`move`/`release`): Terminal at Bottom Right beside Problems at Bottom Left, half each; Agent Sessions over Project in the right column; the layout reopened from the saved state.
+- **Seen, not caused by this:**
+  - a Terminal shown when a project reopens has no session until it's used, in its default place too;
+  - the test bench registers Problems twice.
+- **Next (milestone 3):** dragging a window by its header.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

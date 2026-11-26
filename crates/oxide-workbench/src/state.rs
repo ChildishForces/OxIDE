@@ -97,12 +97,12 @@ pub struct Tab {
 pub struct Workspace {
     pub tabs: Vec<Tab>,
     pub active: Option<usize>,
-    /// Per area (left, bottom, right, left split): the tool window shown,
-    /// if any.
-    pub shown: [Option<String>; 4],
+    /// Per area (left, bottom, right, left split, right split, bottom
+    /// right; D-394): the tool window shown, if any.
+    pub shown: [Option<String>; 6],
     /// Per area: the pane's size when open (logical px); the left split's
     /// is its share of the column (0 to 1, D-222).
-    pub sizes: [Option<f32>; 4],
+    pub sizes: [Option<f32>; 6],
     /// The editors' minimap was hidden (D-147), from before it became a
     /// setting (D-160): read once to carry it over, no longer written.
     pub minimap: Option<bool>,
@@ -189,15 +189,16 @@ impl Workspace {
             })
             .collect();
         let tw = &v["tool_windows"];
-        let four = |key: &str| -> [Value; 4] {
+        // Four areas before D-394: the two new ones read as none.
+        let areas = |key: &str| -> [Value; 6] {
             let a = tw[key].as_array();
-            [0, 1, 2, 3].map(|i| a.and_then(|a| a.get(i)).cloned().unwrap_or(Value::Null))
+            [0, 1, 2, 3, 4, 5].map(|i| a.and_then(|a| a.get(i)).cloned().unwrap_or(Value::Null))
         };
         Some(Self {
             tabs,
             active: v["active"].as_u64().map(|a| a as usize),
-            shown: four("shown").map(|s| s.as_str().map(str::to_string)),
-            sizes: four("sizes").map(|s| s.as_f64().map(|f| f as f32)),
+            shown: areas("shown").map(|s| s.as_str().map(str::to_string)),
+            sizes: areas("sizes").map(|s| s.as_f64().map(|f| f as f32)),
             minimap: v["editor"]["minimap"].as_bool(),
             settings: v["settings"]
                 .as_object()
@@ -345,8 +346,17 @@ mod tests {
                 None,
                 Some("problems".into()),
                 Some("structure".into()),
+                None,
+                Some("terminal".into()),
             ],
-            sizes: [Some(300.0), None, Some(240.0), Some(320.0)],
+            sizes: [
+                Some(300.0),
+                None,
+                Some(240.0),
+                Some(0.5),
+                Some(0.4),
+                Some(0.6),
+            ],
             minimap: None,
             settings: [("editor.indent.size".to_string(), Value::from(2))].into(),
             run: json!({ "selected": "Test adds", "configurations": [] }),
