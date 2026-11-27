@@ -343,7 +343,7 @@ impl Usages {
                     SplitOptions {
                         min: 160.0,
                         // A hairline, grabbed a little either side (D-236).
-                        line: theme::SHELL.get(),
+                        line: theme::SHELL.into(),
                         grab: 10.0,
                         ..SplitOptions::new(Axis::Horizontal, Side::Trailing, 560.0)
                     },

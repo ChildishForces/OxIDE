@@ -19,7 +19,9 @@ use oxide_git::{Commit, Ref, RefKind};
 use oxide_render::{Color, Icon, Quad, Rect, ShapedLine, SpanStyle};
 use oxide_ui::kit::taffy::{AlignItems, LengthPercentage};
 use oxide_ui::kit::taffy::{Dimension, FlexDirection, LengthPercentageAuto, Style};
-use oxide_ui::kit::widgets::{IconBar, Panel, PopUpButton, SearchField, scroll_view, ui_style};
+use oxide_ui::kit::widgets::{
+    IconBar, Panel, PopUpButton, ScrollView, SearchField, scroll_view, ui_style,
+};
 use oxide_ui::kit::{
     AccessCx, Action, DrawCx, Event, EventCx, MeasureCx, Widget, WidgetId, WidgetTree, actions,
 };
@@ -377,14 +379,17 @@ impl Widget for LogView {
         });
         for i in first..last {
             let y = b.y + i as f32 * ROW;
+            // The selection as a tree's (D-433): rounded, inset.
             if Some(i) == self.selected {
                 let c = if focused {
-                    theme::SELECTION
+                    theme::TREE_SELECTION
                 } else {
-                    oxide_ui::theme::FILL
+                    theme::TREE_SELECTION_INACTIVE
                 };
-                cx.scene
-                    .quad(Quad::fill(Rect::new(b.x, y, b.w, ROW), c.get()));
+                cx.scene.quad(
+                    Quad::fill(Rect::new(b.x + 4.0, y + 1.0, b.w - 8.0, ROW - 2.0), c.get())
+                        .rounded(4.0),
+                );
             }
             // The graph.
             let g = &self.graph[i];
@@ -562,7 +567,9 @@ pub struct Details {
     commit: Option<Commit>,
     files: Vec<(char, PathBuf)>,
     root: PathBuf,
-    lines: Vec<(f32, ShapedLine)>,
+    /// The message wrapped (mono) and the author's line, for a width and
+    /// scale (D-433).
+    message: Option<(f32, f32, ShapedLine, ShapedLine)>,
     /// Where the file rows start (window y), as drawn.
     files_top: f32,
     selected: Option<usize>,
@@ -571,13 +578,78 @@ pub struct Details {
 }
 
 const FILE_ROW: f32 = 22.0;
+/// The message's margin, and the gap above the author's line.
+const MESSAGE_PAD: f32 = 12.0;
 
 impl Details {
     fn set(&mut self, commit: Option<Commit>, files: Vec<(char, PathBuf)>) {
         self.commit = commit;
         self.files = files;
-        self.lines.clear();
+        self.message = None;
         self.selected = None;
+    }
+
+    /// The message, in the editor's font wrapped to `width` (its subject
+    /// bold), and the author's line under it (D-433).
+    fn shape_message(
+        &mut self,
+        text: &mut oxide_render::TextSystem,
+        width: f32,
+        scale: f32,
+    ) -> Option<&(f32, f32, ShapedLine, ShapedLine)> {
+        let c = self.commit.as_ref()?;
+        let width = (width - 2.0 * MESSAGE_PAD).max(40.0);
+        if self
+            .message
+            .as_ref()
+            .is_none_or(|m| m.0 != width || m.1 != scale)
+        {
+            let body = c.message.trim_end();
+            let subject = body.find('\n').unwrap_or(body.len());
+            let mono = oxide_render::TextStyle {
+                family: theme::MONO_FONT.into(),
+                size: 12.0,
+                line_height: 1.5,
+                cell_grid: false,
+                weight: 400.0,
+            };
+            let fg = theme::UI_TEXT.get();
+            let block = text.shape_block(
+                body,
+                &[
+                    (
+                        0..subject,
+                        SpanStyle {
+                            color: fg,
+                            bold: true,
+                            ..Default::default()
+                        },
+                    ),
+                    (subject..body.len(), fg.into()),
+                ],
+                fg,
+                &mono,
+                scale,
+                width,
+            );
+            let meta = format!(
+                "{} <{}>  ·  {}",
+                c.author,
+                c.email,
+                &c.id[..c.id.len().min(10)]
+            );
+            let secondary = theme::UI_TEXT_SECONDARY.get();
+            let meta = text.shape_block(
+                &meta,
+                &[(0..meta.len(), secondary.into())],
+                secondary,
+                &ui_style(12.0),
+                scale,
+                width,
+            );
+            self.message = Some((width, scale, block, meta));
+        }
+        self.message.as_ref()
     }
 
     fn open(&self, i: usize) {
@@ -595,7 +667,7 @@ impl Details {
 impl Widget for Details {
     /// Shaped in the old theme's colours (D-339).
     fn theme_changed(&mut self) {
-        self.lines.clear();
+        self.message = None;
     }
 
     fn style(&self) -> Style {
@@ -608,15 +680,18 @@ impl Widget for Details {
         }
     }
 
-    fn measure(&mut self, _cx: &mut MeasureCx, _width: Option<f32>) -> (f32, f32) {
+    fn measure(&mut self, cx: &mut MeasureCx, width: Option<f32>) -> (f32, f32) {
         match self.part {
             Part::Changes => (0.0, self.files.len() as f32 * FILE_ROW + 12.0),
+            // As tall as the message wrapped to the pane (D-433).
             Part::Message => {
-                let n = self
-                    .commit
-                    .as_ref()
-                    .map_or(1, |c| c.message.lines().count() + 3);
-                (0.0, n as f32 * 18.0 + 20.0)
+                let s = cx.scale;
+                let h = self
+                    .shape_message(cx.text, width.unwrap_or(320.0), s)
+                    .map_or(18.0, |(_, _, block, meta)| {
+                        (block.height + meta.height) / s + MESSAGE_PAD
+                    });
+                (0.0, (h + 2.0 * MESSAGE_PAD).ceil())
             }
         }
     }
@@ -628,7 +703,7 @@ impl Widget for Details {
     fn draw(&mut self, cx: &mut DrawCx) {
         let b = cx.bounds();
         let s = cx.scale;
-        let Some(c) = self.commit.clone() else {
+        if self.commit.is_none() {
             // RustRover's placeholders, centred in the pane.
             let what = match self.part {
                 Part::Changes => "Select commit to view changes",
@@ -656,61 +731,19 @@ impl Widget for Details {
                 ),
             );
             return;
-        };
-        if self.lines.is_empty() || self.lines[0].0 != s {
-            let mut out = Vec::new();
-            for (n, l) in c.message.lines().enumerate() {
-                let (color, bold) = if n == 0 {
-                    (theme::UI_TEXT, true)
-                } else {
-                    (theme::UI_TEXT, false)
-                };
-                out.push((
-                    s,
-                    cx.text.shape_line_styled(
-                        l,
-                        &[(
-                            0..l.len(),
-                            SpanStyle {
-                                color: color.get(),
-                                bold,
-                                ..Default::default()
-                            },
-                        )],
-                        color.get(),
-                        &ui_style(13.0),
-                        s,
-                    ),
-                ));
-            }
-            let meta = format!(
-                "{} <{}>  ·  {}",
-                c.author,
-                c.email,
-                &c.id[..c.id.len().min(10)]
-            );
-            out.push((
-                s,
-                cx.text
-                    .shape_line("", &[], theme::UI_TEXT.get(), &ui_style(12.0), s),
-            ));
-            out.push((
-                s,
-                cx.text.shape_line(
-                    &meta,
-                    &[],
-                    theme::UI_TEXT_SECONDARY.get(),
-                    &ui_style(12.0),
-                    s,
-                ),
-            ));
-            self.lines = out;
         }
         if self.part == Part::Message {
-            let mut y = b.y + 10.0;
-            for (_, l) in &self.lines {
-                cx.text.paint_line(cx.scene, l, (b.x + 12.0, y));
-                y += 18.0;
+            // As measured for the width laid out (shaped now if it wasn't).
+            let shaped = match &self.message {
+                Some(m) if m.1 == s => Some(m.clone()),
+                _ => self.shape_message(cx.text, b.w, s).cloned(),
+            };
+            if let Some((_, _, block, meta)) = shaped {
+                let x = b.x + MESSAGE_PAD;
+                let y = ((b.y + MESSAGE_PAD) * s).round() / s;
+                cx.text.paint_line(cx.scene, &block, (x, y));
+                let y = ((y + block.height / s + MESSAGE_PAD) * s).round() / s;
+                cx.text.paint_line(cx.scene, &meta, (x, y));
             }
             return;
         }
@@ -721,13 +754,16 @@ impl Widget for Details {
             let ry = y + i as f32 * FILE_ROW;
             if Some(i) == self.selected {
                 let col = if focused {
-                    theme::SELECTION
+                    theme::TREE_SELECTION
                 } else {
-                    oxide_ui::theme::FILL
+                    theme::TREE_SELECTION_INACTIVE
                 };
                 cx.scene.quad(
-                    Quad::fill(Rect::new(b.x + 4.0, ry, b.w - 8.0, FILE_ROW), col.get())
-                        .rounded(4.0),
+                    Quad::fill(
+                        Rect::new(b.x + 4.0, ry + 1.0, b.w - 8.0, FILE_ROW - 2.0),
+                        col.get(),
+                    )
+                    .rounded(4.0),
                 );
             }
             let name = path
@@ -909,6 +945,8 @@ pub struct Log {
     choices: Rc<RefCell<(Vec<String>, Vec<String>)>>,
     /// The branches pane's asks (D-428).
     pane_events: crate::git_branches::PaneEvents,
+    /// The branches pane's model (its tree view shows it, D-433).
+    pane: crate::git_branches::Pane,
     /// What the branch field was typed to, not yet applied.
     branch_query: Rc<RefCell<Option<String>>>,
     pane_hidden: std::cell::Cell<bool>,
@@ -950,6 +988,7 @@ impl Log {
             filter_dirty: Rc::default(),
             choices: Rc::default(),
             pane_events: Rc::default(),
+            pane: Rc::default(),
             branch_query: Rc::default(),
             pane_hidden: Default::default(),
             tab_events: Rc::default(),
@@ -972,6 +1011,7 @@ impl Log {
             self.choices.clone(),
         );
         let (pane_events, branch_query) = (self.pane_events.clone(), self.branch_query.clone());
+        let pane = self.pane.clone();
         let (tab_events, tab_bar) = (self.tab_events.clone(), self.tab_bar.clone());
         let (worktree_requests, console_cleared) =
             (self.worktree_requests.clone(), self.console_cleared.clone());
@@ -1036,38 +1076,34 @@ impl Log {
                 let empty = crate::commit::no_repository(tree, column, move |_| {
                     r.borrow_mut().push(Request::Init)
                 });
+                // A hairline under the header (D-433), as the Run window's.
+                crate::build::hairline(tree, column, false);
                 let deck = tree.add_child(column, Panel::new(fill(1.0)));
 
                 // ── The Log page (D-428): the branches' toolbar and pane,
                 // the log, and the selected commit's changes and details.
                 let log_page = tree.add_child(deck, Panel::new(row_style.clone()));
-                let tree_cell: Rc<std::cell::Cell<Option<WidgetId>>> = Rc::default();
-                let (pe, tc) = (pane_events.clone(), tree_cell.clone());
+                let (pe, pn) = (pane_events.clone(), pane.clone());
                 let toolbar = tree.add_child(
                     log_page,
                     IconBar::new(crate::git_branches::toolbar_buttons())
                         .vertical()
                         .groups(&[1, 4, 1, 2, 2])
-                        .on_click(move |cx, i| {
-                            let sel = tc
-                                .get()
-                                .and_then(|t| cx.widget_mut::<crate::git_branches::BranchTree>(t))
-                                .and_then(|t| t.selected_branch());
+                        .on_click(move |_, i| {
+                            let sel = pn.borrow().selected_branch();
                             if let Some(e) = crate::git_branches::toolbar_event(i, sel) {
                                 pe.borrow_mut().push(e);
                             } else if i == crate::git_branches::EXPAND
                                 || i == crate::git_branches::COLLAPSE
                             {
-                                let open = i == crate::git_branches::EXPAND;
-                                if let Some(t) = tc.get()
-                                    && let Some(w) =
-                                        cx.widget_mut::<crate::git_branches::BranchTree>(t)
-                                {
-                                    w.expand_all(open);
-                                }
+                                pe.borrow_mut().push(crate::git_branches::PaneEvent::Expand(
+                                    i == crate::git_branches::EXPAND,
+                                ));
                             }
                         }),
                 );
+                // A hairline between the toolbar and the panes (D-433).
+                crate::build::hairline(tree, log_page, true);
                 let rest = tree.add_child(log_page, Panel::new(row_style.clone()));
                 // The branches: "Branch or tag", then the tree.
                 let branches_col = tree.add(Panel::new(fill(1.0)));
@@ -1091,12 +1127,10 @@ impl Log {
                         *bq.borrow_mut() = Some(t.to_string());
                     }),
                 );
-                let (_, doc) = scroll_view(tree, branches_col, Style::default());
-                let branch_tree = tree.add_child(
-                    doc,
-                    crate::git_branches::BranchTree::new(pane_events.clone()),
-                );
-                tree_cell.set(Some(branch_tree));
+                // The tree (D-433): a `TreeView`, as every tool window's.
+                let tree_box = tree.add_child(branches_col, Panel::new(fill(1.0)));
+                let branch_tree =
+                    tree.add_child(tree_box, crate::git_branches::view(&pane, &pane_events));
                 // The log: its filters, then its rows.
                 let center = tree.add(Panel::new(fill(1.0)));
                 let bar = tree.add_child(
@@ -1258,7 +1292,12 @@ impl Log {
                         }
                     }),
                 );
-                let (_, doc) = scroll_view(tree, center, Style::default());
+                let (scroll, doc) = scroll_view(tree, center, Style::default());
+                // A hairline under the filters once the log is scrolled
+                // (D-433).
+                if let Some(s) = tree.get_mut_quiet::<ScrollView>(scroll) {
+                    s.set_top_hairline(true);
+                }
                 let view = tree.add_child(
                     doc,
                     LogView {
@@ -1296,13 +1335,16 @@ impl Log {
                         }
                     }),
                 );
-                let (_, doc) = scroll_view(tree, changes_col, Style::default());
+                let (scroll, doc) = scroll_view(tree, changes_col, Style::default());
+                if let Some(s) = tree.get_mut_quiet::<ScrollView>(scroll) {
+                    s.set_top_hairline(true);
+                }
                 let details = |part| Details {
                     part,
                     commit: None,
                     files: Vec::new(),
                     root: root.clone(),
-                    lines: Vec::new(),
+                    message: None,
                     files_top: 0.0,
                     selected: None,
                     icon_for: icon_for.clone(),
@@ -1556,9 +1598,8 @@ impl Log {
         let Some(ids) = *self.ids.borrow() else {
             return;
         };
-        if let Some(t) = tree.get_mut::<crate::git_branches::BranchTree>(ids.branch_tree) {
-            t.set(b, memory);
-        }
+        self.pane.borrow_mut().set(b, memory);
+        self.sync_branch_view(tree, &ids);
     }
 
     /// The worktrees git listed (D-428).
@@ -1645,15 +1686,12 @@ impl Log {
     /// The branches pane's asks: the log filtered or moved to a branch,
     /// the pane hidden, operations for the workbench.
     fn sync_pane(&self, tree: &mut WidgetTree, ids: &Ids) {
-        if let Some(q) = self.branch_query.borrow_mut().take()
-            && let Some(t) = tree.get_mut::<crate::git_branches::BranchTree>(ids.branch_tree)
-        {
-            t.set_query(&q);
+        if let Some(q) = self.branch_query.borrow_mut().take() {
+            self.pane.borrow_mut().set_query(&q);
+            self.sync_branch_view(tree, ids);
         }
         // A choice in a branch's menu: its operation for the workbench.
-        let menu = tree
-            .get_mut_quiet::<crate::git_branches::BranchTree>(ids.branch_tree)
-            .and_then(|t| t.take_menu());
+        let menu = self.pane.borrow_mut().take_menu();
         if let Some((overlay, chosen, ops)) = menu {
             match chosen.get() {
                 Some(i) => {
@@ -1665,11 +1703,7 @@ impl Log {
                     }
                 }
                 None if tree.is_overlay(overlay) => {
-                    if let Some(t) =
-                        tree.get_mut_quiet::<crate::git_branches::BranchTree>(ids.branch_tree)
-                    {
-                        t.put_menu((overlay, chosen, ops));
-                    }
+                    self.pane.borrow_mut().put_menu((overlay, chosen, ops));
                 }
                 None => {}
             }
@@ -1693,6 +1727,18 @@ impl Log {
                     }
                 }
                 PaneEvent::Outcome(o) => self.requests.borrow_mut().push(Request::Branch(o)),
+                PaneEvent::Expand(open) => {
+                    if let Some(v) = tree.get_mut_quiet::<oxide_ui::tree::TreeView>(ids.branch_tree)
+                    {
+                        if open {
+                            v.expand_all();
+                        } else {
+                            v.collapse_all();
+                        }
+                        let f = tree.frame(ids.branch_tree);
+                        tree.invalidate(f);
+                    }
+                }
                 PaneEvent::Toggle => {
                     let hide = !self.pane_hidden.get();
                     self.pane_hidden.set(hide);
@@ -1718,6 +1764,16 @@ impl Log {
         if self.details_toggle.replace(false) {
             let shown = oxide_ui::kit::widgets::is_pane_visible(tree, ids.details_split);
             oxide_ui::kit::widgets::set_pane_visible(tree, ids.details_split, !shown, true);
+        }
+    }
+
+    /// The branches' tree caught up with the pane, if it changed.
+    fn sync_branch_view(&self, tree: &mut WidgetTree, ids: &Ids) {
+        if let Some(v) = tree.get_mut_quiet::<oxide_ui::tree::TreeView>(ids.branch_tree)
+            && crate::git_branches::sync_view(&self.pane, v)
+        {
+            let f = tree.frame(ids.branch_tree);
+            tree.invalidate(f);
         }
     }
 

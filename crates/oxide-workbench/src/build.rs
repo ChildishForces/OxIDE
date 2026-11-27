@@ -499,7 +499,7 @@ fn fill(dir: FlexDirection) -> Style {
 }
 
 /// A `theme::SHELL` hairline across `parent` (down it if `vertical`).
-fn hairline(tree: &mut WidgetTree, parent: WidgetId, vertical: bool) {
+pub(crate) fn hairline(tree: &mut WidgetTree, parent: WidgetId, vertical: bool) {
     let (w, h) = if vertical {
         (Dimension::length(1.0), Dimension::percent(1.0))
     } else {
@@ -598,7 +598,7 @@ fn view_widgets(
         SplitOptions {
             min: 160.0,
             // A hairline, grabbed a little either side (D-236).
-            line: theme::SHELL.get(),
+            line: theme::SHELL.into(),
             grab: 10.0,
             ..SplitOptions::new(Axis::Horizontal, Side::Leading, 460.0)
         },

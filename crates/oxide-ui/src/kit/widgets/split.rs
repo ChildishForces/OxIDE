@@ -53,8 +53,9 @@ pub struct SplitOptions {
     /// Between the panes: `None` a 1 px line, `Some(px)` an empty gap
     /// that shows what's behind (islands, D-108).
     pub gap: Option<f32>,
-    /// The 1 px line's colour (without a gap; D-236).
-    pub line: oxide_render::Color,
+    /// The 1 px line's colour (without a gap; D-236): `theme::SHELL`, the
+    /// Build window's, unless a split says otherwise (D-433).
+    pub line: theme::Paint,
     /// How wide a strip grabs the divider (the line is 1 px; D-236).
     pub grab: f32,
 }
@@ -68,7 +69,7 @@ impl SplitOptions {
             min: 80.0,
             max_fraction: 0.8,
             gap: None,
-            line: theme::BORDER.get(),
+            line: theme::SHELL.into(),
             grab: GRAB,
         }
     }
@@ -212,7 +213,7 @@ struct Divider {
     max_fraction: f32,
     drag_from: Option<(f32, f32)>,
     gap: Option<f32>,
-    line: oxide_render::Color,
+    line: theme::Paint,
     grab: f32,
     /// Its thickness now: the gap (or line), shrinking to 0 over the last
     /// stretch of a collapse (the container sets it).
@@ -248,7 +249,7 @@ impl Widget for Divider {
 
     fn draw(&mut self, cx: &mut DrawCx) {
         if self.gap.is_none() {
-            cx.scene.quad(Quad::fill(cx.bounds(), self.line));
+            cx.scene.quad(Quad::fill(cx.bounds(), self.line.get()));
         }
     }
 

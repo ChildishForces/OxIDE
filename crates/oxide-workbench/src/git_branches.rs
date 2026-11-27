@@ -11,24 +11,17 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use std::path::PathBuf;
+
 use oxide_git::Branches;
-use oxide_render::{Icon, Quad, Rect, ShapedLine};
-use oxide_ui::kit::taffy::{self as taffy, Dimension, Style};
-use oxide_ui::kit::widgets::{ContextMenu, MenuEntry, MenuRow, ui_style};
-use oxide_ui::kit::{
-    AccessCx, Action, DrawCx, Event, EventCx, MeasureCx, Widget, WidgetId, actions,
-};
+use oxide_render::{Icon, Rect};
+use oxide_ui::kit::widgets::{ContextMenu, MenuEntry, MenuRow};
+use oxide_ui::kit::{EventCx, WidgetId};
 use oxide_ui::theme;
-use winit::event::MouseButton;
+use oxide_ui::tree::{FileTree, Node, TreeView};
 
 use crate::branches::model::{self, Act, Memory, MenuItem, Op, Row, RowKind};
 use crate::branches::popup::{Outcome, icon_of};
-
-const ROW: f32 = 22.0;
-const INDENT: f32 = 16.0;
-const LEFT: f32 = 8.0;
-const CHEVRON: f32 = 12.0;
-const ICON: f32 = 16.0;
 
 /// What the pane asks of the workbench and the log.
 #[derive(Clone, Debug, PartialEq)]
@@ -41,6 +34,8 @@ pub enum PaneEvent {
     Outcome(Outcome),
     /// The pane hidden or shown (its toolbar's first button).
     Toggle,
+    /// Every group and folder opened (`true`) or closed.
+    Expand(bool),
 }
 
 pub type PaneEvents = Rc<RefCell<Vec<PaneEvent>>>;
@@ -55,19 +50,29 @@ pub enum PaneRow {
     Row(Row),
 }
 
-/// The pane's tree.
-pub struct BranchTree {
+/// The pane's model (D-433): the branches, what's remembered, the
+/// search, the menu open; shown by a `TreeView` (`view`, `sync_view`), so
+/// it draws, scrolls and keys as every tree does (indent guides, the
+/// rounded selection).
+#[derive(Default)]
+pub struct BranchPane {
     branches: Branches,
     memory: Memory,
     query: String,
-    rows: Vec<PaneRow>,
+    /// The tree shown and each node's row (by node id; the root none).
+    tree: Option<FileTree>,
+    nodes: Vec<Option<PaneRow>>,
     /// The selected row's key (kept across rebuilds).
     selected: Option<String>,
-    shaped: Vec<Option<(f32, ShapedLine, Vec<ShapedLine>)>>,
-    events: PaneEvents,
+    /// Whether the view has its groups opened yet.
+    opened: bool,
+    /// Built again since the view last took it.
+    dirty: bool,
     /// The menu open: its overlay, choice, and operations.
     menu: Option<Menu>,
 }
+
+pub type Pane = Rc<RefCell<BranchPane>>;
 
 /// What keeps a row selected across rebuilds.
 fn key(r: &PaneRow) -> String {
@@ -109,66 +114,30 @@ pub fn pane_rows(b: &Branches, memory: &Memory, query: &str) -> Vec<PaneRow> {
     out
 }
 
-impl BranchTree {
-    pub fn new(events: PaneEvents) -> Self {
-        Self {
-            branches: Branches::default(),
-            memory: Memory::default(),
-            query: String::new(),
-            rows: Vec::new(),
-            selected: None,
-            shaped: Vec::new(),
-            events,
-            menu: None,
-        }
-    }
-
-    fn rebuild(&mut self) {
-        self.rows = pane_rows(&self.branches, &self.memory, &self.query);
-        self.shaped = vec![None; self.rows.len()];
-    }
-
-    /// New branches and remembered choices (favorites; the pane keeps its
-    /// own open folders). Through `tree.get_mut` (measured again).
+impl BranchPane {
+    /// New branches and remembered choices (favorites).
     pub fn set(&mut self, b: &Branches, memory: &Memory) {
-        let expanded = std::mem::take(&mut self.memory.expanded);
+        if *b == self.branches && *memory == self.memory {
+            return;
+        }
         self.memory = memory.clone();
-        self.memory.expanded = expanded;
         self.branches = b.clone();
-        self.rebuild();
+        self.dirty = true;
     }
 
-    /// What the field narrows it to (through `tree.get_mut`).
+    /// What the field narrows it to.
     pub fn set_query(&mut self, q: &str) {
         if q != self.query {
             self.query = q.to_string();
-            self.rebuild();
+            self.dirty = true;
         }
     }
 
-    /// Open (`true`) or close every group and folder (through `get_mut`).
-    pub fn expand_all(&mut self, open: bool) {
-        // Twice: a folder opened shows the folders in it.
-        for _ in 0..4 {
-            for r in &self.rows {
-                if let PaneRow::Row(r) = r
-                    && let Some((k, _)) = model::toggle_key(r)
-                {
-                    self.memory.expanded.insert(k, open);
-                }
-            }
-            self.rebuild();
-        }
-    }
-
-    fn selected_index(&self) -> Option<usize> {
-        let k = self.selected.as_ref()?;
-        self.rows.iter().position(|r| &key(r) == k)
-    }
-
-    /// The selected branch: its name and whether it's a remote one.
+    /// The selected branch: its name, whether it's remote, whether it's
+    /// the current one.
     pub fn selected_branch(&self) -> Option<(String, bool, bool)> {
-        match &self.rows.get(self.selected_index()?)? {
+        let k = self.selected.as_ref()?;
+        match self.nodes.iter().flatten().find(|r| &key(r) == k)? {
             PaneRow::Head => self.branches.current.clone().map(|c| (c, false, true)),
             PaneRow::Row(Row {
                 kind:
@@ -184,55 +153,96 @@ impl BranchTree {
         }
     }
 
-    fn select(&mut self, cx: &mut EventCx, i: usize) {
-        let Some(row) = self.rows.get(i) else { return };
-        let k = key(row);
-        if self.selected.as_ref() != Some(&k) {
-            self.selected = Some(k);
-            cx.set_needs_display();
+    /// The menu open, taken out to see whether something was chosen (put
+    /// it back with `put_menu` while it's open).
+    pub fn take_menu(&mut self) -> Option<Menu> {
+        self.menu.take()
+    }
+
+    pub fn put_menu(&mut self, menu: Menu) {
+        self.menu = Some(menu);
+    }
+
+    /// Every row, every group and folder open (the view opens and closes
+    /// them), as a tree: HEAD, then Local and Remote.
+    fn build(&mut self) -> FileTree {
+        let mut memory = self.memory.clone();
+        loop {
+            let rows = pane_rows(&self.branches, &memory, &self.query);
+            let mut more = false;
+            for r in &rows {
+                if let PaneRow::Row(r) = r
+                    && let Some((k, false)) = model::toggle_key(r)
+                {
+                    memory.expanded.insert(k, true);
+                    more = true;
+                }
+            }
+            if !more {
+                return self.tree_of(rows);
+            }
         }
-        let filter = match row {
-            PaneRow::Head => Some(
-                self.branches
-                    .current
-                    .clone()
-                    .unwrap_or_else(|| "HEAD".into()),
-            ),
-            PaneRow::Row(Row {
-                kind: RowKind::Branch { name, .. },
-                ..
-            }) => Some(name.clone()),
-            _ => return,
+    }
+
+    fn tree_of(&mut self, rows: Vec<PaneRow>) -> FileTree {
+        let mut nodes = vec![Node {
+            name: "".into(),
+            parent: 0,
+            children: Vec::new(),
+            is_dir: true,
+            depth: 0,
+            kind: None,
+            unloaded: false,
+        }];
+        self.nodes = vec![None];
+        // Open nodes above the row being added: (row depth, node).
+        let mut stack: Vec<(u16, u32)> = Vec::new();
+        for row in rows {
+            let depth = match &row {
+                PaneRow::Head => 0,
+                PaneRow::Row(r) => r.depth(),
+            };
+            while stack.last().is_some_and(|&(d, _)| d >= depth) {
+                stack.pop();
+            }
+            let parent = stack.last().map_or(0, |&(_, n)| n);
+            let id = nodes.len() as u32;
+            let is_dir = matches!(
+                &row,
+                PaneRow::Row(Row {
+                    kind: RowKind::Group { .. } | RowKind::Folder { .. },
+                    ..
+                })
+            );
+            nodes.push(Node {
+                name: match &row {
+                    PaneRow::Head => "HEAD (Current Branch)".into(),
+                    PaneRow::Row(r) => r.label().into(),
+                },
+                parent,
+                children: Vec::new(),
+                is_dir,
+                depth: nodes[parent as usize].depth + 1,
+                kind: None,
+                unloaded: false,
+            });
+            nodes[parent as usize].children.push(id);
+            if is_dir {
+                stack.push((depth, id));
+            }
+            self.nodes.push(Some(row));
+        }
+        let tree = FileTree {
+            root: PathBuf::new(),
+            nodes,
         };
-        self.events.borrow_mut().push(PaneEvent::Filter(filter));
+        self.tree = Some(tree.clone());
+        tree
     }
 
-    fn toggle(&mut self, cx: &mut EventCx, i: usize) {
-        if let Some(PaneRow::Row(r)) = self.rows.get(i)
-            && let Some((k, open)) = model::toggle_key(r)
-        {
-            self.memory.expanded.insert(k, !open);
-            self.rebuild();
-            cx.set_needs_measure();
-            cx.set_needs_display();
-        }
-    }
-
-    fn row_at(&self, b: Rect, pos: (f32, f32)) -> Option<usize> {
-        let i = ((pos.1 - b.y) / ROW).floor();
-        (i >= 0.0 && (i as usize) < self.rows.len()).then_some(i as usize)
-    }
-
-    fn depth(r: &PaneRow) -> u16 {
-        match r {
-            PaneRow::Head => 0,
-            PaneRow::Row(r) => r.depth(),
-        }
-    }
-
-    /// The branch menu (the popup's), at `at`.
-    fn show_menu(&mut self, cx: &mut EventCx, i: usize, at: (f32, f32)) {
-        let Some(PaneRow::Row(r)) = self.rows.get(i) else {
+    /// The branch menu (the popup's) for `node`, at `at`.
+    fn show_menu(&mut self, cx: &mut EventCx, node: u32, at: (f32, f32)) {
+        let Some(Some(PaneRow::Row(r))) = self.nodes.get(node as usize) else {
             return;
         };
         if !matches!(r.kind, RowKind::Branch { .. }) {
@@ -277,275 +287,153 @@ impl BranchTree {
         self.menu = Some((menu, chosen, ops));
     }
 
-    /// The branch menu open, taken out to see whether something was
-    /// chosen (put it back with `put_menu` while it's open).
-    pub fn take_menu(&mut self) -> Option<Menu> {
-        self.menu.take()
-    }
-
-    pub fn put_menu(&mut self, menu: Menu) {
-        self.menu = Some(menu);
+    /// Node `node` selected by a click or keys: the log follows a branch
+    /// (HEAD: the current one).
+    fn selected_node(&mut self, events: &PaneEvents, node: u32) {
+        let Some(Some(row)) = self.nodes.get(node as usize) else {
+            return;
+        };
+        self.selected = Some(key(row));
+        let filter = match row {
+            PaneRow::Head => self
+                .branches
+                .current
+                .clone()
+                .unwrap_or_else(|| "HEAD".into()),
+            PaneRow::Row(Row {
+                kind: RowKind::Branch { name, .. },
+                ..
+            }) => name.clone(),
+            _ => return,
+        };
+        events.borrow_mut().push(PaneEvent::Filter(Some(filter)));
     }
 }
 
-impl Widget for BranchTree {
-    fn theme_changed(&mut self) {
-        self.shaped = vec![None; self.rows.len()];
-    }
+/// The tree that shows `pane`: a click or keys on a branch filter the
+/// log, a right-click opens its menu.
+pub fn view(pane: &Pane, events: &PaneEvents) -> TreeView {
+    let (p, e) = (pane.clone(), events.clone());
+    let (p2, e2) = (pane.clone(), events.clone());
+    let mut view = TreeView::new(FileTree {
+        root: PathBuf::new(),
+        nodes: vec![Node {
+            name: "".into(),
+            parent: 0,
+            children: Vec::new(),
+            is_dir: true,
+            depth: 0,
+            kind: None,
+            unloaded: false,
+        }],
+    })
+    .expanding()
+    .on_select(move |_, node| p.borrow_mut().selected_node(&e, node))
+    .on_menu(move |cx, path, at| {
+        let mut pane = p2.borrow_mut();
+        let node = pane.tree.as_ref().and_then(|t| t.find(&path));
+        if let Some(n) = node {
+            pane.selected_node(&e2, n);
+            pane.show_menu(cx, n, at);
+        }
+    });
+    view.set_hide_root(true);
+    // As the Build window's tree: room above and below the rows as beside
+    // a selected one's highlight.
+    view.set_inset_top(3.0);
+    view.set_inset_bottom(3.0);
+    view
+}
 
-    fn style(&self) -> Style {
-        Style {
-            size: taffy::Size {
-                width: Dimension::percent(1.0),
-                height: Dimension::auto(),
+/// The view caught up with the pane, if it changed: its rows, icons and
+/// counts; Local and Remote open the first time, everything while
+/// searching; the selection kept. Whether it changed (repaint it).
+pub fn sync_view(pane: &Pane, view: &mut TreeView) -> bool {
+    let mut p = pane.borrow_mut();
+    if !std::mem::take(&mut p.dirty) {
+        return false;
+    }
+    let tree = p.build();
+    let n = tree.nodes.len();
+    let mut icons: Vec<Option<Icon>> = vec![None; n];
+    let mut iconless = vec![false; n];
+    let mut details: Vec<Option<Vec<String>>> = vec![None; n];
+    for (i, row) in p.nodes.iter().enumerate() {
+        match row {
+            Some(PaneRow::Head) => iconless[i] = true,
+            Some(PaneRow::Row(r)) => match &r.kind {
+                RowKind::Group { .. } => iconless[i] = true,
+                RowKind::Branch {
+                    current,
+                    favorite,
+                    ahead,
+                    behind,
+                    ..
+                } => {
+                    icons[i] = Some(
+                        if *current {
+                            oxide_ui::icons::vcs_current_branch()
+                        } else if *favorite {
+                            oxide_ui::icons::vcs_favorite()
+                        } else {
+                            oxide_ui::icons::vcs_branch()
+                        }
+                        .clone(),
+                    );
+                    // ↙ behind, ↗ ahead, as IntelliJ's.
+                    if *ahead > 0 || *behind > 0 {
+                        let count = |n: u32, arrow: &str| {
+                            if n > 0 {
+                                format!("{arrow}{n}")
+                            } else {
+                                String::new()
+                            }
+                        };
+                        details[i] = Some(vec![count(*behind, "↙"), count(*ahead, "↗")]);
+                    }
+                }
+                RowKind::Tag { .. } => icons[i] = Some(oxide_ui::icons::vcs_tag().clone()),
+                _ => {}
             },
-            ..Default::default()
+            None => {}
         }
     }
-
-    fn measure(&mut self, _cx: &mut MeasureCx, _width: Option<f32>) -> (f32, f32) {
-        (0.0, self.rows.len() as f32 * ROW + 4.0)
-    }
-
-    fn accepts_focus(&self) -> bool {
-        true
-    }
-
-    fn draw(&mut self, cx: &mut DrawCx) {
-        let b = cx.bounds();
-        let s = cx.scale;
-        let style = ui_style(theme::UI_FONT_SIZE);
-        let sel = self.selected_index();
-        for i in 0..self.rows.len() {
-            let r = Rect::new(b.x, b.y + i as f32 * ROW, b.w, ROW);
-            if !cx.scene.shows(r) {
-                continue;
-            }
-            let row = self.rows[i].clone();
-            if sel == Some(i) {
-                let c = if cx.is_focused() {
-                    theme::TREE_SELECTION
-                } else {
-                    theme::TREE_SELECTION_INACTIVE
-                };
-                cx.scene.quad(Quad::fill(r, c.get()));
-            }
-            if self.shaped[i].as_ref().is_none_or(|(sc, ..)| *sc != s) {
-                let label = match &row {
-                    PaneRow::Head => "HEAD (Current Branch)".to_string(),
-                    PaneRow::Row(r) => r.label().to_string(),
-                };
-                let line = cx
-                    .text
-                    .shape_line(&label, &[], theme::UI_TEXT.get(), &style, s);
-                let mut counts = Vec::new();
-                if let PaneRow::Row(Row {
-                    kind: RowKind::Branch { ahead, behind, .. },
+    view.set_tree(tree);
+    view.set_node_icons(icons);
+    view.set_iconless(iconless);
+    view.set_node_details(details);
+    view.set_detail_colors(vec![
+        Some(theme::LINK.into()),
+        Some(theme::VCS_ADDED.into()),
+    ]);
+    if !p.query.trim().is_empty() {
+        view.expand_all();
+    } else if !p.opened && view.row_count() > 0 {
+        // Local and Remote open, as RustRover's.
+        p.opened = true;
+        for row in (0..view.row_count()).rev() {
+            let node = view.node_at(row) as usize;
+            if matches!(
+                p.nodes.get(node),
+                Some(Some(PaneRow::Row(Row {
+                    kind: RowKind::Group { .. },
                     ..
-                }) = &row
-                {
-                    for (n, c) in [(*behind, theme::LINK), (*ahead, theme::VCS_ADDED)] {
-                        if n > 0 {
-                            counts.push(cx.text.shape_line(
-                                &n.to_string(),
-                                &[],
-                                c.get(),
-                                &ui_style(11.0),
-                                s,
-                            ));
-                        }
-                    }
-                }
-                self.shaped[i] = Some((s, line, counts));
+                })))
+            ) {
+                view.set_expanded(row, true);
             }
-            let mid = |h: f32| ((r.y + (ROW - h) / 2.0) * s).round() / s;
-            let mut x = b.x + LEFT + Self::depth(&row) as f32 * INDENT;
-            // Groups and folders: a chevron; HEAD and branches line up
-            // with the groups' titles.
-            let chevron = match &row {
-                PaneRow::Row(Row {
-                    kind: RowKind::Group { expanded, .. } | RowKind::Folder { expanded, .. },
-                    ..
-                }) => Some(*expanded),
-                _ => None,
-            };
-            if let Some(open) = chevron {
-                let ic = if open {
-                    oxide_ui::icons::chevron_down()
-                } else {
-                    oxide_ui::icons::chevron_right()
-                };
-                cx.text
-                    .paint_icon(cx.scene, ic, (x, mid(CHEVRON)), CHEVRON, 0.8);
-            }
-            x += CHEVRON + 2.0;
-            let icon: Option<&Icon> = match &row {
-                PaneRow::Head => None,
-                PaneRow::Row(r) => match &r.kind {
-                    RowKind::Folder { .. } => Some(oxide_ui::icons::folder()),
-                    RowKind::Branch {
-                        current, favorite, ..
-                    } => Some(if *current {
-                        oxide_ui::icons::vcs_current_branch()
-                    } else if *favorite {
-                        oxide_ui::icons::vcs_favorite()
-                    } else {
-                        oxide_ui::icons::vcs_branch()
-                    }),
-                    RowKind::Tag { .. } => Some(oxide_ui::icons::vcs_tag()),
-                    _ => None,
-                },
-            };
-            if let Some(ic) = icon {
-                cx.text.paint_icon(cx.scene, ic, (x, mid(ICON)), ICON, 1.0);
-                x += ICON + 4.0;
-            }
-            let (_, line, counts) = self.shaped[i].as_ref().unwrap();
-            cx.text
-                .paint_line(cx.scene, line, (x, mid(line.height / s)));
-            x += line.width / s + 8.0;
-            // ↙ behind, ↗ ahead, as IntelliJ's.
-            let mut ci = counts.iter();
-            if let PaneRow::Row(Row {
-                kind: RowKind::Branch { ahead, behind, .. },
-                ..
-            }) = &row
-            {
-                for (n, ic) in [
-                    (*behind, oxide_ui::icons::vcs_incoming()),
-                    (*ahead, oxide_ui::icons::vcs_outgoing()),
-                ] {
-                    if n == 0 {
-                        continue;
-                    }
-                    cx.text.paint_icon(cx.scene, ic, (x, mid(12.0)), 12.0, 1.0);
-                    x += 13.0;
-                    if let Some(c) = ci.next() {
-                        cx.text.paint_line(cx.scene, c, (x, mid(c.height / s)));
-                        x += c.width / s + 6.0;
-                    }
-                }
-            }
-        }
-        if self.rows.is_empty() {
-            let l = cx.text.shape_line(
-                if self.query.trim().is_empty() {
-                    "No branches"
-                } else {
-                    "No matching branches"
-                },
-                &[],
-                theme::TEXT_MUTED.get(),
-                &style,
-                s,
-            );
-            cx.text
-                .paint_line(cx.scene, &l, (b.x + LEFT + CHEVRON + 2.0, b.y + 4.0));
         }
     }
-
-    fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
-        let b = cx.bounds();
-        match event {
-            Event::MouseDown {
-                pos,
-                button,
-                click_count,
-            } => {
-                cx.request_focus();
-                let Some(i) = self.row_at(b, *pos) else {
-                    return true;
-                };
-                let row = self.rows[i].clone();
-                let on_chevron = {
-                    let x = b.x + LEFT + Self::depth(&row) as f32 * INDENT;
-                    pos.0 < x + CHEVRON + 2.0
-                };
-                match button {
-                    MouseButton::Right => {
-                        self.select(cx, i);
-                        self.show_menu(cx, i, *pos);
-                    }
-                    _ => {
-                        let folder = matches!(
-                            &row,
-                            PaneRow::Row(Row {
-                                kind: RowKind::Group { .. } | RowKind::Folder { .. },
-                                ..
-                            })
-                        );
-                        if folder && (on_chevron || *click_count == 2) {
-                            self.toggle(cx, i);
-                        }
-                        self.select(cx, i);
-                    }
-                }
-                true
-            }
-            Event::FocusGained | Event::FocusLost => {
-                cx.set_needs_display();
-                true
-            }
-            _ => false,
-        }
+    // The selection where it was, by its key.
+    if let Some(k) = &p.selected
+        && let Some(node) = p
+            .nodes
+            .iter()
+            .position(|r| r.as_ref().is_some_and(|r| &key(r) == k))
+    {
+        view.select_node(node as u32);
     }
-
-    fn perform(&mut self, cx: &mut EventCx, action: &Action) -> bool {
-        let n = self.rows.len();
-        if n == 0 {
-            return false;
-        }
-        let at = self.selected_index();
-        if *action == actions::MOVE_DOWN {
-            let i = at.map_or(0, |i| (i + 1).min(n - 1));
-            self.select(cx, i);
-        } else if *action == actions::MOVE_UP {
-            let i = at.map_or(0, |i| i.saturating_sub(1));
-            self.select(cx, i);
-        } else if *action == actions::MOVE_RIGHT || *action == actions::MOVE_LEFT {
-            let Some(i) = at else { return true };
-            if let PaneRow::Row(r) = &self.rows[i]
-                && let Some((_, open)) = model::toggle_key(r)
-                && open == (*action == actions::MOVE_LEFT)
-            {
-                self.toggle(cx, i);
-            }
-        } else {
-            return false;
-        }
-        true
-    }
-
-    fn validate(&self, action: &Action) -> bool {
-        [
-            actions::MOVE_DOWN,
-            actions::MOVE_UP,
-            actions::MOVE_LEFT,
-            actions::MOVE_RIGHT,
-        ]
-        .contains(action)
-    }
-
-    fn accessibility(&mut self, cx: &mut AccessCx) {
-        cx.node.set_role(accesskit::Role::Tree);
-        cx.node.set_label("Branches");
-        let b = cx.bounds;
-        let sel = self.selected_index();
-        for (i, r) in self.rows.iter().enumerate() {
-            let mut n = accesskit::Node::new(accesskit::Role::TreeItem);
-            n.set_label(match r {
-                PaneRow::Head => "HEAD (Current Branch)".to_string(),
-                PaneRow::Row(r) => r.label().to_string(),
-            });
-            if sel == Some(i) {
-                n.set_selected(true);
-            }
-            n.set_bounds(cx.rect(Rect::new(b.x, b.y + i as f32 * ROW, b.w, ROW)));
-            cx.add_virtual_child(i as u32, n);
-        }
-    }
-
-    oxide_ui::impl_as_any!();
+    true
 }
 
 /// The toolbar's buttons, top to bottom.
@@ -670,6 +558,43 @@ mod tests {
                 if name == "phase-1")));
         let found = pane_rows(&branches(), &Memory::default(), "pha");
         assert!(!found.contains(&PaneRow::Head));
+    }
+
+    /// The pane as a tree (D-433): HEAD and the groups at the top, a
+    /// folder holding its branches, every group and folder there to open
+    /// in the view; the counts as the rows' details; the menu's node found
+    /// by its path.
+    #[test]
+    fn the_pane_is_a_tree() {
+        let pane: Pane = Rc::default();
+        pane.borrow_mut().set(&branches(), &Memory::default());
+        let mut view = view(&pane, &Rc::default());
+        assert!(sync_view(&pane, &mut view));
+        assert!(!sync_view(&pane, &mut view), "built only when changed");
+        let p = pane.borrow();
+        let t = p.tree.as_ref().unwrap();
+        let top: Vec<&str> = t.nodes[0]
+            .children
+            .iter()
+            .map(|&c| &*t.nodes[c as usize].name)
+            .collect();
+        assert_eq!(top, ["HEAD (Current Branch)", "Local", "Remote"]);
+        let agent = t.find(std::path::Path::new("Local/oxide/agent-1")).unwrap();
+        assert!(matches!(
+            &p.nodes[agent as usize],
+            Some(PaneRow::Row(Row { kind: RowKind::Branch { name, .. }, .. })) if name == "oxide/agent-1"
+        ));
+        let phase = t.find(std::path::Path::new("Local/phase-1")).unwrap();
+        assert_eq!(
+            view.node_details()[phase as usize],
+            Some(vec![String::new(), "↗88".to_string()])
+        );
+        // Local and Remote open; the folder closed.
+        let shown: Vec<&str> = (0..view.row_count())
+            .map(|r| view.node_name(view.node_at(r)).unwrap())
+            .collect();
+        assert!(shown.contains(&"main") && shown.contains(&"oxide"));
+        assert!(!shown.contains(&"agent-1"));
     }
 
     /// The toolbar acts on the selection: no deleting or comparing the
