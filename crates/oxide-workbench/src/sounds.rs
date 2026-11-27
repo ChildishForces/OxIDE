@@ -1,5 +1,6 @@
-//! Alert sounds for events (D-377): an agent finishing its queue or
-//! asking for something, a run or tests ending, the debugger stopping.
+//! Alert sounds for events (D-377): an agent finishing its queue, asking
+//! for permission, its plan ready for review or a question for you
+//! (D-454), a run or tests ending, the debugger stopping.
 //! Each event has a sound setting (Appearance & Behavior ▸ Sounds); the
 //! choices are the system's sounds (`oxide_ui::system_sounds`). Where an
 //! event happens it calls [`event`]; the workbench plays what's set on its
@@ -15,8 +16,13 @@ use crate::settings::{SettingDef, Settings};
 pub enum SoundEvent {
     /// A coding agent finished its turn with nothing left in its queue.
     AgentFinished,
-    /// A coding agent asks for permission or an answer.
+    /// A coding agent asks for permission (a tool call to allow).
     AgentNeedsInput,
+    /// A coding agent's plan is ready for review (D-454; leaving plan mode,
+    /// D-323).
+    AgentPlanReady,
+    /// A coding agent asks a question (D-454; an elicitation, D-322).
+    AgentQuestion,
     /// A run ended with exit code 0.
     RunSucceeded,
     /// A run ended with another code.
@@ -30,9 +36,11 @@ pub enum SoundEvent {
 }
 
 impl SoundEvent {
-    pub const ALL: [SoundEvent; 7] = [
+    pub const ALL: [SoundEvent; 9] = [
         SoundEvent::AgentFinished,
         SoundEvent::AgentNeedsInput,
+        SoundEvent::AgentPlanReady,
+        SoundEvent::AgentQuestion,
         SoundEvent::RunSucceeded,
         SoundEvent::RunFailed,
         SoundEvent::TestsPassed,
@@ -44,7 +52,11 @@ impl SoundEvent {
     pub fn key(self) -> &'static str {
         match self {
             SoundEvent::AgentFinished => "sounds.agent_finished",
+            // Its key from before D-454, when it covered plans and
+            // questions too: a sound chosen then is kept.
             SoundEvent::AgentNeedsInput => "sounds.agent_needs_input",
+            SoundEvent::AgentPlanReady => "sounds.agent_plan_ready",
+            SoundEvent::AgentQuestion => "sounds.agent_question",
             SoundEvent::RunSucceeded => "sounds.run_succeeded",
             SoundEvent::RunFailed => "sounds.run_failed",
             SoundEvent::TestsPassed => "sounds.tests_passed",
@@ -53,10 +65,22 @@ impl SoundEvent {
         }
     }
 
+    /// What it plays by default: nothing, or the permission requests'
+    /// sound for the events split from them (D-454), so a sound chosen for
+    /// those before still plays for plans and questions.
+    fn default(self) -> &'static str {
+        match self {
+            SoundEvent::AgentPlanReady | SoundEvent::AgentQuestion => SAME_AS_PERMISSION,
+            _ => NONE,
+        }
+    }
+
     fn title(self) -> &'static str {
         match self {
             SoundEvent::AgentFinished => "AI agent finished its queue",
-            SoundEvent::AgentNeedsInput => "AI agent needs input",
+            SoundEvent::AgentNeedsInput => "AI agent asks for permission",
+            SoundEvent::AgentPlanReady => "AI agent's plan is ready for review",
+            SoundEvent::AgentQuestion => "AI agent asks a question",
             SoundEvent::RunSucceeded => "Run finished",
             SoundEvent::RunFailed => "Run failed",
             SoundEvent::TestsPassed => "Tests passed",
@@ -71,16 +95,32 @@ pub const VOLUME: &str = "sounds.volume";
 pub const ONLY_IN_BACKGROUND: &str = "sounds.only_in_background";
 /// No sound (a computed choice's value can't be empty).
 pub const NONE: &str = "none";
+/// The permission requests' sound (D-454): plans' and questions' default.
+pub const SAME_AS_PERMISSION: &str = "same_as_permission";
 
 /// The choices: none, then the system's sounds (value: the file).
 fn choices(_project: Option<&Path>) -> Vec<(String, String)> {
     std::iter::once((NONE.to_string(), "None".to_string()))
-        .chain(
-            oxide_ui::system_sounds()
-                .into_iter()
-                .map(|(p, name)| (p.to_string_lossy().into_owned(), name)),
-        )
+        .chain(sounds())
         .collect()
+}
+
+/// A plan's or a question's choices (D-454): the permission requests'
+/// sound first, then as any event's.
+fn choices_or_same(project: Option<&Path>) -> Vec<(String, String)> {
+    std::iter::once((
+        SAME_AS_PERMISSION.to_string(),
+        "Same as permission requests".to_string(),
+    ))
+    .chain(choices(project))
+    .collect()
+}
+
+/// The system's sounds (value: the file).
+fn sounds() -> impl Iterator<Item = (String, String)> {
+    oxide_ui::system_sounds()
+        .into_iter()
+        .map(|(p, name)| (p.to_string_lossy().into_owned(), name))
 }
 
 /// The settings: a sound for each event, the volume, and whether to play
@@ -89,7 +129,12 @@ pub fn settings() -> Vec<SettingDef> {
     let mut defs: Vec<SettingDef> = SoundEvent::ALL
         .iter()
         .map(|e| {
-            SettingDef::choice_with(e.key(), e.title(), PAGE, choices, NONE)
+            let options = if e.default() == SAME_AS_PERMISSION {
+                choices_or_same
+            } else {
+                choices
+            };
+            SettingDef::choice_with(e.key(), e.title(), PAGE, options, e.default())
                 .section("Play a sound when")
         })
         .collect();
@@ -112,7 +157,18 @@ pub fn settings() -> Vec<SettingDef> {
 
 /// Whether a setting's value names a sound.
 fn is_sound(value: &str) -> bool {
-    !value.is_empty() && value != NONE
+    !value.is_empty() && value != NONE && value != SAME_AS_PERMISSION
+}
+
+/// The sound `e` plays as `settings` say: its own, or the permission
+/// requests' where it's set to theirs (D-454).
+fn sound_of(settings: &Settings, e: SoundEvent) -> String {
+    let v = settings.text(e.key());
+    if v == SAME_AS_PERMISSION {
+        settings.text(SoundEvent::AgentNeedsInput.key())
+    } else {
+        v
+    }
 }
 
 thread_local! {
@@ -155,7 +211,7 @@ impl Sounds {
         // One sound a frame: the first event's that has one.
         if let Some(file) = events
             .iter()
-            .map(|e| settings.text(e.key()))
+            .map(|e| sound_of(settings, *e))
             .find(|f| is_sound(f))
         {
             oxide_ui::play_sound(Path::new(&file), volume);
@@ -170,7 +226,7 @@ impl Sounds {
         }
         let now: Vec<String> = SoundEvent::ALL
             .iter()
-            .map(|e| draft.text(e.key()))
+            .map(|e| sound_of(draft, *e))
             .collect();
         if let Some((_, before)) = &self.draft_seen
             && let Some(file) = now
@@ -208,10 +264,33 @@ mod tests {
     fn a_setting_for_each_event() {
         let s = Settings::new(settings());
         for e in SoundEvent::ALL {
-            assert_eq!(s.text(e.key()), NONE, "{e:?} is silent by default");
+            assert_eq!(s.text(e.key()), e.default(), "{e:?}");
+            assert!(!is_sound(&sound_of(&s, e)), "{e:?} is silent by default");
         }
         assert_eq!(s.int(VOLUME), 70);
         assert!(!s.bool(ONLY_IN_BACKGROUND));
+    }
+
+    /// Plans and questions (D-454) play the permission requests' sound
+    /// until given their own (or none).
+    #[test]
+    fn plans_and_questions_follow_permission_requests_until_set() {
+        let mut s = Settings::new(settings());
+        let ping = "/System/Library/Sounds/Ping.aiff";
+        s.set(
+            SoundEvent::AgentNeedsInput.key(),
+            Some(serde_json::Value::from(ping)),
+            crate::settings::Scope::Global,
+        );
+        assert_eq!(sound_of(&s, SoundEvent::AgentPlanReady), ping);
+        assert_eq!(sound_of(&s, SoundEvent::AgentQuestion), ping);
+        s.set(
+            SoundEvent::AgentQuestion.key(),
+            Some(serde_json::Value::from(NONE)),
+            crate::settings::Scope::Global,
+        );
+        assert!(!is_sound(&sound_of(&s, SoundEvent::AgentQuestion)));
+        assert_eq!(sound_of(&s, SoundEvent::AgentPlanReady), ping);
     }
 
     /// The system's sounds are offered and play (silently here).

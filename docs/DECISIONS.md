@@ -5759,6 +5759,14 @@ Three languages from PLAN.md §2.16 group 4 (Chris: "Let's do Lua, TF, Nix next"
 - **Not verified:** the bell, ⌥ as Meta, middle-click paste, copy on selection and Escape live (they need real keys and mouse); the cursor's shape (the snapshot caught the blink's off phase); fonts other than the default.
 - **Also:** the Settings tree's search test expects the Terminal page for "edit font" now (its font, and "editor" in Escape's setting).
 
+### D-454 · Sounds for an agent's plan and its questions (user)
+
+- **What (Chris):** "Can you also add alert sound options for plan and ask questions skills to alert that interaction is required?"
+- **Found:** both already rang D-377's "AI agent needs input", with permission requests: one sound for three kinds of waiting.
+- **Done:** two events of their own on the Sounds page: **AI agent's plan is ready for review** (a permission request carrying a plan, leaving plan mode, D-323) and **AI agent asks a question** (an elicitation, D-322). The old event is now **AI agent asks for permission**, its key kept (`sounds.agent_needs_input`), so a sound chosen before stays. The new ones default to **Same as permission requests** (`SAME_AS_PERMISSION`, offered first in their menus), so whoever chose a sound for "needs input" still hears it for plans and questions until they choose another or None; choosing it in Settings previews the permission sound.
+- **Verified:** tests (every event silent by default; plans and questions play the permission sound until set, then their own or none). The workspace's tests, clippy.
+- **Not verified:** live with an agent (it'd take a real plan and a real question from one).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

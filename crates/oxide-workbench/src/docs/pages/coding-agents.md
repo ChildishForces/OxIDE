@@ -104,7 +104,7 @@ Deleting the session removes its worktree and branch.
 
 ## Alert sounds
 
-OxIDE can play a sound when an agent finishes its queue or needs your input: choose sounds for **AI agent finished its queue** and **AI agent needs input** in **Settings ▸ Appearance & Behavior ▸ Sounds**, and turn on **Only while OxIDE is in the background** if you only want them when you're elsewhere.
+OxIDE can play a sound when an agent finishes its queue or needs you: choose sounds for **AI agent finished its queue**, **AI agent asks for permission**, **AI agent's plan is ready for review** and **AI agent asks a question** in **Settings ▸ Appearance & Behavior ▸ Sounds** (the plan and question ones play the permission sound until you choose their own), and turn on **Only while OxIDE is in the background** if you only want them when you're elsewhere.
 
 ## The IDE's own tools for agents
 

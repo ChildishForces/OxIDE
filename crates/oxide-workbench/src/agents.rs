@@ -2196,7 +2196,12 @@ impl Agents {
                         answered: None,
                         plan: plan.is_some(),
                     });
-                    crate::sounds::event(crate::sounds::SoundEvent::AgentNeedsInput);
+                    // A plan to review has a sound of its own (D-454).
+                    crate::sounds::event(if plan.is_some() {
+                        crate::sounds::SoundEvent::AgentPlanReady
+                    } else {
+                        crate::sounds::SoundEvent::AgentNeedsInput
+                    });
                 }
                 None => {
                     if let Some(c) = self.client(a) {
@@ -2287,7 +2292,7 @@ impl Agents {
                 let qs = question::questions(&message, &fields);
                 match self.chat_of(a, &session_id) {
                     Some(i) if !qs.is_empty() => {
-                        crate::sounds::event(crate::sounds::SoundEvent::AgentNeedsInput);
+                        crate::sounds::event(crate::sounds::SoundEvent::AgentQuestion);
                         let title = qs[0].text().to_string();
                         let c = &mut self.chats[i];
                         c.log.push(Entry::Question {

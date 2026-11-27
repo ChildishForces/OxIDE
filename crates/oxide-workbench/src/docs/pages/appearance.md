@@ -98,7 +98,11 @@ In **Settings ▸ Editor ▸ General**:
 OxIDE can play a sound when something you may be waiting for happens. In **Settings ▸ Appearance & Behavior ▸ Sounds**, under **Play a sound when**, choose a sound (or **None**, the default) for each of these:
 
 - **AI agent finished its queue**: a coding agent finished its turn with nothing left to do.
-- **AI agent needs input**: a coding agent asks for permission or an answer.
+- **AI agent asks for permission**: a coding agent wants to use a tool that needs your approval.
+- **AI agent's plan is ready for review**: a coding agent in plan mode has finished its plan and waits for you to accept it or ask for changes.
+- **AI agent asks a question**: a coding agent asks you to choose or answer something.
+
+The plan and question events start as **Same as permission requests**, so they play whatever you chose for permission requests; choose another sound, or **None**, to tell them apart.
 - **Run finished** and **Run failed**: a run ended with exit code 0, or with another code.
 - **Tests passed** and **Tests failed**: a test run ended with every test passing, or with failures.
 - **Debugger stopped at a breakpoint or exception** (not after a step).
