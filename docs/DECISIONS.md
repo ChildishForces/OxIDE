@@ -5324,6 +5324,12 @@ The second of D-410's four milestones.
 - **Decided:** the dot was Material 3's stop indicator (D-406), marking the track's end. On a flat bar it reads as a stray dot, so only the wavy bar draws it now. Revisit if the wavy bar's dot is unwanted too.
 - **Verified:** a snapshot of the kitchen sink's variants (flat: none; wavy: still there); the progress bar's tests and clippy.
 
+### D-415 · FadeIn takes twice as long
+
+- **What (Chris):** "double the duration of kit::widgets::FadeIn."
+- **Decided:** `fade_in::DURATION` goes from 180 ms to 360 ms; the rise (4 px) and the ease-out stay. It reaches everything that fades in: the agent log's new rows and the kitchen sink's Fade in page. It's still timed redraws of just the row, 8 ms apart, for the 360 ms.
+- **Verified:** `FadeIn`'s tests (written against the constant) and clippy.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

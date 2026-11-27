@@ -1,6 +1,6 @@
 //! A container whose content fades in as it rises into place (D-266),
 //! OpenIDEA's `entryIn`: opacity 0 → 1 and 4 px below → in place over
-//! 180 ms, eased out. It's drawn as one image while it fades
+//! 360 ms, eased out (D-415; 180 ms before). It's drawn as one image while it fades
 //! ([`Widget::composite`]), so its parts fade together; once in place it
 //! draws straight into the frame again.
 //!
@@ -14,7 +14,7 @@ use taffy::Style;
 use crate::kit::{AccessCx, Composite, DrawCx, Widget};
 
 /// How long it takes, and how far below it starts (logical px).
-pub const DURATION: Duration = Duration::from_millis(180);
+pub const DURATION: Duration = Duration::from_millis(360);
 pub const RISE: f32 = 4.0;
 /// Between frames while it fades.
 const FRAME: Duration = Duration::from_millis(8);
