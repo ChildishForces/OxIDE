@@ -146,6 +146,7 @@ thumb_active = "rgba(255, 255, 255, 0.32)"
 hover = "#45494a"
 selected = "#4e5254"
 badge = "#40434a"
+drop_slot = "ui.background"
 
 [run_widget]
 run = "#5fa865"

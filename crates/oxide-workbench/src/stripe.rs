@@ -3,6 +3,13 @@
 //! window's toggle action along the responder chain; dragging it moves the
 //! tool window, as IntelliJ's (D-383): the button reports where it's
 //! dragged and dropped, and [`DockPreview`] shows where it would go.
+//! While a button's dragged, [`StripeSlot`] marks where it would land
+//! in the stripe, as a dragged tab's slot does (D-344): it and the
+//! buttons slide to their places within a group ([`Glide`]); moving to
+//! another group, the old slot shrinks and fades as the new one grows
+//! in (D-435).
+
+use std::time::Instant;
 
 use oxide_render::{Icon, Quad, Rect};
 use oxide_ui::kit::taffy::{Dimension, Style};
@@ -33,6 +40,81 @@ pub struct StripeButton {
     drags: Option<Drags>,
     pressed: Option<(f32, f32)>,
     dragging: bool,
+    /// Sliding to where layout puts it while another button's dragged.
+    glide: Glide,
+}
+
+/// The time constant of a slide, as tabs moving aside for a dragged
+/// one (D-344).
+const GLIDE_EASE: f32 = theme::motion::TAB_SETTLE.as_secs_f32();
+/// The farthest a slide starts from (a button and a bit: the gap moving
+/// past a button, or the divider showing).
+const GLIDE_MAX: f32 = 48.0;
+/// A slot's scale when it's barely there (growing in, shrinking out).
+const SLOT_MIN_SCALE: f32 = 0.5;
+
+/// A stripe item's vertical slide (D-435): while on, a move layout makes
+/// is drawn from where it was, easing to where it is, as tabs moving
+/// aside (D-344). Off (or instant), it's drawn where it is.
+#[derive(Default)]
+pub struct Glide {
+    on: bool,
+    /// Where layout last put it (window px).
+    laid: Option<f32>,
+    /// Drawn this far from where it's laid out.
+    offset: f32,
+    tick: Option<Instant>,
+}
+
+impl Glide {
+    pub fn set_on(&mut self, on: bool) {
+        self.on = on;
+        if !on {
+            self.offset = 0.0;
+            self.tick = None;
+        }
+    }
+
+    /// Forget where it was: its next place isn't slid to.
+    pub fn reset(&mut self) {
+        self.laid = None;
+        self.offset = 0.0;
+    }
+
+    /// Where to draw it, laid out at `y`, now: the offset from `y`.
+    pub fn step(&mut self, y: f32) -> f32 {
+        let now = Instant::now();
+        let instant = theme::motion::instant();
+        if self.on && !instant {
+            let dt = self
+                .tick
+                .map_or(0.0, |t| now.duration_since(t).as_secs_f32().min(0.1));
+            self.offset *= (-dt / GLIDE_EASE).exp();
+            if let Some(was) = self.laid {
+                self.offset = (self.offset + was - y).clamp(-GLIDE_MAX, GLIDE_MAX);
+            }
+            if self.offset.abs() < 0.25 {
+                self.offset = 0.0;
+            }
+        } else {
+            self.offset = 0.0;
+        }
+        self.laid = Some(y);
+        self.tick = Some(now);
+        self.offset
+    }
+
+    /// Still moving (draw again next frame).
+    pub fn moving(&self) -> bool {
+        self.offset != 0.0
+    }
+
+    /// While moving, what it covers: `r` and where it'll be drawn next.
+    fn damage(&self, r: Rect) -> Rect {
+        let top = r.y.min(r.y - self.offset) - 1.0;
+        let bottom = (r.y + r.h).max(r.y + r.h - self.offset) + 1.0;
+        Rect::new(r.x, top, r.w, bottom - top)
+    }
 }
 
 /// A stripe button's drag (D-383), for the workbench.
@@ -68,7 +150,14 @@ impl StripeButton {
             drags: None,
             pressed: None,
             dragging: false,
+            glide: Glide::default(),
         }
+    }
+
+    /// Slide to where layout puts it (another button's being dragged,
+    /// D-435), or stop sliding.
+    pub fn set_gliding(&mut self, on: bool) {
+        self.glide.set_on(on);
     }
 
     /// Report drags to `drags` (D-383).
@@ -112,18 +201,7 @@ impl StripeButton {
     /// The highlight in `b`: IntelliJ's button less its icon padding, on
     /// the islands' side of the stripe (D-188).
     fn highlight(&self, b: Rect) -> Rect {
-        let (top, left, bottom, right) = theme::metrics().stripe_inset;
-        let (left, right) = if self.right {
-            (right, left)
-        } else {
-            (left, right)
-        };
-        Rect::new(
-            b.x + left,
-            b.y + top,
-            b.w - left - right,
-            b.h - top - bottom,
-        )
+        highlight(b, self.right)
     }
 
     /// The shortcut its tooltip shows (`cmd+1`).
@@ -214,6 +292,147 @@ impl Widget for DockPreview {
     oxide_ui::impl_as_any!();
 }
 
+/// Where a dragged stripe button would land (D-435): a recessed slot
+/// (`STRIPE_DROP_SLOT`) the size of a button's highlight, as a dragged
+/// tab's (D-344). It slides within its group, grows in where it appears, and
+/// a `leaving` one (left where the slot was, out of the layout) shrinks
+/// and fades out.
+pub struct StripeSlot {
+    right: bool,
+    glide: Glide,
+    /// When it started growing in (or shrinking out).
+    since: Option<Instant>,
+    leaving: bool,
+    /// Where it's put, when `leaving` (from the stripe's corner).
+    at: (f32, f32),
+}
+
+impl StripeSlot {
+    pub fn new(right: bool) -> Self {
+        let mut glide = Glide::default();
+        glide.set_on(true);
+        Self {
+            right,
+            glide,
+            since: Some(Instant::now()),
+            leaving: false,
+            at: (0.0, 0.0),
+        }
+    }
+
+    /// A slot shrinking out at `at` (from the stripe's top left), taking
+    /// no room.
+    pub fn leaving(right: bool, at: (f32, f32)) -> Self {
+        Self {
+            leaving: true,
+            at,
+            ..Self::new(right)
+        }
+    }
+
+    /// It's moved to another group: grow in there, without sliding.
+    pub fn appear(&mut self, right: bool) {
+        self.right = right;
+        self.glide.reset();
+        self.since = Some(Instant::now());
+    }
+
+    /// How far it's grown in (or, leaving, still there): 0 to 1.
+    fn presence(&self) -> f32 {
+        let d = theme::motion::duration(theme::motion::FADE).as_secs_f32();
+        let t = match self.since {
+            Some(s) if d > 0.0 => (s.elapsed().as_secs_f32() / d).min(1.0),
+            _ => 1.0,
+        };
+        let t = theme::motion::EASE_FADE.at(t);
+        if self.leaving { 1.0 - t } else { t }
+    }
+
+    /// Done growing or shrinking.
+    pub fn settled(&self) -> bool {
+        let p = self.presence();
+        if self.leaving { p <= 0.0 } else { p >= 1.0 }
+    }
+}
+
+impl Widget for StripeSlot {
+    fn hit_testable(&self) -> bool {
+        false
+    }
+
+    fn style(&self) -> Style {
+        let (w, h) = theme::metrics().stripe_button;
+        let mut s = Style {
+            flex_shrink: 0.0,
+            size: oxide_ui::kit::taffy::Size {
+                width: Dimension::length(w),
+                height: Dimension::length(h),
+            },
+            ..Default::default()
+        };
+        if self.leaving {
+            use oxide_ui::kit::taffy::{LengthPercentageAuto, Position};
+            s.position = Position::Absolute;
+            s.inset = oxide_ui::kit::taffy::Rect {
+                left: LengthPercentageAuto::length(self.at.0),
+                top: LengthPercentageAuto::length(self.at.1),
+                right: LengthPercentageAuto::auto(),
+                bottom: LengthPercentageAuto::auto(),
+            };
+        }
+        s
+    }
+
+    fn overdraw(&self) -> f32 {
+        GLIDE_MAX
+    }
+
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let b = cx.bounds();
+        let offset = if self.leaving {
+            0.0
+        } else {
+            self.glide.step(b.y)
+        };
+        let p = self.presence();
+        let animating = self.glide.moving() || !self.settled();
+        if animating {
+            let next = Instant::now() + theme::motion::FRAME;
+            cx.set_needs_display_in_at(self.glide.damage(b), next);
+        }
+        if p <= 0.0 {
+            return;
+        }
+        let h = highlight(b, self.right);
+        let scale = SLOT_MIN_SCALE + (1.0 - SLOT_MIN_SCALE) * p;
+        let (w, hh) = (h.w * scale, h.h * scale);
+        let r = Rect::new(
+            h.x + (h.w - w) / 2.0,
+            h.y + offset + (h.h - hh) / 2.0,
+            w,
+            hh,
+        );
+        let c = theme::STRIPE_DROP_SLOT.get();
+        cx.scene.quad(
+            Quad::fill(r, c.with_alpha(c.a * p)).rounded(theme::metrics().stripe_radius * scale),
+        );
+    }
+
+    fn accessibility(&mut self, cx: &mut AccessCx) {
+        cx.node.set_role(accesskit::Role::GenericContainer);
+    }
+
+    oxide_ui::impl_as_any!();
+}
+
+/// A button's highlight in `b`: IntelliJ's button less its icon padding,
+/// on the islands' side of the stripe (D-188).
+fn highlight(b: Rect, right: bool) -> Rect {
+    let (top, left, bottom, r) = theme::metrics().stripe_inset;
+    let (left, r) = if right { (r, left) } else { (left, r) };
+    Rect::new(b.x + left, b.y + top, b.w - left - r, b.h - top - bottom)
+}
+
 impl Widget for StripeButton {
     /// Its tool window's name and shortcut, as IntelliJ's (D-164).
     /// IntelliJ's larger stripe tooltip, beside the button (D-240).
@@ -241,8 +460,21 @@ impl Widget for StripeButton {
         }
     }
 
+    fn overdraw(&self) -> f32 {
+        // Only while it may slide: otherwise a repaint stays its own.
+        if self.glide.on { GLIDE_MAX } else { 0.0 }
+    }
+
     fn draw(&mut self, cx: &mut DrawCx) {
-        let b = self.highlight(cx.bounds());
+        let bounds = cx.bounds();
+        // Sliding aside for a dragged button (D-435).
+        let offset = self.glide.step(bounds.y);
+        if self.glide.moving() {
+            let next = Instant::now() + theme::motion::FRAME;
+            cx.set_needs_display_in_at(self.glide.damage(bounds), next);
+        }
+        let mut b = self.highlight(bounds);
+        b.y += offset;
         // Dimmed while the window is in the background (D-249).
         let opacity = if cx.is_window_focused() {
             1.0

@@ -209,10 +209,11 @@ tokens! {
     SCROLLBAR = "scrollbar.thumb";
     SCROLLBAR_ACTIVE = "scrollbar.thumb_active";
     /// Tool window stripes: a hovered and a selected button, a button's
-    /// badge.
+    /// badge, and where a dragged button would land (recessed, D-435).
     STRIPE_HOVER = "stripe.hover";
     STRIPE_SELECTED = "stripe.selected";
     STRIPE_BADGE = "stripe.badge";
+    STRIPE_DROP_SLOT = "stripe.drop_slot";
     /// The run widget: run and stop, at rest and pressed.
     RUN_GREEN = "run_widget.run";
     RUN_GREEN_PRESSED = "run_widget.run_pressed";

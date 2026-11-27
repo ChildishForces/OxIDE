@@ -868,6 +868,10 @@ pub struct Workbench {
     /// While a button is dragged: the gap it would land in, and the
     /// button (hidden meanwhile), as IntelliJ's stripes open up.
     drag_gap: Option<(WidgetId, WidgetId)>,
+    /// The stripe group the gap's in (side, group), and the slots left
+    /// shrinking where it was (D-435), out of the layout.
+    drag_group: Option<(usize, usize)>,
+    drag_ghosts: Vec<WidgetId>,
     /// The background tasks indicator and its popup (D-118).
     background: background::Background,
     /// The language servers' button and popup, beside it (D-123).
@@ -2031,6 +2035,8 @@ impl Workbench {
             stripe_drags,
             dock_preview: None,
             drag_gap: None,
+            drag_group: None,
+            drag_ghosts: Vec::new(),
             highlighter_for,
             registered,
             profile_actions: Vec::new(),
@@ -2995,8 +3001,12 @@ impl Workbench {
     /// The buttons of `to`'s group, top to bottom (D-383, D-394): a
     /// stripe's first group, its second, or its foot.
     fn group_buttons(&self, tree: &WidgetTree, to: Anchor) -> Vec<WidgetId> {
-        let gap = self.drag_gap.map(|(g, _)| g);
-        let keep = |v: &[WidgetId]| v.iter().copied().filter(|c| Some(*c) != gap).collect();
+        let keep = |v: &[WidgetId]| {
+            v.iter()
+                .copied()
+                .filter(|c| !self.is_drag_mark(*c))
+                .collect()
+        };
         let side = to.side();
         let (sep, spacer) = self.stripe_marks[side];
         let kids = tree.children(self.stripes[side]);
@@ -3007,6 +3017,47 @@ impl Workbench {
             1 => keep(&kids[sep + 1..spacer]),
             _ => keep(&kids[spacer + 1..]),
         }
+    }
+
+    /// The drag's gap or a slot shrinking where it was (D-435): in a
+    /// stripe, but not a button.
+    fn is_drag_mark(&self, id: WidgetId) -> bool {
+        self.drag_gap.is_some_and(|(g, _)| g == id) || self.drag_ghosts.contains(&id)
+    }
+
+    /// Every stripe button slides to its place (D-435), while a button's
+    /// dragged; or stops.
+    fn set_stripe_gliding(&self, tree: &mut WidgetTree, on: bool) {
+        for area in &self.areas {
+            for (_, _, b) in &area.windows {
+                if let Some(sb) = tree.get_mut_quiet::<StripeButton>(*b) {
+                    sb.set_gliding(on);
+                }
+            }
+        }
+    }
+
+    /// The gap leaves its group (D-435): a slot left there shrinks and
+    /// fades out, under the buttons closing up, while the gap grows in
+    /// its new place. Slots done shrinking go.
+    fn leave_group(&mut self, tree: &mut WidgetTree, gap: WidgetId) {
+        self.drag_ghosts.retain(|g| {
+            let done = tree
+                .get_mut_quiet::<stripe::StripeSlot>(*g)
+                .is_none_or(|s| s.settled());
+            if done {
+                tree.remove(*g);
+            }
+            !done
+        });
+        let Some(parent) = tree.parent(gap) else {
+            return;
+        };
+        let (f, pf) = (tree.frame(gap), tree.frame(parent));
+        let right = parent == self.stripes[1];
+        let ghost = tree.add(stripe::StripeSlot::leaving(right, (f.x - pf.x, f.y - pf.y)));
+        tree.insert_at(parent, 0, ghost);
+        self.drag_ghosts.push(ghost);
     }
 
     /// Put the drag's gap at `to`'s `index` (none: out of the stripes).
@@ -3094,7 +3145,7 @@ impl Workbench {
         let first_end = self
             .group_buttons(tree, Anchor::at(side, 0))
             .iter()
-            .filter(|b| **b != dragged)
+            .filter(|b| **b != dragged && !tree.is_hidden(**b))
             .map(|b| tree.frame(*b))
             .map(|f| f.y + f.h)
             .fold(stripe.y, f32::max);
@@ -3117,17 +3168,32 @@ impl Workbench {
             2
         };
         let anchor = Anchor::at(side, group);
-        let buttons: Vec<oxide_render::Rect> = self
+        // Its place among the group's buttons, hidden ones too (as
+        // `place_gap` counts), but placed by the visible ones: a hidden
+        // button's frame says nothing of where it is (D-435).
+        let all: Vec<WidgetId> = self
             .group_buttons(tree, anchor)
             .into_iter()
             .filter(|b| *b != dragged)
-            .map(|b| tree.frame(b))
             .collect();
-        let index = buttons.iter().filter(|f| f.y + f.h / 2.0 < pos.1).count();
-        let y = match (
-            buttons.get(index),
-            index.checked_sub(1).and_then(|i| buttons.get(i)),
-        ) {
+        let shown = |b: &WidgetId| !tree.is_hidden(*b);
+        let index = all
+            .iter()
+            .position(|b| {
+                let f = tree.frame(*b);
+                shown(b) && f.y + f.h / 2.0 >= pos.1
+            })
+            .unwrap_or(all.len());
+        let next = all[index..]
+            .iter()
+            .find(|b| shown(b))
+            .map(|b| tree.frame(*b));
+        let prev = all[..index]
+            .iter()
+            .rev()
+            .find(|b| shown(b))
+            .map(|b| tree.frame(*b));
+        let y = match (next.as_ref(), prev.as_ref()) {
             (Some(next), _) => next.y - 1.0,
             (None, Some(prev)) => prev.y + prev.h + 1.0,
             (None, None) => match group {
@@ -3240,18 +3306,13 @@ impl Workbench {
             };
             let button = self.areas[a].windows[w].2;
             // The button leaves its place; a gap opens where it would go.
+            // The slot marking it is drawn (D-435), the others slide aside.
             if self.drag_gap.is_none() {
-                let (bw, bh) = theme::metrics().stripe_button;
-                let gap = tree.add(Panel::new(Style {
-                    flex_shrink: 0.0,
-                    size: oxide_ui::kit::taffy::Size {
-                        width: Dimension::length(bw),
-                        height: Dimension::length(bh),
-                    },
-                    ..Default::default()
-                }));
+                let gap = tree.add(stripe::StripeSlot::new(false));
                 tree.set_hidden(button, true);
                 self.drag_gap = Some((gap, button));
+                self.drag_group = None;
+                self.set_stripe_gliding(tree, true);
             }
             let slot = self.drop_slot(tree, button, pos).or_else(|| {
                 header
@@ -3266,6 +3327,11 @@ impl Workbench {
                     tree.remove(gap);
                     tree.set_hidden(b, false);
                 }
+                for g in std::mem::take(&mut self.drag_ghosts) {
+                    tree.remove(g);
+                }
+                self.drag_group = None;
+                self.set_stripe_gliding(tree, false);
                 if let Some((to, index, _)) = slot {
                     self.move_to_slot(tree, &action, to, index);
                     self.save_state(tree);
@@ -3274,7 +3340,21 @@ impl Workbench {
                 }
                 continue;
             }
+            // Another group: the slot shrinks out there and grows in here
+            // rather than crossing the window (D-435).
+            let group = slot.map(|(to, ..)| (to.side(), to.group()));
+            let moved = group != self.drag_group;
+            if moved && let Some((gap, _)) = self.drag_gap {
+                self.leave_group(tree, gap);
+            }
             self.place_gap(tree, slot.map(|(to, i, _)| (to, i)));
+            if moved
+                && let (Some((side, _)), Some((gap, _))) = (group, self.drag_gap)
+                && let Some(s) = tree.get_mut_quiet::<stripe::StripeSlot>(gap)
+            {
+                s.appear(side == 1);
+            }
+            self.drag_group = group;
             let area = slot.and_then(|(to, ..)| self.dock_area(tree, to));
             let (icon, label) = tree
                 .get_mut_quiet::<StripeButton>(button)
@@ -5158,7 +5238,7 @@ impl Workbench {
         let empty = tree
             .children(right)
             .iter()
-            .all(|&b| b == sep || b == spacer || tree.is_hidden(b));
+            .all(|&b| b == sep || b == spacer || tree.is_hidden(b) || self.is_drag_mark(b));
         if tree.is_hidden(right) != empty {
             tree.set_hidden(right, empty);
             tree.set_needs_layout();
@@ -5171,7 +5251,9 @@ impl Workbench {
         let has = self.tool_window_available(action);
         if let Some((a, w)) = self.find_tool_window(action) {
             let button = self.areas[a].windows[w].2;
-            if tree.is_hidden(button) == has {
+            // A dragged button stays out of its stripe (D-435).
+            let dragged = self.drag_gap.is_some_and(|(_, b)| b == button);
+            if !dragged && tree.is_hidden(button) == has {
                 tree.set_hidden(button, !has);
                 self.sync_right_stripe(tree);
             }
@@ -13137,6 +13219,56 @@ mod tests {
             .map(String::as_str)
             .collect();
         assert_eq!(right.first(), Some(&"project"));
+    }
+
+    /// A dragged button's slot (D-435): the button stays out of its
+    /// stripe even when its availability is checked again; moving within
+    /// a group moves the slot, and the buttons slide; moving to another
+    /// group leaves a slot shrinking there; dropping clears it all.
+    #[test]
+    fn a_dragged_buttons_slot_moves_within_a_group_and_fades_across() {
+        use winit::event::MouseButton;
+        let (mut tree, mut wb, _dir) = bench();
+        let mut text = oxide_render::TextSystem::new();
+        let project = wb.areas[0].windows[0].2;
+        let f = tree.frame(project);
+        let p = (f.x + f.w / 2.0, f.y + f.h / 2.0);
+        let lf = tree.frame(wb.stripes[0]);
+        tree.mouse_down(p, MouseButton::Left, 1);
+        tree.mouse_moved((p.0, p.1 + 30.0));
+        wb.run_stripe_drags(&mut tree);
+        tree.layout((1200.0, 800.0), 1.0, &mut text);
+        assert!(tree.is_hidden(project), "out of its stripe");
+        wb.sync_available(&mut tree, &Action::new("toolwindow.project"));
+        assert!(tree.is_hidden(project), "still out after a check");
+        let (gap, _) = wb.drag_gap.expect("a slot");
+        assert!(tree.get_mut_quiet::<stripe::StripeSlot>(gap).is_some());
+        assert_eq!(tree.parent(gap), Some(wb.stripes[0]));
+        assert!(wb.drag_ghosts.is_empty(), "no slot left behind yet");
+        // Within the group: no slot left behind.
+        tree.mouse_moved((p.0, p.1 + 2.0));
+        wb.run_stripe_drags(&mut tree);
+        tree.layout((1200.0, 800.0), 1.0, &mut text);
+        assert!(wb.drag_ghosts.is_empty(), "the slot slides within a group");
+        // To the right stripe: a slot shrinks out on the left.
+        let main = tree.frame(tree.parent(wb.stripes[0]).unwrap());
+        tree.mouse_moved((main.x + main.w - 4.0, lf.y + 10.0));
+        wb.run_stripe_drags(&mut tree);
+        tree.layout((1200.0, 800.0), 1.0, &mut text);
+        assert_eq!(wb.drag_ghosts.len(), 1, "one slot left shrinking");
+        let ghost = wb.drag_ghosts[0];
+        assert_eq!(tree.parent(ghost), Some(wb.stripes[0]));
+        assert_eq!(tree.parent(gap), Some(wb.stripes[1]));
+        assert!(
+            !wb.group_buttons(&tree, Anchor::Left).contains(&ghost),
+            "not a button"
+        );
+        let to = (main.x + main.w - 4.0, lf.y + 10.0);
+        tree.mouse_up(to, MouseButton::Left);
+        wb.run_stripe_drags(&mut tree);
+        assert!(wb.drag_gap.is_none() && wb.drag_ghosts.is_empty());
+        assert!(tree.parent(ghost).is_none() && tree.parent(gap).is_none());
+        assert!(!tree.is_hidden(project));
     }
 
     /// IntelliJ's Right Bottom and Bottom Right (D-394): a button dragged

@@ -88,7 +88,7 @@ You can move any tool window to any of the six places.
 
 ### By dragging its stripe button
 
-Drag a stripe button (move it a few pixels; a plain click still shows or hides the window). While you drag, a gap opens where the button would land, and the area the window would dock to is tinted. Drop it:
+Drag a stripe button (move it a few pixels; a plain click still shows or hides the window). While you drag, the button follows the pointer and leaves its stripe, a slot marks where it would land (the other buttons slide aside, and the slot slides along a group, or fades out of one and into the next), and the area the window would dock to is tinted. Drop it:
 
 - on either stripe, before the divider, to put it in that side's top place;
 - between the divider and the middle of the stripe, for the side's bottom place;

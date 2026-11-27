@@ -145,6 +145,7 @@ thumb_active = "#00000080"
 hover = "#00000012"
 selected = "#00000020"
 badge = "#d1d3d9"
+drop_slot = "#0000001a"
 
 [run_widget]
 run = "green"
