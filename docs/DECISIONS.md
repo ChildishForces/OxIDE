@@ -5702,6 +5702,12 @@ Three languages from PLAN.md §2.16 group 4 (Chris: "Let's do Lua, TF, Nix next"
 - **Done:** `ContextMenu`'s divider was 12 px in from each side, its highlight 6 px (`INSET`); the divider now uses `INSET` too. The Branches popup's divider was `PAD + 4` in from its rows' edges, its selection and hover the whole row; the divider is now the whole row. Those are the only popovers that draw dividers (the rest use `ContextMenu`).
 - **Verified:** snapshots: the Terminal's ⌄ menu with Settings hovered (the divider above it starts and ends with the highlight); the Branches popup on a repository (its dividers as wide as the selected row). Clippy, the workspace's tests, kit-spike's and ui-spike's `--verify-partial`.
 
+### D-447 · IntelliJ's Build and Structure stripe icons
+
+- **What (Chris):** "The build panel icon is very small, please resolve, also the structure icon is wrong" (pictures: our stripe, the hammer smaller than its neighbours; IntelliJ's Structure icon).
+- **Done:** both were OxIDE's own drawings (D-252's hammer used about half the 20 px box; D-218's was a small tree of three boxes). They're now IntelliJ's expui 20×20 `toolwindows/build` and `toolwindows/structure` (Apache-2.0, credited in `icons/README.md`), drawn edge to edge as the other stripe icons are. The Rust profile's Cargo tree uses the build icon for build scripts too, so it changes there as well.
+- **Verified:** a snapshot of the stripes: Structure as IntelliJ's (a line with two boxes), the hammer as large as Debug's bug and Run's triangle. oxide-ui's tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

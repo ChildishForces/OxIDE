@@ -22,7 +22,7 @@ and so on, `run/testPassed`, `testFailed`, `testError`, `testIgnored`,
 `gutter/runSuccess` and `runError` as `gutterRunSuccess.svg` and
 `gutterRunError.svg` (the test runner, D-185); `inline/matchCase`, `exactWords`, `regex`, `newLine`, `searchHistory`, `preserveCase`, `inlineClose` and `browse` as `inlineMatchCase.svg`, `inlineWords.svg` and so on, and `general/filter`, `pin` and `pinSelected` as `generalFilter.svg`, `generalPin.svg` and `generalPinSelected.svg` (find and replace, D-191); `general/show` as `generalShow.svg` and `codeInsight/intentionBulb` as `intentionBulb.svg` (the Problems window's toolbar, D-445); and
 the Terminal plugin's `plugins/terminal/resources/icons/expui/toolwindow/terminal`
-as `toolWindowTerminal.svg`). Licensed under the Apache License 2.0 (`LICENSE.txt`), with
+as `toolWindowTerminal.svg`; the 20×20 `toolwindows/build` and `structure` as `toolWindowBuild.svg` and `toolWindowStructure.svg`, D-447, replacing OxIDE's own drawings). Licensed under the Apache License 2.0 (`LICENSE.txt`), with
 IntelliJ's `NOTICE.txt`.
 
 **Modified:** renamed (the `_dark` and `@20x20` suffixes dropped; each file
@@ -33,7 +33,6 @@ filled Rerun and Stop buttons while a configuration runs.
 
 `docRead.svg` and `docEdit.svg` (lines of text and a pencil, the gutter's toggle for rendered doc comments, D-215) are OxIDE's own, drawn in the same style; not from IntelliJ.
 
-`toolWindowStructure.svg` (the Structure tool window's stripe icon, D-218) is OxIDE's own too.
 
 `splitRight.svg` and `splitDown.svg` (a box split by a line, the tab menu's Split Right and Split Down, D-231) are OxIDE's own, in the same style.
 
@@ -59,7 +58,6 @@ filled Rerun and Stop buttons while a configuration runs.
 
 `softWrap.svg` (lines, one wrapping back with an arrow: a console's Soft-Wrap toggle, D-253) is OxIDE's own, in IntelliJ's style.
 
-`toolWindowBuild.svg` (a hammer, 20×20: the Build tool window's stripe icon, D-252) is OxIDE's own, in IntelliJ's style.
 
 `bookmark.svg` (a ribbon, tinted blue: a line's bookmark in the editor's gutter and the Bookmarks popup, D-251) is OxIDE's own, in IntelliJ's style.
 
