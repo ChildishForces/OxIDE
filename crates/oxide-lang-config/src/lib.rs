@@ -100,6 +100,7 @@ impl Language for Config {
             interpreters: Vec::new(),
         };
         LanguageContributions {
+            new_files: Vec::new(),
             grammars: vec![
                 GrammarContribution {
                     names: vec!["ini", "gitconfig", "dosini"],

@@ -95,6 +95,13 @@ impl Language for Json {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // New ▸ in the project view (D-426).
+            new_files: vec![
+                oxide_workbench::language::NewFileType {
+                    title: "JSON File",
+                    extension: "json",
+                },
+            ],
             grammars: vec![GrammarContribution {
                 names: vec!["json", "jsonc"],
                 extensions: vec!["json", "jsonc", "ipynb"],

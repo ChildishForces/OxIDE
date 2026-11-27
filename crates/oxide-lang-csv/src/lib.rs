@@ -31,6 +31,7 @@ impl Language for Csv {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            new_files: Vec::new(),
             tables: vec![TableContribution {
                 extensions: vec!["csv", "tsv", "tab"],
                 read,

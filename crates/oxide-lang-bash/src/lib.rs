@@ -58,6 +58,11 @@ impl Language for Bash {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // New ▸ in the project view (D-426).
+            new_files: vec![oxide_workbench::language::NewFileType {
+                title: "Shell Script",
+                extension: "sh",
+            }],
             grammars: vec![GrammarContribution {
                 // Code blocks' info strings too (```sh, ```console).
                 names: vec!["bash", "sh", "shell", "shellscript", "zsh", "console"],

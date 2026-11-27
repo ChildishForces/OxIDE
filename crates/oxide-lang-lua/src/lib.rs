@@ -42,6 +42,11 @@ impl Language for Lua {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // New ▸ in the project view (D-426).
+            new_files: vec![oxide_workbench::language::NewFileType {
+                title: "Lua File",
+                extension: "lua",
+            }],
             grammars: vec![GrammarContribution {
                 names: vec!["lua", "luajit"],
                 extensions: EXTENSIONS.to_vec(),

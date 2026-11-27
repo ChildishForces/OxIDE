@@ -35,6 +35,7 @@ impl Language for Mermaid {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            new_files: Vec::new(),
             diagrams: vec![DiagramContribution {
                 names: vec!["mermaid", "mmd"],
                 render,

@@ -49,6 +49,11 @@ impl Language for Xml {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // New ▸ in the project view (D-426).
+            new_files: vec![oxide_workbench::language::NewFileType {
+                title: "XML File",
+                extension: "xml",
+            }],
             grammars: vec![GrammarContribution {
                 names: vec!["xml"],
                 extensions: EXTENSIONS.to_vec(),

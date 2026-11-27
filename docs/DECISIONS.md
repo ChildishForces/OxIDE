@@ -5471,6 +5471,15 @@ Three languages from PLAN.md §2.16 group 4 (Chris: "Let's do Lua, TF, Nix next"
 - **Decided:** the wavy bar loses Material's stop dot too, as the flat one did (D-414): on both it read as a stray dot. Nothing marks the track's end now.
 - **Verified:** the progress tests; snapshots of the kitchen sink's Progress bar page, wavy and determinate, in Dark and Light.
 
+### D-426 · Header controls fade; IntelliJ's New menu
+
+- **What (Chris):** "when hovering over panels and revealing the top right controls please make that fade in/out"; "for project, let's improve the new button by both adding a divider, adding the corner arrow to show it's a dropdown, and improving the new menu to look more like this" (a recording of IntelliJ's Project ▸ + menu).
+- **Fade:** a tool window's header controls are a `Fade` (new, reusable): opacity eased (smoothstep) to 1 or 0 over 150 ms from where it is, drawn as one image while fading. Hidden once faded out (the workbench's `will_draw` hides those in `controls_fading`), so the room goes back to an accessory as before.
+- **New button:** `Controls::menus` (the corner triangle, `IconBar::menu_mark`: a 4 px right triangle of device-pixel rows in `UI_TEXT_SECONDARY` at the button's bottom right) and `Controls::divider_after` (a 1 × 16 px `LINE` between 3 px margins, weighted as its control so it drops with it, just before it). A menu opened from a header control goes under its button (`menu_anchor`).
+- **New menu:** `ContextMenu::searchable` ("Search file type"): typing filters (keys or an input method's commit), first match lit. Rows: File and Directory, a separator, then every language's `LanguageContributions::new_files` (a title and extension; new) sorted by title, each with the language's icon for that extension. 30 languages declare theirs where IntelliJ has one (Rust File, Python File, JavaScript and TypeScript File, Stylesheet, Shell Script, C, C++ and header, WGSL and GLSL Shader, Vue and Svelte Component…); the rest `Vec::new()`. A kind's name prompt ("New Rust File") adds the extension if it's missing.
+- **Not done:** IntelliJ's ordering by relevance (its own language first); ours is alphabetical. Scratch files and profile-made kinds (Cargo Crate, Rust Module) don't exist yet.
+- **Verified:** tests (the menu's search; fade in on focus, out on leaving, hidden only once faded; a typed name's extension added once); snapshots of the header (+ with its triangle and divider, matching the recording) and of the menu, whole and filtered by "scri".
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

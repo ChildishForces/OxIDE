@@ -24,6 +24,7 @@ impl Language for Wit {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            new_files: Vec::new(),
             grammars: vec![GrammarContribution {
                 names: vec!["wit"],
                 extensions: vec!["wit"],

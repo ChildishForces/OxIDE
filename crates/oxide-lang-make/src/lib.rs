@@ -27,6 +27,7 @@ impl Language for Make {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            new_files: Vec::new(),
             grammars: vec![GrammarContribution {
                 names: vec!["make", "makefile"],
                 extensions: EXTENSIONS.to_vec(),

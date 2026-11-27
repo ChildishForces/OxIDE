@@ -28,6 +28,11 @@ impl Language for Python {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // New ▸ in the project view (D-426).
+            new_files: vec![oxide_workbench::language::NewFileType {
+                title: "Python File",
+                extension: "py",
+            }],
             grammars: vec![GrammarContribution {
                 names: vec!["python", "py", "python3"],
                 extensions: EXTENSIONS.to_vec(),

@@ -123,6 +123,17 @@ impl Language for TypeScript {
             .copied()
             .collect();
         LanguageContributions {
+            // New ▸ in the project view (D-426).
+            new_files: vec![
+                oxide_workbench::language::NewFileType {
+                    title: "JavaScript File",
+                    extension: "js",
+                },
+                oxide_workbench::language::NewFileType {
+                    title: "TypeScript File",
+                    extension: "ts",
+                },
+            ],
             grammars: vec![
                 GrammarContribution {
                     names: vec!["javascript", "js", "jsx"],

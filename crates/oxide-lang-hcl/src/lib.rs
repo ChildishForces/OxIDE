@@ -38,6 +38,11 @@ impl Language for Hcl {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // New ▸ in the project view (D-426).
+            new_files: vec![oxide_workbench::language::NewFileType {
+                title: "Terraform File",
+                extension: "tf",
+            }],
             grammars: vec![GrammarContribution {
                 names: vec!["hcl", "terraform", "tf", "opentofu", "tofu"],
                 extensions: ALL.to_vec(),

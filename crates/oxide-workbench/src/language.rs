@@ -49,6 +49,15 @@ pub struct GrammarContribution {
 pub type GrammarMaker =
     std::sync::Arc<dyn Fn() -> Result<oxide_syntax::Grammar, String> + Send + Sync>;
 
+/// A kind of file New ▸ in the project view makes (D-426), as IntelliJ's
+/// "Rust File": the title shown and the extension its name gets (typed
+/// without one); its icon is the language's for that extension.
+#[derive(Clone, Debug)]
+pub struct NewFileType {
+    pub title: &'static str,
+    pub extension: &'static str,
+}
+
 /// What a language adds to the workbench.
 #[derive(Default)]
 pub struct LanguageContributions {
@@ -58,6 +67,8 @@ pub struct LanguageContributions {
     pub highlighters: Vec<HighlighterContribution>,
     /// Icons for the language's source files (D-112).
     pub file_icons: Vec<FileIcon>,
+    /// Kinds of file New ▸ offers (D-426).
+    pub new_files: Vec<NewFileType>,
     /// Its language server (D-075); profiles may tune its settings.
     pub language_servers: Vec<LanguageServer>,
     /// Where files of these extensions can be run (D-142).
@@ -729,6 +740,7 @@ pub fn contributions(languages: &[Box<dyn Language>]) -> LanguageContributions {
         all.grammars.extend(c.grammars);
         all.highlighters.extend(c.highlighters);
         all.file_icons.extend(c.file_icons);
+        all.new_files.extend(c.new_files);
         all.language_servers.extend(c.language_servers);
         all.runnables.extend(c.runnables);
         all.symbol_icons.extend(c.symbol_icons);

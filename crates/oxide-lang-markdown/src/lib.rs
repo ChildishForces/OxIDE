@@ -21,6 +21,11 @@ impl Language for Markdown {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // New ▸ in the project view (D-426).
+            new_files: vec![oxide_workbench::language::NewFileType {
+                title: "Markdown File",
+                extension: "md",
+            }],
             grammars: vec![
                 GrammarContribution {
                     names: vec!["markdown", "md"],

@@ -120,6 +120,11 @@ impl Language for Go {
             interpreters: Vec::new(),
         };
         LanguageContributions {
+            // New ▸ in the project view (D-426).
+            new_files: vec![oxide_workbench::language::NewFileType {
+                title: "Go File",
+                extension: "go",
+            }],
             grammars: vec![
                 GrammarContribution {
                     names: vec!["go", "golang"],

@@ -205,6 +205,10 @@ fn project_tool_window(
                 oxide_ui::kit::actions::COLLAPSE_ALL,
                 oxide_workbench::workbench_actions::PROJECT_NEW,
             ],
+            // New opens a menu (the corner triangle), a divider after it
+            // (D-426).
+            menus: vec![oxide_workbench::workbench_actions::PROJECT_NEW],
+            divider_after: vec![oxide_workbench::workbench_actions::PROJECT_NEW],
             custom: vec![
                 oxide_workbench::ToolControl {
                     icon: oxide_ui::icons::general_add().clone(),
@@ -421,6 +425,7 @@ fn main() {
     wb.add_settings(defs, configs);
     wb.set_language_servers(languages.language_servers);
     wb.set_project_templates(std::mem::take(&mut languages.project_templates));
+    wb.set_new_file_types(languages.new_files.clone());
     wb.set_diagrams(std::mem::take(&mut languages.diagrams));
     // Plugins' inspections and actions (D-380).
     wb.set_extensions(oxide_plugins::extensions(&plugins()));

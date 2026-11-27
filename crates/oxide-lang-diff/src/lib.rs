@@ -24,6 +24,7 @@ impl Language for Diff {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            new_files: Vec::new(),
             grammars: vec![GrammarContribution {
                 names: vec!["diff", "patch"],
                 extensions: EXTENSIONS.to_vec(),
