@@ -5465,6 +5465,12 @@ Three languages from PLAN.md §2.16 group 4 (Chris: "Let's do Lua, TF, Nix next"
 - Headless snapshots of a sample of each in a temp folder: colours as intended, `ffi.cdef` as C, a Nix `buildPhase` as Bash, and each missing server's hint shown.
 - None of the three servers is installed here (LuaLS, terraform-ls, nil and nixd are all absent), so **they weren't run**.
 
+### D-425 · No stop dot on the wavy progress bar either
+
+- **What (Chris):** "In determinate mode, with the sinoid wave progress bar - there's a blue dot at the end of the progress bar."
+- **Decided:** the wavy bar loses Material's stop dot too, as the flat one did (D-414): on both it read as a stray dot. Nothing marks the track's end now.
+- **Verified:** the progress tests; snapshots of the kitchen sink's Progress bar page, wavy and determinate, in Dark and Light.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
