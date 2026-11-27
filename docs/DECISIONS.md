@@ -5155,6 +5155,30 @@ PLAN.md §2.16 group 3, its second batch.
 - **Verified:** a unit test samples the arc every millisecond over 6 s (across cycle boundaries): neither end moves more than 1 % of a turn between samples, and its length stays between 3 % and 78 %. Snapshots of the Progress page at three moments, enlarged. kit-spike and ui-spike `--verify-partial`: 0 differing pixels. Clippy and the workspace's tests.
 - **Not verified:** how it looks in motion on a live window (snapshots are stills). `editor-spike --verify-partial` stops at its `*/` re-parse check (syntax, not drawing; another session has language changes in progress), so its steps after that weren't run.
 
+### D-405 · File types, group 3 (last batch): shaders (WGSL, GLSL, Metal)
+
+PLAN.md §2.16 group 3, its last batch: `oxide-lang-shaders`. The shader live preview stays its own milestone in §2.16.
+
+- **WGSL** (tree-sitter-wgsl-bevy, MIT): WGSL plus Bevy's naga_oil `#import`/`#ifdef`, so a Bevy project's shaders read too. Its crate ships no queries, so this one is OxIDE's own, in RustRover's WGSL colours:
+  - attributes (`@fragment`, `@group(0)`) as annotations;
+  - built-in types (`vec4`, `f32`, `mat4x4`, `texture_2d`… the grammar's own tokens) and declared ones in the type colour; capitalised constructors as types, other calls as functions;
+  - struct members purple, address spaces and access modes as keywords.
+
+  The keyword list is the grammar's own tokens: it follows an older WGSL (`type` aliases, no `const`; the first draft named `alias` and `const`, and the query didn't compile).
+- **GLSL** (tree-sitter-glsl, MIT, which extends C's grammar):
+  - **Query:** its qualifiers (`in`, `out`, `uniform`, `layout`, precision…) and `gl_` built-ins, then C's query, which `oxide-lang-c` now exports (`C_HIGHLIGHTS`), as upstream's `inherits: c`.
+  - **Files:** `.glsl` and the stage extensions (`.vert`, `.frag`, `.comp`, ray tracing's…).
+- **Metal** (C++'s grammar: the Metal Shading Language is C++14):
+  - **Query:** Metal's own patterns, then C++'s and C's (`CPP_HIGHLIGHTS`). Address spaces and function kinds (`device`, `constant`, `threadgroup`, `fragment`, `kernel`…) as keywords (the grammar reads them as names), and `[[attributes]]` as annotations, as Xcode colours them.
+- **Shared:** functions and structs fold and are symbols; `//` and `/* */` comments.
+- **Icon:** IntelliJ has no shader icon, so this is OxIDE's own: a triangle in a rounded square, in the file-type style.
+- **No servers yet:** wgsl-analyzer and glsl_analyzer need installing; Metal's is Xcode's own.
+- **Verified:**
+  - a test per shader language on a fragment shader: WGSL's struct, function, `@fragment`, `vec2` and member; GLSL's `uniform`, `gl_FragCoord` and `main`; Metal's `fragment`, `device`, `[[stage_in]]` and function;
+  - snapshots of a WGSL sky shader and a Metal fragment shader;
+  - `cargo fmt --all`, clippy, the workspace tests.
+- **Group 3 is done**, but for the servers listed as follow-ups in D-401 to D-403. Group 4 (breadth) is next.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

@@ -17,6 +17,11 @@ use oxide_workbench::language::{
 
 const C: &str = include_str!("../queries/c.scm");
 const CPP: &str = include_str!("../queries/cpp.scm");
+
+/// C's highlight query, for grammars that extend C's (GLSL, D-405).
+pub const C_HIGHLIGHTS: &str = C;
+/// C++'s own patterns (C's follow them), for grammars on C++'s (Metal).
+pub const CPP_HIGHLIGHTS: &str = CPP;
 const C_EXTENSIONS: &[&str] = &["c"];
 const CPP_EXTENSIONS: &[&str] = &[
     "cpp", "cc", "cxx", "c++", "hpp", "hh", "hxx", "h++", "ipp", "tpp", "inl", "h",

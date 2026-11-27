@@ -31,6 +31,7 @@ oxide-lang-graphql.workspace = true
 oxide-lang-sql.workspace = true
 oxide-lang-python.workspace = true
 oxide-lang-web.workspace = true
+oxide-lang-shaders.workspace = true
 oxide-lang-rust.workspace = true
 oxide-lang-markdown.workspace = true
 oxide-lang-css.workspace = true

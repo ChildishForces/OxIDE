@@ -1,0 +1,20 @@
+[package]
+name = "oxide-lang-shaders"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# Shaders: WGSL, GLSL and Metal (ADR 0006, D-405): grammars, highlighting,
+# symbols, comments. No profile. Their live preview is PLAN.md §2.16.
+[dependencies]
+oxide-render.workspace = true
+oxide-syntax.workspace = true
+oxide-workbench.workspace = true
+# C's and C++'s queries, which GLSL's and Metal's extend.
+oxide-lang-c.workspace = true
+# Their tree-sitter grammars; C, MIT (D-072). Metal is C++'s.
+tree-sitter-wgsl-bevy = "0.1"
+tree-sitter-glsl = "0.2"
+tree-sitter-cpp = "0.23"

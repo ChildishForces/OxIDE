@@ -1,0 +1,194 @@
+//! Shaders (D-405, PLAN.md §2.16 group 3): WGSL, GLSL and Metal, with
+//! curated queries, functions and structs folding and as symbols, `//` and
+//! `/* */` comments, and OxIDE's shader icon (IntelliJ has none). Their
+//! live preview (a fragment shader on a plane or a model) is a later
+//! milestone in PLAN.md §2.16.
+//!
+//! - **WGSL** (tree-sitter-wgsl-bevy: WGSL plus Bevy's `#import`, so a
+//!   Bevy project's shaders read too): OxIDE's own query (the grammar
+//!   ships none).
+//! - **GLSL** (tree-sitter-glsl, which extends C's grammar): its patterns,
+//!   then C's query (`oxide_lang_c::C_HIGHLIGHTS`), as upstream's
+//!   `inherits: c`.
+//! - **Metal** (C++'s grammar: the Metal Shading Language is C++): Metal's
+//!   qualifiers and `[[attributes]]`, then C++'s and C's queries.
+//!
+//! No servers yet: wgsl-analyzer and glsl_analyzer need installing, and
+//! Metal's is Xcode's own.
+
+use std::sync::Arc;
+
+use oxide_workbench::language::{
+    CommentContribution, FileIcon, GrammarContribution, Language, LanguageContributions,
+};
+
+const WGSL: &str = include_str!("../queries/wgsl.scm");
+const GLSL: &str = include_str!("../queries/glsl.scm");
+const METAL: &str = include_str!("../queries/metal.scm");
+
+const WGSL_EXTENSIONS: &[&str] = &["wgsl"];
+const GLSL_EXTENSIONS: &[&str] = &[
+    "glsl", "vert", "frag", "geom", "comp", "tesc", "tese", "rgen", "rchit", "rmiss", "mesh",
+    "task", "vs", "fs", "gs",
+];
+const METAL_EXTENSIONS: &[&str] = &["metal"];
+
+pub struct Shaders;
+
+impl Language for Shaders {
+    fn id(&self) -> &'static str {
+        "shaders"
+    }
+
+    fn name(&self) -> &'static str {
+        "Shaders"
+    }
+
+    fn contributions(&self) -> LanguageContributions {
+        let all: Vec<&str> = WGSL_EXTENSIONS
+            .iter()
+            .chain(GLSL_EXTENSIONS)
+            .chain(METAL_EXTENSIONS)
+            .copied()
+            .collect();
+        LanguageContributions {
+            grammars: vec![
+                GrammarContribution {
+                    names: vec!["wgsl"],
+                    extensions: WGSL_EXTENSIONS.to_vec(),
+                    make: Arc::new(wgsl),
+                },
+                GrammarContribution {
+                    names: vec!["glsl", "vert", "frag"],
+                    extensions: GLSL_EXTENSIONS.to_vec(),
+                    make: Arc::new(glsl),
+                },
+                GrammarContribution {
+                    names: vec!["metal", "msl"],
+                    extensions: METAL_EXTENSIONS.to_vec(),
+                    make: Arc::new(metal),
+                },
+            ],
+            comments: vec![CommentContribution {
+                extensions: all.clone(),
+                line: Some("//"),
+                block: Some(("/*", "*/")),
+            }],
+            file_icons: vec![FileIcon {
+                names: vec![],
+                extensions: all,
+                icon: oxide_render::Icon::from_svg(include_bytes!("../icons/shader.svg"))
+                    .expect("bundled icon is valid SVG"),
+            }],
+            ..Default::default()
+        }
+    }
+}
+
+fn wgsl() -> Result<oxide_syntax::Grammar, String> {
+    Ok(
+        oxide_syntax::Grammar::new("WGSL", tree_sitter_wgsl_bevy::LANGUAGE.into(), WGSL)?
+            .with_scopes(&["function_declaration", "struct_declaration"])
+            .with_folds(&[], &["line_comment", "preproc_import"])
+            .with_doc_comments(&["///"])
+            .with_symbols(&[("function_declaration", "()"), ("struct_declaration", "")]),
+    )
+}
+
+const C_SCOPES: &[&str] = &["function_definition", "struct_specifier"];
+const C_SYMBOLS: &[(&str, &str)] = &[("function_definition", ""), ("struct_specifier", "")];
+
+fn glsl() -> Result<oxide_syntax::Grammar, String> {
+    let query = format!("{GLSL}\n{}", oxide_lang_c::C_HIGHLIGHTS);
+    Ok(
+        oxide_syntax::Grammar::new("GLSL", tree_sitter_glsl::LANGUAGE_GLSL.into(), &query)?
+            .with_scopes(C_SCOPES)
+            .with_folds(&[], &["comment"])
+            .with_symbols(C_SYMBOLS),
+    )
+}
+
+fn metal() -> Result<oxide_syntax::Grammar, String> {
+    let query = format!(
+        "{METAL}\n{}\n{}",
+        oxide_lang_c::CPP_HIGHLIGHTS,
+        oxide_lang_c::C_HIGHLIGHTS
+    );
+    Ok(
+        oxide_syntax::Grammar::new("Metal", tree_sitter_cpp::LANGUAGE.into(), &query)?
+            .with_scopes(C_SCOPES)
+            .with_folds(&[], &["comment", "preproc_include"])
+            .with_symbols(C_SYMBOLS),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use oxide_syntax::{Languages, Rope, SyntaxDoc};
+
+    use super::*;
+
+    #[test]
+    fn grammars_and_queries_load() {
+        for g in Shaders.contributions().grammars {
+            (g.make)().expect("grammar and queries load");
+        }
+    }
+
+    fn captures(g: oxide_syntax::Grammar, src: &str) -> Vec<(String, String)> {
+        let rope = Rope::from_str(src);
+        let doc = SyntaxDoc::new(Arc::new(g), &Languages::none(), &rope);
+        let rows = doc.highlight_lines(&rope, 0..rope.len_lines());
+        let names = doc.grammar().capture_names();
+        rows.iter()
+            .enumerate()
+            .flat_map(|(r, spans)| {
+                let line = rope.line(r).to_string();
+                spans
+                    .iter()
+                    .map(|s| {
+                        (
+                            line[s.bytes.clone()].to_string(),
+                            names[s.capture as usize].to_string(),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    fn cap<'a>(all: &'a [(String, String)], text: &str) -> Option<&'a str> {
+        all.iter().find(|(t, _)| t == text).map(|(_, c)| c.as_str())
+    }
+
+    /// A fragment shader in each: what the queries colour.
+    #[test]
+    fn shaders_highlight() {
+        let w = captures(
+            wgsl().unwrap(),
+            "struct Light { color: vec3<f32> }\n@fragment\nfn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {\n    let c = Light(vec3(1.0));\n    return vec4<f32>(c.color, 1.0);\n}\n",
+        );
+        assert_eq!(cap(&w, "Light"), Some("type"), "{w:?}");
+        assert_eq!(cap(&w, "main"), Some("function"), "{w:?}");
+        assert_eq!(cap(&w, "@fragment"), Some("annotation"), "{w:?}");
+        assert_eq!(cap(&w, "vec2"), Some("type"), "{w:?}");
+        assert_eq!(cap(&w, "color"), Some("property"), "{w:?}");
+        let g = captures(
+            glsl().unwrap(),
+            "#version 450\nlayout(location = 0) out vec4 color;\nuniform float time;\nvoid main() {\n    color = vec4(gl_FragCoord.xy, sin(time), 1.0);\n}\n",
+        );
+        assert_eq!(cap(&g, "uniform"), Some("keyword"), "{g:?}");
+        assert_eq!(cap(&g, "gl_FragCoord"), Some("variable.builtin"), "{g:?}");
+        assert_eq!(cap(&g, "main"), Some("function"), "{g:?}");
+        let m = captures(
+            metal().unwrap(),
+            "#include <metal_stdlib>\nusing namespace metal;\nfragment float4 shade(VertexOut in [[stage_in]], device const float *data [[buffer(0)]]) {\n    return float4(in.color, data[0]);\n}\n",
+        );
+        assert_eq!(cap(&m, "fragment"), Some("keyword"), "{m:?}");
+        assert_eq!(cap(&m, "device"), Some("keyword"), "{m:?}");
+        assert_eq!(cap(&m, "stage_in"), Some("annotation"), "{m:?}");
+        assert_eq!(cap(&m, "shade"), Some("function"), "{m:?}");
+    }
+}
