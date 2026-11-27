@@ -17,13 +17,21 @@
 //!   the root's solution (`.sln`, `.slnx`) or else its projects are sent it
 //!   once it's initialized (`on_start`). Rooted at the nearest solution,
 //!   else project, else the repository.
+//! - **Running and tests** (D-457): the gutter's ▶ on `Main`, top-level
+//!   statements, xUnit/NUnit/MSTest tests and their classes; the .NET
+//!   configuration type (`run.rs`), test results from `dotnet test`'s
+//!   console logger.
+
+pub mod run;
+mod runnables;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use oxide_workbench::language::{
-    CommentContribution, FileIcon, GrammarContribution, Language, LanguageContributions,
-    LanguageServer, repository_root, standard_semantic_capture,
+    CommentContribution, FileIcon, FileTypeContribution, GrammarContribution, Language,
+    LanguageContributions, LanguageServer, RunnablesContribution, repository_root,
+    standard_semantic_capture,
 };
 
 const HIGHLIGHTS: &str = include_str!("../queries/highlights.scm");
@@ -224,6 +232,12 @@ impl Language for CSharp {
                 extensions: EXTENSIONS.to_vec(),
                 make: Arc::new(grammar),
             }],
+            // File-based apps run as scripts (`#!/usr/bin/env dotnet`).
+            file_types: vec![FileTypeContribution {
+                extension: "cs",
+                names: Vec::new(),
+                interpreters: vec!["dotnet"],
+            }],
             language_servers: vec![LanguageServer {
                 language_id: "csharp",
                 extensions: EXTENSIONS.to_vec(),
@@ -254,6 +268,12 @@ impl Language for CSharp {
                 extensions: EXTENSIONS.to_vec(),
                 icon: icon(),
             }],
+            runnables: vec![RunnablesContribution {
+                language: "csharp",
+                extensions: EXTENSIONS.to_vec(),
+                find: Arc::new(runnables::find),
+            }],
+            config_types: vec![run::config_type(Some(icon()))],
             ..Default::default()
         }
     }

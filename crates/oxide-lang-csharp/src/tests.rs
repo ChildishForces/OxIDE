@@ -147,3 +147,77 @@ fn roots_and_what_the_server_opens() {
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// What the gutter runs: `static Main`, top-level statements, test
+/// methods by their attributes (any framework) and their classes, with
+/// the class's full name.
+#[test]
+fn runnables() {
+    let text = r#"namespace App.Tests
+{
+    public class OrderTests
+    {
+        [Fact]
+        public void Adds() { }
+
+        [Xunit.Theory, InlineData(1)]
+        public void Positive(int n) { }
+
+        public void Helper() { }
+
+        public class Nested
+        {
+            [TestMethod]
+            public void Inner() { }
+        }
+    }
+
+    static class Program
+    {
+        static void Main(string[] args) { }
+    }
+}
+"#;
+    let found = runnables::find(Path::new("/p/OrderTests.cs"), text);
+    let got: Vec<(usize, String)> = found
+        .iter()
+        .map(|r| {
+            (
+                r.line,
+                match &r.kind {
+                    oxide_workbench::language::RunnableKind::Main => "main".to_string(),
+                    oxide_workbench::language::RunnableKind::Test { path } => path.join("::"),
+                    oxide_workbench::language::RunnableKind::TestGroup { path } => {
+                        format!("group {}", path.join("::"))
+                    }
+                },
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (2, "group App.Tests.OrderTests".to_string()),
+            (4, "App.Tests.OrderTests::Adds".to_string()),
+            (7, "App.Tests.OrderTests::Positive".to_string()),
+            (12, "group App.Tests.OrderTests+Nested".to_string()),
+            (14, "App.Tests.OrderTests+Nested::Inner".to_string()),
+            (21, "main".to_string()),
+        ]
+    );
+    // Top-level statements and a file-scoped namespace.
+    let top = runnables::find(
+        Path::new("/p/Program.cs"),
+        "using System;\n\nConsole.WriteLine(1);\n",
+    );
+    assert_eq!(top.len(), 1);
+    assert_eq!(top[0].line, 2);
+    let scoped = runnables::find(
+        Path::new("/p/T.cs"),
+        "namespace A.B;\n\npublic class T\n{\n    [Test]\n    public void X() { }\n}\n",
+    );
+    assert!(matches!(
+        &scoped[1].kind,
+        oxide_workbench::language::RunnableKind::Test { path } if path.join("::") == "A.B.T::X"
+    ));
+}

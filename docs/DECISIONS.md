@@ -5806,6 +5806,34 @@ The first of four milestones, after Go's (D-410): the language; then running and
   - Razor (`.razor`, `.cshtml`);
   - `.csproj`/`.sln` icons and their model (the profile, milestone 4).
 
+### D-457 · C#, milestone 2: running and tests
+
+The second of D-456's milestones.
+
+- **Runnables** (`runnables.rs`, from the parsed tree), as Rider's gutter:
+  - **Entry points:** `static Main`, and a file's top-level statements (the ▶ on the first).
+  - **Tests:** methods with xUnit's, NUnit's or MSTest's test attributes (`Fact`, `Theory`, `Test`, `TestCase`, `TestCaseSource`, `TestMethod`, `DataTestMethod`, qualified or with `Attribute`), and each class that has them.
+  - **Paths:** a test's path is its class's full name, as the test tools name it (namespace, with nested classes joined by `+`), then the method.
+- **The .NET configuration type** (`run.rs`, id `dotnet`): a `dotnet` command line and a working directory, as Go's (D-412).
+  - **From the gutter**, each run in the file's project folder:
+    - `dotnet run` for an entry point, or `dotnet run file.cs` for a .NET 10 file-based app outside any project (scripts with `#!/usr/bin/env dotnet` open as C#);
+    - `dotnet test --filter FullyQualifiedName=Ns.Class.Method` for a test, or `FullyQualifiedName~Ns.Class.` for a class.
+- **Test results:** a `dotnet test` gets `--logger console;verbosity=normal` (unless it names a console logger).
+  - **Parsing:** its `Passed`/`Failed`/`Skipped <name> [time]` lines become events. A failure's `Error Message:` and `Stack Trace:` come after its line, so the failure is given when the next result or the summary arrives.
+  - **Nesting:** names nest as Rider's tree: `Ns.Class::Method`, and a theory's cases under their method (`…::Positive::Positive(n: 2)`).
+  - **Rerunning chosen tests** swaps in a `--filter` of their names (a theory's cases run with their method).
+  - **Why the console logger:** it needs nothing installed and prints results as they finish. TRX would need a file read when the run ends.
+- **Detection** reads the `.csproj`s (no tool runs):
+  - `dotnet run <Project>` for each `OutputType` `Exe`/`WinExe` project;
+  - `dotnet test` for the solution if there's one, else one per test project (`IsTestProject`, or a reference to xUnit, NUnit, MSTest or the test SDK).
+- **Verified:**
+  - tests: names and filters, durations, the console format as the .NET 11 SDK prints it with xUnit v3 (captured from a real run), the logger added, a rerun's filter, runnables (nested classes, file-scoped namespaces, top-level statements), commands for runnables, detection;
+  - headless snapshots of a temp solution (console app + xUnit project, `dotnet new`, packages restored from nuget.org):
+    - running the test class from its line gives the tree (skipped, passed, a theory's two cases, a failure: "Tests failed: 1, passed: 3 of 5 tests") with results in the gutter;
+    - running `Main` printed its line and exited 0;
+    - `dotnet run tool.cs` ran a file-based app.
+- **Not verified:** NUnit's and MSTest's output (VSTest's console logger is the same for every adapter, but not run here); Microsoft.Testing.Platform's `dotnet test` (opted into by `global.json`), whose output differs.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
