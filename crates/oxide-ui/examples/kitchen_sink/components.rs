@@ -9,9 +9,9 @@ use oxide_ui::icons;
 use oxide_ui::kit::taffy::{Dimension, FlexDirection, LengthPercentageAuto, Size, Style};
 use oxide_ui::kit::widgets::{
     Button, ContextMenu, DocPopup, FadeIn, Hairline, IconBar, Label, Link, ListView, MemoryTable,
-    MenuEntry, MenuRow, Panel, PopUpButton, PopupItem, PopupList, RadioGroup, SearchField,
-    SegmentedControl, Shimmer, Spinner, SplitButton, SplitPart, TabBar, TabItem, TableView,
-    TextField, Toggle, Tooltip, scroll_view, split_view,
+    MenuEntry, MenuRow, Panel, PopUpButton, PopupItem, PopupList, ProgressBar, RadioGroup,
+    SearchField, SegmentedControl, Shimmer, Spinner, SplitButton, SplitPart, TabBar, TabItem,
+    TableView, TextField, Toggle, Tooltip, scroll_view, split_view,
 };
 use oxide_ui::kit::{WidgetId, WidgetTree};
 use oxide_ui::theme;
@@ -503,6 +503,32 @@ pub fn stories() -> Vec<Story> {
                 "Show progress only for work that takes long enough to notice (a few hundred ms).",
             ],
             donts: &["Leave a spinner up after the work has failed: say what went wrong."],
+        },
+        Story {
+            group: "Feedback",
+            name: "Progress bar",
+            icon: icons::general_scroll_down,
+            lead: "How far along work is, or that it's going on at all. Flat, or Material 3's wavy bar, whose filled part is a travelling wave; determinate (a value) or indeterminate (segments sweeping across).",
+            api: "kit::widgets::ProgressBar",
+            refs: &["D-406"],
+            knobs: &[
+                Knob::Choice("Style", &["Flat", "Wavy"], 1),
+                Knob::Choice("Mode", &["Determinate", "Indeterminate"], 0),
+                Knob::Choice("Value", &["0%", "10%", "40%", "75%", "100%"], 2),
+                Knob::Choice("Width", &["240", "400"], 1),
+            ],
+            play: Some(play_progress_bar),
+            code: code_progress_bar,
+            gallery: Some(progress_bars),
+            dos: &[
+                "Show a value when you know one (files indexed of all, tests run of all); go indeterminate only when you can't.",
+                "Use the wavy bar where progress is the point of the view (a long build, a download); the flat one in dense places (a status bar, a row).",
+                "Say what's in progress beside the bar.",
+            ],
+            donts: &[
+                "Let a determinate bar go backwards: start a new bar for a new phase.",
+                "Show a bar for work that finishes before anyone would see it.",
+            ],
         },
         Story {
             group: "Feedback",
@@ -1823,6 +1849,103 @@ fn progress(tree: &mut WidgetTree, doc: WidgetId, _: &Ctx) {
     let b = section(tree, doc, "Hairline");
     let holder = tree.add_child(b, Panel::new(sized(300.0, 1.0)));
     tree.add_child(holder, Hairline(theme::BORDER.get()));
+}
+
+// ── Progress bar ───────────────────────────────────────────────────────
+
+fn bar_value(k: &Knobs) -> f32 {
+    k.choice("Value")
+        .trim_end_matches('%')
+        .parse::<f32>()
+        .unwrap_or(40.0)
+        / 100.0
+}
+
+fn play_progress_bar(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
+    let width: f32 = k.choice("Width").parse().unwrap_or(400.0);
+    let determinate = k.pick("Mode") == 0;
+    let mut bar = if determinate {
+        ProgressBar::determinate(bar_value(k))
+    } else {
+        ProgressBar::indeterminate()
+    }
+    .width(width);
+    if k.pick("Style") == 1 {
+        bar = bar.wavy();
+    }
+    let mut st = column(10.0);
+    st.size.width = Dimension::length(width);
+    let holder = tree.add_child(at, Panel::new(st));
+    let mut head = row(0.0);
+    head.flex_wrap = oxide_ui::kit::taffy::FlexWrap::NoWrap;
+    head.justify_content = oxide_ui::kit::taffy::JustifyContent::SPACE_BETWEEN;
+    let head = tree.add_child(holder, Panel::new(head));
+    tree.add_child(head, Label::new("Indexing project files").size(12.0));
+    let percent = determinate.then(|| {
+        tree.add_child(
+            head,
+            Label::new(k.choice("Value"))
+                .size(12.0)
+                .color(theme::UI_TEXT_SECONDARY),
+        )
+    });
+    let id = tree.add_child(holder, bar);
+    if determinate {
+        // Step it on to see the fill ease to its new value.
+        let r = cx.requests.clone();
+        tree.add_child(
+            at,
+            Button::new("+10%").on_click(move |cx| {
+                let Some(b) = cx.widget_mut::<ProgressBar>(id) else {
+                    return;
+                };
+                let v = b.value().unwrap_or(0.0);
+                let next = if v >= 0.999 { 0.0 } else { (v + 0.1).min(1.0) };
+                b.set_value(Some(next));
+                let text = format!("{}%", (next * 100.0).round());
+                if let Some(p) = percent
+                    && let Some(l) = cx.widget_mut::<Label>(p)
+                {
+                    l.set_text(text.clone());
+                }
+                log(&r, format!("Progress bar: {text}"));
+            }),
+        );
+    }
+}
+
+fn code_progress_bar(k: &Knobs) -> String {
+    let mut s = if k.pick("Mode") == 0 {
+        format!("ProgressBar::determinate({:.2})", bar_value(k))
+    } else {
+        "ProgressBar::indeterminate()".to_string()
+    };
+    if k.pick("Style") == 1 {
+        s += "\n    .wavy()";
+    }
+    s += &format!("\n    .width({}.0)", k.choice("Width"));
+    if k.pick("Mode") == 0 {
+        s += "\n// Later, through tree.get_mut (the fill eases there):\n// bar.set_value(Some(done as f32 / total as f32));";
+    }
+    s
+}
+
+fn progress_bars(tree: &mut WidgetTree, doc: WidgetId, _: &Ctx) {
+    for (caption, wavy) in [
+        ("Flat: 30%, 80%, indeterminate", false),
+        ("Wavy: 30%, 80%, indeterminate", true),
+    ] {
+        let b = section(tree, doc, caption);
+        let col = tree.add_child(b, Panel::new(column(18.0)));
+        for bar in [
+            ProgressBar::determinate(0.3),
+            ProgressBar::determinate(0.8),
+            ProgressBar::indeterminate(),
+        ] {
+            let bar = bar.width(360.0);
+            tree.add_child(col, if wavy { bar.wavy() } else { bar });
+        }
+    }
 }
 
 // ── Fade in ────────────────────────────────────────────────────────────

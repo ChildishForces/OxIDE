@@ -5179,6 +5179,17 @@ PLAN.md §2.16 group 3, its last batch: `oxide-lang-shaders`. The shader live pr
   - `cargo fmt --all`, clippy, the workspace tests.
 - **Group 3 is done**, but for the servers listed as follow-ups in D-401 to D-403. Group 4 (breadth) is next.
 
+### D-406 · A progress bar, flat or wavy
+
+- **What (Chris):** "add a progress bar variant too, and I kind of like that Material sinusoid wavy progress bar".
+- **`kit::widgets::ProgressBar`** (new, reusable): determinate (0 to 1) or indeterminate; flat (4 px) or wavy (Material 3's expressive indicator). The fill is `CHECKED`, the progress blue the status bar's tasks use; the track is `FILL_STRONG`, 4 px away from the fill; a stop dot marks the end while determinate. The wave is 3 px thick, 2.5 px high and 24 px long, travels at 30 px/s, and eases from flat over half a wavelength at each end of the fill. Indeterminate: two segments chase across every 1.8 s, heads and tails eased in and out (Material's motion, simplified). A new value eases in over 300 ms.
+- **How:** like the spinner (D-404), the wave is round quads 0.4 px apart (no new primitive). A 400 px wave is about 1,000 quads.
+- **Energy:** redraws of just the bar, 60 a second, only while it moves: indeterminate, wavy and between 0 and 1, or easing to a new value. A flat determinate bar at rest asks for nothing. (A wavy bar keeps moving while work is under way, as Material's does; at 0 or 1 it's still.)
+- **Not done:** the workbench's own bars (the status bar's background tasks, the run window's test bar) still draw themselves; they could move to this widget.
+- **Kitchen sink:** a Progress bar page under Feedback: options for style, mode, value and width, a +10% button to see the fill ease, and both styles' variants.
+- **Verified:** three unit tests (the track leaves a gap around the fill; indeterminate segments stay in the bar, heads ahead of tails, and never jump between milliseconds; a new value eases in); snapshots of the page in Dark and Light, and the wave enlarged; clippy and the workspace's tests.
+- **Not verified:** motion in a live window (snapshots are stills).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
