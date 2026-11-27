@@ -5716,6 +5716,14 @@ Three languages from PLAN.md §2.16 group 4 (Chris: "Let's do Lua, TF, Nix next"
 - **Verified:** a test (the query's rows, their matches and original indices; scrolling stops at both ends). Snapshots on this repository: the chooser with its search line and thumb; scrolled by a trackpad's 200 px; "kit" typed (four rows, matches lit); "zzq" (No matches). Clippy, the workspace's tests with `OXIDE_VERIFY_LAYOUT=panic`, kit-spike's and ui-spike's `--verify-partial`.
 - **Not verified:** a mouse wheel's notches (snapshots send precise scrolls); live.
 
+### D-449 · The run configurations popup: a real search field, a hairline when scrolled, Edit Configurations… pinned
+
+- **What (Chris):** "Please use the proper text input component and have a hairline divider on scroll. Also we could have the edit configurations button be a footer that doesn't scroll. So please have a permanent hairline border above that option too."
+- **Search field:** D-448's search line was drawn by `PopupList` itself (its own text, caret and typing). Now the popup is a box (`status::ChoicesBox`, the popup's look) holding a bare `SearchField`, as the Branches popup's (D-317), focused, over the list: typing, the caret, selection, the input method and its clear button are the field's. The field passes ↑↓, Page Up/Down, Enter and Escape up to the box, which works the list (`PopupList::navigate`, `selected_item`); its `on_change` filters the list (`PopupList::filterable`, `set_query`, which replaced `searchable`). `Choices` gives the focus back to what had it when the popup closes (chosen, dismissed or closed).
+- **Hairlines:** `PopupList::scroll_hairline()` draws one along its top while it's scrolled (none at the top). `PopupList::footer(n)` pins its last rows below a 9 px gap with a hairline in it: they don't scroll, the filter keeps them, the keys reach them (↑ from the top wraps to them). The run configurations' lists pin Edit Configurations….
+- **Verified:** tests (the list's filter keeping the footer, its indices, the footer's place and hit area, ↑ wrapping to it without scrolling; the popup: the field focused, ↑ and Enter choosing the footer, Escape closing, the focus back). Snapshots on this repository: opened (scrolled to the selected configuration: the hairline under the field; Edit Configurations… under its hairline); scrolled by a trackpad; "test" typed and ↓↓ (the third match selected, the field's clear button showing, no hairline at the top); "kit" and Enter (cargo run kit-spike selected in the title bar). Clippy, the workspace's tests with `OXIDE_VERIFY_LAYOUT=panic`, kit-spike's and ui-spike's `--verify-partial`.
+- **Not verified:** live.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

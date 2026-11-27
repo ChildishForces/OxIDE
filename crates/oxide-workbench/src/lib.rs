@@ -5853,6 +5853,8 @@ impl Workbench {
                 selected,
                 below,
                 "Search run configurations",
+                // Edit Configurations…, pinned under a hairline (D-449).
+                1,
             );
         } else {
             self.run_menu

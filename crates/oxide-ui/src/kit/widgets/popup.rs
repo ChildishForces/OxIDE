@@ -114,21 +114,19 @@ const ICON: f32 = 16.0;
 const HINT_GAP: f32 = 6.0;
 /// The most of a row's room after its label that a hint takes.
 const HINT_SHARE: f32 = 0.6;
-/// A searchable list's search line (D-448), as a searchable menu's.
-const SEARCH_H: f32 = 30.0;
+/// The space above pinned rows, a hairline in its middle (D-449).
+const FOOTER_GAP: f32 = 9.0;
 /// The scrollbar's thumb: its width and its gap from the right edge.
 const THUMB_W: f32 = 4.0;
 const THUMB_GAP: f32 = 2.0;
 /// The shortest thumb.
 const THUMB_MIN: f32 = 16.0;
 
-/// A searchable list's search line (D-448): what's typed, every item
-/// (`items` is what the query leaves), and the line as shaped.
-struct ListSearch {
-    placeholder: String,
+/// A filterable list's query (D-448, D-449) and every item (`items` is
+/// what the query leaves).
+struct ListFilter {
     query: String,
     all: Vec<PopupItem>,
-    shaped: Option<(f32, String, ShapedLine)>,
 }
 
 /// `s` shaped to fit `width` (logical px): cut at a character
@@ -206,12 +204,17 @@ pub struct PopupList {
     /// The row under the mouse becomes the selection (a menu's way,
     /// D-409), rather than the selection staying the keyboard's.
     hover_selects: bool,
-    /// A search line at the top (D-448).
-    search: Option<ListSearch>,
-    /// Each row's index among every item (the search leaves some out).
+    /// Rows filtered by a query its owner sets (D-448, D-449).
+    filter: Option<ListFilter>,
+    /// Each row's index among every item (the filter leaves some out).
     index: Vec<usize>,
     /// A precise scroll's px not yet a whole row (D-448).
     scroll_px: f32,
+    /// The last rows, pinned below a hairline (D-449): they don't scroll
+    /// and the filter keeps them.
+    footer: usize,
+    /// A hairline at the top while scrolled (D-449).
+    scroll_hairline: bool,
 }
 
 impl PopupList {
@@ -234,46 +237,63 @@ impl PopupList {
             elided: Vec::new(),
             elided_hints: Vec::new(),
             hover_selects: false,
-            search: None,
+            filter: None,
             index: Vec::new(),
             scroll_px: 0.0,
+            footer: 0,
+            scroll_hairline: false,
         }
     }
 
-    /// A search line at the top (D-448), as a searchable menu's: typing
-    /// keeps the rows whose label contains it (any case), matches lit, the
-    /// first selected; ⌫ takes a character back. Choices still report the
-    /// row's index among every item.
-    pub fn searchable(mut self, placeholder: impl Into<String>) -> Self {
-        self.search = Some(ListSearch {
-            placeholder: placeholder.into(),
+    /// Rows its owner filters (D-449; a search field over the list):
+    /// [`set_query`](Self::set_query) keeps the rows whose label contains
+    /// the query (any case), matches lit, the first selected, "No
+    /// matches" when none; the width is kept as rows go. Choices still
+    /// report the row's index among every item.
+    pub fn filterable(mut self) -> Self {
+        self.filter = Some(ListFilter {
             query: String::new(),
             all: self.items.clone(),
-            shaped: None,
         });
         self
     }
 
-    /// The query typed so far (a searchable list's).
-    pub fn query(&self) -> &str {
-        self.search.as_ref().map_or("", |s| s.query.as_str())
+    /// Pin the last `n` rows below a hairline (D-449): an action after the
+    /// choices (Edit Configurations…). They don't scroll, the filter keeps
+    /// them, and the keys reach them as any row.
+    pub fn footer(mut self, n: usize) -> Self {
+        self.footer = n.min(self.items.len());
+        self
     }
 
-    /// Search for `query`: the rows it leaves (their matches lit), the
-    /// first selected, scrolled to the top.
+    /// A hairline along the top while the rows are scrolled (D-449), to
+    /// part them from a field above.
+    pub fn scroll_hairline(mut self) -> Self {
+        self.scroll_hairline = true;
+        self
+    }
+
+    /// The query set so far (a filterable list's).
+    pub fn query(&self) -> &str {
+        self.filter.as_ref().map_or("", |f| f.query.as_str())
+    }
+
+    /// Filter by `query`: the rows it leaves (their matches lit) and the
+    /// footer, the first selected, scrolled to the top.
     pub fn set_query(&mut self, query: impl Into<String>) {
-        let Some(search) = &mut self.search else {
+        let pinned = self.footer;
+        let Some(filter) = &mut self.filter else {
             return;
         };
-        search.query = query.into();
-        search.shaped = None;
-        let q = search.query.to_lowercase();
-        let (items, index): (Vec<PopupItem>, Vec<usize>) = search
+        filter.query = query.into();
+        let q = filter.query.to_lowercase();
+        let rows = filter.all.len() - pinned.min(filter.all.len());
+        let (items, index): (Vec<PopupItem>, Vec<usize>) = filter
             .all
             .iter()
             .enumerate()
             .filter_map(|(i, it)| {
-                if q.is_empty() {
+                if q.is_empty() || i >= rows {
                     return Some((it.clone(), i));
                 }
                 let label = it.label.to_lowercase();
@@ -301,27 +321,107 @@ impl PopupList {
         self.index.get(row).copied().unwrap_or(row)
     }
 
-    /// The search line's height (none without one).
-    fn header(&self) -> f32 {
-        if self.search.is_some() { SEARCH_H } else { 0.0 }
+    /// The selected row's index among every item (for an owner choosing
+    /// it, D-449); none when nothing's listed.
+    pub fn selected_item(&self) -> Option<usize> {
+        (self.selected < self.items.len()).then(|| self.original(self.selected))
     }
 
-    /// The query changed: measured again (fewer rows), repainted.
-    fn searched(&mut self, cx: &mut EventCx, query: String) {
-        self.set_query(query);
-        cx.set_needs_measure();
-        cx.set_needs_display();
-        cx.accessibility_changed();
+    /// The rows that scroll (all but the footer).
+    fn scroll_len(&self) -> usize {
+        self.items.len() - self.footer.min(self.items.len())
+    }
+
+    /// A filter that leaves nothing: a row says so.
+    fn no_matches(&self) -> bool {
+        self.filter.as_ref().is_some_and(|f| !f.query.is_empty()) && self.scroll_len() == 0
+    }
+
+    /// The scrolling part's rows shown (a "No matches" row counts).
+    fn body_rows(&self) -> usize {
+        if self.no_matches() {
+            1
+        } else {
+            self.visible_rows()
+        }
+    }
+
+    /// Where the footer's rows start, below the scrolling ones.
+    fn footer_top(&self) -> f32 {
+        self.body_rows() as f32 * POPUP_ROW + FOOTER_GAP
     }
 
     /// Scroll by `rows` (down when positive), the selection left where it
     /// is; whether it moved.
     fn scroll_rows(&mut self, rows: isize) -> bool {
-        let last = self.items.len().saturating_sub(self.max_rows);
+        let last = self.scroll_len().saturating_sub(self.max_rows);
         let first = (self.first as isize + rows).clamp(0, last as isize) as usize;
         let moved = first != self.first;
         self.first = first;
         moved
+    }
+
+    /// The row the keys' `action` moves the selection to, if it's one of
+    /// theirs.
+    fn target(&self, action: &Action) -> Option<usize> {
+        let n = self.items.len();
+        if n == 0 {
+            return None;
+        }
+        Some(if *action == actions::MOVE_DOWN {
+            (self.selected + 1) % n
+        } else if *action == actions::MOVE_UP {
+            (self.selected + n - 1) % n
+        } else if *action == actions::PAGE_DOWN {
+            (self.selected + self.max_rows).min(n - 1)
+        } else if *action == actions::PAGE_UP {
+            self.selected.saturating_sub(self.max_rows)
+        } else {
+            return None;
+        })
+    }
+
+    /// Move the selection as `action` (↑↓, Page Up/Down) asks, for an
+    /// owner passing on keys from a field above (D-449); whether it was
+    /// one of those. Repaint the list after.
+    pub fn navigate(&mut self, action: &Action) -> bool {
+        let Some(row) = self.target(action) else {
+            return false;
+        };
+        self.selected = row;
+        self.reveal(row);
+        true
+    }
+
+    /// Scroll so a scrolling row shows.
+    fn reveal(&mut self, row: usize) {
+        if row >= self.scroll_len() {
+            return;
+        }
+        if row < self.first {
+            self.first = row;
+        } else if row >= self.first + self.max_rows {
+            self.first = row + 1 - self.max_rows;
+        }
+    }
+
+    /// The row at `y` (window px) in `b`, if any.
+    fn row_at(&self, b: Rect, y: f32) -> Option<usize> {
+        let y = y - b.y;
+        if y < 0.0 {
+            return None;
+        }
+        let body = self.body_rows() as f32 * POPUP_ROW;
+        if y < body {
+            let row = self.first + (y / POPUP_ROW) as usize;
+            return (row < self.scroll_len()).then_some(row);
+        }
+        let k = ((y - self.footer_top()) / POPUP_ROW).floor();
+        if k < 0.0 {
+            return None;
+        }
+        let row = self.scroll_len() + k as usize;
+        (row < self.items.len()).then_some(row)
     }
 
     /// The selection follows the mouse, as a menu's highlight (macOS
@@ -368,10 +468,9 @@ impl PopupList {
 
     /// Replace the items (e.g. the filter changed). Resets the selection.
     pub fn set_items(&mut self, items: Vec<PopupItem>, highlight: usize) {
-        if let Some(search) = &mut self.search {
-            search.all = items.clone();
-            search.query.clear();
-            search.shaped = None;
+        if let Some(filter) = &mut self.filter {
+            filter.all = items.clone();
+            filter.query.clear();
         }
         self.index.clear();
         self.items = items;
@@ -386,23 +485,21 @@ impl PopupList {
     pub fn set_selected(&mut self, row: usize) {
         if row < self.items.len() {
             self.selected = row;
-            if row >= self.first + self.max_rows {
-                self.first = row + 1 - self.max_rows;
-            }
+            self.reveal(row);
         }
     }
 
     fn visible_rows(&self) -> usize {
-        self.items.len().min(self.max_rows)
+        self.scroll_len().min(self.max_rows)
     }
 
     fn row_rect(&self, b: Rect, row: usize) -> Rect {
-        Rect::new(
-            b.x,
-            b.y + self.header() + (row - self.first.min(row)) as f32 * POPUP_ROW,
-            b.w,
-            POPUP_ROW,
-        )
+        let y = if row >= self.scroll_len() {
+            self.footer_top() + (row - self.scroll_len()) as f32 * POPUP_ROW
+        } else {
+            (row - self.first.min(row)) as f32 * POPUP_ROW
+        };
+        Rect::new(b.x, b.y + y, b.w, POPUP_ROW)
     }
 
     fn select(&mut self, cx: &mut EventCx, row: usize) {
@@ -413,11 +510,7 @@ impl PopupList {
         let old = self.selected;
         self.selected = row;
         let first = self.first;
-        if row < self.first {
-            self.first = row;
-        } else if row >= self.first + self.max_rows {
-            self.first = row + 1 - self.max_rows;
-        }
+        self.reveal(row);
         if self.first != first {
             cx.set_needs_display();
         } else {
@@ -535,8 +628,8 @@ impl PopupList {
             .fold(0.0, f32::max)
             + 56.0
             + if badges { 22.0 } else { 0.0 };
-        // A searchable list keeps its width as rows go (D-448).
-        if self.search.is_some() {
+        // A filterable list keeps its width as rows go (D-448).
+        if self.filter.is_some() {
             self.width = self.width.max(width_before);
         }
     }
@@ -546,70 +639,40 @@ impl PopupList {
     /// The room the scrollbar's thumb takes at the right (none when every
     /// row shows).
     fn thumb_room(&self) -> f32 {
-        if self.items.len() > self.max_rows {
+        if self.scroll_len() > self.max_rows {
             THUMB_W + THUMB_GAP
         } else {
             0.0
         }
     }
 
-    /// A searchable list's search line: the glass, the query (or the
-    /// placeholder, muted) and a caret, a line under them.
-    fn draw_search(&mut self, cx: &mut DrawCx, b: Rect) {
+    /// The hairlines: along the top while scrolled (D-449), and above a
+    /// footer.
+    fn draw_lines(&self, cx: &mut DrawCx, b: Rect) {
         let s = cx.scale;
         let snap = |v: f32| (v * s).round() / s;
-        let Some(search) = &mut self.search else {
-            return;
-        };
-        let iy = snap(b.y + (SEARCH_H - ICON) / 2.0);
-        cx.text.paint_icon(
-            cx.scene,
-            crate::icons::general_search(),
-            (b.x + 8.0, iy),
-            ICON,
-            0.8,
-        );
-        let (text, color) = if search.query.is_empty() {
-            (search.placeholder.clone(), theme::TEXT_MUTED.get())
-        } else {
-            (search.query.clone(), theme::UI_TEXT.get())
-        };
-        if search
-            .shaped
-            .as_ref()
-            .is_none_or(|(sc, t, _)| *sc != s || *t != text)
-        {
-            let line = cx
-                .text
-                .shape_line(&text, &[], color, &ui_style(theme::UI_FONT_SIZE), s);
-            search.shaped = Some((s, text, line));
+        if self.scroll_hairline && self.first > 0 {
+            cx.scene.quad(Quad::fill(
+                Rect::new(b.x, snap(b.y), b.w, 1.0 / s),
+                theme::BORDER.get(),
+            ));
         }
-        let line = &search.shaped.as_ref().unwrap().2;
-        let tx = b.x + 30.0;
-        let ty = snap(b.y + (SEARCH_H - line.height / s) / 2.0);
-        cx.text.paint_line(cx.scene, line, (tx, ty));
-        let caret_x = if search.query.is_empty() {
-            tx
-        } else {
-            tx + line.width / s + 1.0
-        };
-        cx.scene.quad(Quad::fill(
-            Rect::new(snap(caret_x), iy, 1.0, ICON),
-            theme::UI_TEXT.get(),
-        ));
-        cx.scene.quad(Quad::fill(
-            Rect::new(b.x, snap(b.y + SEARCH_H - 4.0), b.w, 1.0),
-            theme::BORDER.get(),
-        ));
+        if self.footer > 0 {
+            let y = b.y + self.body_rows() as f32 * POPUP_ROW + FOOTER_GAP / 2.0;
+            cx.scene.quad(Quad::fill(
+                Rect::new(b.x, snap(y), b.w, 1.0 / s),
+                theme::BORDER.get(),
+            ));
+        }
     }
 
     /// The scrollbar's thumb, where the rows shown are among them all.
     fn draw_thumb(&self, cx: &mut DrawCx, b: Rect) {
-        let n = self.items.len();
+        let n = self.scroll_len();
         if n <= self.max_rows {
             return;
         }
-        let top = b.y + self.header();
+        let top = b.y;
         let h = self.max_rows as f32 * POPUP_ROW;
         let thumb = (h * self.max_rows as f32 / n as f32).max(THUMB_MIN);
         let y = top + (h - thumb) * self.first as f32 / (n - self.max_rows) as f32;
@@ -633,15 +696,14 @@ impl Widget for PopupList {
 
     fn measure(&mut self, cx: &mut MeasureCx, _width: Option<f32>) -> (f32, f32) {
         self.shape(cx.text, cx.scale);
-        // A search that leaves nothing has a row saying so.
-        let rows = if self.search.is_some() {
-            self.visible_rows().max(1)
+        let footer = if self.footer > 0 {
+            FOOTER_GAP + self.footer as f32 * POPUP_ROW
         } else {
-            self.visible_rows()
+            0.0
         };
         (
             self.width.clamp(220.0, self.max_width),
-            self.header() + rows as f32 * POPUP_ROW,
+            self.body_rows() as f32 * POPUP_ROW + footer,
         )
     }
 
@@ -649,9 +711,9 @@ impl Widget for PopupList {
         let b = cx.bounds();
         let s = cx.scale;
         self.shape(cx.text, s);
-        self.draw_search(cx, b);
+        self.draw_lines(cx, b);
         self.draw_thumb(cx, b);
-        if self.items.is_empty() && self.search.is_some() {
+        if self.no_matches() {
             let line = cx.text.shape_line(
                 "No matches",
                 &[],
@@ -663,7 +725,9 @@ impl Widget for PopupList {
             let y = r.y + (POPUP_ROW - line.height / s) / 2.0;
             cx.text.paint_line(cx.scene, &line, (r.x + 8.0, y));
         }
-        for row in self.first..(self.first + self.max_rows).min(self.items.len()) {
+        let shown = (self.first..self.first + self.visible_rows())
+            .chain(self.scroll_len()..self.items.len());
+        for row in shown {
             let r = self.row_rect(b, row);
             if row == self.selected {
                 cx.scene
@@ -767,27 +831,15 @@ impl Widget for PopupList {
     fn event(&mut self, cx: &mut EventCx, event: &Event) -> bool {
         match event {
             Event::MouseDown { pos, .. } => {
-                let b = cx.bounds();
-                let y = pos.1 - b.y - self.header();
-                if y < 0.0 {
-                    // The search line.
-                    return true;
-                }
-                let row = self.first + (y / POPUP_ROW) as usize;
-                if row < self.items.len() {
+                if let Some(row) = self.row_at(cx.bounds(), pos.1) {
                     self.select(cx, row);
                     self.accept(cx);
                 }
                 true
             }
             Event::MouseMoved { pos } if self.hover_selects => {
-                let b = cx.bounds();
-                let top = b.y + self.header();
-                if pos.1 >= top && pos.1 < b.y + b.h {
-                    let row = self.first + ((pos.1 - top) / POPUP_ROW) as usize;
-                    if row < self.items.len() {
-                        self.select(cx, row);
-                    }
+                if let Some(row) = self.row_at(cx.bounds(), pos.1) {
+                    self.select(cx, row);
                 }
                 true
             }
@@ -795,7 +847,7 @@ impl Widget for PopupList {
             // The wheel and the trackpad scroll the rows (D-448): a
             // trackpad's px add up to whole rows; a wheel's notch is one.
             Event::Scroll { dy, precise, .. } => {
-                if self.items.len() <= self.max_rows {
+                if self.scroll_len() <= self.max_rows {
                     return true;
                 }
                 let rows = if *precise {
@@ -812,55 +864,16 @@ impl Widget for PopupList {
                 }
                 true
             }
-            // Typing searches a searchable list (D-448): keys, or text an
-            // input method commits.
-            Event::KeyDown(_) | Event::Ime(winit::event::Ime::Commit(_))
-                if self.search.is_some() =>
-            {
-                let text = match event {
-                    Event::KeyDown(k) => k.text.as_deref().unwrap_or("").to_string(),
-                    Event::Ime(winit::event::Ime::Commit(t)) => t.clone(),
-                    _ => String::new(),
-                };
-                let typed: String = text.chars().filter(|c| !c.is_control()).collect();
-                if typed.is_empty() {
-                    return false;
-                }
-                let query = format!("{}{typed}", self.query());
-                self.searched(cx, query);
-                true
-            }
             _ => false,
         }
     }
 
     fn perform(&mut self, cx: &mut EventCx, action: &Action) -> bool {
-        if self.search.is_some() {
-            if *action == actions::DELETE_BACKWARD {
-                let mut query = self.query().to_string();
-                query.pop();
-                self.searched(cx, query);
-                return true;
-            }
-            if *action == actions::CANCEL && self.items.is_empty() {
-                if let Some(o) = self.overlay {
-                    cx.close_overlay(o);
-                }
-                return true;
-            }
-        }
-        let n = self.items.len();
-        if n == 0 {
+        if self.items.is_empty() {
             return false;
         }
-        if *action == actions::MOVE_DOWN {
-            self.select(cx, (self.selected + 1) % n);
-        } else if *action == actions::MOVE_UP {
-            self.select(cx, (self.selected + n - 1) % n);
-        } else if *action == actions::PAGE_DOWN {
-            self.select(cx, (self.selected + self.max_rows).min(n - 1));
-        } else if *action == actions::PAGE_UP {
-            self.select(cx, self.selected.saturating_sub(self.max_rows));
+        if let Some(row) = self.target(action) {
+            self.select(cx, row);
         } else if *action == actions::INSERT_NEWLINE || *action == actions::INSERT_TAB {
             self.accept(cx);
         } else if *action == actions::CANCEL {
@@ -874,11 +887,6 @@ impl Widget for PopupList {
     }
 
     fn validate(&self, action: &Action) -> bool {
-        if self.search.is_some()
-            && (*action == actions::DELETE_BACKWARD || *action == actions::CANCEL)
-        {
-            return true;
-        }
         !self.items.is_empty()
             && [
                 actions::MOVE_DOWN,
@@ -892,17 +900,14 @@ impl Widget for PopupList {
             .contains(action)
     }
 
-    /// Typing goes to a searchable list's search line.
-    fn accepts_text_input(&self) -> bool {
-        self.search.is_some()
-    }
-
     fn accessibility(&mut self, cx: &mut AccessCx) {
         cx.node.set_role(accesskit::Role::ListBox);
         cx.node.set_label("Completions");
         cx.node.set_size_of_set(self.items.len());
         let b = cx.bounds;
-        for row in self.first..(self.first + self.max_rows).min(self.items.len()) {
+        let shown = (self.first..self.first + self.visible_rows())
+            .chain(self.scroll_len()..self.items.len());
+        for row in shown {
             let mut n = accesskit::Node::new(accesskit::Role::ListBoxOption);
             n.set_label(format!(
                 "{} {}",
@@ -922,12 +927,13 @@ impl Widget for PopupList {
 mod tests {
     use super::*;
 
-    /// A searchable list (D-448): a query keeps the rows whose label has
-    /// it, lit; a choice is still the row's index among every item;
-    /// scrolling stops at the ends.
+    /// A filterable list with a footer (D-448, D-449): a query keeps the
+    /// rows whose label has it, lit, and always the footer; a choice is
+    /// still the row's index among every item; scrolling stops at the
+    /// ends and leaves the footer where it is; the keys reach the footer.
     #[test]
-    fn a_searchable_list_filters_and_scrolls() {
-        let items: Vec<PopupItem> = (0..30)
+    fn a_filterable_list_filters_scrolls_and_pins_its_footer() {
+        let mut items: Vec<PopupItem> = (0..30)
             .map(|i| PopupItem {
                 label: if i % 10 == 3 {
                     format!("Kit {i}")
@@ -937,25 +943,45 @@ mod tests {
                 ..Default::default()
             })
             .collect();
-        let mut list = PopupList::new(items, 0).searchable("Search");
-        assert_eq!(list.header(), SEARCH_H);
+        items.push(PopupItem {
+            label: "Edit…".into(),
+            ..Default::default()
+        });
+        let mut list = PopupList::new(items, 0).filterable().footer(1);
         list.set_query("KIT");
         let labels: Vec<&str> = list.items().iter().map(|i| i.label.as_str()).collect();
-        assert_eq!(labels, ["Kit 3", "Kit 13", "Kit 23"]);
+        assert_eq!(labels, ["Kit 3", "Kit 13", "Kit 23", "Edit…"]);
         assert_eq!(
             list.items()[1].matches,
             std::iter::once(0..3).collect::<Vec<_>>()
         );
         assert_eq!(list.original(1), 13, "the row's index among every item");
+        assert_eq!(list.original(3), 30, "the footer's too");
+        // Nothing matches: a row says so, the footer stays.
+        list.set_query("zzq");
+        assert!(list.no_matches());
+        assert_eq!(list.items().len(), 1);
         list.set_query("");
-        assert_eq!(list.items().len(), 30);
-        // Ten rows show; scrolling stops at the last ten.
+        assert_eq!(list.items().len(), 31);
+        // Ten rows show; scrolling stops at the last ten of the thirty.
         assert!(!list.scroll_rows(-3), "already at the top");
         assert!(list.scroll_rows(100));
         assert_eq!(list.first, 20);
         assert!(!list.scroll_rows(1));
         assert!(list.scroll_rows(-5));
         assert_eq!(list.first, 15);
+        // ↑ from the top wraps to the footer, which doesn't scroll.
+        list.set_selected(0);
+        list.first = 0;
+        assert!(list.navigate(&actions::MOVE_UP));
+        assert_eq!(list.selected_item(), Some(30));
+        assert_eq!(list.first, 0);
+        // The footer sits below the rows and a gap.
+        let b = Rect::new(0.0, 0.0, 300.0, 400.0);
+        let footer = list.row_rect(b, 30);
+        assert_eq!(footer.y, 10.0 * POPUP_ROW + FOOTER_GAP);
+        assert_eq!(list.row_at(b, footer.y + 1.0), Some(30));
+        assert_eq!(list.row_at(b, 10.0 * POPUP_ROW + 2.0), None, "the gap");
     }
 
     /// Cut text fits its width and ends in "…"; what already fits is kept
