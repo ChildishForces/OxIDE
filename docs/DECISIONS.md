@@ -5276,6 +5276,16 @@ Chris asked for Go next, the first of group 4, with all of it: the language, run
   - `cargo fmt --all`, clippy, the workspace tests.
 - **Next:** milestone 2, running and tests.
 
+### D-411 · The table's scrollbars work
+
+- **What (Chris):** "The scrollbar doesn't work over the table."
+- **Three faults in `TableView` (the scroll view and the tree had none of them):**
+  1. **Grabbing the thumb did nothing.** `Scrollbars::press` grabs a thumb and returns no offset (nothing to scroll to yet); the table took that as "not on a bar". So it never entered its bar drag, and the press went to the cells. Only clicking the empty track (paging) worked. Now a press that `hits` a bar is the bar's whether it grabs or pages, as in `ScrollView`.
+  2. **The bars never woke for the mouse.** They showed only for 2 s after a scroll. Now, as the scroll view's (D-240), the vertical bar wakes when the mouse is within two bar widths of the right edge, and the horizontal bar near the bottom. Only the bars' tracks repaint when one appears.
+  3. **A bar was left drawn after it stopped taking presses.** Nothing repainted the bar when its time ran out, so a thumb stayed on screen that clicks went through. The table now asks for a repaint of each showing bar's track at its hide time (`v_hides_at`/`h_hides_at`). Releasing a thumb repaints it out of its held colour.
+- **Verified:** a test (500 rows: the mouse near the right edge, a press on the thumb and a drag scroll the rows and select no cells; it failed before, at (0, 0)); the kitchen sink's table with the mouse at its edge (the bar shows); clippy, `oxide-ui`'s tests and kit-spike's `--verify-partial` (its table steps match).
+- **Not verified:** a live drag in a window; the timed hide (a clock the tests can't move).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

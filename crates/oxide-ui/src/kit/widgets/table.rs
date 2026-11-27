@@ -27,7 +27,7 @@ use taffy::{Dimension, Style};
 use winit::event::MouseButton;
 
 use crate::kit::widgets::basic::ui_style;
-use crate::kit::widgets::scrollbars::{Geometry, Scrollbars};
+use crate::kit::widgets::scrollbars::{BAR, Geometry, Scrollbars};
 use crate::kit::{AccessCx, Action, DrawCx, Event, EventCx, Widget, actions};
 use crate::text_input::{InputResult, TextInput};
 use crate::theme;
@@ -990,9 +990,20 @@ impl Widget for TableView {
             cx.text
                 .paint_line(cx.scene, &line, (body.x + PAD_X, body.y + 8.0));
         }
-        // The scrollbars, over the cells.
+        // The scrollbars, over the cells; repainted when they hide, so a
+        // bar that no longer takes presses isn't left drawn (D-411).
         let geo = self.geometry(b);
         self.bars.draw(cx.scene, &geo);
+        if let Some(at) = self.bars.v_hides_at(&geo)
+            && let Some(r) = self.bars.v_track(&geo)
+        {
+            cx.set_needs_display_in_at(r, at);
+        }
+        if let Some(at) = self.bars.h_hides_at(&geo)
+            && let Some(r) = self.bars.h_track(&geo)
+        {
+            cx.set_needs_display_in_at(r, at);
+        }
         // Too many shaped cells: keep what's near the view.
         if self.shaped.len() > 4000 {
             let near = first_row.saturating_sub(200)..last_row + 200;
@@ -1019,11 +1030,20 @@ impl Widget for TableView {
             } => {
                 cx.request_focus();
                 let geo = self.geometry(b);
-                if *button == MouseButton::Left
-                    && let Some(to) = self.bars.press(&geo, *pos)
-                {
+                // On a bar: the thumb is grabbed (`press` gives nothing to
+                // scroll to yet), the track pages. Either way the bar has
+                // the press, not the cells (D-411).
+                if *button == MouseButton::Left && self.bars.hit(&geo, *pos) {
                     self.drag = Some(Drag::Bars);
-                    self.scroll_to(cx, to);
+                    if let Some(to) = self.bars.press(&geo, *pos) {
+                        self.scroll_to(cx, to);
+                    }
+                    for r in [self.bars.v_track(&geo), self.bars.h_track(&geo)]
+                        .into_iter()
+                        .flatten()
+                    {
+                        cx.set_needs_display_in(r);
+                    }
                     return true;
                 }
                 let in_header = pos.1 < b.y + HEADER_H;
@@ -1132,6 +1152,14 @@ impl Widget for TableView {
             Event::MouseUp { .. } => {
                 if self.drag == Some(Drag::Bars) {
                     self.bars.release();
+                    // The thumb back from its held colour.
+                    let geo = self.geometry(b);
+                    for r in [self.bars.v_track(&geo), self.bars.h_track(&geo)]
+                        .into_iter()
+                        .flatten()
+                    {
+                        cx.set_needs_display_in(r);
+                    }
                 }
                 self.drag = None;
                 true
@@ -1141,7 +1169,32 @@ impl Widget for TableView {
                 self.scroll_to(cx, to);
                 true
             }
-            Event::MouseMoved { .. } | Event::MouseExited | Event::MouseEntered => false,
+            // Near the right edge the vertical bar shows, near the bottom
+            // the horizontal one (as a scroll view's, D-240, D-411), so
+            // they're there to grab; the move goes on.
+            Event::MouseMoved { pos } => {
+                let geo = self.geometry(b);
+                let view = geo.view;
+                let (mx, my) = (
+                    (geo.content.0 - view.w).max(0.0),
+                    (geo.content.1 - view.h).max(0.0),
+                );
+                let before = (self.bars.v_track(&geo), self.bars.h_track(&geo));
+                if my > 0.0 && pos.0 >= view.x + view.w - 2.0 * BAR {
+                    self.bars.wake_v();
+                }
+                if mx > 0.0 && pos.1 >= view.y + view.h - 2.0 * BAR {
+                    self.bars.wake_h();
+                }
+                let after = (self.bars.v_track(&geo), self.bars.h_track(&geo));
+                if after != before {
+                    for r in [before.0, before.1, after.0, after.1].into_iter().flatten() {
+                        cx.set_needs_display_in(r);
+                    }
+                }
+                false
+            }
+            Event::MouseExited | Event::MouseEntered => false,
             Event::KeyDown(_) | Event::Ime(_) => {
                 let we = match event {
                     Event::KeyDown(k) => winit::event::WindowEvent::KeyboardInput {
@@ -1515,6 +1568,32 @@ mod tests {
 
     fn view(tree: &mut WidgetTree, id: crate::kit::WidgetId) -> &mut TableView {
         tree.get_mut_quiet::<TableView>(id).unwrap()
+    }
+
+    /// A long table's vertical bar shows when the mouse nears the right
+    /// edge (as a scroll view's, D-240), so it can be grabbed: dragging its
+    /// thumb scrolls the rows rather than selecting cells.
+    #[test]
+    fn its_scrollbar_wakes_near_the_edge_and_drags() {
+        let rows = (0..500)
+            .map(|i| vec![format!("row {i}"), i.to_string(), "x".into()])
+            .collect();
+        let model = MemoryTable::new(vec!["a".into(), "b".into(), "c".into()], rows).shared();
+        let (mut tree, id) = table(model);
+        let b = tree.frame(id);
+        let x = b.x + b.w - super::super::scrollbars::BAR / 2.0;
+        let y = b.y + HEADER_H + 20.0;
+        tree.mouse_moved((x, y));
+        tree.mouse_down((x, y), MouseButton::Left, 1);
+        tree.mouse_moved((x, y + 120.0)); // held: a drag
+        tree.mouse_up((x, y + 120.0), MouseButton::Left);
+        let t = view(&mut tree, id);
+        assert!(
+            t.scroll.1 > 0.0,
+            "the thumb dragged the rows: {:?}",
+            t.scroll
+        );
+        assert_eq!(t.cursor.row, 0, "no cells selected by the drag");
     }
 
     /// Sorting is a view: numbers by value, then back to the file's order;
