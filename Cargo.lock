@@ -4698,17 +4698,23 @@ dependencies = [
  "oxide-agent-opencode",
  "oxide-editor",
  "oxide-lang-bash",
+ "oxide-lang-c",
  "oxide-lang-config",
  "oxide-lang-css",
  "oxide-lang-csv",
  "oxide-lang-diff",
  "oxide-lang-docker",
+ "oxide-lang-graphql",
+ "oxide-lang-html",
  "oxide-lang-json",
  "oxide-lang-just",
  "oxide-lang-make",
  "oxide-lang-markdown",
  "oxide-lang-mermaid",
+ "oxide-lang-proto",
+ "oxide-lang-python",
  "oxide-lang-rust",
+ "oxide-lang-sql",
  "oxide-lang-swift",
  "oxide-lang-toml",
  "oxide-lang-typescript",
@@ -4774,6 +4780,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxide-lang-c"
+version = "0.1.0"
+dependencies = [
+ "oxide-render",
+ "oxide-syntax",
+ "oxide-workbench",
+ "serde_json",
+ "tree-sitter-c",
+ "tree-sitter-cpp",
+]
+
+[[package]]
 name = "oxide-lang-config"
 version = "0.1.0"
 dependencies = [
@@ -4829,6 +4847,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxide-lang-graphql"
+version = "0.1.0"
+dependencies = [
+ "oxide-render",
+ "oxide-syntax",
+ "oxide-workbench",
+ "tree-sitter-graphql",
+]
+
+[[package]]
+name = "oxide-lang-html"
+version = "0.1.0"
+dependencies = [
+ "oxide-render",
+ "oxide-syntax",
+ "oxide-workbench",
+ "serde_json",
+ "tree-sitter-html",
+]
+
+[[package]]
 name = "oxide-lang-json"
 version = "0.1.0"
 dependencies = [
@@ -4878,6 +4917,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxide-lang-proto"
+version = "0.1.0"
+dependencies = [
+ "oxide-render",
+ "oxide-syntax",
+ "oxide-workbench",
+ "tree-sitter-proto",
+]
+
+[[package]]
+name = "oxide-lang-python"
+version = "0.1.0"
+dependencies = [
+ "oxide-render",
+ "oxide-syntax",
+ "oxide-workbench",
+ "serde_json",
+ "tree-sitter-python",
+]
+
+[[package]]
 name = "oxide-lang-rust"
 version = "0.1.0"
 dependencies = [
@@ -4889,6 +4949,16 @@ dependencies = [
  "oxide-workbench",
  "serde_json",
  "tree-sitter-rust",
+]
+
+[[package]]
+name = "oxide-lang-sql"
+version = "0.1.0"
+dependencies = [
+ "oxide-render",
+ "oxide-syntax",
+ "oxide-workbench",
+ "tree-sitter-sequel",
 ]
 
 [[package]]
@@ -7654,10 +7724,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "tree-sitter-c"
+version = "0.24.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a9b2eb57a55fed6b00812912e730b7a275cf4fe98bfd6a5d76263d4438371728"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
 name = "tree-sitter-containerfile"
 version = "0.9.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f4811d55a5a2c32bb024b441c32b7417c3ec1af1a080a25fa20d321627b65a2b"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-cpp"
+version = "0.23.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "df2196ea9d47b4ab4a31b9297eaa5a5d19a0b121dceb9f118f6790ad0ab94743"
 dependencies = [
  "cc",
  "tree-sitter-language",
@@ -7678,6 +7768,26 @@ name = "tree-sitter-diff"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dfe1e5ca280a65dfe5ba4205c1bcc84edf486464fed315db53dee6da9a335889"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-graphql"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8e3628190860fa4d04703babffb9d70f4da8ee934b8f79423c86ce8f3c6214b6"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-html"
+version = "0.23.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "261b708e5d92061ede329babaaa427b819329a9d427a1d710abb0f67bbef63ee"
 dependencies = [
  "cc",
  "tree-sitter-language",
@@ -7750,6 +7860,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "tree-sitter-proto"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "968b11baece8316bb26363c0c2c54900c35b71d4e85e5617dda2687bc4368c2d"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-python"
+version = "0.25.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6bf85fd39652e740bf60f46f4cda9492c3a9ad75880575bf14960f775cb74a1c"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
 name = "tree-sitter-rust"
 version = "0.24.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7767,6 +7897,16 @@ checksum = "33909a9ca86390ebbf3461e9949c4bbe2767d2d024b486306d27616641d4ba24"
 dependencies = [
  "cc",
  "tree-sitter",
+]
+
+[[package]]
+name = "tree-sitter-sequel"
+version = "0.3.13"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "711e236e1ae0708f911d8413c3b5656f522416cba683ea91589aebc49eda1b5a"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
 ]
 
 [[package]]

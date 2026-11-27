@@ -1,0 +1,17 @@
+[package]
+name = "oxide-lang-c"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# C and C++: grammars, highlighting, symbols, clangd (ADR 0006, D-401). No profile.
+[dependencies]
+oxide-render.workspace = true
+oxide-syntax.workspace = true
+oxide-workbench.workspace = true
+serde_json = "1"
+# Its tree-sitter grammar(s); C, MIT (D-072).
+tree-sitter-c = "0.24"
+tree-sitter-cpp = "0.23"

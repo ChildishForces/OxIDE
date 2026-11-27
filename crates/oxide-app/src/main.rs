@@ -68,6 +68,12 @@ fn builtin_languages() -> Vec<Box<dyn Language>> {
         Box::new(oxide_lang_make::Make),
         Box::new(oxide_lang_diff::Diff),
         Box::new(oxide_lang_just::Just),
+        Box::new(oxide_lang_html::Html),
+        Box::new(oxide_lang_c::CFamily),
+        Box::new(oxide_lang_proto::Proto),
+        Box::new(oxide_lang_graphql::GraphQl),
+        Box::new(oxide_lang_sql::Sql),
+        Box::new(oxide_lang_python::Python),
     ]
 }
 

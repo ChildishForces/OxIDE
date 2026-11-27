@@ -43,6 +43,12 @@ oxide-lang-docker = { path = "crates/oxide-lang-docker" }
 oxide-lang-make = { path = "crates/oxide-lang-make" }
 oxide-lang-diff = { path = "crates/oxide-lang-diff" }
 oxide-lang-just = { path = "crates/oxide-lang-just" }
+oxide-lang-html = { path = "crates/oxide-lang-html" }
+oxide-lang-c = { path = "crates/oxide-lang-c" }
+oxide-lang-proto = { path = "crates/oxide-lang-proto" }
+oxide-lang-graphql = { path = "crates/oxide-lang-graphql" }
+oxide-lang-sql = { path = "crates/oxide-lang-sql" }
+oxide-lang-python = { path = "crates/oxide-lang-python" }
 oxide-lang-typescript = { path = "crates/oxide-lang-typescript" }
 oxide-profile-typescript = { path = "crates/oxide-profile-typescript" }
 oxide-lang-swift = { path = "crates/oxide-lang-swift" }

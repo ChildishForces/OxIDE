@@ -1,0 +1,89 @@
+//! HTML (D-401, PLAN.md §2.16 group 3): tree-sitter-html with a curated
+//! query in IntelliJ's colours, `<script>` as JavaScript and `<style>` as
+//! CSS (injections), elements folding, `<!-- -->` comments, IntelliJ's
+//! icon, and the HTML language server (`vscode-html-language-server`
+//! from `vscode-langservers-extracted`, else through npx): completion,
+//! hover, formatting. Markdown code blocks marked `html` are coloured too.
+
+use std::sync::Arc;
+
+use oxide_workbench::language::{
+    CommentContribution, FileIcon, GrammarContribution, Language, LanguageContributions,
+    LanguageServer, repository_root, standard_semantic_capture,
+};
+
+const HIGHLIGHTS: &str = include_str!("../queries/highlights.scm");
+const INJECTIONS: &str = include_str!("../queries/injections.scm");
+const EXTENSIONS: &[&str] = &["html", "htm", "xhtml", "shtml"];
+
+pub struct Html;
+
+impl Language for Html {
+    fn id(&self) -> &'static str {
+        "html"
+    }
+
+    fn name(&self) -> &'static str {
+        "HTML"
+    }
+
+    fn contributions(&self) -> LanguageContributions {
+        LanguageContributions {
+            grammars: vec![GrammarContribution {
+                names: vec!["html", "htm", "xhtml"],
+                extensions: EXTENSIONS.to_vec(),
+                make: Arc::new(grammar),
+            }],
+            language_servers: vec![LanguageServer {
+                language_id: "html",
+                extensions: EXTENSIONS.to_vec(),
+                command: "vscode-html-language-server".into(),
+                args: vec!["--stdio"],
+                npx_package: Some("vscode-langservers-extracted"),
+                document_languages: Vec::new(),
+                home_dirs: Vec::new(),
+                program_for: None,
+                launch_for: None,
+                init_options: None,
+                settings: serde_json::json!({ "html": { "format": { "enable": true }, "hover": { "documentation": true } } }),
+                reports_status: false,
+                root_for: repository_root,
+                semantic_capture: standard_semantic_capture,
+                consent: None,
+            }],
+            comments: vec![CommentContribution {
+                extensions: EXTENSIONS.to_vec(),
+                line: None,
+                block: Some(("<!--", "-->")),
+            }],
+            file_icons: vec![FileIcon {
+                names: vec![],
+                extensions: EXTENSIONS.to_vec(),
+                icon: oxide_render::Icon::from_svg(include_bytes!("../icons/html.svg"))
+                    .expect("bundled icon is valid SVG"),
+            }],
+            ..Default::default()
+        }
+    }
+}
+
+fn grammar() -> Result<oxide_syntax::Grammar, String> {
+    oxide_syntax::Grammar::new("HTML", tree_sitter_html::LANGUAGE.into(), HIGHLIGHTS)?
+        .with_folds(
+            &["element", "script_element", "style_element", "comment"],
+            &[],
+        )
+        .with_injections(INJECTIONS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grammar_and_queries_load() {
+        for g in Html.contributions().grammars {
+            (g.make)().expect("grammar and queries load");
+        }
+    }
+}

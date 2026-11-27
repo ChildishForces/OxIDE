@@ -1,0 +1,79 @@
+//! GraphQL (D-401, PLAN.md §2.16 group 3): tree-sitter-graphql with
+//! OxIDE's own query (the crate ships none), types and operations folding
+//! and as symbols, `#` comments, IntelliJ's icon. No server yet (GraphQL's
+//! needs a project config to know the schema).
+
+use std::sync::Arc;
+
+use oxide_workbench::language::{
+    CommentContribution, FileIcon, GrammarContribution, Language, LanguageContributions,
+};
+
+const HIGHLIGHTS: &str = include_str!("../queries/highlights.scm");
+const EXTENSIONS: &[&str] = &["graphql", "gql", "graphqls"];
+
+pub struct GraphQl;
+
+impl Language for GraphQl {
+    fn id(&self) -> &'static str {
+        "graphql"
+    }
+
+    fn name(&self) -> &'static str {
+        "GraphQL"
+    }
+
+    fn contributions(&self) -> LanguageContributions {
+        LanguageContributions {
+            grammars: vec![GrammarContribution {
+                names: vec!["graphql", "gql"],
+                extensions: EXTENSIONS.to_vec(),
+                make: Arc::new(grammar),
+            }],
+            comments: vec![CommentContribution {
+                extensions: EXTENSIONS.to_vec(),
+                line: Some("#"),
+                block: None,
+            }],
+            file_icons: vec![FileIcon {
+                names: vec![],
+                extensions: EXTENSIONS.to_vec(),
+                icon: oxide_render::Icon::from_svg(include_bytes!("../icons/graphql.svg"))
+                    .expect("bundled icon is valid SVG"),
+            }],
+            ..Default::default()
+        }
+    }
+}
+
+const DEFINITIONS: &[&str] = &[
+    "object_type_definition",
+    "interface_type_definition",
+    "enum_type_definition",
+    "input_object_type_definition",
+    "union_type_definition",
+    "operation_definition",
+    "fragment_definition",
+];
+
+fn grammar() -> Result<oxide_syntax::Grammar, String> {
+    let symbols: Vec<(&'static str, &'static str)> = DEFINITIONS.iter().map(|d| (*d, "")).collect();
+    Ok(
+        oxide_syntax::Grammar::new("GraphQL", tree_sitter_graphql::LANGUAGE.into(), HIGHLIGHTS)?
+            .with_scopes(DEFINITIONS)
+            .with_folds(&[], &["comment"])
+            .with_symbols(&symbols),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grammar_and_queries_load() {
+        for g in GraphQl.contributions().grammars {
+            (g.make)().expect("grammar and queries load");
+        }
+    }
+}

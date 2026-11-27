@@ -5082,6 +5082,41 @@ The end of PLAN.md §2.16's group 2. D-398 left these two out: their grammar cra
   - snapshots of both files;
   - `cargo fmt --all`, clippy and the workspace tests, the examples included again now the kitchen sink's move (D-399) is in.
 
+### D-401 · File types, group 3 (first batch): HTML, C and C++, Protocol Buffers, GraphQL, SQL, Python
+
+PLAN.md §2.16 group 3, its first batch: six language crates, each with curated queries (upstream credited, licences kept), comments, folds, symbols where the language has them, and IntelliJ's expui icons.
+
+- **HTML** (tree-sitter-html):
+  - `.html`, `.htm`, `.xhtml`, `.shtml`;
+  - tags in the tag colour, attribute names plain, values as strings, entities as escapes (IntelliJ's);
+  - `<script>` as JavaScript and `<style>` as CSS (injections); Markdown code blocks marked `html` are coloured too;
+  - `vscode-html-language-server` (as JSON's and CSS's, from `vscode-langservers-extracted`, else npx).
+- **C and C++** (tree-sitter-c, tree-sitter-cpp):
+  - **Queries:** upstream's C query starts with a generic `(identifier) @variable`, which under the first-match rule would beat every later pattern on identifiers, so functions would never colour. I wrote C's in first-match order. C++'s is its own patterns, then C's, as upstream's extends C's.
+  - **Colours (CLion's):** macros in the macro colour, `ALL_CAPS` constants and fields purple.
+  - **Files:** `.c` is C; `.h` and the C++ extensions are C++, as CLion reads headers.
+  - **Structure:** functions, structs, unions, enums, classes and namespaces fold and are symbols (a function by its signature line).
+  - **clangd:** from PATH, else where the Command Line Tools, Xcode or Homebrew's LLVM put it (checked on disk; nothing run). One server for both, C as `languageId` `c`.
+- **Protocol Buffers** (tree-sitter-proto): upstream's query is already specific-first; `@spell` dropped. Messages, enums, services and rpcs fold and are symbols. No server yet (buf's and protols need installing).
+- **GraphQL** (tree-sitter-graphql): the crate ships no queries, so this one is OxIDE's own, after nvim-treesitter's for the same node names:
+  - type names in the type colour, fields purple, arguments and variables as parameters;
+  - directives as annotations, descriptions as doc comments;
+  - definitions fold and are symbols.
+  No server yet (it needs a project's schema config).
+- **SQL** (tree-sitter-sequel, a broad grammar for the common dialects): `.sql` and dialect extensions. Upstream's query is adapted: numbers before the generic literal (first-match), and Neovim's names mapped (`@attribute` on `ASC`/`DESC`, `@storageclass` and `@conditional` to keywords; `@field` to property). Statements fold. No server yet; the database module would bring a schema.
+- **Python** (tree-sitter-python):
+  - **Query:** curated in first-match order (upstream also starts with a generic identifier).
+  - **Colours (PyCharm's):** decorators as annotations, `self` and `cls` as keywords, docstrings (a module's, class's or function's first string) as doc comments, builtins called, classes called (`User(…)`) as types, `ALL_CAPS` constants.
+  - **Structure:** classes and functions fold and are symbols.
+  - **Files:** scripts by their `#!` (`python`, `python3`, `pypy`, `uv`); `requirements*.txt` by name (IntelliJ's icon, `#` comments).
+  - **Server:** pyright (`pyright-langserver --stdio`, else through npx with `--package=pyright`).
+- **Checked along the way:** in a Python snapshot `self` looked plain to me. I measured the pixels: it's `#cc7832`, the keyword colour. I had been sampling the wrong columns (the line is indented); the query and the editor agree.
+- **Verified:**
+  - tests: every grammar and query loads; Python's captures (class, function, `self`, a type); its classes and functions as symbols;
+  - snapshots of a temp folder: HTML with its CSS and JavaScript coloured; C (macros, a struct, functions, fields, strings); Python (docstrings, a decorator, f-strings, builtins); GraphQL; a proto file; a SQL query and a `CREATE TABLE`; every icon in the Project tree;
+  - `cargo fmt --all`, clippy, and the workspace tests.
+- **Next in group 3:** LESS, Svelte, Vue and Astro (Vue's and Astro's parsers vendored, D-400), then the shaders (WGSL, GLSL, Metal on the C++ grammar).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

@@ -1,0 +1,156 @@
+//! Python (D-401, PLAN.md §2.16 group 3): tree-sitter-python with a
+//! curated query in PyCharm's colours, classes and functions folding and
+//! as symbols, `#` comments, IntelliJ's icons, scripts by their `#!` line
+//! (`python`, `python3`), `requirements*.txt` by name (its icon and
+//! comments), and pyright as the language server (`pyright-langserver
+//! --stdio`, else through npx): types, completion, go to, diagnostics.
+
+use std::sync::Arc;
+
+use oxide_workbench::language::{
+    CommentContribution, FileIcon, FileTypeContribution, GrammarContribution, Language,
+    LanguageContributions, LanguageServer, repository_root, standard_semantic_capture,
+};
+
+const HIGHLIGHTS: &str = include_str!("../queries/highlights.scm");
+const EXTENSIONS: &[&str] = &["py", "pyi", "pyw"];
+
+pub struct Python;
+
+impl Language for Python {
+    fn id(&self) -> &'static str {
+        "python"
+    }
+
+    fn name(&self) -> &'static str {
+        "Python"
+    }
+
+    fn contributions(&self) -> LanguageContributions {
+        LanguageContributions {
+            grammars: vec![GrammarContribution {
+                names: vec!["python", "py", "python3"],
+                extensions: EXTENSIONS.to_vec(),
+                make: Arc::new(grammar),
+            }],
+            file_types: vec![
+                FileTypeContribution {
+                    extension: "py",
+                    names: vec!["SConstruct", "SConscript"],
+                    interpreters: vec!["python", "pypy", "uv"],
+                },
+                FileTypeContribution {
+                    extension: "requirements",
+                    names: vec!["requirements*.txt", "constraints.txt"],
+                    interpreters: Vec::new(),
+                },
+            ],
+            language_servers: vec![LanguageServer {
+                language_id: "python",
+                extensions: EXTENSIONS.to_vec(),
+                command: "pyright-langserver".into(),
+                args: vec!["--stdio"],
+                npx_package: Some("pyright"),
+                document_languages: Vec::new(),
+                home_dirs: Vec::new(),
+                program_for: None,
+                launch_for: None,
+                init_options: None,
+                settings: serde_json::json!({ "python": { "analysis": { "autoSearchPaths": true, "useLibraryCodeForTypes": true, "diagnosticMode": "openFilesOnly" } } }),
+                reports_status: false,
+                root_for: repository_root,
+                semantic_capture: standard_semantic_capture,
+                consent: None,
+            }],
+            comments: vec![CommentContribution {
+                extensions: vec!["py", "pyi", "pyw", "requirements"],
+                line: Some("#"),
+                block: None,
+            }],
+            file_icons: vec![
+                FileIcon {
+                    names: vec![],
+                    extensions: EXTENSIONS.to_vec(),
+                    icon: oxide_render::Icon::from_svg(include_bytes!("../icons/python.svg"))
+                        .expect("bundled icon is valid SVG"),
+                },
+                FileIcon {
+                    names: vec![],
+                    extensions: vec!["requirements"],
+                    icon: oxide_render::Icon::from_svg(include_bytes!("../icons/requirements.svg"))
+                        .expect("bundled icon is valid SVG"),
+                },
+            ],
+            ..Default::default()
+        }
+    }
+}
+
+fn grammar() -> Result<oxide_syntax::Grammar, String> {
+    Ok(
+        oxide_syntax::Grammar::new("Python", tree_sitter_python::LANGUAGE.into(), HIGHLIGHTS)?
+            .with_scopes(&["class_definition", "function_definition"])
+            .with_folds(
+                &[],
+                &["comment", "import_statement", "import_from_statement"],
+            )
+            .with_symbols(&[("class_definition", ""), ("function_definition", "()")]),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use oxide_syntax::{Languages, Rope, SyntaxDoc};
+
+    use super::*;
+
+    #[test]
+    fn grammar_and_queries_load() {
+        for g in Python.contributions().grammars {
+            (g.make)().expect("grammar and queries load");
+        }
+    }
+
+    /// Classes and their methods are symbols.
+    #[test]
+    fn classes_and_functions_are_symbols() {
+        let text = "class Greeter:\n    def greet(self, name):\n        return name\n\ndef main():\n    pass\n";
+        let rope = Rope::from_str(text);
+        let doc = SyntaxDoc::new(Arc::new(grammar().unwrap()), &Languages::none(), &rope);
+        let top: Vec<String> = doc
+            .symbol_children(&rope, None)
+            .into_iter()
+            .map(|s| s.label)
+            .collect();
+        assert_eq!(top, ["Greeter", "main()"]);
+    }
+
+    fn spans(src: &str, row: usize) -> Vec<(String, String)> {
+        let rope = Rope::from_str(src);
+        let doc = SyntaxDoc::new(Arc::new(grammar().unwrap()), &Languages::none(), &rope);
+        let line = rope.line(row).to_string();
+        doc.highlight_lines(&rope, row..row + 1)[0]
+            .iter()
+            .map(|s| {
+                (
+                    line[s.bytes.clone()].to_string(),
+                    doc.grammar().capture_names()[s.capture as usize].to_string(),
+                )
+            })
+            .collect()
+    }
+
+    /// What the curated query colours (first-match).
+    #[test]
+    fn highlights() {
+        let src = "class User:\n    def greet(self, n: int) -> str:\n        return self.name\n";
+        let all: Vec<_> = (0..3).flat_map(|r| spans(src, r)).collect();
+        let cap = |t: &str| all.iter().find(|(x, _)| x == t).map(|(_, c)| c.as_str());
+        assert_eq!(cap("User"), Some("type"), "{all:?}");
+        assert_eq!(cap("greet"), Some("function"), "{all:?}");
+        assert_eq!(cap("self"), Some("keyword"), "{all:?}");
+        assert_eq!(cap("int"), Some("type"), "{all:?}");
+    }
+}
