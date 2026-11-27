@@ -781,8 +781,9 @@ impl Widget for Button {
     crate::impl_as_any!();
 }
 
-/// IntelliJ's spinner on its own (D-355): 12 px, stepping while it's
-/// shown (a timed redraw of just itself), nothing while hidden.
+/// The spinner on its own (D-355, D-404): 12 px, a Material-style arc
+/// turning while it's shown (timed redraws of just itself), nothing while
+/// hidden.
 pub struct Spinner {
     epoch: std::time::Instant,
 }

@@ -59,8 +59,8 @@ const DRAG_SLACK: f32 = 24.0;
 const EASE: f32 = 0.040;
 const ANIM_FRAME: std::time::Duration = std::time::Duration::from_millis(8);
 /// The spinner: dots, and how long each step shows.
-const DOTS: usize = 8;
-const STEP: std::time::Duration = std::time::Duration::from_millis(100);
+/// The spinner's redraws while it shows: 60 a second, only its rect.
+const SPIN_FRAME: std::time::Duration = std::time::Duration::from_micros(16_667);
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TabItem {
@@ -750,29 +750,89 @@ impl TabBar {
     }
 }
 
-/// IntelliJ's spinner: dots in a ring, the brightest one stepping round,
-/// redrawing only its own rect each step while shown.
+/// A Material-style spinner (D-404): an arc that turns, growing to most
+/// of a circle and shrinking back each cycle, its head and tail eased in
+/// turn (Material's indeterminate circular progress). The renderer draws
+/// quads and glyphs only, so the stroke is overlapping round quads a
+/// fraction of a pixel apart along the arc (round caps for free). It
+/// repaints only its own rect, 60 times a second, while it's shown.
 pub(crate) fn draw_spinner(cx: &mut DrawCx, r: Rect, epoch: std::time::Instant) {
-    let elapsed = epoch.elapsed();
-    let phase = (elapsed.as_millis() / STEP.as_millis()) as usize % DOTS;
+    let t = epoch.elapsed().as_secs_f32();
+    let (tail, head) = spinner_arc(t);
     let (cx0, cy0) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
-    let (ring, dot) = (r.w / 2.0 - 1.6, 1.6);
-    for k in 0..DOTS {
-        let a = k as f32 / DOTS as f32 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
-        // The newest dot brightest, trailing off behind it.
-        let age = (phase + DOTS - k) % DOTS;
-        let alpha = 1.0 - age as f32 / DOTS as f32 * 0.8;
+    let size = r.w.min(r.h);
+    let stroke = (size * 0.14).max(1.5);
+    let ring = size / 2.0 - stroke / 2.0;
+    let color = theme::UI_TEXT_SECONDARY.get();
+    // Discs every 0.3 px of the arc: their union reads as a smooth stroke.
+    let sweep = (head - tail) * std::f32::consts::TAU;
+    let n = ((sweep * ring / 0.3).ceil() as usize).max(1);
+    let start = tail * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+    for k in 0..=n {
+        let a = start + sweep * k as f32 / n as f32;
         let c = Rect::new(
-            cx0 + ring * a.cos() - dot,
-            cy0 + ring * a.sin() - dot,
-            2.0 * dot,
-            2.0 * dot,
+            cx0 + ring * a.cos() - stroke / 2.0,
+            cy0 + ring * a.sin() - stroke / 2.0,
+            stroke,
+            stroke,
         );
-        cx.scene
-            .quad(Quad::fill(c, theme::UI_TEXT_SECONDARY.with_alpha(alpha)).rounded(dot));
+        cx.scene.quad(Quad::fill(c, color).rounded(stroke / 2.0));
     }
-    let next = epoch + STEP * (elapsed.as_millis() / STEP.as_millis() + 1) as u32;
-    cx.set_needs_display_in_at(r, next);
+    cx.set_needs_display_in_at(r, std::time::Instant::now() + SPIN_FRAME);
+}
+
+/// Where the spinner's arc runs at `t` seconds, as fractions of a turn
+/// clockwise from the top (tail, head; head > tail). The whole turns once
+/// every 2 s; each 1.33 s cycle the head runs ahead (the arc grows from
+/// 3 % to 78 % of the circle), then the tail catches up, each eased in and
+/// out, so the arc ends a cycle 0.75 turns on from where it began and the
+/// next cycle starts exactly there.
+fn spinner_arc(t: f32) -> (f32, f32) {
+    const CYCLE: f32 = 1.333;
+    const TURN: f32 = 2.0;
+    const MIN: f32 = 0.03;
+    const GROW: f32 = 0.75;
+    let ease = |x: f32| {
+        if x < 0.5 {
+            4.0 * x * x * x
+        } else {
+            1.0 - (-2.0 * x + 2.0).powi(3) / 2.0
+        }
+    };
+    let cycles = t / CYCLE;
+    let k = cycles.floor();
+    let u = cycles - k;
+    let (tail, head) = if u < 0.5 {
+        (0.0, GROW * ease(u * 2.0))
+    } else {
+        (GROW * ease((u - 0.5) * 2.0), GROW)
+    };
+    // Keep the numbers small: only the fraction of a turn matters.
+    let base = (t / TURN + k * GROW).fract();
+    (base + tail, base + head + MIN)
+}
+
+#[cfg(test)]
+mod spinner_tests {
+    use super::spinner_arc;
+
+    /// The arc never jumps: sampled finely across several cycles, its
+    /// ends (and length) move only a little between samples, across cycle
+    /// boundaries too, and its length stays between the least and most.
+    #[test]
+    fn the_arc_moves_smoothly_and_stays_in_range() {
+        let wrap = |d: f32| d - d.round();
+        let mut last = spinner_arc(0.0);
+        for i in 1..6000 {
+            let t = i as f32 * 0.001;
+            let (tail, head) = spinner_arc(t);
+            let len = head - tail;
+            assert!((0.029..=0.781).contains(&len), "length {len} at {t}");
+            assert!(wrap(tail - last.0).abs() < 0.01, "tail jumped at {t}");
+            assert!(wrap(head - last.1).abs() < 0.01, "head jumped at {t}");
+            last = (tail, head);
+        }
+    }
 }
 
 impl Widget for TabBar {

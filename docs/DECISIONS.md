@@ -5146,6 +5146,15 @@ PLAN.md §2.16 group 3, its second batch.
   - the directive fix measured by pixel: `count++`, `ready` and `label` are `#a9b7c6`, plain text;
   - `cargo fmt --all`, clippy, the workspace tests, and one tree-sitter in the build.
 
+### D-404 · A Material-style spinner
+
+- **What (Chris):** "replace the dot spinner with a smoother more material-esque one".
+- **Decided:** `draw_spinner` (the `Spinner` widget and a working tab's mark) draws Material's indeterminate circular progress instead of IntelliJ's eight stepping dots (D-355): an arc in `UI_TEXT_SECONDARY`, stroke 14 % of its size (at least 1.5 px), turning once every 2 s while each 1.33 s cycle grows it from 3 % to 78 % of the circle (the head eased in and out) and shrinks it back (the tail), ending 0.75 turns on so the next cycle carries on from there.
+- **How, within two primitives:** the renderer has quads and glyphs only (no arcs), so the stroke is round quads every 0.3 px along the arc (about 70 at most for 12 px). Their union reads as one stroke with round caps. No new primitive.
+- **Energy:** it repaints only its rect, 60 times a second, while it's shown (the dots stepped every 100 ms). It still costs nothing when hidden, and it only shows during work.
+- **Verified:** a unit test samples the arc every millisecond over 6 s (across cycle boundaries): neither end moves more than 1 % of a turn between samples, and its length stays between 3 % and 78 %. Snapshots of the Progress page at three moments, enlarged. kit-spike and ui-spike `--verify-partial`: 0 differing pixels. Clippy and the workspace's tests.
+- **Not verified:** how it looks in motion on a live window (snapshots are stills). `editor-spike --verify-partial` stops at its `*/` re-parse check (syntax, not drawing; another session has language changes in progress), so its steps after that weren't run.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
