@@ -1,13 +1,16 @@
 //! SQL (D-401, PLAN.md §2.16 group 3): tree-sitter-sequel (a broad SQL
 //! grammar: PostgreSQL, MySQL, SQLite and others' common forms) with its
 //! query adapted to OxIDE's, statements folding, `--` and `/* */`
-//! comments, IntelliJ's icon. No server yet; a database module (PLAN.md
-//! §2.14) would bring the schema it needs.
+//! comments, IntelliJ's icon, and sql-language-server (`sql-language-server
+//! up --method stdio`, D-408; installed, else fetched from npm): keyword
+//! completion and linting. A connection (`.sqllsrc.json`) gives it a
+//! schema; the database module (PLAN.md §2.14) would bring OxIDE's own.
 
 use std::sync::Arc;
 
 use oxide_workbench::language::{
     CommentContribution, FileIcon, GrammarContribution, Language, LanguageContributions,
+    LanguageServer, repository_root, standard_semantic_capture,
 };
 
 const HIGHLIGHTS: &str = include_str!("../queries/highlights.scm");
@@ -30,6 +33,25 @@ impl Language for Sql {
                 names: vec!["sql", "postgresql", "postgres", "mysql", "sqlite"],
                 extensions: EXTENSIONS.to_vec(),
                 make: Arc::new(grammar),
+            }],
+            language_servers: vec![LanguageServer {
+                language_id: "sql",
+                extensions: EXTENSIONS.to_vec(),
+                command: "sql-language-server".into(),
+                args: vec!["up", "--method", "stdio"],
+                npx_package: Some("sql-language-server"),
+                document_languages: Vec::new(),
+                home_dirs: Vec::new(),
+                program_for: None,
+                launch_for: None,
+                init_for: None,
+                install_hint: None,
+                init_options: None,
+                settings: serde_json::json!({}),
+                reports_status: false,
+                root_for: repository_root,
+                semantic_capture: standard_semantic_capture,
+                consent: None,
             }],
             comments: vec![CommentContribution {
                 extensions: EXTENSIONS.to_vec(),

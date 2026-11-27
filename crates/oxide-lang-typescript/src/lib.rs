@@ -19,6 +19,7 @@
 //!   doesn't install it (`npm i -g typescript-language-server
 //!   typescript`); without it, editing works without code insight.
 
+pub mod packages;
 pub mod run;
 mod runnables;
 mod server;
@@ -152,6 +153,8 @@ impl Language for TypeScript {
                 home_dirs: vec![".volta/bin", ".bun/bin", ".npm-global/bin"],
                 program_for: Some(project_program),
                 launch_for: Some(native_server),
+                init_for: None,
+                install_hint: None,
                 command: "typescript-language-server".into(),
                 args: vec!["--stdio"],
                 // Never installed by OxIDE (D-370): used where it is.
@@ -189,6 +192,13 @@ impl Language for TypeScript {
                 block: Some(("/*", "*/")),
             }],
             project_templates: templates::all(),
+            // The package manager that fetches servers and agents (D-408).
+            settings: vec![packages::setting()],
+            server_config: vec![oxide_workbench::language::ServerConfig {
+                language: "typescript",
+                apply: packages::configure,
+            }],
+            fetcher: Some(packages::fetch),
             ..Default::default()
         }
     }

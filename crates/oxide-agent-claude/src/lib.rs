@@ -87,7 +87,17 @@ pub fn limits(meta: &Value) -> Option<Vec<Limit>> {
 
 /// How to start the adapter from what's in `dirs`.
 pub fn command(dirs: &[PathBuf]) -> Result<AgentCommand, String> {
-    agents::installed_or_npx(dirs, "claude-agent-acp", &[], ADAPTER, &[])
+    agents::installed_or_fetched(
+        dirs,
+        "claude-agent-acp",
+        &[],
+        None,
+        &agents::Fetch {
+            package: ADAPTER,
+            bin: None,
+            args: &[],
+        },
+    )
 }
 
 #[cfg(test)]

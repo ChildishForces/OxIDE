@@ -5190,6 +5190,46 @@ PLAN.md §2.16 group 3, its last batch: `oxide-lang-shaders`. The shader live pr
 - **Verified:** three unit tests (the track leaves a gap around the fill; indeterminate segments stay in the bar, heads ahead of tails, and never jump between milliseconds; a new value eases in); snapshots of the page in Dark and Light, and the wave enlarged; clippy and the workspace's tests.
 - **Not verified:** motion in a live window (snapshots are stills).
 
+### D-408 · The assorted language servers; fetching with the user's package manager (user)
+
+Before group 4, Chris asked for the language servers groups 2 and 3 left out. He chose:
+- **TypeScript-based servers:** the project's own TypeScript only (TypeScript 7 can't serve them; see below), with a notification asking for one when it's missing;
+- **Other servers:** installed first, else fetched, with whatever package manager the user has configured: a new option beside the JavaScript engine.
+
+- **Fetching with the user's package manager:**
+  - **Platform:** `agents::installed_or_fetched` replaces `installed_or_npx`. A program that isn't installed is fetched through a `Fetcher`, which a language contributes (`LanguageContributions::fetcher`). Agents and language servers share it; the default is npx, as before.
+  - **The setting:** Settings ▸ Languages & Frameworks ▸ JavaScript Runtime ▸ Engine ▸ **Package manager** (Automatic, npm, pnpm, Yarn, Bun; per project).
+    - Automatic goes by the project's lockfile, else npm.
+    - A manager that isn't installed gives way to one that is (npm, pnpm, Bun, Yarn).
+    - The commands: `npx -y --package=`, `pnpm --package= dlx`, `yarn dlx -p` (Yarn 2+), `bunx --package`.
+  - **Why the language, not the profile:** it lives in the TypeScript language (`packages.rs`), which is always active, so a Python project's pyright is fetched the same way. The JavaScript profile, where the engine setting lives, is only active in JavaScript projects.
+  - **Boundary:** the crate only builds the command line, and the boundary test allows `"npm"` in that one file.
+- **Starting a server per project, or saying why it can't** (platform):
+  - `LanguageServer::init_for(root)` gives more `initializationOptions` for a root (merged over `init_options`), or why the server can't start there.
+  - `install_hint` says how to install a server that can't be fetched.
+  - Either message shows where "not found" would, and goes to the Notifications window: analysis collects them (`Analysis::notices`), and the workbench files each one (`notify_all`). The first version kept only the last of a batch, and a snapshot showed one notification where there were two.
+- **The servers:**
+  - **Vue:** `@vue/language-server` 2 in its standalone mode (`hybridMode: false`). Vue's 3 only works beside a TypeScript server running Vue's plugin, with the editor relaying requests between them; that's a bigger piece of work, for later. Pinned to 2 when fetched; an installed 3 would be used as found.
+  - **Astro:** `astro-ls`.
+  - **Both** take the project's TypeScript as `tsdk`: the nearest `node_modules/typescript` at or above the server's root (the nearest `package.json` folder).
+    - None found: "needs the project's own TypeScript: add it to the project".
+    - Only TypeScript 7: "can't load yet". TypeScript 7.0.2 (npm's `latest`) exports only a version file and an unstable API; Volar needs `lib/typescript.js`.
+    - Either way the server isn't started, and nothing else is substituted.
+  - **Protocol Buffers:** buf (`buf lsp serve`, from `@bufbuild/buf` when fetched), rooted at the nearest `buf.yaml` or `buf.work.yaml`.
+  - **GraphQL:** `graphql-lsp server -m stream` (`graphql-language-service-cli`), rooted at the nearest GraphQL config, which tells it the schema.
+  - **SQL:** `sql-language-server up --method stdio`: keyword completion and linting; a connection file gives it a schema.
+  - **WGSL:** wgsl-analyzer, when installed (`~/.cargo/bin` searched). The hint: `cargo install --git https://github.com/wgsl-analyzer/wgsl-analyzer wgsl-analyzer`.
+  - **GLSL:** glsl_analyzer, when installed (`~/.local/bin` searched). The hint: its GitHub releases.
+  - **Metal:** no language server exists.
+- **Verified:**
+  - tests: each package manager's command line, with and without a separate binary; Automatic by lockfile, a choice winning, falling back to an installed manager, none at all; the project's TypeScript found, missing, and 7; Vue's `tsdk` init options; the boundary test with the new allowance;
+  - a snapshot of a temp project with a `.vue` and a `.wgsl` file, no TypeScript and no wgsl-analyzer: neither server started, the status bar gave the reason and the install line, and the Notifications badge counted both;
+  - `cargo fmt --all`, clippy, the workspace tests.
+- **Not verified:**
+  - buf's, GraphQL's, SQL's, Vue's and Astro's servers actually running. Each would be downloaded on first use, and Chris stopped me fetching servers to probe them, so they wait for his go-ahead or his own first use.
+  - Yarn 1, which has no `dlx`; its users should choose npm.
+  - The new setting in the Settings window, which headless snapshots don't show.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

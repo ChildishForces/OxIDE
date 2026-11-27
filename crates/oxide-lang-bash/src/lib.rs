@@ -74,6 +74,8 @@ impl Language for Bash {
                 home_dirs: Vec::new(),
                 program_for: None,
                 launch_for: None,
+                init_for: None,
+                install_hint: None,
                 init_options: None,
                 settings: json!({ "bashIde": {} }),
                 reports_status: false,

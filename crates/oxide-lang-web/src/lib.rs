@@ -10,9 +10,14 @@
 //!   --stdio` (`svelte-language-server`, else through npx).
 //! - **Vue** and **Astro:** their parsers vendored (`grammar/`, built by
 //!   `build.rs`, D-400): neither has a crate that builds against our
-//!   tree-sitter. Their servers need TypeScript's SDK path configured: a
-//!   later addition.
+//!   tree-sitter. Their servers (D-408), Vue's 2 in its standalone mode
+//!   and Astro's, run on the **project's own TypeScript** (its
+//!   `node_modules/typescript/lib`, found from the server's root up), as
+//!   Chris chose: never another one. Without one, or with TypeScript 7
+//!   (which has no `lib/typescript.js` for them to load), the server
+//!   doesn't start and a notification says what's needed.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use oxide_workbench::language::{
@@ -39,6 +44,46 @@ const VUE_LANGUAGE: tree_sitter_language::LanguageFn =
     unsafe { tree_sitter_language::LanguageFn::from_raw(tree_sitter_vue) };
 const ASTRO_LANGUAGE: tree_sitter_language::LanguageFn =
     unsafe { tree_sitter_language::LanguageFn::from_raw(tree_sitter_astro) };
+
+/// A Vue or Astro file's server root: the nearest folder with a
+/// `package.json` (a workspace's package), else the repository's.
+fn package_root(file: &Path) -> Option<PathBuf> {
+    file.ancestors()
+        .skip(1)
+        .find(|d| d.join("package.json").is_file())
+        .map(Path::to_path_buf)
+        .or_else(|| repository_root(file))
+}
+
+/// The project's TypeScript library folder, for Volar's `tsdk` (D-408):
+/// the nearest `node_modules/typescript` at or above `root` with
+/// `lib/typescript.js` (TypeScript 6 and before). None, or only a
+/// TypeScript 7: why the server can't start.
+fn project_tsdk(root: &Path, server: &str) -> Result<PathBuf, String> {
+    let found = root
+        .ancestors()
+        .map(|d| d.join("node_modules/typescript"))
+        .find(|t| t.join("package.json").is_file());
+    match found {
+        Some(t) if t.join("lib/typescript.js").is_file() => Ok(t.join("lib")),
+        Some(_) => Err(format!(
+            "the project's TypeScript is 7, which {server} can't load yet: add TypeScript 6 or earlier to the project for it"
+        )),
+        None => Err(format!(
+            "{server} needs the project's own TypeScript: add it to the project (a dev dependency, `typescript`)"
+        )),
+    }
+}
+
+fn vue_init(root: &Path) -> Result<Option<serde_json::Value>, String> {
+    let tsdk = project_tsdk(root, "Vue's language server")?;
+    Ok(Some(serde_json::json!({ "typescript": { "tsdk": tsdk } })))
+}
+
+fn astro_init(root: &Path) -> Result<Option<serde_json::Value>, String> {
+    let tsdk = project_tsdk(root, "Astro's language server")?;
+    Ok(Some(serde_json::json!({ "typescript": { "tsdk": tsdk } })))
+}
 
 fn icon(svg: &[u8]) -> oxide_render::Icon {
     oxide_render::Icon::from_svg(svg).expect("bundled icon is valid SVG")
@@ -75,23 +120,68 @@ impl Language for Web {
                     make: Arc::new(astro),
                 },
             ],
-            language_servers: vec![LanguageServer {
-                language_id: "svelte",
-                extensions: vec!["svelte"],
-                command: "svelteserver".into(),
-                args: vec!["--stdio"],
-                npx_package: Some("svelte-language-server"),
-                document_languages: Vec::new(),
-                home_dirs: Vec::new(),
-                program_for: None,
-                launch_for: None,
-                init_options: None,
-                settings: serde_json::json!({ "svelte": { "plugin": {} } }),
-                reports_status: false,
-                root_for: repository_root,
-                semantic_capture: standard_semantic_capture,
-                consent: None,
-            }],
+            language_servers: vec![
+                LanguageServer {
+                    language_id: "svelte",
+                    extensions: vec!["svelte"],
+                    command: "svelteserver".into(),
+                    args: vec!["--stdio"],
+                    npx_package: Some("svelte-language-server"),
+                    document_languages: Vec::new(),
+                    home_dirs: Vec::new(),
+                    program_for: None,
+                    launch_for: None,
+                    init_for: None,
+                    install_hint: None,
+                    init_options: None,
+                    settings: serde_json::json!({ "svelte": { "plugin": {} } }),
+                    reports_status: false,
+                    root_for: repository_root,
+                    semantic_capture: standard_semantic_capture,
+                    consent: None,
+                },
+                // Vue's 2, standalone (`hybridMode: false`): 3 only works
+                // beside a TypeScript server running Vue's plugin, with the
+                // editor relaying between them (D-408).
+                LanguageServer {
+                    language_id: "vue",
+                    extensions: vec!["vue"],
+                    command: "vue-language-server".into(),
+                    args: vec!["--stdio"],
+                    npx_package: Some("@vue/language-server@2"),
+                    document_languages: Vec::new(),
+                    home_dirs: Vec::new(),
+                    program_for: None,
+                    launch_for: None,
+                    init_for: Some(vue_init),
+                    install_hint: None,
+                    init_options: Some(serde_json::json!({ "vue": { "hybridMode": false } })),
+                    settings: serde_json::json!({}),
+                    reports_status: false,
+                    root_for: package_root,
+                    semantic_capture: standard_semantic_capture,
+                    consent: None,
+                },
+                LanguageServer {
+                    language_id: "astro",
+                    extensions: vec!["astro"],
+                    command: "astro-ls".into(),
+                    args: vec!["--stdio"],
+                    npx_package: Some("@astrojs/language-server"),
+                    document_languages: Vec::new(),
+                    home_dirs: Vec::new(),
+                    program_for: None,
+                    launch_for: None,
+                    init_for: Some(astro_init),
+                    install_hint: None,
+                    init_options: None,
+                    settings: serde_json::json!({}),
+                    reports_status: false,
+                    root_for: package_root,
+                    semantic_capture: standard_semantic_capture,
+                    consent: None,
+                },
+            ],
             comments: vec![CommentContribution {
                 extensions: all,
                 line: None,
@@ -175,6 +265,40 @@ mod tests {
         p.set_language(&language).unwrap();
         let t = p.parse(text, None).unwrap();
         assert!(!t.root_node().has_error(), "{}", t.root_node().to_sexp());
+    }
+
+    /// The project's TypeScript only (D-408): 6 and before by its
+    /// `lib/typescript.js`; 7 or none say why.
+    #[test]
+    fn servers_use_the_projects_typescript() {
+        let root = std::env::temp_dir().join(format!(
+            "oxide-web-tsdk-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let app = root.join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        let none = project_tsdk(&app, "Vue's language server").unwrap_err();
+        assert!(
+            none.contains("needs the project's own TypeScript"),
+            "{none}"
+        );
+        let ts = root.join("node_modules/typescript");
+        std::fs::create_dir_all(ts.join("lib")).unwrap();
+        std::fs::write(ts.join("package.json"), "{}").unwrap();
+        let seven = project_tsdk(&app, "Vue's language server").unwrap_err();
+        assert!(seven.contains("TypeScript is 7"), "{seven}");
+        std::fs::write(ts.join("lib/typescript.js"), "").unwrap();
+        assert_eq!(project_tsdk(&app, "x").unwrap(), ts.join("lib"));
+        let init = vue_init(&app).unwrap().unwrap();
+        assert_eq!(
+            init["typescript"]["tsdk"],
+            serde_json::json!(ts.join("lib"))
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// The vendored parsers read real components.

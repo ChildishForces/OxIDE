@@ -336,6 +336,9 @@ pub struct Analysis {
     pub inlay_hints: bool,
     /// Files outside it are served by an existing server (D-082).
     pub project_root: Option<PathBuf>,
+    /// Why servers couldn't start (`LanguageServer::init_for`, D-408),
+    /// for the workbench to notify once each.
+    pub notices: Vec<String>,
     servers: Vec<Server>,
     docs: HashMap<WidgetId, Doc>,
     pending: Option<PendingCompletion>,
@@ -459,6 +462,7 @@ impl Analysis {
             waker: None,
             inlay_hints: true,
             project_root: None,
+            notices: Vec::new(),
             servers: Vec::new(),
             docs: HashMap::new(),
             pending: None,
@@ -592,22 +596,36 @@ impl Analysis {
             }
         }
         let w = waker.clone();
-        let client = if refused || missing {
-            None
-        } else {
-            LspClient::spawn_with(
-                &cmd,
-                &root,
-                s.settings.clone(),
-                s.init_options.clone(),
-                move || w.wake(),
-            )
-            .ok()
+        // Its options there, or why it can't start there (D-408).
+        let init = crate::language::init_options_at(s, &root);
+        if let Err(why) = &init {
+            self.notices
+                .push(format!("{}: {why}", program_name(&s.command)));
+        }
+        let client = match &init {
+            Ok(init) if !(refused || missing) => {
+                LspClient::spawn_with(&cmd, &root, s.settings.clone(), init.clone(), move || {
+                    w.wake()
+                })
+                .ok()
+            }
+            _ => None,
         };
+        // Not installed, and not fetchable: how to install it (D-408).
+        if client.is_none()
+            && !refused
+            && init.is_ok()
+            && let Some(hint) = s.install_hint
+        {
+            self.notices
+                .push(format!("{} isn't installed: {hint}", s.command));
+        }
         let progress = if client.is_some() {
             Some("starting".into())
         } else if refused {
             Some("not allowed".into())
+        } else if let Err(why) = &init {
+            Some(why.clone())
         } else {
             Some(format!("{} not found", s.command))
         };
@@ -2099,19 +2117,23 @@ impl Analysis {
         }
         let spec = &self.specs[server.spec];
         let w = waker.clone();
-        server.client = LspClient::spawn_with(
-            &crate::language::server_command(spec, &server.root),
-            &server.root,
-            spec.settings.clone(),
-            spec.init_options.clone(),
-            move || w.wake(),
-        )
-        .ok();
+        let init = crate::language::init_options_at(spec, &server.root);
+        server.client = match &init {
+            Ok(init) => LspClient::spawn_with(
+                &crate::language::server_command(spec, &server.root),
+                &server.root,
+                spec.settings.clone(),
+                init.clone(),
+                move || w.wake(),
+            )
+            .ok(),
+            Err(_) => None,
+        };
         server.name = program_name(&spec.command);
-        server.progress = Some(if server.client.is_some() {
-            "starting".into()
-        } else {
-            format!("{} not found", spec.command)
+        server.progress = Some(match (&server.client, &init) {
+            (Some(_), _) => "starting".into(),
+            (None, Err(why)) => why.clone(),
+            (None, Ok(_)) => format!("{} not found", spec.command),
         });
         server.work.clear();
         server.quiescent = false;

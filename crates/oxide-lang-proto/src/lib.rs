@@ -1,12 +1,16 @@
 //! Protocol Buffers (D-401, PLAN.md §2.16 group 3): tree-sitter-proto
 //! with its query (already specific-first), messages, enums and services
-//! folding and as symbols, `//` and `/* */` comments, IntelliJ's icon. No
-//! server yet (buf's and protols need installing; a later addition).
+//! folding and as symbols, `//` and `/* */` comments, IntelliJ's icon, and
+//! buf's language server (`buf lsp serve`, D-408; installed, else fetched
+//! from npm's `@bufbuild/buf` with the user's package manager), rooted at
+//! the nearest `buf.yaml`.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use oxide_workbench::language::{
     CommentContribution, FileIcon, GrammarContribution, Language, LanguageContributions,
+    LanguageServer, repository_root, standard_semantic_capture,
 };
 
 const HIGHLIGHTS: &str = include_str!("../queries/highlights.scm");
@@ -30,6 +34,25 @@ impl Language for Proto {
                 extensions: EXTENSIONS.to_vec(),
                 make: Arc::new(grammar),
             }],
+            language_servers: vec![LanguageServer {
+                language_id: "proto",
+                extensions: EXTENSIONS.to_vec(),
+                command: "buf".into(),
+                args: vec!["lsp", "serve"],
+                npx_package: Some("@bufbuild/buf"),
+                document_languages: Vec::new(),
+                home_dirs: Vec::new(),
+                program_for: None,
+                launch_for: None,
+                init_for: None,
+                install_hint: None,
+                init_options: None,
+                settings: serde_json::json!({}),
+                reports_status: false,
+                root_for: proto_root,
+                semantic_capture: standard_semantic_capture,
+                consent: None,
+            }],
             comments: vec![CommentContribution {
                 extensions: EXTENSIONS.to_vec(),
                 line: Some("//"),
@@ -44,6 +67,20 @@ impl Language for Proto {
             ..Default::default()
         }
     }
+}
+
+/// A file's server root: the nearest folder above it with one of
+/// `markers`, else the repository's.
+fn root_by(file: &Path, markers: &[&str]) -> Option<PathBuf> {
+    file.ancestors()
+        .skip(1)
+        .find(|d| markers.iter().any(|m| d.join(m).is_file()))
+        .map(Path::to_path_buf)
+        .or_else(|| repository_root(file))
+}
+
+fn proto_root(file: &Path) -> Option<PathBuf> {
+    root_by(file, &["buf.yaml", "buf.work.yaml"])
 }
 
 fn grammar() -> Result<oxide_syntax::Grammar, String> {

@@ -13,13 +13,17 @@
 //! - **Metal** (C++'s grammar: the Metal Shading Language is C++): Metal's
 //!   qualifiers and `[[attributes]]`, then C++'s and C's queries.
 //!
-//! No servers yet: wgsl-analyzer and glsl_analyzer need installing, and
-//! Metal's is Xcode's own.
+//! Servers (D-408), where they're installed (neither is on npm, so they
+//! aren't fetched; a notification says how to install one that isn't):
+//! wgsl-analyzer for WGSL (naga's diagnostics, types, completion) and
+//! glsl_analyzer for GLSL. Metal has no language server (Xcode's checks
+//! aren't one).
 
 use std::sync::Arc;
 
 use oxide_workbench::language::{
     CommentContribution, FileIcon, GrammarContribution, Language, LanguageContributions,
+    LanguageServer, repository_root, standard_semantic_capture,
 };
 
 const WGSL: &str = include_str!("../queries/wgsl.scm");
@@ -67,6 +71,50 @@ impl Language for Shaders {
                     names: vec!["metal", "msl"],
                     extensions: METAL_EXTENSIONS.to_vec(),
                     make: Arc::new(metal),
+                },
+            ],
+            language_servers: vec![
+                LanguageServer {
+                    language_id: "wgsl",
+                    extensions: WGSL_EXTENSIONS.to_vec(),
+                    command: "wgsl-analyzer".into(),
+                    args: Vec::new(),
+                    npx_package: None,
+                    document_languages: Vec::new(),
+                    home_dirs: vec![".cargo/bin"],
+                    program_for: None,
+                    launch_for: None,
+                    init_for: None,
+                    install_hint: Some(
+                        "cargo install --git https://github.com/wgsl-analyzer/wgsl-analyzer wgsl-analyzer",
+                    ),
+                    init_options: None,
+                    settings: serde_json::json!({}),
+                    reports_status: false,
+                    root_for: repository_root,
+                    semantic_capture: standard_semantic_capture,
+                    consent: None,
+                },
+                LanguageServer {
+                    language_id: "glsl",
+                    extensions: GLSL_EXTENSIONS.to_vec(),
+                    command: "glsl_analyzer".into(),
+                    args: Vec::new(),
+                    npx_package: None,
+                    document_languages: Vec::new(),
+                    home_dirs: vec![".local/bin"],
+                    program_for: None,
+                    launch_for: None,
+                    init_for: None,
+                    install_hint: Some(
+                        "download it from github.com/nolanderc/glsl_analyzer/releases and put it on your PATH",
+                    ),
+                    init_options: None,
+                    settings: serde_json::json!({}),
+                    reports_status: false,
+                    root_for: repository_root,
+                    semantic_capture: standard_semantic_capture,
+                    consent: None,
                 },
             ],
             comments: vec![CommentContribution {

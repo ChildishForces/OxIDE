@@ -88,6 +88,8 @@ impl Language for CFamily {
                 home_dirs: Vec::new(),
                 program_for: Some(clangd),
                 launch_for: None,
+                init_for: None,
+                install_hint: None,
                 init_options: None,
                 settings: serde_json::json!({}),
                 reports_status: false,

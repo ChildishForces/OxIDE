@@ -128,6 +128,8 @@ impl Language for Toml {
                 home_dirs: vec![".cargo/bin"],
                 program_for: None,
                 launch_for: None,
+                init_for: None,
+                install_hint: None,
                 init_options: Some(json!({ "configurationSection": SECTION })),
                 settings: json!({ SECTION: {
                     "schema": {

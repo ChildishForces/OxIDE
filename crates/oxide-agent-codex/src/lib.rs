@@ -25,7 +25,17 @@ pub fn agent() -> AgentContribution {
 
 /// How to start it from what's in `dirs`.
 pub fn command(dirs: &[PathBuf]) -> Result<AgentCommand, String> {
-    agents::installed_or_npx(dirs, "codex-acp", &[], ADAPTER, &[])
+    agents::installed_or_fetched(
+        dirs,
+        "codex-acp",
+        &[],
+        None,
+        &agents::Fetch {
+            package: ADAPTER,
+            bin: None,
+            args: &[],
+        },
+    )
 }
 
 #[cfg(test)]

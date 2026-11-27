@@ -71,6 +71,10 @@ const ALLOWED_IN_LANGUAGES: &[(&str, &str)] = &[
     // which a language contributes; only finding it lives here, by its
     // files (D-371). Running it as a compiler stays a profile's.
     ("oxide-lang-typescript/src/server.rs", "\"tsc\""),
+    // The package manager that fetches servers and agents is a setting
+    // whose values name them; only the command line is built here, the
+    // platform runs it (D-408).
+    ("oxide-lang-typescript/src/packages.rs", "\"npm\""),
 ];
 
 /// Where a language crate's run configuration templates live (D-174).

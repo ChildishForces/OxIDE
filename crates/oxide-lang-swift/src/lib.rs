@@ -78,6 +78,8 @@ impl Language for Swift {
                 home_dirs: Vec::new(),
                 program_for: Some(program_for),
                 launch_for: None,
+                init_for: None,
+                install_hint: None,
                 init_options: None,
                 reports_status: false,
                 settings: json!({}),

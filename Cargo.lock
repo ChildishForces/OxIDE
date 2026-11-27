@@ -4856,6 +4856,7 @@ dependencies = [
  "oxide-render",
  "oxide-syntax",
  "oxide-workbench",
+ "serde_json",
  "tree-sitter-graphql",
 ]
 
@@ -4926,6 +4927,7 @@ dependencies = [
  "oxide-render",
  "oxide-syntax",
  "oxide-workbench",
+ "serde_json",
  "tree-sitter-proto",
 ]
 
@@ -4962,6 +4964,7 @@ dependencies = [
  "oxide-render",
  "oxide-syntax",
  "oxide-workbench",
+ "serde_json",
  "tree-sitter-cpp",
  "tree-sitter-glsl",
  "tree-sitter-wgsl-bevy",
@@ -4974,6 +4977,7 @@ dependencies = [
  "oxide-render",
  "oxide-syntax",
  "oxide-workbench",
+ "serde_json",
  "tree-sitter-sequel",
 ]
 

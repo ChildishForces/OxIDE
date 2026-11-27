@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use oxide_acp::{
-    AcpClient, AcpEvent, AgentCommand, ConfigOption, Modes, PermissionOption, PlanEntry, RequestId,
+    AcpClient, AcpEvent, ConfigOption, Modes, PermissionOption, PlanEntry, RequestId,
     SessionUpdate, SlashCommand, ToolCall, ToolContent,
 };
 use oxide_editor::EditorView;
@@ -197,22 +197,66 @@ pub fn command_at(program: &Path, args: &[&str]) -> AgentCommand {
     }
 }
 
-/// An installed `program` if `dirs` have one, else an ACP agent from npm
-/// run with `npx -y` (or why it can't be): how most agents are started.
-pub fn installed_or_npx(
+/// An agent's or a fetched server's command (D-408: fetchers build them).
+pub use oxide_acp::AgentCommand;
+
+/// A program to fetch and run when it isn't installed (D-408): its
+/// package, the program in it when that isn't the package's own, and the
+/// program's arguments.
+#[derive(Clone, Copy, Debug)]
+pub struct Fetch<'a> {
+    pub package: &'a str,
+    pub bin: Option<&'a str>,
+    pub args: &'a [&'a str],
+}
+
+/// Fetches and runs a package with the user's package manager (D-408):
+/// given where programs are, the project's root and what to fetch; `None`
+/// leaves it to the default (npx).
+pub type Fetcher = fn(
+    dirs: &[PathBuf],
+    root: Option<&Path>,
+    fetch: &Fetch,
+) -> Option<Result<AgentCommand, String>>;
+
+static FETCHER: std::sync::RwLock<Option<Fetcher>> = std::sync::RwLock::new(None);
+
+/// The fetcher a language contributes (`LanguageContributions::fetcher`).
+pub fn set_fetcher(f: Fetcher) {
+    *FETCHER.write().unwrap_or_else(|e| e.into_inner()) = Some(f);
+}
+
+/// The default: `npx -y` the package (or `--package=` it and run `bin`).
+fn npx(dirs: &[PathBuf], fetch: &Fetch) -> Result<AgentCommand, String> {
+    let npx = find_program_in(dirs, "npx").ok_or("needs Node.js (npx) to run it")?;
+    let package = format!("--package={}", fetch.package);
+    let mut all = vec!["-y"];
+    match fetch.bin {
+        Some(bin) => all.extend([package.as_str(), bin]),
+        None => all.push(fetch.package),
+    }
+    all.extend_from_slice(fetch.args);
+    Ok(command_at(&npx, &all))
+}
+
+/// An installed `program` if `dirs` have one, else `fetch` fetched and run
+/// with the user's package manager (or why it can't be): how most agents
+/// and many language servers are started.
+pub fn installed_or_fetched(
     dirs: &[PathBuf],
     program: &str,
     args: &[&str],
-    package: &str,
-    npx_args: &[&str],
+    root: Option<&Path>,
+    fetch: &Fetch,
 ) -> Result<AgentCommand, String> {
     if let Some(bin) = find_program_in(dirs, program) {
         return Ok(command_at(&bin, args));
     }
-    let npx = find_program_in(dirs, "npx").ok_or("needs Node.js (npx) to run it")?;
-    let mut all = vec!["-y", package];
-    all.extend_from_slice(npx_args);
-    Ok(command_at(&npx, &all))
+    let fetcher = *FETCHER.read().unwrap_or_else(|e| e.into_inner());
+    if let Some(r) = fetcher.and_then(|f| f(dirs, root, fetch)) {
+        return r;
+    }
+    npx(dirs, fetch)
 }
 
 /// A user's own agent from Settings (D-261): its command split into the

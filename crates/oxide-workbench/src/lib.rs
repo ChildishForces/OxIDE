@@ -2404,6 +2404,10 @@ impl Workbench {
             self.last_probe = probe.map(|at| (editor, at));
         }
         self.analysis.poll(tree);
+        // A server that can't start says why (D-408), in the status bar
+        // and the Notifications window.
+        let notices = std::mem::take(&mut self.analysis.notices);
+        self.notify_all(notices);
         self.poll_move(tree);
         self.apply_semantic(tree);
         self.run_navigation(tree);
@@ -4588,6 +4592,21 @@ impl Workbench {
     /// A file's icon: its language's, else the generic one for its kind.
     fn file_icon(&self, path: &Path) -> oxide_render::Icon {
         language::icon_for_path(&self.file_icons.borrow(), path)
+    }
+
+    /// Several notices at once (servers that can't start, D-408): each
+    /// into the Notifications window, the last in the status bar too.
+    fn notify_all(&mut self, mut notices: Vec<String>) {
+        let Some(last) = notices.pop() else {
+            return;
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        for n in &notices {
+            self.notifications.observe(Some(n), now);
+        }
+        self.notice = Some(last);
     }
 
     /// Select Opened File (D-241): the active editor's file in the project
@@ -12329,6 +12348,10 @@ impl WindowDelegate for Workbench {
         self.apply_preview_parse(tree);
         step.done("wake: terminal, runs, debug, watch");
         self.analysis.poll(tree);
+        // A server that can't start says why (D-408), in the status bar
+        // and the Notifications window.
+        let notices = std::mem::take(&mut self.analysis.notices);
+        self.notify_all(notices);
         self.poll_move(tree);
         step.done("wake: analysis.poll");
         self.apply_semantic(tree);

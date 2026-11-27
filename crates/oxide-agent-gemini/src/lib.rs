@@ -25,7 +25,17 @@ pub fn agent() -> AgentContribution {
 
 /// How to start it from what's in `dirs`.
 pub fn command(dirs: &[PathBuf]) -> Result<AgentCommand, String> {
-    agents::installed_or_npx(dirs, "gemini", &["--acp"], PACKAGE, &["--acp"])
+    agents::installed_or_fetched(
+        dirs,
+        "gemini",
+        &["--acp"],
+        None,
+        &agents::Fetch {
+            package: PACKAGE,
+            bin: None,
+            args: &["--acp"],
+        },
+    )
 }
 
 #[cfg(test)]

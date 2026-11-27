@@ -1,12 +1,17 @@
 //! GraphQL (D-401, PLAN.md §2.16 group 3): tree-sitter-graphql with
 //! OxIDE's own query (the crate ships none), types and operations folding
-//! and as symbols, `#` comments, IntelliJ's icon. No server yet (GraphQL's
-//! needs a project config to know the schema).
+//! and as symbols, `#` comments, IntelliJ's icon, and GraphQL's language
+//! server (`graphql-lsp server -m stream`, D-408; installed, else fetched
+//! from npm's `graphql-language-service-cli`), rooted at the nearest
+//! GraphQL config (`.graphqlrc`, `graphql.config.*`), which tells it the
+//! schema: without one it checks syntax only.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use oxide_workbench::language::{
     CommentContribution, FileIcon, GrammarContribution, Language, LanguageContributions,
+    LanguageServer, repository_root, standard_semantic_capture,
 };
 
 const HIGHLIGHTS: &str = include_str!("../queries/highlights.scm");
@@ -30,6 +35,25 @@ impl Language for GraphQl {
                 extensions: EXTENSIONS.to_vec(),
                 make: Arc::new(grammar),
             }],
+            language_servers: vec![LanguageServer {
+                language_id: "graphql",
+                extensions: EXTENSIONS.to_vec(),
+                command: "graphql-lsp".into(),
+                args: vec!["server", "-m", "stream"],
+                npx_package: Some("graphql-language-service-cli"),
+                document_languages: Vec::new(),
+                home_dirs: Vec::new(),
+                program_for: None,
+                launch_for: None,
+                init_for: None,
+                install_hint: None,
+                init_options: None,
+                settings: serde_json::json!({}),
+                reports_status: false,
+                root_for: graphql_root,
+                semantic_capture: standard_semantic_capture,
+                consent: None,
+            }],
             comments: vec![CommentContribution {
                 extensions: EXTENSIONS.to_vec(),
                 line: Some("#"),
@@ -44,6 +68,32 @@ impl Language for GraphQl {
             ..Default::default()
         }
     }
+}
+
+/// A file's server root: the nearest folder above it with one of
+/// `markers`, else the repository's.
+fn root_by(file: &Path, markers: &[&str]) -> Option<PathBuf> {
+    file.ancestors()
+        .skip(1)
+        .find(|d| markers.iter().any(|m| d.join(m).is_file()))
+        .map(Path::to_path_buf)
+        .or_else(|| repository_root(file))
+}
+
+fn graphql_root(file: &Path) -> Option<PathBuf> {
+    root_by(
+        file,
+        &[
+            ".graphqlrc",
+            ".graphqlrc.yml",
+            ".graphqlrc.yaml",
+            ".graphqlrc.json",
+            "graphql.config.js",
+            "graphql.config.ts",
+            "graphql.config.yml",
+            "graphql.config.json",
+        ],
+    )
 }
 
 const DEFINITIONS: &[&str] = &[

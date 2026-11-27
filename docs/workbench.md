@@ -467,7 +467,8 @@ trait LanguageProfile {
 - grammars (with queries, scopes and symbols) and fallback highlighters;
 - icons for its source files;
 - **file types** (D-396): files it owns that their extension doesn't say, by name (`.zshrc`, `PKGBUILD`) or, for a file with no extension, by its `#!` line's interpreter. `language::file_ext(path)` is the extension a file is treated as (its own, else its file type's, else what `note_first_line` found when it was opened); everything that goes by extension uses it (highlighting, comments, servers, runnables, debugging, previews, tables), and icons go through `icon_for_name` / `icon_for_path`. Registration only adds: languages are always active;
-- its language server (command, default settings, workspace root per file, semantic token captures);
+- its language server (command, default settings, workspace root per file, semantic token captures; `init_for`, options for a root or why it can't start there, and `install_hint` for one that can't be fetched, both said in a notification, D-408);
+- a **fetcher** (D-408): how a program that isn't installed (a server, an agent) is fetched and run, with the user's package manager (the TypeScript language's: Settings ▸ Languages & Frameworks ▸ JavaScript Runtime ▸ Package manager); npx by default (`agents::installed_or_fetched`);
 - **runnables:** for a file's path and text, the lines that can be run (`Main`, `Test { path }`, `TestGroup { path }`, paths within the file);
 - its **debug adapter** (ADR 0009);
 - **run configuration templates** (`config_types`, ADR 0011): how its programs and tests run and debug with its tools, and the configuration each runnable makes. They're the only part of a language crate that may run tools (`src/run.rs`).

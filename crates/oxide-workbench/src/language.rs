@@ -89,6 +89,10 @@ pub struct LanguageContributions {
     /// Files it owns that an extension doesn't say (D-396): by name
     /// (`.bashrc`), or by the `#!` interpreter of a file without one.
     pub file_types: Vec<FileTypeContribution>,
+    /// How to fetch and run a program that isn't installed (a language
+    /// server, an agent) from its package registry, with the user's
+    /// package manager (D-408); the default is npx.
+    pub fetcher: Option<crate::agents::Fetcher>,
 }
 
 /// A file's rows as a table (D-387): its header (if its first row is
@@ -537,6 +541,14 @@ pub struct LanguageServer {
     /// `initializationOptions`, when the server wants other than its
     /// settings there (D-329).
     pub init_options: Option<serde_json::Value>,
+    /// More `initializationOptions` for a server rooted at a folder,
+    /// merged over `init_options`, or why it can't start there (D-408: Vue's
+    /// server needs the project's own TypeScript). The reason is shown
+    /// where "not found" would be, and as a notification.
+    pub init_for: Option<InitFor>,
+    /// How to install it, for one that can't be fetched (not on npm):
+    /// said in a notification when it isn't found (D-408).
+    pub install_hint: Option<&'static str>,
     /// It tells when it's done loading (rust-analyzer's `serverStatus`);
     /// else it's ready once initialized (D-329).
     pub reports_status: bool,
@@ -597,7 +609,30 @@ pub fn repository_root(file: &Path) -> Option<PathBuf> {
 }
 
 /// How to start `s` (D-329): its command and arguments; a program with an
-/// npm package, from where it's installed, else through `npx`.
+/// npm package, from where it's installed, else fetched with the user's
+/// package manager (D-408; npx by default).
+/// See [`LanguageServer::init_for`].
+pub type InitFor = fn(root: &Path) -> Result<Option<serde_json::Value>, String>;
+
+/// A server's `initializationOptions` at `root`: its own, with
+/// `init_for`'s merged over them; or why it can't start there.
+pub fn init_options_at(
+    s: &LanguageServer,
+    root: &Path,
+) -> Result<Option<serde_json::Value>, String> {
+    match s.init_for.map(|f| f(root)) {
+        None | Some(Ok(None)) => Ok(s.init_options.clone()),
+        Some(Ok(Some(more))) => Ok(Some(match s.init_options.clone() {
+            Some(mut base) => {
+                merge(&mut base, &more);
+                base
+            }
+            None => more,
+        })),
+        Some(Err(why)) => Err(why),
+    }
+}
+
 pub fn server_command(s: &LanguageServer, root: &Path) -> oxide_lsp::ServerCommand {
     if let Some((program, args)) = s.launch_for.and_then(|f| f(root)) {
         return oxide_lsp::ServerCommand {
@@ -616,15 +651,14 @@ pub fn server_command(s: &LanguageServer, root: &Path) -> oxide_lsp::ServerComma
     let args: Vec<String> = s.args.iter().map(|a| a.to_string()).collect();
     if let Some(pkg) = s.npx_package {
         let dirs = crate::agents::program_dirs();
-        let mut npx_args: Vec<&str> = vec![s.command.as_str()];
-        npx_args.extend(s.args.iter().copied());
-        if let Ok(c) = crate::agents::installed_or_npx(
-            &dirs,
-            &s.command,
-            &s.args,
-            &format!("--package={pkg}"),
-            &npx_args,
-        ) {
+        let fetch = crate::agents::Fetch {
+            package: pkg,
+            bin: Some(&s.command),
+            args: &s.args,
+        };
+        if let Ok(c) =
+            crate::agents::installed_or_fetched(&dirs, &s.command, &s.args, Some(root), &fetch)
+        {
             return oxide_lsp::ServerCommand {
                 program: c.program,
                 args: c.args,
@@ -697,11 +731,17 @@ pub fn contributions(languages: &[Box<dyn Language>]) -> LanguageContributions {
         all.diagrams.extend(c.diagrams);
         all.tables.extend(c.tables);
         all.file_types.extend(c.file_types);
+        if c.fetcher.is_some() {
+            all.fetcher = c.fetcher;
+        }
         all.config_types.extend(c.config_types);
         all.comments.extend(c.comments);
         all.previews.extend(c.previews);
     }
     register_file_types(all.file_types.clone());
+    if let Some(f) = all.fetcher {
+        crate::agents::set_fetcher(f);
+    }
     all
 }
 
@@ -857,6 +897,8 @@ mod tests {
             home_dirs: Vec::new(),
             program_for: None,
             launch_for: None,
+            init_for: None,
+            install_hint: None,
             init_options: None,
             reports_status: false,
             settings: json!({ "a": 1, "check": { "on": false, "keep": true } }),

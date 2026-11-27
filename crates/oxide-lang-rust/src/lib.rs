@@ -51,6 +51,7 @@ impl Language for Rust {
             diagrams: Vec::new(),
             tables: Vec::new(),
             file_types: Vec::new(),
+            fetcher: None,
             comments: vec![CommentContribution {
                 extensions: vec!["rs"],
                 line: Some("//"),
@@ -73,6 +74,8 @@ impl Language for Rust {
                 home_dirs: Vec::new(),
                 program_for: None,
                 launch_for: None,
+                init_for: None,
+                install_hint: None,
                 init_options: None,
                 // Its `experimental/serverStatus` says when it's loaded.
                 reports_status: true,

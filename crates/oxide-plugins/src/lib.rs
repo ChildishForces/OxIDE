@@ -255,6 +255,8 @@ impl PluginLanguage {
             home_dirs: Vec::new(),
             program_for: None,
             launch_for: None,
+            init_for: None,
+            install_hint: None,
             command: srv.command.clone(),
             args: leak_all(&srv.args),
             npx_package: None,
