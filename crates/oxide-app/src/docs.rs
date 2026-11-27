@@ -1,4 +1,4 @@
-//! The documentation's pages the app puts together (D-426): what languages,
+//! The documentation's pages the app puts together (D-431): what languages,
 //! profiles and agents contribute, the plugin guide and its interface, and
 //! the references to languages and run configuration types; and
 //! `oxide mcp`, the documentation as an MCP server over stdio for agents

@@ -94,7 +94,7 @@ fn sources(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
     }
 }
 
-/// The platform's documentation pages (D-426) name no language or tool
+/// The platform's documentation pages (D-431) name no language or tool
 /// either: those go in a profile's (or agent's) own pages.
 #[test]
 fn platform_docs_name_no_language() {

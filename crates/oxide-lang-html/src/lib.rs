@@ -29,6 +29,11 @@ impl Language for Html {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // New ▸ in the project view (D-426).
+            new_files: vec![oxide_workbench::language::NewFileType {
+                title: "HTML File",
+                extension: "html",
+            }],
             grammars: vec![GrammarContribution {
                 names: vec!["html", "htm", "xhtml"],
                 extensions: EXTENSIONS.to_vec(),

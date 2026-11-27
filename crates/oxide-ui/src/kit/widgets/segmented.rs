@@ -20,8 +20,8 @@ const TEXT: crate::theme::Token = theme::SEGMENTED_TEXT;
 const HEIGHT: f32 = 28.0;
 const RADIUS: f32 = 6.0;
 /// How long the fill takes to slide, and between its frames.
-const SLIDE: Duration = Duration::from_millis(150);
-const FRAME: Duration = Duration::from_millis(8);
+const SLIDE: Duration = crate::theme::motion::SLIDE;
+const FRAME: Duration = crate::theme::motion::FRAME;
 
 type OnChange = Box<dyn FnMut(&mut EventCx, usize)>;
 
@@ -76,7 +76,7 @@ impl SegmentedControl {
             return to;
         }
         let t = (since.elapsed().as_secs_f32() / SLIDE.as_secs_f32()).clamp(0.0, 1.0);
-        let e = 1.0 - (1.0 - t).powi(3);
+        let e = crate::theme::motion::EASE_RESPOND.at(t);
         from + (to - from) * e
     }
 

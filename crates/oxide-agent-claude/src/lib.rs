@@ -17,7 +17,7 @@ use serde_json::Value;
 /// The adapter's npm package.
 pub const ADAPTER: &str = "@agentclientprotocol/claude-agent-acp";
 
-/// Its page in the documentation (D-426): Claude Code in OxIDE's chat, and
+/// Its page in the documentation (D-431): Claude Code in OxIDE's chat, and
 /// in a terminal reading OxIDE's docs through `oxide mcp`.
 pub fn docs() -> Vec<oxide_workbench::docs::DocPage> {
     vec![oxide_workbench::docs::page(

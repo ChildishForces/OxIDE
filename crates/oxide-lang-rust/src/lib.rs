@@ -40,6 +40,11 @@ impl Language for Rust {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // New ▸ in the project view (D-426).
+            new_files: vec![oxide_workbench::language::NewFileType {
+                title: "Rust File",
+                extension: "rs",
+            }],
             grammars: vec![GrammarContribution {
                 names: vec!["rust", "rs"],
                 extensions: vec!["rs"],

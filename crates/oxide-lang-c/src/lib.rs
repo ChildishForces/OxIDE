@@ -66,6 +66,21 @@ impl Language for CFamily {
             .filter(|e| !HEADERS.contains(e))
             .collect();
         LanguageContributions {
+            // New ▸ in the project view (D-426).
+            new_files: vec![
+                oxide_workbench::language::NewFileType {
+                    title: "C File",
+                    extension: "c",
+                },
+                oxide_workbench::language::NewFileType {
+                    title: "C++ File",
+                    extension: "cpp",
+                },
+                oxide_workbench::language::NewFileType {
+                    title: "C/C++ Header",
+                    extension: "h",
+                },
+            ],
             grammars: vec![
                 GrammarContribution {
                     names: vec!["c"],

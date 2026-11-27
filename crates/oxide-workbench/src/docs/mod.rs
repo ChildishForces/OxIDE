@@ -1,4 +1,4 @@
-//! OxIDE's documentation (D-426): the pages the Documentation window shows
+//! OxIDE's documentation (D-431): the pages the Documentation window shows
 //! and coding agents read, from one source.
 //!
 //! - **Pages** are Markdown with a little front matter (`id`, `title`,

@@ -30,6 +30,11 @@ impl Language for GraphQl {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // New ▸ in the project view (D-426).
+            new_files: vec![oxide_workbench::language::NewFileType {
+                title: "GraphQL File",
+                extension: "graphql",
+            }],
             grammars: vec![GrammarContribution {
                 names: vec!["graphql", "gql"],
                 extensions: EXTENSIONS.to_vec(),

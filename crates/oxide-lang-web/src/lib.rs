@@ -103,6 +103,17 @@ impl Language for Web {
     fn contributions(&self) -> LanguageContributions {
         let all = vec!["vue", "svelte", "astro"];
         LanguageContributions {
+            // New ▸ in the project view (D-426).
+            new_files: vec![
+                oxide_workbench::language::NewFileType {
+                    title: "Vue Component",
+                    extension: "vue",
+                },
+                oxide_workbench::language::NewFileType {
+                    title: "Svelte Component",
+                    extension: "svelte",
+                },
+            ],
             grammars: vec![
                 GrammarContribution {
                     names: vec!["svelte"],

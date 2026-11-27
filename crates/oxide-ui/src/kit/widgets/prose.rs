@@ -1,4 +1,4 @@
-//! Prose (D-399, D-426): a paragraph that wraps to the width it's given,
+//! Prose (D-399, D-431): a paragraph that wraps to the width it's given,
 //! with `code` in backticks set in the monospace font. Made for the style
 //! guide; the Documentation window's leads use it too.
 

@@ -1176,7 +1176,7 @@ impl DocPopup {
 
     /// Where the heading with anchor `anchor` is (its top, logical px from
     /// the widget's), once laid out: a page's `#section` links scroll there
-    /// (D-426). Anchors are the heading's words in lower case joined by
+    /// (D-431). Anchors are the heading's words in lower case joined by
     /// `-` ([`anchor`]).
     pub fn heading_top(&self, anchor: &str) -> Option<f32> {
         let mut seen = std::collections::HashSet::new();

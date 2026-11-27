@@ -12,7 +12,7 @@ use crate::kit::{AccessCx, Action, DrawCx, Event, EventCx, MeasureCx, Widget, ac
 use crate::text_input::{InputResult, TextInput};
 use crate::theme;
 
-const BLINK: Duration = Duration::from_millis(500);
+const BLINK: Duration = crate::theme::motion::CARET_BLINK;
 /// Text inset from the outline (logical px).
 const PAD: f32 = 2.0;
 const BG: crate::theme::Token = theme::BG;

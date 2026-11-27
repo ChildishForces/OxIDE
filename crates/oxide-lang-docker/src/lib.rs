@@ -30,6 +30,7 @@ impl Language for Docker {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            new_files: Vec::new(),
             grammars: vec![GrammarContribution {
                 names: vec!["dockerfile", "docker", "containerfile"],
                 extensions: EXTENSIONS.to_vec(),

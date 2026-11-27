@@ -113,6 +113,13 @@ impl Language for Toml {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // New ▸ in the project view (D-426).
+            new_files: vec![
+                oxide_workbench::language::NewFileType {
+                    title: "TOML File",
+                    extension: "toml",
+                },
+            ],
             grammars: vec![GrammarContribution {
                 names: vec!["toml"],
                 extensions: vec!["toml"],

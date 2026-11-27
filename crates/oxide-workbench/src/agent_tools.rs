@@ -33,7 +33,7 @@ and waits for its build (answering with the build's errors if it fails), \
 showing. The user sees the preview update as you work. Paths may be absolute \
 or relative to the project.";
 
-/// How to use the documentation tools (D-426): here and in `oxide mcp`.
+/// How to use the documentation tools (D-431): here and in `oxide mcp`.
 pub const DOCS_INSTRUCTIONS: &str = "The Docs tools read OxIDE's own documentation, \
 with the user's own shortcuts. When the user asks how to do something in OxIDE, or about \
 its shortcuts, settings, tool windows, languages, agents or plugins, call `docs_search` \
@@ -121,7 +121,7 @@ pub fn list() -> Value {
     json!({ "tools": tools })
 }
 
-/// The documentation tools (D-426), here and in `oxide mcp`.
+/// The documentation tools (D-431), here and in `oxide mcp`.
 pub fn docs_tools() -> Vec<Value> {
     vec![
         json!({

@@ -52,6 +52,13 @@ impl Language for Swift {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // New ▸ in the project view (D-426).
+            new_files: vec![
+                oxide_workbench::language::NewFileType {
+                    title: "Swift File",
+                    extension: "swift",
+                },
+            ],
             grammars: vec![GrammarContribution {
                 names: vec!["swift"],
                 extensions: vec!["swift", "swiftinterface"],

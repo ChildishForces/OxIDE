@@ -49,7 +49,7 @@ const SCROLLBAR: theme::Token = theme::EDITOR_SCROLLBAR;
 /// The scrollbar thumb stays this far from the track's top and bottom.
 const SCROLLBAR_PAD: f32 = 2.0;
 /// IntelliJ's default caret blink period.
-const BLINK: Duration = Duration::from_millis(500);
+const BLINK: Duration = oxide_ui::theme::motion::CARET_BLINK;
 /// Inlay hints by line, as spliced in.
 type InlaysByLine = HashMap<usize, Vec<inlay::Insert>>;
 
@@ -223,10 +223,10 @@ const LINE_NUMBER_CURRENT: theme::Token = theme::LINE_NUMBER_CURRENT;
 /// Line numbers are this much smaller than the text (D-242).
 const NUMBER_SMALLER: f32 = 2.0;
 /// How long the fold markers take to fade (D-242).
-const GUTTER_FADE: f32 = 0.12;
+const GUTTER_FADE: f32 = theme::motion::GUTTER.as_secs_f32();
 /// How long a number's breakpoint dot takes to show or go: three quarters
 /// of the markers' (D-243).
-const DOT_FADE: f32 = GUTTER_FADE * 0.75;
+const DOT_FADE: f32 = theme::motion::GUTTER_DOT.as_secs_f32();
 
 /// At most this many sticky headers (RustRover's default).
 const MAX_STICKY: usize = 5;
@@ -488,7 +488,7 @@ pub struct EditorView {
 }
 
 /// How long the mouse rests on a word before its docs are asked for.
-pub const HOVER_DELAY: std::time::Duration = std::time::Duration::from_millis(500);
+pub const HOVER_DELAY: std::time::Duration = oxide_ui::theme::motion::HOVER_DELAY;
 
 fn hash(s: &str) -> u64 {
     let mut h = DefaultHasher::new();

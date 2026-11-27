@@ -31,11 +31,11 @@ const BAR_H: f32 = 4.0;
 const LIST_W: f32 = 380.0;
 const ROW_H: f32 = 52.0;
 /// An indeterminate bar's frame interval and sweep period.
-const FRAME: Duration = Duration::from_millis(33);
-const SWEEP: f32 = 1.4;
+const FRAME: Duration = oxide_ui::theme::motion::FRAME_30;
+const SWEEP: f32 = oxide_ui::theme::motion::STATUS_SWEEP.as_secs_f32();
 /// How long the indicator stays after the last task ends: servers end
 /// one phase just before starting the next, and it shouldn't flicker.
-const LINGER: Duration = Duration::from_millis(500);
+const LINGER: Duration = oxide_ui::theme::motion::STATUS_LINGER;
 const TRACK: oxide_ui::theme::Token = oxide_ui::theme::FILL_STRONG;
 /// IntelliJ New UI's progress blue.
 const FILL: oxide_ui::theme::Token = oxide_ui::theme::CHECKED;

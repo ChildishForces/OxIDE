@@ -49,6 +49,8 @@ enum Job {
     LogQuery(oxide_git::cli::LogQuery),
     /// A commit's files.
     CommitFiles(String),
+    /// The repository's worktrees (the Git window's Worktrees, D-428).
+    Worktrees,
     /// Who last changed each line of a file at `HEAD`.
     Blame(PathBuf),
     /// A file at two commits (`None`: not there), for a commit's diff.
@@ -92,6 +94,8 @@ pub enum Done {
         Result<Vec<oxide_git::Commit>, String>,
     ),
     CommitFiles(String, Vec<(char, PathBuf)>),
+    /// The repository's worktrees (D-428).
+    Worktrees(Result<Vec<oxide_git::worktree::Listed>, String>),
     /// A file's blame at `HEAD`: each `HEAD` line's commit (an index into
     /// `commits`).
     Blame {
@@ -262,6 +266,7 @@ impl Git {
                     // Only the latest search: typing asks for one a key.
                     let mut query: Option<oxide_git::cli::LogQuery> = None;
                     let mut files: Option<String> = None;
+                    let mut worktrees = false;
                     let mut pairs: Vec<(PathBuf, Option<String>, String)> = Vec::new();
                     let mut blames: Vec<PathBuf> = Vec::new();
                     for job in std::iter::once(first).chain(rx.try_iter()) {
@@ -270,6 +275,7 @@ impl Git {
                             Job::Log => log = true,
                             Job::LogQuery(q) => query = Some(q),
                             Job::CommitFiles(id) => files = Some(id),
+                            Job::Worktrees => worktrees = true,
                             Job::Blame(p) => blames.push(p),
                             Job::Pair { path, old, new } => pairs.push((path, old, new)),
                             Job::Text { path, rev } => texts.push((path, rev)),
@@ -310,6 +316,12 @@ impl Git {
                     if let Some(id) = files {
                         let f = oxide_git::cli::commit_files(repo.root(), &id).unwrap_or_default();
                         if done.send(Done::CommitFiles(id, f)).is_err() {
+                            return;
+                        }
+                    }
+                    if worktrees {
+                        let l = oxide_git::worktree::list(repo.root());
+                        if done.send(Done::Worktrees(l)).is_err() {
                             return;
                         }
                     }
@@ -478,6 +490,13 @@ impl Git {
     pub fn commit_files(&mut self, id: &str) {
         if let Some(tx) = &self.jobs {
             let _ = tx.send(Job::CommitFiles(id.to_string()));
+        }
+    }
+
+    /// Ask for the repository's worktrees (D-428).
+    pub fn worktrees(&mut self) {
+        if let Some(tx) = &self.jobs {
+            let _ = tx.send(Job::Worktrees);
         }
     }
 

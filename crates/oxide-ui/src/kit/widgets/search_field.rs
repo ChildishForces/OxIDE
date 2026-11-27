@@ -16,7 +16,7 @@ use crate::kit::{AccessCx, DrawCx, Event, EventCx, Widget};
 use crate::text_input::{InputResult, TextInput};
 use crate::theme;
 
-const BLINK: Duration = Duration::from_millis(500);
+const BLINK: Duration = crate::theme::motion::CARET_BLINK;
 pub const HEIGHT: f32 = 30.0;
 /// A button inside the field: its square and its icon.
 const BTN: f32 = 22.0;

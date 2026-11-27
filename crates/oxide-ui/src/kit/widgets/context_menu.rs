@@ -6,6 +6,11 @@
 //! menu. Escape (or ← in a submenu) closes just that menu. Submenus are
 //! overlays the menu opens itself, owned by it (`show_overlay_from`), so a
 //! click in one doesn't dismiss the menu, and closing the menu closes them.
+//!
+//! `searchable(placeholder)` (D-426) puts a search line at the top, as
+//! IntelliJ's New menu ("Search file type"): typing filters the rows to
+//! those whose title has it (any case), the first lit; Backspace takes a
+//! character back.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -35,6 +40,8 @@ const MIN_W: f32 = 220.0;
 /// The highlight's inset from the menu's sides.
 const INSET: f32 = 6.0;
 const FONT: f32 = 13.0;
+/// A searchable menu's search line, above its rows.
+const SEARCH_H: f32 = 32.0;
 const HIGHLIGHT: crate::theme::Token = theme::TREE_SELECTION;
 
 /// A row or a separator.
@@ -111,8 +118,19 @@ impl From<MenuRow> for MenuEntry {
 /// A row's title and keys, shaped.
 type ShapedRow = (ShapedLine, ShapedLine);
 
+/// A searchable menu's search line (D-426).
+struct Search {
+    placeholder: String,
+    query: String,
+    /// Every row, unfiltered (`entries` is what the query leaves).
+    all: Vec<MenuEntry>,
+    /// The query, or the placeholder, shaped at a scale.
+    shaped: Option<(f32, String, ShapedLine)>,
+}
+
 pub struct ContextMenu {
     entries: Vec<MenuEntry>,
+    search: Option<Search>,
     hover: Option<usize>,
     chosen: Rc<Cell<Option<usize>>>,
     /// The submenu open: its row and overlay.
@@ -129,6 +147,7 @@ impl ContextMenu {
     pub fn new(entries: Vec<MenuEntry>, chosen: Rc<Cell<Option<usize>>>) -> Self {
         Self {
             entries,
+            search: None,
             hover: None,
             chosen,
             sub: None,
@@ -136,6 +155,83 @@ impl ContextMenu {
             bounds: Rect::default(),
             root: true,
         }
+    }
+
+    /// A search line at the top (D-426): typing filters the rows, the
+    /// first match lit. `placeholder` says what's searched ("Search file
+    /// type").
+    pub fn searchable(mut self, placeholder: impl Into<String>) -> Self {
+        self.search = Some(Search {
+            placeholder: placeholder.into(),
+            query: String::new(),
+            all: self.entries.clone(),
+            shaped: None,
+        });
+        self
+    }
+
+    /// Show `menu` (built with `new`, maybe `searchable`) at `at`, as
+    /// [`show`](Self::show) does.
+    pub fn show_menu(
+        tree: &mut crate::kit::WidgetTree,
+        menu: ContextMenu,
+        at: (f32, f32),
+    ) -> WidgetId {
+        tree.show_overlay(menu, Rect::new(at.0, at.1, 1.0, 1.0), Self::options())
+    }
+
+    /// The query typed so far (a searchable menu's).
+    pub fn query(&self) -> &str {
+        self.search.as_ref().map_or("", |s| s.query.as_str())
+    }
+
+    /// Search for `query` (as typed): the rows it leaves, the first lit.
+    pub fn set_query(&mut self, query: impl Into<String>) {
+        let Some(search) = &mut self.search else {
+            return;
+        };
+        search.query = query.into();
+        search.shaped = None;
+        let q = search.query.to_lowercase();
+        self.entries = if q.is_empty() {
+            search.all.clone()
+        } else {
+            // Matching rows (a submenu's own rows count), no separators.
+            search
+                .all
+                .iter()
+                .filter(|e| match e {
+                    MenuEntry::Item(r) => {
+                        r.title.to_lowercase().contains(&q)
+                            || r.submenu.iter().any(|s| {
+                                matches!(s, MenuEntry::Item(r) if r.title.to_lowercase().contains(&q))
+                            })
+                    }
+                    MenuEntry::Separator => false,
+                })
+                .cloned()
+                .collect()
+        };
+        self.shaped = None;
+        self.hover = if q.is_empty() {
+            None
+        } else {
+            self.step(None, true)
+        };
+    }
+
+    /// The search line's height (none without one).
+    fn header(&self) -> f32 {
+        if self.search.is_some() { SEARCH_H } else { 0.0 }
+    }
+
+    /// The query changed: measured again, repainted.
+    fn searched(&mut self, cx: &mut EventCx, query: String) {
+        self.close_sub(cx);
+        self.set_query(query);
+        cx.set_needs_measure();
+        cx.set_needs_display();
+        cx.accessibility_changed();
     }
 
     /// [`show`](Self::show) for a list's row (the Branches popup's branch
@@ -189,7 +285,7 @@ impl ContextMenu {
 
     /// Row `i`'s top, from the menu's top.
     fn row_top(&self, i: usize) -> f32 {
-        PAD_Y + self.entries[..i].iter().map(Self::row_h).sum::<f32>()
+        self.header() + PAD_Y + self.entries[..i].iter().map(Self::row_h).sum::<f32>()
     }
 
     fn row_rect(&self, i: usize) -> Rect {
@@ -363,8 +459,32 @@ impl Widget for ContextMenu {
             .map(|(_, k)| k.width / s)
             .fold(0.0, f32::max);
         let right = if has_sub { keys.max(ICON) } else { keys };
-        let w = (TEXT_X + title + KEYS_GAP + right + PAD_RIGHT).max(MIN_W);
-        let h = 2.0 * PAD_Y + self.entries.iter().map(Self::row_h).sum::<f32>();
+        let mut w = (TEXT_X + title + KEYS_GAP + right + PAD_RIGHT).max(MIN_W);
+        // A searchable menu keeps its unfiltered width as rows go.
+        if let Some(search) = &self.search {
+            let style = ui_style(FONT);
+            let widest = search
+                .all
+                .iter()
+                .filter_map(|e| match e {
+                    MenuEntry::Item(r) => Some(
+                        cx.text
+                            .shape_line(&r.title, &[], theme::UI_TEXT.get(), &style, s)
+                            .width
+                            / s
+                            + cx.text
+                                .shape_line(&r.keys, &[], theme::UI_TEXT.get(), &style, s)
+                                .width
+                                / s,
+                    ),
+                    MenuEntry::Separator => None,
+                })
+                .fold(0.0, f32::max);
+            w = w.max(TEXT_X + widest + KEYS_GAP + PAD_RIGHT);
+        }
+        let rows: f32 = self.entries.iter().map(Self::row_h).sum();
+        // With nothing found, room for the search line alone.
+        let h = self.header() + 2.0 * PAD_Y + rows;
         (w.ceil(), h)
     }
 
@@ -375,6 +495,47 @@ impl Widget for ContextMenu {
         self.shaped(cx.text, s);
         draw_popup(cx.scene, b);
         let snap = |v: f32| (v * s).round() / s;
+        if let Some(search) = &mut self.search {
+            // The glass, the query (or the placeholder, muted) and a caret,
+            // a line under them.
+            let iy = b.y + (SEARCH_H - ICON) / 2.0 + 2.0;
+            cx.text.paint_icon(
+                cx.scene,
+                crate::icons::general_search(),
+                (b.x + ICON_X, iy),
+                ICON,
+                0.8,
+            );
+            let (text, color) = if search.query.is_empty() {
+                (search.placeholder.clone(), theme::TEXT_MUTED.get())
+            } else {
+                (search.query.clone(), theme::UI_TEXT.get())
+            };
+            if search
+                .shaped
+                .as_ref()
+                .is_none_or(|(sc, t, _)| *sc != s || *t != text)
+            {
+                let line = cx.text.shape_line(&text, &[], color, &ui_style(FONT), s);
+                search.shaped = Some((s, text, line));
+            }
+            let line = &search.shaped.as_ref().unwrap().2;
+            let ty = snap(b.y + 2.0 + (SEARCH_H - line.height / s) / 2.0);
+            cx.text.paint_line(cx.scene, line, (b.x + TEXT_X, ty));
+            let caret_x = if search.query.is_empty() {
+                b.x + TEXT_X
+            } else {
+                b.x + TEXT_X + line.width / s + 1.0
+            };
+            cx.scene.quad(Quad::fill(
+                Rect::new(snap(caret_x), iy, 1.0, ICON),
+                theme::UI_TEXT.get(),
+            ));
+            cx.scene.quad(Quad::fill(
+                Rect::new(b.x + 8.0, snap(b.y + SEARCH_H), b.w - 16.0, 1.0),
+                theme::BORDER.get(),
+            ));
+        }
         for i in 0..self.entries.len() {
             let r = self.row_rect(i);
             match &self.entries[i] {
@@ -467,6 +628,24 @@ impl Widget for ContextMenu {
                 true
             }
             Event::MouseDown { .. } | Event::MouseUp { .. } => true,
+            // Typing searches a searchable menu (D-426): keys, or text an
+            // input method commits.
+            Event::KeyDown(_) | Event::Ime(winit::event::Ime::Commit(_))
+                if self.search.is_some() =>
+            {
+                let text = match event {
+                    Event::KeyDown(k) => k.text.as_deref().unwrap_or("").to_string(),
+                    Event::Ime(winit::event::Ime::Commit(t)) => t.clone(),
+                    _ => String::new(),
+                };
+                let typed: String = text.chars().filter(|c| !c.is_control()).collect();
+                if typed.is_empty() {
+                    return false;
+                }
+                let query = format!("{}{typed}", self.query());
+                self.searched(cx, query);
+                true
+            }
             _ => false,
         }
     }
@@ -486,6 +665,10 @@ impl Widget for ContextMenu {
             if let Some(i) = self.hover {
                 self.choose(cx, i);
             }
+        } else if *action == actions::DELETE_BACKWARD && self.search.is_some() {
+            let mut query = self.query().to_string();
+            query.pop();
+            self.searched(cx, query);
         } else if *action == actions::CANCEL || *action == actions::MOVE_LEFT {
             // ← closes a submenu only; Escape any menu.
             if *action == actions::MOVE_LEFT && self.root {
@@ -500,6 +683,9 @@ impl Widget for ContextMenu {
     }
 
     fn validate(&self, action: &Action) -> bool {
+        if *action == actions::DELETE_BACKWARD {
+            return self.search.is_some();
+        }
         [
             actions::MOVE_DOWN,
             actions::MOVE_UP,
@@ -650,6 +836,60 @@ mod tests {
         // Closing the menu closes its submenu.
         tree.close_overlay(id);
         assert!(!tree.is_overlay(sub));
+    }
+
+    /// A searchable menu (D-426): a query leaves the rows whose title has
+    /// it (any case), no separators, the first lit, and the menu shorter;
+    /// Backspace takes a character back; an empty query brings all back.
+    #[test]
+    fn a_searchable_menu_filters_as_you_type() {
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Panel::new(Style::default()));
+        tree.set_root(root);
+        let rows = vec![
+            MenuRow::new("File", 0).into(),
+            MenuRow::new("Directory", 1).into(),
+            MenuEntry::Separator,
+            MenuRow::new("Rust File", 2).into(),
+            MenuRow::new("Shell Script", 3).into(),
+        ];
+        let chosen: Rc<Cell<Option<usize>>> = Rc::default();
+        let menu = ContextMenu::new(rows, chosen.clone()).searchable("Search file type");
+        let id = ContextMenu::show_menu(&mut tree, menu, (20.0, 20.0));
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((800.0, 600.0), 1.0, &mut text);
+        let full = tree.frame(id).h;
+        tree.get_mut::<ContextMenu>(id).unwrap().set_query("FILE");
+        tree.layout((800.0, 600.0), 1.0, &mut text);
+        let m = tree.get_mut_quiet::<ContextMenu>(id).unwrap();
+        let titles: Vec<String> = m
+            .entries
+            .iter()
+            .map(|e| match e {
+                MenuEntry::Item(r) => r.title.clone(),
+                MenuEntry::Separator => "-".into(),
+            })
+            .collect();
+        assert_eq!(titles, ["File", "Rust File"]);
+        assert_eq!(m.hover, Some(0), "the first lit");
+        assert!(tree.frame(id).h < full, "shorter");
+        tree.perform_action(&actions::INSERT_NEWLINE);
+        assert_eq!(chosen.get(), Some(0));
+        // The mouse chooses as in any menu: below the search line.
+        tree.get_mut::<ContextMenu>(id).unwrap().set_query("");
+        tree.layout((800.0, 600.0), 1.0, &mut text);
+        let mut scene = oxide_render::Scene::new(1.0);
+        tree.paint(&mut scene, &mut text);
+        let r = tree.get_mut_quiet::<ContextMenu>(id).unwrap().row_rect(3);
+        let at = (r.x + 40.0, r.y + r.h / 2.0);
+        tree.mouse_moved(at);
+        tree.mouse_down(at, MouseButton::Left, 1);
+        assert_eq!(chosen.get(), Some(2), "Rust File, clicked");
+        tree.get_mut::<ContextMenu>(id).unwrap().set_query("x");
+        tree.perform_action(&actions::DELETE_BACKWARD);
+        let m = tree.get_mut_quiet::<ContextMenu>(id).unwrap();
+        assert_eq!(m.query(), "");
+        assert_eq!(m.entries.len(), 5, "all back");
     }
 
     /// Hovering a submenu's row opens it; a click in it chooses without

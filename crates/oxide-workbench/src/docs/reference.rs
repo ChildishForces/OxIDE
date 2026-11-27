@@ -1,4 +1,4 @@
-//! Reference pages made from the registries (D-426): every action and its
+//! Reference pages made from the registries (D-431): every action and its
 //! keys, every setting, every language, every run configuration type. They
 //! follow what's installed, so they can't go stale.
 

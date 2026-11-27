@@ -208,6 +208,10 @@ pub struct Scene {
     damage_exact: Vec<Rect>,
     /// Logical → physical pixel ratio.
     pub scale: f32,
+    /// Added to every position given (logical px; whole device pixels):
+    /// what's drawn in one window's coordinates shown in another, a popup
+    /// window's overlay (D-427).
+    origin: (f32, f32),
 }
 
 /// Whether `a` and `b` share any area.
@@ -226,7 +230,28 @@ impl Scene {
             damage_px: Vec::new(),
             damage_exact: Vec::new(),
             scale,
+            origin: (0.0, 0.0),
         }
+    }
+
+    /// Move everything drawn from now on by `origin` (logical px; keep it
+    /// whole device pixels, or text loses its snapping): quads and their
+    /// clips, text, icons, clips, backdrops, surfaces and groups (D-427).
+    /// `clear` resets it.
+    pub fn set_origin(&mut self, origin: (f32, f32)) {
+        self.origin = origin;
+    }
+
+    pub fn origin(&self) -> (f32, f32) {
+        self.origin
+    }
+
+    /// `r` moved by the origin.
+    fn moved(&self, r: Rect) -> Rect {
+        if self.origin == (0.0, 0.0) || r == Rect::UNCLIPPED {
+            return r;
+        }
+        Rect::new(r.x + self.origin.0, r.y + self.origin.1, r.w, r.h)
     }
 
     pub fn clear(&mut self, scale: f32) {
@@ -244,6 +269,7 @@ impl Scene {
         self.damage_px.clear();
         self.damage_exact.clear();
         self.scale = scale;
+        self.origin = (0.0, 0.0);
     }
 
     /// Start a new layer that paints above everything submitted so far.
@@ -258,6 +284,7 @@ impl Scene {
     /// image composited at `opacity`, moved by `offset` (logical px), and
     /// shown only within `bounds` (see [`Group`]). Groups nest.
     pub fn push_group(&mut self, bounds: Rect, opacity: f32, offset: (f32, f32)) {
+        let bounds = self.moved(bounds);
         let parent = self.group_stack.last().copied();
         let depth = parent.map_or(1, |p| self.groups[p as usize].depth + 1);
         self.groups.push(Group {
@@ -289,6 +316,7 @@ impl Scene {
     /// Blur what's been drawn under `b.bounds` (see [`Backdrop`]); what's
     /// drawn next goes on a new layer above it.
     pub fn backdrop(&mut self, mut b: Backdrop) {
+        b.bounds = self.moved(b.bounds);
         b.clip = self.current_clip();
         self.push_layer();
         self.layers.last_mut().unwrap().backdrops.push(b);
@@ -299,7 +327,7 @@ impl Scene {
     }
 
     pub fn push_clip(&mut self, rect: Rect) {
-        let clip = self.current_clip().intersect(&rect);
+        let clip = self.current_clip().intersect(&self.moved(rect));
         self.clip_stack.push(clip);
     }
 
@@ -355,7 +383,8 @@ impl Scene {
     }
 
     pub fn quad(&mut self, mut quad: Quad) {
-        quad.clip = quad.clip.intersect(&self.current_clip());
+        quad.bounds = self.moved(quad.bounds);
+        quad.clip = self.moved(quad.clip).intersect(&self.current_clip());
         if self.culls() {
             let b = quad.blur;
             let area = Rect::new(
@@ -387,7 +416,7 @@ impl Scene {
         radius: f32,
     ) {
         let quad = SurfaceQuad {
-            bounds,
+            bounds: self.moved(bounds),
             clip: self.current_clip(),
             params: [opacity.clamp(0.0, 1.0), radius.max(0.0), 0.0, 0.0],
         };
@@ -398,7 +427,10 @@ impl Scene {
         self.layers.iter().map(|l| l.surfaces.len()).sum()
     }
 
-    pub(crate) fn sprite(&mut self, kind: AtlasKind, sprite: Sprite) {
+    pub(crate) fn sprite(&mut self, kind: AtlasKind, mut sprite: Sprite) {
+        // Physical px: the origin scaled (whole device pixels).
+        sprite.bounds.x += (self.origin.0 * self.scale).round();
+        sprite.bounds.y += (self.origin.1 * self.scale).round();
         if self.culls()
             && !self
                 .damage_px
@@ -428,5 +460,38 @@ impl Scene {
             .iter()
             .map(|l| l.sprites.len() + l.color_sprites.len())
             .sum()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An origin (D-427) moves quads, their clips and pushed clips; the
+    /// unclipped stays unclipped; `clear` resets it.
+    #[test]
+    fn an_origin_moves_what_is_drawn() {
+        let mut s = Scene::new(2.0);
+        s.set_origin((-100.0, -20.0));
+        s.quad(Quad::fill(
+            Rect::new(110.0, 30.0, 5.0, 5.0),
+            Color::rgba(1.0, 1.0, 1.0, 1.0),
+        ));
+        s.push_clip(Rect::new(100.0, 20.0, 50.0, 50.0));
+        s.quad(
+            Quad::fill(
+                Rect::new(120.0, 40.0, 5.0, 5.0),
+                Color::rgba(1.0, 1.0, 1.0, 1.0),
+            )
+            .clip(Rect::new(100.0, 20.0, 10.0, 10.0)),
+        );
+        let q: Vec<&Quad> = s.quads().collect();
+        assert_eq!((q[0].bounds.x, q[0].bounds.y), (10.0, 10.0));
+        assert_eq!(q[0].clip, Rect::UNCLIPPED);
+        assert_eq!((q[1].bounds.x, q[1].bounds.y), (20.0, 20.0));
+        assert_eq!(q[1].clip, Rect::new(0.0, 0.0, 10.0, 10.0));
+        assert_eq!(s.current_clip(), Rect::new(0.0, 0.0, 50.0, 50.0));
+        s.clear(2.0);
+        assert_eq!(s.origin(), (0.0, 0.0));
     }
 }

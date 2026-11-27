@@ -91,6 +91,14 @@ pub struct WidgetTree {
     blits: Vec<Blit>,
     /// Popups above the main tree, bottom to top.
     overlays: Vec<Overlay>,
+    /// Overlays (all but window-filling ones) go in native windows of
+    /// their own (D-427): placed within `screen`, not drawn in this
+    /// tree's window but by `paint_overlay` in theirs.
+    overlay_windows: bool,
+    /// Where such overlays may go: the screen, in this window's px.
+    screen: Option<Rect>,
+    /// Windowed overlays whose area was damaged since they last painted.
+    overlay_dirty: HashSet<WidgetId>,
     /// Overlays to close after the current dispatch.
     pub(crate) pending_close: Vec<WidgetId>,
     /// Rects widgets asked to be scrolled into view (a list's selected
@@ -261,6 +269,9 @@ impl WidgetTree {
             window: None,
             window_focused: true,
             size: (0.0, 0.0),
+            overlay_windows: false,
+            screen: None,
+            overlay_dirty: HashSet::new(),
         }
     }
 
@@ -643,6 +654,19 @@ impl WidgetTree {
 
     // ── Secondary windows (ADR 0013) ────────────────────────────────────
 
+    /// A new window id (for a window that isn't a secondary window's
+    /// tree: an overlay's, D-427).
+    pub(crate) fn next_window_id(&mut self) -> super::WinId {
+        let id = self.next_window;
+        self.next_window += 1;
+        id
+    }
+
+    /// Whether overlays go in windows of their own (D-427).
+    pub fn overlay_windows(&self) -> bool {
+        self.overlay_windows
+    }
+
     /// Open a secondary window with `root` as its tree's root. The host
     /// makes the native window before the next frame.
     pub fn open_window(&mut self, spec: super::WindowSpec, root: impl Widget) -> super::WinId {
@@ -922,6 +946,83 @@ impl WidgetTree {
         }
     }
 
+    // ── Overlays in windows of their own (D-427) ─────────────────────────
+
+    /// Put overlays in native windows of their own (the host's popup
+    /// windows), so they can reach past this window's edges; window-filling
+    /// ones (`Placement::Fill`: dialogs) stay in it.
+    pub fn set_overlay_windows(&mut self, on: bool) {
+        if on != self.overlay_windows {
+            self.overlay_windows = on;
+            self.needs_layout = true;
+            self.full_redraw = true;
+        }
+    }
+
+    /// The screen around this window, in its px (overlays in windows keep
+    /// within it).
+    pub fn set_screen(&mut self, screen: Option<Rect>) {
+        if screen != self.screen {
+            self.screen = screen;
+            self.needs_layout = true;
+        }
+    }
+
+    fn windowed(&self, options: &OverlayOptions) -> bool {
+        self.overlay_windows && options.placement != Placement::Fill
+    }
+
+    /// Where an overlay may go (this window's px): the window, or the
+    /// screen for one in its own window.
+    fn overlay_area(&self, options: &OverlayOptions) -> Rect {
+        let window = Rect::new(0.0, 0.0, self.size.0, self.size.1);
+        if self.windowed(options) {
+            self.screen.unwrap_or(window)
+        } else {
+            window
+        }
+    }
+
+    /// The overlays drawn in windows of their own: each one's frame (this
+    /// window's px) and whether the mouse can hit it.
+    pub fn windowed_overlays(&self) -> Vec<(WidgetId, Rect, bool)> {
+        self.overlays
+            .iter()
+            .filter(|o| self.windowed(&o.options))
+            .filter_map(|o| {
+                let n = self.node(o.id)?;
+                let hit = n.widget.as_ref().is_some_and(|w| w.hit_testable());
+                Some((o.id, n.frame, hit))
+            })
+            .collect()
+    }
+
+    /// Whether windowed overlay `id` needs painting again.
+    pub fn overlay_dirty(&self, id: WidgetId) -> bool {
+        self.overlay_dirty.contains(&id)
+    }
+
+    /// Paint windowed overlay `id` whole into `scene`, its frame's top
+    /// left at the scene's (its window's) origin.
+    pub fn paint_overlay(&mut self, id: WidgetId, scene: &mut Scene, text: &mut TextSystem) {
+        self.overlay_dirty.remove(&id);
+        let Some(frame) = self.node(id).map(|n| n.frame) else {
+            return;
+        };
+        let s = scene.scale.max(0.5);
+        let origin = (-(frame.x * s).round() / s, -(frame.y * s).round() / s);
+        scene.set_origin(origin);
+        let area = self.overdraw_rect(id);
+        let mut timers = std::mem::take(&mut self.timers);
+        let mut rect_timers = std::mem::take(&mut self.rect_timers);
+        self.draw_node(id, &[area], scene, text, &mut timers, &mut rect_timers);
+        timers.append(&mut self.timers);
+        self.timers = timers;
+        rect_timers.append(&mut self.rect_timers);
+        self.rect_timers = rect_timers;
+        scene.set_origin((0.0, 0.0));
+    }
+
     /// A widget's frame grown by what it draws outside it.
     fn overdraw_rect(&self, id: WidgetId) -> Rect {
         let Some(n) = self.node(id) else {
@@ -935,12 +1036,16 @@ impl WidgetTree {
     /// Lay out overlays at their intrinsic size and place them at their
     /// anchors. Changed overlays repaint their old and new areas.
     fn layout_overlays(&mut self, text: &mut TextSystem, scale: f32) {
-        let (ww, wh) = self.size;
         for i in 0..self.overlays.len() {
             let (id, anchor, options, host) = {
                 let o = &self.overlays[i];
                 (o.id, o.anchor, o.options, o.host)
             };
+            // Where it may go (window px): the window, or for an overlay
+            // in its own native window the screen around it (D-427).
+            let area = self.overlay_area(&options);
+            let (ax, ay) = (area.x, area.y);
+            let (ww, wh) = (area.x + area.w, area.y + area.h);
             let Some(layout) = self.node(id).map(|n| n.layout) else {
                 continue;
             };
@@ -957,14 +1062,14 @@ impl WidgetTree {
                     }
                     // Whole px: sizes round up, and must still fit.
                     let right = ww - OVERLAY_INSET - (f.x + f.w);
-                    let left = f.x - OVERLAY_INSET;
+                    let left = f.x - ax - OVERLAY_INSET;
                     Some((right.max(left) - options.gap).floor())
                 }
                 Placement::Fill => {
                     if let Ok(mut style) = self.taffy.style(layout).cloned() {
                         style.size = taffy::Size {
-                            width: taffy::style_helpers::length(ww),
-                            height: taffy::style_helpers::length(wh),
+                            width: taffy::style_helpers::length(area.w),
+                            height: taffy::style_helpers::length(area.h),
                         };
                         let _ = self.taffy.set_style(layout, style);
                     }
@@ -1003,12 +1108,12 @@ impl WidgetTree {
                 .layout(layout)
                 .map(|l| l.size)
                 .unwrap_or(taffy::Size::ZERO);
-            let (w, h) = (size.width.min(ww), size.height.min(wh));
-            // The window's edges, inset: overlays keep clear of them.
-            let (x0, y0) = (OVERLAY_INSET, OVERLAY_INSET);
+            let (w, h) = (size.width.min(area.w), size.height.min(area.h));
+            // The area's edges, inset: overlays keep clear of them.
+            let (x0, y0) = (ax + OVERLAY_INSET, ay + OVERLAY_INSET);
             let (x1, y1) = (ww - OVERLAY_INSET, wh - OVERLAY_INSET);
-            let clamp_x = |x: f32| x.min(x1 - w).max(x0.min(x1 - w).max(0.0));
-            let clamp_y = |y: f32| y.min(y1 - h).max(y0.min(y1 - h).max(0.0));
+            let clamp_x = |x: f32| x.min(x1 - w).max(x0.min(x1 - w).max(ax));
+            let clamp_y = |y: f32| y.min(y1 - h).max(y0.min(y1 - h).max(ay));
             if let Placement::Beside(other) = options.placement {
                 // Overlays lay out in order, so `other` (shown first) is
                 // already placed.
@@ -1044,7 +1149,7 @@ impl WidgetTree {
                 Placement::At | Placement::Fill | Placement::Side | Placement::Cascade
             ) {
                 let (x, y) = if options.placement == Placement::Fill {
-                    (0.0, 0.0)
+                    (ax, ay)
                 } else if options.placement == Placement::Cascade {
                     let right = anchor.x + anchor.w + options.gap;
                     let left = anchor.x - options.gap - w;
@@ -1052,17 +1157,17 @@ impl WidgetTree {
                     // else whichever side has more room, kept inside.
                     let x = if right + w <= ww {
                         right
-                    } else if left >= 0.0 || anchor.x > ww - (anchor.x + anchor.w) {
-                        left.max(0.0)
+                    } else if left >= ax || anchor.x - ax > ww - (anchor.x + anchor.w) {
+                        left.max(ax)
                     } else {
-                        right.min(ww - w).max(0.0)
+                        right.min(ww - w).max(ax)
                     };
-                    (x, anchor.y.min(wh - h).max(0.0))
+                    (x, anchor.y.min(wh - h).max(ay))
                 } else if options.placement == Placement::Side {
                     let right = anchor.x + anchor.w + options.gap;
                     let left = anchor.x - options.gap - w;
-                    let x = if right + w <= ww || left < 0.0 {
-                        right.min(ww - w).max(0.0)
+                    let x = if right + w <= ww || left < ax {
+                        right.min(ww - w).max(ax)
                     } else {
                         left
                     };
@@ -1070,10 +1175,10 @@ impl WidgetTree {
                         x,
                         (anchor.y + (anchor.h - h) / 2.0)
                             .round()
-                            .clamp(0.0, (wh - h).max(0.0)),
+                            .clamp(ay, (wh - h).max(ay)),
                     )
                 } else {
-                    (anchor.x.min(ww - w).max(0.0), anchor.y.min(wh - h).max(0.0))
+                    (anchor.x.min(ww - w).max(ax), anchor.y.min(wh - h).max(ay))
                 };
                 let old = self.overdraw_rect(id);
                 if self.place_subtree(id, x, y) {
@@ -1925,10 +2030,10 @@ impl WidgetTree {
     }
 
     /// How long the mouse rests before a tooltip shows.
-    const TOOLTIP_DELAY: std::time::Duration = std::time::Duration::from_millis(600);
+    const TOOLTIP_DELAY: std::time::Duration = crate::theme::motion::TOOLTIP_DELAY;
     /// After leaving a shown tooltip's trigger, how long another trigger
     /// shows its tooltip straight away.
-    const TOOLTIP_GRACE: std::time::Duration = std::time::Duration::from_millis(250);
+    const TOOLTIP_GRACE: std::time::Duration = crate::theme::motion::TOOLTIP_GRACE;
 
     /// The mouse moved over `hit`: keep a tooltip that still applies, or
     /// start waiting for the new one (a timer brings a frame then).
@@ -2340,6 +2445,21 @@ impl WidgetTree {
     /// (logical px; empty = nothing changed, so no frame is needed).
     pub fn paint(&mut self, scene: &mut Scene, text: &mut TextSystem) -> Option<Vec<Rect>> {
         let full = Rect::new(0.0, 0.0, self.size.0, self.size.1);
+        // Windowed overlays (D-427) that this damage reaches (anywhere:
+        // they may be past this window's edges) paint again in theirs.
+        if self.overlay_windows {
+            let marks: Vec<WidgetId> = self
+                .overlays
+                .iter()
+                .filter(|o| self.windowed(&o.options))
+                .map(|o| o.id)
+                .filter(|&id| {
+                    let r = self.overdraw_rect(id);
+                    self.full_redraw || self.damage.iter().any(|d| intersects(d, &r))
+                })
+                .collect();
+            self.overlay_dirty.extend(marks);
+        }
         if !self.full_redraw {
             self.widen_damage_for_backdrops();
         }
@@ -2377,8 +2497,18 @@ impl WidgetTree {
         let mut timers = std::mem::take(&mut self.timers);
         let mut rect_timers = std::mem::take(&mut self.rect_timers);
         self.draw_node(root, &rects, scene, text, &mut timers, &mut rect_timers);
-        // Overlays paint above everything, each on its own layer.
+        // Overlays paint above everything, each on its own layer; those in
+        // windows of their own paint there (D-427).
+        let windowed: Vec<WidgetId> = self
+            .overlays
+            .iter()
+            .filter(|o| self.windowed(&o.options))
+            .map(|o| o.id)
+            .collect();
         for id in self.overlays() {
+            if windowed.contains(&id) {
+                continue;
+            }
             if rects.iter().any(|r| intersects(r, &self.overdraw_rect(id))) {
                 scene.push_layer();
                 self.draw_node(id, &rects, scene, text, &mut timers, &mut rect_timers);
@@ -2623,6 +2753,57 @@ impl WidgetTree {
 
 #[cfg(test)]
 mod tests {
+
+    /// Overlays in windows of their own (D-427): placed within the screen,
+    /// past the window's edge; not drawn in the window; marked to paint
+    /// again when damaged; painted at their window's origin. Window-filling
+    /// ones stay in the window.
+    #[test]
+    fn windowed_overlays_reach_past_the_window_and_paint_apart() {
+        use crate::kit::widgets::{ContextMenu, MenuRow, Panel};
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Panel::new(taffy::Style::default()));
+        tree.set_root(root);
+        tree.set_overlay_windows(true);
+        // The screen reaches 600 px right of the 400 px window.
+        tree.set_screen(Some(Rect::new(-100.0, -50.0, 1100.0, 800.0)));
+        let rows = (0..3)
+            .map(|i| MenuRow::new(format!("Row {i}"), i).into())
+            .collect();
+        let menu = ContextMenu::show(&mut tree, rows, (380.0, 20.0), Default::default());
+        let mut text = TextSystem::new();
+        tree.layout((400.0, 300.0), 2.0, &mut text);
+        let f = tree.frame(menu);
+        assert_eq!(f.x, 380.0, "past the window's right edge, not pulled in");
+        assert_eq!(tree.windowed_overlays().len(), 1);
+        // The window's paint leaves it out, and marks it to paint.
+        let mut scene = Scene::new(2.0);
+        tree.paint(&mut scene, &mut text);
+        assert!(tree.overlay_dirty(menu));
+        assert_eq!(scene.quads().count(), 0, "not drawn in the window");
+        // Its own paint: at its window's origin.
+        let mut own = Scene::new(2.0);
+        tree.paint_overlay(menu, &mut own, &mut text);
+        assert!(!tree.overlay_dirty(menu));
+        // Its body (past its shadow): the frame's size, at 0, 0.
+        assert!(
+            own.quads().any(|q| q.bounds.x.abs() < 0.5
+                && q.bounds.y.abs() < 0.5
+                && (q.bounds.w - f.w).abs() < 0.5
+                && (q.bounds.h - f.h).abs() < 0.5),
+            "drawn at its window's origin"
+        );
+        // Damage over it marks it again.
+        tree.invalidate(Rect::new(f.x + 5.0, f.y + 5.0, 4.0, 4.0));
+        tree.paint(&mut scene, &mut text);
+        assert!(tree.overlay_dirty(menu));
+        // In the window again (as headless): clamped inside it.
+        tree.set_overlay_windows(false);
+        tree.layout((400.0, 300.0), 2.0, &mut text);
+        let g = tree.frame(menu);
+        assert!(g.x + g.w <= 400.0, "kept inside: {g:?}");
+        assert!(tree.windowed_overlays().is_empty());
+    }
 
     #[test]
     fn a_gesture_scrolls_one_axis() {

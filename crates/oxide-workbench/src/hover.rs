@@ -50,7 +50,7 @@ impl Seen {
 
 /// How long the mouse may be off both the word and the popup before a
 /// hover popup closes.
-const GRACE: Duration = Duration::from_millis(300);
+const GRACE: Duration = oxide_ui::theme::motion::HOVER_GRACE;
 
 struct Open {
     popup: WidgetId,

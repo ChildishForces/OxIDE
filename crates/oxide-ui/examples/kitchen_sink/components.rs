@@ -131,7 +131,7 @@ pub fn stories() -> Vec<Story> {
             icon: icons::text,
             lead: "A paragraph that wraps to the room it's given, up to a readable width, with `code` in backticks set in the monospace font. Leads, notes and guidelines.",
             api: "kit::widgets::Prose",
-            refs: &["D-399", "D-426"],
+            refs: &["D-399", "D-431"],
             knobs: &[
                 Knob::Text(
                     "Text",
@@ -157,7 +157,7 @@ pub fn stories() -> Vec<Story> {
             icon: icons::doc_read,
             lead: "A page in a sidebar: an icon and a title, filled when hovered and more strongly when it's the page shown. The style guide's and the Documentation window's page lists.",
             api: "kit::widgets::NavItem",
-            refs: &["D-399", "D-426"],
+            refs: &["D-399", "D-431"],
             knobs: &[
                 Knob::Text("Title", "Getting started"),
                 Knob::Toggle("Selected", true),

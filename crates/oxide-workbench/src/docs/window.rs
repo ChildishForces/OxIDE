@@ -1,4 +1,4 @@
-//! The Documentation window (D-426; Help ▸ OxIDE Documentation): a titled
+//! The Documentation window (D-431; Help ▸ OxIDE Documentation): a titled
 //! window of its own laid out as the UI kitchen sink (D-399): two islands
 //! on the shell, a sidebar with the brand, a search field and the pages by
 //! group; a bar with the page's path, Back and Forward and Copy as

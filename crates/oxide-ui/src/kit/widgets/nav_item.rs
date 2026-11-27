@@ -1,4 +1,4 @@
-//! A sidebar's item (D-399, D-426): an icon and a title, a fill when
+//! A sidebar's item (D-399, D-431): an icon and a title, a fill when
 //! hovered and a stronger one when it's the page shown. The style guide's
 //! and the Documentation window's page lists.
 

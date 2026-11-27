@@ -231,7 +231,7 @@ struct BranchList {
     bounds: Rect,
 }
 
-fn icon_of(i: ActIcon) -> &'static Icon {
+pub(crate) fn icon_of(i: ActIcon) -> &'static Icon {
     match i {
         ActIcon::Warning => oxide_ui::icons::status_warning(),
         ActIcon::More => oxide_ui::icons::more_vertical(),

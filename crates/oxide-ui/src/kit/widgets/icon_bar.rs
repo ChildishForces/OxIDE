@@ -3,7 +3,9 @@
 //! hover fill, tooltips with each button's name, and disabled buttons
 //! dimmed. Groups are split by a short vertical line (`groups`). A click
 //! calls `on_click` with the button's index. `vertical()` stacks them (a
-//! tool window's side toolbar, D-232).
+//! tool window's side toolbar, D-232). A button that opens a menu
+//! (`menu_mark`) shows IntelliJ's small triangle in its bottom-right
+//! corner (D-426).
 
 use oxide_render::{Icon, Quad, Rect};
 use taffy::{Dimension, Style};
@@ -32,6 +34,8 @@ pub struct IconBar {
     on: Vec<bool>,
     /// Stacked top to bottom (a tool window's side toolbar).
     vertical: bool,
+    /// Buttons that open a menu (the corner triangle), by index.
+    menus: Vec<usize>,
 }
 
 impl IconBar {
@@ -44,7 +48,15 @@ impl IconBar {
             group_starts: Vec::new(),
             on: Vec::new(),
             vertical: false,
+            menus: Vec::new(),
         }
+    }
+
+    /// Button `i` opens a menu: a small triangle in its bottom-right
+    /// corner, as IntelliJ's New (D-426).
+    pub fn menu_mark(mut self, i: usize) -> Self {
+        self.menus.push(i);
+        self
     }
 
     /// How many buttons it has.
@@ -99,6 +111,15 @@ impl IconBar {
     pub fn on_click(mut self, f: impl FnMut(&mut EventCx, usize) + 'static) -> Self {
         self.on_click = Some(Box::new(f));
         self
+    }
+
+    /// Button `i`'s icon and name (a toggle's two states, D-428); returns
+    /// its rect (repaint it).
+    pub fn set_icon(&mut self, i: usize, icon: Icon, name: &str) -> Option<Rect> {
+        let b = self.buttons.get_mut(i)?;
+        b.0 = icon;
+        b.1 = name.to_string();
+        Some(self.rect(self.bounds, i))
     }
 
     /// Enable or disable button `i`; returns its rect if that changed
@@ -200,6 +221,22 @@ impl Widget for IconBar {
                 16.0,
                 opacity,
             );
+            if self.menus.contains(&i) {
+                // A right triangle, its right angle at the icon's bottom
+                // right: rows of device pixels, widening downward.
+                let s = cx.scale;
+                let size = 4.0;
+                let right = ((r.x + r.w - 5.0) * s).round() / s;
+                let bottom = ((r.y + r.h - 5.0) * s).round() / s;
+                let rows = (size * s).round() as i32;
+                let c = theme::UI_TEXT_SECONDARY.get().with_alpha(opacity);
+                for k in 0..rows {
+                    let w = (k + 1) as f32 / s;
+                    let y = bottom - (rows - k) as f32 / s;
+                    cx.scene
+                        .quad(Quad::fill(Rect::new(right - w, y, w, 1.0 / s), c));
+                }
+            }
         }
     }
 

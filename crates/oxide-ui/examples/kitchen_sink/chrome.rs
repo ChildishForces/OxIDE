@@ -1,6 +1,6 @@
 //! The style guide's own chrome: layout helpers, and the playground's
 //! dotted stage. Its wrapping prose and sidebar items are the library's
-//! (`Prose`, `NavItem`; D-426). They draw with theme tokens like any other
+//! (`Prose`, `NavItem`; D-431). They draw with theme tokens like any other
 //! widget, so a theme switch reaches them.
 
 use oxide_render::{Color, Quad, Rect as Area};

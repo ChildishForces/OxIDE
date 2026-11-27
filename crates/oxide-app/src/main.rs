@@ -206,6 +206,10 @@ fn project_tool_window(
                 oxide_ui::kit::actions::COLLAPSE_ALL,
                 oxide_workbench::workbench_actions::PROJECT_NEW,
             ],
+            // New opens a menu (the corner triangle), a divider after it
+            // (D-426).
+            menus: vec![oxide_workbench::workbench_actions::PROJECT_NEW],
+            divider_after: vec![oxide_workbench::workbench_actions::PROJECT_NEW],
             custom: vec![
                 oxide_workbench::ToolControl {
                     icon: oxide_ui::icons::general_add().clone(),
@@ -306,7 +310,7 @@ fn main() {
         return;
     }
     // The documentation as an MCP server for agents outside the IDE
-    // (D-426): `oxide mcp`, over stdin and stdout; no window.
+    // (D-431): `oxide mcp`, over stdin and stdout; no window.
     if all.get(1).is_some_and(|a| a == "mcp") {
         let langs = languages();
         let mut types: Vec<_> = langs
@@ -410,7 +414,7 @@ fn main() {
         .filter(|p| auto.contains(&p.id))
         .flat_map(|p| p.contributions.folder_kinds.iter().copied())
         .collect();
-    // The documentation's pages beside the platform's (D-426), and the
+    // The documentation's pages beside the platform's (D-431), and the
     // profiles' actions they may name.
     let doc_pages = docs::pages(&crate::languages(), &profiles(), &config_types);
     let doc_actions = docs::profile_actions(&parts, &profile_windows);
@@ -438,6 +442,7 @@ fn main() {
     wb.add_settings(defs, configs);
     wb.set_language_servers(languages.language_servers);
     wb.set_project_templates(std::mem::take(&mut languages.project_templates));
+    wb.set_new_file_types(languages.new_files.clone());
     wb.set_diagrams(std::mem::take(&mut languages.diagrams));
     // Plugins' inspections and actions (D-380).
     wb.set_extensions(oxide_plugins::extensions(&plugins()));

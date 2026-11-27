@@ -61,6 +61,11 @@ impl Language for Nix {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // New ▸ in the project view (D-426).
+            new_files: vec![oxide_workbench::language::NewFileType {
+                title: "Nix File",
+                extension: "nix",
+            }],
             grammars: vec![GrammarContribution {
                 names: vec!["nix"],
                 extensions: EXTENSIONS.to_vec(),

@@ -107,6 +107,8 @@ The cost is at most **3 draw calls per non-empty layer**: quads, mask glyphs, th
 
 `Rect::UNCLIPPED` is the "no clip" sentinel: ±1,000,000 px.
 
+**Origin (D-427).** `Scene::set_origin(o)` moves everything drawn after it by `o` (logical px, whole device pixels): quads and their own clips, pushed clips, backdrops, surfaces and groups in `Scene`'s methods, and sprites (text, icons) as they're added, by `o` in device pixels. `UNCLIPPED` stays unclipped. It lets a part of one window's tree draw in another window: an overlay painted in its own window at that window's top left. `paint_line`'s per-glyph clip test compares against the moved x. `clear` resets it.
+
 ### 2.4 Culling by damage (D-366)
 
 A partial repaint draws every widget that touches a damage rect, and a widget draws all it shows: the editor repainted for a caret's row submits every visible row. The renderer's scissors would discard most of that after it was built and uploaded. So for a partial repaint the tree calls `Scene::set_damage(rects)`, and from then on:

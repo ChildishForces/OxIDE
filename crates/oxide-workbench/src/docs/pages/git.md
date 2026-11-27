@@ -5,7 +5,7 @@ group: Version control
 order: 50
 summary: Working with Git in OxIDE: committing from the Commit tool window, pushing, pulling and fetching, branches, the Git log, diffs, resolving merge conflicts, blame, change markers in the gutter, and creating or cloning a repository.
 ---
-OxIDE has Git built in, laid out as IntelliJ's: a Commit tool window, a Git tool window with the log, a branch widget in the title bar, a diff viewer and a merge tool. It reads your repository directly and runs your own `git` for anything that changes it, so your Git configuration, hooks and credential helper all apply. Changes you make with `git` in a terminal show up in OxIDE straight away.
+OxIDE has Git built in, laid out as IntelliJ's: a Commit tool window, a Git tool window with the log, a console and worktrees, a branch widget in the title bar, a diff viewer and a merge tool. It reads your repository directly and runs your own `git` for anything that changes it, so your Git configuration, hooks and credential helper all apply. Changes you make with `git` in a terminal show up in OxIDE straight away.
 
 Most commands are in the **Git** menu:
 
@@ -125,25 +125,43 @@ Choose a branch (or press Right on it) to open its menu. Depending on the branch
 
 Choose **New Branch…** and type a name. Spaces become `-` and characters Git doesn't allow are dropped as you type; a name that's invalid or taken is explained in red, and Create is only enabled for a good name. Options let you check out the new branch straight away and overwrite a branch with the same name.
 
-## The Git log
+## The Git tool window
 
-The Git tool window ({{action:toolwindow.git}}) at the bottom shows the **Log**: every branch's history, newest first, with the commit graph on the left. Each commit shows its subject, with branch and tag labels at the end (the current branch in bold), its author and its date ("Today 14:02", "Yesterday 09:30", or the date).
+The Git tool window ({{action:toolwindow.git}}) at the bottom is laid out as RustRover's, with three tabs in its header: **Log**, **Console** and **Worktrees**. Log is always there; close Console or Worktrees and bring them back with **Show Git Console** or **Show Git Worktrees** in {{action:ide.findAction}}.
 
-Select a commit to see its full message, author, hash and changed files on the right. Press Enter or double-click a file to see what that commit changed in it.
+### The log
+
+The Log tab has a toolbar down its left side, then three panes: branches, the commits, and the selected commit's details.
+
+The commits are every branch's history, newest first, with the commit graph on the left. Each shows its subject with its branch and tag labels (the current branch in bold), its author and its date ("Moments ago", "12 minutes ago", "Today 14:02", or the date). The current commit's dot is a ring.
+
+Select a commit to see its changed files and, below them, its message, author and hash. Press Enter or double-click a file, or click **Show Diff**, to see what that commit changed in it.
+
+### The branches pane
+
+The branches pane lists **HEAD (Current Branch)**, **Local** and **Remote**, with names containing `/` grouped into folders. Favourites have a star; arrows show a branch behind (↙) or ahead of (↗) its upstream. Type in **Branch or tag** to narrow the list. Click a branch to filter the log to it; right-click it for the same menu as in the Branches popup.
+
+The toolbar beside it has **Hide/Show Branches**, **New Branch…**, **Update Selected**, **Delete Branch**, **Compare with Current**, **Fetch**, **Mark/Unmark as Favorite**, **Navigate Log to Branch Head**, and **Expand All** and **Collapse All**.
 
 ### Filtering the log
 
-Above the log:
+Above the commits:
 
-- **Text or hash**: commits whose message contains the text (any case), or whose hash starts with it;
+- **Text or hash**: commits whose message contains the text, or whose hash starts with it. `.*` makes it a regular expression and `Cc` matches case;
 - **Branch**: commits reachable from a local or remote branch;
 - **User**: commits by an author;
 - **Date**: the last 24 hours, 7 days or 30 days;
-- **Paths**: commits touching these paths (comma-separated, relative to the repository).
+- **Paths**: commits touching one of the repository's top-level folders.
 
-Filters combine, and they search the whole history, not just the commits loaded.
+Filters combine, and they search the whole history, not just the commits loaded. **Refresh** and **Show Details** are on the right. The log also reloads by itself after commits, branch switches and fetches.
 
-The log reloads by itself after commits, branch switches and fetches.
+### The Console
+
+The Console tab shows every `git` command OxIDE has run this session (the last 500), with its time, folder and output. Failures are in red. It follows new output while you're scrolled to the end; **Clear All** empties it. Reads OxIDE does without running `git` aren't listed.
+
+### Worktrees
+
+The Worktrees tab lists the repository's worktrees: folder, branch (or detached) and commit, with the main, locked and missing ones marked. **New Worktree…** asks for a branch name and makes a worktree for it beside the repository. **Remove** removes one (not the main one; Git refuses one with changes). Double-click a worktree, press Enter or choose **Open in New Window** to open it as a project.
 
 ## Comparing with the diff viewer
 

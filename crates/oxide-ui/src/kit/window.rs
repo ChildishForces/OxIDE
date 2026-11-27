@@ -232,6 +232,27 @@ pub struct KitWindow<D: WindowDelegate = ()> {
     started: Option<Instant>,
     /// The native layers shown over the window (D-347), as last synced.
     native_layers: Vec<super::PlacedLayer>,
+    /// Overlays' own windows (D-427), and window requests for them not yet
+    /// taken by the host.
+    overlay_wins: Vec<OverlayWin>,
+    overlay_requests: Vec<super::WindowRequest>,
+    /// Whether overlays in windows was decided (the first paint: not
+    /// headless, not `OXIDE_OVERLAY_WINDOWS=0`).
+    overlay_mode_set: bool,
+}
+
+/// An overlay shown in a native window of its own (D-427).
+struct OverlayWin {
+    /// The overlay (in the main tree) and its window.
+    overlay: WidgetId,
+    id: super::WinId,
+    /// Its frame's top left (main window px, whole device pixels) and its
+    /// size, as the window was last placed.
+    origin: (f32, f32),
+    size: (f32, f32),
+    native: Option<std::sync::Arc<winit::window::Window>>,
+    /// The mouse in it (main window px), for its clicks and scrolls.
+    cursor: Option<(f32, f32)>,
 }
 
 /// `OXIDE_BENCH_ACTIONS=moveRight,moveLeft OXIDE_BENCH_SECS=5`: perform
@@ -318,7 +339,125 @@ impl<D: WindowDelegate> KitWindow<D> {
                 .unwrap_or_default(),
             started: None,
             native_layers: Vec::new(),
+            overlay_wins: Vec::new(),
+            overlay_requests: Vec::new(),
+            overlay_mode_set: false,
         }
+    }
+
+    /// Overlays in windows of their own (D-427): decided at the first
+    /// paint (a headless run, or `OXIDE_OVERLAY_WINDOWS=0`, keeps them in
+    /// the window), and the screen around the window given each paint.
+    fn prepare_overlay_windows(&mut self, ui: &Cx) {
+        if !self.overlay_mode_set {
+            self.overlay_mode_set = true;
+            // `=1` turns them on headless too (a snapshot draws each window).
+            let on = match std::env::var("OXIDE_OVERLAY_WINDOWS").as_deref() {
+                Ok("0") => false,
+                Ok("1") => true,
+                _ => !crate::host::headless(),
+            };
+            self.tree.set_overlay_windows(on);
+        }
+        // Only while there are overlays to place: it asks AppKit.
+        if !self.tree.overlay_windows() || self.tree.overlays().is_empty() {
+            return;
+        }
+        self.tree
+            .set_screen(crate::platform::screen_around(&ui.window));
+    }
+
+    /// Open, move and close overlays' windows to match the overlays shown
+    /// (after a layout).
+    fn sync_overlay_windows(&mut self, scale: f32) {
+        if !self.tree.overlay_windows() {
+            return;
+        }
+        let want = self.tree.windowed_overlays();
+        let requests = &mut self.overlay_requests;
+        self.overlay_wins.retain(|o| {
+            let keep = want.iter().any(|w| w.0 == o.overlay);
+            if !keep {
+                requests.push(super::WindowRequest::Close(o.id));
+            }
+            keep
+        });
+        let screen = self.tree.screen_origin();
+        let s = scale.max(0.5);
+        for (overlay, frame, hit) in want {
+            if frame.w < 1.0 || frame.h < 1.0 {
+                continue;
+            }
+            let origin = ((frame.x * s).round() / s, (frame.y * s).round() / s);
+            let size = ((frame.w * s).ceil() / s, (frame.h * s).ceil() / s);
+            let at = (screen.0 + origin.0, screen.1 + origin.1);
+            if let Some(o) = self.overlay_wins.iter_mut().find(|o| o.overlay == overlay) {
+                if let Some(w) = &o.native {
+                    if o.origin != origin {
+                        w.set_outer_position(winit::dpi::LogicalPosition::new(
+                            at.0 as f64,
+                            at.1 as f64,
+                        ));
+                    }
+                    if o.size != size {
+                        let _ = w.request_inner_size(winit::dpi::LogicalSize::new(
+                            size.0 as f64,
+                            size.1 as f64,
+                        ));
+                    }
+                }
+                o.origin = origin;
+                o.size = size;
+                continue;
+            }
+            let id = self.tree.next_window_id();
+            self.overlay_requests.push(super::WindowRequest::Open(
+                id,
+                super::WindowSpec {
+                    title: "Popup".into(),
+                    frame: Rect::new(at.0, at.1, size.0, size.1),
+                    min_size: (1.0, 1.0),
+                    style: super::WindowStyle::Overlay { hit_test: hit },
+                },
+            ));
+            self.overlay_wins.push(OverlayWin {
+                overlay,
+                id,
+                origin,
+                size,
+                native: None,
+                cursor: None,
+            });
+        }
+    }
+
+    /// An event in an overlay's window (D-427): the mouse, moved into the
+    /// main window's px, handled as the main window's.
+    fn overlay_window_event(&mut self, i: usize, cx: &mut Cx, event: &WindowEvent) {
+        let o = &mut self.overlay_wins[i];
+        match event {
+            WindowEvent::CursorMoved { position, .. } => {
+                let s = o
+                    .native
+                    .as_ref()
+                    .map_or(cx.scale, |w| w.scale_factor() as f32)
+                    .max(0.5);
+                let pos = (
+                    o.origin.0 + position.x as f32 / s,
+                    o.origin.1 + position.y as f32 / s,
+                );
+                o.cursor = Some(pos);
+                cx.cursor = Some(pos);
+            }
+            WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. } => {
+                if let Some(p) = o.cursor {
+                    cx.cursor = Some(p);
+                }
+            }
+            WindowEvent::CursorLeft { .. } => o.cursor = None,
+            _ => return,
+        }
+        self.event(cx, event);
     }
 
     /// Send an action along the whole responder chain: key-taking overlays,
@@ -516,9 +655,11 @@ impl<D: WindowDelegate> View for KitWindow<D> {
         if cx.full {
             self.tree.invalidate_all();
         }
+        self.prepare_overlay_windows(ui);
         self.tree.layout(cx.size, cx.scale, cx.text);
         let t2 = Instant::now();
         let regions = self.tree.paint(cx.scene, cx.text);
+        self.sync_overlay_windows(cx.scale);
         // Native layers follow the layout just made (D-347).
         if let Some(w) = self.tree.window.clone() {
             let layers = self.tree.native_layers();
@@ -828,6 +969,7 @@ impl<D: WindowDelegate> View for KitWindow<D> {
             .into_iter()
             .map(super::WindowRequest::Close)
             .collect();
+        out.append(&mut self.overlay_requests);
         for w in &mut self.tree.windows {
             if !w.requested {
                 w.requested = true;
@@ -838,6 +980,10 @@ impl<D: WindowDelegate> View for KitWindow<D> {
     }
 
     fn window_opened(&mut self, id: super::WinId, window: std::sync::Arc<winit::window::Window>) {
+        if let Some(o) = self.overlay_wins.iter_mut().find(|o| o.id == id) {
+            o.native = Some(window);
+            return;
+        }
         let Some(i) = self.tree.windows.iter().position(|w| w.id == id) else {
             return;
         };
@@ -848,6 +994,10 @@ impl<D: WindowDelegate> View for KitWindow<D> {
     }
 
     fn window_event(&mut self, id: super::WinId, cx: &mut Cx, event: &WindowEvent) {
+        if let Some(i) = self.overlay_wins.iter().position(|o| o.id == id) {
+            self.overlay_window_event(i, cx, event);
+            return;
+        }
         let Some(i) = self.tree.windows.iter().position(|w| w.id == id) else {
             return;
         };
@@ -985,6 +1135,12 @@ impl<D: WindowDelegate> View for KitWindow<D> {
     }
 
     fn window_paint(&mut self, id: super::WinId, cx: &mut PaintCx, _ui: &Cx) {
+        // An overlay's window: the overlay, from the main tree (D-427).
+        if let Some(o) = self.overlay_wins.iter().find(|o| o.id == id) {
+            let overlay = o.overlay;
+            self.tree.paint_overlay(overlay, cx.scene, cx.text);
+            return;
+        }
         let Some(w) = self.tree.window_mut(id) else {
             return;
         };
@@ -1014,6 +1170,9 @@ impl<D: WindowDelegate> View for KitWindow<D> {
     }
 
     fn window_dirty(&self, id: super::WinId) -> bool {
+        if let Some(o) = self.overlay_wins.iter().find(|o| o.id == id) {
+            return self.tree.overlay_dirty(o.overlay);
+        }
         self.tree.window(id).is_some_and(|w| w.tree.has_damage())
     }
 

@@ -56,6 +56,17 @@ impl Language for Shaders {
             .copied()
             .collect();
         LanguageContributions {
+            // New ▸ in the project view (D-426).
+            new_files: vec![
+                oxide_workbench::language::NewFileType {
+                    title: "WGSL Shader",
+                    extension: "wgsl",
+                },
+                oxide_workbench::language::NewFileType {
+                    title: "GLSL Shader",
+                    extension: "glsl",
+                },
+            ],
             grammars: vec![
                 GrammarContribution {
                     names: vec!["wgsl"],

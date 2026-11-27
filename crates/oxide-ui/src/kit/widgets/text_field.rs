@@ -17,7 +17,7 @@ use crate::kit::{AccessCx, DrawCx, Event, EventCx, MeasureCx, Widget};
 use crate::text_input::{InputResult, TextInput};
 use crate::theme;
 
-const BLINK: Duration = Duration::from_millis(500);
+const BLINK: Duration = crate::theme::motion::CARET_BLINK;
 const PAD: f32 = 8.0;
 /// A one-line field's height.
 const HEIGHT: f32 = 28.0;

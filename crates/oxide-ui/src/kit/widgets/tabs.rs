@@ -56,11 +56,11 @@ const ACCESSORY_MARGIN: f32 = 6.0;
 /// most of the way in about 120 ms), a frame apart.
 const DRAG_START: f32 = 4.0;
 const DRAG_SLACK: f32 = 24.0;
-const EASE: f32 = 0.040;
-const ANIM_FRAME: std::time::Duration = std::time::Duration::from_millis(8);
+const EASE: f32 = crate::theme::motion::TAB_SETTLE.as_secs_f32();
+const ANIM_FRAME: std::time::Duration = crate::theme::motion::FRAME;
 /// The spinner: dots, and how long each step shows.
 /// The spinner's redraws while it shows: 60 a second, only its rect.
-const SPIN_FRAME: std::time::Duration = std::time::Duration::from_micros(16_667);
+const SPIN_FRAME: std::time::Duration = crate::theme::motion::FRAME_60;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TabItem {
@@ -74,6 +74,9 @@ pub struct TabItem {
     pub color: Option<crate::theme::Paint>,
     /// Shown when the mouse rests on it (a file's full path, D-230).
     pub tooltip: Option<String>,
+    /// Can't be closed in a bar whose tabs can (the Git window's Log,
+    /// D-428): no close button, nor room for one.
+    pub fixed: bool,
 }
 
 /// Called with the tab index.
@@ -694,6 +697,9 @@ impl TabBar {
     }
 
     fn in_close(&self, i: usize, pos: (f32, f32)) -> bool {
+        if !self.closes(i) {
+            return false;
+        }
         let r = self.close_rect(i);
         pos.0 >= r.x && pos.0 < r.x + r.w && pos.1 >= r.y && pos.1 < r.y + r.h
     }
@@ -701,7 +707,12 @@ impl TabBar {
     /// Tabs that can't close (no `on_close`: views, not documents) have
     /// no close button and no room for one.
     fn shows_close(&self, i: usize) -> bool {
-        self.on_close.is_some() && (self.selected == Some(i) || self.hover == Some(i))
+        self.closes(i) && (self.selected == Some(i) || self.hover == Some(i))
+    }
+
+    /// Tab `i` has a close button: the bar's tabs close, and it isn't fixed.
+    fn closes(&self, i: usize) -> bool {
+        self.on_close.is_some() && !self.tabs.get(i).is_some_and(|t| t.fixed)
     }
 
     /// Shape titles and lay tabs out (draw time, when a text system exists).
@@ -734,7 +745,7 @@ impl TabBar {
             };
             let icon = if tab.icon.is_some() { ICON + GAP } else { 0.0 };
             let spinner = if tab.working { SPINNER + 4.0 } else { 0.0 };
-            let close = if self.on_close.is_some() {
+            let close = if self.on_close.is_some() && !tab.fixed {
                 GAP + CLOSE + PAD_RIGHT
             } else {
                 pad
@@ -788,17 +799,11 @@ pub(crate) fn draw_spinner(cx: &mut DrawCx, r: Rect, epoch: std::time::Instant) 
 /// out, so the arc ends a cycle 0.75 turns on from where it began and the
 /// next cycle starts exactly there.
 fn spinner_arc(t: f32) -> (f32, f32) {
-    const CYCLE: f32 = 1.333;
-    const TURN: f32 = 2.0;
+    const CYCLE: f32 = crate::theme::motion::SPINNER_CYCLE.as_secs_f32();
+    const TURN: f32 = crate::theme::motion::SPINNER_TURN.as_secs_f32();
     const MIN: f32 = 0.03;
     const GROW: f32 = 0.75;
-    let ease = |x: f32| {
-        if x < 0.5 {
-            4.0 * x * x * x
-        } else {
-            1.0 - (-2.0 * x + 2.0).powi(3) / 2.0
-        }
-    };
+    let ease = |x: f32| crate::theme::motion::EASE_TRAVEL.at(x);
     let cycles = t / CYCLE;
     let k = cycles.floor();
     let u = cycles - k;

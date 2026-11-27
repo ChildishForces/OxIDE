@@ -93,6 +93,13 @@ impl Language for Css {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // New ▸ in the project view (D-426).
+            new_files: vec![
+                oxide_workbench::language::NewFileType {
+                    title: "Stylesheet",
+                    extension: "css",
+                },
+            ],
             grammars: vec![
                 GrammarContribution {
                     names: vec!["css"],

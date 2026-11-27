@@ -123,7 +123,7 @@ impl ScrollView {
 
     /// Scroll to `y` at the next layout (through `tree.get_mut`; clamped
     /// then). Nothing is blitted: invalidate what it shows (a new page, a
-    /// jump to a section; D-426).
+    /// jump to a section; D-431).
     pub fn set_offset_y(&mut self, y: f32) {
         self.offset.1 = y.max(0.0);
         self.at_end = false;

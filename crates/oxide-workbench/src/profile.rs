@@ -39,7 +39,7 @@ pub trait LanguageProfile {
         None
     }
 
-    /// Its pages in the documentation (D-426): what it adds and how to use
+    /// Its pages in the documentation (D-431): what it adds and how to use
     /// it. Whether or not the project chose it.
     fn docs(&self) -> Vec<crate::docs::DocPage> {
         Vec::new()

@@ -40,6 +40,9 @@ mod find_in_files;
 pub mod folders;
 mod gear;
 mod git;
+mod git_branches;
+mod git_console;
+mod git_worktrees;
 mod history;
 mod hover;
 mod intentions;
@@ -129,6 +132,10 @@ pub mod workbench_actions {
     /// The Project header's New (+): a file or folder in the selected
     /// folder (D-244).
     pub const PROJECT_NEW: Action = Action::new("project.new");
+    /// The Git window's Console and Worktrees tabs, shown (opened again if
+    /// closed, D-428).
+    pub const GIT_SHOW_CONSOLE: Action = Action::new("git.showConsole");
+    pub const GIT_SHOW_WORKTREES: Action = Action::new("git.showWorktrees");
     /// View ▸ Minimap: show or hide the editors' minimap (D-147).
     pub const TOGGLE_MINIMAP: Action = Action::new("editor.toggleMinimap");
     /// View › Appearance › Compact Mode (D-188).
@@ -140,7 +147,7 @@ pub mod workbench_actions {
     pub const GIT_RESOLVE: Action = Action::new("git.resolveConflicts");
     /// OxIDE ▸ Settings… (⌘,; ADR 0008).
     pub const SETTINGS: Action = Action::new("ide.settings");
-    /// The Documentation window (D-426).
+    /// The Documentation window (D-431).
     pub const DOCUMENTATION: Action = Action::new("ide.documentation");
     /// Git ▸ Create Git Repository… (D-158).
     pub const GIT_INIT: Action = Action::new("git.init");
@@ -287,6 +294,11 @@ pub struct Controls {
     pub hide: bool,
     /// Own controls (by action) to drop first, in this order (D-423).
     pub drop_first: Vec<Action>,
+    /// Own controls that open a menu (D-426): the corner triangle, and
+    /// the menu under the button.
+    pub menus: Vec<Action>,
+    /// Own controls followed by a divider (D-426), as Project's New.
+    pub divider_after: Vec<Action>,
 }
 
 impl Default for Controls {
@@ -296,6 +308,8 @@ impl Default for Controls {
             options: true,
             hide: true,
             drop_first: Vec::new(),
+            menus: Vec::new(),
+            divider_after: Vec::new(),
         }
     }
 }
@@ -472,6 +486,9 @@ enum CtxAct {
     Action(Action),
     NewFile(PathBuf),
     NewDir(PathBuf),
+    /// New ▸ a language's kind of file (D-426): the folder, its title and
+    /// extension.
+    NewTyped(PathBuf, &'static str, &'static str),
     Rename(PathBuf),
     /// Delete, Cut and Copy take the project tree's selected files (D-251).
     Delete(Vec<PathBuf>),
@@ -531,6 +548,9 @@ enum ProjectDialog {
 #[derive(Clone, Debug, PartialEq)]
 enum FilePrompt {
     NewFile(PathBuf),
+    /// A new file of a kind (D-426): its folder and extension, added to a
+    /// name typed without it.
+    NewTyped(PathBuf, &'static str),
     NewDir(PathBuf),
     Rename(PathBuf),
     /// A copy's name, where its own is taken (D-248): the file, the folder.
@@ -539,6 +559,8 @@ enum FilePrompt {
     RenameSession(String),
     /// A table column's new title (D-387): the table view, the column.
     RenameColumn(WidgetId, usize),
+    /// A new worktree's branch (D-428): made beside the repository.
+    NewWorktree,
 }
 
 /// A move under way (D-248): files or folders (from, to), waiting for the
@@ -872,6 +894,13 @@ pub struct Workbench {
     /// New Project's templates, the languages' (D-376), and its or Clone
     /// Repository's dialog while open.
     project_templates: Vec<language::ProjectTemplate>,
+    /// New ▸'s kinds of file (D-426), from the languages.
+    new_file_types: Vec<language::NewFileType>,
+    /// Where a menu opened from a header control goes (under the button,
+    /// D-426), for the action it performs.
+    menu_anchor: Option<(f32, f32)>,
+    /// Header controls fading out (D-426): hidden once faded.
+    controls_fading: Vec<WidgetId>,
     project_dialog: Option<ProjectDialog>,
     /// File ▸ Close Project asked (D-376): handled on the next frame.
     close_asked: bool,
@@ -1148,7 +1177,7 @@ pub struct Workbench {
     theme_name: String,
     themes_changed: std::sync::Arc<std::sync::atomic::AtomicBool>,
     settings_dialog: settings_dialog::SettingsDialog,
-    /// The Documentation window (D-426), the docs it and agents read, and
+    /// The Documentation window (D-431), the docs it and agents read, and
     /// what they're made from.
     docs_window: docs::DocsWindow,
     docs: Rc<docs::Docs>,
@@ -1299,7 +1328,7 @@ fn stripe_style(right: bool, top: f32) -> Style {
 /// The workbench's own actions, keys and titles: those that need no
 /// workbench (its tool windows', plugins' and profiles' come with it), for
 /// [`Workbench::install`] and for the documentation's keys without a window
-/// (`oxide mcp`, D-426).
+/// (`oxide mcp`, D-431).
 pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
     for (keys, action, title) in [
         ("cmd+w", CLOSE_TAB, "Close Tab"),
@@ -1374,6 +1403,8 @@ pub fn install_builtin(keymap: &mut Keymap, registry: &mut ActionRegistry) {
         (LOCAL_HISTORY, "Show History"),
         (SELECT_OPENED_FILE, "Select Opened File"),
         (PROJECT_NEW, "New…"),
+        (GIT_SHOW_CONSOLE, "Show Git Console"),
+        (GIT_SHOW_WORKTREES, "Show Git Worktrees"),
         (LOCAL_HISTORY_REVERT, "Revert to Revision…"),
         (OPEN_PROJECT, "Open…"),
         (NEW_PROJECT, "New Project…"),
@@ -1804,7 +1835,7 @@ impl Workbench {
                     // then drops controls, the least needed first.
                     let wrap = tree.add_child(
                         header,
-                        Panel::new(Style {
+                        oxide_ui::kit::widgets::Fade::new(Style {
                             flex_shrink: 1.0,
                             align_items: AlignItems::CENTER,
                             justify_content: oxide_ui::kit::taffy::JustifyContent::FLEX_END,
@@ -1828,6 +1859,7 @@ impl Workbench {
                             },
                             ..Default::default()
                         })
+                        .hidden()
                         .drops_by_weight()
                         .labeled("Controls"),
                     );
@@ -1836,13 +1868,41 @@ impl Workbench {
                     let mut bars = Vec::new();
                     for (k, (button, weight)) in buttons.into_iter().zip(weights).enumerate() {
                         let q = control_clicks.clone();
-                        let bar = tree.add_child(
-                            wrap,
-                            oxide_ui::kit::widgets::IconBar::new(vec![button])
-                                .on_click(move |_, _| q.borrow_mut().push((index, k))),
-                        );
+                        let own = match &kinds[k] {
+                            ControlKind::Custom(a) => Some(a),
+                            _ => None,
+                        };
+                        let mut bar = oxide_ui::kit::widgets::IconBar::new(vec![button])
+                            .on_click(move |_, _| q.borrow_mut().push((index, k)));
+                        if own.is_some_and(|a| tw.controls.menus.contains(a)) {
+                            bar = bar.menu_mark(0);
+                        }
+                        let bar = tree.add_child(wrap, bar);
                         tree.set_drop_weight(bar, Some(weight));
                         bars.push(bar);
+                        // A divider after it (D-426), dropped with it (an
+                        // equal weight, and the later goes first).
+                        if own.is_some_and(|a| tw.controls.divider_after.contains(a)) {
+                            let line = tree.add_child(
+                                wrap,
+                                Panel::new(Style {
+                                    size: oxide_ui::kit::taffy::Size {
+                                        width: Dimension::length(1.0),
+                                        height: Dimension::length(16.0),
+                                    },
+                                    margin: oxide_ui::kit::taffy::Rect {
+                                        left: LengthPercentageAuto::length(3.0),
+                                        right: LengthPercentageAuto::length(3.0),
+                                        top: LengthPercentageAuto::length(0.0),
+                                        bottom: LengthPercentageAuto::length(0.0),
+                                    },
+                                    ..Default::default()
+                                })
+                                .background(theme::LINE)
+                                .labeled("Separator"),
+                            );
+                            tree.set_drop_weight(line, Some(weight));
+                        }
                     }
                     tree.set_hidden(wrap, true);
                     tool_controls.push((action.clone(), wrap, kinds, bars));
@@ -1980,6 +2040,9 @@ impl Workbench {
             open_asked: false,
             open_chosen: Rc::default(),
             project_templates: Vec::new(),
+            new_file_types: Vec::new(),
+            menu_anchor: None,
+            controls_fading: Vec::new(),
             project_dialog: None,
             close_asked: false,
             consent_dialog: None,
@@ -2749,8 +2812,39 @@ impl Workbench {
                 && (inside(tree, hovered)
                     || inside(tree, focused)
                     || menu_for.as_ref() == Some(&action));
-            if tree.is_hidden(wrap) == active {
-                tree.set_hidden(wrap, !active);
+            // Faded in and out (D-426); hidden once faded out, so its room
+            // goes back to the header (`will_draw`).
+            let fading_in = tree
+                .get_mut_quiet::<oxide_ui::kit::widgets::Fade>(wrap)
+                .is_some_and(|f| f.is_shown());
+            if active && (tree.is_hidden(wrap) || !fading_in) {
+                tree.set_hidden(wrap, false);
+                self.controls_fading.retain(|&w| w != wrap);
+                if let Some(f) = tree.get_mut::<oxide_ui::kit::widgets::Fade>(wrap) {
+                    f.set_shown(true);
+                }
+            } else if !active && !tree.is_hidden(wrap) && fading_in {
+                if let Some(f) = tree.get_mut::<oxide_ui::kit::widgets::Fade>(wrap) {
+                    f.set_shown(false);
+                }
+                self.controls_fading.push(wrap);
+            }
+        }
+    }
+
+    /// Header controls that have faded out: hidden (D-426).
+    fn hide_faded_controls(&mut self, tree: &mut WidgetTree) {
+        let mut i = 0;
+        while i < self.controls_fading.len() {
+            let wrap = self.controls_fading[i];
+            let done = tree
+                .get_mut_quiet::<oxide_ui::kit::widgets::Fade>(wrap)
+                .is_none_or(|f| f.is_faded_out());
+            if done {
+                tree.set_hidden(wrap, true);
+                self.controls_fading.swap_remove(i);
+            } else {
+                i += 1;
             }
         }
     }
@@ -2791,7 +2885,12 @@ impl Workbench {
                             stack.extend(tree.children(id).iter().copied());
                         }
                     } else {
+                        // A menu it opens goes under its button (D-426);
+                        // an action that opens none ignores this.
+                        let f = tree.frame(bars[b]);
+                        self.menu_anchor = Some((f.x, f.y + f.h + 2.0));
                         self.perform_action_without_cx(tree, &act);
+                        self.menu_anchor = None;
                     }
                 }
             }
@@ -3664,12 +3763,36 @@ impl Workbench {
             }
             stack.extend(tree.children(id).iter().copied());
         }
-        let acts = vec![CtxAct::NewFile(dir.clone()), CtxAct::NewDir(dir)];
-        let entries = vec![
-            MenuRow::new("File", 0).into(),
-            MenuRow::new("Directory", 1).into(),
+        // As IntelliJ's New (D-426): searchable, File and Directory, then
+        // the languages' kinds of file with their icons; under the header's
+        // + when it opened it.
+        let at = self.menu_anchor.unwrap_or(at);
+        let mut acts = vec![CtxAct::NewFile(dir.clone()), CtxAct::NewDir(dir.clone())];
+        let mut entries: Vec<oxide_ui::kit::widgets::MenuEntry> = vec![
+            MenuRow::new("File", 0).icon(oxide_ui::icons::text()).into(),
+            MenuRow::new("Directory", 1)
+                .icon(oxide_ui::icons::folder())
+                .into(),
         ];
-        self.show_ctx_menu(tree, entries, acts, at);
+        let mut types = self.new_file_types.clone();
+        types.sort_by_key(|t| t.title);
+        if !types.is_empty() {
+            entries.push(oxide_ui::kit::widgets::MenuEntry::Separator);
+        }
+        let icons = self.file_icons.borrow().clone();
+        for t in types {
+            let icon = language::icon_for_name(&icons, &format!("new.{}", t.extension));
+            acts.push(CtxAct::NewTyped(dir.clone(), t.title, t.extension));
+            entries.push(MenuRow::new(t.title, acts.len() - 1).icon(&icon).into());
+        }
+        if let Some((m, ..)) = self.ctx_menu.take() {
+            tree.close_overlay(m);
+        }
+        let chosen: Rc<std::cell::Cell<Option<usize>>> = Rc::default();
+        let menu = oxide_ui::kit::widgets::ContextMenu::new(entries, chosen.clone())
+            .searchable("Search file type");
+        let menu = oxide_ui::kit::widgets::ContextMenu::show_menu(tree, menu, at);
+        self.ctx_menu = Some((menu, chosen, acts));
         true
     }
 
@@ -3899,6 +4022,12 @@ impl Workbench {
                     .show_titled(tree, at, "New File", "Name (a/b.rs for folders too)");
                 self.file_prompt_for = Some(FilePrompt::NewFile(dir));
             }
+            CtxAct::NewTyped(dir, title, ext) => {
+                let at = anchor();
+                self.file_prompt
+                    .show_titled(tree, at, &format!("New {title}"), "Name");
+                self.file_prompt_for = Some(FilePrompt::NewTyped(dir, ext));
+            }
             CtxAct::NewDir(dir) => {
                 let at = anchor();
                 self.file_prompt
@@ -4069,6 +4198,20 @@ impl Workbench {
         if name.is_empty() {
             return;
         }
+        // A kind of file's extension, if the name lacks it (D-426).
+        let typed;
+        let (what, name) = match what {
+            FilePrompt::NewTyped(dir, ext) => {
+                let suffix = format!(".{ext}");
+                typed = if name.ends_with(&suffix) {
+                    name.to_string()
+                } else {
+                    format!("{name}{suffix}")
+                };
+                (FilePrompt::NewFile(dir), typed.as_str())
+            }
+            other => (other, name),
+        };
         match what {
             FilePrompt::NewFile(dir) => {
                 let path = dir.join(name);
@@ -4090,6 +4233,24 @@ impl Workbench {
                     }
                     Err(e) => self.notice = Some(format!("Can't create {name}: {e}")),
                 }
+            }
+            // Made a `NewFile` above.
+            FilePrompt::NewTyped(..) => {}
+            // Beside the repository, `<repo>-<branch>` (slashes as dashes).
+            FilePrompt::NewWorktree => {
+                let branch = name.trim().to_string();
+                let repo = self.root_dir.clone();
+                let folder = format!(
+                    "{}-{}",
+                    repo.file_name()
+                        .map_or("repo".into(), |n| n.to_string_lossy()),
+                    branch.replace('/', "-")
+                );
+                let path = repo.parent().unwrap_or(&repo).join(folder);
+                self.git.run("Create Worktree", move |root| {
+                    let p = path.to_string_lossy().into_owned();
+                    oxide_git::cli::git(root, &["worktree", "add", "-b", &branch, &p])
+                });
             }
             FilePrompt::NewDir(dir) => {
                 if let Err(e) = std::fs::create_dir_all(dir.join(name)) {
@@ -8683,7 +8844,7 @@ impl Workbench {
                 app.items.insert(at, MenuItem::Separator);
                 app.items.insert(at + 1, MenuItem::Action(SETTINGS));
             }
-            // Help ▸ OxIDE Documentation, first (D-426).
+            // Help ▸ OxIDE Documentation, first (D-431).
             if let Some(help) = bar.menus.iter_mut().find(|m| m.title == "Help")
                 && !help
                     .items
@@ -9404,6 +9565,9 @@ impl Workbench {
                     }
                     self.apply_git_colors(tree);
                     self.commit.set_status(tree, &files);
+                    // The Git window's branches (D-428).
+                    self.git_log
+                        .set_branches(tree, &self.git.branches, &self.branch_memory);
                     // Commits and branch switches change the log too.
                     if self.git_log.built() {
                         self.git.log();
@@ -9419,6 +9583,7 @@ impl Workbench {
                     Err(e) => self.notice = Some(format!("Git log: {e}")),
                 },
                 git::Done::CommitFiles(id, files) => self.git_log.set_details(tree, &id, files),
+                git::Done::Worktrees(l) => self.git_log.set_worktrees(tree, l),
                 git::Done::Blame { path, result } => match result {
                     Ok(b) => {
                         self.blames.insert(path.clone(), b);
@@ -9512,6 +9677,10 @@ impl Workbench {
                     if title.starts_with("Commit") && result.is_ok() {
                         self.commit.committed(tree);
                     }
+                    // The Worktrees page's list after its own operations.
+                    if title.ends_with("Worktree") {
+                        self.git.worktrees();
+                    }
                     self.notice = Some(match result {
                         Ok(out) => {
                             let last = out.lines().last().unwrap_or("").trim().to_string();
@@ -9548,6 +9717,13 @@ impl Workbench {
                 log::Request::Select(id) => self.git.commit_files(&id),
                 log::Request::Init => self.git.init(),
                 log::Request::Query(q) => self.git.log_query(q),
+                log::Request::Refresh => self.git.log(),
+                log::Request::Branch(o) => {
+                    self.branch_outcome(tree, o);
+                    self.git_log
+                        .set_branches(tree, &self.git.branches, &self.branch_memory);
+                }
+                log::Request::Worktree(w) => self.run_worktree_request(tree, w),
                 log::Request::Diff {
                     commit,
                     parent,
@@ -10236,6 +10412,33 @@ impl Workbench {
         let outcomes = p.sync(tree, &branches, &mut self.branch_memory, conflicts);
         for o in outcomes {
             self.branch_outcome(tree, o);
+        }
+    }
+
+    /// The Git window's Worktrees (D-428): refresh the list, make one (a
+    /// branch's name asked first), remove one, open one in a window.
+    fn run_worktree_request(&mut self, tree: &mut WidgetTree, r: git_worktrees::Request) {
+        use git_worktrees::Request as W;
+        match r {
+            W::Refresh => self.git.worktrees(),
+            W::New => {
+                let f = tree.frame(self.editors.container);
+                let at = oxide_render::Rect::new(f.x + f.w / 2.0 - 130.0, f.y + 8.0, 1.0, 1.0);
+                self.file_prompt
+                    .show_titled(tree, at, "New Worktree", "Branch name");
+                self.file_prompt_for = Some(FilePrompt::NewWorktree);
+            }
+            W::Remove(path) => {
+                let p = path.to_string_lossy().into_owned();
+                self.git.run("Remove Worktree", move |root| {
+                    oxide_git::cli::git(root, &["worktree", "remove", &p])
+                });
+            }
+            W::Open(path) => {
+                if let Err(e) = oxide_ui::open_instance(&path) {
+                    self.notice = Some(format!("Can't open {}: {e}", path.display()));
+                }
+            }
         }
     }
 
@@ -11275,6 +11478,11 @@ impl Workbench {
         }
     }
 
+    /// New ▸'s kinds of file (D-426), from the languages.
+    pub fn set_new_file_types(&mut self, types: Vec<language::NewFileType>) {
+        self.new_file_types = types;
+    }
+
     /// New Project's templates (D-376), from the languages.
     pub fn set_project_templates(&mut self, templates: Vec<language::ProjectTemplate>) {
         self.project_templates = templates;
@@ -11696,6 +11904,15 @@ impl Workbench {
             return self.hide_active_tool_window(tree);
         } else if *action == SELECT_OPENED_FILE {
             return self.select_opened_file(tree);
+        } else if *action == GIT_SHOW_CONSOLE || *action == GIT_SHOW_WORKTREES {
+            let page = if *action == GIT_SHOW_CONSOLE {
+                log::Page::Console
+            } else {
+                log::Page::Worktrees
+            };
+            self.git_log.show_page(page);
+            self.show_tool_window(tree, &Action::new("toolwindow.git"), false);
+            return true;
         } else if *action == PROJECT_NEW {
             return self.show_project_new(tree);
         } else if *action == HIDE_ALL_TOOL_WINDOWS {
@@ -11844,7 +12061,7 @@ impl WindowDelegate for Workbench {
     /// applied, whenever they change; the actions for the Keymap page.
     fn keymap(&mut self, keymap: &mut Keymap, registry: &ActionRegistry) -> bool {
         let changed = self.apply_keymap(keymap, registry);
-        // The docs' keys are the ones in effect (D-426): built again when
+        // The docs' keys are the ones in effect (D-431): built again when
         // the actions, the overrides or the pages change.
         let key = (
             registry.entries.len(),
@@ -11940,6 +12157,8 @@ impl WindowDelegate for Workbench {
             || (*action == actions::FILE_STRUCTURE && self.editors.active().is_some())
             || (*action == SELECT_OPENED_FILE && self.editors.active().is_some())
             || *action == PROJECT_NEW
+            || ((*action == GIT_SHOW_CONSOLE || *action == GIT_SHOW_WORKTREES)
+                && self.git.repo.is_some())
             || *action == HIDE_ACTIVE_TOOL_WINDOW
             || ((*action == LOCAL_HISTORY || *action == LOCAL_HISTORY_REVERT)
                 && self.editors.active().is_some())
@@ -11987,6 +12206,10 @@ impl WindowDelegate for Workbench {
         // `OXIDE_TRACE_STALLS`: name any step that's slow;
         // `OXIDE_TRACE_STEPS`: what each costs.
         let mut step = Step::new();
+        // Header controls faded out: hidden, their room back (D-426).
+        if !self.controls_fading.is_empty() {
+            self.hide_faded_controls(tree);
+        }
         // Plugins' inspections and actions (D-380).
         self.run_extensions(tree);
         // Stripe buttons dragged (D-383).
@@ -12703,7 +12926,7 @@ impl Workbench {
         &self.docs
     }
 
-    /// The docs from the keymap in effect (D-426), shown again if the
+    /// The docs from the keymap in effect (D-431), shown again if the
     /// window's open, and exported for `oxide mcp` off this thread.
     fn build_docs(&mut self, keymap: &Keymap, registry: &ActionRegistry) {
         let mut table = docs::ActionTable::new(keymap, registry);
@@ -13614,6 +13837,12 @@ mod tests {
             .unwrap();
         let (wrap, bars) = (wb.tool_controls[i].1, wb.tool_controls[i].3.clone());
         assert!(!tree.is_hidden(wrap), "shown, focused");
+        assert!(
+            tree.get_mut_quiet::<oxide_ui::kit::widgets::Fade>(wrap)
+                .unwrap()
+                .is_shown(),
+            "fading in (D-426)"
+        );
         // new, select, expand, collapse, Options, Hide.
         let split = wb.areas[0].split;
         // Open now, not sliding (a size set mid-slide waits for its end).
@@ -13638,6 +13867,18 @@ mod tests {
         oxide_ui::kit::widgets::set_pane_size(&mut tree, split, 400.0);
         tree.layout((1200.0, 800.0), 1.0, &mut text);
         assert!(bars.iter().all(|&b| !tree.is_dropped(b)), "all back");
+        // Focus elsewhere: they fade out, still there (and laid out) until
+        // faded, then hidden (D-426).
+        tree.set_focus(None);
+        wb.sync_tool_controls(&mut tree);
+        assert!(!tree.is_hidden(wrap), "fading out");
+        wb.hide_faded_controls(&mut tree);
+        assert!(!tree.is_hidden(wrap), "not faded yet");
+        tree.get_mut_quiet::<oxide_ui::kit::widgets::Fade>(wrap)
+            .unwrap()
+            .hold(0.0);
+        wb.hide_faded_controls(&mut tree);
+        assert!(tree.is_hidden(wrap), "hidden once faded out");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -13903,7 +14144,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The documentation (D-426): built from the keymap in effect (an
+    /// The documentation (D-431): built from the keymap in effect (an
     /// override shows), opened by its action; links open pages and their
     /// sections, Back and Forward retrace them, the search lists sections
     /// and Enter opens the first; `action:` links come back to perform.
@@ -14553,6 +14794,16 @@ mod tests {
         );
         wb.run_file_prompt(&mut tree, FilePrompt::NewDir(dir.clone()), "empty/inner");
         assert!(dir.join("empty/inner").is_dir());
+        // New ▸ a kind of file (D-426): its extension added when missing,
+        // not doubled when typed.
+        wb.run_file_prompt(&mut tree, FilePrompt::NewTyped(dir.clone(), "rs"), "lib");
+        assert!(dir.join("lib.rs").is_file());
+        wb.run_file_prompt(
+            &mut tree,
+            FilePrompt::NewTyped(dir.clone(), "rs"),
+            "main.rs",
+        );
+        assert!(dir.join("main.rs").is_file() && !dir.join("main.rs.rs").exists());
         // Rename an open file: its tab follows it.
         wb.open(&mut tree, &a).unwrap();
         wb.run_file_prompt(&mut tree, FilePrompt::Rename(a.clone()), "renamed.txt");

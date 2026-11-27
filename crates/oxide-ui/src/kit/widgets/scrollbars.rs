@@ -8,7 +8,10 @@
 //! Both bars hide themselves (horizontal D-192, vertical D-240): each
 //! shows while the view scrolls that way or the mouse is near it
 //! (`wake_h`, `wake_v`), and for `H_LINGER` after, or while its thumb is
-//! held. (The editor's vertical bar is its own, always shown.)
+//! held. (The editor's vertical bar is its own, always shown.) Each fades
+//! in over `FADE` when it shows and out over `FADE` when it hides
+//! (D-429); while it fades, `v_hides_at`/`h_hides_at` ask for the next
+//! frame of its strip.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -24,8 +27,13 @@ const PAD: f32 = 2.0;
 const MIN_THUMB: f32 = 24.0;
 const THUMB: crate::theme::Token = theme::SCROLLBAR;
 const THUMB_ACTIVE: crate::theme::Token = theme::SCROLLBAR_ACTIVE;
-/// How long the horizontal bar stays after it was last wanted.
-pub const H_LINGER: Duration = Duration::from_secs(2);
+/// How long a bar stays after it was last wanted
+/// (`motion::SCROLLBAR_LINGER`).
+pub const H_LINGER: Duration = crate::theme::motion::SCROLLBAR_LINGER;
+/// How long a bar takes to fade in or out (D-429, `motion::FADE`).
+pub const FADE: Duration = crate::theme::motion::FADE;
+/// Between a fading bar's frames.
+const FADE_FRAME: Duration = crate::theme::motion::FRAME;
 
 static SHOWN: AtomicBool = AtomicBool::new(true);
 
@@ -51,11 +59,14 @@ pub struct Scrollbars {
     pub show: (bool, bool),
     /// The dragged thumb's axis and where it was grabbed (from its start).
     grab: Option<(Axis, f32)>,
-    /// The horizontal bar shows until then.
+    /// The horizontal bar shows until then (then fades out over `FADE`).
     h_until: Option<Instant>,
     /// The vertical bar shows until then (D-240); a cell, so a scroll from
     /// a `&self` path can wake it.
     v_until: std::cell::Cell<Option<Instant>>,
+    /// When each bar last appeared (it fades in from then, D-429).
+    h_since: Option<Instant>,
+    v_since: std::cell::Cell<Option<Instant>>,
 }
 
 impl Default for Scrollbars {
@@ -65,8 +76,62 @@ impl Default for Scrollbars {
             grab: None,
             h_until: None,
             v_until: std::cell::Cell::new(None),
+            h_since: None,
+            v_since: std::cell::Cell::new(None),
         }
     }
+}
+
+/// How long fades take: `FADE`, or none when changes are instant
+/// (verifiers: a partial frame and the full one it's compared with must
+/// not depend on the clock; `focus::set_instant`).
+fn fade() -> Duration {
+    crate::theme::motion::duration(FADE)
+}
+
+/// A bar's opacity at `now`: fading in from `since`, out after `until`.
+fn opacity(since: Option<Instant>, until: Option<Instant>, now: Instant) -> f32 {
+    let f = fade().as_secs_f32();
+    if f == 0.0 {
+        return if until.is_some_and(|u| now < u) {
+            1.0
+        } else {
+            0.0
+        };
+    }
+    let fade_in = since.map_or(1.0, |s| {
+        (now.saturating_duration_since(s).as_secs_f32() / f).min(1.0)
+    });
+    let fade_out = until.map_or(0.0, |u| {
+        if now <= u {
+            1.0
+        } else {
+            1.0 - (now.duration_since(u).as_secs_f32() / f).min(1.0)
+        }
+    });
+    crate::theme::motion::EASE_FADE.at(fade_in.min(fade_out))
+}
+
+/// When a bar that shows until `until` (since `since`) next needs its strip
+/// painted: the next frame while it fades, the start of its fade out
+/// while it rests, `None` once it's gone.
+fn next_paint(since: Option<Instant>, until: Option<Instant>, now: Instant) -> Option<Instant> {
+    let until = until?;
+    if now >= until + fade() {
+        return None;
+    }
+    let fading_in = since.is_some_and(|s| now < s + fade());
+    if fading_in || now >= until {
+        Some(now + FADE_FRAME)
+    } else {
+        Some(until)
+    }
+}
+
+/// Whether a bar that shows until `until` is drawn at `now` (its fade out
+/// included).
+fn up(until: Option<Instant>, now: Instant) -> bool {
+    until.is_some_and(|u| now < u + fade())
 }
 
 /// A view onto content: where the view is, how big the content is, how
@@ -95,52 +160,90 @@ impl Scrollbars {
             grab: None,
             h_until: None,
             v_until: std::cell::Cell::new(None),
+            h_since: None,
+            v_since: std::cell::Cell::new(None),
         }
     }
 
     /// Show the horizontal bar (the view scrolled sideways, or the mouse
     /// came near it) for `H_LINGER` from now.
     pub fn wake_h(&mut self) {
-        self.h_until = Some(Instant::now() + H_LINGER);
+        let now = Instant::now();
+        // Gone (or never shown): it fades in from now; fading out, back
+        // from where it is.
+        if !up(self.h_until, now) {
+            self.h_since = Some(now);
+        } else if let Some(u) = self.h_until.filter(|u| now > *u) {
+            self.h_since = Some(now - FADE.mul_f32(opacity(None, Some(u), now)));
+        }
+        self.h_until = Some(now + H_LINGER);
     }
 
     /// Show the vertical bar (the view scrolled, or the mouse came near
     /// it) for `H_LINGER` from now (D-240).
     pub fn wake_v(&self) {
-        self.v_until.set(Some(Instant::now() + H_LINGER));
+        let now = Instant::now();
+        let until = self.v_until.get();
+        if !up(until, now) {
+            self.v_since.set(Some(now));
+        } else if let Some(u) = until.filter(|u| now > *u) {
+            self.v_since
+                .set(Some(now - FADE.mul_f32(opacity(None, Some(u), now))));
+        }
+        self.v_until.set(Some(now + H_LINGER));
     }
 
-    /// When the vertical bar will hide, while it's showing: the owner
-    /// asks for a repaint of its column then (D-240).
+    /// When the vertical bar's column next needs painting, while it's
+    /// showing: the owner asks for a repaint of its column then (D-240):
+    /// when it starts to hide, and each frame while it fades (D-429).
     pub fn v_hides_at(&self, g: &Geometry) -> Option<Instant> {
         if self.grab.is_some_and(|(a, _)| a == Axis::Y) {
             return None;
         }
-        self.v_track(g).and(self.v_until.get())
+        self.v_track(g)?;
+        next_paint(self.v_since.get(), self.v_until.get(), Instant::now())
     }
 
-    /// When the horizontal bar will hide, while it's showing: the owner
-    /// asks for a repaint of its row then.
+    /// When the horizontal bar's row next needs painting, while it's
+    /// showing (as `v_hides_at`).
     pub fn h_hides_at(&self, g: &Geometry) -> Option<Instant> {
         if self.grab.is_some_and(|(a, _)| a == Axis::X) {
             return None;
         }
-        self.h_track(g).and(self.h_until)
+        self.h_track(g)?;
+        next_paint(self.h_since, self.h_until, Instant::now())
     }
 
     /// The bars showing: vertical when taller, horizontal when wider (and
     /// each allowed).
     pub fn visible(&self, g: &Geometry) -> (bool, bool) {
         let on = shown();
+        let now = Instant::now();
         (
             on && self.show.0
                 && g.content.0 > g.view.w + 0.5
-                && (self.grab.is_some_and(|(a, _)| a == Axis::X)
-                    || self.h_until.is_some_and(|t| Instant::now() < t)),
+                && (self.grab.is_some_and(|(a, _)| a == Axis::X) || up(self.h_until, now)),
             on && self.show.1
                 && g.content.1 > g.view.h + 0.5
-                && (self.grab.is_some_and(|(a, _)| a == Axis::Y)
-                    || self.v_until.get().is_some_and(|t| Instant::now() < t)),
+                && (self.grab.is_some_and(|(a, _)| a == Axis::Y) || up(self.v_until.get(), now)),
+        )
+    }
+
+    /// Each bar's opacity now (horizontal, vertical; D-429): 1 while held.
+    pub fn opacity(&self) -> (f32, f32) {
+        let now = Instant::now();
+        let held = |axis| self.grab.is_some_and(|(a, _)| a == axis);
+        (
+            if held(Axis::X) {
+                1.0
+            } else {
+                opacity(self.h_since, self.h_until, now)
+            },
+            if held(Axis::Y) {
+                1.0
+            } else {
+                opacity(self.v_since.get(), self.v_until.get(), now)
+            },
         )
     }
 
@@ -184,15 +287,23 @@ impl Scrollbars {
 
     /// Draw the bars that show (over the content).
     pub fn draw(&self, scene: &mut Scene, g: &Geometry) {
-        for (track, axis) in [(self.v_track(g), Axis::Y), (self.h_track(g), Axis::X)] {
+        let (ho, vo) = self.opacity();
+        for (track, axis, o) in [
+            (self.v_track(g), Axis::Y, vo),
+            (self.h_track(g), Axis::X, ho),
+        ] {
             if let Some(t) = track {
                 let thumb = Self::thumb(t, axis, g);
                 let color = if self.grab.is_some_and(|(a, _)| a == axis) {
                     THUMB_ACTIVE
                 } else {
                     THUMB
-                };
-                scene.quad(Quad::fill(thumb, color.get()).rounded((BAR - 2.0 * PAD) / 2.0));
+                }
+                .get();
+                scene.quad(
+                    Quad::fill(thumb, color.with_alpha(color.a * o))
+                        .rounded((BAR - 2.0 * PAD) / 2.0),
+                );
             }
         }
     }
@@ -270,6 +381,48 @@ impl Scrollbars {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A bar fades in over `FADE` from when it appears and out over `FADE`
+    /// after its time; while it fades its strip repaints each frame, at
+    /// rest only when it starts to go, and not at all once gone (D-429).
+    #[test]
+    fn bars_fade_in_and_out() {
+        let t = Instant::now();
+        let (since, until) = (Some(t), Some(t + H_LINGER));
+        assert_eq!(opacity(since, until, t), 0.0);
+        let mid = opacity(since, until, t + FADE / 2);
+        assert!(mid > 0.3 && mid < 0.7, "halfway in: {mid}");
+        assert_eq!(opacity(since, until, t + FADE), 1.0);
+        assert_eq!(opacity(since, until, t + H_LINGER), 1.0);
+        let out = opacity(since, until, t + H_LINGER + FADE / 2);
+        assert!(out > 0.3 && out < 0.7, "halfway out: {out}");
+        assert_eq!(opacity(since, until, t + H_LINGER + FADE), 0.0);
+        assert!(up(until, t + H_LINGER + FADE / 2));
+        assert!(!up(until, t + H_LINGER + FADE));
+        // Repaints: frames while fading in, then once at its time, frames
+        // while fading out, then none.
+        assert_eq!(next_paint(since, until, t), Some(t + FADE_FRAME));
+        let rest = t + FADE + Duration::from_millis(100);
+        assert_eq!(next_paint(since, until, rest), until);
+        let going = t + H_LINGER + FADE / 3;
+        assert_eq!(next_paint(since, until, going), Some(going + FADE_FRAME));
+        assert_eq!(next_paint(since, until, t + H_LINGER + FADE), None);
+    }
+
+    /// Woken again while fading out, it comes back from where it was, not
+    /// from nothing.
+    #[test]
+    fn a_bar_woken_while_fading_out_turns_back() {
+        let mut b = Scrollbars::new(true, true);
+        let now = Instant::now();
+        b.h_since = Some(now - H_LINGER - FADE);
+        b.h_until = Some(now - FADE / 2);
+        let before = b.opacity().0;
+        assert!(before > 0.2 && before < 0.8);
+        b.wake_h();
+        let after = b.opacity().0;
+        assert!((after - before).abs() < 0.1, "{before} {after}");
+    }
 
     fn geo(content: (f32, f32), offset: (f32, f32)) -> Geometry {
         Geometry {

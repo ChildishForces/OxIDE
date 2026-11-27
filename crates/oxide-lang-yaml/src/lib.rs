@@ -45,6 +45,13 @@ impl Language for Yaml {
 
     fn contributions(&self) -> LanguageContributions {
         LanguageContributions {
+            // New ▸ in the project view (D-426).
+            new_files: vec![
+                oxide_workbench::language::NewFileType {
+                    title: "YAML File",
+                    extension: "yaml",
+                },
+            ],
             grammars: vec![GrammarContribution {
                 names: vec!["yaml", "yml"],
                 extensions: vec!["yaml", "yml"],

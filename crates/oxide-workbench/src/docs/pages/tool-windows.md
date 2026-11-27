@@ -33,7 +33,7 @@ These come with OxIDE. A language's profile can add more of its own (a build too
 | [Run](doc:run-configurations) | Bottom | {{action:toolwindow.run}} |
 | [Debug](doc:debugger) | Bottom | {{action:toolwindow.debug}} |
 | [Problems](doc:problems) | Bottom | {{action:toolwindow.problems}} |
-| [Git](doc:git#the-git-log) | Bottom | {{action:toolwindow.git}} |
+| [Git](doc:git#the-git-tool-window) | Bottom | {{action:toolwindow.git}} |
 | [Terminal](doc:terminal) | Bottom | {{action:toolwindow.terminal}} |
 | Build | Bottom | {{action:toolwindow.build}} |
 | Notifications | Right | {{action:toolwindow.notifications}} |

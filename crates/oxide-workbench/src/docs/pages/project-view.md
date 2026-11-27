@@ -22,7 +22,7 @@ Hover over the Project window to show its header's buttons:
 
 | Button | What it does |
 |---|---|
-| New… (+) | Creates a file or a folder in the selected folder (or beside the selected file) |
+| New… (+) | Opens the New menu: a file, a folder or a language's kind of file, in the selected folder (or beside the selected file) |
 | Select Opened File | Selects the file you're editing in the tree, opening its folders |
 | Expand All | Opens every folder |
 | Collapse All | Closes every folder |
@@ -66,6 +66,8 @@ Right-click a folder and choose **Mark Directory as ▸**, then a kind. To undo,
 
 - Click **New…** (+) in the header, or right-click a folder or file and choose **New ▸ File** or **New ▸ Directory**.
 - Type the name in the prompt and press Enter.
+
+The header's **New…** (+) opens a menu: **File** and **Directory**, then the kinds of file your languages offer (such as a Stylesheet or a Shell Script), each with its icon. Type to narrow the menu ("scri" finds Shell Script). A kind adds its extension to the name if you leave it off.
 
 A new file can include folders on the way: typing `src/handlers/new_file.txt` creates `handlers` if it doesn't exist. The new file opens in the editor. A name that's already taken is refused.
 

@@ -46,6 +46,12 @@ pub enum WindowStyle {
     /// The content draws its own header there, keeping clear of the
     /// buttons (`title_bar_leading_inset`).
     Titled { title_bar: f32, maximizable: bool },
+    /// A popup overlay of the main window's tree in a window of its own
+    /// (D-427): borderless, see-through corners and the system's shadow
+    /// as `Popup`, but never key or main (the IDE's window keeps the keys),
+    /// a child of the IDE's window; the mouse goes through it unless
+    /// `hit_test`.
+    Overlay { hit_test: bool },
 }
 
 /// Input state of a window's tree (click counting, buttons, IME).

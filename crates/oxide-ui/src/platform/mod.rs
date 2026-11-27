@@ -114,6 +114,22 @@ mod other {
         0.0
     }
     pub fn configure_popup(_window: &winit::window::Window) {}
+    pub fn configure_overlay(_window: &winit::window::Window, _owner: &winit::window::Window) {}
+    pub fn forget_overlay(_window: &winit::window::Window) {}
+    /// Elsewhere: the window's monitor, through winit.
+    pub fn screen_around(window: &winit::window::Window) -> Option<oxide_render::Rect> {
+        let m = window.current_monitor()?;
+        let s = window.scale_factor();
+        let p = m.position().to_logical::<f64>(s);
+        let z = m.size().to_logical::<f64>(s);
+        let o = window.inner_position().ok()?.to_logical::<f64>(s);
+        Some(oxide_render::Rect::new(
+            (p.x - o.x) as f32,
+            (p.y - o.y) as f32,
+            z.width as f32,
+            z.height as f32,
+        ))
+    }
     /// Elsewhere the system's title bar handles it.
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub enum DoubleClick {
