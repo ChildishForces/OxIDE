@@ -46,10 +46,15 @@ def check(r):
 def stamp(what): print(f'{time.time()-t0:7.1f}s  {what}   rss {rss()}', flush=True)
 uri = 'file://' + os.path.realpath(path)
 text = open(path).read()
-r = check(wait(send('initialize', {'processId': os.getpid(), 'rootUri': 'file://' + os.path.realpath(root), 'capabilities': {}})))
+init = {'processId': os.getpid(), 'rootUri': 'file://' + os.path.realpath(root), 'capabilities': {}}
+if os.environ.get('DRIVE_FOLDERS'):
+    init['workspaceFolders'] = [{'uri': 'file://' + os.path.realpath(root), 'name': os.path.basename(root)}]
+r = check(wait(send('initialize', init)))
 stamp('initialized')
 send('initialized', {}, True)
-send('textDocument/didOpen', {'textDocument': {'uri': uri, 'languageId': 'java', 'version': 1, 'text': text}}, True)
+if os.environ.get('DRIVE_CONFIG'):
+    send('workspace/didChangeConfiguration', {'settings': None}, True)
+send('textDocument/didOpen', {'textDocument': {'uri': uri, 'languageId': {'kt': 'kotlin', 'kts': 'kotlin'}.get(path.rsplit('.', 1)[-1], 'java'), 'version': 1, 'text': text}}, True)
 lines = text.split('\n')
 def at(word, after=0):
     for i, l in enumerate(lines):
@@ -72,10 +77,17 @@ def push_diagnostics(after, timeout=300):
             b = json.dumps({'jsonrpc': '2.0', 'id': m['id'], 'result': None}).encode()
             p.stdin.write(b'Content-Length: %d\r\n\r\n' % len(b) + b); p.stdin.flush()
     raise SystemExit('no diagnostics pushed')
-def diagnostics():
-    if PULL:
-        return check(wait(send('textDocument/diagnostic', {'textDocument': {'uri': uri}})))
-    return push_diagnostics(0)
+def diagnostics(retry_for=180):
+    """Pulled diagnostics; a server still importing answers with none, so
+    ask again (every 0.5 s) until some come or the time's up."""
+    if not PULL:
+        return push_diagnostics(0)
+    end = time.time() + retry_for
+    while True:
+        r = check(wait(send('textDocument/diagnostic', {'textDocument': {'uri': uri}})))
+        if r['result'].get('items') or time.time() > end:
+            return r
+        time.sleep(0.5)
 t = time.time(); r = diagnostics()
 stamp(f'first diagnostics ({time.time()-t:.1f}s): ' + '; '.join(f"{d['range']['start']['line']+1}: {d['message'][:70]}" for d in r['result']['items']))
 t = time.time(); r = diagnostics() if PULL else {'result': {'items': []}}
@@ -99,6 +111,13 @@ send('textDocument/didChange', {'textDocument': {'uri': uri, 'version': 2}, 'con
 n_before = len(pushed)
 t = time.time(); r = check(wait(send('textDocument/diagnostic', {'textDocument': {'uri': uri}}))) if PULL else push_diagnostics(n_before)
 stamp(f'after an edit ({(time.time()-t)*1000:.0f} ms): ' + '; '.join(f"{d['range']['start']['line']+1}: {d['message'][:60]}" for d in r['result']['items']))
+if os.environ.get('DRIVE_LATE'):
+    # Diagnostics again later: a server importing in the background may
+    # only then know the project.
+    time.sleep(float(os.environ['DRIVE_LATE']))
+    send('textDocument/didChange', {'textDocument': {'uri': uri, 'version': 3}, 'contentChanges': [{'text': text}]}, True)
+    r = check(wait(send('textDocument/diagnostic', {'textDocument': {'uri': uri}})))
+    stamp('late diagnostics: ' + '; '.join(f"{d['range']['start']['line']+1}: {d['message'][:70]}" for d in r['result']['items']))
 wait(send('shutdown', None)); send('exit', None, True)
 try: p.wait(20)
 except Exception: p.kill()

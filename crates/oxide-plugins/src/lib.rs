@@ -262,6 +262,8 @@ impl PluginLanguage {
             npx_package: None,
             init_options: json(&srv.init_options),
             on_start: None,
+            download: None,
+            env: Vec::new(),
             reports_status: false,
             settings: json(&srv.settings).unwrap_or(serde_json::Value::Null),
             root_for: oxide_workbench::language::repository_root,

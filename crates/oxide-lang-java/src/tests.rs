@@ -267,3 +267,144 @@ fn versions() {
     assert_eq!(jdks::wanted_major(&dir), Some(8));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// `servers/intellij-lsp/dist/oxide-lsp.jar` is built from the sources as
+/// they are (D-463): rebuild it with `servers/intellij-lsp/build.sh` after
+/// changing them.
+#[test]
+fn the_committed_plugin_is_current() {
+    use sha2::Digest;
+    let server = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../servers/intellij-lsp");
+    let src = server.join("src");
+    let mut files = Vec::new();
+    let mut stack = vec![src.clone()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                files.push(
+                    p.strip_prefix(&src)
+                        .unwrap()
+                        .to_string_lossy()
+                        .replace('\\', "/"),
+                );
+            }
+        }
+    }
+    files.sort();
+    let mut h = sha2::Sha256::new();
+    for rel in &files {
+        h.update(format!("{rel}\n").as_bytes());
+        h.update(std::fs::read(src.join(rel)).unwrap());
+    }
+    let got: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    let built = std::fs::read_to_string(server.join("dist/SOURCES.sha256")).unwrap();
+    assert_eq!(
+        got,
+        built.trim(),
+        "the plugin's sources changed: run servers/intellij-lsp/build.sh"
+    );
+}
+
+/// The command from a platform's `product-info.json`: its class path and
+/// arguments (`$APP_PACKAGE` filled in), ours after them, the JDKs and the
+/// project's; the folders, properties and plugin written.
+#[test]
+fn the_server_command() {
+    let dir = temp("server");
+    let ide = dir.join("ideaIC");
+    std::fs::create_dir_all(ide.join("bin")).unwrap();
+    std::fs::write(
+        ide.join("bin/idea.vmoptions"),
+        "-Xmx2048m\n# a comment\n-XX:+UseG1GC\n",
+    )
+    .unwrap();
+    let os = match std::env::consts::OS {
+        "macos" => "macOS",
+        "windows" => "Windows",
+        _ => "Linux",
+    };
+    let arch = if std::env::consts::ARCH == "x86_64" {
+        "amd64"
+    } else {
+        std::env::consts::ARCH
+    };
+    std::fs::write(
+        ide.join("product-info.json"),
+        serde_json::json!({ "launch": [{
+            "os": os, "arch": arch,
+            "vmOptionsFilePath": "bin/idea.vmoptions",
+            "bootClassPathJarNames": ["a.jar", "b.jar"],
+            "additionalJvmArguments": ["-Dsplash=true", "-Dhome=$APP_PACKAGE/x"],
+            "mainClass": "com.intellij.idea.Main",
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+    let runtime = jdks::Jdk {
+        home: dir.join("jdk27"),
+        version: "27".into(),
+        vendor: String::new(),
+    };
+    let project = jdks::Jdk {
+        home: dir.join("jdk17"),
+        version: "17".into(),
+        vendor: String::new(),
+    };
+    let paths = server::Paths::new(&dir.join("data"), Path::new("/w/shop"));
+    let all = [runtime.clone(), project.clone()];
+    let (program, args) = server::command(&paths, &ide, &runtime, Some(&project), &all).unwrap();
+    assert!(program.starts_with(&*dir.join("jdk27/bin/java").to_string_lossy()));
+    let at = |a: &str| {
+        args.iter()
+            .position(|x| x == a)
+            .unwrap_or_else(|| panic!("{a} in {args:?}"))
+    };
+    assert!(at("-Xmx2048m") < at("-Xmx1g"), "ours win, coming later");
+    assert!(
+        !args
+            .iter()
+            .any(|a| a == "-Dsplash=true" || a.starts_with("# "))
+    );
+    assert!(
+        args.iter()
+            .any(|a| a == &format!("-Dhome={}/x", ide.to_string_lossy()))
+    );
+    assert!(
+        args.iter()
+            .any(|a| a.starts_with("-Doxide.jdks=") && a.contains("jdk17") && a.contains("jdk27"))
+    );
+    assert!(
+        args.iter()
+            .any(|a| a.ends_with("jdk17") && a.starts_with("-Doxide.jdk="))
+    );
+    assert_eq!(args.last().unwrap(), "oxide-lsp");
+    assert_eq!(args[args.len() - 2], "com.intellij.idea.Main");
+    let cp = &args[at("-cp") + 1];
+    assert!(cp.contains("a.jar") && cp.contains("b.jar"));
+    assert!(paths.project.to_string_lossy().contains("shop-"));
+    let props = std::fs::read_to_string(paths.project.join("idea.properties")).unwrap();
+    assert!(props.contains("idea.system.path=") && props.contains("ide.no.platform.update=true"));
+    assert!(paths.plugins.join("oxide-lsp/lib/oxide-lsp.jar").is_file());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A file's project: the Gradle settings' folder, the outermost of a run of
+/// `pom.xml` folders, else the repository.
+#[test]
+fn roots() {
+    let dir = temp("roots");
+    let g = dir.join("gradle");
+    std::fs::create_dir_all(g.join("app/src")).unwrap();
+    std::fs::write(g.join("settings.gradle.kts"), "").unwrap();
+    std::fs::write(g.join("app/build.gradle.kts"), "").unwrap();
+    assert_eq!(java_root(&g.join("app/src/A.java")), Some(g.clone()));
+    let m = dir.join("maven");
+    std::fs::create_dir_all(m.join("core/src")).unwrap();
+    std::fs::write(m.join("pom.xml"), "").unwrap();
+    std::fs::write(m.join("core/pom.xml"), "").unwrap();
+    assert_eq!(java_root(&m.join("core/src/A.java")), Some(m.clone()));
+    std::fs::remove_dir_all(dir).unwrap();
+}

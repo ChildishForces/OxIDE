@@ -89,6 +89,8 @@ impl Language for Swift {
                 install_hint: None,
                 init_options: None,
                 on_start: None,
+                download: None,
+                env: Vec::new(),
                 reports_status: false,
                 settings: json!({}),
                 root_for: project_root,

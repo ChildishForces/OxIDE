@@ -73,6 +73,8 @@ A server starts when you open the first file it handles, and each project root i
 
 A server that can't be found or fetched shows as not found, and where the language knows how to install it, a notification says how. Language-specific details, such as which setting holds the server's path, are on each profile's page.
 
+Some servers aren't programs you install but downloads OxIDE manages. The first time you open a file such a server handles, OxIDE asks "Download …?", saying what it is, how big it is and where it comes from. If you agree, OxIDE downloads it in the background, checks it against its published checksum, unpacks it into OxIDE's own data folder, and starts the server when it's ready; notifications say when it starts and if it fails. Nothing is installed anywhere else, and the download is kept for next time. If you choose **Not Now**, OxIDE remembers that until a newer version of the download is needed.
+
 A language server that comes from a [plugin](doc:plugins) asks first: OxIDE shows "Allow … to run a program?" with the command it would run, and remembers your answer until the plugin's version or the command changes.
 
 ### Language Services

@@ -74,6 +74,8 @@ impl Language for Lua {
                 init_options: None,
                 settings: serde_json::json!({ "Lua": { "telemetry": { "enable": false } } }),
                 on_start: None,
+                download: None,
+                env: Vec::new(),
                 reports_status: false,
                 root_for: lua_root,
                 semantic_capture: standard_semantic_capture,

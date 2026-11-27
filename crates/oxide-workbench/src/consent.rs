@@ -95,6 +95,20 @@ pub struct Ask {
     pub command: String,
     /// The program as found (`/opt/homebrew/bin/zls`), if it was.
     pub resolved: Option<String>,
+    /// A download to agree to instead of a program to run (D-463): what
+    /// it is, its size, and the language whose server it is.
+    pub download: Option<DownloadAsk>,
+}
+
+/// What a server's download question says (D-463).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DownloadAsk {
+    pub what: String,
+    pub bytes: u64,
+    /// The language's name, as its server's: "Java".
+    pub language: String,
+    /// Where it comes from (the archive's host).
+    pub host: String,
 }
 
 #[cfg(test)]

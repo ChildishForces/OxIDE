@@ -33,6 +33,7 @@ pub mod debug;
 mod debug_breakpoints;
 mod diff;
 pub mod docs;
+pub mod downloads;
 mod editors;
 pub mod extensions;
 mod find;
@@ -12431,6 +12432,33 @@ impl WindowDelegate for Workbench {
         }
         // A plugin's language server, asked about before it first runs
         // (D-379).
+        if self.consent_dialog.is_none()
+            && let Some((spec, ask)) = self.analysis.consent_ask()
+            && let Some(d) = &ask.download
+        {
+            // A server to download (D-463).
+            let lines = [
+                format!(
+                    "{}'s language server runs on {}. OxIDE downloads it ({}) from {}, checks it, and keeps it in its own folder for next time.",
+                    d.language,
+                    d.what,
+                    analysis::size_text(d.bytes),
+                    d.host
+                ),
+                "Nothing is installed elsewhere. OxIDE remembers your answer until a newer version is needed."
+                    .to_string(),
+            ];
+            let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+            let (overlay, choice) = oxide_ui::kit::widgets::Dialog::show(
+                tree,
+                &format!("Download {}?", d.what),
+                &refs,
+                &["Not Now", "Download"],
+                1,
+                0,
+            );
+            self.consent_dialog = Some((spec, overlay, choice));
+        }
         if self.consent_dialog.is_none()
             && let Some((spec, ask)) = self.analysis.consent_ask()
         {

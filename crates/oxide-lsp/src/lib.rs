@@ -623,6 +623,11 @@ struct Shared {
     full_sync: std::sync::atomic::AtomicBool,
     /// The server's `capabilities`, once it has answered `initialize`.
     capabilities: Mutex<Option<Value>>,
+    /// The server has answered `initialize` (or failed to): until then the
+    /// writer holds back our other requests and notifications, as LSP
+    /// says (D-463: a server that drops `initialized` sent early never
+    /// imports its project).
+    answered: std::sync::atomic::AtomicBool,
 }
 
 /// How to start a server: the program, its arguments, and environment
@@ -870,19 +875,56 @@ impl LspClient {
             will_rename: std::sync::atomic::AtomicBool::new(false),
             full_sync: std::sync::atomic::AtomicBool::new(false),
             capabilities: Mutex::new(None),
+            answered: std::sync::atomic::AtomicBool::new(false),
         });
 
-        // Writer: owns stdin, so callers never block on the pipe.
+        // Writer: owns stdin, so callers never block on the pipe. Until the
+        // server answers `initialize` (the first message), only replies to
+        // its requests go out; our other messages wait, in order (LSP).
+        let gate = shared.clone();
         std::thread::Builder::new()
             .name("lsp-writer".into())
             .spawn(move || {
-                for msg in out_rx {
+                let mut first = true;
+                let mut held: std::collections::VecDeque<Value> = Default::default();
+                let mut write = |msg: &Value| {
                     if trace() {
                         let m = msg.to_string();
                         eprintln!("lsp -> {}", &m[..m.len().min(300)]);
                     }
-                    if write_message(&mut stdin, &msg).is_err() {
-                        break;
+                    write_message(&mut stdin, msg).is_ok()
+                };
+                loop {
+                    // Polled only while holding messages for the answer;
+                    // otherwise it sleeps until there's something to send.
+                    let next = if held.is_empty() {
+                        out_rx
+                            .recv()
+                            .map_err(|_| std::sync::mpsc::RecvTimeoutError::Disconnected)
+                    } else {
+                        out_rx.recv_timeout(std::time::Duration::from_millis(20))
+                    };
+                    let open = gate.answered.load(std::sync::atomic::Ordering::Acquire);
+                    if open {
+                        while let Some(m) = held.pop_front() {
+                            if !write(&m) {
+                                return;
+                            }
+                        }
+                    }
+                    let msg = match next {
+                        Ok(m) => m,
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+                    };
+                    let reply = msg.get("method").is_none();
+                    if first || reply || (open && held.is_empty()) {
+                        first = false;
+                        if !write(&msg) {
+                            return;
+                        }
+                    } else {
+                        held.push_back(msg);
                     }
                 }
             })?;
@@ -1566,6 +1608,11 @@ fn handle(
         (None, Some(id)) => {
             let id = id.as_i64()?;
             let kind = shared.pending.lock().unwrap().remove(&id)?; // cancelled: drop
+            if matches!(kind, Pending::Initialize) {
+                shared
+                    .answered
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
             if let Some(e) = msg.get("error") {
                 if matches!(kind, Pending::Initialize) {
                     return Some(LspEvent::InitializeFailed {

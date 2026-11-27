@@ -9,16 +9,17 @@
 //!   (not locals), with IntelliJ's Kotlin icons; KDoc rendered in place.
 //! - **Runnables:** `main` and `@Test` functions (`runnables.rs`), run by
 //!   the build tools' run configurations.
-//! - Its language server (JetBrains' kotlin-lsp) comes in the next
-//!   milestone.
+//! - **Language server** (`server.rs`, D-463): JetBrains' kotlin-lsp,
+//!   downloaded on first use with the user's consent; rooted as Java's.
 
 mod runnables;
+pub mod server;
 
 use std::sync::Arc;
 
 use oxide_workbench::language::{
     CommentContribution, FileIcon, GrammarContribution, Language, LanguageContributions,
-    NewFileType, RunnablesContribution, SymbolIcons,
+    LanguageServer, NewFileType, RunnablesContribution, SymbolIcons, standard_semantic_capture,
 };
 
 const HIGHLIGHTS: &str = include_str!("../queries/highlights.scm");
@@ -75,6 +76,29 @@ impl Language for Kotlin {
             new_files: vec![NewFileType {
                 title: "Kotlin File",
                 extension: "kt",
+            }],
+            language_servers: vec![LanguageServer {
+                language_id: "kotlin",
+                extensions: EXTENSIONS.to_vec(),
+                // Never found: `launch_for` starts it once downloaded.
+                command: "kotlin-lsp".into(),
+                args: Vec::new(),
+                npx_package: None,
+                document_languages: Vec::new(),
+                home_dirs: Vec::new(),
+                program_for: None,
+                launch_for: Some(server::launch),
+                init_for: None,
+                install_hint: None,
+                on_start: None,
+                download: Some(server::download()),
+                env: vec![("IJ_JAVA_OPTIONS", server::JAVA_OPTIONS)],
+                init_options: None,
+                settings: serde_json::Value::Null,
+                reports_status: false,
+                root_for: oxide_lang_java::java_root,
+                semantic_capture: standard_semantic_capture,
+                consent: None,
             }],
             runnables: vec![RunnablesContribution {
                 language: "kotlin",

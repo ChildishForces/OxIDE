@@ -15,18 +15,22 @@
 //! - **JDKs** (`jdks.rs`): the JDKs on this machine, and Settings ▸
 //!   Languages & Frameworks ▸ Java ▸ JDK, per project: Automatic (the
 //!   version the project asks for, else the newest) or one found.
-//! - Its language server (IntelliJ's own analysis, headless; ADR 0019)
-//!   comes in the next milestone.
+//! - **Language server** (`server.rs`, D-463): IntelliJ Community's own
+//!   analysis, headless, behind OxIDE's plugin; its platform downloaded on
+//!   first use with the user's consent. Rooted at the nearest Gradle
+//!   settings, else the outermost `pom.xml`, else the repository.
 
 pub mod jdks;
 mod runnables;
+pub mod server;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use oxide_workbench::language::{
     CommentContribution, FileIcon, GrammarContribution, Language, LanguageContributions,
-    NewFileType, RunnablesContribution, SymbolIcons,
+    LanguageServer, NewFileType, RunnablesContribution, ServerConfig, SymbolIcons, repository_root,
+    standard_semantic_capture,
 };
 use oxide_workbench::settings::{SettingDef, Settings};
 
@@ -41,6 +45,31 @@ const PAGE: &str = "Languages & Frameworks/Java";
 pub fn jdk(settings: &Settings, root: Option<&Path>) -> Option<PathBuf> {
     let all = jdks::scan(&jdks::Places::system());
     jdks::resolve(&all, &settings.text(JDK), root).map(|j| j.home.clone())
+}
+
+/// A Java file's project: the nearest Gradle settings' folder, else the
+/// outermost of the folders above it with a `pom.xml` (a Maven
+/// aggregator's), else the nearest Gradle build's, else the repository's.
+pub fn java_root(file: &Path) -> Option<PathBuf> {
+    let ancestors = || file.ancestors().skip(1);
+    let has = |d: &Path, names: &[&str]| names.iter().any(|n| d.join(n).is_file());
+    if let Some(d) = ancestors().find(|d| has(d, &["settings.gradle.kts", "settings.gradle"])) {
+        return Some(d.to_path_buf());
+    }
+    let mut pom = None;
+    for d in ancestors() {
+        if has(d, &["pom.xml"]) {
+            pom = Some(d.to_path_buf());
+        } else if pom.is_some() {
+            break;
+        }
+    }
+    pom.or_else(|| {
+        ancestors()
+            .find(|d| has(d, &["build.gradle.kts", "build.gradle"]))
+            .map(Path::to_path_buf)
+    })
+    .or_else(|| repository_root(file))
 }
 
 fn jdk_choices(_: Option<&Path>) -> Vec<(String, String)> {
@@ -91,6 +120,36 @@ impl Language for Java {
                 language: "java",
                 extensions: EXTENSIONS.to_vec(),
                 find: Arc::new(runnables::find),
+            }],
+            language_servers: vec![LanguageServer {
+                language_id: "java",
+                extensions: EXTENSIONS.to_vec(),
+                // Never found: `launch_for` starts it, once the platform's
+                // downloaded and a JDK 25+ is there.
+                command: "oxide-intellij-lsp".into(),
+                args: Vec::new(),
+                npx_package: None,
+                document_languages: Vec::new(),
+                home_dirs: Vec::new(),
+                program_for: None,
+                launch_for: Some(server::launch),
+                init_for: None,
+                install_hint: Some(
+                    "it runs on a JDK 25 or newer: install one (with Homebrew: brew install openjdk), then reopen the file",
+                ),
+                on_start: None,
+                download: Some(server::platform()),
+                env: Vec::new(),
+                init_options: None,
+                settings: serde_json::Value::Null,
+                reports_status: false,
+                root_for: java_root,
+                semantic_capture: standard_semantic_capture,
+                consent: None,
+            }],
+            server_config: vec![ServerConfig {
+                language: "java",
+                apply: server::configure,
             }],
             settings: vec![
                 SettingDef::choice_with(JDK, "JDK", PAGE, jdk_choices, "auto")

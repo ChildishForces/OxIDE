@@ -155,3 +155,26 @@ fun main() { }
         ]
     );
 }
+
+/// kotlin-lsp runs over stdio with a system folder per project, no
+/// telemetry, and a download for this machine.
+#[test]
+fn server_command() {
+    let sys = server::system_path(Path::new("/data"), Path::new("/w/shop"));
+    assert!(sys.starts_with("/data/kotlin-lsp"));
+    assert!(
+        sys.file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("shop-")
+    );
+    let (exe, args) = server::command(Path::new("/dl/kotlin-lsp"), &sys);
+    assert!(exe.starts_with("/dl/kotlin-lsp/bin/intellij-server"));
+    assert_eq!(args[0], "--stdio");
+    assert!(args[1].starts_with("--system-path=/data/kotlin-lsp/shop-"));
+    assert_eq!(args[2], "--data-sharing=none");
+    assert!(
+        server::download().file().is_some(),
+        "a build for this machine"
+    );
+}

@@ -5990,6 +5990,61 @@ The second of ADR 0019's milestones (D-461 was the spike).
 
 **Not done:** servers (milestone 2), so no semantic colours yet; run configurations (milestones 3 to 5).
 
+### D-463 · JVM, milestone 2: Java's and Kotlin's servers; servers OxIDE downloads; LSP's `initialize` waited for (user)
+
+Chris's choices: the plugin ships as a **prebuilt jar in the repository** (over building it in OxIDE's build or on first use), and **install kotlin-lsp** to verify Kotlin.
+
+**Servers OxIDE downloads (platform; no language named)**
+- **`LanguageServer::download`:** what it is, a versioned cache folder, one archive per OS and architecture (URL, SHA-256, size), and parts to prune. Also `LanguageServer::env`, environment variables the server starts with.
+- **Consent:** the first time a file the server handles opens, the consent dialog asks "Download …?", with its size and host. The answer is remembered per version (`consent.json`, `download:<folder>`).
+- **The fetch** (`downloads.rs`, on a worker):
+  - **Download:** `curl`, which macOS, Linux and Windows 10+ ship. Rust's HTTP clients would need a C TLS library (`ring` or `aws-lc-rs`), which CLAUDE.md asks a decision for.
+  - **Check:** SHA-256 (`sha2`).
+  - **Unpack:** `zip`, or `flate2` with `tar`; Unix permissions are kept, a lone top folder is flattened, and the listed parts are pruned.
+  - **Finish:** moved into the data folder's `downloads/` and marked `.complete`.
+
+  Notifications say when it starts and if it fails. Analysis starts the server on the wake after it's ready.
+- **Tested:** the whole path through `curl` with a `file://` archive (placed, pruned, marked; a wrong checksum leaves nothing behind); the dialog in a snapshot with a fresh state folder.
+
+**LSP's `initialize` is now waited for (platform bug, found by kotlin-lsp)**
+- **The bug:** `LspClient` sent `initialized`, `workspace/didChangeConfiguration` and the first `didOpen` straight after the `initialize` request, without waiting for its answer, which LSP forbids. kotlin-lsp drops notifications that come early ("Notification handler for initialized is not found"), so it never imported the project and answered nothing in OxIDE, though it worked from a driver that waits.
+- **The fix:** the writer sends `initialize` and any replies to the server's requests at once (so a `window/showMessageRequest` during initialization can't deadlock). It holds every other message until the answer arrives, then sends them in order. It only polls while holding messages, and blocks otherwise, so idle stays idle.
+- **Checked:** gopls on the Go sample was unchanged (its diagnostic and inlay hints).
+
+**Java's server** (`oxide-lang-java/src/server.rs`; `servers/intellij-lsp`)
+- **The plugin** moved from the spike to `servers/intellij-lsp/` (Kotlin; `build.sh` pins the platform, IC-263.7307.353, and checks it). Its 36 KB jar is committed in `dist/`, with `SOURCES.sha256`; a test fails if the sources changed since the jar was built.
+- **Since the spike:**
+  - every JDK OxIDE found is registered (`oxide.jdks`), and the project's set (`oxide.jdk`). Without that, a fresh state's Gradle import found no JDK 17 for its toolchain and nothing resolved;
+  - hover is Markdown (the declaration as a Java code block, then the Javadoc);
+  - completion waits for indexing to settle.
+- **The platform:** IntelliJ Community 2026.3.0.1's published build (`ideaIC`, one 662 MB archive for every OS, SHA-256 from our own download, since the repository publishes none), downloaded with consent. 31 plugins a headless Java server never loads are pruned: the IDE goes from 2.2 GB to 1.6 GB. That was checked on the plain, Gradle and Maven samples; the Kotlin plugin stays, as Gradle's support may need it.
+- **Started from Rust** (no Python): this OS's launch entry in `product-info.json` (class path, VM options, its JVM arguments with `$APP_PACKAGE` filled in), then ours (later wins):
+  - a 1 GB heap, a 240 MB code cache and the serial collector;
+  - headless, projects trusted;
+  - Gradle's daily compatibility fetch pointed at nothing (`gradle.compatibility.config.url`, a registry key, found in the Gradle plugin);
+  - the JDKs.
+
+  It runs on a JDK 25+ OxIDE found: the project's if it is one, else the newest. Each project gets its own config and system folders (the platform allows one process per folder) and `idea.properties` with statistics and update checks off. The plugin is written to a shared plugins folder when it differs.
+- **Its root:** the nearest Gradle settings' folder, else the outermost of a run of `pom.xml` folders, else the nearest Gradle build, else the repository.
+- **Settings:** the JDK setting reaches the launcher through `ServerConfig`.
+- **Verified from OxIDE**, on a temp copy of the Gradle sample with the cache linked to the pruned platform:
+  - JDK 27 and Zulu 17 registered; Gradle imported on Zulu 17;
+  - "2 problems" with the type error;
+  - completion after `names.` (`iterator`, `contains`… with their signatures);
+  - Quick Documentation for `ImmutableList`: its declaration coloured, and Guava's Javadoc.
+
+**Kotlin's server** (`oxide-lang-kotlin/src/server.rs`)
+- **What it is:** JetBrains' kotlin-lsp 271.2085.0 (now "IntelliJ Language Server by JetBrains"; IntelliJ's platform with its own runtime, 1.1 GB unpacked). Six archives (macOS, Linux and Windows on both architectures), with JetBrains' published SHA-256s, downloaded with consent.
+- **Started** with `--stdio`, a system folder per project, and `--data-sharing=none`, plus a 1 GB heap through `IJ_JAVA_OPTIONS` (without it, 4.1 GB resident). Rooted as Java's.
+- **Verified from OxIDE:** its Gradle import, "2 problems" (`Initializer type mismatch: expected 'Int', actual 'String'`), and completion with Kotlin's details. By driver: hover in Markdown, definition. With 1 GB: 930 MB resident, first diagnostics 1.6 s.
+- **For Chris:**
+  - this release isn't the plain Apache-2.0 alpha the plan assumed;
+  - its launcher has `--eula` (the hash of a bundled EULA, "required for bundled distributions"), but the macOS bundle has no `EULA.txt` (`--show-eula`: "Bundle is malformed"), and it ran without one;
+  - it has licence-key and licence-server options, and logged "License gate: Licensed";
+  - so its terms need reading before OxIDE distributes access to it. It's only downloaded with the user's consent from JetBrains' own URLs, as VS Code's extension does.
+
+**Not done:** semantic tokens from IntelliJ's highlighting, quick-fixes as code actions, formatting, rename and find usages (later); progress for a download beyond its start and failure notices; Windows' `intellij-server` launcher name is assumed (`.exe`), not checked.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

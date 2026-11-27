@@ -225,6 +225,16 @@ impl Doc {
 
 /// A server's name until it says its own: its program's file name, not
 /// a toolchain's full path (D-331).
+/// A size as the download question says it: `662 MB`, `1.2 GB`.
+pub fn size_text(bytes: u64) -> String {
+    let mb = bytes as f64 / 1_000_000.0;
+    if mb >= 1000.0 {
+        format!("{:.1} GB", mb / 1000.0)
+    } else {
+        format!("{} MB", mb.round() as u64)
+    }
+}
+
 fn program_name(command: &str) -> String {
     std::path::Path::new(command)
         .file_name()
@@ -426,6 +436,11 @@ pub struct Analysis {
     /// read each frame).
     consent_pending: Vec<(usize, crate::consent::Ask)>,
     consent_known: HashMap<usize, bool>,
+    /// Servers' downloads (D-463), and the answers about them.
+    downloads: crate::downloads::Downloads,
+    download_known: HashMap<usize, bool>,
+    /// Failed downloads already said (each once).
+    download_failed: std::collections::HashSet<usize>,
     /// Plugins' inspections' problems, by editor (D-380): shown with the
     /// server's, or alone for a file no server has.
     inspected: HashMap<WidgetId, Vec<oxide_lsp::Diagnostic>>,
@@ -504,6 +519,9 @@ impl Analysis {
             aliases: HashMap::new(),
             consent_pending: Vec::new(),
             consent_known: HashMap::new(),
+            downloads: Default::default(),
+            download_known: HashMap::new(),
+            download_failed: Default::default(),
             inspected: HashMap::new(),
         }
     }
@@ -519,6 +537,10 @@ impl Analysis {
         if let Some(i) = self.consent_pending.iter().position(|(p, _)| *p == spec) {
             let (_, ask) = self.consent_pending.remove(i);
             let _ = crate::consent::remember(&ask.consent, &ask.command, allowed);
+            if ask.download.is_some() {
+                self.download_known.insert(spec, allowed);
+                return;
+            }
         }
         self.consent_known.insert(spec, allowed);
     }
@@ -588,11 +610,92 @@ impl Analysis {
                                 consent: c.clone(),
                                 command: line,
                                 resolved,
+                                download: None,
                             },
                         ));
                         return None;
                     }
                 }
+            }
+        }
+        // A server that's a download (D-463): asked about, fetched once,
+        // then started on the wake after it's ready.
+        if let Some(d) = &s.download
+            && !d.ready()
+        {
+            use crate::consent::{self, Answer};
+            use crate::downloads::Status;
+            let language = {
+                let mut n = s.language_id.to_string();
+                if let Some(c) = n.get(..1) {
+                    let upper = c.to_uppercase();
+                    n.replace_range(..1, &upper);
+                }
+                n
+            };
+            let file = d.file();
+            let url = file.map_or("", |f| f.url).to_string();
+            let key = crate::language::Consent {
+                who: format!("{language}'s language server"),
+                key: format!("download:{}", d.folder),
+            };
+            let answer = match self.download_known.get(&spec) {
+                Some(true) => Answer::Allowed,
+                Some(false) => Answer::Denied,
+                None if self.consent_pending.iter().any(|(p, _)| *p == spec) => return None,
+                None => {
+                    let a = consent::answer(&key, &url);
+                    if a != Answer::Unknown {
+                        self.download_known.insert(spec, a == Answer::Allowed);
+                    }
+                    a
+                }
+            };
+            match answer {
+                Answer::Unknown => {
+                    let host = url
+                        .split("://")
+                        .nth(1)
+                        .and_then(|r| r.split('/').next())
+                        .unwrap_or("")
+                        .to_string();
+                    self.consent_pending.push((
+                        spec,
+                        consent::Ask {
+                            consent: key,
+                            command: url,
+                            resolved: None,
+                            download: Some(consent::DownloadAsk {
+                                what: d.what.to_string(),
+                                bytes: file.map_or(0, |f| f.bytes),
+                                language,
+                                host,
+                            }),
+                        },
+                    ));
+                    return None;
+                }
+                Answer::Denied => refused = true,
+                Answer::Allowed => match self.downloads.status(d) {
+                    None => {
+                        self.downloads.start(d, waker);
+                        self.notices.push(format!(
+                            "Downloading {} ({}) for {language}'s language server…",
+                            d.what,
+                            size_text(file.map_or(0, |f| f.bytes))
+                        ));
+                        return None;
+                    }
+                    Some(Status::Running(_)) => return None,
+                    Some(Status::Done) => {}
+                    Some(Status::Failed(e)) => {
+                        if self.download_failed.insert(spec) {
+                            self.notices
+                                .push(format!("{language}'s language server: {e}"));
+                        }
+                        missing = true;
+                    }
+                },
             }
         }
         let w = waker.clone();

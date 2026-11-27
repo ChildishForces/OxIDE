@@ -29,6 +29,11 @@ oxide-git.workspace = true
 oxide-acp.workspace = true
 oxide-dap.workspace = true
 toml = "1"
+# Servers' downloads (D-463): checked, then unpacked. Pure Rust.
+sha2 = "0.10"
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+flate2 = "1"
+tar = "0.4"
 
 [target.'cfg(unix)'.dependencies]
 # Signals to a run's process group (Stop, D-181).

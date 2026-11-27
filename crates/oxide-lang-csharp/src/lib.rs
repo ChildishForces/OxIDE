@@ -274,6 +274,8 @@ impl Language for CSharp {
                 init_for: None,
                 install_hint: Some(INSTALL),
                 on_start: Some(open_at),
+                download: None,
+                env: Vec::new(),
                 init_options: None,
                 settings: serde_json::Value::Null,
                 reports_status: false,

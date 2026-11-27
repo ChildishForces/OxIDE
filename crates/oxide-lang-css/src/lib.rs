@@ -133,6 +133,8 @@ impl Language for Css {
                 init_options: Some(json!({ "provideFormatter": true })),
                 settings: json!({ "css": dialect(true), "scss": dialect(true), "less": dialect(true) }),
                 on_start: None,
+                download: None,
+                env: Vec::new(),
                 reports_status: false,
                 root_for: repository_root,
                 semantic_capture: standard_semantic_capture,

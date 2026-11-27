@@ -1,0 +1,15 @@
+<!-- OxIDE's Java language server (ADR 0019, D-463): IntelliJ Community's
+     platform, headless, behind LSP. -->
+<idea-plugin>
+  <id>dev.oxide.lsp</id>
+  <name>OxIDE LSP</name>
+  <vendor>OxIDE</vendor>
+  <depends>com.intellij.modules.platform</depends>
+  <depends>com.intellij.modules.java</depends>
+  <depends>org.jetbrains.idea.maven</depends>
+  <depends>com.intellij.gradle</depends>
+  <depends>org.jetbrains.plugins.gradle</depends>
+  <extensions defaultExtensionNs="com.intellij">
+    <appStarter id="oxide-lsp" implementation="oxide.lsp.OxideLspStarter"/>
+  </extensions>
+</idea-plugin>

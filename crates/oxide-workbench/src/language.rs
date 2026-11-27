@@ -574,6 +574,14 @@ pub struct LanguageServer {
     /// that loads nothing until it's told what to (D-456: Roslyn's, which
     /// is sent the solution or projects to open).
     pub on_start: Option<OnStart>,
+    /// Downloaded on first use, with the user's consent (D-463): a server
+    /// that's no program on the machine but an archive OxIDE fetches into
+    /// its cache (IntelliJ's platform for Java, kotlin-lsp). `launch_for`
+    /// starts it from [`ServerDownload::dir`] once [`ServerDownload::ready`].
+    pub download: Option<ServerDownload>,
+    /// Environment variables it's started with (D-463: kotlin-lsp's JVM
+    /// options).
+    pub env: Vec<(&'static str, &'static str)>,
     /// It tells when it's done loading (rust-analyzer's `serverStatus`);
     /// else it's ready once initialized (D-329).
     pub reports_status: bool,
@@ -636,6 +644,55 @@ pub fn repository_root(file: &Path) -> Option<PathBuf> {
 /// How to start `s` (D-329): its command and arguments; a program with an
 /// npm package, from where it's installed, else fetched with the user's
 /// package manager (D-408; npx by default).
+/// A server's archive, downloaded into the cache (D-463).
+#[derive(Clone, Debug)]
+pub struct ServerDownload {
+    /// Shown in the question: "IntelliJ IDEA Community 2026.3.0.1".
+    pub what: &'static str,
+    /// Its folder in the cache, named for its version so a newer one is
+    /// fetched beside it: `ideaIC-2026.3.0.1`.
+    pub folder: &'static str,
+    /// The archive for each platform; the first for this machine is used.
+    pub files: Vec<DownloadFile>,
+    /// Paths in the unpacked folder to delete (parts the server never
+    /// uses).
+    pub prune: Vec<&'static str>,
+}
+
+/// One platform's archive: a `.zip` (or JetBrains' `.sit`, a zip) or a
+/// `.tar.gz`, checked against its SHA-256.
+#[derive(Clone, Debug)]
+pub struct DownloadFile {
+    /// `std::env::consts::OS` (`macos`, `linux`, `windows`) or `any`.
+    pub os: &'static str,
+    /// `std::env::consts::ARCH` (`aarch64`, `x86_64`) or `any`.
+    pub arch: &'static str,
+    pub url: &'static str,
+    pub sha256: &'static str,
+    /// Its size, said in the question.
+    pub bytes: u64,
+}
+
+impl ServerDownload {
+    /// The archive for this machine, if there's one.
+    pub fn file(&self) -> Option<&DownloadFile> {
+        let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
+        self.files
+            .iter()
+            .find(|f| (f.os == os || f.os == "any") && (f.arch == arch || f.arch == "any"))
+    }
+
+    /// Where it's unpacked (whether or not it's there yet).
+    pub fn dir(&self) -> Option<PathBuf> {
+        crate::state::data_dir().map(|d| d.join("downloads").join(self.folder))
+    }
+
+    /// Downloaded, checked and unpacked: ready to run.
+    pub fn ready(&self) -> bool {
+        self.dir().is_some_and(|d| d.join(".complete").is_file())
+    }
+}
+
 /// See [`LanguageServer::on_start`].
 pub type OnStart = fn(root: &Path) -> Vec<(&'static str, serde_json::Value)>;
 
@@ -669,6 +726,13 @@ pub fn init_options_at(
 }
 
 pub fn server_command(s: &LanguageServer, root: &Path) -> oxide_lsp::ServerCommand {
+    let mut cmd = server_command_bare(s, root);
+    cmd.env
+        .extend(s.env.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+    cmd
+}
+
+fn server_command_bare(s: &LanguageServer, root: &Path) -> oxide_lsp::ServerCommand {
     if let Some((program, args)) = s.launch_for.and_then(|f| f(root)) {
         return oxide_lsp::ServerCommand {
             program,
@@ -938,6 +1002,8 @@ mod tests {
             install_hint: None,
             init_options: None,
             on_start: None,
+            download: None,
+            env: Vec::new(),
             reports_status: false,
             settings: json!({ "a": 1, "check": { "on": false, "keep": true } }),
             root_for: |_| None,
