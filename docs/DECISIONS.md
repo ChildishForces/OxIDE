@@ -5733,6 +5733,12 @@ Three languages from PLAN.md §2.16 group 4 (Chris: "Let's do Lua, TF, Nix next"
 - **Verified:** tests (the list from no selection; ↑↓ stepping through a list and its footer and round, a list alone wrapping; the popup's field focused, ↑ and Enter choosing the footer, Escape closing, the focus back). Snapshots on this repository: opened (the bordered field focused, the current configuration last in view, the footer under its hairline); a trackpad's 37 px (rows cut part-way at both edges: by the pixel; the hairline under the field); "test" and ↓↓; "kit" and ↑ (the footer selected); a query matching nothing (the list down to "No matches", the footer selected) with `OXIDE_VERIFY_LAYOUT=1` (no mismatch as the scroll view's height changed). Clippy, the workspace's tests with `OXIDE_VERIFY_LAYOUT=panic`, kit-spike's and ui-spike's `--verify-partial`.
 - **Not verified:** live (snapshots don't show the overlay scrollbar, which shows while scrolling).
 
+### D-451 · Tool windows' selected tab blue while the window has the focus; the Terminal's grey (user)
+
+- **What (Chris):** after D-445 noted Problems' selected tab drawn grey where RustRover's is blue, Chris chose: blue while that tool window has the focus, grey otherwise; the Terminal's stays grey (D-146, RustRover's Terminal).
+- **Done:** the workbench records the tab bars in each tool window's header as it builds them (`tool_tab_bars`), and when the focus moves (only then, D-367) sets each one focused if the focus is in its window (`TabBar::set_focused`, as editor groups', D-131). `TabBar::stays_grey()` (new) ignores the focus; the Terminal's uses it. Problems, Git, Run, Build, Debug and Find's tabs turn blue.
+- **Verified:** a test (a grey bar ignores the focus). Snapshots on a copy of `axum-service`: Problems opened (File blue); the Project tree clicked (File grey); the Terminal with its session focused (Local grey). Clippy, the workspace's tests, kit-spike's and ui-spike's `--verify-partial`.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

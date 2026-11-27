@@ -153,6 +153,8 @@ impl Terminal {
                     TabBar::new()
                         .inline()
                         .small()
+                        // Grey with the focus in a session (D-146, D-451).
+                        .stays_grey()
                         .on_select(move |_, i| sel.borrow_mut().push(TabRequest::Select(i)))
                         .on_close(move |_, i| close.borrow_mut().push(TabRequest::Close(i)))
                         .on_reorder(move |_, a, b| {

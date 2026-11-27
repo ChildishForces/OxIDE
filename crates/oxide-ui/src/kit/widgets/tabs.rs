@@ -214,6 +214,8 @@ pub struct TabBar {
     inline: bool,
     /// The bar's group has the keyboard focus: the selected tab is blue.
     focused: bool,
+    /// Grey however the focus goes (RustRover's Terminal, D-146, D-451).
+    stays_grey: bool,
     /// Smaller pills (tool window titles), as IntelliJ's small tabs.
     small: bool,
     /// When spinners started (their phase).
@@ -265,6 +267,7 @@ impl TabBar {
             tick: None,
             inline: false,
             focused: false,
+            stays_grey: false,
             small: false,
             epoch: std::time::Instant::now(),
             always_close: false,
@@ -402,6 +405,7 @@ impl TabBar {
     /// Whether the bar's group (its editor, its terminal) has the keyboard
     /// focus; returns what to repaint (the selected tab).
     pub fn set_focused(&mut self, focused: bool) -> Vec<Rect> {
+        let focused = focused && !self.stays_grey;
         if focused == self.focused {
             return Vec::new();
         }
@@ -662,6 +666,13 @@ impl TabBar {
     fn in_close_all(&self, pos: (f32, f32)) -> bool {
         let r = self.close_all_rect();
         self.close_all && pos.0 >= r.x && pos.0 < r.x + r.w && pos.1 >= r.y && pos.1 < r.y + r.h
+    }
+
+    /// The selected tab stays grey with the focus in its group (D-451):
+    /// RustRover's Terminal's, where other tool windows' turn blue.
+    pub fn stays_grey(mut self) -> Self {
+        self.stays_grey = true;
+        self
     }
 
     /// For a row shared with other things, e.g. a tool window's title
@@ -1854,6 +1865,21 @@ mod tests {
         let sel = b.tab_rect(0);
         assert_eq!(b.set_focused(true), vec![sel]);
         assert!(b.set_focused(true).is_empty());
+    }
+
+    /// A bar that stays grey (the Terminal's, D-451) ignores the focus.
+    #[test]
+    fn a_grey_bar_ignores_the_focus() {
+        let mut b = TabBar::new().inline().small().stays_grey();
+        b.set_tabs(
+            vec![TabItem {
+                title: "Local".into(),
+                ..Default::default()
+            }],
+            Some(0),
+        );
+        assert!(b.set_focused(true).is_empty(), "nothing to repaint");
+        assert!(!b.focused);
     }
 
     /// A tab's tooltip is its file's path; a right-click asks for its

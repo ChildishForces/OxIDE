@@ -990,6 +990,11 @@ pub struct Workbench {
     /// Each window's controls: its action, their group, what each does
     /// and each one's button (D-423).
     tool_controls: Vec<(Action, WidgetId, Vec<ControlKind>, Vec<WidgetId>)>,
+    /// Tool windows' header tabs (D-451): the window and the bar; the
+    /// selected tab is blue while the window has the focus.
+    tool_tab_bars: Vec<(WidgetId, WidgetId)>,
+    /// The focus they were last set for.
+    tool_tabs_focus: Option<Option<WidgetId>>,
     control_clicks: Rc<RefCell<Vec<(usize, usize)>>>,
     /// A tool window's Options menu open: its overlay, the row chosen, the
     /// window, and what each row does.
@@ -1722,6 +1727,7 @@ impl Workbench {
         let mut groups: [[Vec<WidgetId>; 3]; 2] = Default::default();
         let mut panel_edges = Vec::new();
         let mut tool_controls = Vec::new();
+        let mut tool_tab_bars: Vec<(WidgetId, WidgetId)> = Vec::new();
         let control_clicks: Rc<RefCell<Vec<(usize, usize)>>> = Rc::default();
         let mut to_open = Vec::new();
         for tw in tool_windows {
@@ -1792,6 +1798,17 @@ impl Workbench {
             }
             if let Some(accessory) = tw.title_accessory {
                 let a = accessory(tree, &handle);
+                // Its tabs (D-451), blue while the window has the focus.
+                let mut stack = vec![a];
+                while let Some(id) = stack.pop() {
+                    if tree
+                        .get_mut_quiet::<oxide_ui::kit::widgets::TabBar>(id)
+                        .is_some()
+                    {
+                        tool_tab_bars.push((content, id));
+                    }
+                    stack.extend(tree.children(id).iter().copied());
+                }
                 let holder = tree.add_child(
                     header,
                     Panel::new(Style {
@@ -2089,6 +2106,8 @@ impl Workbench {
             panel_edges,
             panel_edges_blur: false,
             tool_controls,
+            tool_tab_bars,
+            tool_tabs_focus: None,
             control_clicks,
             tool_menu: None,
             stripe_marks,
@@ -12729,6 +12748,19 @@ impl WindowDelegate for Workbench {
             if let Some(b) = tree.get_mut_quiet::<oxide_ui::kit::widgets::TabBar>(bar) {
                 for r in b.set_focused(f) {
                     tree.invalidate(r);
+                }
+            }
+        }
+        // Tool windows' header tabs: blue while the window has the focus
+        // (D-451); only when the focus moves.
+        if self.tool_tabs_focus != Some(focus) {
+            self.tool_tabs_focus = Some(focus);
+            for &(window, bar) in &self.tool_tab_bars {
+                let f = focus.is_some_and(|f| tree.is_descendant_or_self(f, window));
+                if let Some(b) = tree.get_mut_quiet::<oxide_ui::kit::widgets::TabBar>(bar) {
+                    for r in b.set_focused(f) {
+                        tree.invalidate(r);
+                    }
                 }
             }
         }
