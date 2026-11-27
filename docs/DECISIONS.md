@@ -5637,6 +5637,13 @@ Three languages from PLAN.md §2.16 group 4 (Chris: "Let's do Lua, TF, Nix next"
 - **Verified:** a test (a 200 px bar scrolled to the end: the tabs' end at the bar's edge every frame of the last tab's reveal and its hiding; it fails with the anchoring turned off); kitchen sink snapshots of the Tabs playground scrolled to the end: at rest, the last tab hovered (the × at the edge), and after (no space); the workspace's tests with `OXIDE_VERIFY_LAYOUT=panic`, clippy, kit-spike's `--verify-partial`.
 - **Not verified:** live.
 
+### D-440 · A working tab reveals its close button too
+
+- **What (Chris):** "if a tab has the spinner it's not doing the resize effect."
+- **Why it didn't:** D-437 kept a working tab's close room open, because its spinner was placed from the close button (just before it); without that room the spinner would have run into the title.
+- **Done:** the spinner is placed from the end of the title (4 px after it, in the room the tab has had for it since D-404), so it stays still while the close room opens or closes after it. A working tab now keeps no close room unless selected, hovered or modified, and grows on hover as the others do. Revealed, the spinner sits 6 px before the ×.
+- **Verified:** a test (a working tab: no close room at rest, its spinner inside it; hovered, grown, the spinner where it was and clear of the ×); kitchen sink snapshots (config.yaml at rest, and hovered with its × after the spinner); the workspace's tests with `OXIDE_VERIFY_LAYOUT=panic`, clippy, kit-spike's `--verify-partial`.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

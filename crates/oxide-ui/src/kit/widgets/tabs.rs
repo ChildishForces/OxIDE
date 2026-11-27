@@ -282,16 +282,15 @@ impl TabBar {
 
     /// How much of tab `i`'s close room should show: all while it shows
     /// the button (always, selected or hovered) or something in its place
-    /// (the modified dot, the spinner before it), else none (D-437).
+    /// (the modified dot), else none (D-437).
     fn reveal_target(&self, i: usize) -> f32 {
         let Some(t) = self.tabs.get(i) else {
             return 0.0;
         };
-        let shown = self.always_close
-            || self.selected == Some(i)
-            || self.hover == Some(i)
-            || t.modified
-            || t.working;
+        // A working tab's spinner has room of its own, after the title
+        // (D-440): it reveals on hover as any other.
+        let shown =
+            self.always_close || self.selected == Some(i) || self.hover == Some(i) || t.modified;
         if self.closes(i) && shown { 1.0 } else { 0.0 }
     }
 
@@ -778,12 +777,24 @@ impl TabBar {
         Rect::new(r.x, r.y + ((room - h) / 2.0).round(), r.w, h)
     }
 
-    /// Where a working tab's spinner goes: before the close button.
+    /// Where a working tab's spinner goes: right after the title, in the
+    /// room the tab has for it, still while the close button's room opens
+    /// or closes after it (D-440).
     fn spinner_rect(&self, i: usize) -> Rect {
-        let c = self.close_rect(i);
+        let p = self.pill_rect(i);
+        let icon = if self.tabs.get(i).is_some_and(|t| t.icon.is_some()) {
+            ICON + GAP
+        } else {
+            0.0
+        };
+        let title = self
+            .shaped
+            .get(i)
+            .and_then(|s| s.as_ref())
+            .map_or(0.0, |(scale, l)| l.width / scale);
         Rect::new(
-            c.x - 4.0 - SPINNER,
-            c.y + (c.h - SPINNER) / 2.0,
+            p.x + self.pad() + icon + title + 4.0,
+            p.y + (p.h - SPINNER) / 2.0,
             SPINNER,
             SPINNER,
         )
@@ -1551,6 +1562,65 @@ mod tests {
             let (e, edge) = end(&mut tree);
             assert_eq!(e, edge, "hiding");
         }
+    }
+
+    /// A working tab reveals its close button on hover too (D-440): at
+    /// rest it has room for its spinner only, the spinner inside it after
+    /// the title; hovered it grows, the spinner staying where it is,
+    /// clear of the close button.
+    #[test]
+    fn a_working_tab_reveals_its_close_button_too() {
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Panel::new(Style {
+            flex_direction: taffy::FlexDirection::Column,
+            ..Default::default()
+        }));
+        tree.set_root(root);
+        let id = tree.add_child(root, TabBar::new().on_close(|_, _| {}));
+        let tabs = vec![
+            TabItem {
+                title: "main.rs".into(),
+                ..Default::default()
+            },
+            TabItem {
+                title: "build.log".into(),
+                working: true,
+                ..Default::default()
+            },
+        ];
+        tree.get_mut::<TabBar>(id).unwrap().set_tabs(tabs, Some(0));
+        let mut text = oxide_render::TextSystem::new();
+        let mut paint = |tree: &mut WidgetTree| {
+            let mut scene = oxide_render::Scene::new(1.0);
+            tree.layout((600.0, 400.0), 1.0, &mut text);
+            let f = tree.frame(id);
+            tree.invalidate(f);
+            tree.paint(&mut scene, &mut text);
+        };
+        paint(&mut tree);
+        let (rest, spinner, pill) = {
+            let b = tree.get_mut_quiet::<TabBar>(id).unwrap();
+            (b.tab_rect(1).w, b.spinner_rect(1), b.pill_rect(1))
+        };
+        let natural = tree.get_mut_quiet::<TabBar>(id).unwrap().natural[1]
+            .0
+            .round();
+        assert_eq!(rest, natural, "no close room at rest");
+        assert!(
+            spinner.x + spinner.w <= pill.x + pill.w - PAD,
+            "the spinner inside it"
+        );
+        let r = tree.get_mut_quiet::<TabBar>(id).unwrap().tab_rect(1);
+        tree.mouse_moved((r.x + 10.0, r.y + r.h / 2.0));
+        for _ in 0..30 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            paint(&mut tree);
+        }
+        let b = tree.get_mut_quiet::<TabBar>(id).unwrap();
+        assert!(b.tab_rect(1).w > rest, "it grew");
+        assert_eq!(b.spinner_rect(1), spinner, "the spinner stays put");
+        let c = b.close_rect(1);
+        assert!(spinner.x + spinner.w <= c.x, "clear of the close button");
     }
 
     #[test]
