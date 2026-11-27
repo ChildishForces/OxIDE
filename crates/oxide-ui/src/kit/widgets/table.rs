@@ -104,6 +104,8 @@ enum Drag {
     /// Resizing a column: which, its width and the mouse's x at the start.
     Resize(usize, f32, f32),
     Bars,
+    /// Selecting text in the cell being edited (D-413).
+    Text,
 }
 
 pub struct TableView {
@@ -121,6 +123,10 @@ pub struct TableView {
     scroll: (f32, f32),
     bars: Scrollbars,
     drag: Option<Drag>,
+    /// The cell editor's text as last drawn (its x and the shaped line),
+    /// for placing the caret under a click, and a press's selecting.
+    edit_line: Option<(f32, f32, ShapedLine)>,
+    text_mouse: Option<crate::text_input::MouseSelect>,
     /// Shaped cells by (model row, column), and headers; dropped when the
     /// contents, scale or theme change.
     shaped: HashMap<(usize, usize), ShapedLine>,
@@ -153,6 +159,8 @@ impl TableView {
             scroll: (0.0, 0.0),
             bars: Scrollbars::new(true, true),
             drag: None,
+            edit_line: None,
+            text_mouse: None,
             shaped: HashMap::new(),
             shaped_headers: HashMap::new(),
             shaped_scale: 0.0,
@@ -601,6 +609,14 @@ impl TableView {
         cx.accessibility_changed();
     }
 
+    /// The byte of the cell editor's text under `x` (window px), from the
+    /// line it last drew.
+    fn edit_byte_at(&self, x: f32) -> Option<usize> {
+        let (ox, scale, line) = self.edit_line.as_ref()?;
+        let len = self.editing.as_ref()?.1.text.len();
+        Some(line.byte_for_x((x - ox) * scale).min(len))
+    }
+
     /// Start editing the active cell, with `text` (none: its own text,
     /// all selected).
     fn begin_edit(&mut self, cx: &mut EventCx, text: Option<&str>) -> bool {
@@ -889,8 +905,9 @@ impl Widget for TableView {
                 let h = st.size * st.line_height;
                 let origin = (r.x + PAD_X, ((r.y + (ROW_H - h) / 2.0) * s).round() / s);
                 cx.scene.push_clip(r);
-                input.paint(cx.scene, cx.text, s, origin, &st, theme::TEXT.get());
+                let line = input.paint(cx.scene, cx.text, s, origin, &st, theme::TEXT.get());
                 cx.scene.pop_clip();
+                self.edit_line = Some((origin.0, s, line));
             }
             let accent = if focused {
                 theme::ACCENT.get()
@@ -1104,7 +1121,20 @@ impl Widget for TableView {
                 }
                 if let Some(col) = self.col_at(body, pos.0) {
                     let at = At { row, col };
+                    // In the cell being edited: the caret, a word or all
+                    // of it, as a text field's (D-413).
                     if self.editing.as_ref().is_some_and(|(e, _)| *e == at) {
+                        let shift = cx.modifiers().shift_key();
+                        let byte = self.edit_byte_at(pos.0);
+                        if let (Some(byte), Some((_, input))) = (byte, self.editing.as_mut())
+                            && input.preedit.is_none()
+                        {
+                            self.text_mouse =
+                                Some(input.mouse_down(byte, *pos, *click_count, shift));
+                            self.drag = Some(Drag::Text);
+                            let r = self.cell_rect(b, at);
+                            cx.set_needs_display_in(r);
+                        }
                         return true;
                     }
                     self.select_in(cx, at, shift);
@@ -1117,6 +1147,20 @@ impl Widget for TableView {
             }
             Event::MouseDragged { pos } => {
                 match self.drag {
+                    Some(Drag::Text) => {
+                        let byte = self.edit_byte_at(pos.0);
+                        let changed = match (byte, self.text_mouse.as_mut(), self.editing.as_mut())
+                        {
+                            (Some(byte), Some(m), Some((at, input))) => {
+                                input.mouse_drag(m, byte, *pos).then_some(*at)
+                            }
+                            _ => None,
+                        };
+                        if let Some(at) = changed {
+                            let r = self.cell_rect(b, at);
+                            cx.set_needs_display_in(r);
+                        }
+                    }
                     Some(Drag::Bars) => {
                         let geo = self.geometry(b);
                         if let Some(to) = self.bars.drag(&geo, *pos) {
@@ -1162,6 +1206,7 @@ impl Widget for TableView {
                     }
                 }
                 self.drag = None;
+                self.text_mouse = None;
                 true
             }
             Event::Scroll { dx, dy, .. } => {
@@ -1568,6 +1613,64 @@ mod tests {
 
     fn view(tree: &mut WidgetTree, id: crate::kit::WidgetId) -> &mut TableView {
         tree.get_mut_quiet::<TableView>(id).unwrap()
+    }
+
+    /// In the cell being edited, clicks work as in a text field: one
+    /// places the caret, two select a word, three everything, each kept
+    /// through the pointer's twitch; ⌘Z undoes the typing.
+    #[test]
+    fn the_cell_editor_takes_clicks_and_undo() {
+        use winit::event::MouseButton::Left;
+        let model = MemoryTable::new(
+            vec!["name".into(), "note".into()],
+            vec![vec!["Ada".into(), "first of many".into()]],
+        )
+        .shared();
+        let (mut tree, id) = table(model);
+        let mut text = oxide_render::TextSystem::new();
+        let mut paint = |tree: &mut WidgetTree| {
+            tree.layout((600.0, 300.0), 1.0, &mut text);
+            let mut scene = oxide_render::Scene::new(1.0);
+            tree.invalidate_all();
+            tree.paint(&mut scene, &mut text);
+        };
+        paint(&mut tree);
+        let frame = tree.frame(id);
+        let cell = view(&mut tree, id).cell_rect(frame, At { row: 0, col: 1 });
+        let start = (cell.x + 10.0, cell.y + cell.h / 2.0);
+        // Select the cell and start editing it (a double-click).
+        tree.mouse_down(start, Left, 1);
+        tree.mouse_up(start, Left);
+        tree.mouse_down(start, Left, 2);
+        tree.mouse_up(start, Left);
+        assert!(view(&mut tree, id).is_editing());
+        paint(&mut tree);
+        // The x of byte 10 ("many") in the editor's line.
+        let x = {
+            let t = view(&mut tree, id);
+            let (ox, s, line) = t.edit_line.as_ref().unwrap();
+            ox + line.x_for_byte(10) / s + 2.0
+        };
+        let at = (x, start.1);
+        let sel = |tree: &mut WidgetTree| view(tree, id).editing.as_ref().unwrap().1.selection();
+        tree.mouse_down(at, Left, 1);
+        tree.mouse_up(at, Left);
+        assert_eq!(sel(&mut tree), None, "a click places the caret");
+        assert_eq!(view(&mut tree, id).editing.as_ref().unwrap().1.caret, 10);
+        tree.mouse_down(at, Left, 2);
+        tree.mouse_moved((at.0 + 1.0, at.1));
+        tree.mouse_up((at.0 + 1.0, at.1), Left);
+        assert_eq!(sel(&mut tree), Some(9..13), "a double-click: the word");
+        tree.mouse_down(at, Left, 3);
+        tree.mouse_up(at, Left);
+        assert_eq!(sel(&mut tree), Some(0..13), "a triple-click: all of it");
+        tree.key_event(&Event::Ime(winit::event::Ime::Commit("x".into())));
+        tree.perform_action(&actions::UNDO);
+        assert_eq!(
+            view(&mut tree, id).editing.as_ref().unwrap().1.text,
+            "first of many",
+            "⌘Z"
+        );
     }
 
     /// A long table's vertical bar shows when the mouse nears the right

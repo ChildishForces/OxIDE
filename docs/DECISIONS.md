@@ -5305,6 +5305,19 @@ The second of D-410's four milestones.
   - `cargo fmt`, clippy, the workspace tests.
 - **Next:** milestone 3, debugging with Delve.
 
+### D-413 · Undo in text inputs; multi-clicks that keep their selection
+
+- **What (Chris):** "Text fields do not allow cmd + z, double clicking and triple clicking select the correct thing, but then immediately reset selection to 0,0 at click index. The same is true of table cell inputs."
+- **The reset, found:** the window sends a drag for any movement while a button is held, and a click on macOS usually brings one at (nearly) the same spot. Every field's drag handler extended the selection from its anchor to the pointer by characters. After a double-click, the word shrank to the part before the pointer; after a triple-click, everything became 0 to the click point. The table's cell editor ignored presses in the cell being edited altogether: no caret placement, word or all.
+- **Decided: one place for it.** `TextInput::mouse_down(at, pos, clicks, shift)` places the caret (⇧ extends), selects the word or everything, and returns a `MouseSelect`. `TextInput::mouse_drag` extends by the press's unit, as macOS fields do: characters after one click, whole words after two (either way from the word first chosen), everything after three. It ignores movement under 3 px from the press. `TextField`, `SearchField`, `InlineEdit` and the table's cell editor use it; the table keeps its editor's shaped line from drawing to find the byte under a click.
+- **Undo:** `TextInput` keeps a history (`TextInput::history`, at most 200 steps): the state before each edit. A run of typing (one character over no selection) or of deleting joins one step, as macOS groups them. Moving the caret or selecting starts a new step. A paste, a cut, a deleted selection, a replaced selection and an IME commit are steps of their own. ⇧⌘Z redoes; a new edit clears what could be redone. `set_text` (the owner's text, not an edit) clears the history, so a field can't be undone into a value its owner replaced. `UNDO` and `REDO` join `TextInput::validates`, and `perform` takes them even with nothing to undo, as it does copying with nothing selected, so ⌘Z in a field never reaches the editor behind it. Every `TextInput` gets this: fields, the search popups, Find Action, inline renames, the table's editor, the tree's speed search. The menu's Undo shows enabled in a field even when there's nothing to undo (`validates` has no state); `History::can_undo` is there if that should change.
+- **Verified:** tests:
+  - `TextInput`: typing runs, caret moves breaking them, redo, a new edit dropping redo; deletion runs, a replaced selection coming back with its selection; a double-click's word kept through jitter, then dragged by words both ways; a triple-click's drag; a one-click drag by characters;
+  - through the tree, as a user does it: a text field's double- and triple-click with a 1 px twitch and the release (the old code shrank the word), then typing and ⌘Z;
+  - the table's cell editor: one click places the caret, two select the word (with a twitch), three all, ⌘Z undoes the typing;
+  - clippy and the workspace's tests; kit-spike's and ui-spike's `--verify-partial`, 0 differing pixels.
+- **Not verified:** a live window with a real trackpad's clicks.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

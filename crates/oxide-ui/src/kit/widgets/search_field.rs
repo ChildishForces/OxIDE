@@ -63,8 +63,8 @@ pub struct SearchField {
     on_toggle: Option<ToggleCallback>,
     on_leading: Option<LeadingCallback>,
     hover: Option<Part>,
-    /// A press on the text: dragging selects.
-    selecting: bool,
+    /// A press on the text: dragging selects (D-413).
+    mouse: Option<crate::text_input::MouseSelect>,
     shaped: Option<(f32, ShapedLine)>,
     blink_epoch: Instant,
     caret_rect: Option<Rect>,
@@ -87,7 +87,7 @@ impl SearchField {
             on_toggle: None,
             on_leading: None,
             hover: None,
-            selecting: false,
+            mouse: None,
             shaped: None,
             blink_epoch: Instant::now(),
             caret_rect: None,
@@ -146,10 +146,7 @@ impl SearchField {
     pub fn set_text(&mut self, text: impl Into<String>) {
         let text = text.into();
         if text != self.input.text {
-            self.input.text = text;
-            self.input.caret = self.input.text.len();
-            self.input.anchor = None;
-            self.input.preedit = None;
+            self.input.set_text(text);
             self.shaped = None;
         }
     }
@@ -404,12 +401,8 @@ impl Widget for SearchField {
                     // double-click selects a word, a triple-click all.
                     None if self.input.preedit.is_none() => {
                         let at = self.byte_at(pos.0);
-                        match click_count {
-                            2 => self.input.select_word_at(at),
-                            3.. => self.input.select_all(),
-                            _ => self.input.move_to(at, cx.modifiers().shift_key()),
-                        }
-                        self.selecting = true;
+                        let shift = cx.modifiers().shift_key();
+                        self.mouse = Some(self.input.mouse_down(at, *pos, *click_count, shift));
                     }
                     None => {}
                 }
@@ -417,14 +410,17 @@ impl Widget for SearchField {
                 cx.set_needs_display();
                 true
             }
-            Event::MouseDragged { pos } if self.selecting => {
+            Event::MouseDragged { pos } if self.mouse.is_some() => {
                 let at = self.byte_at(pos.0);
-                self.input.move_to(at, true);
-                cx.set_needs_display();
+                if let Some(m) = &mut self.mouse
+                    && self.input.mouse_drag(m, at, *pos)
+                {
+                    cx.set_needs_display();
+                }
                 true
             }
             Event::MouseUp { .. } => {
-                self.selecting = false;
+                self.mouse = None;
                 true
             }
             Event::KeyDown(_) | Event::Ime(_) => {

@@ -32,6 +32,8 @@ pub struct InlineEdit {
     shaped: Option<(f32, ShapedLine)>,
     blink_epoch: Instant,
     caret_rect: Option<Rect>,
+    /// A press's selecting, for the drag after it (D-413).
+    mouse: Option<crate::text_input::MouseSelect>,
 }
 
 impl InlineEdit {
@@ -57,6 +59,7 @@ impl InlineEdit {
             shaped: None,
             blink_epoch: Instant::now(),
             caret_rect: None,
+            mouse: None,
         }
     }
 
@@ -191,22 +194,25 @@ impl Widget for InlineEdit {
                 pos, click_count, ..
             } => {
                 let at = self.byte_at(cx.bounds(), pos.0);
-                match click_count {
-                    2 => self.input.select_word_at(at),
-                    3.. => self.input.select_all(),
-                    _ => self.input.move_to(at, cx.modifiers().shift_key()),
-                }
+                let shift = cx.modifiers().shift_key();
+                self.mouse = Some(self.input.mouse_down(at, *pos, *click_count, shift));
                 self.blink_epoch = Instant::now();
                 cx.set_needs_display();
                 true
             }
             Event::MouseDragged { pos } => {
                 let at = self.byte_at(cx.bounds(), pos.0);
-                self.input.move_to(at, true);
-                cx.set_needs_display();
+                if let Some(m) = &mut self.mouse
+                    && self.input.mouse_drag(m, at, *pos)
+                {
+                    cx.set_needs_display();
+                }
                 true
             }
-            Event::MouseUp { .. } => true,
+            Event::MouseUp { .. } => {
+                self.mouse = None;
+                true
+            }
             Event::FocusGained => {
                 self.blink_epoch = Instant::now();
                 cx.set_needs_display();

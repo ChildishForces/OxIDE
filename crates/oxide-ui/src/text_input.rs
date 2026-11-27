@@ -7,6 +7,15 @@
 //! A selection runs from `anchor` to `caret` (D-194): ⌘A, ⇧ with the caret
 //! moves, and the owner's mouse handling make one; typing, deleting and
 //! pasting replace it; ⌘C and ⌘X copy it.
+//!
+//! Undo and redo (⌘Z, ⇧⌘Z; D-413): each edit keeps the state before it. A
+//! run of typing, or of deleting, is one step, as macOS groups it; moving
+//! the caret or selecting starts a new one.
+//!
+//! The mouse (D-413): [`TextInput::mouse_down`] places the caret, or
+//! selects a word (double-click) or everything (triple-click), and
+//! [`TextInput::mouse_drag`] extends the selection by the same unit,
+//! ignoring the jitter of a click (a pointer that hasn't moved 3 px).
 
 use oxide_render::{Color, Quad, Rect, Scene, ShapedLine, TextStyle, TextSystem};
 use winit::event::{ElementState, Ime, WindowEvent};
@@ -31,6 +40,58 @@ pub enum InputResult {
     Edited,
 }
 
+/// The text, caret and selection at a moment: an undo step.
+#[derive(Clone, Debug, PartialEq)]
+struct Snapshot {
+    text: String,
+    caret: usize,
+    anchor: Option<usize>,
+}
+
+/// What an edit was, for grouping runs of them into one undo step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EditKind {
+    Typing,
+    Deleting,
+    Other,
+}
+
+/// Steps kept to undo.
+const HISTORY: usize = 200;
+
+/// A text input's undo and redo steps (D-413).
+#[derive(Clone, Debug, Default)]
+pub struct History {
+    undo: Vec<Snapshot>,
+    redo: Vec<Snapshot>,
+    /// The last edit, while the next of its kind joins its step.
+    last: Option<EditKind>,
+}
+
+impl History {
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+}
+
+/// A press's selecting, for the drag after it (D-413): by characters,
+/// words or everything (one, two or three clicks), from what the press
+/// selected, and whether the pointer has moved past a click's jitter.
+#[derive(Clone, Debug)]
+pub struct MouseSelect {
+    clicks: u8,
+    origin: std::ops::Range<usize>,
+    press: (f32, f32),
+    moved: bool,
+}
+
+/// How far the pointer moves before a press becomes a drag.
+const DRAG_SLOP: f32 = 3.0;
+
 #[derive(Default)]
 pub struct TextInput {
     pub text: String,
@@ -42,6 +103,8 @@ pub struct TextInput {
     /// Where the caret was last painted (logical px), for the IME candidate
     /// window position.
     pub caret_rect: Rect,
+    /// Undo and redo (D-413).
+    pub history: History,
 }
 
 impl TextInput {
@@ -52,11 +115,172 @@ impl TextInput {
         self.preedit = None;
     }
 
-    /// Insert `s` at the caret, replacing the selection.
+    /// Replace the text (its owner setting it, not an edit), the caret at
+    /// the end; what came before can't be undone into.
+    pub fn set_text(&mut self, text: impl Into<String>) {
+        self.text = text.into();
+        self.caret = self.text.len();
+        self.anchor = None;
+        self.preedit = None;
+        self.history = History::default();
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            text: self.text.clone(),
+            caret: self.caret,
+            anchor: self.anchor,
+        }
+    }
+
+    fn restore(&mut self, s: Snapshot) {
+        self.text = s.text;
+        self.caret = s.caret.min(self.text.len());
+        self.anchor = s.anchor.filter(|a| *a <= self.text.len());
+        self.preedit = None;
+    }
+
+    /// Keep the state before an edit of `kind` as an undo step, unless it
+    /// continues a run of the same kind (one step for a word typed).
+    fn checkpoint(&mut self, kind: EditKind) {
+        let h = &mut self.history;
+        let joins = kind != EditKind::Other && h.last == Some(kind);
+        if !joins {
+            let snap = self.snapshot();
+            let h = &mut self.history;
+            h.undo.push(snap);
+            if h.undo.len() > HISTORY {
+                h.undo.remove(0);
+            }
+        }
+        let h = &mut self.history;
+        h.redo.clear();
+        h.last = (kind != EditKind::Other).then_some(kind);
+    }
+
+    /// The next edit starts a step of its own (the caret moved).
+    fn break_run(&mut self) {
+        self.history.last = None;
+    }
+
+    /// Undo the last step. Whether there was one.
+    pub fn undo(&mut self) -> bool {
+        let Some(prev) = self.history.undo.pop() else {
+            return false;
+        };
+        let now = self.snapshot();
+        self.history.redo.push(now);
+        self.restore(prev);
+        self.history.last = None;
+        true
+    }
+
+    /// Redo the last step undone. Whether there was one.
+    pub fn redo(&mut self) -> bool {
+        let Some(next) = self.history.redo.pop() else {
+            return false;
+        };
+        let now = self.snapshot();
+        self.history.undo.push(now);
+        self.restore(next);
+        self.history.last = None;
+        true
+    }
+
+    /// Insert `s` at the caret, replacing the selection: typing (one
+    /// character over no selection joins the run being typed) or pasting.
     pub fn insert(&mut self, s: &str) {
+        let typing = s.chars().count() == 1 && self.selection().is_none();
+        self.checkpoint(if typing {
+            EditKind::Typing
+        } else {
+            EditKind::Other
+        });
         self.delete_selection();
         self.text.insert_str(self.caret, s);
         self.caret += s.len();
+    }
+
+    /// Delete `range` (the caret to its start), as one of a run of
+    /// deletions.
+    fn delete_range(&mut self, range: std::ops::Range<usize>) {
+        self.checkpoint(EditKind::Deleting);
+        self.anchor = None;
+        self.caret = range.start;
+        self.text.replace_range(range, "");
+    }
+
+    /// Delete the selection as an edit of its own. Whether there was one.
+    fn delete_selected(&mut self) -> bool {
+        if self.selection().is_none() {
+            return false;
+        }
+        self.checkpoint(EditKind::Other);
+        self.delete_selection()
+    }
+
+    /// A press at byte `at` (`pos` in window px): one click places the
+    /// caret (⇧ extends the selection), two select the word there, three
+    /// everything. The drag after it goes to [`mouse_drag`](Self::mouse_drag).
+    pub fn mouse_down(
+        &mut self,
+        at: usize,
+        pos: (f32, f32),
+        clicks: u8,
+        shift: bool,
+    ) -> MouseSelect {
+        let at = at.min(self.text.len());
+        match clicks {
+            2 => self.select_word_at(at),
+            3.. => self.select_all(),
+            _ => self.move_to(at, shift),
+        }
+        let origin = match self.selection() {
+            Some(r) if clicks >= 2 => r,
+            _ => self.anchor.unwrap_or(self.caret)..self.anchor.unwrap_or(self.caret),
+        };
+        MouseSelect {
+            clicks: clicks.clamp(1, 3),
+            origin,
+            press: pos,
+            moved: false,
+        }
+    }
+
+    /// The pointer dragged to byte `at` (`pos` in window px) after a
+    /// press: the selection runs from where the press began to it, by
+    /// characters, by whole words after a double-click, and stays
+    /// everything after a triple-click. Until it has moved 3 px it's a
+    /// click's jitter and changes nothing. Whether the selection changed.
+    pub fn mouse_drag(&mut self, m: &mut MouseSelect, at: usize, pos: (f32, f32)) -> bool {
+        if !m.moved {
+            let (dx, dy) = (pos.0 - m.press.0, pos.1 - m.press.1);
+            if dx * dx + dy * dy < DRAG_SLOP * DRAG_SLOP {
+                return false;
+            }
+            m.moved = true;
+        }
+        let at = at.min(self.text.len());
+        let before = (self.anchor, self.caret);
+        match m.clicks {
+            1 => {
+                self.anchor = Some(m.origin.start);
+                self.caret = at;
+            }
+            2 => {
+                let w = self.word_range(at);
+                if w.start < m.origin.start {
+                    self.anchor = Some(m.origin.end);
+                    self.caret = w.start;
+                } else {
+                    self.anchor = Some(m.origin.start);
+                    self.caret = w.end.max(m.origin.end);
+                }
+            }
+            _ => self.select_all(),
+        }
+        self.break_run();
+        (self.anchor, self.caret) != before
     }
 
     /// The selected bytes, if any (empty and stale ones aren't).
@@ -67,6 +291,7 @@ impl TextInput {
     }
 
     /// Remove the selection, the caret where it was. Whether there was one.
+    /// (Callers keep the undo step: an edit's own checkpoint.)
     fn delete_selection(&mut self) -> bool {
         let sel = self.selection();
         self.anchor = None;
@@ -84,10 +309,19 @@ impl TextInput {
     pub fn select_all(&mut self) {
         self.anchor = Some(0);
         self.caret = self.text.len();
+        self.break_run();
     }
 
     /// Select the word (or run of other characters) around byte `at`.
     pub fn select_word_at(&mut self, at: usize) {
+        let r = self.word_range(at);
+        self.anchor = Some(r.start);
+        self.caret = r.end;
+        self.break_run();
+    }
+
+    /// The word (or run of other characters) around byte `at`.
+    fn word_range(&self, at: usize) -> std::ops::Range<usize> {
         let at = at.min(self.text.len());
         let word = |c: char| c.is_alphanumeric() || c == '_';
         let kind = self.text[at..]
@@ -107,8 +341,7 @@ impl TextInput {
             .take_while(|(_, c)| same(*c))
             .last()
             .map_or(at, |(i, c)| at + i + c.len_utf8());
-        self.anchor = Some(start);
-        self.caret = end;
+        start..end
     }
 
     /// Move the caret to `to`, extending the selection or dropping it.
@@ -119,6 +352,7 @@ impl TextInput {
             self.anchor = None;
         }
         self.caret = to;
+        self.break_run();
     }
 
     fn prev_boundary(&self) -> usize {
@@ -215,8 +449,17 @@ impl TextInput {
         if *a == SELECT_ALL {
             self.select_all();
             InputResult::Changed
+        } else if *a == UNDO || *a == REDO {
+            // Handled even with nothing to undo: the editor behind the
+            // field mustn't undo its own edits instead.
+            let done = if *a == UNDO { self.undo() } else { self.redo() };
+            if done {
+                InputResult::Edited
+            } else {
+                InputResult::Changed
+            }
         } else if *a == DELETE_BACKWARD || *a == DELETE_FORWARD || *a == DELETE_WORD_BACKWARD {
-            if self.delete_selection() {
+            if self.delete_selected() {
                 return InputResult::Edited;
             }
             let range = if *a == DELETE_FORWARD {
@@ -231,8 +474,7 @@ impl TextInput {
                 // the keystroke travel on and delete something else).
                 return InputResult::Changed;
             }
-            self.caret = range.start;
-            self.text.replace_range(range, "");
+            self.delete_range(range);
             InputResult::Edited
         } else if *a == COPY || *a == CUT {
             // Handled even with nothing selected: the editor behind the
@@ -242,7 +484,7 @@ impl TextInput {
             };
             crate::clipboard::set(&self.text[r]);
             if *a == CUT {
-                self.delete_selection();
+                self.delete_selected();
                 return InputResult::Edited;
             }
             InputResult::Changed
@@ -255,7 +497,11 @@ impl TextInput {
                 .trim_end_matches(['\n', '\r'])
                 .replace("\r\n", " ")
                 .replace(['\n', '\r'], " ");
-            self.insert(&t);
+            // A paste is a step of its own, even of one character.
+            self.checkpoint(EditKind::Other);
+            self.delete_selection();
+            self.text.insert_str(self.caret, &t);
+            self.caret += t.len();
             InputResult::Edited
         } else {
             InputResult::Ignored
@@ -289,6 +535,10 @@ impl TextInput {
             COPY,
             CUT,
             PASTE,
+            // Claimed while a text input has the keys (as copying is), so
+            // ⌘Z never reaches the editor behind it (D-413).
+            UNDO,
+            REDO,
         ]
         .contains(action)
     }
@@ -299,7 +549,7 @@ impl TextInput {
                 Ime::Preedit(text, cursor) => {
                     // Composing over a selection replaces it.
                     if !text.is_empty() {
-                        self.delete_selection();
+                        self.delete_selected();
                     }
                     self.preedit = (!text.is_empty()).then(|| Preedit {
                         text: text.clone(),
@@ -326,7 +576,7 @@ impl TextInput {
                 if matches!(
                     event.logical_key,
                     Key::Named(NamedKey::Backspace | NamedKey::Delete)
-                ) && self.delete_selection()
+                ) && self.delete_selected()
                 {
                     return InputResult::Edited;
                 }
@@ -347,13 +597,12 @@ impl TextInput {
                 match &event.logical_key {
                     Key::Named(NamedKey::Backspace) if self.caret > 0 => {
                         let start = self.prev_boundary();
-                        self.text.replace_range(start..self.caret, "");
-                        self.caret = start;
+                        self.delete_range(start..self.caret);
                         InputResult::Edited
                     }
                     Key::Named(NamedKey::Delete) if self.caret < self.text.len() => {
                         let end = self.next_boundary();
-                        self.text.replace_range(self.caret..end, "");
+                        self.delete_range(self.caret..end);
                         InputResult::Edited
                     }
                     Key::Named(NamedKey::ArrowLeft) => {
@@ -468,6 +717,102 @@ fn shape(
 mod tests {
     use super::*;
     use winit::event::Ime;
+
+    fn typed(input: &mut TextInput, s: &str) {
+        for c in s.chars() {
+            input.insert(&c.to_string());
+        }
+    }
+
+    /// A run of typing undoes as one step; moving the caret starts a new
+    /// one; redo brings it back; a new edit clears what could be redone.
+    #[test]
+    fn undo_groups_runs_and_redo_restores() {
+        use crate::kit::actions::{REDO, UNDO};
+        let mut input = TextInput::default();
+        typed(&mut input, "hello");
+        input.move_to(0, false);
+        typed(&mut input, "oh ");
+        assert_eq!(input.text, "oh hello");
+        assert_eq!(input.perform(&UNDO), InputResult::Edited);
+        assert_eq!(input.text, "hello", "the second run, whole");
+        assert_eq!(input.caret, 0, "the caret where it was");
+        input.perform(&UNDO);
+        assert_eq!(input.text, "", "the first run");
+        assert_eq!(
+            input.perform(&UNDO),
+            InputResult::Changed,
+            "nothing more: still handled"
+        );
+        input.perform(&REDO);
+        input.perform(&REDO);
+        assert_eq!(input.text, "oh hello");
+        input.perform(&UNDO);
+        typed(&mut input, "x");
+        assert_eq!(
+            input.perform(&REDO),
+            InputResult::Changed,
+            "a new edit drops redo"
+        );
+        assert_eq!(input.text, "xhello");
+    }
+
+    /// Deleting is a run of its own; a paste and a cut are steps of their
+    /// own; a selection replaced by typing comes back whole.
+    #[test]
+    fn deletes_pastes_and_replacements_undo_as_steps() {
+        use crate::kit::actions::{DELETE_BACKWARD, SELECT_ALL, UNDO};
+        let mut input = TextInput::default();
+        typed(&mut input, "abcdef");
+        input.perform(&DELETE_BACKWARD);
+        input.perform(&DELETE_BACKWARD);
+        assert_eq!(input.text, "abcd");
+        input.perform(&UNDO);
+        assert_eq!(input.text, "abcdef", "both deletions, one step");
+        input.perform(&SELECT_ALL);
+        typed(&mut input, "z");
+        assert_eq!(input.text, "z");
+        input.perform(&UNDO);
+        assert_eq!(input.text, "abcdef");
+        assert_eq!(input.selection(), Some(0..6), "the selection back too");
+    }
+
+    /// A double-click's word, a triple-click's everything: kept through a
+    /// click's jitter, and a drag after a double-click extends by words.
+    #[test]
+    fn multi_clicks_select_and_drags_keep_their_unit() {
+        let mut input = TextInput::default();
+        input.set_text("alpha beta gamma");
+        // Double-click in "beta" (bytes 6..10), then the pointer twitches.
+        let mut m = input.mouse_down(8, (100.0, 10.0), 2, false);
+        assert_eq!(input.selection(), Some(6..10));
+        assert!(
+            !input.mouse_drag(&mut m, 7, (101.0, 10.5)),
+            "jitter: nothing"
+        );
+        assert_eq!(input.selection(), Some(6..10), "the word stays");
+        // Dragged on into "gamma": whole words.
+        input.mouse_drag(&mut m, 13, (140.0, 10.0));
+        assert_eq!(input.selection(), Some(6..16));
+        // Back into "alpha": from beta's end to alpha's start.
+        input.mouse_drag(&mut m, 2, (20.0, 10.0));
+        assert_eq!(input.selection(), Some(0..10));
+
+        let mut m = input.mouse_down(8, (100.0, 10.0), 3, false);
+        assert_eq!(input.selection(), Some(0..16));
+        input.mouse_drag(&mut m, 3, (30.0, 10.0));
+        assert_eq!(
+            input.selection(),
+            Some(0..16),
+            "a triple-click's drag keeps all"
+        );
+
+        // One click and a drag: characters, from where it was pressed.
+        let mut m = input.mouse_down(2, (20.0, 10.0), 1, false);
+        assert_eq!(input.selection(), None);
+        input.mouse_drag(&mut m, 9, (90.0, 10.0));
+        assert_eq!(input.selection(), Some(2..9));
+    }
 
     #[test]
     fn ime_preedit_then_commit() {

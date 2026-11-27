@@ -53,6 +53,8 @@ pub struct TextField {
     /// px): its width for one line, its height for several.
     row_h: f32,
     extent: f32,
+    /// A press's selecting, for the drag after it (D-413).
+    mouse: Option<crate::text_input::MouseSelect>,
 }
 
 impl TextField {
@@ -71,6 +73,7 @@ impl TextField {
             follow: false,
             row_h: 0.0,
             extent: 0.0,
+            mouse: None,
         }
     }
 
@@ -119,10 +122,8 @@ impl TextField {
     pub fn set_text(&mut self, text: impl Into<String>) {
         let text = text.into();
         if text != self.input.text {
-            self.input.text = text;
-            self.input.caret = self.input.text.len();
-            self.input.anchor = None;
-            self.input.preedit = None;
+            // The owner's text, not an edit: nothing to undo into.
+            self.input.set_text(text);
             self.shaped = None;
             self.follow = true;
         }
@@ -397,24 +398,31 @@ impl Widget for TextField {
             } => {
                 if self.input.preedit.is_none() {
                     let at = self.byte_at(cx.bounds(), *pos);
-                    match click_count {
-                        2 => self.input.select_word_at(at),
-                        3.. => self.input.select_all(),
-                        _ => self.input.move_to(at, cx.modifiers().shift_key()),
-                    }
+                    let shift = cx.modifiers().shift_key();
+                    self.mouse = Some(self.input.mouse_down(at, *pos, *click_count, shift));
                 }
                 self.blink_epoch = Instant::now();
                 self.follow = true;
                 cx.set_needs_display();
                 true
             }
+            // A drag selects by what the press did: characters, words
+            // (after a double-click), everything (a triple); a click's
+            // jitter changes nothing (D-413).
             Event::MouseDragged { pos } => {
                 if self.input.preedit.is_none() {
                     let at = self.byte_at(cx.bounds(), *pos);
-                    self.input.move_to(at, true);
-                    self.follow = true;
-                    cx.set_needs_display();
+                    if let Some(m) = &mut self.mouse
+                        && self.input.mouse_drag(m, at, *pos)
+                    {
+                        self.follow = true;
+                        cx.set_needs_display();
+                    }
                 }
+                true
+            }
+            Event::MouseUp { .. } => {
+                self.mouse = None;
                 true
             }
             // A trackpad scrolls text that doesn't fit: sideways for one
@@ -604,6 +612,57 @@ mod tests {
         tree.set_focus(None);
         frame(&mut tree, &mut text);
         assert_eq!(get(&mut tree, id).scroll, 0.0, "unfocused: its start");
+    }
+
+    /// Through the tree, as a user does it: a double-click selects a word
+    /// and a triple-click everything, and both survive the pointer's
+    /// twitch and the release; ⌘Z undoes what was typed.
+    #[test]
+    fn multi_clicks_hold_their_selection_and_cmd_z_undoes() {
+        use winit::event::MouseButton::Left;
+        let mut f = TextField::new("Name").width(300.0);
+        f.set_text("alpha beta gamma");
+        let (mut tree, id, mut text) = field(f);
+        frame(&mut tree, &mut text);
+        let b = tree.frame(id);
+        // The middle of "beta": past "alpha " in the shaped line.
+        let x = {
+            let fd = get(&mut tree, id);
+            let (s, line) = fd.shaped.as_ref().unwrap();
+            fd.text_origin(b).0 + line.x_for_byte(8) / s
+        };
+        let at = (x, b.y + b.h / 2.0);
+        for clicks in [1, 2] {
+            tree.mouse_down(at, Left, clicks);
+            tree.mouse_up(at, Left);
+        }
+        // The pointer twitches with the button down, then lets go.
+        tree.mouse_down(at, Left, 2);
+        tree.mouse_moved((at.0 + 1.0, at.1));
+        tree.mouse_up((at.0 + 1.0, at.1), Left);
+        assert_eq!(
+            get(&mut tree, id).input.selection(),
+            Some(6..10),
+            "the word"
+        );
+        tree.mouse_down(at, Left, 3);
+        tree.mouse_moved((at.0 + 1.0, at.1 + 1.0));
+        tree.mouse_up((at.0 + 1.0, at.1 + 1.0), Left);
+        assert_eq!(
+            get(&mut tree, id).input.selection(),
+            Some(0..16),
+            "everything"
+        );
+
+        tree.key_event(&Event::Ime(winit::event::Ime::Commit("x".into())));
+        assert_eq!(get(&mut tree, id).text(), "x");
+        assert_eq!(
+            tree.validate_action(&actions::UNDO),
+            Some(id),
+            "the field takes ⌘Z"
+        );
+        tree.perform_action(&actions::UNDO);
+        assert_eq!(get(&mut tree, id).text(), "alpha beta gamma", "⌘Z");
     }
 
     /// Text that fits doesn't scroll, wherever the caret is.
