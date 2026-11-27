@@ -4,9 +4,15 @@
     {
       "layers" : [
         {
-          "glass" : true,
-          "image-name" : "oxide-logo 2.svg",
-          "name" : "Oxide Logo"
+          "image-name" : "oxide-logo.svg",
+          "name" : "Oxide Logo",
+          "position" : {
+            "scale" : 1.11,
+            "translation-in-points" : [
+              0,
+              0
+            ]
+          }
         }
       ],
       "shadow" : {
