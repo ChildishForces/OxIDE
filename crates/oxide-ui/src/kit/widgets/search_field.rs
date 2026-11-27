@@ -313,10 +313,17 @@ impl Widget for SearchField {
         for (part, r) in self.parts(b) {
             let on = matches!(part, Part::Toggle(i) if self.toggle_on(i));
             let hovered = self.hover == Some(part);
+            // A small field's fill is 1 px in on every side (20 px in its
+            // 26 px; D-438); the button's hit area stays.
+            let fill = if self.small {
+                Rect::new(r.x + 1.0, r.y + 1.0, r.w - 2.0, r.h - 2.0)
+            } else {
+                r
+            };
             if on {
-                cx.scene.quad(Quad::fill(r, ON.get()).rounded(4.0));
+                cx.scene.quad(Quad::fill(fill, ON.get()).rounded(4.0));
             } else if hovered && part != Part::Clear {
-                cx.scene.quad(Quad::fill(r, HOVER.get()).rounded(4.0));
+                cx.scene.quad(Quad::fill(fill, HOVER.get()).rounded(4.0));
             }
             // Clear: the tabs' round close button (a circle behind it when
             // hovered), D-199.

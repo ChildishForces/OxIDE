@@ -5624,6 +5624,12 @@ Three languages from PLAN.md §2.16 group 4 (Chris: "Let's do Lua, TF, Nix next"
 - **Verified:** tests (the reveal: no room at rest, the selected tab's and the dot's kept, a hovered tab mid-way then all the way open with the next tab moved, closed again after; selection repainting the bar; the older tab tests on an `always_show_close` bar); kitchen sink snapshots (at rest; settings.toml hovered, revealed); a snapshot of the Git window's counts with the gap.
 - **Not verified:** the reveal live; inline bars' re-measure in the workbench beyond the kit's tests.
 
+### D-438 · A small search field's buttons' fills 1 px in
+
+- **What (Chris):** "make the button selection bg size 1px smaller on all sides for the search field in small mode."
+- **Done:** in a `.small()` `SearchField`, a toggle's on fill and any button's hover fill are inset 1 px on every side: 20 px squares in the 22 px buttons, in a 26 px field, clear of the focus border by a pixel. The buttons' hit areas and icons are unchanged, and the regular field keeps its 22 px fills.
+- **Verified:** a snapshot of the Git log's "Text or hash" with `.*` on and `Cc` hovered (the fill read from the PNG: 20 px tall, a 1 px gap inside the 2 px focus border); the workspace's tests and clippy.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
