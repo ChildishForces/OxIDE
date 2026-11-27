@@ -14,7 +14,7 @@ These rules apply to anyone (human or agent) working in this repo.
 
 ## Git
 
-- Work on the current phase branch (`phase-1`; `phase-0` is kept as it ended). **Commit at each working milestone. Never push.**
+- Work on the current phase branch (`phase-4`, D-455; `phase-0` and `phase-1` are kept as they ended, and `main` has everything up to `phase-1`'s end). **Commit at each working milestone. Never push.**
 - End commit messages with the co-author line from your harness instructions.
 - **Before every commit:**
   ```sh

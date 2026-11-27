@@ -5767,6 +5767,16 @@ Three languages from PLAN.md §2.16 group 4 (Chris: "Let's do Lua, TF, Nix next"
 - **Verified:** tests (every event silent by default; plans and questions play the permission sound until set, then their own or none). The workspace's tests, clippy.
 - **Not verified:** live with an agent (it'd take a real plan and a real question from one).
 
+### D-455 · `phase-1` merged into `main`; work continues on `phase-4` (user)
+
+Chris: "Why don't we merge phase-1 onto main - we've used this branch far too long. Then we can start a phase-4 branch and get started on C#."
+
+- **The merge:** `main` was an ancestor of `phase-1` (394 commits behind, none of its own), so it was fast-forwarded to `phase-1`'s end (`47c2b7c`, D-454). There's no merge commit, and `main` was moved without being checked out, so the shared working tree and other sessions' uncommitted changes were left as they were.
+- **The new branch:** `phase-4`, named for PLAN.md §4's Phase 4 ("breadth"), where the remaining languages (C# first) belong. Work since D-410 (Go, Lua, Terraform, Nix) was already breadth work done on `phase-1`.
+- `phase-0` and `phase-1` are kept as they ended. Nothing was pushed: `origin/main` and `origin/phase-1` are where they were.
+- CLAUDE.md's Git rule now names `phase-4`.
+- **Revisit:** at the next phase change, or if Phase 2/3 platform work needs a branch of its own.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
