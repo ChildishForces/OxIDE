@@ -16,6 +16,8 @@
 //!   benchmarks, fuzz tests, examples and a test file's `package` line;
 //!   the Go configuration type (`run.rs`), test results from `go test
 //!   -json`.
+//! - **Debugging** (D-416): Delve (`dlv dap`, over TCP), found as gopls
+//!   is; it builds what it debugs.
 
 pub mod run;
 mod runnables;
@@ -24,9 +26,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use oxide_workbench::language::{
-    CommentContribution, FileIcon, FileTypeContribution, GrammarContribution, Language,
-    LanguageContributions, LanguageServer, RunnablesContribution, repository_root,
-    standard_semantic_capture,
+    CommentContribution, DebugAdapter, DebugTransport, FileIcon, FileTypeContribution,
+    GrammarContribution, Language, LanguageContributions, LanguageServer, RunnablesContribution,
+    repository_root, standard_semantic_capture,
 };
 
 const GO: &str = include_str!("../queries/go.scm");
@@ -85,6 +87,19 @@ fn go_bin(command: &str, _root: &Path) -> Option<String> {
         .map(|d| d.join(command))
         .find(|p| p.is_file())
         .map(|p| p.to_string_lossy().into_owned())
+}
+
+/// Delve: on PATH, else where `go install` put it (`$GOBIN`, `$GOPATH/bin`,
+/// `~/go/bin`).
+fn dlv() -> String {
+    if let Some(p) = go_bin("dlv", Path::new("/")) {
+        return p;
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    match home.map(|h| h.join("go/bin/dlv")).filter(|p| p.is_file()) {
+        Some(p) => p.to_string_lossy().into_owned(),
+        None => "dlv".into(),
+    }
 }
 
 pub struct Go;
@@ -176,6 +191,16 @@ impl Language for Go {
                 find: Arc::new(runnables::find),
             }],
             config_types: vec![run::config_type(Some(icon()))],
+            // Delve (D-416): `dlv dap` listens on TCP and says where.
+            debug_adapters: vec![DebugAdapter {
+                language: "go",
+                extensions: vec!["go"],
+                adapter_id: "go",
+                command: |_| dlv(),
+                args: vec!["dap", "--listen=127.0.0.1:0"],
+                transport: DebugTransport::Listens,
+                launch: |_| serde_json::json!({}),
+            }],
             ..Default::default()
         }
     }

@@ -5330,6 +5330,29 @@ The second of D-410's four milestones.
 - **Decided:** `fade_in::DURATION` goes from 180 ms to 360 ms; the rise (4 px) and the ease-out stay. It reaches everything that fades in: the agent log's new rows and the kitchen sink's Fade in page. It's still timed redraws of just the row, 8 ms apart, for the 360 ms.
 - **Verified:** `FadeIn`'s tests and clippy, and the workspace's tests. One test had "halfway" written as 0.09 s, half the old duration; it now takes half of `DURATION`. (The first commit of this change went in with that test failing; the next fixed it.)
 
+### D-416 · Go, milestone 3: debugging with Delve
+
+The third of D-410's milestones.
+
+- **TCP adapters** (platform):
+  - **The problem:** `oxide-dap` spoke to adapters only over standard input and output, and Delve's DAP server (`dlv dap`) only listens on TCP.
+  - **The transport:** `oxide_dap::Transport` (`DebugTransport` to languages): `Stdio`, or `Listens`. A listening adapter is started, its standard output read until it says where it listens (the first `host:port` on a line, 10 s at most), then connected to; the rest of its output is drained.
+  - **`DebugAdapter`** gains `args` and `transport`; Rust's and Swift's keep stdio.
+- **Adapters start in the program's folder** (`launch`'s `cwd`): an adapter that builds what it debugs builds there. Delve runs `go test -c` in its own working directory, and from OxIDE's it found no module, as VS Code's Go extension also found.
+- **A failed request says why** (`protocol::error_text`): DAP's structured error (`body.error.format`, its variables filled in) before the short `message`.
+  - **Before:** "Failed to launch tests of …".
+  - **Now:** "Go version go1.23.5 is too old for this version of Delve (minimum supported version 1.25…)", in the console and the notification.
+- **Go's adapter:** Delve, `dlv dap --listen=127.0.0.1:0`, found as gopls is (PATH, `$GOBIN`, `$GOPATH/bin`, `~/go/bin`). Delve builds the program or test binary itself, so the debug plan has no build step:
+  - `go run` becomes Delve's `debug` mode (the package or file, and the program's arguments after the targets);
+  - `go test` becomes `test` mode, with the test binary's flags (`-run X` as `-test.run X`, `-v`, `-bench`…), and `-tags`/`-ldflags`/`-gcflags`/`-race` as build flags;
+  - `./...` and several packages are refused: Delve debugs one.
+- **Delve and Go versions:** Delve 1.27.2 (installed per D-410) needs Go 1.25, and this Mac has Go 1.23.5. With Chris's approval to install Delve, I installed 1.24.2, which supports it. The error shown when they don't match is the fix above.
+- **Verified:**
+  - tests: Delve's launch arguments (debug and test modes, flags, build flags, refusals); addresses read from adapters' lines; structured errors; a real Delve started listening, connected over TCP and answering `initialize`;
+  - a snapshot of a temp module: a breakpoint in `TestGreet`, then Debug on it. Delve built the test binary and stopped there, with the goroutine "[Go 34] greet.TestGreet", the stack (`greet.TestGreet:7`, `testing.tRunner`), the variables `t` and `g = greet.Greeter[int] {Name: "Go"}`, and inline values in the editor;
+  - `cargo fmt`, clippy, the workspace tests.
+- **Next:** milestone 4, the Go profile.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

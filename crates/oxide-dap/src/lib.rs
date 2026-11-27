@@ -72,27 +72,143 @@ pub fn find_adapter(name: &str) -> Option<std::path::PathBuf> {
         .find(|c| c.is_file())
 }
 
+/// How OxIDE talks to an adapter (D-416).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Transport {
+    /// Over its standard input and output (most adapters).
+    #[default]
+    Stdio,
+    /// Over TCP: the adapter listens and prints where (`127.0.0.1:52312`
+    /// somewhere on a line of its standard output), and OxIDE connects
+    /// (Delve's `dlv dap --listen=127.0.0.1:0`).
+    Listens,
+}
+
+/// The first `host:port` in a line (`… listening at: 127.0.0.1:52312`).
+pub fn listen_address(line: &str) -> Option<String> {
+    line.split(|c: char| c.is_whitespace() || c == ',' || c == '"')
+        .filter_map(|w| {
+            let w = w.trim_end_matches(['.', ')']);
+            let (host, port) = w.rsplit_once(':')?;
+            let host = host.trim_start_matches('[').trim_end_matches(']');
+            let ok_host = host == "localhost"
+                || host == "::1"
+                || host.split('.').count() == 4 && host.split('.').all(|p| p.parse::<u8>().is_ok());
+            (ok_host && port.parse::<u16>().is_ok_and(|p| p > 0)).then(|| {
+                if host.contains(':') {
+                    format!("[{host}]:{port}")
+                } else {
+                    format!("{host}:{port}")
+                }
+            })
+        })
+        .next()
+}
+
 impl DapClient {
-    /// Start `program args…` as the adapter. `wake` is called (on a reader
-    /// thread) whenever something arrives.
+    /// Start `program args…` as the adapter, in `cwd` if given (an adapter
+    /// that builds what it debugs builds there: Delve, D-416), talking
+    /// `transport`. `wake` is called (on a reader thread) whenever
+    /// something arrives.
+    pub fn start(
+        program: &Path,
+        args: &[String],
+        cwd: Option<&Path>,
+        transport: Transport,
+        wake: impl Fn() + Send + 'static,
+    ) -> std::io::Result<Self> {
+        let mut command = Command::new(program);
+        command.args(args);
+        if let Some(d) = cwd.filter(|d| d.is_dir()) {
+            command.current_dir(d);
+        }
+        match transport {
+            Transport::Stdio => Self::spawn_command(command, wake),
+            Transport::Listens => Self::spawn_listening(command, wake),
+        }
+    }
+
+    /// An adapter that listens on TCP: started, its standard output read
+    /// until it says where (10 s at most), then connected to; the rest of
+    /// its output is drained so it never blocks writing.
+    fn spawn_listening(
+        mut command: Command,
+        wake: impl Fn() + Send + 'static,
+    ) -> std::io::Result<Self> {
+        use std::io::BufRead;
+        let mut child = command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let stdout = child.stdout.take().expect("piped");
+        let (addr_tx, addr_rx) = channel::<String>();
+        std::thread::Builder::new()
+            .name("dap-adapter-out".into())
+            .spawn(move || {
+                let mut sent = false;
+                for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                    if !sent && let Some(a) = listen_address(&line) {
+                        let _ = addr_tx.send(a);
+                        sent = true;
+                    }
+                }
+            })?;
+        let addr = match addr_rx.recv_timeout(std::time::Duration::from_secs(10)) {
+            Ok(a) => a,
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(std::io::Error::other(
+                    "the debugger didn't say where it listens",
+                ));
+            }
+        };
+        let stream = std::net::TcpStream::connect(&addr)?;
+        let reader = stream.try_clone()?;
+        Self::over(child, Box::new(stream), Box::new(reader), wake)
+    }
+
+    /// Start `program args…` as the adapter, over its standard input and
+    /// output. `wake` is called (on a reader thread) whenever something
+    /// arrives.
     pub fn spawn(
         program: &Path,
         args: &[String],
         wake: impl Fn() + Send + 'static,
     ) -> std::io::Result<Self> {
-        let mut child = Command::new(program)
-            .args(args)
+        let mut command = Command::new(program);
+        command.args(args);
+        Self::spawn_command(command, wake)
+    }
+
+    fn spawn_command(
+        mut command: Command,
+        wake: impl Fn() + Send + 'static,
+    ) -> std::io::Result<Self> {
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()?;
         let stdin = child.stdin.take().expect("piped");
         let stdout = child.stdout.take().expect("piped");
+        Self::over(child, Box::new(stdin), Box::new(stdout), wake)
+    }
+
+    /// The client over a connection to `child`: a writer and a reader
+    /// thread.
+    fn over(
+        child: Child,
+        writer: Box<dyn std::io::Write + Send>,
+        reader: Box<dyn std::io::Read + Send>,
+        wake: impl Fn() + Send + 'static,
+    ) -> std::io::Result<Self> {
         let (out, out_rx) = channel::<Value>();
         std::thread::Builder::new()
             .name("dap-writer".into())
             .spawn(move || {
-                let mut w = std::io::BufWriter::new(stdin);
+                let mut w = std::io::BufWriter::new(writer);
                 while let Ok(msg) = out_rx.recv() {
                     if oxide_lsp::write_message(&mut w, &msg).is_err() || w.flush().is_err() {
                         return;
@@ -103,7 +219,7 @@ impl DapClient {
         std::thread::Builder::new()
             .name("dap-reader".into())
             .spawn(move || {
-                let mut r = BufReader::new(stdout);
+                let mut r = BufReader::new(reader);
                 loop {
                     let ev = match oxide_lsp::read_message(&mut r) {
                         Ok(Some(msg)) => parse(msg),

@@ -5323,6 +5323,8 @@ impl Workbench {
         };
         let spec = debug::AdapterSpec {
             command: (a.command)(&self.settings),
+            args: a.args.iter().map(|s| s.to_string()).collect(),
+            transport: a.transport,
             adapter_id: a.adapter_id,
             launch: (a.launch)(&self.settings),
         };

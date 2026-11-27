@@ -210,6 +210,9 @@ pub struct PreviewContribution {
     pub to_markup: fn(&str) -> String,
 }
 
+/// How OxIDE talks to a debug adapter (D-416).
+pub use oxide_dap::Transport as DebugTransport;
+
 /// A language's debug adapter (ADR 0009, D-167): the program that speaks
 /// the Debug Adapter Protocol for it, like its language server.
 pub struct DebugAdapter {
@@ -221,6 +224,11 @@ pub struct DebugAdapter {
     pub adapter_id: &'static str,
     /// The executable (a name or a path) from settings.
     pub command: fn(&crate::settings::Settings) -> String,
+    /// Its arguments (D-416: `dap --listen=127.0.0.1:0` for Delve).
+    pub args: Vec<&'static str>,
+    /// How OxIDE talks to it: standard input and output, or TCP where it
+    /// says it listens (D-416).
+    pub transport: DebugTransport,
     /// The language's part of `launch` (merged under the profile's).
     pub launch: fn(&crate::settings::Settings) -> serde_json::Value,
 }

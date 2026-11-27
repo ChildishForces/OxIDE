@@ -318,6 +318,8 @@ impl VarRow {
 /// part of `launch`.
 pub struct AdapterSpec {
     pub command: String,
+    pub args: Vec<String>,
+    pub transport: oxide_dap::Transport,
     pub adapter_id: &'static str,
     pub launch: Value,
 }
@@ -1637,7 +1639,16 @@ impl Debug {
                         continue;
                     };
                     let Some(w) = waker.cloned() else { continue };
-                    match DapClient::spawn(&path, &[], move || w.wake()) {
+                    // In the program's folder: an adapter that builds what
+                    // it debugs (Delve) builds there (D-416).
+                    let cwd = launch["cwd"].as_str().map(PathBuf::from);
+                    match DapClient::start(
+                        &path,
+                        &s.adapter.args,
+                        cwd.as_deref(),
+                        s.adapter.transport,
+                        move || w.wake(),
+                    ) {
                         Ok(c) => {
                             s.client = Some(c);
                             s.phase = Phase::Starting;
@@ -1715,17 +1726,15 @@ impl Debug {
                         }
                     }
                     if !success {
+                        // The adapter's whole reason, not just its summary.
+                        let why = oxide_dap::protocol::error_text(message.as_deref(), &body);
                         if !matches!(what, Pending::Other) {
-                            s.say(&format!(
-                                "{command} failed: {}",
-                                message.clone().unwrap_or_default()
-                            ));
+                            s.say(&format!("{command} failed: {why}"));
                         }
                         if matches!(what, Pending::Launch) {
                             s.phase = Phase::Ended;
                             out.push(Effect::Notice(format!(
-                                "The debugger couldn't launch it: {}",
-                                message.unwrap_or_default()
+                                "The debugger couldn't launch it: {why}"
                             )));
                             out.push(Effect::Ended);
                         }

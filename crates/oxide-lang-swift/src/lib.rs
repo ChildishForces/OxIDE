@@ -111,6 +111,8 @@ impl Language for Swift {
                 language: "swift",
                 extensions: vec!["swift"],
                 adapter_id: "lldb-dap",
+                args: Vec::new(),
+                transport: oxide_workbench::language::DebugTransport::Stdio,
                 command: |s| tool(s, "lldb-dap"),
                 launch: |_| json!({ "sourceLanguages": ["swift"] }),
             }],

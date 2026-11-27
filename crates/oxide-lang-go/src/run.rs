@@ -10,13 +10,18 @@
 //! - **Detection** (`go list` in the project): `go run` for each `main`
 //!   package, then `go test ./...`.
 //!
+//! - **Debugging** (D-416) with Delve: it builds the program or the test
+//!   binary itself, so there's no separate build; `go run` becomes Delve's
+//!   `debug` mode and `go test` its `test` mode, the test flags passed as
+//!   the test binary's (`-run X` as `-test.run X`).
+//!
 //! The only file of the language that runs the Go tool (D-174).
 
 use std::collections::HashMap;
 use std::path::Path;
 
 use oxide_workbench::language::{Runnable, RunnableKind};
-use oxide_workbench::profile::RunConfig;
+use oxide_workbench::profile::{DebugPlan, RunConfig};
 use oxide_workbench::run_configs::{
     CWD, ConfigField, ConfigType, FieldKind, Values, folder, join_args, split_args,
 };
@@ -230,7 +235,7 @@ pub fn config_type(icon: Option<oxide_render::Icon>) -> ConfigType {
                 env: Vec::new(),
             })
         }),
-        debug: None,
+        debug: Some(Box::new(debug)),
         runnables: Some((
             "go",
             Box::new(|file, r| {
@@ -250,6 +255,145 @@ pub fn config_type(icon: Option<oxide_render::Icon>) -> ConfigType {
         upgrade: None,
         destination: None,
     }
+}
+
+/// `go test`'s flags that the test binary takes, as `-test.` flags.
+const TEST_FLAGS: &[&str] = &[
+    "run",
+    "bench",
+    "benchtime",
+    "count",
+    "cpu",
+    "failfast",
+    "fuzz",
+    "fuzztime",
+    "list",
+    "short",
+    "skip",
+    "timeout",
+    "v",
+];
+
+/// Delve's `launch` arguments for a Go configuration (D-416): what it
+/// builds (`program`), in which mode, with what arguments.
+pub fn launch_args(root: &Path, values: &Values) -> Result<serde_json::Value, String> {
+    let (_, args) = go_command(values);
+    let cwd = folder(root, values.get(CWD));
+    let (sub, rest) = args.split_first().ok_or("No Go command")?;
+    // The package (or files) and what follows: flags of the Go tool are
+    // `-x` words before them; a flag's value is taken with it.
+    let mut i = 0;
+    let mut flags: Vec<(String, Option<String>)> = Vec::new();
+    while i < rest.len() && rest[i].starts_with('-') {
+        let f = rest[i].trim_start_matches('-').to_string();
+        let takes_value = matches!(
+            f.as_str(),
+            "run"
+                | "bench"
+                | "benchtime"
+                | "count"
+                | "cpu"
+                | "fuzz"
+                | "fuzztime"
+                | "list"
+                | "skip"
+                | "timeout"
+                | "tags"
+                | "ldflags"
+                | "gcflags"
+                | "o"
+        );
+        if let Some((k, v)) = f.split_once('=') {
+            flags.push((k.to_string(), Some(v.to_string())));
+            i += 1;
+        } else if takes_value && i + 1 < rest.len() {
+            flags.push((f, Some(rest[i + 1].clone())));
+            i += 2;
+        } else {
+            flags.push((f, None));
+            i += 1;
+        }
+    }
+    let targets: Vec<&String> = rest[i..]
+        .iter()
+        .take_while(|a| *a != "--" && !a.starts_with('-'))
+        .collect();
+    let after: Vec<String> = rest[i + targets.len()..]
+        .iter()
+        .skip_while(|a| *a == "--")
+        .cloned()
+        .collect();
+    let build_flags: Vec<String> = flags
+        .iter()
+        .filter(|(k, _)| matches!(k.as_str(), "tags" | "ldflags" | "gcflags" | "race"))
+        .map(|(k, v)| match v {
+            Some(v) => format!("-{k}={v}"),
+            None => format!("-{k}"),
+        })
+        .collect();
+    let program = |t: Option<&&String>| -> Result<String, String> {
+        let t = t.map_or(".", |t| t.as_str());
+        if t.ends_with("...") {
+            return Err("Debugging needs one package, not `...`".into());
+        }
+        Ok(cwd.join(t).to_string_lossy().into_owned())
+    };
+    let (mode, program, program_args) = match sub.as_str() {
+        "run" => {
+            // `go run a.go b.go` runs files; `go run ./cmd/x args` a package.
+            let files: Vec<&&String> = targets.iter().filter(|t| t.ends_with(".go")).collect();
+            if files.len() > 1 {
+                return Err("Debugging runs one package or file".into());
+            }
+            let (prog, extra) = match (files.first(), targets.first()) {
+                (Some(f), _) => (program(Some(f))?, &targets[1..]),
+                (None, Some(_)) => (program(targets.first())?, &targets[1..]),
+                (None, None) => (program(None)?, &targets[..]),
+            };
+            let mut a: Vec<String> = extra.iter().map(|s| s.to_string()).collect();
+            a.extend(after);
+            ("debug", prog, a)
+        }
+        "test" => {
+            if targets.len() > 1 {
+                return Err("Debugging tests needs one package".into());
+            }
+            let mut a: Vec<String> = flags
+                .iter()
+                .filter(|(k, _)| TEST_FLAGS.contains(&k.as_str()))
+                .flat_map(|(k, v)| {
+                    let mut f = vec![format!("-test.{k}")];
+                    f.extend(v.clone());
+                    f
+                })
+                .collect();
+            a.extend(after);
+            ("test", program(targets.first())?, a)
+        }
+        other => {
+            return Err(format!(
+                "Debugging needs a program: `go {other}` runs none (use run or test)"
+            ));
+        }
+    };
+    Ok(serde_json::json!({
+        "mode": mode,
+        "program": program,
+        "args": program_args,
+        "cwd": cwd,
+        "buildFlags": build_flags.join(" "),
+    }))
+}
+
+/// How to debug a Go configuration (D-416): Delve builds and launches it.
+fn debug(root: &Path, values: &Values) -> Result<DebugPlan, String> {
+    let launch = launch_args(root, values)?;
+    Ok(DebugPlan {
+        name: String::new(),
+        language: "go",
+        build: None,
+        launch: Box::new(move |_| Ok(launch)),
+    })
 }
 
 /// The configurations a Go module suggests: `go run` for each `main`
@@ -419,6 +563,35 @@ mod tests {
             None,
             "shown as it is"
         );
+    }
+
+    /// Delve's launch arguments: `go run` as debug mode, `go test` as test
+    /// mode with the test binary's flags; `./...` refused.
+    #[test]
+    fn delve_launches() {
+        let root = Path::new("/m");
+        let v = |args: &str, cwd: &str| {
+            let mut v = values(args);
+            v.insert(CWD.to_string(), cwd.to_string());
+            v
+        };
+        let run = launch_args(root, &v("run . -- --port 8080", "/m/cmd/app")).unwrap();
+        assert_eq!(run["mode"], "debug");
+        assert_eq!(run["program"], "/m/cmd/app/.");
+        assert_eq!(run["args"], serde_json::json!(["--port", "8080"]));
+        let test = launch_args(
+            root,
+            &v("test -run ^TestGreet$ -v -tags=integration .", "/m/greet"),
+        )
+        .unwrap();
+        assert_eq!(test["mode"], "test");
+        assert_eq!(
+            test["args"],
+            serde_json::json!(["-test.run", "^TestGreet$", "-test.v"])
+        );
+        assert_eq!(test["buildFlags"], "-tags=integration");
+        assert!(launch_args(root, &v("test ./...", "")).is_err());
+        assert!(launch_args(root, &v("build .", "")).is_err());
     }
 
     #[test]

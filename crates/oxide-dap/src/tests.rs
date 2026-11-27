@@ -193,3 +193,69 @@ fn a_breakpoint_the_stack_a_local_and_the_end() {
     let _ = printed; // stdout goes to the program's terminal, not always to `output`.
     let _ = std::fs::remove_dir_all(src.parent().unwrap());
 }
+
+/// Where a listening adapter says it is (D-416).
+#[test]
+fn listen_addresses() {
+    use crate::listen_address;
+    assert_eq!(
+        listen_address("DAP server listening at: 127.0.0.1:52312").as_deref(),
+        Some("127.0.0.1:52312")
+    );
+    assert_eq!(
+        listen_address("listening on [::1]:4711.").as_deref(),
+        Some("[::1]:4711")
+    );
+    assert_eq!(
+        listen_address("localhost:9000").as_deref(),
+        Some("localhost:9000")
+    );
+    assert_eq!(listen_address("version 1.2:3 at 10:30"), None);
+    assert_eq!(listen_address("no address here"), None);
+}
+
+/// A real listening adapter, where one is installed: Delve, started to
+/// listen on a free port, connected to over TCP, answering `initialize`.
+#[test]
+fn a_listening_adapter_answers_over_tcp() {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let Some(dlv) = crate::find_adapter("dlv")
+        .or_else(|| home.map(|h| h.join("go/bin/dlv")).filter(|p| p.is_file()))
+    else {
+        eprintln!("no dlv here: skipped");
+        return;
+    };
+    let mut c = crate::DapClient::start(
+        &dlv,
+        &["dap".into(), "--listen=127.0.0.1:0".into()],
+        None,
+        crate::Transport::Listens,
+        || {},
+    )
+    .expect("starts and connects");
+    let seq = c.request("initialize", crate::protocol::initialize("go"));
+    let answer = std::iter::from_fn(|| c.wait(std::time::Duration::from_secs(10)))
+        .find(|e| matches!(e, crate::DapEvent::Response { seq: s, .. } if *s == seq));
+    assert!(
+        matches!(
+            answer,
+            Some(crate::DapEvent::Response { success: true, .. })
+        ),
+        "{answer:?}"
+    );
+}
+
+/// A failed request's reason: the structured error first.
+#[test]
+fn error_texts() {
+    use crate::protocol::error_text;
+    let body = serde_json::json!({ "error": {
+        "format": "Failed to launch: {why}",
+        "variables": { "why": "Go is too old" },
+    } });
+    assert_eq!(
+        error_text(Some("Failed"), &body),
+        "Failed to launch: Go is too old"
+    );
+    assert_eq!(error_text(Some("Failed"), &serde_json::json!({})), "Failed");
+}

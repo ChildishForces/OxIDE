@@ -265,3 +265,22 @@ pub fn output(body: &Value) -> (String, String) {
 pub fn thread_args(thread: i64) -> Value {
     json!({ "threadId": thread })
 }
+
+/// Why a request failed (D-416): DAP's structured error when the adapter
+/// gives one (`body.error.format`, its `{variables}` filled in: Delve's
+/// "Go version go1.23.5 is too old for this version of Delve…"), else the
+/// response's short `message`.
+pub fn error_text(message: Option<&str>, body: &Value) -> String {
+    let e = &body["error"];
+    let Some(format) = e["format"].as_str() else {
+        return message.unwrap_or_default().to_string();
+    };
+    let mut text = format.to_string();
+    if let Some(vars) = e["variables"].as_object() {
+        for (k, v) in vars {
+            let v = v.as_str().map_or_else(|| v.to_string(), str::to_string);
+            text = text.replace(&format!("{{{k}}}"), &v);
+        }
+    }
+    text
+}

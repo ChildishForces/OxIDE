@@ -141,6 +141,8 @@ impl Language for Rust {
                 language: "rust",
                 extensions: vec!["rs"],
                 adapter_id: "lldb-dap",
+                args: Vec::new(),
+                transport: oxide_workbench::language::DebugTransport::Stdio,
                 command: |s| s.text("rust.debugger.path"),
                 launch: |_| json!({ "sourceLanguages": ["rust"] }),
             }],
