@@ -509,9 +509,13 @@ impl Widget for Hairline {
 pub type Callback = Box<dyn FnMut(&mut EventCx)>;
 
 /// A push button (`NSButton`). Click, Space or Enter fires `on_click`.
+/// `.outlined()` draws as a `SplitButton` does: a 1 px `POPUP_BORDER`
+/// outline rounded 5 px, no fill, the same in every state (D-419).
 pub struct Button {
     title: String,
     pub default: bool,
+    /// Drawn as a `SplitButton`: an outline, no fill, no hover or press.
+    outlined: bool,
     /// Before the title (16 px), e.g. a dialog's Run and Debug.
     icon: Option<oxide_render::Icon>,
     /// Disabled: dimmed, ignores clicks and keys (`set_enabled`).
@@ -528,6 +532,7 @@ impl Button {
         Self {
             title: title.into(),
             default: false,
+            outlined: false,
             icon: None,
             enabled: true,
             on_click: None,
@@ -560,6 +565,15 @@ impl Button {
     /// The default button (blue, like a dialog's OK).
     pub fn default_button(mut self) -> Self {
         self.default = true;
+        self
+    }
+
+    /// Drawn as a `SplitButton`: a 1 px `POPUP_BORDER` outline rounded
+    /// 5 px, `UI_TEXT`, no fill, unchanged by hover and press (and by
+    /// `default_button`, which still makes it the default). Focused, it
+    /// shows the focus border; disabled, a dimmed title.
+    pub fn outlined(mut self) -> Self {
+        self.outlined = true;
         self
     }
 
@@ -641,10 +655,16 @@ impl Widget for Button {
             (false, false, true) => (theme::BUTTON_HOVER, theme::BUTTON_HOVER_BORDER),
             (false, false, false) => (theme::BUTTON, theme::BUTTON_BORDER),
         };
-        cx.scene.quad(Quad::fill(b, bg.get()).rounded(4.0));
-        self.focus.draw(cx, b, 4.0, border.get());
+        if self.outlined {
+            self.focus.draw(cx, b, 5.0, theme::POPUP_BORDER.get());
+        } else {
+            cx.scene.quad(Quad::fill(b, bg.get()).rounded(4.0));
+            self.focus.draw(cx, b, 4.0, border.get());
+        }
         let scale = cx.scale;
-        let text_color = if self.default {
+        let text_color = if self.outlined {
+            theme::UI_TEXT
+        } else if self.default {
             theme::BUTTON_DEFAULT_TEXT
         } else {
             theme::BUTTON_TEXT
@@ -834,6 +854,40 @@ mod tests {
     /// An eliding label (D-295) in a row with a fixed sibling takes what
     /// the sibling leaves and draws its text cut with "…" to fit; with
     /// room enough it draws it whole.
+    /// An outlined button draws as a split button: a 1 px `POPUP_BORDER`
+    /// outline rounded 5 px and no fill, the same pressed as at rest and
+    /// whether or not it's the default.
+    #[test]
+    fn an_outlined_button_is_a_border_with_no_fill_in_any_state() {
+        for default in [false, true] {
+            for pressed in [false, true] {
+                let mut tree = WidgetTree::new();
+                let root = tree.add(Panel::new(Style::default()));
+                tree.set_root(root);
+                let mut b = Button::new("Outlined").outlined();
+                if default {
+                    b = b.default_button();
+                }
+                let id = tree.add_child(root, b);
+                let mut ts = oxide_render::TextSystem::new();
+                tree.layout((400.0, 100.0), 2.0, &mut ts);
+                tree.get_mut_quiet::<Button>(id).unwrap().pressed = pressed;
+                let mut scene = oxide_render::Scene::new(2.0);
+                tree.paint(&mut scene, &mut ts);
+                let f = tree.frame(id);
+                let quads: Vec<_> = scene
+                    .quads()
+                    .filter(|q| q.bounds.x >= f.x && q.bounds.y >= f.y)
+                    .collect();
+                assert_eq!(quads.len(), 1, "one outline ({default}, {pressed})");
+                let q = quads[0];
+                assert_eq!(q.background.a, 0.0, "no fill ({default}, {pressed})");
+                assert_eq!(q.border_color, theme::POPUP_BORDER.get());
+                assert_eq!((q.border_width, q.corner_radius), (1.0, 5.0));
+            }
+        }
+    }
+
     #[test]
     fn an_eliding_label_cuts_only_when_short_of_room() {
         let text = "Then add a health check endpoint that reports the store's size and uptime";

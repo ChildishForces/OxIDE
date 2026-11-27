@@ -418,6 +418,11 @@ impl Scene {
         self.layers.iter().map(|l| l.quads.len()).sum()
     }
 
+    /// Every quad, back to front (for tests that check what was drawn).
+    pub fn quads(&self) -> impl Iterator<Item = &Quad> {
+        self.layers.iter().flat_map(|l| l.quads.iter())
+    }
+
     pub fn sprite_count(&self) -> usize {
         self.layers
             .iter()

@@ -5389,6 +5389,15 @@ The last of D-410's milestones. `oxide-profile-go` is active for a `go.mod` or `
   - headless snapshots of a two-module workspace in a temp folder: the tree, and Go Mod Tidy's run in the Build window (version, go.work, tidy in each module, go.mod in each, packages: "2 modules, 4 packages", each step 12–32 ms).
 - **Not done:** a module's full build list (`go list -m all` needs the network and every dependency's `go.mod`); vendor folders; dependency nodes opening the module cache. Revisit if GoLand-style library browsing is wanted.
 
+### D-419 · An outlined button, drawn as the split button is
+
+- **What (Chris):** "a variant of the button that only has an outline, no BG change", then: "the outline and BG should look exactly like the split button."
+- **Decided:** `Button::outlined()` draws as `SplitButton` (D-392) does: a 1 px `POPUP_BORDER` outline rounded 5 px, `UI_TEXT`, no fill, and nothing changes on hover or press. `default_button` still makes it the default (Return presses it) but doesn't change its look. It keeps the button's focus border (it's focusable; the split button isn't) and its dimmed title when disabled.
+- **First try, dropped:** the push button's 4 px corners and border tokens, brightening on hover and press, the default's blue. Chris wanted it to match the split button.
+- **Kitchen sink:** an Outlined toggle in the Button playground (`.outlined()` in its code), a gallery row of outlined buttons with a split button at its end to compare, and a Do about when to use one.
+- **Also:** `Scene::quads()` in `oxide-render`, so tests can check what was drawn.
+- **Verified:** a test (the default and plain, at rest and pressed: one quad, no fill, `POPUP_BORDER`, 1 px, 5 px corners); snapshots of the gallery row in Dark and Light, one hovered, next to a split button.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

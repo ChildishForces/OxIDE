@@ -568,6 +568,10 @@ mod tests {
         let mut h = SearchField::new("Find")
             .leading(crate::icons::inline_search_history().clone(), |_, _| {});
         h.bounds = b;
-        assert_eq!(h.part_at(glass), Some(Part::Leading), "a leading button is one");
+        assert_eq!(
+            h.part_at(glass),
+            Some(Part::Leading),
+            "a leading button is one"
+        );
     }
 }

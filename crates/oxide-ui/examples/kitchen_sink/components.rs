@@ -53,6 +53,7 @@ pub fn stories() -> Vec<Story> {
             knobs: &[
                 Knob::Text("Title", "Save Changes"),
                 Knob::Choice("Kind", &["Plain", "Default"], 1),
+                Knob::Toggle("Outlined", false),
                 Knob::Toggle("Icon", false),
                 Knob::Toggle("Disabled", false),
             ],
@@ -63,6 +64,7 @@ pub fn stories() -> Vec<Story> {
                 "Title a button with a verb for what it does: Delete, Run Tests, Open Settings.",
                 "Make one button per dialog the default (Return presses it), usually the one that goes on.",
                 "Disable a button whose action can't run now, and say why nearby.",
+                "Outline a button that sits on a coloured or busy surface, or that should weigh less than its neighbours.",
             ],
             donts: &[
                 "Make a destructive action the default button.",
@@ -589,6 +591,9 @@ fn play_button(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
     if k.pick("Kind") == 1 {
         b = b.default_button();
     }
+    if k.on("Outlined") {
+        b = b.outlined();
+    }
     if k.on("Icon") {
         b = b.icon(icons::refresh().clone());
     }
@@ -602,6 +607,9 @@ fn code_button(k: &Knobs) -> String {
     let mut s = format!("let mut button = Button::new({})", lit(k.text("Title")));
     if k.pick("Kind") == 1 {
         s += "\n    .default_button()";
+    }
+    if k.on("Outlined") {
+        s += "\n    .outlined()";
     }
     if k.on("Icon") {
         s += "\n    .icon(icons::refresh().clone())";
@@ -638,6 +646,30 @@ fn buttons(tree: &mut WidgetTree, doc: WidgetId, cx: &Ctx) {
             .icon(icons::refresh().clone())
             .on_click(move |_| log(&r3, "With icon clicked")),
     );
+    let b = section(
+        tree,
+        doc,
+        "Outlined, drawn as a split button is (one at the end)",
+    );
+    let r4 = r.clone();
+    tree.add_child(
+        b,
+        Button::new("Outlined")
+            .outlined()
+            .on_click(move |_| log(&r4, "Outlined clicked")),
+    );
+    let r5 = r.clone();
+    tree.add_child(
+        b,
+        Button::new("With icon")
+            .outlined()
+            .icon(icons::refresh().clone())
+            .on_click(move |_| log(&r5, "Outlined with icon clicked")),
+    );
+    let mut off = Button::new("Disabled").outlined();
+    off.set_enabled(false);
+    tree.add_child(b, off);
+    tree.add_child(b, SplitButton::new(None, "Split").menu_titled("More"));
     let b = section(tree, doc, "A dialog's buttons: the default last");
     tree.add_child(b, Button::new("Cancel"));
     tree.add_child(b, Button::new("Apply"));
