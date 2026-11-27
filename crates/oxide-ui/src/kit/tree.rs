@@ -487,6 +487,15 @@ impl WidgetTree {
         self.widget_mut(id)?.as_any_mut().downcast_mut::<T>()
     }
 
+    /// Measure `id` again at the next layout (its size may have changed),
+    /// as `get_mut` does, without repainting it.
+    pub(crate) fn measure_again(&mut self, id: WidgetId) {
+        self.needs_layout = true;
+        if !self.layout_all && !self.layout_dirty.contains(&id) {
+            self.layout_dirty.push(id);
+        }
+    }
+
     /// Typed access to a widget. Marks it as needing layout and display,
     /// since the caller is presumably about to change it.
     pub fn get_mut<T: Widget>(&mut self, id: WidgetId) -> Option<&mut T> {

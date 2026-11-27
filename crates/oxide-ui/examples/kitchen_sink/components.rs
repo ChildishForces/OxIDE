@@ -241,13 +241,18 @@ pub fn stories() -> Vec<Story> {
             group: "Inputs",
             name: "Text field",
             icon: icons::edit,
-            lead: "One line of text: a name, a path, a value. The placeholder says what goes in; the focus border eases in.",
+            lead: "Text to type: a name, a path, a message. The placeholder says what goes in; the focus border eases in. Text longer than the field scrolls sideways, or, multiline, wraps and grows a line at a time.",
             api: "kit::widgets::TextField",
-            refs: &["D-276", "D-194"],
+            refs: &["D-276", "D-194", "D-407"],
             knobs: &[
-                Knob::Text("Placeholder", "Project name"),
-                Knob::Text("Value", ""),
+                Knob::Text("Placeholder", "Working directory"),
+                Knob::Text(
+                    "Value",
+                    "~/Development/oxide/crates/oxide-ui/src/kit/widgets",
+                ),
                 Knob::Choice("Width", &["120", "220", "320"], 1),
+                Knob::Choice("Overflow", &["Scroll", "Wrap and grow"], 0),
+                Knob::Choice("Most lines", &["3", "6"], 0),
             ],
             play: Some(play_text_field),
             code: code_text_field,
@@ -255,8 +260,10 @@ pub fn stories() -> Vec<Story> {
             dos: &[
                 "Size a field for what it holds: a port is narrow, a path is wide.",
                 "Pair it with a label; a placeholder disappears as soon as you type.",
+                "Make a field for prose or a message multiline, so it grows as people write; keep names, paths and values on one line.",
             ],
             donts: &[
+                "Let a multiline field grow without limit: give it a most, after which it scrolls.",
                 "Put instructions only in the placeholder.",
                 "Validate on every keystroke with an error before someone has finished typing.",
             ],
@@ -1039,13 +1046,25 @@ fn field_width(k: &Knobs) -> f32 {
 fn play_text_field(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
     let r = cx.requests.clone();
     let mut f = TextField::new(k.text("Placeholder")).width(field_width(k));
+    if k.pick("Overflow") == 1 {
+        f = f.max_lines(k.choice("Most lines").parse().unwrap_or(3));
+    }
     f.set_text(k.text("Value"));
     tree.add_child(at, f.on_change(move |_, t| log(&r, format!("Text: {t}"))));
 }
 
 fn code_text_field(k: &Knobs) -> String {
+    let grow = if k.pick("Overflow") == 1 {
+        format!(
+            "\n    // Wrap, and grow a line at a time up to {}; then scroll.\n    .max_lines({})",
+            k.choice("Most lines"),
+            k.choice("Most lines")
+        )
+    } else {
+        String::new()
+    };
     let mut s = format!(
-        "let mut field = TextField::new({})\n    .width({}.0)\n    .on_change(|cx, text| {{ /* … */ }});",
+        "let mut field = TextField::new({})\n    .width({}.0){grow}\n    .on_change(|cx, text| {{ /* … */ }});",
         lit(k.text("Placeholder")),
         k.choice("Width")
     );
@@ -1072,6 +1091,17 @@ fn text_fields(tree: &mut WidgetTree, doc: WidgetId, cx: &Ctx) {
     filled.set_text("oxide-ui");
     tree.add_child(b, filled);
     tree.add_child(b, TextField::new("Port").width(120.0));
+    let b = section(
+        tree,
+        doc,
+        "Longer than the field: scrolls sideways (click in and move the caret), or wraps and grows",
+    );
+    let mut long = TextField::new("Path").width(220.0);
+    long.set_text("~/Development/oxide/crates/oxide-ui/src/kit/widgets/text_field.rs");
+    tree.add_child(b, long);
+    let mut grow = TextField::new("Message").width(320.0).max_lines(4);
+    grow.set_text("A multiline field wraps its text and grows a line at a time as you type, up to its most lines; past that it scrolls.");
+    tree.add_child(b, grow);
     let b = section(tree, doc, "With a label");
     let f = tree.add_child(b, Panel::new(column(6.0)));
     tree.add_child(

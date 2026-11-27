@@ -5190,6 +5190,21 @@ PLAN.md §2.16 group 3, its last batch: `oxide-lang-shaders`. The shader live pr
 - **Verified:** three unit tests (the track leaves a gap around the fill; indeterminate segments stay in the bar, heads ahead of tails, and never jump between milliseconds; a new value eases in); snapshots of the page in Dark and Light, and the wave enlarged; clippy and the workspace's tests.
 - **Not verified:** motion in a live window (snapshots are stills).
 
+### D-407 · Text fields with more text than room: scrolling, or wrapping and growing
+
+- **What (Chris):** "When a text goes beyond the bounds of the input, we need to allow either scrolling or a multiline auto-expanding switch." Before, `TextField` drew its text from the left edge and clipped it: past the edge the text, and the caret, just went out of sight.
+- **One line (the default) scrolls sideways**, as `NSTextField`: after the caret moves or the text changes, the field scrolls just enough to show the caret, with room for it after the last glyph. It never scrolls further than the text needs, and doesn't scroll at all when the text fits. A trackpad's sideways scroll moves it while the text is wider than the field, and goes on to what holds the field otherwise. Unfocused, the field shows its start (AppKit's behaviour, and what a form reads best as). Scroll offsets are whole device pixels. The field repaints itself to scroll; it's a small widget, so there's no `scroll_rect`. The clip reaches 3 px into the padding, so a cut-off glyph shows there's more.
+- **`.multiline()` / `.max_lines(n)` wraps and grows** (the "auto-expanding switch"). The text wraps to the field's width and the field grows a row at a time, from 28 px, up to `n` rows (6 by default), then scrolls up and down to keep the caret in view; a trackpad scrolls it too. Up and Down move to the same x on the row above or below (from the first row Up goes to the start, from the last Down to the end; ⇧ extends). The text stays one paragraph (a paste's line breaks still become spaces, Enter still goes to the form), so `TextInput` is unchanged; line breaks of its own can come when something needs them. Wrapped rows are clipped to the text's area so a scrolled row shows no sliver in the padding.
+- **Platform additions:**
+  - `EventCx::set_needs_measure()`: a widget whose own state changes its size asks to be measured again; only it and what it moves are laid out again (D-366's incremental layout). A field calls it after each edit when it wraps.
+  - `ShapedLine::caret_at(byte)` (x and its row's top and bottom, right at the end of a wrapped block, where `x_for_byte` gives the widest row's end) and `row_count()`.
+- **Kitchen sink:** the Text field page's options gain Overflow (Scroll, Wrap and grow) and Most lines; its default value is a path longer than the field; a variant shows both.
+- **Verified:**
+  - four unit tests: a long line scrolls to the caret (whole device px), back to 0 at the start and when unfocused; text that fits never scrolls; a wrapping field typed into word by word grows exactly twice (one, two, three rows) and then scrolls with the caret in view; Up and Down move between rows and Up from the first row reaches the start;
+  - snapshots: unfocused (its start), typing into a wrapping field to its limit (no sliver), and the variants, with `OXIDE_VERIFY_LAYOUT=1` (no mismatches);
+  - kit-spike and ui-spike `--verify-partial`: 0 differing pixels.
+- **Not verified:** a trackpad scroll in a live window; IME composition across a wrap (its underline is drawn per row, untested). Workspace tests pass; clippy is clean for `oxide-ui` and `oxide-render` (its two warnings in `oxide-workbench/src/lib.rs` are another session's uncommitted work). editor-spike's damage steps match; it then stops at its `*/` re-parse check, as before this change (D-404).
+
 ### D-408 · The assorted language servers; fetching with the user's package manager (user)
 
 Before group 4, Chris asked for the language servers groups 2 and 3 left out. He chose:

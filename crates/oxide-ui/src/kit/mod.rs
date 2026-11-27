@@ -234,6 +234,13 @@ impl EventCx<'_> {
         self.tree.set_needs_layout();
     }
 
+    /// This widget's size may have changed (its own state, not a setter
+    /// through `tree.get_mut`): measure it again at the next layout, and
+    /// only it and what it moves (D-366, D-407).
+    pub fn set_needs_measure(&mut self) {
+        self.tree.measure_again(self.id);
+    }
+
     /// Become first responder (if this widget accepts focus).
     pub fn request_focus(&mut self) {
         self.tree.pending_focus = Some(Some(self.id));

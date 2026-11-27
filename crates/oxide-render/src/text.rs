@@ -252,6 +252,27 @@ impl ShapedLine {
         self.rows.get(i).map_or((0.0, self.height), |r| (r.1, r.2))
     }
 
+    /// The caret before `byte` (D-407): its x (physical px, from its
+    /// row's start) and its row's top and bottom. Works for a single line
+    /// and a wrapped block alike; at the end of a wrapped block it's after
+    /// the last row's text (not at the widest row's end, as `x_for_byte`
+    /// gives).
+    pub fn caret_at(&self, byte: usize) -> (f32, f32, f32) {
+        let (top, bottom) = self.line_box(byte);
+        let len = self.clusters.last().map_or(0, |c| c.0 as usize);
+        let x = if byte >= len && !self.rows.is_empty() {
+            self.row_widths.last().copied().unwrap_or(self.width)
+        } else {
+            self.x_for_byte(byte)
+        };
+        (x, top, bottom)
+    }
+
+    /// How many rows a wrapped block has (1 for a single line).
+    pub fn row_count(&self) -> usize {
+        self.rows.len().max(1)
+    }
+
     /// Where bytes `from..to` are, row by row (D-359: a selection):
     /// `(x0, x1, top, bottom)` in physical px from the block's origin; a
     /// range running on past a row's end takes the row to its end.

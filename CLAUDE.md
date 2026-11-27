@@ -96,7 +96,7 @@ The framework is AppKit-style retained widgets, chosen by Chris. A SwiftUI-style
 
 **Drawing and damage:**
 - **Invalidate the minimum.** Prefer `set_needs_display_in(rect)` over `set_needs_display()`.
-- **Layout is incremental (D-366).** A widget whose size may have changed must be reached through `tree.get_mut` (measured again), or ask with `set_needs_layout()` (everything laid out again). Changing what `measure` returns through `get_mut_quiet` or shared state alone leaves a stale layout; `OXIDE_VERIFY_LAYOUT=panic` catches it.
+- **Layout is incremental (D-366).** A widget whose size may have changed must be reached through `tree.get_mut` (measured again), or ask with `set_needs_layout()` (everything laid out again); a widget whose own state changes its size (a field gaining a line) calls `cx.set_needs_measure()` (D-407). Changing what `measure` returns through `get_mut_quiet` or shared state alone leaves a stale layout; `OXIDE_VERIFY_LAYOUT=panic` catches it.
 - **Skip work outside the damage.** Quads and glyphs outside the frame's damage rects are dropped by the scene (D-366); a big widget can ask `cx.scene.shows(area)` before working out what it would draw there. Only skip pure drawing, never state a later frame or a hit test needs.
 - **Scroll with `scroll_rect`** (`scrollRect:by:`), never by repainting everything.
 - **Widgets redraw their own focus indication** on `FocusGained`/`FocusLost`; the tree doesn't do it for you.
