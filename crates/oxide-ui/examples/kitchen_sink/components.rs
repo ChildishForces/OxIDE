@@ -8,10 +8,10 @@ use std::rc::Rc;
 use oxide_ui::icons;
 use oxide_ui::kit::taffy::{Dimension, FlexDirection, LengthPercentageAuto, Size, Style};
 use oxide_ui::kit::widgets::{
-    Button, ContextMenu, DocPopup, FadeIn, Hairline, IconBar, Label, Link, ListView, MemoryTable,
-    MenuEntry, MenuRow, Panel, PopUpButton, PopupItem, PopupList, ProgressBar, RadioGroup,
-    SearchField, SegmentedControl, Shimmer, Spinner, SplitButton, SplitPart, TabBar, TabItem,
-    TableView, TextField, Toggle, Tooltip, scroll_view, split_view,
+    Button, ButtonSize, ContextMenu, DocPopup, FadeIn, Hairline, IconBar, Label, Link, ListView,
+    MemoryTable, MenuEntry, MenuRow, Panel, PopUpButton, PopupItem, PopupList, ProgressBar,
+    RadioGroup, SearchField, SegmentedControl, Shimmer, Spinner, TabBar, TabItem, TableView,
+    TextField, Toggle, Tooltip, scroll_view, split_view,
 };
 use oxide_ui::kit::{WidgetId, WidgetTree};
 use oxide_ui::theme;
@@ -47,13 +47,15 @@ pub fn stories() -> Vec<Story> {
             group: "Actions",
             name: "Button",
             icon: icons::general_add,
-            lead: "A push button starts an action right away. Use it in dialogs, forms and empty states; a toolbar uses an icon bar instead.",
+            lead: "A push button starts an action right away. Use it in dialogs, forms and empty states; a toolbar uses an icon bar instead. Plain or default, filled or outlined, Regular or Compact, and any of them can be split with a ▾ menu.",
             api: "kit::widgets::Button",
-            refs: &["D-276"],
+            refs: &["D-276", "D-419", "D-420"],
             knobs: &[
                 Knob::Text("Title", "Save Changes"),
                 Knob::Choice("Kind", &["Plain", "Default"], 1),
+                Knob::Choice("Size", &["Regular", "Compact"], 0),
                 Knob::Toggle("Outlined", false),
+                Knob::Toggle("Split (menu)", false),
                 Knob::Toggle("Icon", false),
                 Knob::Toggle("Disabled", false),
             ],
@@ -76,15 +78,20 @@ pub fn stories() -> Vec<Story> {
             group: "Actions",
             name: "Split button",
             icon: icons::tool_window_agents,
-            lead: "An action and a menu of alternatives in one outline: click the title for the usual case, the ▾ for the others (New Session, Run All Tests).",
-            api: "kit::widgets::SplitButton",
-            refs: &["D-392"],
+            lead: "An action and a menu of alternatives in one button: click the title for the usual case, the chevron for the others (New Session, Run All Tests). It's a `Button` with `.menu(..)`, so it comes in every button variant; the Agents panel's is outlined and Compact.",
+            api: "kit::widgets::Button::menu",
+            refs: &["D-392", "D-420"],
             knobs: &[
                 Knob::Text("Title", "New Session"),
+                Knob::Choice("Kind", &["Plain", "Default"], 0),
+                Knob::Choice("Size", &["Regular", "Compact"], 1),
+                Knob::Toggle("Outlined", true),
+                Knob::Toggle("Split (menu)", true),
                 Knob::Toggle("Icon", true),
+                Knob::Toggle("Disabled", false),
             ],
-            play: Some(play_split),
-            code: code_split,
+            play: Some(play_button),
+            code: code_button,
             gallery: Some(split_buttons),
             dos: &[
                 "Use it when one choice is far more common than the rest.",
@@ -587,15 +594,26 @@ fn play_button(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
     let r = cx.requests.clone();
     let title = k.text("Title").to_string();
     let t = title.clone();
-    let mut b = Button::new(title).on_click(move |_| log(&r, format!("Button: {t}")));
+    let split = k.on("Split (menu)");
+    let mut b = Button::new(title).on_click(move |_| log(&r, format!("{t}: the action")));
     if k.pick("Kind") == 1 {
         b = b.default_button();
+    }
+    if k.pick("Size") == 1 {
+        b = b.size(ButtonSize::Compact);
     }
     if k.on("Outlined") {
         b = b.outlined();
     }
+    if split {
+        let r = cx.requests.clone();
+        let t = k.text("Title").to_string();
+        b = b
+            .menu_titled("More")
+            .menu(move |_| log(&r, format!("{t}: the ▾ (its menu)")));
+    }
     if k.on("Icon") {
-        b = b.icon(icons::refresh().clone());
+        b = b.icon(button_icon(split).clone());
     }
     if k.on("Disabled") {
         b.set_enabled(false);
@@ -603,134 +621,115 @@ fn play_button(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
     tree.add_child(at, b);
 }
 
+/// A split button's usual icon is its agent's; a plain one's an action's.
+fn button_icon(split: bool) -> &'static oxide_render::Icon {
+    if split {
+        icons::tool_window_agents()
+    } else {
+        icons::refresh()
+    }
+}
+
 fn code_button(k: &Knobs) -> String {
+    let split = k.on("Split (menu)");
     let mut s = format!("let mut button = Button::new({})", lit(k.text("Title")));
     if k.pick("Kind") == 1 {
         s += "\n    .default_button()";
+    }
+    if k.pick("Size") == 1 {
+        s += "\n    .size(ButtonSize::Compact)";
     }
     if k.on("Outlined") {
         s += "\n    .outlined()";
     }
     if k.on("Icon") {
-        s += "\n    .icon(icons::refresh().clone())";
+        s += if split {
+            "\n    .icon(icons::tool_window_agents().clone())"
+        } else {
+            "\n    .icon(icons::refresh().clone())"
+        };
     }
-    s += "\n    .on_click(|cx| { /* … */ });";
+    s += "\n    .on_click(|cx| { /* the usual case */ })";
+    if split {
+        s += "\n    .menu_titled(\"More\")\n    .menu(|cx| { /* show the alternatives under it */ })";
+    }
+    s += ";";
     if k.on("Disabled") {
         s += "\nbutton.set_enabled(false);";
     }
     s + "\ntree.add_child(parent, button);"
 }
 
+/// A row of a variant: its title, then the same with an icon, disabled,
+/// and split; `f` makes the variant from a fresh button.
+fn button_row(tree: &mut WidgetTree, at: WidgetId, cx: &Ctx, name: &str, f: fn(Button) -> Button) {
+    for (title, icon, enabled, split) in [
+        (name, false, true, false),
+        ("With icon", true, true, false),
+        ("Disabled", false, false, false),
+        ("Split", false, true, true),
+    ] {
+        let r = cx.requests.clone();
+        let what = format!("{name}, {title}");
+        let w = what.clone();
+        let mut b = f(Button::new(title)).on_click(move |_| log(&r, format!("{w}: clicked")));
+        if icon {
+            b = b.icon(icons::refresh().clone());
+        }
+        if split {
+            let r = cx.requests.clone();
+            b = b.menu(move |_| log(&r, format!("{what}: the ▾ (its menu)")));
+        }
+        b.set_enabled(enabled);
+        tree.add_child(at, b);
+    }
+}
+
 fn buttons(tree: &mut WidgetTree, doc: WidgetId, cx: &Ctx) {
-    let r = &cx.requests;
-    let b = section(tree, doc, "Plain, default, disabled, with an icon");
-    let r1 = r.clone();
+    let b = section(tree, doc, "Plain: with an icon, disabled, split");
+    button_row(tree, b, cx, "Plain", |b| b);
+    let b = section(tree, doc, "Default");
+    button_row(tree, b, cx, "Default", Button::default_button);
+    let b = section(tree, doc, "Outlined: a border, no fill, no hover");
+    button_row(tree, b, cx, "Outlined", Button::outlined);
+    let b = section(tree, doc, "Compact: 8 px sides, no least width");
+    button_row(tree, b, cx, "Compact", |b| b.size(ButtonSize::Compact));
+    let b = section(tree, doc, "The Agents panel's: outlined, Compact, split");
+    let r = cx.requests.clone();
+    let m = cx.requests.clone();
     tree.add_child(
         b,
-        Button::new("Button").on_click(move |_| log(&r1, "Button clicked")),
-    );
-    let r2 = r.clone();
-    tree.add_child(
-        b,
-        Button::new("Default")
-            .default_button()
-            .on_click(move |_| log(&r2, "Default clicked")),
-    );
-    let mut off = Button::new("Disabled");
-    off.set_enabled(false);
-    tree.add_child(b, off);
-    let r3 = r.clone();
-    tree.add_child(
-        b,
-        Button::new("With icon")
-            .icon(icons::refresh().clone())
-            .on_click(move |_| log(&r3, "With icon clicked")),
-    );
-    let b = section(
-        tree,
-        doc,
-        "Outlined, drawn as a split button is (one at the end)",
-    );
-    let r4 = r.clone();
-    tree.add_child(
-        b,
-        Button::new("Outlined")
+        Button::new("New Session")
+            .icon(icons::tool_window_agents().clone())
             .outlined()
-            .on_click(move |_| log(&r4, "Outlined clicked")),
+            .size(ButtonSize::Compact)
+            .menu_titled("Choose the agent")
+            .on_click(move |_| log(&r, "New Session: the action"))
+            .menu(move |_| log(&m, "New Session: the ▾ (its menu)")),
     );
-    let r5 = r.clone();
-    tree.add_child(
-        b,
-        Button::new("With icon")
-            .outlined()
-            .icon(icons::refresh().clone())
-            .on_click(move |_| log(&r5, "Outlined with icon clicked")),
-    );
-    let mut off = Button::new("Disabled").outlined();
-    off.set_enabled(false);
-    tree.add_child(b, off);
-    tree.add_child(b, SplitButton::new(None, "Split").menu_titled("More"));
     let b = section(tree, doc, "A dialog's buttons: the default last");
     tree.add_child(b, Button::new("Cancel"));
     tree.add_child(b, Button::new("Apply"));
     tree.add_child(b, Button::new("OK").default_button());
 }
 
-// ── Split button ───────────────────────────────────────────────────────
-
-fn play_split(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
-    let r = cx.requests.clone();
-    let title = k.text("Title").to_string();
-    let icon = k.on("Icon").then(|| icons::tool_window_agents().clone());
-    let t = title.clone();
-    tree.add_child(
-        at,
-        SplitButton::new(icon, &title)
-            .menu_titled("More")
-            .on_click(move |_, part| {
-                log(
-                    &r,
-                    match part {
-                        SplitPart::Action => format!("{t}: the action"),
-                        SplitPart::Menu => format!("{t}: the ▾ (its menu)"),
-                    },
-                )
-            }),
-    );
-}
-
-fn code_split(k: &Knobs) -> String {
-    let icon = if k.on("Icon") {
-        "Some(icons::tool_window_agents().clone())"
-    } else {
-        "None"
-    };
-    format!(
-        "SplitButton::new({icon}, {})\n    .menu_titled(\"More\")\n    .on_click(|cx, part| match part {{\n        SplitPart::Action => {{ /* the usual case */ }}\n        SplitPart::Menu => {{ /* show the alternatives under it */ }}\n    }})",
-        lit(k.text("Title"))
-    )
-}
-
 fn split_buttons(tree: &mut WidgetTree, doc: WidgetId, cx: &Ctx) {
-    let b = section(tree, doc, "With an icon, and without (click either part)");
-    for (icon, title) in [
-        (Some(icons::tool_window_agents().clone()), "New Session"),
-        (None, "Run All Tests"),
+    let b = section(tree, doc, "In every variant (click either part)");
+    for (title, f) in [
+        ("Plain", (|b| b) as fn(Button) -> Button),
+        ("Default", Button::default_button),
+        ("Outlined", Button::outlined),
+        ("Compact", |b: Button| {
+            b.outlined().size(ButtonSize::Compact)
+        }),
     ] {
-        let r1 = cx.requests.clone();
+        let (r, m) = (cx.requests.clone(), cx.requests.clone());
         tree.add_child(
             b,
-            SplitButton::new(icon, title)
-                .menu_titled("More")
-                .on_click(move |_, part| {
-                    log(
-                        &r1,
-                        match part {
-                            SplitPart::Action => format!("{title}: the action"),
-                            SplitPart::Menu => format!("{title}: the ▾ (its menu)"),
-                        },
-                    )
-                }),
+            f(Button::new(title))
+                .icon(icons::tool_window_agents().clone())
+                .on_click(move |_| log(&r, format!("{title}: the action")))
+                .menu(move |_| log(&m, format!("{title}: the ▾ (its menu)"))),
         );
     }
 }

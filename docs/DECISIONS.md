@@ -5398,6 +5398,15 @@ The last of D-410's milestones. `oxide-profile-go` is active for a `go.mod` or `
 - **Also:** `Scene::quads()` in `oxide-render`, so tests can check what was drawn.
 - **Verified:** a test (the default and plain, at rest and pressed: one quad, no fill, `POPUP_BORDER`, 1 px, 5 px corners); snapshots of the gallery row in Dark and Light, one hovered, next to a split button.
 
+### D-420 · Split is a button option; buttons get a size
+
+- **What (Chris):** "we should be able to do the split button with any button variant. Also please add a size parameter to the button that encompasses both the normal button size and the split button size."
+- **Decided:** `SplitButton` is gone; a split button is a `Button` with `.menu(|cx| ..)`, so it combines with plain, default, outlined, an icon, disabled and either size. `ButtonSize::Regular` is the old push button (14 px sides, at least 72 px wide, the default) and `Compact` the old split button's (8 px sides, as wide as its content); both stay 28 px tall, as both were.
+- **Behaviour kept from the split button:** a press on the ▾ calls the menu callback at once; the outlined look doesn't repaint on hover; two virtual buttons to accessibility. **New:** the action fires on release (it fired on press), as every other button's does; ↓ opens the menu from the keyboard; `not_focusable()` keeps the Agents panel's New Session out of the Tab order, as it was.
+- **The ▾ on the default's blue** is drawn from round quads in the button's text colour: icons can't be tinted, and the grey chevron vanished on the light theme's blue. An icon before a default button's title has the same problem; that's older and left alone.
+- **Migrated:** the Agents panel's New Session (`Button` outlined, Compact, split, not focusable). The kitchen sink's Button page gets Size and Split options and a gallery row per variant (each with an icon, disabled and split); the Split button page uses the same playground with split, outlined and Compact on.
+- **Verified:** tests (every variant split: the ▾ press opens the menu and doesn't click, the action clicks on release, ↓ opens the menu, outlined repaints nothing on hover; Regular's 72 px least width, Compact's 6 px less a side, the ▾'s 24 px); snapshots of the gallery and the Split button page in Dark and Light; the IDE's Agents panel (New Session as before; a click on its ▾ opens the agent menu under it).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

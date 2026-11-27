@@ -1412,23 +1412,18 @@ impl Agents {
                         ..row_style(6.0)
                     }),
                 );
-                // A split button: New Session, then ▾ (D-392).
-                let c = clicks.clone();
+                // A split button: New Session, then ▾ (D-392, D-420).
+                let (c, m) = (clicks.clone(), clicks.clone());
                 let button = tree.add_child(
                     top,
-                    oxide_ui::kit::widgets::SplitButton::new(
-                        Some(oxide_ui::icons::tool_window_agents().clone()),
-                        "New Session",
-                    )
-                    .menu_titled("Choose the agent")
-                    .on_click(move |_, part| {
-                        c.borrow_mut().push(match part {
-                            oxide_ui::kit::widgets::SplitPart::Action => {
-                                PanelClick::New(usize::MAX)
-                            }
-                            oxide_ui::kit::widgets::SplitPart::Menu => PanelClick::AgentMenu,
-                        })
-                    }),
+                    oxide_ui::kit::widgets::Button::new("New Session")
+                        .icon(oxide_ui::icons::tool_window_agents().clone())
+                        .outlined()
+                        .size(oxide_ui::kit::widgets::ButtonSize::Compact)
+                        .not_focusable()
+                        .menu_titled("Choose the agent")
+                        .on_click(move |_| c.borrow_mut().push(PanelClick::New(usize::MAX)))
+                        .menu(move |_| m.borrow_mut().push(PanelClick::AgentMenu)),
                 );
                 *new_button.borrow_mut() = Some(button);
                 let c = clicks.clone();
@@ -3886,7 +3881,7 @@ impl Agents {
             .and_then(|a| self.agents[a].icon.clone())
             .unwrap_or_else(|| oxide_ui::icons::tool_window_agents().clone());
         if let Some(b) = *self.new_button.borrow()
-            && let Some(w) = tree.get_mut::<oxide_ui::kit::widgets::SplitButton>(b)
+            && let Some(w) = tree.get_mut::<oxide_ui::kit::widgets::Button>(b)
         {
             w.set_icon(Some(icon));
         }
