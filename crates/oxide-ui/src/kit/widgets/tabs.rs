@@ -336,6 +336,16 @@ impl TabBar {
     /// The tabs placed from their natural widths and how much of their
     /// close room shows.
     fn place(&mut self) {
+        // Scrolled to the end (within a close button's room of it): kept
+        // at the end as tabs grow or shrink, so a revealing tab's room
+        // comes and goes at the right edge instead of leaving a space
+        // there (D-439).
+        let view = self.view_width();
+        let old_max = (self.total_width() - view).max(0.0);
+        let at_end = view > 0.0
+            && !self.layout.is_empty()
+            && old_max > 0.0
+            && self.scroll >= old_max - (GAP + CLOSE + PAD_RIGHT);
         let mut x = LEFT;
         self.layout.clear();
         for (i, &(w, room)) in self.natural.iter().enumerate() {
@@ -343,6 +353,10 @@ impl TabBar {
             let w = (w + room * r).round();
             self.layout.push((x, w));
             x += w + SPACING;
+        }
+        if view > 0.0 {
+            let max = (self.total_width() - view).max(0.0);
+            self.scroll = if at_end { max } else { self.scroll.min(max) };
         }
         // Drawn where laid out, unless tabs are moving aside for a drop.
         if self.tick.is_none() && self.drop_slot.is_none() {
@@ -1467,6 +1481,76 @@ mod tests {
         // Selecting moves tabs: the bar repaints.
         let b = tree.get_mut_quiet::<TabBar>(id).unwrap();
         assert_eq!(b.set_selected(Some(1)), vec![b.bounds]);
+    }
+
+    /// Scrolled to the end (D-439): the last tab revealing its close
+    /// button, and hiding it again, keeps the tabs' end at the bar's
+    /// right edge every frame, with no space left after it.
+    #[test]
+    fn a_bar_scrolled_to_its_end_stays_there_as_a_tab_reveals() {
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Panel::new(Style {
+            flex_direction: taffy::FlexDirection::Column,
+            ..Default::default()
+        }));
+        tree.set_root(root);
+        let holder = tree.add_child(
+            root,
+            Panel::new(Style {
+                flex_direction: taffy::FlexDirection::Column,
+                size: taffy::Size {
+                    width: Dimension::length(200.0),
+                    height: Dimension::auto(),
+                },
+                ..Default::default()
+            }),
+        );
+        let id = tree.add_child(holder, TabBar::new().on_close(|_, _| {}));
+        let tabs = ["main.rs", "lib.rs", "state.rs", "parser.rs", "lexer.rs"]
+            .iter()
+            .map(|t| TabItem {
+                title: t.to_string(),
+                ..Default::default()
+            })
+            .collect();
+        tree.get_mut::<TabBar>(id).unwrap().set_tabs(tabs, Some(0));
+        let mut text = oxide_render::TextSystem::new();
+        let mut paint = |tree: &mut WidgetTree| {
+            let mut scene = oxide_render::Scene::new(1.0);
+            tree.layout((600.0, 400.0), 1.0, &mut text);
+            let f = tree.frame(id);
+            tree.invalidate(f);
+            tree.paint(&mut scene, &mut text);
+        };
+        paint(&mut tree);
+        // Scrolled all the way.
+        let b = tree.frame(id);
+        tree.scroll((b.x + 50.0, b.y + 10.0), 1000.0, 0.0, true);
+        paint(&mut tree);
+        let end = |tree: &mut WidgetTree| {
+            let bar = tree.get_mut_quiet::<TabBar>(id).unwrap();
+            let last = bar.tab_rect(bar.tabs.len() - 1);
+            (last.x + last.w + LEFT, bar.bounds.x + bar.view_width())
+        };
+        let (e, edge) = end(&mut tree);
+        assert_eq!(e, edge, "at the end");
+        // The last tab hovered: it grows, its end kept at the edge.
+        let r = tree.get_mut_quiet::<TabBar>(id).unwrap().tab_rect(4);
+        tree.mouse_moved((r.x + 5.0, r.y + r.h / 2.0));
+        for _ in 0..30 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            paint(&mut tree);
+            let (e, edge) = end(&mut tree);
+            assert_eq!(e, edge, "revealing");
+        }
+        // Left: it shrinks back, still at the edge (no space after it).
+        tree.mouse_moved((590.0, 390.0));
+        for _ in 0..30 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            paint(&mut tree);
+            let (e, edge) = end(&mut tree);
+            assert_eq!(e, edge, "hiding");
+        }
     }
 
     #[test]

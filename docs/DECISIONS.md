@@ -5630,6 +5630,13 @@ Three languages from PLAN.md §2.16 group 4 (Chris: "Let's do Lua, TF, Nix next"
 - **Done:** in a `.small()` `SearchField`, a toggle's on fill and any button's hover fill are inset 1 px on every side: 20 px squares in the 22 px buttons, in a 26 px field, clear of the focus border by a pixel. The buttons' hit areas and icons are unchanged, and the regular field keeps its 22 px fills.
 - **Verified:** a snapshot of the Git log's "Text or hash" with `.*` on and `Cc` hovered (the fill read from the PNG: 20 px tall, a 1 px gap inside the 2 px focus border); the workspace's tests and clippy.
 
+### D-439 · A tab bar scrolled to its end stays there as tabs reveal
+
+- **What (Chris):** with tabs revealing their close buttons on hover (D-437), the last tab of a scrolled bar "is acting like it's still there": hidden again, it left its room as a space at the bar's end. If the bar is at the end of its scroll (within a close button's room of it), keep it anchored to the right so the animation looks right.
+- **Done:** whenever the tabs are placed again (`TabBar::place`, each frame of a reveal), a bar scrolled to within a close button's room (`GAP + CLOSE + PAD_RIGHT`, 28 px) of its end is scrolled to its new end. A hovered last tab grows to the left, its × at the right edge, and shrinks back to the edge. Anywhere else the scroll is only clamped, so a bar never shows space past its last tab.
+- **Verified:** a test (a 200 px bar scrolled to the end: the tabs' end at the bar's edge every frame of the last tab's reveal and its hiding; it fails with the anchoring turned off); kitchen sink snapshots of the Tabs playground scrolled to the end: at rest, the last tab hovered (the × at the edge), and after (no space); the workspace's tests with `OXIDE_VERIFY_LAYOUT=panic`, clippy, kit-spike's `--verify-partial`.
+- **Not verified:** live.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
