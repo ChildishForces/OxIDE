@@ -5506,6 +5506,15 @@ Three languages from PLAN.md §2.16 group 4 (Chris: "Let's do Lua, TF, Nix next"
 - **Verified:** tests (the pane's rows and toolbar; the console's lines and record; worktree listing and rows; the filter's regex and case, here and in `git log`); snapshots of the window on this repository (each tab, a branch clicked filtering the log, a commit selected filling both panes), with `OXIDE_VERIFY_LAYOUT=1`; the workspace's tests, clippy, and the kit-spike and ui-spike `--verify-partial` runs.
 - **Not verified:** New Worktree, Remove and Open live (they run git and open a window; not run against this repository); the toolbar's branch operations beyond their tests (they reuse the popup's).
 
+### D-429 · Scrollbars fade in and out
+
+- **What (Chris):** "Please ensure that when a scrollbar autohides/shows, it fades out/in."
+- **Decided:** in `Scrollbars`, so every widget with them (scroll views, trees, tables, the terminal, Find in Files, the editor's horizontal bar) fades without changes: a bar that appears fades in over 150 ms (smoothstep) from when it's woken; when its linger ends it stays drawn, fading out over 150 ms, then goes. Woken while fading out, it turns back from the opacity it has. A held thumb is opaque.
+- **Repaints:** owners already repaint a bar's strip at `v_hides_at`/`h_hides_at`; those now return the next frame (8 ms) while it fades, the start of its fade out while it rests, and nothing once it's gone, so a fade repaints only the strip and idle costs nothing.
+- **Verifiers:** under `focus::set_instant` (the spikes' `--verify-partial`), fades are instant, as the focus border's: with them, a partial frame and the full one it's compared with caught the thumb at different opacities (kit-spike: 6,252 differing pixels in its column).
+- **Verified:** tests (the opacity in and out, the repaints asked for, turning back mid-fade); a snapshot shown 400 ms after a scroll and gone after 2.3 s; all three `--verify-partial` runs; the workspace's tests.
+- **Not verified:** the fade's look mid-way on screen (snapshots can't hit a 150 ms window reliably).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
