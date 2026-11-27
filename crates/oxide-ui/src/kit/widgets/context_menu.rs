@@ -11,6 +11,10 @@
 //! IntelliJ's New menu ("Search file type"): typing filters the rows to
 //! those whose title has it (any case), the first lit; Backspace takes a
 //! character back.
+//!
+//! `footer(text)` (D-436) puts a muted hint under the rows, as IntelliJ's
+//! "Press ⌫ to clear the filter"; `on_delete(id)` makes ⌫ or ⌦ choose
+//! `id`, as if a row had been.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -43,6 +47,9 @@ const FONT: f32 = 13.0;
 /// A searchable menu's search line, above its rows.
 const SEARCH_H: f32 = 32.0;
 const HIGHLIGHT: crate::theme::Token = theme::TREE_SELECTION;
+/// A footer's height and font size (D-436).
+const FOOTER_H: f32 = 28.0;
+const FOOTER_FONT: f32 = 12.0;
 
 /// A row or a separator.
 #[derive(Clone)]
@@ -140,6 +147,10 @@ pub struct ContextMenu {
     bounds: Rect,
     /// Not a submenu (← doesn't close it).
     root: bool,
+    /// A hint under the rows (D-436), shaped at a scale.
+    footer: Option<(String, Option<(f32, ShapedLine)>)>,
+    /// What ⌫ or ⌦ chooses (D-436).
+    delete_id: Option<usize>,
 }
 
 impl ContextMenu {
@@ -154,7 +165,35 @@ impl ContextMenu {
             shaped: None,
             bounds: Rect::default(),
             root: true,
+            footer: None,
+            delete_id: None,
         }
+    }
+
+    /// A muted hint under the rows (D-436), as IntelliJ's filter menus'
+    /// "Press ⌫ to clear the filter".
+    pub fn footer(mut self, text: impl Into<String>) -> Self {
+        self.footer = Some((text.into(), None));
+        self
+    }
+
+    /// ⌫ or ⌦ chooses `id` (D-436): a filter menu's clear. Not with a
+    /// search line, whose ⌫ takes a character back.
+    pub fn on_delete(mut self, id: usize) -> Self {
+        self.delete_id = Some(id);
+        self
+    }
+
+    /// The footer's height (none without one).
+    fn footer_h(&self) -> f32 {
+        if self.footer.is_some() { FOOTER_H } else { 0.0 }
+    }
+
+    /// How a menu is shown as an overlay (for an owner showing one from
+    /// an event, `EventCx::show_overlay`): at a point, taking keys first,
+    /// gone on a click outside.
+    pub fn overlay_options() -> OverlayOptions {
+        Self::options()
     }
 
     /// A search line at the top (D-426): typing filters the rows, the
@@ -484,7 +523,21 @@ impl Widget for ContextMenu {
         }
         let rows: f32 = self.entries.iter().map(Self::row_h).sum();
         // With nothing found, room for the search line alone.
-        let h = self.header() + 2.0 * PAD_Y + rows;
+        let h = self.header() + 2.0 * PAD_Y + rows + self.footer_h();
+        if let Some((text, _)) = &self.footer {
+            let fw = cx
+                .text
+                .shape_line(
+                    text,
+                    &[],
+                    theme::TEXT_MUTED.get(),
+                    &ui_style(FOOTER_FONT),
+                    s,
+                )
+                .width
+                / s;
+            w = w.max(TEXT_X + fw + PAD_RIGHT);
+        }
         (w.ceil(), h)
     }
 
@@ -584,6 +637,22 @@ impl Widget for ContextMenu {
                 }
             }
         }
+        if let Some((text, shaped)) = &mut self.footer {
+            if shaped.as_ref().is_none_or(|(sc, _)| *sc != s) {
+                let line = cx.text.shape_line(
+                    text,
+                    &[],
+                    theme::TEXT_MUTED.get(),
+                    &ui_style(FOOTER_FONT),
+                    s,
+                );
+                *shaped = Some((s, line));
+            }
+            let line = &shaped.as_ref().unwrap().1;
+            let top = b.y + b.h - PAD_Y - FOOTER_H;
+            let ty = snap(top + (FOOTER_H - line.height / s) / 2.0);
+            cx.text.paint_line(cx.scene, line, (b.x + TEXT_X, ty));
+        }
     }
 
     /// The shadow draws outside the frame.
@@ -665,6 +734,11 @@ impl Widget for ContextMenu {
             if let Some(i) = self.hover {
                 self.choose(cx, i);
             }
+        } else if let Some(id) = self.delete_id.filter(|_| {
+            self.search.is_none()
+                && (*action == actions::DELETE_BACKWARD || *action == actions::DELETE_FORWARD)
+        }) {
+            self.chosen.set(Some(id));
         } else if *action == actions::DELETE_BACKWARD && self.search.is_some() {
             let mut query = self.query().to_string();
             query.pop();
@@ -683,8 +757,9 @@ impl Widget for ContextMenu {
     }
 
     fn validate(&self, action: &Action) -> bool {
-        if *action == actions::DELETE_BACKWARD {
-            return self.search.is_some();
+        if *action == actions::DELETE_BACKWARD || *action == actions::DELETE_FORWARD {
+            return self.search.is_some() && *action == actions::DELETE_BACKWARD
+                || self.delete_id.is_some();
         }
         [
             actions::MOVE_DOWN,

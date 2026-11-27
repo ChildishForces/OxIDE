@@ -98,6 +98,33 @@ impl Toggle {
     }
 }
 
+/// A checkbox's box in `r` (14 px), checked or not: the accent with a ✓,
+/// or the box's fill (its border is the caller's: `FocusBorder` for a
+/// control, a hairline in a tree's rows).
+pub fn draw_check_box(cx: &mut DrawCx, r: Rect, on: bool) {
+    if on {
+        cx.scene.quad(Quad::fill(r, CHECKED.get()).rounded(3.0));
+        // The check mark is a glyph: quads can't draw diagonals.
+        let scale = cx.scale;
+        let mark = cx.text.shape_line(
+            "✓",
+            &[],
+            theme::TEXT_ON_ACCENT.get(),
+            &ui_style(11.0),
+            scale,
+        );
+        let x = r.x + (r.w - mark.width / scale) / 2.0;
+        let y = r.y + (r.h - mark.height / scale) / 2.0;
+        cx.text.paint_line(cx.scene, &mark, (x, y));
+    } else {
+        cx.scene
+            .quad(Quad::fill(r, theme::CHECKBOX.get()).rounded(3.0));
+    }
+}
+
+/// A checkbox's size.
+pub const CHECK_BOX: f32 = BOX;
+
 impl Widget for Toggle {
     /// Shaped in the old theme's colours (D-339).
     fn theme_changed(&mut self) {
@@ -121,26 +148,13 @@ impl Widget for Toggle {
     fn draw(&mut self, cx: &mut DrawCx) {
         let b = cx.bounds();
         let r = Self::box_rect(b);
-        if self.on {
-            cx.scene.quad(Quad::fill(r, CHECKED.get()).rounded(3.0));
-            self.focus.draw(cx, r, 3.0, CHECKED.get());
-            // The check mark is a glyph: quads can't draw diagonals.
-            let scale = cx.scale;
-            let mark = cx.text.shape_line(
-                "✓",
-                &[],
-                theme::TEXT_ON_ACCENT.get(),
-                &ui_style(11.0),
-                scale,
-            );
-            let x = r.x + (r.w - mark.width / scale) / 2.0;
-            let y = r.y + (r.h - mark.height / scale) / 2.0;
-            cx.text.paint_line(cx.scene, &mark, (x, y));
+        draw_check_box(cx, r, self.on);
+        let border = if self.on {
+            CHECKED.get()
         } else {
-            cx.scene
-                .quad(Quad::fill(r, theme::CHECKBOX.get()).rounded(3.0));
-            self.focus.draw(cx, r, 3.0, theme::CHECKBOX_BORDER.get());
-        }
+            theme::CHECKBOX_BORDER.get()
+        };
+        self.focus.draw(cx, r, 3.0, border);
         let scale = cx.scale;
         let line = self.shaped(cx.text, scale).clone();
         let y = b.y + (b.h - line.height / scale) / 2.0;

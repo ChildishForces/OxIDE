@@ -47,6 +47,8 @@ const LEFT: f32 = 8.0;
 const ICON: f32 = 16.0;
 const ICON_X: f32 = 18.0;
 const LABEL_X: f32 = ICON_X + ICON + 6.0;
+/// What a checkable tree's box adds before the icon (D-436).
+const CHECK_W: f32 = 22.0;
 /// What a mark after the icon adds before the label (D-233).
 const MARK_W: f32 = 14.0;
 /// The selection: a rounded highlight inset from the edges.
@@ -220,6 +222,30 @@ impl FileTree {
             ..Default::default()
         };
         Self::scan_rules(root, &rules)
+    }
+
+    /// `root`'s first level only (D-436): its folders read as they're
+    /// opened (`TreeView` loads them), for a tree of a whole repository
+    /// shown at once (a dialog's), which can't wait for a full scan.
+    pub fn scan_shallow(root: &Path, rules: &ScanRules) -> io::Result<Self> {
+        let name = root.file_name().map_or_else(
+            || root.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        let mut tree = Self {
+            root: root.to_path_buf(),
+            nodes: vec![Node {
+                name: name.into(),
+                parent: 0,
+                children: Vec::new(),
+                is_dir: true,
+                depth: 0,
+                kind: None,
+                unloaded: false,
+            }],
+        };
+        tree.read_dir(0, rules, false);
+        Ok(tree)
     }
 
     /// Scan `root` with `rules` (D-382): hidden folders left out, every
@@ -554,6 +580,9 @@ pub struct TreeView {
     /// The detail columns' colours (muted where not given; D-264).
     detail_colors: Vec<Option<crate::theme::Paint>>,
     detail_widths: Vec<f32>,
+    /// Checkable (D-436): a box before each row's icon, and the nodes
+    /// checked.
+    checks: Option<std::collections::HashSet<u32>>,
 }
 
 /// Indent guides (D-229): faint, a little above the panel.
@@ -672,10 +701,55 @@ impl TreeView {
             node_details: Vec::new(),
             detail_colors: Vec::new(),
             detail_widths: Vec::new(),
+            checks: None,
         };
         view.root_path = shown_path(&view.tree.root);
         view.reset_rows();
         view
+    }
+
+    /// A box before each row's icon (D-436), as IntelliJ's Select Paths
+    /// tree: a click on it, or Space, checks or unchecks the row.
+    pub fn checkable(mut self) -> Self {
+        self.checks = Some(Default::default());
+        self
+    }
+
+    /// The checked rows' paths (absolute), in the tree's order.
+    pub fn checked_paths(&self) -> Vec<PathBuf> {
+        let Some(checks) = &self.checks else {
+            return Vec::new();
+        };
+        let mut ids: Vec<u32> = checks.iter().copied().collect();
+        ids.sort_unstable();
+        ids.into_iter()
+            .map(|id| self.tree.root.join(self.tree.path(id)))
+            .collect()
+    }
+
+    /// Check or uncheck node `id` (a checkable tree's).
+    pub fn set_checked(&mut self, id: u32, on: bool) {
+        if let Some(checks) = &mut self.checks {
+            if on {
+                checks.insert(id);
+            } else {
+                checks.remove(&id);
+            }
+        }
+    }
+
+    pub fn is_checked(&self, id: u32) -> bool {
+        self.checks.as_ref().is_some_and(|c| c.contains(&id))
+    }
+
+    /// Where a row's icon goes from its indent: after the box in a
+    /// checkable tree.
+    fn icon_x(&self) -> f32 {
+        if self.checks.is_some() {
+            ICON_X + CHECK_W
+        } else {
+            ICON_X
+        }
     }
 
     /// Show rows clipped by the view's right edge in full while the mouse
@@ -1034,13 +1108,15 @@ impl TreeView {
 
     /// A node's label's left edge from its row's indent.
     fn label_x(&self, id: u32) -> f32 {
-        if self.iconless.get(id as usize).copied().unwrap_or(false) {
-            ICON_X
-        } else if self.mark(id).is_some() {
-            LABEL_X + MARK_W
-        } else {
-            LABEL_X
-        }
+        let extra = self.icon_x() - ICON_X;
+        extra
+            + if self.iconless.get(id as usize).copied().unwrap_or(false) {
+                ICON_X
+            } else if self.mark(id).is_some() {
+                LABEL_X + MARK_W
+            } else {
+                LABEL_X
+            }
     }
 
     fn visible_descendants(&self, id: u32) -> Vec<u32> {
@@ -1702,6 +1778,14 @@ impl TreeView {
         if !printable || m.super_key() || m.control_key() {
             return false;
         }
+        // Space checks a checkable tree's row (D-436), unless searching.
+        if self.checks.is_some() && self.search.is_none() && key.text.as_deref() == Some(" ") {
+            let node = self.rows[self.selected];
+            let on = !self.is_checked(node);
+            self.set_checked(node, on);
+            cx.set_needs_display_in(self.row_rect(self.selected));
+            return true;
+        }
         let event = WindowEvent::KeyboardInput {
             device_id: winit::event::DeviceId::dummy(),
             event: key.clone(),
@@ -1854,14 +1938,16 @@ impl Widget for TreeView {
                 };
                 cx.text.paint_icon(cx.scene, chevron, (x, iy), ICON, 1.0);
             }
-            if label_x != ICON_X {
+            let icon_x = self.icon_x();
+            let checked = self.is_checked(id);
+            if label_x != icon_x {
                 let icon = self.icon(id, node);
                 cx.text
-                    .paint_icon(cx.scene, &icon, (x + ICON_X, iy), ICON, 1.0);
+                    .paint_icon(cx.scene, &icon, (x + icon_x, iy), ICON, 1.0);
                 // Its mark, just after it (a symbol's visibility, D-233).
                 if let Some(mark) = self.mark(id) {
                     cx.text
-                        .paint_icon(cx.scene, mark, (x + ICON_X + ICON - 1.0, iy), ICON, 1.0);
+                        .paint_icon(cx.scene, mark, (x + icon_x + ICON - 1.0, iy), ICON, 1.0);
                 }
             }
             let style = &self.style;
@@ -1938,6 +2024,19 @@ impl Widget for TreeView {
                     .rounded(4.0)
                     .border(1.0, DROP_EDGE.get()),
                 );
+            }
+            if self.checks.is_some() {
+                // The box (D-436), over the selection: checked, or its fill and a hairline.
+                let bs = crate::kit::widgets::CHECK_BOX;
+                let r = Rect::new(x + ICON_X, y + (row_height() - bs) / 2.0, bs, bs);
+                crate::kit::widgets::draw_check_box(cx, r, checked);
+                if !checked {
+                    cx.scene.quad(
+                        Quad::fill(r, oxide_render::Color::TRANSPARENT)
+                            .rounded(3.0)
+                            .border(1.0, theme::CHECKBOX_BORDER.get()),
+                    );
+                }
             }
             if let Some(ranges) = query.as_deref().and_then(|q| match_ranges(&node.name, q)) {
                 for r in ranges {
@@ -2144,6 +2243,15 @@ impl Widget for TreeView {
                 let arrow_x = self.bounds.x + LEFT + depth * INDENT - self.scroll_x;
                 let node = self.rows[row];
                 let is_dir = self.tree.nodes[node as usize].is_dir;
+                // A checkable tree's box (D-436): checks the row.
+                let box_x = arrow_x + ICON_X;
+                if self.checks.is_some() && pos.0 >= box_x - 3.0 && pos.0 < box_x + ICON + 2.0 {
+                    let on = !self.is_checked(node);
+                    self.set_checked(node, on);
+                    self.select(row);
+                    cx.set_needs_display_in(self.row_rect(row));
+                    return true;
+                }
                 if is_dir
                     && (*click_count == 2
                         || (pos.0 >= arrow_x - 4.0 && pos.0 < arrow_x + ICON + 2.0))
@@ -2325,8 +2433,8 @@ impl Widget for TreeView {
         };
         let b = self.bounds;
         let indent = LEFT + self.level(node) * INDENT;
-        let icon_x = b.x + indent + ICON_X - self.scroll_x;
-        let iconless = self.label_x(id) == ICON_X;
+        let icon_x = b.x + indent + self.icon_x() - self.scroll_x;
+        let iconless = self.label_x(id) == self.icon_x();
         let label_x = b.x + indent + self.label_x(id) - self.scroll_x;
         let right = label_x + line.width / s + 8.0;
         if right <= b.x + b.w {

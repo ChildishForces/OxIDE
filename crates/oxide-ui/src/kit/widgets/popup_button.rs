@@ -2,6 +2,12 @@
 //! option's title and a chevron in a field-like box; a click, Space, Enter
 //! or ↓ opens the options below it, the chosen one selected (a `PopupList`
 //! in an overlay). Choosing calls `on_change` with the option's index.
+//!
+//! `text_hover()` (D-436): a flat one brightens its text when hovered or
+//! open, without the tint behind it (IntelliJ's Git log filters).
+//! `on_open(f)`: a click (or the keys) calls `f` to open the owner's own
+//! menu instead of the list; the button stays lit while that overlay
+//! shows.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -24,6 +30,9 @@ const FLAT_H: f32 = 22.0;
 const FLAT_PAD: f32 = 5.0;
 
 type OnChange = Rc<RefCell<Option<Box<dyn FnMut(&mut EventCx, usize)>>>>;
+/// Opens the owner's menu for the button at a rect (window px); returns
+/// its overlay.
+pub type OnOpen = Box<dyn FnMut(&mut EventCx, Rect) -> Option<WidgetId>>;
 
 pub struct PopUpButton {
     /// Its focus border (D-276).
@@ -49,6 +58,10 @@ pub struct PopUpButton {
     /// A heading (D-423): flat, its title bold at this size in the text
     /// colour, as a tool window's title (IntelliJ's Project ▾).
     heading: Option<f32>,
+    /// Flat: lit by its text alone, no tint (D-436).
+    text_hover: bool,
+    /// Opens the owner's menu instead of the list (D-436).
+    on_open: Option<OnOpen>,
 }
 
 impl PopUpButton {
@@ -66,7 +79,29 @@ impl PopUpButton {
             icon: None,
             chevron: false,
             heading: None,
+            text_hover: false,
+            on_open: None,
         }
+    }
+
+    /// Flat, lit by its text alone (D-436): hovered or open, its title and
+    /// ▾ brighten, with no tint behind them (IntelliJ's Git log filters).
+    pub fn text_hover(mut self) -> Self {
+        self.flat = true;
+        self.text_hover = true;
+        self
+    }
+
+    /// A click, Space, Enter or ↓ calls `f` with the button's rect to open
+    /// the owner's menu (e.g. a `ContextMenu` with submenus) instead of
+    /// the options' list; `f` returns its overlay, which keeps the button
+    /// lit while it shows.
+    pub fn on_open(
+        mut self,
+        f: impl FnMut(&mut EventCx, Rect) -> Option<WidgetId> + 'static,
+    ) -> Self {
+        self.on_open = Some(Box::new(f));
+        self
     }
 
     /// A heading that's a choice (D-423), as IntelliJ's Project tool
@@ -139,6 +174,11 @@ impl PopUpButton {
         self.selected.get()
     }
 
+    /// The chosen option's title (what it shows).
+    pub fn selected_title(&self) -> &str {
+        self.title()
+    }
+
     /// Through `tree.get_mut` (repaints it).
     pub fn set_selected(&mut self, i: usize) {
         self.selected
@@ -162,6 +202,11 @@ impl PopUpButton {
             return;
         }
         let b = cx.bounds();
+        if let Some(f) = &mut self.on_open {
+            self.open = f(cx, b);
+            cx.set_needs_display();
+            return;
+        }
         let overlay = cx.show_overlay(
             Popup::default(),
             b,
@@ -217,7 +262,7 @@ impl PopUpButton {
         let b = cx.bounds();
         let s = cx.scale;
         let lit = (cx.is_hovered() || self.open.is_some()) && !self.inert();
-        if lit {
+        if lit && !self.text_hover {
             cx.scene.quad(Quad::fill(b, FLAT_TINT.get()).rounded(6.0));
         }
         let title = self.title().to_string();

@@ -74,5 +74,5 @@ pub use tabs::{
     TabMenuCallback, TabReorderCallback,
 };
 pub use text_field::TextField;
-pub use toggle::Toggle;
+pub use toggle::{CHECK_BOX, Toggle, draw_check_box};
 pub use tooltip::{RailTooltip, Tooltip};

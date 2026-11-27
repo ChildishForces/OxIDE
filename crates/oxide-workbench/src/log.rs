@@ -57,6 +57,9 @@ pub type Requests = Rc<RefCell<Vec<Request>>>;
 
 const ROW: f32 = 22.0;
 const LANE: f32 = 12.0;
+/// The first lane's centre from the log's left: clear of the selection's
+/// rounded edge (inset 4 px), as RustRover's (D-436).
+const GRAPH_X: f32 = 18.0;
 const AUTHOR_W: f32 = 150.0;
 const DATE_W: f32 = 130.0;
 
@@ -102,29 +105,53 @@ fn line(cx: &mut DrawCx, (x0, y0): (f32, f32), (x1, y1): (f32, f32), color: Colo
     }
 }
 
-/// How far back the Date filter looks (D-312).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What the Date filter keeps (D-312): the last day or week, or a
+/// period chosen with Select… (D-436), from one day's start to another's
+/// end (`YYYY-MM-DD`, local time), either open.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Since {
     Day,
     Week,
-    Month,
+    Range(Option<String>, Option<String>),
 }
 
 impl Since {
-    fn secs(self) -> i64 {
+    /// The times it keeps (seconds since the epoch, both ends included),
+    /// at `now`, the local zone `offset` seconds east of UTC.
+    fn bounds(&self, now: i64, offset: i64) -> (Option<i64>, Option<i64>) {
+        let day = |s: &Option<String>| {
+            s.as_deref()
+                .and_then(crate::log_filters::parse_day)
+                .map(|d| d * 86_400 - offset)
+        };
         match self {
-            Since::Day => 86_400,
-            Since::Week => 7 * 86_400,
-            Since::Month => 30 * 86_400,
+            Since::Day => (Some(now - 86_400), None),
+            Since::Week => (Some(now - 7 * 86_400), None),
+            Since::Range(from, to) => (day(from), day(to).map(|t| t + 86_400 - 1)),
         }
     }
 
-    /// As `git log --since` reads it.
-    fn git(self) -> &'static str {
+    /// As `git log --since` and `--until` read them.
+    fn git(&self) -> (Option<String>, Option<String>) {
         match self {
-            Since::Day => "24 hours ago",
-            Since::Week => "7 days ago",
-            Since::Month => "30 days ago",
+            Since::Day => (Some("24 hours ago".into()), None),
+            Since::Week => (Some("7 days ago".into()), None),
+            Since::Range(from, to) => (
+                from.as_ref().map(|d| format!("{d} 00:00:00")),
+                to.as_ref().map(|d| format!("{d} 23:59:59")),
+            ),
+        }
+    }
+
+    /// As the Date button shows it.
+    pub fn title(&self) -> String {
+        match self {
+            Since::Day => "Last 24 hours".into(),
+            Since::Week => "Last 7 days".into(),
+            Since::Range(Some(a), Some(b)) => format!("{a} – {b}"),
+            Since::Range(Some(a), None) => format!("since {a}"),
+            Since::Range(None, Some(b)) => format!("until {b}"),
+            Since::Range(None, None) => "any".into(),
         }
     }
 }
@@ -134,9 +161,12 @@ impl Since {
 pub struct Filter {
     /// Text in a commit's message, or the start of its hash.
     pub text: String,
-    /// A branch's name: the commits it reaches.
-    pub branch: Option<String>,
-    pub user: Option<String>,
+    /// Branches' names (or `HEAD`): the commits any of them reaches
+    /// (several since D-436).
+    pub branches: Vec<String>,
+    /// Authors, any of them; and the user git commits as ("me", D-436).
+    pub users: Vec<String>,
+    pub me: bool,
     pub since: Option<Since>,
     /// Commits touching any of these (relative to the repository).
     pub paths: Vec<String>,
@@ -149,19 +179,23 @@ pub struct Filter {
 impl Filter {
     fn is_empty(&self) -> bool {
         self.text.is_empty()
-            && self.branch.is_none()
-            && self.user.is_none()
+            && self.branches.is_empty()
+            && self.users.is_empty()
+            && !self.me
             && self.since.is_none()
             && self.paths.is_empty()
     }
 
     /// The search for git.
     pub fn query(&self) -> oxide_git::cli::LogQuery {
+        let (since, until) = self.since.as_ref().map(Since::git).unwrap_or_default();
         oxide_git::cli::LogQuery {
             text: self.text.clone(),
-            branch: self.branch.clone(),
-            user: self.user.clone(),
-            since: self.since.map(|s| s.git().to_string()),
+            branches: self.branches.clone(),
+            users: self.users.clone(),
+            me: self.me,
+            since,
+            until,
             paths: self.paths.clone(),
             regex: self.regex,
             match_case: self.match_case,
@@ -170,30 +204,40 @@ impl Filter {
 }
 
 /// The commits of `all` that `filter` keeps, in order (as git would find
-/// them, but for paths, which need git); branches' heads from `refs`;
-/// `now` for the date (seconds since the epoch).
-pub fn filtered(all: &[Commit], refs: &[Ref], filter: &Filter, now: i64) -> Vec<Commit> {
+/// them, but for paths and "me", which need git); branches' heads from
+/// `refs`, `HEAD`'s commit `head`; `now` for the date (seconds since the
+/// epoch), the local zone `offset` seconds east of UTC.
+pub fn filtered(
+    all: &[Commit],
+    refs: &[Ref],
+    head: Option<&str>,
+    filter: &Filter,
+    now: i64,
+    offset: i64,
+) -> Vec<Commit> {
     if filter.is_empty() {
         return all.to_vec();
     }
-    // The commits a branch reaches, through the parents loaded.
-    let reached: Option<std::collections::HashSet<&str>> = filter.branch.as_ref().map(|b| {
-        let by_id: HashMap<&str, &Commit> = all.iter().map(|c| (c.id.as_str(), c)).collect();
-        let mut seen = std::collections::HashSet::new();
-        let mut todo: Vec<&str> = refs
-            .iter()
-            .filter(|r| r.name == *b)
-            .map(|r| r.commit.as_str())
-            .collect();
-        while let Some(id) = todo.pop() {
-            if seen.insert(id)
-                && let Some(c) = by_id.get(id)
-            {
-                todo.extend(c.parents.iter().map(String::as_str));
+    // The commits the branches reach, through the parents loaded.
+    let reached: Option<std::collections::HashSet<&str>> =
+        (!filter.branches.is_empty()).then(|| {
+            let by_id: HashMap<&str, &Commit> = all.iter().map(|c| (c.id.as_str(), c)).collect();
+            let mut seen = std::collections::HashSet::new();
+            let mut todo: Vec<&str> = refs
+                .iter()
+                .filter(|r| filter.branches.contains(&r.name))
+                .map(|r| r.commit.as_str())
+                .chain(head.filter(|_| filter.branches.iter().any(|b| b == "HEAD")))
+                .collect();
+            while let Some(id) = todo.pop() {
+                if seen.insert(id)
+                    && let Some(c) = by_id.get(id)
+                {
+                    todo.extend(c.parents.iter().map(String::as_str));
+                }
             }
-        }
-        seen
-    });
+            seen
+        });
     // The text: a regular expression or plain, any case or as typed
     // (D-428). A pattern that doesn't parse (half typed) matches nothing.
     let text = filter.text.as_str();
@@ -215,10 +259,15 @@ pub fn filtered(all: &[Commit], refs: &[Ref], filter: &Filter, now: i64) -> Vec<
             None => c.message.to_lowercase().contains(&lower),
         }
     };
+    let (from, to) = filter
+        .since
+        .as_ref()
+        .map(|s| s.bounds(now, offset))
+        .unwrap_or_default();
     all.iter()
         .filter(|c| reached.as_ref().is_none_or(|r| r.contains(c.id.as_str())))
-        .filter(|c| filter.user.as_ref().is_none_or(|u| c.author == *u))
-        .filter(|c| filter.since.is_none_or(|s| c.time >= now - s.secs()))
+        .filter(|c| filter.users.is_empty() || filter.users.contains(&c.author))
+        .filter(|c| from.is_none_or(|f| c.time >= f) && to.is_none_or(|t| c.time <= t))
         .filter(|c| matches(c))
         .cloned()
         .collect()
@@ -275,9 +324,18 @@ impl LogView {
             _ if self.filter.is_empty() => self.all.clone(),
             Some((f, found)) if *f == self.filter => found.clone(),
             // Git hasn't answered: the loaded history, filtered here.
-            // Paths need git: nothing until it answers.
-            _ if !self.filter.paths.is_empty() => Vec::new(),
-            _ => filtered(&self.all, &self.all_refs, &self.filter, now),
+            // Paths and "me" need git: nothing until it answers.
+            _ if !self.filter.paths.is_empty() || self.filter.me => Vec::new(),
+            _ => {
+                let head = self.head.as_ref().and_then(|h| {
+                    self.all_refs
+                        .iter()
+                        .find(|r| r.kind == RefKind::Local && r.name == *h)
+                        .map(|r| r.commit.as_str())
+                });
+                let offset = i64::from(oxide_ui::local_utc_offset());
+                filtered(&self.all, &self.all_refs, head, &self.filter, now, offset)
+            }
         };
         // Filtered, the graph joins only commits that show: edges to ones
         // left out would hang (D-309).
@@ -394,7 +452,7 @@ impl Widget for LogView {
             }
             // The graph.
             let g = &self.graph[i];
-            let gx = |lane: usize| b.x + 10.0 + lane as f32 * LANE;
+            let gx = |lane: usize| b.x + GRAPH_X + lane as f32 * LANE;
             let mid = y + ROW / 2.0;
             for &(a, c) in &g.upper {
                 line(cx, (gx(a), y), (gx(c), mid), lane_color(a));
@@ -451,7 +509,7 @@ impl Widget for LogView {
                 .map(|r| r.width)
                 .max()
                 .unwrap_or(1);
-            let sx = b.x + 16.0 + width as f32 * LANE;
+            let sx = b.x + GRAPH_X + 6.0 + width as f32 * LANE;
             let author_x = b.x + b.w - AUTHOR_W - DATE_W;
             let ty = y + (ROW - subject.height / s) / 2.0;
             // Labels right-aligned in the subject column, as RustRover's:
@@ -893,9 +951,9 @@ enum TabEvent {
 #[derive(Clone, Copy)]
 struct Ids {
     view: WidgetId,
-    /// The Branch, User and Paths filters (their choices follow the log).
-    branch: WidgetId,
-    user: WidgetId,
+    /// The Branch, User, Date and Paths filters (`log_filters::Kind`'s
+    /// order, D-436).
+    filters: [WidgetId; 4],
     /// The changes' placeholder, their tree and the hairline over it, and
     /// the selected commit's message.
     changes: WidgetId,
@@ -988,8 +1046,13 @@ pub struct Log {
     /// The filter as set, and whether the view has it yet.
     filter: Rc<RefCell<Filter>>,
     filter_dirty: Rc<std::cell::Cell<bool>>,
-    /// The Branch and User filters' choices (after "All").
-    choices: Rc<RefCell<(Vec<String>, Vec<String>)>>,
+    /// What the filters' menus offer (D-436).
+    choices: Rc<RefCell<crate::log_filters::Choices>>,
+    /// A filter's menu open, and a Select… dialog (D-436).
+    menu_open: Rc<RefCell<Option<OpenMenu>>>,
+    dialog: RefCell<Option<crate::log_filters::OpenDialog>>,
+    /// The repository (Select in Tree… lists it).
+    root: RefCell<PathBuf>,
     /// The branches pane's asks (D-428).
     pane_events: crate::git_branches::PaneEvents,
     /// The branches pane's model (its tree view shows it, D-433).
@@ -1017,6 +1080,15 @@ pub struct Log {
     details_toggle: Rc<std::cell::Cell<bool>>,
 }
 
+/// A filter's menu (D-436): which, its overlay, the row chosen, and what
+/// its named rows stand for.
+struct OpenMenu {
+    kind: crate::log_filters::Kind,
+    overlay: WidgetId,
+    chosen: Rc<std::cell::Cell<Option<usize>>>,
+    names: Vec<String>,
+}
+
 /// The repository's top folders (not hidden ones), for the Paths filter.
 fn top_folders(root: &std::path::Path) -> Vec<String> {
     let mut out: Vec<String> = std::fs::read_dir(root)
@@ -1040,6 +1112,9 @@ impl Log {
             filter: Rc::default(),
             filter_dirty: Rc::default(),
             choices: Rc::default(),
+            menu_open: Rc::default(),
+            dialog: RefCell::default(),
+            root: RefCell::default(),
             pane_events: Rc::default(),
             pane: Rc::default(),
             changes: Rc::default(),
@@ -1060,12 +1135,14 @@ impl Log {
 
     /// The Git tool window (bottom, ⌘9).
     pub fn tool_window(&self, root: PathBuf, icon_for: Rc<dyn Fn(&str) -> Icon>) -> ToolWindow {
+        *self.root.borrow_mut() = root.clone();
         let (requests, ids) = (self.requests.clone(), self.ids.clone());
         let (filter, dirty, choices) = (
             self.filter.clone(),
             self.filter_dirty.clone(),
             self.choices.clone(),
         );
+        let menu_open = self.menu_open.clone();
         let (pane_events, branch_query) = (self.pane_events.clone(), self.branch_query.clone());
         let pane = self.pane.clone();
         let changes = self.changes.clone();
@@ -1259,73 +1336,42 @@ impl Log {
                             d.set(true);
                         }),
                 );
-                let (f, d, c) = (filter.clone(), dirty.clone(), choices.clone());
-                let branch = tree.add_child(
-                    bar,
-                    PopUpButton::new(vec!["Branch".into()], 0)
-                        .flat()
-                        .chevron()
-                        .on_change(move |_, i| {
-                            f.borrow_mut().branch =
-                                i.checked_sub(1).and_then(|k| c.borrow().0.get(k).cloned());
-                            d.set(true);
-                        }),
-                );
-                let (f, d, c) = (filter.clone(), dirty.clone(), choices.clone());
-                let user = tree.add_child(
-                    bar,
-                    PopUpButton::new(vec!["User".into()], 0)
-                        .flat()
-                        .chevron()
-                        .on_change(move |_, i| {
-                            f.borrow_mut().user =
-                                i.checked_sub(1).and_then(|k| c.borrow().1.get(k).cloned());
-                            d.set(true);
-                        }),
-                );
-                let (f, d) = (filter.clone(), dirty.clone());
-                tree.add_child(
-                    bar,
-                    PopUpButton::new(
-                        vec![
-                            "Date".into(),
-                            "Date: Last 24 hours".into(),
-                            "Date: Last 7 days".into(),
-                            "Date: Last 30 days".into(),
-                        ],
-                        0,
-                    )
-                    .flat()
-                    .chevron()
-                    .on_change(move |_, i| {
-                        f.borrow_mut().since = match i {
-                            1 => Some(Since::Day),
-                            2 => Some(Since::Week),
-                            3 => Some(Since::Month),
-                            _ => None,
-                        };
-                        d.set(true);
-                    }),
-                );
-                // Paths: the repository's top folders (D-428).
-                let folders = top_folders(&root);
-                let mut options = vec!["Paths".to_string()];
-                options.extend(folders.iter().map(|p| format!("Paths: {p}")));
-                let (f, d) = (filter.clone(), dirty.clone());
-                tree.add_child(
-                    bar,
-                    PopUpButton::new(options, 0)
-                        .flat()
-                        .chevron()
-                        .on_change(move |_, i| {
-                            f.borrow_mut().paths = i
-                                .checked_sub(1)
-                                .and_then(|k| folders.get(k).cloned())
-                                .into_iter()
-                                .collect();
-                            d.set(true);
-                        }),
-                );
+                // Branch, User, Date and Paths (D-436): RustRover's menus,
+                // their text lit on hover.
+                choices.borrow_mut().folders = top_folders(&root);
+                let mut filter_buttons = Vec::new();
+                for kind in crate::log_filters::Kind::ALL {
+                    let (c, open) = (choices.clone(), menu_open.clone());
+                    filter_buttons.push(
+                        tree.add_child(
+                            bar,
+                            PopUpButton::new(vec![kind.name().into()], 0)
+                                .text_hover()
+                                .chevron()
+                                .on_open(move |cx, b| {
+                                    let menu = crate::log_filters::menu(kind, &c.borrow());
+                                    let chosen: Rc<std::cell::Cell<Option<usize>>> = Rc::default();
+                                    let id = cx.show_overlay(
+                                        oxide_ui::kit::widgets::ContextMenu::new(
+                                            menu.entries,
+                                            chosen.clone(),
+                                        )
+                                        .footer(crate::log_filters::FOOTER)
+                                        .on_delete(crate::log_filters::CLEAR),
+                                        Rect::new(b.x, b.y + b.h + 2.0, 1.0, 1.0),
+                                        oxide_ui::kit::widgets::ContextMenu::overlay_options(),
+                                    );
+                                    *open.borrow_mut() = Some(OpenMenu {
+                                        kind,
+                                        overlay: id,
+                                        chosen,
+                                        names: menu.names,
+                                    });
+                                    Some(id)
+                                }),
+                        ),
+                    );
+                }
                 // Right: Refresh, and the details shown or not.
                 let actions_box = tree.add_child(
                     bar,
@@ -1487,8 +1533,7 @@ impl Log {
 
                 *ids.borrow_mut() = Some(Ids {
                     view,
-                    branch,
-                    user,
+                    filters: filter_buttons.try_into().expect("a button for each filter"),
                     changes: changes_empty,
                     changes_tree: changes_tree_id,
                     changes_line,
@@ -1533,41 +1578,25 @@ impl Log {
         let Some(ids) = *self.ids.borrow() else {
             return;
         };
-        // The filters' choices: branches (local, then remote) and authors.
-        let mut branches: Vec<String> = refs
-            .iter()
-            .filter(|r| r.kind == RefKind::Local)
-            .chain(refs.iter().filter(|r| r.kind == RefKind::Remote))
-            .map(|r| r.name.clone())
-            .collect();
-        branches.dedup();
-        let mut users: Vec<String> = commits.iter().map(|c| c.author.clone()).collect();
-        users.sort();
-        users.dedup();
-        if *self.choices.borrow() != (branches.clone(), users.clone()) {
-            for (w, what, list) in [
-                (ids.branch, "Branch", &branches),
-                (ids.user, "User", &users),
-            ] {
-                if let Some(p) = tree.get_mut::<PopUpButton>(w) {
-                    let chosen = p.selected();
-                    let old = {
-                        let c = self.choices.borrow();
-                        let l = if what == "Branch" { &c.0 } else { &c.1 };
-                        chosen.checked_sub(1).and_then(|k| l.get(k).cloned())
-                    };
-                    let mut options = vec![what.to_string()];
-                    options.extend(list.iter().map(|n| format!("{what}: {n}")));
-                    p.set_options(options);
-                    // The same choice, where it is now (else All).
-                    p.set_selected(
-                        old.and_then(|o| list.iter().position(|n| *n == o))
-                            .map_or(0, |k| k + 1),
-                    );
-                }
-            }
-            *self.choices.borrow_mut() = (branches, users);
-            tree.set_needs_layout();
+        // The filters' choices (D-436): branches (local, then remote) and
+        // authors.
+        {
+            let mut c = self.choices.borrow_mut();
+            let names = |kind: RefKind| -> Vec<String> {
+                let mut v: Vec<String> = refs
+                    .iter()
+                    .filter(|r| r.kind == kind)
+                    .map(|r| r.name.clone())
+                    .collect();
+                v.dedup();
+                v
+            };
+            c.locals = names(RefKind::Local);
+            c.remotes = names(RefKind::Remote);
+            let mut users: Vec<String> = commits.iter().map(|c| c.author.clone()).collect();
+            users.sort();
+            users.dedup();
+            c.users = users;
         }
         if tree
             .get_mut_quiet::<LogView>(ids.view)
@@ -1657,17 +1686,94 @@ impl Log {
         {
             let mut f = self.filter.borrow_mut();
             *f = Filter {
-                branch: Some(branch.to_string()),
+                branches: vec![branch.to_string()],
                 ..Default::default()
             };
         }
         self.filter_dirty.set(true);
+        self.sync_filter_titles(tree);
+    }
+
+    /// The filter buttons' titles: what each is set to (D-436).
+    fn sync_filter_titles(&self, tree: &mut WidgetTree) {
         let Some(ids) = *self.ids.borrow() else {
             return;
         };
-        let at = self.choices.borrow().0.iter().position(|b| b == branch);
-        if let Some(p) = tree.get_mut::<PopUpButton>(ids.branch) {
-            p.set_selected(at.map_or(0, |i| i + 1));
+        let filter = self.filter.borrow().clone();
+        for (kind, id) in crate::log_filters::Kind::ALL.into_iter().zip(ids.filters) {
+            let title = crate::log_filters::title(kind, &filter);
+            let now = tree
+                .get_mut_quiet::<PopUpButton>(id)
+                .is_some_and(|p| p.selected_title() == title);
+            if !now && let Some(p) = tree.get_mut::<PopUpButton>(id) {
+                p.set_options(vec![title]);
+                let f = tree.frame(id);
+                tree.invalidate(f);
+            }
+        }
+    }
+
+    /// A filter's menu choice, or its Select… dialog's answer (D-436).
+    fn sync_filter_menus(&self, tree: &mut WidgetTree) {
+        use crate::log_filters::{self as lf, Kind};
+        let chosen = self
+            .menu_open
+            .borrow()
+            .as_ref()
+            .and_then(|m| m.chosen.get());
+        if let Some(id) = chosen
+            && let Some(m) = self.menu_open.borrow_mut().take()
+        {
+            tree.close_overlay(m.overlay);
+            let choices = self.choices.borrow().clone();
+            let changed = lf::apply(
+                m.kind,
+                id,
+                &m.names,
+                &choices,
+                &mut self.filter.borrow_mut(),
+            );
+            if changed {
+                self.filter_dirty.set(true);
+            } else if id == lf::SELECT || (m.kind == Kind::Paths && id == lf::SECOND) {
+                let filter = self.filter.borrow().clone();
+                let d = match (m.kind, id) {
+                    (Kind::Date, _) => lf::select_period(tree, &filter),
+                    (Kind::Paths, lf::SECOND) => {
+                        lf::select_in_tree(tree, &self.root.borrow(), &filter)
+                    }
+                    (kind, _) => {
+                        let known: Vec<String> = match kind {
+                            Kind::Branch => std::iter::once("HEAD".to_string())
+                                .chain(choices.locals.iter().cloned())
+                                .chain(choices.remotes.iter().cloned())
+                                .collect(),
+                            Kind::User => std::iter::once("me".to_string())
+                                .chain(choices.users.iter().cloned())
+                                .collect(),
+                            _ => choices.folders.clone(),
+                        };
+                        lf::select_values(tree, kind, &filter, known)
+                    }
+                };
+                if let Some(old) = self.dialog.replace(Some(d)) {
+                    tree.close_overlay(old.overlay);
+                }
+            }
+        }
+        if let Some(d) = self.dialog.borrow_mut().as_mut() {
+            d.sync_suggestions(tree);
+        }
+        let answer = self.dialog.borrow().as_ref().and_then(|d| d.choice.get());
+        if let Some(button) = answer
+            && let Some(d) = self.dialog.borrow_mut().take()
+        {
+            if button == 1 {
+                let root = self.root.borrow().clone();
+                lf::read(&d, tree, &root, &mut self.filter.borrow_mut());
+                self.filter_dirty.set(true);
+            }
+            tree.close_overlay(d.overlay);
         }
     }
 
@@ -1705,6 +1811,20 @@ impl Log {
         };
         self.pane.borrow_mut().set(b, memory);
         self.sync_branch_view(tree, &ids);
+        // The Branch filter's starred ones (D-436): local, then remote.
+        let mut favorites: Vec<String> = b
+            .refs
+            .iter()
+            .filter(|r| !r.remote && memory.is_favorite(&r.name, false))
+            .chain(
+                b.refs
+                    .iter()
+                    .filter(|r| r.remote && memory.is_favorite(&r.name, true)),
+            )
+            .map(|r| r.name.clone())
+            .collect();
+        favorites.dedup();
+        self.choices.borrow_mut().favorites = favorites;
     }
 
     /// The worktrees git listed (D-428).
@@ -1936,13 +2056,9 @@ impl Log {
 
     /// The Branch filter back to All.
     fn show_branch_all(&self, tree: &mut WidgetTree) {
-        self.filter.borrow_mut().branch = None;
+        self.filter.borrow_mut().branches.clear();
         self.filter_dirty.set(true);
-        if let Some(ids) = *self.ids.borrow()
-            && let Some(p) = tree.get_mut::<PopUpButton>(ids.branch)
-        {
-            p.set_selected(0);
-        }
+        self.sync_filter_titles(tree);
     }
 
     /// Each frame: the tabs, the branches pane and the console; a changed
@@ -1954,9 +2070,11 @@ impl Log {
             self.sync_console(tree, &ids);
             self.sync_scroll_lines(tree, &ids);
         }
+        self.sync_filter_menus(tree);
         if !self.filter_dirty.replace(false) {
             return;
         }
+        self.sync_filter_titles(tree);
         let Some(ids) = *self.ids.borrow() else {
             return;
         };
@@ -2173,7 +2291,7 @@ mod tests {
             },
         ];
         let ids = |f: Filter| -> Vec<String> {
-            filtered(&all, &refs, &f, 0)
+            filtered(&all, &refs, Some("o1bb"), &f, 0, 0)
                 .into_iter()
                 .map(|c| c.id)
                 .collect()
@@ -2218,29 +2336,47 @@ mod tests {
             filtered(
                 &all,
                 &refs,
+                None,
                 &Filter {
                     since: Some(s),
                     ..Default::default()
                 },
                 10 * 86_400,
+                0,
             )
             .len()
         };
-        assert_eq!((since(Since::Week), since(Since::Month)), (0, 4));
-        let branch = |b: &str| Filter {
-            branch: Some(b.into()),
+        assert_eq!(since(Since::Week), 0);
+        // A period (D-436): days from their start to their end.
+        let day = |d: &str| Some(d.to_string());
+        assert_eq!(since(Since::Range(day("1970-01-01"), day("1970-01-01"))), 4);
+        assert_eq!(since(Since::Range(day("1970-01-02"), None)), 0);
+        assert_eq!(since(Since::Range(None, day("1970-01-01"))), 4);
+        let branch = |b: &[&str]| Filter {
+            branches: b.iter().map(|b| b.to_string()).collect(),
             ..Default::default()
         };
-        assert_eq!(ids(branch("main")), ["m2aa", "m1aa", "base"]);
-        assert_eq!(ids(branch("other")), ["o1bb", "base"]);
+        assert_eq!(ids(branch(&["main"])), ["m2aa", "m1aa", "base"]);
+        assert_eq!(ids(branch(&["other"])), ["o1bb", "base"]);
+        // Several, or HEAD (D-436).
+        assert_eq!(ids(branch(&["main", "other"])).len(), 4);
+        assert_eq!(ids(branch(&["HEAD"])), ["o1bb", "base"]);
         assert_eq!(
             ids(Filter {
-                branch: Some("main".into()),
-                user: Some("Bob".into()),
+                branches: vec!["main".into()],
+                users: vec!["Bob".into()],
                 text: "add".into(),
                 ..Default::default()
             }),
             ["m1aa"]
+        );
+        assert_eq!(
+            ids(Filter {
+                users: vec!["Bob".into(), "Ann".into()],
+                ..Default::default()
+            })
+            .len(),
+            4
         );
     }
 }

@@ -241,12 +241,17 @@ pub fn commit_files(root: &Path, id: &str) -> Result<Vec<(char, PathBuf)>, Strin
 pub struct LogQuery {
     /// In a commit's message (any case), or the start of its hash.
     pub text: String,
-    /// The commits this branch reaches (else every branch's).
-    pub branch: Option<String>,
-    /// An author's name.
-    pub user: Option<String>,
-    /// Since when, as git reads it (`"1 week ago"`).
+    /// The commits these branches reach (else every branch's; D-436).
+    pub branches: Vec<String>,
+    /// Authors' names, any of them (D-436).
+    pub users: Vec<String>,
+    /// The user git's config names (`user.name`), as an author too: the
+    /// User filter's "me" (D-436).
+    pub me: bool,
+    /// Since when and until when, as git reads them (`"1 week ago"`,
+    /// `"2026-11-01 00:00"`).
     pub since: Option<String>,
+    pub until: Option<String>,
     /// Commits touching any of these (relative to the repository).
     pub paths: Vec<String>,
     /// `text` is a regular expression (git's extended ones), and matches
@@ -340,26 +345,40 @@ pub fn log_query(root: &Path, q: &LogQuery, limit: usize) -> Result<Vec<crate::C
         format!("--format=%H{FIELD}%P{FIELD}%an{FIELD}%ae{FIELD}%at{FIELD}%ai{FIELD}%B{RECORD}");
     let n = format!("-n{limit}");
     let mut args: Vec<String> = vec!["log".into(), format, n, "--date-order".into()];
-    match &q.branch {
-        Some(b) => args.push(b.clone()),
-        None => args.push("--all".into()),
+    if q.branches.is_empty() {
+        args.push("--all".into());
+    } else {
+        args.extend(q.branches.iter().cloned());
+    }
+    // "me": the name git commits as (none set: no one).
+    let mut users = q.users.clone();
+    if q.me {
+        let name = git(root, &["config", "user.name"]).unwrap_or_default();
+        let name = name.trim();
+        if name.is_empty() {
+            return Ok(Vec::new());
+        }
+        users.push(name.to_string());
     }
     // Patterns as fixed strings (`-F`: names and text with brackets),
     // or the text as a regular expression (`-E`, the author escaped); an
-    // author is "Name <email>".
+    // author is "Name <email>". Several authors: any of them.
     if q.regex {
         args.push("-E".into());
-        if let Some(u) = &q.user {
+        for u in &users {
             args.push(format!("--author={} <", regex_escape(u)));
         }
     } else {
         args.push("-F".into());
-        if let Some(u) = &q.user {
+        for u in &users {
             args.push(format!("--author={u} <"));
         }
     }
     if let Some(s) = &q.since {
         args.push(format!("--since={s}"));
+    }
+    if let Some(u) = &q.until {
+        args.push(format!("--until={u}"));
     }
     let text = q.text.trim();
     if !text.is_empty() {
@@ -434,14 +453,14 @@ mod tests {
         assert_eq!(find(text(&first[0].id[..7])), ["Fix the lexer"]);
         assert_eq!(
             find(LogQuery {
-                branch: Some("main".into()),
+                branches: vec!["main".into()],
                 ..Default::default()
             }),
             ["Finish the Parser", "Start the parser"]
         );
         assert_eq!(
             find(LogQuery {
-                user: Some("Bob (dev)".into()),
+                users: vec!["Bob (dev)".into()],
                 ..Default::default()
             }),
             ["Fix the lexer"]
@@ -460,6 +479,40 @@ mod tests {
             })
             .len()
                 == 3
+        );
+        // Until a day long past: nothing (D-436).
+        assert!(
+            find(LogQuery {
+                until: Some("2001-01-01 00:00".into()),
+                ..Default::default()
+            })
+            .is_empty()
+        );
+        // Two authors: either's commits; two branches: what either
+        // reaches (D-436).
+        assert_eq!(
+            find(LogQuery {
+                users: vec!["Bob (dev)".into(), "nobody".into()],
+                ..Default::default()
+            }),
+            ["Fix the lexer"]
+        );
+        assert_eq!(
+            find(LogQuery {
+                branches: vec!["main".into(), "side".into()],
+                ..Default::default()
+            })
+            .len(),
+            3
+        );
+        // "me": the configured user's commits.
+        g(&["config", "user.name", "Ann"]);
+        assert_eq!(
+            find(LogQuery {
+                me: true,
+                ..Default::default()
+            }),
+            ["Finish the Parser", "Start the parser"]
         );
         // A regular expression (D-428); case as typed; an author with
         // brackets still found with one.
@@ -483,7 +536,7 @@ mod tests {
             find(LogQuery {
                 text: "l.xer".into(),
                 regex: true,
-                user: Some("Bob (dev)".into()),
+                users: vec!["Bob (dev)".into()],
                 ..Default::default()
             }),
             ["Fix the lexer"]

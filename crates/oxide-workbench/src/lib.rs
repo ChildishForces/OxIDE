@@ -51,6 +51,7 @@ pub mod language;
 mod list_popup;
 pub mod live_preview;
 mod log;
+mod log_filters;
 mod merge;
 mod navigation;
 mod notifications;

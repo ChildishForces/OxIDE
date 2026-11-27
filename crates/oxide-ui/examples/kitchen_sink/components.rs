@@ -280,7 +280,7 @@ pub fn stories() -> Vec<Story> {
             api: "kit::widgets::PopUpButton",
             refs: &[],
             knobs: &[
-                Knob::Choice("Style", &["Framed", "Flat"], 0),
+                Knob::Choice("Style", &["Framed", "Flat", "Flat, text hover"], 0),
                 Knob::Toggle("Chevron", true),
                 Knob::Toggle("Icon", false),
             ],
@@ -433,6 +433,7 @@ pub fn stories() -> Vec<Story> {
                 Knob::Toggle("Icons", true),
                 Knob::Toggle("Details", true),
                 Knob::Toggle("Expanded", true),
+                Knob::Toggle("Checkboxes", false),
             ],
             play: Some(play_tree),
             code: code_tree,
@@ -649,6 +650,7 @@ pub fn stories() -> Vec<Story> {
             refs: &["D-057"],
             knobs: &[
                 Knob::Choice("Show", &["Menu", "List", "Tooltip"], 0),
+                Knob::Toggle("Menu footer", false),
                 Knob::Text("Tooltip", "Run 'All Tests'  ⌃R"),
             ],
             play: Some(play_popups),
@@ -1207,8 +1209,10 @@ fn play_popup_button(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
     let r = cx.requests.clone();
     let mut p = PopUpButton::new(profiles(), 0)
         .on_change(move |_, i| log(&r, format!("Pop-up: {}", profiles()[i])));
-    if k.pick("Style") == 1 {
-        p = p.flat();
+    match k.pick("Style") {
+        1 => p = p.flat(),
+        2 => p = p.text_hover(),
+        _ => {}
     }
     if k.on("Chevron") {
         p = p.chevron();
@@ -1223,8 +1227,11 @@ fn code_popup_button(k: &Knobs) -> String {
     let mut s = String::from(
         "let mut popup = PopUpButton::new(\n    vec![\"Debug\".into(), \"Release\".into(), \"Profile\".into()],\n    0,\n)",
     );
-    if k.pick("Style") == 1 {
-        s += "\n.flat()";
+    match k.pick("Style") {
+        1 => s += "\n.flat()",
+        // Lit by its text alone, no tint (D-436).
+        2 => s += "\n.text_hover()",
+        _ => {}
     }
     if k.on("Chevron") {
         s += "\n.chevron()";
@@ -1690,6 +1697,9 @@ fn play_tree(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
     let r = cx.requests.clone();
     let mut view = TreeView::new(file_tree())
         .on_open(move |_, p| log(&r, format!("Tree: open {}", p.display())));
+    if k.on("Checkboxes") {
+        view = view.checkable();
+    }
     if k.on("Icons") {
         view = view.icons(|name, dir| {
             Some(if dir {
@@ -1715,6 +1725,10 @@ fn code_tree(k: &Knobs) -> String {
     let mut s = String::from("let mut view = TreeView::new(FileTree::scan(&root)?)");
     if k.on("Icons") {
         s += "\n    .icons(|name, dir| Some(if dir { icons::folder() } else { icons::for_file(name) }.clone()))";
+    }
+    if k.on("Checkboxes") {
+        // A box before each icon (D-436): `checked_paths()`.
+        s += "\n    .checkable()";
     }
     s += "\n    .on_open(|cx, path| { /* open the file */ });";
     if k.on("Details") {
@@ -2359,8 +2373,12 @@ fn popup_items() -> Vec<PopupItem> {
 fn play_popups(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
     match k.pick("Show") {
         0 => {
-            let menu = tree.add_child(at, Panel::new(sized(220.0, 220.0)));
-            tree.add_child(menu, ContextMenu::new(menu_entries(), Rc::default()));
+            let menu = tree.add_child(at, Panel::new(sized(220.0, 250.0)));
+            let mut m = ContextMenu::new(menu_entries(), Rc::default());
+            if k.on("Menu footer") {
+                m = m.footer("Press ⌫ to clear the filter").on_delete(99);
+            }
+            tree.add_child(menu, m);
         }
         1 => {
             let holder = tree.add_child(at, Panel::new(sized(280.0, 140.0)));
@@ -2379,6 +2397,7 @@ fn play_popups(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
 
 fn code_popups(k: &Knobs) -> String {
     match k.pick("Show") {
+        0 if k.on("Menu footer") => "let chosen: Rc<Cell<Option<usize>>> = Rc::default();\nlet menu = ContextMenu::new(entries, chosen.clone())\n    // A hint under the rows; ⌫ or ⌦ chooses 99 (D-436).\n    .footer(\"Press ⌫ to clear the filter\")\n    .on_delete(99);\nContextMenu::show_menu(tree, menu, at);".into(),
         0 => "let chosen: Rc<Cell<Option<usize>>> = Rc::default();\nContextMenu::show(tree, vec![\n    MenuEntry::Item(MenuRow::new(\"Copy\", 0).icon(icons::general_copy()).keys(\"⌘C\")),\n    MenuEntry::Item(MenuRow::new(\"Paste\", 1).keys(\"⌘V\")),\n    MenuEntry::Separator,\n    MenuEntry::Item(MenuRow::new(\"Delete\", 5).danger()),\n], at, chosen.clone());\n// Read `chosen` on the next frame.".into(),
         1 => "PopupList::new(items, 1)\n    .on_accept(|cx, i| { /* insert item i */ })".into(),
         _ => format!("Tooltip::new({})", lit(k.text("Tooltip"))),

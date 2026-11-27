@@ -148,10 +148,12 @@ The toolbar beside it has **Hide/Show Branches**, **New Branch…**, **Update Se
 Above the commits:
 
 - **Text or hash**: commits whose message contains the text, or whose hash starts with it. `.*` makes it a regular expression and `Cc` matches case;
-- **Branch**: commits reachable from a local or remote branch;
-- **User**: commits by an author;
-- **Date**: the last 24 hours, 7 days or 30 days;
-- **Paths**: commits touching one of the repository's top-level folders.
+- **Branch**: commits reachable from any of the branches chosen. Its menu has **Favorites** (every starred branch), **HEAD** and the starred branches, and **Local** and each remote (**origin/…**) as submenus;
+- **User**: commits by any of the authors chosen; **me** is the name git commits as;
+- **Date**: the last 24 hours or 7 days;
+- **Paths**: commits touching any of the paths chosen.
+
+Each filter's menu starts with **Select…**: type several values separated by commas (branches, users or paths; the known ones matching what you type are listed under the field, click one to add it), or for **Date**, a period from one day to another (`YYYY-MM-DD`, either left empty). **Paths** also has **Select in Tree…**: tick folders and files in the repository's tree. Press ⌫ with a menu open to clear its filter.
 
 Filters combine, and they search the whole history, not just the commits loaded. **Refresh** and **Show Details** are on the right. The log also reloads by itself after commits, branch switches and fetches.
 
