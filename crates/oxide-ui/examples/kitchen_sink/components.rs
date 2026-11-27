@@ -1,0 +1,1870 @@
+//! The components: each widget's page (what it's for, its playground,
+//! variants and guidelines).
+
+use std::cell::Cell;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use oxide_ui::icons;
+use oxide_ui::kit::taffy::{Dimension, FlexDirection, LengthPercentageAuto, Size, Style};
+use oxide_ui::kit::widgets::{
+    Button, ContextMenu, DocPopup, FadeIn, Hairline, IconBar, Label, Link, ListView, MemoryTable,
+    MenuEntry, MenuRow, Panel, PopUpButton, PopupItem, PopupList, SearchField, SegmentedControl,
+    Shimmer, Spinner, SplitButton, SplitPart, TabBar, TabItem, TableView, TextField, Toggle,
+    Tooltip, scroll_view, split_view,
+};
+use oxide_ui::kit::{WidgetId, WidgetTree};
+use oxide_ui::theme;
+use oxide_ui::tree::{FileTree, FolderKind, Node, ScanRules, TreeView};
+
+use crate::chrome::{column, pad, row, sized, wide};
+use crate::{Ctx, Knob, Knobs, Request, Requests, Story, log};
+
+/// A captioned example in a page's gallery; returns its body (a wrapping
+/// row) inside a card.
+fn section(tree: &mut WidgetTree, parent: WidgetId, caption: &str) -> WidgetId {
+    let mut st = column(14.0);
+    st.padding = pad(16.0, 20.0, 20.0, 20.0);
+    let s = tree.add_child(parent, crate::chrome::card(st));
+    tree.add_child(
+        s,
+        Label::new(caption)
+            .size(12.0)
+            .color(theme::UI_TEXT_SECONDARY),
+    );
+    tree.add_child(s, Panel::new(row(12.0)))
+}
+
+/// A Rust string literal.
+fn lit(s: &str) -> String {
+    format!("{s:?}")
+}
+
+pub fn stories() -> Vec<Story> {
+    vec![
+        // ── Actions
+        Story {
+            group: "Actions",
+            name: "Button",
+            icon: icons::general_add,
+            lead: "A push button starts an action right away. Use it in dialogs, forms and empty states; a toolbar uses an icon bar instead.",
+            api: "kit::widgets::Button",
+            refs: &["D-276"],
+            knobs: &[
+                Knob::Text("Title", "Save Changes"),
+                Knob::Choice("Kind", &["Plain", "Default"], 1),
+                Knob::Toggle("Icon", false),
+                Knob::Toggle("Disabled", false),
+            ],
+            play: Some(play_button),
+            code: code_button,
+            gallery: Some(buttons),
+            dos: &[
+                "Title a button with a verb for what it does: Delete, Run Tests, Open Settings.",
+                "Make one button per dialog the default (Return presses it), usually the one that goes on.",
+                "Disable a button whose action can't run now, and say why nearby.",
+            ],
+            donts: &[
+                "Make a destructive action the default button.",
+                "Use buttons for navigation (that's a link) or for options (a toggle or segmented control).",
+                "Put more than one default button in view.",
+            ],
+        },
+        Story {
+            group: "Actions",
+            name: "Split button",
+            icon: icons::tool_window_agents,
+            lead: "An action and a menu of alternatives in one outline: click the title for the usual case, the ▾ for the others (New Session, Run All Tests).",
+            api: "kit::widgets::SplitButton",
+            refs: &["D-392"],
+            knobs: &[
+                Knob::Text("Title", "New Session"),
+                Knob::Toggle("Icon", true),
+            ],
+            play: Some(play_split),
+            code: code_split,
+            gallery: Some(split_buttons),
+            dos: &[
+                "Use it when one choice is far more common than the rest.",
+                "Keep the action's title the same whichever alternative was last chosen.",
+            ],
+            donts: &[
+                "Hide the only way to do something in the ▾ menu.",
+                "Use it for a choice of state; that's a pop-up button.",
+            ],
+        },
+        Story {
+            group: "Actions",
+            name: "Link",
+            icon: icons::locate,
+            lead: "Text that acts: goes somewhere or opens something, in a hint, an empty state or a notification.",
+            api: "kit::widgets::Link",
+            refs: &["D-239"],
+            knobs: &[
+                Knob::Text("Text", "Open Settings"),
+                Knob::Toggle("Icon", false),
+            ],
+            play: Some(play_link),
+            code: code_link,
+            gallery: Some(links),
+            dos: &[
+                "Use a link inside or beside text: \"No run configurations. Add one\".",
+                "Name where it goes or what opens.",
+            ],
+            donts: &[
+                "Use a link for the main action of a dialog: use a button.",
+                "Write \"click here\".",
+            ],
+        },
+        Story {
+            group: "Actions",
+            name: "Icon bar",
+            icon: icons::run_run,
+            lead: "A row or column of icon buttons: a toolbar, in groups, each able to be toggled on or disabled. Every button has a tooltip.",
+            api: "kit::widgets::IconBar",
+            refs: &[],
+            knobs: &[
+                Knob::Choice("Orientation", &["Horizontal", "Vertical"], 0),
+                Knob::Toggle("Groups", true),
+                Knob::Toggle("Debug on", true),
+                Knob::Toggle("Stop disabled", true),
+            ],
+            play: Some(play_icon_bar),
+            code: code_icon_bar,
+            gallery: Some(icon_bars),
+            dos: &[
+                "Group related buttons, and order groups as a task flows (run, then stop).",
+                "Disable a button that can't act rather than hiding it, so the bar doesn't shift.",
+            ],
+            donts: &[
+                "Use an icon whose meaning isn't clear from its tooltip and context.",
+                "Fill a bar with more than about eight buttons; move the rest to a ⋮ menu.",
+            ],
+        },
+        // ── Inputs
+        Story {
+            group: "Inputs",
+            name: "Toggle",
+            icon: icons::actions_checked,
+            lead: "A check box with a title: one setting, on or off, that takes effect at once or when the form is applied.",
+            api: "kit::widgets::Toggle",
+            refs: &[],
+            knobs: &[
+                Knob::Text("Title", "Show line numbers"),
+                Knob::Toggle("On", true),
+            ],
+            play: Some(play_toggle),
+            code: code_toggle,
+            gallery: Some(toggles),
+            dos: &[
+                "Title a toggle with what being on means: Soft-wrap, Show whitespace.",
+                "Stack toggles in a column, left-aligned, when there are several.",
+            ],
+            donts: &[
+                "Use a negative title (\"Don't show…\"): on should mean more.",
+                "Start an action from a toggle: use a button.",
+            ],
+        },
+        Story {
+            group: "Inputs",
+            name: "Segmented control",
+            icon: icons::split_down,
+            lead: "One of two to four options, all in view, the choice's fill sliding to it. For modes and views (Editor, Both, Preview).",
+            api: "kit::widgets::SegmentedControl",
+            refs: &[],
+            knobs: &[
+                Knob::Choice("Options", &["Two", "Three", "Four"], 1),
+                Knob::Choice("Width", &["Snug", "Roomy"], 1),
+            ],
+            play: Some(play_segmented),
+            code: code_segmented,
+            gallery: Some(segmented),
+            dos: &[
+                "Keep titles short and alike in length.",
+                "Use it where switching is instant and frequent.",
+            ],
+            donts: &[
+                "Use it for more than four options: use a pop-up button.",
+                "Use it for actions; every segment is a state.",
+            ],
+        },
+        Story {
+            group: "Inputs",
+            name: "Pop-up button",
+            icon: icons::chevron_down,
+            lead: "A button showing a choice, opening a menu of the others: one of many, where room is short (a build profile, a run configuration).",
+            api: "kit::widgets::PopUpButton",
+            refs: &[],
+            knobs: &[
+                Knob::Choice("Style", &["Framed", "Flat"], 0),
+                Knob::Toggle("Chevron", true),
+                Knob::Toggle("Icon", false),
+            ],
+            play: Some(play_popup_button),
+            code: code_popup_button,
+            gallery: Some(popup_buttons),
+            dos: &[
+                "Use the framed style in forms and the flat one in toolbars and headers.",
+                "Order options as people think of them, not alphabetically by default.",
+            ],
+            donts: &[
+                "Use it for two or three options that fit in view: use a segmented control.",
+                "Put actions among the options.",
+            ],
+        },
+        Story {
+            group: "Inputs",
+            name: "Text field",
+            icon: icons::edit,
+            lead: "One line of text: a name, a path, a value. The placeholder says what goes in; the focus border eases in.",
+            api: "kit::widgets::TextField",
+            refs: &["D-276", "D-194"],
+            knobs: &[
+                Knob::Text("Placeholder", "Project name"),
+                Knob::Text("Value", ""),
+                Knob::Choice("Width", &["120", "220", "320"], 1),
+            ],
+            play: Some(play_text_field),
+            code: code_text_field,
+            gallery: Some(text_fields),
+            dos: &[
+                "Size a field for what it holds: a port is narrow, a path is wide.",
+                "Pair it with a label; a placeholder disappears as soon as you type.",
+            ],
+            donts: &[
+                "Put instructions only in the placeholder.",
+                "Validate on every keystroke with an error before someone has finished typing.",
+            ],
+        },
+        Story {
+            group: "Inputs",
+            name: "Search field",
+            icon: icons::general_search,
+            lead: "A search box with option toggles (match case, words, regex). Framed in a panel; bare at the top of a popup.",
+            api: "kit::widgets::SearchField",
+            refs: &[],
+            knobs: &[
+                Knob::Text("Placeholder", "Search"),
+                Knob::Toggle("Options", true),
+                Knob::Toggle("Bare", false),
+            ],
+            play: Some(play_search),
+            code: code_search,
+            gallery: Some(search_fields),
+            dos: &[
+                "Filter as people type; no Search button.",
+                "Keep options' state where people can see it, as the toggles do.",
+            ],
+            donts: &[
+                "Clear the field when results update.",
+                "Frame a search field inside a popup; use the bare one.",
+            ],
+        },
+        // ── Navigation
+        Story {
+            group: "Navigation",
+            name: "Tabs",
+            icon: icons::tool_window_project,
+            lead: "Tab bars: open documents in the editor, views in a tool window. Icons, modified and working marks, close buttons; drag to reorder.",
+            api: "kit::widgets::TabBar",
+            refs: &["D-358", "D-369"],
+            knobs: &[
+                Knob::Choice("Size", &["Editor", "Tool window"], 0),
+                Knob::Choice("Tabs", &["3", "6"], 1),
+                Knob::Toggle("States", true),
+            ],
+            play: Some(play_tabs),
+            code: code_tabs,
+            gallery: Some(tabs),
+            dos: &[
+                "Show a modified mark on unsaved documents and a working one while something runs in them.",
+                "Let tabs be reordered and closed with the middle button.",
+            ],
+            donts: &[
+                "Use tabs for steps in a sequence.",
+                "Colour a tab's title except to flag a problem (an error in the file).",
+            ],
+        },
+        // ── Collections
+        Story {
+            group: "Collections",
+            name: "List",
+            icon: icons::more_vertical,
+            lead: "A virtualized list of rows: only those in view are drawn, so ten thousand cost what twenty do.",
+            api: "kit::widgets::ListView",
+            refs: &[],
+            knobs: &[
+                Knob::Choice("Rows", &["12", "1,000", "100,000"], 1),
+                Knob::Text("Row title", "Row"),
+            ],
+            play: Some(play_list),
+            code: code_list,
+            gallery: Some(lists),
+            dos: &[
+                "Use it for one column of uniform rows; a table for several columns.",
+                "Select on click and act on Enter or a double-click.",
+            ],
+            donts: &["Lay out a long list from widgets one per row."],
+        },
+        Story {
+            group: "Collections",
+            name: "Table",
+            icon: icons::tool_window_structure,
+            lead: "Editable, windowed rows and columns: select, type to edit, ⌘C/⌘V as TSV, sort, filter and resize. Right-click for rows and columns.",
+            api: "kit::widgets::TableView",
+            refs: &["D-386"],
+            knobs: &[
+                Knob::Choice("Rows", &["50", "10,000"], 1),
+                Knob::Toggle("Filter", true),
+            ],
+            play: Some(play_table),
+            code: code_table,
+            gallery: None,
+            dos: &[
+                "Give columns names people use, and right-align numbers.",
+                "Put a filter above long tables.",
+            ],
+            donts: &["Use a table for a single column: use a list."],
+        },
+        Story {
+            group: "Collections",
+            name: "Tree",
+            icon: icons::folder,
+            lead: "Hierarchies: files, structure, results by file. Icons, right-aligned details (lines added and removed), folders marked by kind.",
+            api: "oxide_ui::tree::TreeView",
+            refs: &["D-229", "D-382"],
+            knobs: &[
+                Knob::Toggle("Icons", true),
+                Knob::Toggle("Details", true),
+                Knob::Toggle("Expanded", true),
+            ],
+            play: Some(play_tree),
+            code: code_tree,
+            gallery: Some(trees),
+            dos: &[
+                "Keep a node's details short and right-aligned; long names scroll out from under them.",
+                "Remember what was expanded.",
+            ],
+            donts: &["Nest more than a few levels without a reason; flatten or group."],
+        },
+        // ── Layout
+        Story {
+            group: "Layout",
+            name: "Panel",
+            icon: icons::preview,
+            lead: "The container everything sits in: a fill, a border, rounded corners, or an island. Lays its children out with flexbox.",
+            api: "kit::widgets::Panel",
+            refs: &["D-108"],
+            knobs: &[
+                Knob::Toggle("Fill", true),
+                Knob::Toggle("Border", true),
+                Knob::Choice("Radius", &["0", "5", "10", "16"], 2),
+                Knob::Choice("Fill colour", &["CARD", "FILL", "POPUP", "SHELL"], 0),
+            ],
+            play: Some(play_panel),
+            code: code_panel,
+            gallery: Some(panels),
+            dos: &[
+                "Use an island for a top-level area (the editor, a tool window).",
+                "Nest panels for layout freely: one without a fill or border draws nothing.",
+            ],
+            donts: &["Stack borders: a bordered panel in a bordered panel reads as a double line."],
+        },
+        Story {
+            group: "Layout",
+            name: "Scroll view",
+            icon: icons::general_scroll_down,
+            lead: "A document taller (or wider) than its view, with overlay scrollbars. Scrolls by moving drawn pixels, so it stays smooth at 120 Hz.",
+            api: "kit::widgets::scroll_view",
+            refs: &["D-056"],
+            knobs: &[Knob::Choice("Lines", &["10", "50", "500"], 1)],
+            play: Some(play_scroll),
+            code: code_scroll,
+            gallery: None,
+            dos: &["Keep only scrolling content inside it: fixed headers and borders go outside."],
+            donts: &["Nest scroll views that scroll the same way."],
+        },
+        Story {
+            group: "Layout",
+            name: "Split view",
+            icon: icons::split_right,
+            lead: "Two panes and a divider to drag: the leading one sized, the trailing one taking the rest.",
+            api: "kit::widgets::split_view",
+            refs: &[],
+            knobs: &[
+                Knob::Choice("Leading width", &["140", "220", "300"], 1),
+                Knob::Choice("Least width", &["60", "120"], 0),
+            ],
+            play: Some(play_split_view),
+            code: code_split_view,
+            gallery: None,
+            dos: &[
+                "Remember where people put the divider.",
+                "Give each pane a least width so neither collapses to nothing.",
+            ],
+            donts: &["Split a narrow area that can't hold both panes."],
+        },
+        // ── Content
+        Story {
+            group: "Content",
+            name: "Label",
+            icon: icons::text,
+            lead: "One line of text in the UI font: titles, captions, values. It can elide to fit with \"…\".",
+            api: "kit::widgets::Label",
+            refs: &["D-295"],
+            knobs: &[
+                Knob::Text("Text", "Indexing project files"),
+                Knob::Choice("Size", &["11", "13", "16", "22"], 1),
+                Knob::Toggle("Bold", false),
+                Knob::Choice(
+                    "Colour",
+                    &["Text", "Secondary", "Muted", "Link", "Error"],
+                    0,
+                ),
+                Knob::Toggle("Elide to 160 px", false),
+            ],
+            play: Some(play_label),
+            code: code_label,
+            gallery: Some(labels),
+            dos: &[
+                "Use `elide()` for anything that may not fit, such as names and paths.",
+                "Colour with a text token: secondary, muted.",
+            ],
+            donts: &["Use a label for more than a line; use Markdown or wrapped prose."],
+        },
+        Story {
+            group: "Content",
+            name: "Markdown",
+            icon: icons::markdown,
+            lead: "Documents and chat: headings, lists, tables, code coloured by its language (long blocks fold), and Mermaid diagrams drawn as pictures.",
+            api: "kit::widgets::DocPopup",
+            refs: &["D-259", "D-316", "D-384", "D-385"],
+            knobs: &[
+                Knob::Choice("Mode", &["Document", "Chat"], 0),
+                Knob::Choice("Content", &["Prose", "Code", "Diagram", "All"], 0),
+            ],
+            play: Some(play_markdown),
+            code: code_markdown,
+            gallery: None,
+            dos: &[
+                "Use document mode for a file's preview; chat mode in messages.",
+                "Tag code fences with their language so they're coloured.",
+            ],
+            donts: &[
+                "Rebuild it on every token of a stream: `set_markdown` replaces the text in place.",
+            ],
+        },
+        // ── Feedback
+        Story {
+            group: "Feedback",
+            name: "Progress",
+            icon: icons::queued,
+            lead: "Things that say work is going on: a spinner for something short, shimmering text for live work with a name.",
+            api: "kit::widgets::Spinner, Shimmer",
+            refs: &[],
+            knobs: &[
+                Knob::Choice("Kind", &["Spinner", "Shimmer", "Both"], 2),
+                Knob::Text("Text", "Running cargo check…"),
+            ],
+            play: Some(play_progress),
+            code: code_progress,
+            gallery: Some(progress),
+            dos: &[
+                "Say what's happening: \"Indexing…\", not just a spinner.",
+                "Show progress only for work that takes long enough to notice (a few hundred ms).",
+            ],
+            donts: &["Leave a spinner up after the work has failed: say what went wrong."],
+        },
+        Story {
+            group: "Feedback",
+            name: "Fade in",
+            icon: icons::arrow_up,
+            lead: "A row rising into place as it fades in: new log rows, messages, notifications arriving.",
+            api: "kit::widgets::FadeIn",
+            refs: &[],
+            knobs: &[Knob::Text("Text", "A new row, rising into place")],
+            play: Some(play_fade),
+            code: code_fade,
+            gallery: None,
+            dos: &["Use it for things that arrive while someone watches."],
+            donts: &["Animate what was already there when the view opened."],
+        },
+        // ── Overlays
+        Story {
+            group: "Overlays",
+            name: "Popups and menus",
+            icon: icons::more_vertical,
+            lead: "Things that float above the window: a context menu, a popup list (completion, branches), a tooltip, a dialog.",
+            api: "kit::widgets::ContextMenu, PopupList, Tooltip, Dialog",
+            refs: &["D-057"],
+            knobs: &[
+                Knob::Choice("Show", &["Menu", "List", "Tooltip"], 0),
+                Knob::Text("Tooltip", "Run 'All Tests'  ⌃R"),
+            ],
+            play: Some(play_popups),
+            code: code_popups,
+            gallery: Some(popups),
+            dos: &[
+                "Put the action's shortcut on its menu row.",
+                "Close a popup on Escape and on a click elsewhere.",
+                "Mark destructive menu items as danger, and put them last.",
+            ],
+            donts: &[
+                "Use a dialog where an undo would do.",
+                "Show a tooltip that only repeats a button's title.",
+            ],
+        },
+    ]
+}
+
+// ── Button ─────────────────────────────────────────────────────────────
+
+fn play_button(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
+    let r = cx.requests.clone();
+    let title = k.text("Title").to_string();
+    let t = title.clone();
+    let mut b = Button::new(title).on_click(move |_| log(&r, format!("Button: {t}")));
+    if k.pick("Kind") == 1 {
+        b = b.default_button();
+    }
+    if k.on("Icon") {
+        b = b.icon(icons::refresh().clone());
+    }
+    if k.on("Disabled") {
+        b.set_enabled(false);
+    }
+    tree.add_child(at, b);
+}
+
+fn code_button(k: &Knobs) -> String {
+    let mut s = format!("let mut button = Button::new({})", lit(k.text("Title")));
+    if k.pick("Kind") == 1 {
+        s += "\n    .default_button()";
+    }
+    if k.on("Icon") {
+        s += "\n    .icon(icons::refresh().clone())";
+    }
+    s += "\n    .on_click(|cx| { /* … */ });";
+    if k.on("Disabled") {
+        s += "\nbutton.set_enabled(false);";
+    }
+    s + "\ntree.add_child(parent, button);"
+}
+
+fn buttons(tree: &mut WidgetTree, doc: WidgetId, cx: &Ctx) {
+    let r = &cx.requests;
+    let b = section(tree, doc, "Plain, default, disabled, with an icon");
+    let r1 = r.clone();
+    tree.add_child(
+        b,
+        Button::new("Button").on_click(move |_| log(&r1, "Button clicked")),
+    );
+    let r2 = r.clone();
+    tree.add_child(
+        b,
+        Button::new("Default")
+            .default_button()
+            .on_click(move |_| log(&r2, "Default clicked")),
+    );
+    let mut off = Button::new("Disabled");
+    off.set_enabled(false);
+    tree.add_child(b, off);
+    let r3 = r.clone();
+    tree.add_child(
+        b,
+        Button::new("With icon")
+            .icon(icons::refresh().clone())
+            .on_click(move |_| log(&r3, "With icon clicked")),
+    );
+    let b = section(tree, doc, "A dialog's buttons: the default last");
+    tree.add_child(b, Button::new("Cancel"));
+    tree.add_child(b, Button::new("Apply"));
+    tree.add_child(b, Button::new("OK").default_button());
+}
+
+// ── Split button ───────────────────────────────────────────────────────
+
+fn play_split(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
+    let r = cx.requests.clone();
+    let title = k.text("Title").to_string();
+    let icon = k.on("Icon").then(|| icons::tool_window_agents().clone());
+    let t = title.clone();
+    tree.add_child(
+        at,
+        SplitButton::new(icon, &title)
+            .menu_titled("More")
+            .on_click(move |_, part| {
+                log(
+                    &r,
+                    match part {
+                        SplitPart::Action => format!("{t}: the action"),
+                        SplitPart::Menu => format!("{t}: the ▾ (its menu)"),
+                    },
+                )
+            }),
+    );
+}
+
+fn code_split(k: &Knobs) -> String {
+    let icon = if k.on("Icon") {
+        "Some(icons::tool_window_agents().clone())"
+    } else {
+        "None"
+    };
+    format!(
+        "SplitButton::new({icon}, {})\n    .menu_titled(\"More\")\n    .on_click(|cx, part| match part {{\n        SplitPart::Action => {{ /* the usual case */ }}\n        SplitPart::Menu => {{ /* show the alternatives under it */ }}\n    }})",
+        lit(k.text("Title"))
+    )
+}
+
+fn split_buttons(tree: &mut WidgetTree, doc: WidgetId, cx: &Ctx) {
+    let b = section(tree, doc, "With an icon, and without (click either part)");
+    for (icon, title) in [
+        (Some(icons::tool_window_agents().clone()), "New Session"),
+        (None, "Run All Tests"),
+    ] {
+        let r1 = cx.requests.clone();
+        tree.add_child(
+            b,
+            SplitButton::new(icon, title)
+                .menu_titled("More")
+                .on_click(move |_, part| {
+                    log(
+                        &r1,
+                        match part {
+                            SplitPart::Action => format!("{title}: the action"),
+                            SplitPart::Menu => format!("{title}: the ▾ (its menu)"),
+                        },
+                    )
+                }),
+        );
+    }
+}
+
+// ── Link ───────────────────────────────────────────────────────────────
+
+fn play_link(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
+    let r = cx.requests.clone();
+    let text = k.text("Text").to_string();
+    let t = text.clone();
+    let mut l = Link::new(text);
+    if k.on("Icon") {
+        l = l.icon(icons::locate());
+    }
+    tree.add_child(at, l.on_click(move |_| log(&r, format!("Link: {t}"))));
+}
+
+fn code_link(k: &Knobs) -> String {
+    let mut s = format!("Link::new({})", lit(k.text("Text")));
+    if k.on("Icon") {
+        s += "\n    .icon(icons::locate())";
+    }
+    s + "\n    .on_click(|cx| { /* go there */ })"
+}
+
+fn links(tree: &mut WidgetTree, doc: WidgetId, cx: &Ctx) {
+    let r = &cx.requests;
+    let b = section(tree, doc, "Plain, and with an icon");
+    let r1 = r.clone();
+    tree.add_child(
+        b,
+        Link::new("Open Settings").on_click(move |_| log(&r1, "Link: Open Settings")),
+    );
+    let r2 = r.clone();
+    tree.add_child(
+        b,
+        Link::new("Show in Project")
+            .icon(icons::locate())
+            .on_click(move |_| log(&r2, "Link: Show in Project")),
+    );
+    let b = section(tree, doc, "In an empty state");
+    tree.add_child(
+        b,
+        Label::new("No run configurations.").color(theme::UI_TEXT_MUTED),
+    );
+    tree.add_child(b, Link::new("Add one"));
+}
+
+// ── Icon bar ───────────────────────────────────────────────────────────
+
+fn icon_set() -> Vec<(oxide_render::Icon, String)> {
+    vec![
+        (icons::run_run().clone(), "Run".to_string()),
+        (icons::run_debug().clone(), "Debug".to_string()),
+        (icons::run_stop().clone(), "Stop".to_string()),
+        (icons::refresh().clone(), "Refresh".to_string()),
+        (icons::general_settings().clone(), "Settings".to_string()),
+    ]
+}
+
+fn play_icon_bar(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
+    let r = cx.requests.clone();
+    let mut bar =
+        IconBar::new(icon_set()).on_click(move |_, i| log(&r, format!("Icon bar: button {i}")));
+    if k.on("Groups") {
+        bar = bar.groups(&[2, 1, 2]);
+    }
+    if k.pick("Orientation") == 1 {
+        bar = bar.vertical();
+    }
+    bar.set_on(1, k.on("Debug on"));
+    bar.set_enabled(2, !k.on("Stop disabled"));
+    tree.add_child(at, bar);
+}
+
+fn code_icon_bar(k: &Knobs) -> String {
+    let mut s = String::from(
+        "let mut bar = IconBar::new(vec![\n    (icons::run_run().clone(), \"Run\".into()),\n    (icons::run_debug().clone(), \"Debug\".into()),\n    (icons::run_stop().clone(), \"Stop\".into()),\n    (icons::refresh().clone(), \"Refresh\".into()),\n    (icons::general_settings().clone(), \"Settings\".into()),\n])",
+    );
+    if k.on("Groups") {
+        s += "\n.groups(&[2, 1, 2])";
+    }
+    if k.pick("Orientation") == 1 {
+        s += "\n.vertical()";
+    }
+    s += "\n.on_click(|cx, i| { /* button i */ });";
+    if k.on("Debug on") {
+        s += "\nbar.set_on(1, true);";
+    }
+    if k.on("Stop disabled") {
+        s += "\nbar.set_enabled(2, false);";
+    }
+    s
+}
+
+fn icon_bars(tree: &mut WidgetTree, doc: WidgetId, cx: &Ctx) {
+    let b = section(
+        tree,
+        doc,
+        "Horizontal, in groups (2 + 1 + 2), Debug on, Stop disabled",
+    );
+    let r1 = cx.requests.clone();
+    let mut bar = IconBar::new(icon_set())
+        .groups(&[2, 1, 2])
+        .on_click(move |_, i| log(&r1, format!("Icon bar: button {i}")));
+    bar.set_on(1, true);
+    bar.set_enabled(2, false);
+    tree.add_child(b, bar);
+    let b = section(tree, doc, "Vertical");
+    let r2 = cx.requests.clone();
+    tree.add_child(
+        b,
+        IconBar::new(icon_set())
+            .vertical()
+            .on_click(move |_, i| log(&r2, format!("Vertical icon bar: button {i}"))),
+    );
+}
+
+// ── Toggle ─────────────────────────────────────────────────────────────
+
+fn play_toggle(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
+    let r = cx.requests.clone();
+    let title = k.text("Title").to_string();
+    let t = title.clone();
+    tree.add_child(
+        at,
+        Toggle::new(title, k.on("On")).on_change(move |_, on| log(&r, format!("{t}: {on}"))),
+    );
+}
+
+fn code_toggle(k: &Knobs) -> String {
+    format!(
+        "Toggle::new({}, {})\n    .on_change(|cx, on| {{ /* apply it */ }})",
+        lit(k.text("Title")),
+        k.on("On")
+    )
+}
+
+fn toggles(tree: &mut WidgetTree, doc: WidgetId, cx: &Ctx) {
+    let b = section(tree, doc, "Off and on");
+    for (title, on) in [("Show line numbers", false), ("Soft-wrap", true)] {
+        let r = cx.requests.clone();
+        tree.add_child(
+            b,
+            Toggle::new(title, on).on_change(move |_, on| log(&r, format!("{title}: {on}"))),
+        );
+    }
+    let b = section(tree, doc, "A group, in a column");
+    let col = tree.add_child(b, Panel::new(column(10.0)));
+    for (title, on) in [
+        ("Show whitespace", false),
+        ("Show indent guides", true),
+        ("Show method separators", true),
+    ] {
+        tree.add_child(col, Toggle::new(title, on));
+    }
+}
+
+// ── Segmented control ──────────────────────────────────────────────────
+
+const SEGMENTS: [&[&str]; 3] = [
+    &["Whole Session", "Last Turn"],
+    &["Editor", "Both", "Preview"],
+    &["Day", "Week", "Month", "Year"],
+];
+
+fn play_segmented(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
+    let options: Vec<String> = SEGMENTS[k.pick("Options")]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let per = if k.pick("Width") == 0 { 84.0 } else { 120.0 };
+    let holder = tree.add_child(at, Panel::new(sized(per * options.len() as f32, 28.0)));
+    let r = cx.requests.clone();
+    let names = options.clone();
+    tree.add_child(
+        holder,
+        SegmentedControl::new(options, 0)
+            .on_change(move |_, i| log(&r, format!("Segmented: {}", names[i]))),
+    );
+}
+
+fn code_segmented(k: &Knobs) -> String {
+    let options = SEGMENTS[k.pick("Options")]
+        .iter()
+        .map(|s| format!("{}.into()", lit(s)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let per = if k.pick("Width") == 0 { 84 } else { 120 };
+    let n = SEGMENTS[k.pick("Options")].len();
+    format!(
+        "// It fills its parent's width: give it a box.\nlet holder = tree.add_child(parent, Panel::new(sized({}.0, 28.0)));\ntree.add_child(\n    holder,\n    SegmentedControl::new(vec![{options}], 0)\n        .on_change(|cx, i| {{ /* option i */ }}),\n);",
+        per * n
+    )
+}
+
+fn segmented(tree: &mut WidgetTree, doc: WidgetId, cx: &Ctx) {
+    for (caption, options) in [
+        ("Two options", vec!["Whole Session", "Last Turn"]),
+        ("Three options", vec!["Editor", "Both", "Preview"]),
+    ] {
+        let b = section(tree, doc, caption);
+        let r = cx.requests.clone();
+        let names: Vec<String> = options.iter().map(|s| s.to_string()).collect();
+        let n2 = names.clone();
+        let holder = tree.add_child(b, Panel::new(sized(120.0 * names.len() as f32, 28.0)));
+        tree.add_child(
+            holder,
+            SegmentedControl::new(names, 0)
+                .on_change(move |_, i| log(&r, format!("Segmented: {}", n2[i]))),
+        );
+    }
+}
+
+// ── Pop-up button ──────────────────────────────────────────────────────
+
+fn profiles() -> Vec<String> {
+    vec!["Debug".to_string(), "Release".into(), "Profile".into()]
+}
+
+fn play_popup_button(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
+    let r = cx.requests.clone();
+    let mut p = PopUpButton::new(profiles(), 0)
+        .on_change(move |_, i| log(&r, format!("Pop-up: {}", profiles()[i])));
+    if k.pick("Style") == 1 {
+        p = p.flat();
+    }
+    if k.on("Chevron") {
+        p = p.chevron();
+    }
+    if k.on("Icon") {
+        p.set_icon(Some(icons::run_run().clone()));
+    }
+    tree.add_child(at, p);
+}
+
+fn code_popup_button(k: &Knobs) -> String {
+    let mut s = String::from(
+        "let mut popup = PopUpButton::new(\n    vec![\"Debug\".into(), \"Release\".into(), \"Profile\".into()],\n    0,\n)",
+    );
+    if k.pick("Style") == 1 {
+        s += "\n.flat()";
+    }
+    if k.on("Chevron") {
+        s += "\n.chevron()";
+    }
+    s += "\n.on_change(|cx, i| { /* option i */ });";
+    if k.on("Icon") {
+        s += "\npopup.set_icon(Some(icons::run_run().clone()));";
+    }
+    s
+}
+
+fn popup_buttons(tree: &mut WidgetTree, doc: WidgetId, cx: &Ctx) {
+    let b = section(tree, doc, "Framed, flat with a chevron, with an icon");
+    let r1 = cx.requests.clone();
+    tree.add_child(
+        b,
+        PopUpButton::new(profiles(), 0).on_change(move |_, i| log(&r1, format!("Pop-up: {i}"))),
+    );
+    let r2 = cx.requests.clone();
+    tree.add_child(
+        b,
+        PopUpButton::new(profiles(), 1)
+            .flat()
+            .chevron()
+            .on_change(move |_, i| log(&r2, format!("Flat pop-up: {i}"))),
+    );
+    let mut with_icon = PopUpButton::new(profiles(), 2).chevron();
+    with_icon.set_icon(Some(icons::run_run().clone()));
+    tree.add_child(b, with_icon);
+}
+
+// ── Text field ─────────────────────────────────────────────────────────
+
+fn field_width(k: &Knobs) -> f32 {
+    k.choice("Width").parse().unwrap_or(220.0)
+}
+
+fn play_text_field(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
+    let r = cx.requests.clone();
+    let mut f = TextField::new(k.text("Placeholder")).width(field_width(k));
+    f.set_text(k.text("Value"));
+    tree.add_child(at, f.on_change(move |_, t| log(&r, format!("Text: {t}"))));
+}
+
+fn code_text_field(k: &Knobs) -> String {
+    let mut s = format!(
+        "let mut field = TextField::new({})\n    .width({}.0)\n    .on_change(|cx, text| {{ /* … */ }});",
+        lit(k.text("Placeholder")),
+        k.choice("Width")
+    );
+    if !k.text("Value").is_empty() {
+        s += &format!("\nfield.set_text({});", lit(k.text("Value")));
+    }
+    s
+}
+
+fn text_fields(tree: &mut WidgetTree, doc: WidgetId, cx: &Ctx) {
+    let b = section(
+        tree,
+        doc,
+        "Empty, filled, narrow (click one: the focus border eases in)",
+    );
+    let r1 = cx.requests.clone();
+    tree.add_child(
+        b,
+        TextField::new("Placeholder")
+            .width(220.0)
+            .on_change(move |_, t| log(&r1, format!("Text: {t}"))),
+    );
+    let mut filled = TextField::new("Name").width(220.0);
+    filled.set_text("oxide-ui");
+    tree.add_child(b, filled);
+    tree.add_child(b, TextField::new("Port").width(120.0));
+    let b = section(tree, doc, "With a label");
+    let f = tree.add_child(b, Panel::new(column(6.0)));
+    tree.add_child(
+        f,
+        Label::new("Working directory")
+            .size(12.0)
+            .color(theme::UI_TEXT_SECONDARY),
+    );
+    let mut dir = TextField::new("$PROJECT_DIR$").width(320.0);
+    dir.set_text("~/Development/oxide");
+    tree.add_child(f, dir);
+}
+
+// ── Search field ───────────────────────────────────────────────────────
+
+fn play_search(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
+    let holder = tree.add_child(at, Panel::new(sized(420.0, 34.0)));
+    let (r1, r2) = (cx.requests.clone(), cx.requests.clone());
+    let mut f = SearchField::new(k.text("Placeholder"))
+        .on_change(move |_, t| log(&r1, format!("Search: {t}")))
+        .on_toggle(move |_, i, on| log(&r2, format!("Search toggle {i}: {on}")));
+    if k.on("Options") {
+        f = f
+            .toggle(icons::inline_match_case().clone(), "Match Case", false)
+            .toggle(icons::inline_words().clone(), "Words", false)
+            .toggle(icons::inline_regex().clone(), "Regex", true);
+    }
+    if k.on("Bare") {
+        f = f.bare();
+    }
+    tree.add_child(holder, f);
+}
+
+fn code_search(k: &Knobs) -> String {
+    let mut s = format!("SearchField::new({})", lit(k.text("Placeholder")));
+    if k.on("Options") {
+        s += "\n    .toggle(icons::inline_match_case().clone(), \"Match Case\", false)\n    .toggle(icons::inline_words().clone(), \"Words\", false)\n    .toggle(icons::inline_regex().clone(), \"Regex\", true)";
+    }
+    if k.on("Bare") {
+        s += "\n    .bare()";
+    }
+    s + "\n    .on_change(|cx, text| { /* filter */ })"
+        + if k.on("Options") {
+            "\n    .on_toggle(|cx, i, on| { /* option i */ })"
+        } else {
+            ""
+        }
+}
+
+fn search_fields(tree: &mut WidgetTree, doc: WidgetId, cx: &Ctx) {
+    let b = section(tree, doc, "With toggles (Find in Files')");
+    let (r1, r2) = (cx.requests.clone(), cx.requests.clone());
+    let holder = tree.add_child(b, Panel::new(sized(420.0, 34.0)));
+    tree.add_child(
+        holder,
+        SearchField::new("Search")
+            .toggle(icons::inline_match_case().clone(), "Match Case", false)
+            .toggle(icons::inline_words().clone(), "Words", false)
+            .toggle(icons::inline_regex().clone(), "Regex", true)
+            .on_change(move |_, t| log(&r1, format!("Search: {t}")))
+            .on_toggle(move |_, i, on| log(&r2, format!("Search toggle {i}: {on}"))),
+    );
+    let b = section(tree, doc, "Bare (a popup's)");
+    let holder = tree.add_child(b, Panel::new(sized(420.0, 34.0)));
+    tree.add_child(holder, SearchField::new("Type to filter").bare());
+}
+
+// ── Tabs ───────────────────────────────────────────────────────────────
+
+fn tab_items(count: usize, states: bool) -> Vec<TabItem> {
+    let tab = |title: &str| TabItem {
+        title: title.into(),
+        icon: Some(icons::for_file(title).clone()),
+        ..Default::default()
+    };
+    let mut items = vec![
+        tab("package.json"),
+        TabItem {
+            modified: states,
+            ..tab("settings.toml")
+        },
+        TabItem {
+            working: states,
+            ..tab("config.yaml")
+        },
+        tab("README.md"),
+        TabItem {
+            color: states.then(|| theme::ERROR_TEXT.into()),
+            ..tab("broken.json")
+        },
+        tab("a_rather_long_file_name.txt"),
+    ];
+    items.truncate(count);
+    items
+}
+
+fn tab_bar(
+    tree: &mut WidgetTree,
+    parent: WidgetId,
+    r: &Requests,
+    small: bool,
+    items: Vec<TabItem>,
+) -> WidgetId {
+    let holder = tree.add_child(parent, Panel::new(sized(560.0, 40.0)));
+    let (r1, r2, r3) = (r.clone(), r.clone(), r.clone());
+    let reorder: Rc<Cell<Option<WidgetId>>> = Rc::default();
+    let me = reorder.clone();
+    let mut bar = TabBar::new()
+        .on_select(move |_, i| log(&r1, format!("Tab {i} selected")))
+        .on_close(move |_, i| log(&r2, format!("Tab {i} closed")))
+        .on_reorder(move |_, from, to| {
+            if let Some(id) = me.get() {
+                r3.borrow_mut().push(Request::Reorder(id, from, to));
+            }
+        });
+    if small {
+        bar = bar.small();
+    }
+    bar.set_tabs(items, Some(0));
+    let id = tree.add_child(holder, bar);
+    reorder.set(Some(id));
+    id
+}
+
+fn play_tabs(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
+    let count = if k.pick("Tabs") == 0 { 3 } else { 6 };
+    tab_bar(
+        tree,
+        at,
+        &cx.requests,
+        k.pick("Size") == 1,
+        tab_items(count, k.on("States")),
+    );
+}
+
+fn code_tabs(k: &Knobs) -> String {
+    let mut s = String::from("let mut bar = TabBar::new()");
+    if k.pick("Size") == 1 {
+        s += "\n    .small()";
+    }
+    s += "\n    .on_select(|cx, i| { /* show tab i */ })\n    .on_close(|cx, i| { /* close it */ })\n    .on_reorder(|cx, from, to| { /* move it */ });\nbar.set_tabs(\n    vec![\n        TabItem { title: \"package.json\".into(), ..Default::default() },";
+    if k.on("States") {
+        s += "\n        TabItem { title: \"settings.toml\".into(), modified: true, ..Default::default() },\n        TabItem { title: \"config.yaml\".into(), working: true, ..Default::default() },";
+    }
+    s + "\n    ],\n    Some(0),\n);"
+}
+
+fn tabs(tree: &mut WidgetTree, doc: WidgetId, cx: &Ctx) {
+    let b = section(tree, doc, "Editor tabs (drag one to reorder)");
+    tab_bar(tree, b, &cx.requests, false, tab_items(6, true));
+    let b = section(tree, doc, "Small (a tool window's)");
+    tab_bar(tree, b, &cx.requests, true, tab_items(6, true));
+}
+
+// ── List ───────────────────────────────────────────────────────────────
+
+fn list_rows(k: &Knobs) -> usize {
+    [12, 1_000, 100_000][k.pick("Rows")]
+}
+
+fn play_list(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
+    let holder = tree.add_child(
+        at,
+        Panel::new(sized(360.0, 240.0))
+            .background(theme::BG)
+            .border(1.0, theme::BORDER),
+    );
+    let r = cx.requests.clone();
+    let title = k.text("Row title").to_string();
+    tree.add_child(
+        holder,
+        ListView::new(list_rows(k), move |i| format!("{title} {}", i + 1))
+            .on_select(move |_, i| log(&r, format!("List: row {i}"))),
+    );
+}
+
+fn code_list(k: &Knobs) -> String {
+    format!(
+        "ListView::new({}, |i| format!(\"{} {{}}\", i + 1))\n    .on_select(|cx, i| {{ /* row i */ }})\n    .on_activate(|cx, i| {{ /* open it */ }})",
+        list_rows(k),
+        k.text("Row title").replace('"', "\\\"")
+    )
+}
+
+fn lists(tree: &mut WidgetTree, doc: WidgetId, cx: &Ctx) {
+    let b = section(tree, doc, "10,000 rows");
+    let holder = tree.add_child(
+        b,
+        Panel::new(sized(360.0, 260.0)).border(1.0, theme::BORDER),
+    );
+    let r1 = cx.requests.clone();
+    tree.add_child(
+        holder,
+        ListView::new(10_000, |i| format!("Row {i}"))
+            .on_select(move |_, i| log(&r1, format!("List: row {i}"))),
+    );
+}
+
+// ── Table ──────────────────────────────────────────────────────────────
+
+/// Rows of made-up people (D-386).
+fn people(n: usize) -> MemoryTable {
+    const FIRST: [&str; 10] = [
+        "Ada", "Grace", "Alan", "Linus", "Barbara", "Edsger", "Margaret", "Dennis", "Frances",
+        "Ken",
+    ];
+    const CITY: [&str; 8] = [
+        "London", "New York", "Helsinki", "Zürich", "Tokyo", "Lagos", "Lima", "Oslo",
+    ];
+    let rows = (0..n)
+        .map(|i: usize| {
+            vec![
+                (i + 1).to_string(),
+                format!("{} {}", FIRST[i % 10], (b'A' + (i / 10 % 26) as u8) as char),
+                (18 + (i * 7) % 60).to_string(),
+                CITY[(i * 3) % 8].to_string(),
+                format!("{}@example.com", FIRST[i % 10].to_lowercase()),
+            ]
+        })
+        .collect();
+    MemoryTable::new(
+        ["id", "name", "age", "city", "email"]
+            .map(String::from)
+            .to_vec(),
+        rows,
+    )
+}
+
+fn play_table(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
+    let n = if k.pick("Rows") == 0 { 50 } else { 10_000 };
+    let mut st = column(8.0);
+    st.size = Size {
+        width: Dimension::length(560.0),
+        height: Dimension::length(360.0),
+    };
+    let holder = tree.add_child(at, Panel::new(st));
+    let table = TableView::new(people(n).shared()).labeled("People");
+    let (r1, r2) = (cx.requests.clone(), cx.requests.clone());
+    let filter_box = k
+        .on("Filter")
+        .then(|| tree.add_child(holder, Panel::new(sized(260.0, 28.0))));
+    let frame = tree.add_child(
+        holder,
+        Panel::new(Style {
+            flex_grow: 1.0,
+            min_size: Size {
+                width: LengthPercentageAuto::length(0.0),
+                height: LengthPercentageAuto::length(0.0),
+            },
+            ..Default::default()
+        })
+        .background(theme::BG)
+        .border(1.0, theme::BORDER)
+        .clipping(),
+    );
+    let id = tree.add_child(frame, table);
+    if let Some(t) = tree.get_mut_quiet::<TableView>(id) {
+        t.set_on_menu(move |_, at, spot| {
+            r2.borrow_mut().push(Request::TableMenu(id, at, spot));
+        });
+    }
+    if let Some(filter_box) = filter_box {
+        tree.add_child(
+            filter_box,
+            SearchField::new("Filter rows").on_change(move |_, text| {
+                r1.borrow_mut()
+                    .push(Request::TableFilter(id, text.to_string()));
+            }),
+        );
+    }
+}
+
+fn code_table(k: &Knobs) -> String {
+    let n = if k.pick("Rows") == 0 { 50 } else { 10_000 };
+    let mut s = format!(
+        "let model = MemoryTable::new(columns, rows /* {n} of them */);\nlet table = tree.add_child(frame, TableView::new(model.shared()).labeled(\"People\"));"
+    );
+    if k.on("Filter") {
+        s += "\n// A filter above it:\nSearchField::new(\"Filter rows\")\n    .on_change(move |_, text| { /* table.set_filter(text) */ });";
+    }
+    s
+}
+
+// ── Tree ───────────────────────────────────────────────────────────────
+
+fn file_tree() -> FileTree {
+    let mut nodes = vec![Node {
+        name: "project".into(),
+        parent: 0,
+        children: vec![1, 5],
+        is_dir: true,
+        depth: 0,
+        kind: None,
+        unloaded: false,
+    }];
+    let mut add = |name: &str, parent: u32, is_dir: bool, depth: u16, children: Vec<u32>| {
+        nodes.push(Node {
+            name: name.into(),
+            parent,
+            children,
+            is_dir,
+            depth,
+            kind: None,
+            unloaded: false,
+        })
+    };
+    add("src", 0, true, 1, vec![2, 3, 4]); // 1
+    add("data.json", 1, false, 2, vec![]); // 2
+    add("notes.txt", 1, false, 2, vec![]); // 3
+    add(
+        "a_document_with_a_very_long_name_indeed.md",
+        1,
+        false,
+        2,
+        vec![],
+    ); // 4
+    add("settings.toml", 0, false, 1, vec![]); // 5
+    FileTree {
+        root: PathBuf::from("/project"),
+        nodes,
+    }
+}
+
+fn play_tree(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
+    let holder = tree.add_child(
+        at,
+        Panel::new(sized(320.0, 200.0))
+            .background(theme::BG)
+            .border(1.0, theme::BORDER),
+    );
+    let r = cx.requests.clone();
+    let mut view = TreeView::new(file_tree())
+        .on_open(move |_, p| log(&r, format!("Tree: open {}", p.display())));
+    if k.on("Icons") {
+        view = view.icons(|name, dir| {
+            Some(if dir {
+                icons::folder().clone()
+            } else {
+                icons::for_file(name).clone()
+            })
+        });
+    }
+    if k.on("Details") {
+        let mut details = vec![None; 6];
+        details[2] = Some(vec!["+12".into(), "\u{2212}3".into()]);
+        details[4] = Some(vec!["+240".into(), String::new()]);
+        view.set_node_details(details);
+    }
+    if k.on("Expanded") {
+        view.expand_all();
+    }
+    tree.add_child(holder, view);
+}
+
+fn code_tree(k: &Knobs) -> String {
+    let mut s = String::from("let mut view = TreeView::new(FileTree::scan(&root)?)");
+    if k.on("Icons") {
+        s += "\n    .icons(|name, dir| Some(if dir { icons::folder() } else { icons::for_file(name) }.clone()))";
+    }
+    s += "\n    .on_open(|cx, path| { /* open the file */ });";
+    if k.on("Details") {
+        s += "\n// Right-aligned columns per node: lines added, removed.\nview.set_node_details(details);";
+    }
+    if k.on("Expanded") {
+        s += "\nview.expand_all();";
+    }
+    s
+}
+
+fn trees(tree: &mut WidgetTree, doc: WidgetId, cx: &Ctx) {
+    // Every kind of folder (D-382), from a scratch folder: the excluded
+    // one is read when it's expanded.
+    let b = section(
+        tree,
+        doc,
+        "Folders by kind: sources, tests, resources, generated, excluded (read when expanded)",
+    );
+    let holder = tree.add_child(
+        b,
+        Panel::new(sized(320.0, 236.0)).border(1.0, theme::BORDER),
+    );
+    let root = std::env::temp_dir().join("oxide-kitchen-sink-folders");
+    for (dir, file) in [
+        ("src", "main.rs"),
+        ("tests", "smoke.rs"),
+        ("resources", "logo.svg"),
+        ("test-resources", "fixture.json"),
+        ("generated", "bindings.rs"),
+        ("target/debug", "app"),
+        ("docs", "guide.md"),
+    ] {
+        let _ = std::fs::create_dir_all(root.join(dir));
+        let _ = std::fs::write(root.join(dir).join(file), "");
+    }
+    let mut rules = ScanRules::default();
+    for (path, kind) in [
+        ("src", FolderKind::Sources),
+        ("tests", FolderKind::TestSources),
+        ("resources", FolderKind::Resources),
+        ("test-resources", FolderKind::TestResources),
+        ("generated", FolderKind::GeneratedSources),
+        ("target", FolderKind::Excluded),
+    ] {
+        rules.marks.insert(path.into(), Some(kind));
+    }
+    if let Ok(files) = FileTree::scan_rules(&root, &rules) {
+        let r2 = cx.requests.clone();
+        let mut view = TreeView::new(files)
+            .on_open(move |_, p| log(&r2, format!("Tree: open {}", p.display())));
+        view.set_scan_rules(rules);
+        tree.add_child(holder, view);
+    }
+}
+
+// ── Panel ──────────────────────────────────────────────────────────────
+
+const PANEL_FILLS: [theme::Token; 4] = [theme::CARD, theme::FILL, theme::POPUP, theme::SHELL];
+
+fn play_panel(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, _: &Ctx) {
+    let mut s = sized(220.0, 120.0);
+    s.padding = pad(14.0, 14.0, 14.0, 14.0);
+    let mut p = Panel::new(s).rounded(k.choice("Radius").parse().unwrap_or(0.0));
+    if k.on("Fill") {
+        p = p.background(PANEL_FILLS[k.pick("Fill colour")]);
+    }
+    if k.on("Border") {
+        p = p.border(1.0, theme::BORDER_STRONG);
+    }
+    let p = tree.add_child(at, p);
+    tree.add_child(
+        p,
+        Label::new("Content")
+            .size(12.0)
+            .color(theme::UI_TEXT_SECONDARY),
+    );
+}
+
+fn code_panel(k: &Knobs) -> String {
+    let mut s = String::from(
+        "let mut style = sized(220.0, 120.0);\nstyle.padding = /* 14 px all round */;\nPanel::new(style)",
+    );
+    if k.on("Fill") {
+        s += &format!("\n    .background(theme::{})", k.choice("Fill colour"));
+    }
+    if k.on("Border") {
+        s += "\n    .border(1.0, theme::BORDER_STRONG)";
+    }
+    let r = k.choice("Radius");
+    if r != "0" {
+        s += &format!("\n    .rounded({r}.0)");
+    }
+    s
+}
+
+fn panels(tree: &mut WidgetTree, doc: WidgetId, _: &Ctx) {
+    let b = section(tree, doc, "Fill, border, rounded, island");
+    let card = |tree: &mut WidgetTree, panel: Panel, text: &str| {
+        let p = tree.add_child(b, panel);
+        tree.add_child(p, Label::new(text));
+    };
+    let base = || {
+        let mut s = sized(140.0, 80.0);
+        s.padding = pad(10.0, 10.0, 10.0, 10.0);
+        Panel::new(s)
+    };
+    card(tree, base().background(theme::SHELL), "Fill");
+    card(tree, base().border(1.0, theme::BORDER), "Border");
+    card(
+        tree,
+        base().background(theme::SHELL).rounded(8.0),
+        "Rounded",
+    );
+    card(
+        tree,
+        base().island(10.0, theme::CARD).background(theme::BG),
+        "Island",
+    );
+}
+
+// ── Scroll view ────────────────────────────────────────────────────────
+
+fn play_scroll(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, _: &Ctx) {
+    let n: usize = k.choice("Lines").parse().unwrap_or(50);
+    let holder = tree.add_child(
+        at,
+        Panel::new(sized(360.0, 200.0))
+            .background(theme::BG)
+            .border(1.0, theme::BORDER)
+            .clipping(),
+    );
+    let mut st = column(4.0);
+    st.padding = pad(8.0, 12.0, 8.0, 12.0);
+    let (_, inner) = scroll_view(tree, holder, st);
+    for i in 0..n {
+        tree.add_child(inner, Label::new(format!("Line {} of the document", i + 1)));
+    }
+}
+
+fn code_scroll(k: &Knobs) -> String {
+    format!(
+        "let (scroll, document) = scroll_view(tree, holder, column(4.0));\nfor i in 0..{} {{\n    tree.add_child(document, Label::new(format!(\"Line {{i}}\")));\n}}",
+        k.choice("Lines")
+    )
+}
+
+// ── Split view ─────────────────────────────────────────────────────────
+
+fn play_split_view(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, _: &Ctx) {
+    let lead: f32 = k.choice("Leading width").parse().unwrap_or(220.0);
+    let least: f32 = k.choice("Least width").parse().unwrap_or(60.0);
+    let holder = tree.add_child(
+        at,
+        Panel::new(sized(540.0, 200.0))
+            .background(theme::BG)
+            .border(1.0, theme::BORDER)
+            .clipping(),
+    );
+    let mut st = column(0.0);
+    st.padding = pad(10.0, 12.0, 10.0, 12.0);
+    let left = tree.add(Panel::new(st.clone()).background(theme::SHELL));
+    tree.add_child(left, Label::new("Leading (sized)").size(12.0));
+    let right = tree.add(Panel::new(st));
+    tree.add_child(right, Label::new("Trailing (flexible)").size(12.0));
+    split_view(tree, holder, left, right, lead, least);
+}
+
+fn code_split_view(k: &Knobs) -> String {
+    format!(
+        "let leading = tree.add(Panel::new(column(0.0)));\nlet trailing = tree.add(Panel::new(column(0.0)));\n// The leading pane {} px wide, neither under {} px.\nsplit_view(tree, holder, leading, trailing, {}.0, {}.0);",
+        k.choice("Leading width"),
+        k.choice("Least width"),
+        k.choice("Leading width"),
+        k.choice("Least width")
+    )
+}
+
+// ── Label ──────────────────────────────────────────────────────────────
+
+const LABEL_COLOURS: [(theme::Token, &str); 5] = [
+    (theme::UI_TEXT, "UI_TEXT"),
+    (theme::UI_TEXT_SECONDARY, "UI_TEXT_SECONDARY"),
+    (theme::UI_TEXT_MUTED, "UI_TEXT_MUTED"),
+    (theme::LINK, "LINK"),
+    (theme::ERROR_TEXT, "ERROR_TEXT"),
+];
+
+fn play_label(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, _: &Ctx) {
+    let size: f32 = k.choice("Size").parse().unwrap_or(13.0);
+    let mut l = Label::new(k.text("Text"))
+        .size(size)
+        .color(LABEL_COLOURS[k.pick("Colour")].0);
+    if k.on("Bold") {
+        l = l.bold();
+    }
+    if k.on("Elide to 160 px") {
+        let holder = tree.add_child(
+            at,
+            Panel::new(sized(160.0, size * 1.6)).border(1.0, theme::FOCUS_RING),
+        );
+        tree.add_child(holder, l.elide());
+    } else {
+        tree.add_child(at, l);
+    }
+}
+
+fn code_label(k: &Knobs) -> String {
+    let mut s = format!("Label::new({})", lit(k.text("Text")));
+    if k.choice("Size") != "13" {
+        s += &format!("\n    .size({}.0)", k.choice("Size"));
+    }
+    if k.on("Bold") {
+        s += "\n    .bold()";
+    }
+    if k.pick("Colour") != 0 {
+        s += &format!("\n    .color(theme::{})", LABEL_COLOURS[k.pick("Colour")].1);
+    }
+    if k.on("Elide to 160 px") {
+        s += "\n    .elide()";
+    }
+    s
+}
+
+fn labels(tree: &mut WidgetTree, doc: WidgetId, _: &Ctx) {
+    let b = section(tree, doc, "Sizes and weights");
+    for (text, size) in [("Small 11", 11.0), ("Body 13", 13.0), ("Title 16", 16.0)] {
+        tree.add_child(b, Label::new(text).size(size));
+    }
+    tree.add_child(b, Label::new("Bold").bold());
+    let b = section(tree, doc, "Colours (theme tokens)");
+    for (token, name) in LABEL_COLOURS {
+        tree.add_child(b, Label::new(name).color(token));
+    }
+    let b = section(tree, doc, "Elided to a 160 px box");
+    let holder = tree.add_child(b, Panel::new(sized(160.0, 20.0)));
+    tree.add_child(
+        holder,
+        Label::new("A label far too long to fit in the room it was given").elide(),
+    );
+}
+
+// ── Markdown ───────────────────────────────────────────────────────────
+
+const MD_PROSE: &str = r#"# A heading
+
+Some prose with `inline code`, **bold**, *italic* and a [link](https://example.com). A second sentence, so the paragraph wraps in a narrow column and shows its line height.
+
+## A list
+
+- A list item
+- Another, with more words so that it wraps onto a second line, which starts under the item's text rather than under its bullet
+- A third, with a list inside:
+  - Nested, and long enough that its second line hangs under its own text too
+  - Another nested item
+
+1. Numbered, with a long first item whose later lines line up with its text, not with its number
+2. A second step
+
+### A table
+
+| Column | Kind | Notes |
+|---|---|---|
+| `id` | number | the key |
+| `name` | text | shown |
+"#;
+
+const MD_CODE: &str = r#"## Code, coloured by its language
+
+```rust
+/// A point in the plane.
+#[derive(Debug, Clone, Copy)]
+pub struct Point {
+    x: f32,
+    y: f32,
+}
+
+impl Point {
+    pub fn length(self) -> f32 {
+        (self.x * self.x + self.y * self.y).sqrt()
+    }
+}
+```
+
+```ts
+export async function load(url: string): Promise<string[]> {
+  const res = await fetch(url);
+  return (await res.json()) as string[];
+}
+```
+
+```json
+{ "name": "oxide", "version": "0.1.0", "private": true }
+```
+
+A long code block folds; hover it for the copy button:
+
+```rust
+fn long() {
+    let a = 1;
+    let b = 2;
+    let c = 3;
+    let d = 4;
+    let e = 5;
+    let f = 6;
+    let g = 7;
+    let h = 8;
+    let i = 9;
+    let j = 10;
+    let k = 11;
+    let l = 12;
+    let m = 13;
+    let n = 14;
+}
+```
+"#;
+
+const MD_DIAGRAM: &str = r#"## Diagrams
+
+```mermaid
+flowchart LR
+  A[Open a file] --> B{Has a grammar?}
+  B -- yes --> C[Colour it]
+  B -- no --> D[Plain text]
+```
+
+```mermaid
+sequenceDiagram
+  participant Editor
+  participant Server
+  Editor->>Server: didChange
+  Server-->>Editor: diagnostics
+  Note over Editor,Server: incremental
+```
+
+A diagram with a mistake shows why:
+
+```mermaid
+flowchart LR
+  A --> [[[
+```
+"#;
+
+fn play_markdown(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
+    let (styler, diagrams) = &*cx.looks;
+    let text = match k.pick("Content") {
+        0 => MD_PROSE.to_string(),
+        1 => MD_CODE.to_string(),
+        2 => MD_DIAGRAM.to_string(),
+        _ => format!("{MD_PROSE}\n{MD_CODE}\n{MD_DIAGRAM}"),
+    };
+    let document = k.pick("Mode") == 0;
+    let mut st = wide(if document { 560.0 } else { 480.0 });
+    st.padding = pad(20.0, 24.0, 20.0, 24.0);
+    let holder = tree.add_child(
+        at,
+        Panel::new(st)
+            .background(theme::BG)
+            .border(1.0, theme::BORDER)
+            .rounded(8.0),
+    );
+    let mut page = DocPopup::embedded("", None);
+    if document {
+        page = page.document();
+    }
+    page.set_diagrams(Some(diagrams.clone()));
+    page.set_markdown(&text, Some(styler));
+    tree.add_child(holder, page);
+}
+
+fn code_markdown(k: &Knobs) -> String {
+    let mut s = String::from("let mut page = DocPopup::embedded(\"\", None)");
+    if k.pick("Mode") == 0 {
+        s += "\n    .document()";
+    }
+    s + ";\n// Code colours and diagrams come from the languages (D-385).\npage.set_diagrams(Some(diagrams));\npage.set_markdown(markdown, Some(&styler));"
+}
+
+// ── Progress ───────────────────────────────────────────────────────────
+
+fn play_progress(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, _: &Ctx) {
+    let kind = k.pick("Kind");
+    let mut line = row(10.0);
+    line.flex_wrap = oxide_ui::kit::taffy::FlexWrap::NoWrap;
+    let l = tree.add_child(at, Panel::new(line));
+    if kind != 1 {
+        tree.add_child(l, Spinner::new());
+    }
+    if kind != 0 {
+        let mut s = Shimmer::new(k.text("Text"));
+        s.set_active(true);
+        tree.add_child(l, s);
+    }
+}
+
+fn code_progress(k: &Knobs) -> String {
+    let mut s = String::new();
+    if k.pick("Kind") != 1 {
+        s += "tree.add_child(row, Spinner::new());\n";
+    }
+    if k.pick("Kind") != 0 {
+        s += &format!(
+            "let mut text = Shimmer::new({});\ntext.set_active(true); // false when the work ends\ntree.add_child(row, text);",
+            lit(k.text("Text"))
+        );
+    }
+    s
+}
+
+fn progress(tree: &mut WidgetTree, doc: WidgetId, _: &Ctx) {
+    let b = section(tree, doc, "Spinner");
+    tree.add_child(b, Spinner::new());
+    let b = section(tree, doc, "Shimmering text (live work)");
+    let mut s = Shimmer::new("Running a command…");
+    s.set_active(true);
+    tree.add_child(b, s);
+    let b = section(tree, doc, "Hairline");
+    let holder = tree.add_child(b, Panel::new(sized(300.0, 1.0)));
+    tree.add_child(holder, Hairline(theme::BORDER.get()));
+}
+
+// ── Fade in ────────────────────────────────────────────────────────────
+
+fn play_fade(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
+    let holder = tree.add_child(at, Panel::new(sized(320.0, 40.0)));
+    let text = k.text("Text").to_string();
+    fade_text(tree, holder, &text);
+    let r = cx.requests.clone();
+    tree.add_child(
+        at,
+        Button::new("Replay").on_click(move |_| r.borrow_mut().push(Request::Replay(holder))),
+    );
+    FADE_TEXT.with(|t| *t.borrow_mut() = text);
+}
+
+thread_local! {
+    /// What Replay fades in (the playground's text).
+    static FADE_TEXT: std::cell::RefCell<String> =
+        const { std::cell::RefCell::new(String::new()) };
+}
+
+fn code_fade(k: &Knobs) -> String {
+    format!(
+        "// Each time a row arrives:\nlet row = tree.add_child(log, FadeIn::new(column(0.0)));\ntree.add_child(row, Label::new({}));",
+        lit(k.text("Text"))
+    )
+}
+
+pub fn fade_into(tree: &mut WidgetTree, holder: WidgetId) {
+    let text = FADE_TEXT.with(|t| t.borrow().clone());
+    fade_text(tree, holder, &text);
+}
+
+fn fade_text(tree: &mut WidgetTree, holder: WidgetId, text: &str) {
+    for c in tree.children(holder).to_vec() {
+        tree.remove(c);
+    }
+    let mut st = column(0.0);
+    st.flex_direction = FlexDirection::Column;
+    let f = tree.add_child(holder, FadeIn::new(st));
+    tree.add_child(f, Label::new(text));
+}
+
+// ── Popups and menus ───────────────────────────────────────────────────
+
+pub fn menu_entries() -> Vec<MenuEntry> {
+    vec![
+        MenuEntry::Item(
+            MenuRow::new("Copy", 0)
+                .icon(icons::general_copy())
+                .keys("⌘C"),
+        ),
+        MenuEntry::Item(MenuRow::new("Paste", 1).keys("⌘V")),
+        MenuEntry::Item(MenuRow::new("Disabled", 2).enabled(false)),
+        MenuEntry::Separator,
+        MenuEntry::Item(MenuRow::submenu(
+            "More",
+            vec![
+                MenuEntry::Item(MenuRow::new("First", 3)),
+                MenuEntry::Item(MenuRow::new("Second", 4)),
+            ],
+        )),
+        MenuEntry::Separator,
+        MenuEntry::Item(MenuRow::new("Delete", 5).danger()),
+    ]
+}
+
+fn popup_items() -> Vec<PopupItem> {
+    ["Button", "ButtonGroup", "ButtonStyle", "Buttons"]
+        .iter()
+        .map(|l| PopupItem {
+            label: l.to_string(),
+            detail: "oxide_ui::kit".into(),
+            ..Default::default()
+        })
+        .collect()
+}
+
+fn play_popups(tree: &mut WidgetTree, at: WidgetId, k: &Knobs, cx: &Ctx) {
+    match k.pick("Show") {
+        0 => {
+            let menu = tree.add_child(at, Panel::new(sized(220.0, 220.0)));
+            tree.add_child(menu, ContextMenu::new(menu_entries(), Rc::default()));
+        }
+        1 => {
+            let holder = tree.add_child(at, Panel::new(sized(280.0, 140.0)));
+            let r = cx.requests.clone();
+            tree.add_child(
+                holder,
+                PopupList::new(popup_items(), 1)
+                    .on_accept(move |_, i| log(&r, format!("Popup list: {i}"))),
+            );
+        }
+        _ => {
+            tree.add_child(at, Tooltip::new(k.text("Tooltip")));
+        }
+    }
+}
+
+fn code_popups(k: &Knobs) -> String {
+    match k.pick("Show") {
+        0 => "let chosen: Rc<Cell<Option<usize>>> = Rc::default();\nContextMenu::show(tree, vec![\n    MenuEntry::Item(MenuRow::new(\"Copy\", 0).icon(icons::general_copy()).keys(\"⌘C\")),\n    MenuEntry::Item(MenuRow::new(\"Paste\", 1).keys(\"⌘V\")),\n    MenuEntry::Separator,\n    MenuEntry::Item(MenuRow::new(\"Delete\", 5).danger()),\n], at, chosen.clone());\n// Read `chosen` on the next frame.".into(),
+        1 => "PopupList::new(items, 1)\n    .on_accept(|cx, i| { /* insert item i */ })".into(),
+        _ => format!("Tooltip::new({})", lit(k.text("Tooltip"))),
+    }
+}
+
+fn popups(tree: &mut WidgetTree, doc: WidgetId, cx: &Ctx) {
+    let b = section(tree, doc, "The real thing");
+    let r1 = cx.requests.clone();
+    tree.add_child(
+        b,
+        Button::new("Show Dialog…").on_click(move |_| r1.borrow_mut().push(Request::Dialog)),
+    );
+    let r2 = cx.requests.clone();
+    tree.add_child(
+        b,
+        Button::new("Show Context Menu").on_click(move |cx| {
+            let f = cx.frame_of(cx.id());
+            r2.borrow_mut().push(Request::Menu((f.x, f.y + f.h + 4.0)))
+        }),
+    );
+    let b = section(
+        tree,
+        doc,
+        "As they draw: a popup list, a context menu, a tooltip",
+    );
+    let holder = tree.add_child(b, Panel::new(sized(260.0, 140.0)));
+    let r3 = cx.requests.clone();
+    tree.add_child(
+        holder,
+        PopupList::new(popup_items(), 1)
+            .on_accept(move |_, i| log(&r3, format!("Popup list: {i}"))),
+    );
+    let menu = tree.add_child(b, Panel::new(sized(220.0, 220.0)));
+    tree.add_child(menu, ContextMenu::new(menu_entries(), Rc::default()));
+    tree.add_child(b, Tooltip::new("A tooltip: what this does"));
+}

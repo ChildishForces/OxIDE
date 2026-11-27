@@ -42,7 +42,7 @@ raw-window-handle = "0.6"
 # The UI kitchen sink (D-369): `cargo run -p oxide-ui --example kitchen-sink`.
 [[example]]
 name = "kitchen-sink"
-path = "examples/kitchen_sink.rs"
+path = "examples/kitchen_sink/main.rs"
 
 # The UI kitchen sink's Markdown story (D-385): real code colours and
 # diagrams, from the languages and the workbench's helpers. An example's

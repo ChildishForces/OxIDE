@@ -5042,6 +5042,20 @@ PLAN.md §2.16, group 2. Four language crates, each with curated queries (first-
   - clippy and the workspace's libraries, binaries and tests.
 - **Not verified:** the examples. Someone is moving `oxide-ui`'s kitchen sink into a `kitchen_sink/` folder as I write (files minutes old, `components.rs` not there yet), so `cargo fmt --all` and the examples don't build. I left those files alone and checked everything else.
 
+### D-399 · The kitchen sink becomes a style guide
+
+- **What (Chris):** "act not just as a mini app to show off the UI but … a style guide as well. It should look excellent, and not like a throwaway. Each component should come with a small blurb about its purpose, and provide a playground, where we can play with the options."
+- **Decided:**
+  - **Still an example of `oxide-ui`**, now a folder (`examples/kitchen_sink/`: `main.rs`, `chrome.rs`, `foundations.rs`, `components.rs`); same command and run configuration.
+  - **Laid out as OxIDE:** two islands on the shell; a sidebar with the brand, a filter field and the pages by group (Start, Foundations, Actions, Inputs, Navigation, Collections, Layout, Content, Feedback, Overlays); a bar with the page's path and the theme switch; a console of events at the foot.
+  - **Every component page:** a group label, the title, a lead saying what it's for, chips for its type and the decisions behind it; a **playground** (a dotted stage, its options beside it, and the Rust that makes the preview below, coloured as code); its **variants** (the old stories, now in cards); **guidelines**, do's and don'ts.
+  - **Options are data** (`Knob::Toggle`, `Choice`, `Text`); a page gives `play` (the preview from the values) and `code` (its code). A change rebuilds only the stage and the code (the stage's rect is invalidated, layout moves repaint themselves); Reset restores defaults; a theme switch keeps the values.
+  - **Foundations pages:** Overview (principles, every page by group), Colour (44 tokens by role: name, key, current value, use), Typography (scale, code, the text colours), Iconography (by group), Spacing and shape (4 px steps, radii, `theme::metrics()`).
+  - **The guide's own widgets stay in the example** (`Prose`, a paragraph that wraps with `code` spans; `NavItem`; `Stage`): nothing in the library changed. If wrapped prose is wanted elsewhere, `Prose` is the start of a library widget.
+- **Verified:** every page (26) snapshotted in Dark and Light with `OXIDE_VERIFY_LAYOUT=1` (no mismatches); scripted input changing a text option, a choice and a toggle (preview and code follow), filtering the sidebar, choosing a page from it and switching the theme; clippy for the workspace and the example; workspace tests.
+- **Not verified:** a live window (only headless snapshots; no screen recording); the guidelines' wording is mine, from the decision log and IntelliJ's conventions: Chris may want to edit it.
+- **Revisit:** when `kit::view` gets used for forms, the options column could be built with it; when a widget changes its options, its page's knobs and `code`.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
