@@ -97,6 +97,7 @@ fn profiles() -> Vec<Box<dyn LanguageProfile>> {
         Box::new(oxide_profile_go::GoProfile),
         Box::new(oxide_profile_dotnet::DotnetProfile),
         Box::new(oxide_profile_gradle::GradleProfile),
+        Box::new(oxide_profile_maven::MavenProfile),
     ]
 }
 

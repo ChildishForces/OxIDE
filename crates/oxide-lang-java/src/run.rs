@@ -17,6 +17,13 @@
 //! **Detection:** `build` and `test`, and `run` where a build script applies
 //! the `application` plugin (read, not run).
 //!
+//! **The Maven type** (D-465), IntelliJ's "Maven": goals and arguments,
+//! run with the build's wrapper (`mvnw`), else `mvn`, else the Maven that
+//! comes with IntelliJ's platform, non-interactive, with `JAVA_HOME` the
+//! project's JDK. A test from the gutter is `test -Dtest=pkg.Class#method`
+//! (with `-pl module -am` in a module); results come from Surefire's plain
+//! report on the console, a line per test.
+//!
 //! The only file of the language that runs build tools (D-174).
 
 use std::path::{Path, PathBuf};
@@ -359,6 +366,348 @@ pub fn config_type(icon: Option<oxide_render::Icon>) -> ConfigType {
     }
 }
 
+// ---------------------------------------------------------------- Maven
+
+/// The Maven build a file is in: the outermost of the folders above it with
+/// a `pom.xml` (an aggregator's), as IntelliJ opens it.
+pub fn maven_root(file: &Path) -> Option<PathBuf> {
+    let mut root = None;
+    for d in file.ancestors().skip(1) {
+        if d.join("pom.xml").is_file() {
+            root = Some(d.to_path_buf());
+        } else if root.is_some() {
+            break;
+        }
+    }
+    root
+}
+
+/// The Maven module a file is in: its nearest `pom.xml`'s folder.
+pub fn maven_module(file: &Path) -> Option<PathBuf> {
+    file.ancestors()
+        .skip(1)
+        .find(|d| d.join("pom.xml").is_file())
+        .map(Path::to_path_buf)
+}
+
+/// How to run Maven for the build in `root`: the program, the arguments
+/// before Maven's own, and how the console shows it. The build's wrapper
+/// (`mvnw`), else `mvn`, else the Maven that comes with IntelliJ's platform
+/// (Java's server's download), through `sh` (its archive doesn't keep the
+/// script executable).
+pub fn maven(root: &Path) -> (String, Vec<String>, &'static str) {
+    let wrapper = root.join(if cfg!(windows) { "mvnw.cmd" } else { "mvnw" });
+    if wrapper.is_file() {
+        return (wrapper.to_string_lossy().into_owned(), Vec::new(), "./mvnw");
+    }
+    let name = if cfg!(windows) { "mvn.cmd" } else { "mvn" };
+    if let Some(p) = oxide_workbench::agents::find_program(name) {
+        return (p.to_string_lossy().into_owned(), Vec::new(), "mvn");
+    }
+    let platform = crate::server::platform();
+    if let Some(dir) = platform.dir().filter(|_| platform.ready()) {
+        let bin = dir.join("plugins/maven-plugin/lib/maven3/bin");
+        if cfg!(windows) && bin.join("mvn.cmd").is_file() {
+            return (
+                bin.join("mvn.cmd").to_string_lossy().into_owned(),
+                Vec::new(),
+                "mvn",
+            );
+        }
+        if bin.join("mvn").is_file() {
+            return (
+                "sh".into(),
+                vec![bin.join("mvn").to_string_lossy().into_owned()],
+                "mvn",
+            );
+        }
+    }
+    (name.into(), Vec::new(), "mvn")
+}
+
+/// `JAVA_HOME` for a build tool in `root`: the JDK setting's (Automatic:
+/// the version the project asks for, else the newest), unless the setting's
+/// Automatic and the environment already names one.
+pub fn java_home(root: &Path) -> Option<PathBuf> {
+    let chosen = crate::server::chosen_jdk();
+    let auto = chosen.is_empty() || chosen == "auto";
+    if auto && std::env::var_os("JAVA_HOME").is_some() {
+        return None;
+    }
+    let all = crate::jdks::scan(&crate::jdks::Places::system());
+    crate::jdks::resolve(&all, &chosen, Some(root)).map(|j| j.home.clone())
+}
+
+/// Lifecycle phases that run the tests (`test` and those after it).
+const TESTING_PHASES: &[&str] = &["test", "package", "verify", "install", "deploy"];
+
+/// Whether Maven's arguments run tests: a phase from `test` on (or
+/// Surefire's goal), with no `-DskipTests`.
+pub fn maven_runs_tests(args: &[String]) -> bool {
+    let skipped = args
+        .iter()
+        .any(|a| a == "-DskipTests" || a == "-DskipTests=true" || a == "-Dmaven.test.skip=true");
+    !skipped
+        && args.iter().any(|a| {
+            TESTING_PHASES.contains(&a.as_str()) || a == "surefire:test" || a.ends_with(":test")
+        })
+}
+
+/// A test's name in the tree as Surefire's filter takes it:
+/// `pkg.Class::m` (and its cases) is `pkg.Class#m`.
+fn maven_filter_of(name: &str) -> String {
+    let mut parts = name.split("::");
+    let class = parts.next().unwrap_or(name);
+    match parts.next() {
+        Some(method) => format!("{class}#{method}"),
+        None => class.to_string(),
+    }
+}
+
+/// Maven's values running just `tests`: `-Dtest` replaced by theirs (and
+/// `test` added if nothing runs tests).
+fn maven_for_tests(values: &Values, tests: &[String]) -> Values {
+    let mut args: Vec<String> = split_args(values.get("args").map_or("", |a| a.as_str()))
+        .into_iter()
+        .filter(|a| {
+            !a.starts_with("-Dtest=") && !a.starts_with("-Dsurefire.failIfNoSpecifiedTests=")
+        })
+        .collect();
+    if !maven_runs_tests(&args) {
+        args.insert(0, "test".into());
+    }
+    let mut filters: Vec<String> = tests.iter().map(|t| maven_filter_of(t)).collect();
+    filters.dedup();
+    args.push(format!("-Dtest={}", filters.join(",")));
+    args.push("-Dsurefire.failIfNoSpecifiedTests=false".into());
+    let mut v = values.clone();
+    v.insert("args".into(), join_args(&args));
+    v
+}
+
+/// Surefire's plain report on the console (`-Dsurefire.reportFormat=plain`):
+/// after each class, `Tests run: … -- in pkg.Class`, then a line per test
+/// (`pkg.Class.m -- Time elapsed: 0.01 s`, `<<< FAILURE!` or `<<< ERROR!`
+/// with the failure's trace up to a blank line, or `pkg.Class.m skipped`).
+/// The class comes from the summary line: a nested class's tests are
+/// printed with the outer class's name.
+#[derive(Default)]
+struct SurefireTests {
+    class: Option<String>,
+    /// A failed test whose trace is still coming.
+    failing: Option<(String, Option<f64>, String)>,
+}
+
+fn surefire_tests() -> Box<dyn TestOutput> {
+    Box::<SurefireTests>::default()
+}
+
+impl SurefireTests {
+    /// The tree's name for a test Surefire printed as `pkg.Class.m`,
+    /// `pkg.Class.m(int)[1]`.
+    fn name(&self, printed: &str) -> Option<String> {
+        let class = self.class.as_ref()?;
+        let (head, case) = match printed.find('(') {
+            Some(i) => {
+                let rest = &printed[i..];
+                let case = rest.rfind(')').map(|j| &rest[j + 1..]).unwrap_or("");
+                (&printed[..i], case)
+            }
+            None => (printed, ""),
+        };
+        let method = head.rsplit('.').next()?;
+        Some(if case.is_empty() {
+            format!("{class}::{method}")
+        } else {
+            format!("{class}::{method}::{case}")
+        })
+    }
+
+    fn flush(&mut self) -> Vec<TestEvent> {
+        self.failing
+            .take()
+            .map(|(name, secs, output)| TestEvent::Failed { name, secs, output })
+            .into_iter()
+            .collect()
+    }
+}
+
+impl TestOutput for SurefireTests {
+    fn line(&mut self, line: &str) -> Option<Vec<TestEvent>> {
+        let level = ["[INFO] ", "[ERROR] ", "[WARNING] ", "[WARN] "]
+            .iter()
+            .find_map(|p| line.strip_prefix(p));
+        let Some(text) = level else {
+            // A failure's trace, up to the blank line after it.
+            let (_, _, output) = self.failing.as_mut()?;
+            if line.trim().is_empty() {
+                return Some(self.flush());
+            }
+            output.push_str(line);
+            output.push('\n');
+            return None;
+        };
+        let mut events = self.flush();
+        let text = text.trim_end();
+        if let Some(i) = text.find(" -- in ")
+            && text.starts_with("Tests run:")
+        {
+            self.class = Some(text[i + 7..].trim().to_string());
+            return (!events.is_empty()).then_some(events);
+        }
+        if let Some(printed) = text.strip_suffix(" skipped")
+            && !printed.contains(' ')
+            && let Some(name) = self.name(printed)
+        {
+            events.push(TestEvent::Ignored(name));
+            return Some(events);
+        }
+        if let Some((printed, rest)) = text.split_once(" -- Time elapsed: ")
+            && !printed.contains(' ')
+            && let Some(name) = self.name(printed)
+        {
+            let secs = rest.split(' ').next().and_then(|s| s.parse::<f64>().ok());
+            if rest.contains("<<< FAILURE!") || rest.contains("<<< ERROR!") {
+                self.failing = Some((name, secs, String::new()));
+                events.push(TestEvent::Started(self.failing.as_ref()?.0.clone()));
+            } else {
+                events.push(TestEvent::Passed {
+                    name,
+                    secs,
+                    output: String::new(),
+                });
+            }
+            return Some(events);
+        }
+        (!events.is_empty()).then_some(events)
+    }
+}
+
+/// Maven's arguments for a runnable, in its build's folder: the module
+/// (`-pl core -am`, with what it needs) and Surefire's filter.
+fn maven_run(file: &Path, runnable: &Runnable) -> Option<(String, Vec<String>, PathBuf)> {
+    let root = maven_root(file)?;
+    let module = maven_module(file)?;
+    let mut args = vec!["test".to_string()];
+    let (name, filter) = match &runnable.kind {
+        RunnableKind::Test { path } => {
+            let [class, method] = path.as_slice() else {
+                return None;
+            };
+            (method.clone(), format!("{class}#{method}"))
+        }
+        RunnableKind::TestGroup { path } => {
+            let class = path.first()?;
+            let short = class.rsplit(['.', '$']).next().unwrap_or(class);
+            (short.to_string(), class.clone())
+        }
+        // An Application configuration's (milestone 5).
+        RunnableKind::Main => return None,
+    };
+    args.push(format!("-Dtest={filter}"));
+    if module != root {
+        let rel = module.strip_prefix(&root).ok()?;
+        args.push("-pl".into());
+        args.push(rel.to_string_lossy().replace('\\', "/"));
+        args.push("-am".into());
+        args.push("-Dsurefire.failIfNoSpecifiedTests=false".into());
+    }
+    Some((name, args, root))
+}
+
+/// The configurations a Maven build suggests.
+fn maven_detect(root: &Path) -> Vec<(String, Values)> {
+    if !root.join("pom.xml").is_file() {
+        return Vec::new();
+    }
+    let config = |args: &str| {
+        Values::from([
+            ("args".to_string(), args.to_string()),
+            (CWD.to_string(), String::new()),
+        ])
+    };
+    vec![
+        ("mvn package".to_string(), config("package")),
+        ("mvn test".to_string(), config("test")),
+    ]
+}
+
+/// The Maven type (D-465): goals and arguments, in the build's folder,
+/// non-interactive (`-B`), on the project's JDK.
+pub fn maven_type(icon: Option<oxide_render::Icon>) -> ConfigType {
+    ConfigType {
+        id: "maven",
+        name: "Maven",
+        icon,
+        fields: vec![
+            ConfigField {
+                key: "args",
+                title: "Goals and arguments",
+                kind: FieldKind::Text,
+                default: "package",
+                placeholder: "test -Dtest=CartTest -pl core -am",
+                help: "",
+            },
+            ConfigField {
+                key: CWD,
+                title: "Maven project",
+                kind: FieldKind::Text,
+                default: "",
+                placeholder: "Project root",
+                help: "",
+            },
+        ],
+        command: Box::new(|root, v| {
+            let mut args = split_args(v.get("args").map_or("", |a| a.as_str()));
+            if args.is_empty() {
+                return Err("No Maven goals".into());
+            }
+            let cwd = folder(root, v.get(CWD));
+            let (program, mut pre, _) = maven(&cwd);
+            pre.push("-B".into());
+            if maven_runs_tests(&args) {
+                pre.push("-Dsurefire.reportFormat=plain".into());
+                pre.push("-Dsurefire.useFile=false".into());
+            }
+            pre.append(&mut args);
+            let env = java_home(&cwd)
+                .map(|h| ("JAVA_HOME".to_string(), h.to_string_lossy().into_owned()))
+                .into_iter()
+                .collect();
+            Ok(RunConfig {
+                name: String::new(),
+                program,
+                args: pre,
+                cwd,
+                env,
+            })
+        }),
+        debug: None,
+        runnables: Some((
+            "jvm",
+            Box::new(|file, r| {
+                let (name, args, root) = maven_run(file, r)?;
+                Some((
+                    name,
+                    Values::from([
+                        ("args".to_string(), join_args(&args)),
+                        (CWD.to_string(), root.to_string_lossy().into_owned()),
+                    ]),
+                ))
+            }),
+        )),
+        detect: Some(maven_detect),
+        tests: Some(|v| {
+            maven_runs_tests(&split_args(v.get("args").map_or("", |a| a.as_str())))
+                .then_some(surefire_tests as TestFormat)
+        }),
+        for_tests: Some(maven_for_tests),
+        test_id: Some(test_id),
+        upgrade: None,
+        destination: None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -483,6 +832,147 @@ mod tests {
         assert_eq!(found, ["gradle build", "gradle test", "gradle run"]);
         assert!(runs_tests(&[":app:test".into()]) && runs_tests(&["integrationTest".into()]));
         assert!(!runs_tests(&["build".into(), "--tests".into()]));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Surefire's plain report, as 3.5 prints it (a nested class's tests
+    /// under the outer class's name).
+    #[test]
+    fn surefire_lines_become_events() {
+        let mut t = SurefireTests::default();
+        let mut all = Vec::new();
+        for l in [
+            "[INFO] Running shop.CartTest",
+            "[ERROR] Tests run: 4, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 0.030 s <<< FAILURE! -- in shop.CartTest",
+            "[ERROR] shop.CartTest.counts(int)[1] -- Time elapsed: 0.008 s",
+            "[ERROR] shop.CartTest.adds -- Time elapsed: 0 s",
+            "[ERROR] shop.CartTest.fails -- Time elapsed: 0.002 s <<< FAILURE!",
+            "org.opentest4j.AssertionFailedError: expected: <2> but was: <0>",
+            "\tat shop.CartTest.fails(CartTest.java:19)",
+            "",
+            "[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.010 s -- in shop.OtherTest$Inner",
+            "[INFO] shop.OtherTest.deep -- Time elapsed: 0.006 s",
+            "[ERROR] Tests run: 3, Failures: 0, Errors: 1, Skipped: 1, Time elapsed: 0.019 s <<< FAILURE! -- in shop.OtherTest",
+            "[ERROR] shop.OtherTest.later skipped",
+            "[ERROR] shop.OtherTest.boom -- Time elapsed: 0.002 s <<< ERROR!",
+            "java.lang.IllegalStateException: bang",
+            "[INFO] Results:",
+        ] {
+            all.extend(t.line(l).unwrap_or_default());
+        }
+        let got: Vec<String> = all
+            .iter()
+            .map(|e| match e {
+                TestEvent::Passed { name, .. } => format!("pass {name}"),
+                TestEvent::Failed { name, output, .. } => {
+                    format!("fail {name}: {}", output.lines().next().unwrap_or(""))
+                }
+                TestEvent::Ignored(n) => format!("skip {n}"),
+                TestEvent::Started(n) => format!("start {n}"),
+                _ => "other".into(),
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                "pass shop.CartTest::counts::[1]",
+                "pass shop.CartTest::adds",
+                "start shop.CartTest::fails",
+                "fail shop.CartTest::fails: org.opentest4j.AssertionFailedError: expected: <2> but was: <0>",
+                "pass shop.OtherTest$Inner::deep",
+                "skip shop.OtherTest::later",
+                "start shop.OtherTest::boom",
+                "fail shop.OtherTest::boom: java.lang.IllegalStateException: bang",
+            ]
+        );
+        assert!(
+            t.line("[INFO] BUILD FAILURE").is_none(),
+            "Maven's own lines stay output"
+        );
+    }
+
+    #[test]
+    fn maven_reruns_filter_the_tests() {
+        let v = Values::from([(
+            "args".to_string(),
+            "test -Dtest=Old -pl core -am".to_string(),
+        )]);
+        let got = maven_for_tests(
+            &v,
+            &[
+                "shop.CartTest::fails".into(),
+                "shop.CartTest::counts::[1]".into(),
+                "shop.OtherTest".into(),
+            ],
+        );
+        assert_eq!(
+            split_args(&got["args"]),
+            [
+                "test",
+                "-pl",
+                "core",
+                "-am",
+                "-Dtest=shop.CartTest#fails,shop.CartTest#counts,shop.OtherTest",
+                "-Dsurefire.failIfNoSpecifiedTests=false"
+            ]
+        );
+        let compile = Values::from([("args".to_string(), "compile".to_string())]);
+        assert_eq!(
+            split_args(&maven_for_tests(&compile, &["a.B".into()])["args"])[..2],
+            ["test", "compile"]
+        );
+        assert!(maven_runs_tests(&["verify".into()]));
+        assert!(!maven_runs_tests(&["install".into(), "-DskipTests".into()]));
+        assert!(!maven_runs_tests(&["compile".into()]));
+    }
+
+    /// A module's tests run from the build's folder on that module (and
+    /// what it needs).
+    #[test]
+    fn maven_runnables_and_modules() {
+        let dir = temp("maven");
+        std::fs::create_dir_all(dir.join("core/src/test/java/shop")).unwrap();
+        std::fs::write(dir.join("pom.xml"), "<project/>").unwrap();
+        std::fs::write(dir.join("core/pom.xml"), "<project/>").unwrap();
+        let test = dir.join("core/src/test/java/shop/CartTest.java");
+        assert_eq!(maven_root(&test), Some(dir.clone()));
+        assert_eq!(maven_module(&test), Some(dir.join("core")));
+        let r = |kind| Runnable { line: 0, kind };
+        let (name, args, cwd) = maven_run(
+            &test,
+            &r(RunnableKind::Test {
+                path: vec!["shop.CartTest".into(), "adds".into()],
+            }),
+        )
+        .unwrap();
+        assert_eq!(name, "adds");
+        assert_eq!(
+            args,
+            [
+                "test",
+                "-Dtest=shop.CartTest#adds",
+                "-pl",
+                "core",
+                "-am",
+                "-Dsurefire.failIfNoSpecifiedTests=false"
+            ]
+        );
+        assert_eq!(cwd, dir);
+        let (name, args, _) = maven_run(
+            &test,
+            &r(RunnableKind::TestGroup {
+                path: vec!["shop.CartTest$Inner".into()],
+            }),
+        )
+        .unwrap();
+        assert_eq!(name, "Inner");
+        assert_eq!(args[1], "-Dtest=shop.CartTest$Inner");
+        assert!(maven_run(&test, &r(RunnableKind::Main)).is_none());
+        assert!(gradle_root(&test).is_none(), "not Gradle's");
+        let found: Vec<String> = maven_detect(&dir).into_iter().map(|(n, _)| n).collect();
+        assert_eq!(found, ["mvn package", "mvn test"]);
+        std::fs::write(dir.join("mvnw"), "").unwrap();
+        assert_eq!(maven(&dir).2, "./mvnw", "the wrapper first");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

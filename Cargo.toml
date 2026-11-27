@@ -61,6 +61,7 @@ oxide-lang-kotlin = { path = "crates/oxide-lang-kotlin" }
 oxide-lang-groovy = { path = "crates/oxide-lang-groovy" }
 oxide-profile-dotnet = { path = "crates/oxide-profile-dotnet" }
 oxide-profile-gradle = { path = "crates/oxide-profile-gradle" }
+oxide-profile-maven = { path = "crates/oxide-profile-maven" }
 oxide-lang-typescript = { path = "crates/oxide-lang-typescript" }
 oxide-profile-typescript = { path = "crates/oxide-profile-typescript" }
 oxide-lang-swift = { path = "crates/oxide-lang-swift" }

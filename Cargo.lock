@@ -4742,6 +4742,7 @@ dependencies = [
  "oxide-profile-dotnet",
  "oxide-profile-go",
  "oxide-profile-gradle",
+ "oxide-profile-maven",
  "oxide-profile-rust",
  "oxide-profile-swift",
  "oxide-profile-typescript",
@@ -5221,6 +5222,18 @@ dependencies = [
  "oxide-ui",
  "oxide-workbench",
  "serde_json",
+]
+
+[[package]]
+name = "oxide-profile-maven"
+version = "0.1.0"
+dependencies = [
+ "oxide-lang-java",
+ "oxide-render",
+ "oxide-ui",
+ "oxide-workbench",
+ "roxmltree",
+ "zip",
 ]
 
 [[package]]

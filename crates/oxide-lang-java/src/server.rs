@@ -83,6 +83,11 @@ pub fn platform() -> ServerDownload {
 /// The JDK setting, as the server's configuration last saw it.
 static CHOSEN_JDK: RwLock<String> = RwLock::new(String::new());
 
+/// The JDK setting (`auto` or a JDK's home), for the build tools' runs.
+pub fn chosen_jdk() -> String {
+    CHOSEN_JDK.read().map(|c| c.clone()).unwrap_or_default()
+}
+
 /// The settings' part of the server (`ServerConfig`): its JDK.
 pub fn configure(settings: &Settings, _: &mut LanguageServer) {
     if let Ok(mut c) = CHOSEN_JDK.write() {

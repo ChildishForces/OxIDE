@@ -6094,6 +6094,66 @@ The fourth of ADR 0019's milestones.
 
 **Not done:** Maven (milestone 4); debugging Gradle runs and the Application type (milestone 5); test runs and the model use the build's own JDK resolution, not OxIDE's JDK setting (Gradle's `JAVA_HOME`).
 
+### D-465 · JVM, milestone 4: the Maven profile and run type
+
+The fifth of ADR 0019's milestones.
+
+**The Maven run configuration type** (`oxide-lang-java/src/run.rs`, beside Gradle's; ADR 0011)
+- **What it runs:** goals and arguments in batch mode (`-B`), with `JAVA_HOME` set to the project's JDK (`run::java_home`). The JDK is the setting's choice; with Automatic and a `JAVA_HOME` already in the environment, that one is kept.
+- **Which Maven:** the build's wrapper (`mvnw`), else `mvn` (`find_program`), else the Maven 3.9.16 that comes with IntelliJ's platform, if Java's server downloaded it.
+  - That way a Java user without Maven needs nothing more, and nothing was installed to build this.
+  - Its archive doesn't keep the script's executable bit, so it runs through `sh` (`mvn.cmd` on Windows).
+- **From the gutter** (the `jvm` runnables, after Gradle's type, which claims files in Gradle builds):
+  - **A test:** `test -Dtest=pkg.Class#method`. In a module it adds `-pl core -am -Dsurefire.failIfNoSpecifiedTests=false`: the module and what it needs from the build, and the modules without that test don't fail.
+  - **A class:** the same with the class.
+  - **`main`:** waits for the Application type (milestone 5).
+- **Test results:** a run that runs tests (`test` or a later phase, or a `:test` goal, without `-DskipTests`) adds `-Dsurefire.reportFormat=plain -Dsurefire.useFile=false`. Surefire then prints, after each class, a line per test: its time, `<<< FAILURE!`/`<<< ERROR!` with the trace up to a blank line, or `skipped`. `SurefireTests` reads them.
+  - **Nested classes:** their tests are printed under the outer class's name, so the class comes from the `Tests run: … -- in pkg.Class$Inner` summary line before them.
+  - **Names:** a parameterized case (`counts(int)[1]`) goes under its method as `[1]`.
+  - **Reruns** replace `-Dtest`.
+  - **Not done:** reading the XML reports. The console has everything, and arrives per class rather than at the end.
+- **Detection:** `mvn package` and `mvn test`.
+
+**`oxide-profile-maven`** (active for a `pom.xml`; a file opens the outermost folder above it with one, as Java's server roots it)
+- **The model** is the effective POM, `help:effective-pom -Doutput=<temp>`, read with roxmltree (pure Rust; already in the lock file).
+  - **Why it:** it's Maven's own view, with parents, profiles, properties and managed versions applied; nothing is resolved or built.
+  - **Other approaches:** a Maven extension (a jar to build and ship) or reading POMs ourselves (inheritance, profiles and interpolation done again, wrongly).
+  - **What's read:** each module's folder (the build directory's parent), packaging, Java release (`maven.compiler.release`, else `.source`), modules, dependencies with scopes, and plugins with their prefixes and versions.
+  - **Plugins' goals** come from their descriptors (`META-INF/maven/plugin.xml` in the local repository's jar, `<localRepository>` honoured), else from what their executions bind.
+- **Timing, on the two-module sample:** 0.7 s with the help plugin cached, 2.7 s the first time on a single module, including the JVM.
+- **Reload:** on start, on demand (Reload All Maven Projects), and when a POM or `.mvn`'s `maven.config`, `jvm.config`, `extensions.xml` or wrapper properties change from what the last reload read (`target` ignored). It shows as a step in the Sync tab. The setting is Settings ▸ Languages & Frameworks ▸ Java ▸ Maven ▸ Reload when POMs change.
+- **The Maven tool window** (right, IntelliJ's Maven icons):
+  - **modules:** the root first, with their packaging and Java (`jar · java 17`);
+  - **the lifecycle:** IntelliJ's nine phases;
+  - **plugins:** their versions, and their goals (`surefire:test`);
+  - **dependencies:** their scopes; a module of the build opens its POM.
+
+  A phase or goal double-clicked runs on its module (`test -pl core -am`; the root's in the whole build) through `take_runs` (D-464), named as IntelliJ names it, `core [test]`.
+- **Excluded:** `target`. **User docs:** "Java and Maven" (`docs/profile-maven.md`).
+
+**Verified:**
+- **tests:**
+  - Surefire's lines from a recorded run (a pass, a failure's trace, a parameterized case, a skip, an error, a nested class);
+  - reruns' filters;
+  - which arguments run tests;
+  - runnables in a module (`-pl … -am`) and at the root;
+  - the wrapper first;
+  - detection;
+  - a recorded effective POM (modules, inherited Java release, managed versions, the parent's group, executions' goals);
+  - descriptors, prefixes, which files count, goals on their modules;
+  - the window's rows and filter, and Enter running a goal.
+- **headless snapshots, on a two-module sample with no `mvn` installed (IntelliJ's Maven ran):**
+  - "Automatic (Maven)", `mvn package` suggested;
+  - the window's modules, and the tree expanded with every plugin's goals from its descriptor;
+  - the gutter's ▶ on a test class: "Tests failed: 1, passed: 3 of 4 tests", with `counts`' `[1]` and `[2]` under it and results in the gutter;
+  - `core [surefire:test]` run from the window, filtered to `surefire:test`.
+
+**Not done:**
+- profiles (`-P`) in the window;
+- the resolved dependency tree;
+- the Application type and debugging (milestone 5);
+- Gradle runs still leave `JAVA_HOME` alone (its toolchains choose the compiler's JDK).
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).

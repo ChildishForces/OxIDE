@@ -123,9 +123,10 @@ impl Language for Java {
                 extensions: EXTENSIONS.to_vec(),
                 find: Arc::new(runnables::find),
             }],
-            config_types: vec![run::config_type(Some(icon(include_bytes!(
-                "../icons/gradle.svg"
-            ))))],
+            config_types: vec![
+                run::config_type(Some(icon(include_bytes!("../icons/gradle.svg")))),
+                run::maven_type(Some(icon(include_bytes!("../icons/maven.svg")))),
+            ],
             language_servers: vec![LanguageServer {
                 language_id: "java",
                 extensions: EXTENSIONS.to_vec(),

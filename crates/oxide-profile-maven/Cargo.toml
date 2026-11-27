@@ -1,0 +1,18 @@
+[package]
+name = "oxide-profile-maven"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# The Maven profile (D-070, ADR 0006, D-465): builds, their modules,
+# lifecycle, plugins and dependencies. The languages are `oxide-lang-java`
+# and `oxide-lang-kotlin`; the Maven run type is Java's.
+[dependencies]
+oxide-ui.workspace = true
+oxide-workbench.workspace = true
+oxide-lang-java.workspace = true
+oxide-render.workspace = true
+roxmltree = "0.21"
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
