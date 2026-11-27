@@ -299,6 +299,13 @@ impl EventCx<'_> {
         self.tree.pending_reveal.push((id, rect));
     }
 
+    /// Scroll `rect` (window px, part of widget `id`, e.g. a row of a
+    /// list this widget works for it, D-449) into view, through the
+    /// scroll containers above `id`.
+    pub fn reveal_rect_in(&mut self, id: WidgetId, rect: Rect) {
+        self.tree.pending_reveal.push((id, rect));
+    }
+
     /// Open an overlay from an event (e.g. a pop-up button's list), as
     /// `WidgetTree::show_overlay`; add its content with `add_child`.
     pub fn show_overlay<W: Widget>(

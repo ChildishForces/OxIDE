@@ -14,7 +14,8 @@ use std::rc::Rc;
 use oxide_render::{Quad, Rect, ShapedLine};
 use oxide_ui::kit::taffy::{Dimension, LengthPercentage, Style};
 use oxide_ui::kit::widgets::{
-    Label, Panel, Popup, PopupItem, PopupList, SearchField, TextField, draw_popup, ui_style,
+    Label, Panel, Popup, PopupItem, PopupList, ScrollView, SearchField, TextField, draw_popup,
+    scroll_view, ui_style,
 };
 use oxide_ui::kit::{
     AccessCx, Action, DrawCx, Event, EventCx, MeasureCx, OverlayOptions, Placement, Widget,
@@ -249,12 +250,23 @@ impl<T> Default for Choices<T> {
     }
 }
 
-/// A searchable popup's box (D-449): the popup's look, and the keys its
-/// search field passes on: ↑↓ and Page Up/Down move the list's
-/// selection, Enter chooses it, Escape closes.
+/// A searchable popup's box (D-449, D-450): the popup's look, and the
+/// keys its search field passes on: ↑↓ and Page Up/Down move the
+/// selection through the list (in its scroll view, revealed) and on to
+/// the footer's rows and back, Enter chooses, Escape closes.
 struct ChoicesBox {
-    list: Rc<Cell<Option<WidgetId>>>,
+    ids: Rc<Cell<Option<SearchIds>>>,
     chosen: Rc<Cell<Option<usize>>>,
+}
+
+/// A searchable popup's lists: the choices (in a scroll view) and the
+/// footer's, and how many choices there are (the footer's values come
+/// after them).
+#[derive(Clone, Copy)]
+struct SearchIds {
+    list: WidgetId,
+    footer: WidgetId,
+    choices: usize,
 }
 
 impl ChoicesBox {
@@ -268,6 +280,26 @@ impl ChoicesBox {
     ];
 }
 
+/// Where ↑↓ go from `at` in a list of `n` rows with a footer of `f`
+/// (D-450): along the list, then on to the footer and round again.
+/// `at` is `(in_footer, row)`; `None` from nothing to go to.
+fn step(at: (bool, usize), n: usize, f: usize, down: bool) -> Option<(bool, usize)> {
+    let (in_footer, row) = at;
+    let (len, other) = if in_footer { (f, n) } else { (n, f) };
+    if len == 0 {
+        return None;
+    }
+    let off_end = if down { row + 1 >= len } else { row == 0 };
+    if !off_end {
+        return Some((in_footer, if down { row + 1 } else { row - 1 }));
+    }
+    if other > 0 {
+        Some((!in_footer, if down { 0 } else { other - 1 }))
+    } else {
+        Some((in_footer, if down { 0 } else { len - 1 }))
+    }
+}
+
 impl Widget for ChoicesBox {
     fn style(&self) -> Style {
         Style {
@@ -275,7 +307,7 @@ impl Widget for ChoicesBox {
             padding: oxide_ui::kit::taffy::Rect {
                 left: LengthPercentage::length(4.0),
                 right: LengthPercentage::length(4.0),
-                top: LengthPercentage::length(2.0),
+                top: LengthPercentage::length(4.0),
                 bottom: LengthPercentage::length(4.0),
             },
             ..Default::default()
@@ -304,25 +336,81 @@ impl Widget for ChoicesBox {
             cx.close_overlay(me);
             return true;
         }
-        let Some(list) = self.list.get() else {
+        let Some(ids) = self.ids.get() else {
             return false;
         };
-        let Some(l) = cx.widget_mut_quiet::<PopupList>(list) else {
+        let at = |cx: &mut EventCx, id| {
+            cx.widget_mut_quiet::<PopupList>(id)
+                .map(|l| (l.selected_row(), l.len()))
+        };
+        let (Some((row, n)), Some((frow, f))) = (at(cx, ids.list), at(cx, ids.footer)) else {
             return false;
         };
         if *action == actions::INSERT_NEWLINE {
-            if let Some(i) = l.selected_item() {
+            let pick = match (row, frow) {
+                (_, Some(k)) => Some(ids.choices + k),
+                (Some(_), None) => cx
+                    .widget_mut_quiet::<PopupList>(ids.list)
+                    .and_then(|l| l.selected_item()),
+                _ => None,
+            };
+            if let Some(i) = pick {
                 self.chosen.set(Some(i));
             }
             cx.set_needs_display();
             return true;
         }
-        if l.navigate(action) {
-            if let Some(f) = cx.widget_frame(list) {
+        let down = *action == actions::MOVE_DOWN || *action == actions::PAGE_DOWN;
+        let page = *action == actions::PAGE_DOWN || *action == actions::PAGE_UP;
+        let now = match (row, frow) {
+            (_, Some(k)) => Some((true, k)),
+            (Some(r), None) => Some((false, r)),
+            _ => None,
+        };
+        // Page Up/Down within the list; ↑↓ on to the footer and back.
+        let next = match now {
+            Some((false, _)) if page => None,
+            Some(at) => step(at, n, f, down),
+            None if n > 0 => Some((false, if down { 0 } else { n - 1 })),
+            None => (f > 0).then_some((true, 0)),
+        };
+        match next {
+            Some((true, k)) => {
+                if let Some(l) = cx.widget_mut_quiet::<PopupList>(ids.list) {
+                    l.select_none();
+                }
+                if let Some(l) = cx.widget_mut_quiet::<PopupList>(ids.footer) {
+                    l.set_selected(k);
+                }
+            }
+            Some((false, r)) => {
+                if let Some(l) = cx.widget_mut_quiet::<PopupList>(ids.footer) {
+                    l.select_none();
+                }
+                if let Some(l) = cx.widget_mut_quiet::<PopupList>(ids.list) {
+                    l.set_selected(r);
+                }
+            }
+            None => {
+                if let Some(l) = cx.widget_mut_quiet::<PopupList>(ids.list) {
+                    l.navigate(action);
+                }
+            }
+        }
+        // Repainted, the list's selected row scrolled into view.
+        for id in [ids.list, ids.footer] {
+            if let Some(f) = cx.widget_frame(id) {
                 cx.invalidate(f);
             }
-            cx.accessibility_changed();
         }
+        let frame = cx.widget_frame(ids.list);
+        if let Some(r) = frame.and_then(|b| {
+            cx.widget_mut_quiet::<PopupList>(ids.list)
+                .and_then(|l| l.selected_rect(b))
+        }) {
+            cx.reveal_rect_in(ids.list, r);
+        }
+        cx.accessibility_changed();
         true
     }
 
@@ -336,6 +424,15 @@ impl Widget for ChoicesBox {
 
     oxide_ui::impl_as_any!();
 }
+
+/// A searchable popup's list's scroll view: as tall as its rows, ten at
+/// most (a "No matches" row when there are none; D-450).
+fn list_height(rows: usize) -> f32 {
+    rows.clamp(1, SEARCH_ROWS) as f32 * oxide_ui::kit::widgets::POPUP_ROW
+}
+
+/// The rows a searchable popup shows before it scrolls.
+const SEARCH_ROWS: usize = 10;
 
 impl<T: Clone> Choices<T> {
     pub fn show(
@@ -373,9 +470,11 @@ impl<T: Clone> Choices<T> {
     }
 
     /// [`show_items`](Self::show_items) with a search field at the top
-    /// (D-448, D-449), focused: typing filters the rows (`placeholder`
-    /// says what's searched), ↑↓ and Enter work the list. The last
-    /// `footer` rows are pinned under a hairline, out of the scrolling.
+    /// (D-448 to D-450), focused: typing filters the rows (`placeholder`
+    /// says what's searched), ↑↓ and Enter work the list. The rows are in
+    /// a scroll view (by the pixel; a hairline under the field once
+    /// scrolled); the last `footer` rows sit under it, past a hairline,
+    /// and don't scroll.
     #[allow(clippy::too_many_arguments)]
     pub fn show_searchable(
         &mut self,
@@ -388,12 +487,14 @@ impl<T: Clone> Choices<T> {
         footer: usize,
     ) {
         self.close(tree);
-        let items = rows.iter().map(|(item, _)| item.clone()).collect();
+        let choices = rows.len() - footer.min(rows.len());
+        let items: Vec<PopupItem> = rows.iter().map(|(item, _)| item.clone()).collect();
+        let (main, pinned) = items.split_at(choices);
         let chosen: Rc<Cell<Option<usize>>> = Rc::default();
-        let list_id: Rc<Cell<Option<WidgetId>>> = Rc::default();
+        let ids: Rc<Cell<Option<SearchIds>>> = Rc::default();
         let popup = tree.show_overlay(
             ChoicesBox {
-                list: list_id.clone(),
+                ids: ids.clone(),
                 chosen: chosen.clone(),
             },
             anchor,
@@ -402,8 +503,7 @@ impl<T: Clone> Choices<T> {
                 ..Default::default()
             },
         );
-        // The field (the text input component, bare as the Branches
-        // popup's), then the list under it.
+        // The field: the kit's search field, bordered (D-450).
         let field_box = tree.add_child(
             popup,
             Panel::new(Style {
@@ -412,42 +512,117 @@ impl<T: Clone> Choices<T> {
                     left: LengthPercentage::length(2.0),
                     right: LengthPercentage::length(2.0),
                     top: LengthPercentage::length(2.0),
-                    bottom: LengthPercentage::length(2.0),
+                    bottom: LengthPercentage::length(6.0),
                 },
                 ..Default::default()
             }),
         );
-        let l = list_id.clone();
+        let i = ids.clone();
+        let scroll_cell: Rc<Cell<Option<WidgetId>>> = Rc::default();
+        let sc = scroll_cell.clone();
         let field = tree.add_child(
             field_box,
-            SearchField::new(placeholder)
-                .bare()
-                .on_change(move |cx, text| {
-                    let Some(list) = l.get() else { return };
-                    // Through `widget_mut`: fewer rows, measured again.
-                    if let Some(w) = cx.widget_mut::<PopupList>(list) {
-                        w.set_query(text.trim());
+            SearchField::new(placeholder).on_change(move |cx, text| {
+                let (Some(ids), Some(scroll)) = (i.get(), sc.get()) else {
+                    return;
+                };
+                // Through `widget_mut`: fewer rows, measured again.
+                let rows = cx.widget_mut::<PopupList>(ids.list).map(|w| {
+                    w.set_query(text.trim());
+                    w.len()
+                });
+                if let Some(v) = cx.widget_mut::<ScrollView>(scroll) {
+                    v.style.size.height = Dimension::length(list_height(rows.unwrap_or(0)));
+                    v.set_offset_y(0.0);
+                }
+                // The footer's row chosen by Enter when nothing matches.
+                if let Some(f) = cx.widget_mut_quiet::<PopupList>(ids.footer) {
+                    if rows == Some(0) {
+                        f.set_selected(0);
+                    } else {
+                        f.select_none();
                     }
-                    if let Some(f) = cx.widget_frame(list) {
+                }
+                for id in [ids.list, ids.footer] {
+                    if let Some(f) = cx.widget_frame(id) {
                         cx.invalidate(f);
                     }
-                    cx.accessibility_changed();
-                }),
+                }
+                cx.accessibility_changed();
+            }),
         );
+        // The choices, every row in a scroll view (by the pixel).
+        let (scroll, doc) = scroll_view(tree, popup, Style::default());
+        if let Some(v) = tree.get_mut::<ScrollView>(scroll) {
+            v.set_top_hairline(true);
+            v.set_top_hairline_color(theme::BORDER);
+            v.style.flex_grow = 0.0;
+            v.style.flex_shrink = 0.0;
+            v.style.size.height = Dimension::length(list_height(main.len()));
+        }
+        scroll_cell.set(Some(scroll));
         let c = chosen.clone();
-        let mut list = PopupList::new(items, 0)
+        let mut list = PopupList::new(main.to_vec(), 0)
             .ui_font()
             .filterable()
-            .footer(footer)
-            .scroll_hairline()
+            .max_rows(usize::MAX / 2)
             .on_accept(move |_, i| c.set(Some(i)));
-        if let Some(i) = selected {
-            list.set_selected(i);
+        match selected {
+            Some(i) if i < choices => list.set_selected(i),
+            Some(_) => list.select_none(),
+            None => {}
         }
         list.overlay = Some(popup);
-        list_id.set(Some(tree.add_child(popup, list)));
+        let list = tree.add_child(doc, list);
+        // The footer: past a hairline, not scrolling (D-449).
+        let line = tree.add_child(
+            popup,
+            Panel::new(Style {
+                flex_shrink: 0.0,
+                size: oxide_ui::kit::taffy::Size {
+                    width: Dimension::percent(1.0),
+                    height: Dimension::length(1.0),
+                },
+                margin: oxide_ui::kit::taffy::Rect {
+                    left: oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0),
+                    right: oxide_ui::kit::taffy::LengthPercentageAuto::length(0.0),
+                    top: oxide_ui::kit::taffy::LengthPercentageAuto::length(4.0),
+                    bottom: oxide_ui::kit::taffy::LengthPercentageAuto::length(4.0),
+                },
+                ..Default::default()
+            })
+            .background(theme::BORDER),
+        );
+        let c = chosen.clone();
+        let mut foot = PopupList::new(pinned.to_vec(), 0)
+            .ui_font()
+            .on_accept(move |_, k| c.set(Some(choices + k)));
+        if selected.is_some_and(|i| i >= choices) {
+            foot.set_selected(selected.unwrap_or(0) - choices);
+        } else {
+            foot.select_none();
+        }
+        foot.overlay = Some(popup);
+        let footer_id = tree.add_child(popup, foot);
+        if footer == 0 {
+            tree.set_hidden(footer_id, true);
+            tree.set_hidden(line, true);
+        }
+        ids.set(Some(SearchIds {
+            list,
+            footer: footer_id,
+            choices,
+        }));
         self.focus_before = tree.focused();
         tree.set_focus(Some(field));
+        // The selected row in view: the last row shown, as a list
+        // scrolled to it would show it.
+        if let Some(i) = selected.filter(|&i| i < choices)
+            && let Some(v) = tree.get_mut_quiet::<ScrollView>(scroll)
+        {
+            let row = oxide_ui::kit::widgets::POPUP_ROW;
+            v.set_offset_y(((i + 1) as f32 * row - list_height(choices)).max(0.0));
+        }
         self.open = Some((popup, rows.into_iter().map(|(_, t)| t).collect(), chosen));
     }
 
@@ -693,6 +868,21 @@ mod tests {
         assert_eq!(parse_line_col("13:"), Some((12, 0)));
         assert_eq!(parse_line_col("0"), Some((0, 0)));
         assert_eq!(parse_line_col("x"), None);
+    }
+
+    /// ↑↓ through a list and its footer (D-450): along each, on from one
+    /// to the other at its ends, round again; a list alone wraps.
+    #[test]
+    fn the_keys_step_through_the_list_then_the_footer() {
+        assert_eq!(step((false, 1), 3, 1, true), Some((false, 2)));
+        assert_eq!(step((false, 2), 3, 1, true), Some((true, 0)));
+        assert_eq!(step((true, 0), 3, 1, true), Some((false, 0)));
+        assert_eq!(step((false, 0), 3, 1, false), Some((true, 0)));
+        assert_eq!(step((true, 0), 3, 1, false), Some((false, 2)));
+        // Nothing matches: the footer alone.
+        assert_eq!(step((true, 0), 0, 1, true), Some((true, 0)));
+        // No footer: the list wraps.
+        assert_eq!(step((false, 2), 3, 0, true), Some((false, 0)));
     }
 
     /// A searchable popup (D-449): its field takes the focus, ↑↓ and Enter

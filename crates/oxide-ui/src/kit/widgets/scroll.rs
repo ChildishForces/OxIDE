@@ -39,6 +39,9 @@ pub struct ScrollView {
     /// (D-433): what's above it (a header, a toolbar) set off from the
     /// content scrolled under it.
     top_hairline: bool,
+    /// Its colour: the shell's (a tool window's), or another where that
+    /// doesn't show (a popup's border, D-450).
+    hairline_color: crate::theme::Paint,
 }
 
 impl Default for ScrollView {
@@ -61,6 +64,7 @@ impl ScrollView {
             at_end: true,
             keep_from_end: None,
             top_hairline: false,
+            hairline_color: crate::theme::SHELL.into(),
             style: Style {
                 // Column: the document's height is the main axis, where it
                 // keeps its natural size (a row would stretch it to fit).
@@ -141,6 +145,12 @@ impl ScrollView {
     /// each scroll.
     pub fn set_top_hairline(&mut self, on: bool) {
         self.top_hairline = on;
+    }
+
+    /// The top hairline's colour (the shell's by default): a popup's
+    /// border in a popup, where the shell's barely shows (D-450).
+    pub fn set_top_hairline_color(&mut self, color: impl Into<crate::theme::Paint>) {
+        self.hairline_color = color.into();
     }
 
     /// The hairline's row: the top device pixel.
@@ -277,7 +287,7 @@ impl Widget for ScrollView {
         if self.top_hairline && self.offset.1 > 0.0 {
             cx.scene.quad(oxide_render::Quad::fill(
                 self.hairline_rect(),
-                crate::theme::SHELL.get(),
+                self.hairline_color.get(),
             ));
         }
         let g = self.geometry();

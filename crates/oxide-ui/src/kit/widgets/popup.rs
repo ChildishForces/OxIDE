@@ -114,8 +114,6 @@ const ICON: f32 = 16.0;
 const HINT_GAP: f32 = 6.0;
 /// The most of a row's room after its label that a hint takes.
 const HINT_SHARE: f32 = 0.6;
-/// The space above pinned rows, a hairline in its middle (D-449).
-const FOOTER_GAP: f32 = 9.0;
 /// The scrollbar's thumb: its width and its gap from the right edge.
 const THUMB_W: f32 = 4.0;
 const THUMB_GAP: f32 = 2.0;
@@ -210,11 +208,6 @@ pub struct PopupList {
     index: Vec<usize>,
     /// A precise scroll's px not yet a whole row (D-448).
     scroll_px: f32,
-    /// The last rows, pinned below a hairline (D-449): they don't scroll
-    /// and the filter keeps them.
-    footer: usize,
-    /// A hairline at the top while scrolled (D-449).
-    scroll_hairline: bool,
 }
 
 impl PopupList {
@@ -240,8 +233,6 @@ impl PopupList {
             filter: None,
             index: Vec::new(),
             scroll_px: 0.0,
-            footer: 0,
-            scroll_hairline: false,
         }
     }
 
@@ -258,42 +249,25 @@ impl PopupList {
         self
     }
 
-    /// Pin the last `n` rows below a hairline (D-449): an action after the
-    /// choices (Edit Configurations…). They don't scroll, the filter keeps
-    /// them, and the keys reach them as any row.
-    pub fn footer(mut self, n: usize) -> Self {
-        self.footer = n.min(self.items.len());
-        self
-    }
-
-    /// A hairline along the top while the rows are scrolled (D-449), to
-    /// part them from a field above.
-    pub fn scroll_hairline(mut self) -> Self {
-        self.scroll_hairline = true;
-        self
-    }
-
     /// The query set so far (a filterable list's).
     pub fn query(&self) -> &str {
         self.filter.as_ref().map_or("", |f| f.query.as_str())
     }
 
-    /// Filter by `query`: the rows it leaves (their matches lit) and the
-    /// footer, the first selected, scrolled to the top.
+    /// Filter by `query`: the rows it leaves (their matches lit), the
+    /// first selected, scrolled to the top.
     pub fn set_query(&mut self, query: impl Into<String>) {
-        let pinned = self.footer;
         let Some(filter) = &mut self.filter else {
             return;
         };
         filter.query = query.into();
         let q = filter.query.to_lowercase();
-        let rows = filter.all.len() - pinned.min(filter.all.len());
         let (items, index): (Vec<PopupItem>, Vec<usize>) = filter
             .all
             .iter()
             .enumerate()
             .filter_map(|(i, it)| {
-                if q.is_empty() || i >= rows {
+                if q.is_empty() {
                     return Some((it.clone(), i));
                 }
                 let label = it.label.to_lowercase();
@@ -327,28 +301,50 @@ impl PopupList {
         (self.selected < self.items.len()).then(|| self.original(self.selected))
     }
 
-    /// The rows that scroll (all but the footer).
+    /// The rows listed.
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// The selected row (among those listed), if any (D-449: a list
+    /// beside another, the keys moving between them, has none while the
+    /// other has it).
+    pub fn selected_row(&self) -> Option<usize> {
+        (self.selected < self.items.len()).then_some(self.selected)
+    }
+
+    /// No row selected (see [`selected_row`](Self::selected_row)).
+    pub fn select_none(&mut self) {
+        self.selected = usize::MAX;
+    }
+
+    /// The selected row's rect in `b` (the list's frame), to reveal it in
+    /// a scroll view around the list.
+    pub fn selected_rect(&self, b: Rect) -> Option<Rect> {
+        self.selected_row().map(|r| self.row_rect(b, r))
+    }
+
+    /// The rows that scroll.
     fn scroll_len(&self) -> usize {
-        self.items.len() - self.footer.min(self.items.len())
+        self.items.len()
     }
 
     /// A filter that leaves nothing: a row says so.
     fn no_matches(&self) -> bool {
-        self.filter.as_ref().is_some_and(|f| !f.query.is_empty()) && self.scroll_len() == 0
+        self.filter.as_ref().is_some_and(|f| !f.query.is_empty()) && self.items.is_empty()
     }
 
-    /// The scrolling part's rows shown (a "No matches" row counts).
+    /// The rows shown (a "No matches" row counts).
     fn body_rows(&self) -> usize {
         if self.no_matches() {
             1
         } else {
             self.visible_rows()
         }
-    }
-
-    /// Where the footer's rows start, below the scrolling ones.
-    fn footer_top(&self) -> f32 {
-        self.body_rows() as f32 * POPUP_ROW + FOOTER_GAP
     }
 
     /// Scroll by `rows` (down when positive), the selection left where it
@@ -367,6 +363,12 @@ impl PopupList {
         let n = self.items.len();
         if n == 0 {
             return None;
+        }
+        // From no selection: the first row down, the last up.
+        if self.selected >= n {
+            return (*action == actions::MOVE_DOWN || *action == actions::PAGE_DOWN)
+                .then_some(0)
+                .or((*action == actions::MOVE_UP || *action == actions::PAGE_UP).then_some(n - 1));
         }
         Some(if *action == actions::MOVE_DOWN {
             (self.selected + 1) % n
@@ -400,7 +402,7 @@ impl PopupList {
         }
         if row < self.first {
             self.first = row;
-        } else if row >= self.first + self.max_rows {
+        } else if row >= self.first.saturating_add(self.max_rows) {
             self.first = row + 1 - self.max_rows;
         }
     }
@@ -411,16 +413,7 @@ impl PopupList {
         if y < 0.0 {
             return None;
         }
-        let body = self.body_rows() as f32 * POPUP_ROW;
-        if y < body {
-            let row = self.first + (y / POPUP_ROW) as usize;
-            return (row < self.scroll_len()).then_some(row);
-        }
-        let k = ((y - self.footer_top()) / POPUP_ROW).floor();
-        if k < 0.0 {
-            return None;
-        }
-        let row = self.scroll_len() + k as usize;
+        let row = self.first + (y / POPUP_ROW) as usize;
         (row < self.items.len()).then_some(row)
     }
 
@@ -494,11 +487,7 @@ impl PopupList {
     }
 
     fn row_rect(&self, b: Rect, row: usize) -> Rect {
-        let y = if row >= self.scroll_len() {
-            self.footer_top() + (row - self.scroll_len()) as f32 * POPUP_ROW
-        } else {
-            (row - self.first.min(row)) as f32 * POPUP_ROW
-        };
+        let y = (row - self.first.min(row)) as f32 * POPUP_ROW;
         Rect::new(b.x, b.y + y, b.w, POPUP_ROW)
     }
 
@@ -646,26 +635,6 @@ impl PopupList {
         }
     }
 
-    /// The hairlines: along the top while scrolled (D-449), and above a
-    /// footer.
-    fn draw_lines(&self, cx: &mut DrawCx, b: Rect) {
-        let s = cx.scale;
-        let snap = |v: f32| (v * s).round() / s;
-        if self.scroll_hairline && self.first > 0 {
-            cx.scene.quad(Quad::fill(
-                Rect::new(b.x, snap(b.y), b.w, 1.0 / s),
-                theme::BORDER.get(),
-            ));
-        }
-        if self.footer > 0 {
-            let y = b.y + self.body_rows() as f32 * POPUP_ROW + FOOTER_GAP / 2.0;
-            cx.scene.quad(Quad::fill(
-                Rect::new(b.x, snap(y), b.w, 1.0 / s),
-                theme::BORDER.get(),
-            ));
-        }
-    }
-
     /// The scrollbar's thumb, where the rows shown are among them all.
     fn draw_thumb(&self, cx: &mut DrawCx, b: Rect) {
         let n = self.scroll_len();
@@ -696,14 +665,9 @@ impl Widget for PopupList {
 
     fn measure(&mut self, cx: &mut MeasureCx, _width: Option<f32>) -> (f32, f32) {
         self.shape(cx.text, cx.scale);
-        let footer = if self.footer > 0 {
-            FOOTER_GAP + self.footer as f32 * POPUP_ROW
-        } else {
-            0.0
-        };
         (
             self.width.clamp(220.0, self.max_width),
-            self.body_rows() as f32 * POPUP_ROW + footer,
+            self.body_rows() as f32 * POPUP_ROW,
         )
     }
 
@@ -711,7 +675,6 @@ impl Widget for PopupList {
         let b = cx.bounds();
         let s = cx.scale;
         self.shape(cx.text, s);
-        self.draw_lines(cx, b);
         self.draw_thumb(cx, b);
         if self.no_matches() {
             let line = cx.text.shape_line(
@@ -725,10 +688,12 @@ impl Widget for PopupList {
             let y = r.y + (POPUP_ROW - line.height / s) / 2.0;
             cx.text.paint_line(cx.scene, &line, (r.x + 8.0, y));
         }
-        let shown = (self.first..self.first + self.visible_rows())
-            .chain(self.scroll_len()..self.items.len());
-        for row in shown {
+        for row in self.first..self.first + self.visible_rows() {
             let r = self.row_rect(b, row);
+            // Only what the damage reaches (a long list in a scroll view).
+            if !cx.scene.shows(r) {
+                continue;
+            }
             if row == self.selected {
                 cx.scene
                     .quad(Quad::fill(r, theme::SELECTION.get()).rounded(4.0));
@@ -847,8 +812,10 @@ impl Widget for PopupList {
             // The wheel and the trackpad scroll the rows (D-448): a
             // trackpad's px add up to whole rows; a wheel's notch is one.
             Event::Scroll { dy, precise, .. } => {
+                // A list that shows every row: a scroll view around it
+                // scrolls (D-449).
                 if self.scroll_len() <= self.max_rows {
-                    return true;
+                    return false;
                 }
                 let rows = if *precise {
                     self.scroll_px += dy;
@@ -905,9 +872,7 @@ impl Widget for PopupList {
         cx.node.set_label("Completions");
         cx.node.set_size_of_set(self.items.len());
         let b = cx.bounds;
-        let shown = (self.first..self.first + self.visible_rows())
-            .chain(self.scroll_len()..self.items.len());
-        for row in shown {
+        for row in self.first..self.first + self.visible_rows() {
             let mut n = accesskit::Node::new(accesskit::Role::ListBoxOption);
             n.set_label(format!(
                 "{} {}",
@@ -927,13 +892,13 @@ impl Widget for PopupList {
 mod tests {
     use super::*;
 
-    /// A filterable list with a footer (D-448, D-449): a query keeps the
-    /// rows whose label has it, lit, and always the footer; a choice is
-    /// still the row's index among every item; scrolling stops at the
-    /// ends and leaves the footer where it is; the keys reach the footer.
+    /// A filterable list (D-448, D-449): a query keeps the rows whose
+    /// label has it, lit; a choice is still the row's index among every
+    /// item; its own scrolling stops at the ends; with no selection, ↓
+    /// selects the first row and ↑ the last.
     #[test]
-    fn a_filterable_list_filters_scrolls_and_pins_its_footer() {
-        let mut items: Vec<PopupItem> = (0..30)
+    fn a_filterable_list_filters_scrolls_and_selects_from_none() {
+        let items: Vec<PopupItem> = (0..30)
             .map(|i| PopupItem {
                 label: if i % 10 == 3 {
                     format!("Kit {i}")
@@ -943,45 +908,33 @@ mod tests {
                 ..Default::default()
             })
             .collect();
-        items.push(PopupItem {
-            label: "Edit…".into(),
-            ..Default::default()
-        });
-        let mut list = PopupList::new(items, 0).filterable().footer(1);
+        let mut list = PopupList::new(items, 0).filterable();
         list.set_query("KIT");
         let labels: Vec<&str> = list.items().iter().map(|i| i.label.as_str()).collect();
-        assert_eq!(labels, ["Kit 3", "Kit 13", "Kit 23", "Edit…"]);
+        assert_eq!(labels, ["Kit 3", "Kit 13", "Kit 23"]);
         assert_eq!(
             list.items()[1].matches,
             std::iter::once(0..3).collect::<Vec<_>>()
         );
         assert_eq!(list.original(1), 13, "the row's index among every item");
-        assert_eq!(list.original(3), 30, "the footer's too");
-        // Nothing matches: a row says so, the footer stays.
         list.set_query("zzq");
         assert!(list.no_matches());
-        assert_eq!(list.items().len(), 1);
+        assert_eq!(list.body_rows(), 1, "a row says so");
         list.set_query("");
-        assert_eq!(list.items().len(), 31);
-        // Ten rows show; scrolling stops at the last ten of the thirty.
+        assert_eq!(list.len(), 30);
+        // Ten rows show; its own scrolling stops at the last ten.
         assert!(!list.scroll_rows(-3), "already at the top");
         assert!(list.scroll_rows(100));
         assert_eq!(list.first, 20);
         assert!(!list.scroll_rows(1));
-        assert!(list.scroll_rows(-5));
-        assert_eq!(list.first, 15);
-        // ↑ from the top wraps to the footer, which doesn't scroll.
-        list.set_selected(0);
-        list.first = 0;
+        // No selection: ↓ the first, ↑ the last.
+        list.select_none();
+        assert_eq!(list.selected_row(), None);
+        assert!(list.navigate(&actions::MOVE_DOWN));
+        assert_eq!(list.selected_row(), Some(0));
+        list.select_none();
         assert!(list.navigate(&actions::MOVE_UP));
-        assert_eq!(list.selected_item(), Some(30));
-        assert_eq!(list.first, 0);
-        // The footer sits below the rows and a gap.
-        let b = Rect::new(0.0, 0.0, 300.0, 400.0);
-        let footer = list.row_rect(b, 30);
-        assert_eq!(footer.y, 10.0 * POPUP_ROW + FOOTER_GAP);
-        assert_eq!(list.row_at(b, footer.y + 1.0), Some(30));
-        assert_eq!(list.row_at(b, 10.0 * POPUP_ROW + 2.0), None, "the gap");
+        assert_eq!(list.selected_item(), Some(29));
     }
 
     /// Cut text fits its width and ends in "…"; what already fits is kept
