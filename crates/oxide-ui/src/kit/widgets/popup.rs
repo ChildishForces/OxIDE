@@ -187,6 +187,9 @@ pub struct PopupList {
     elided: Vec<Option<(f32, ShapedLine)>>,
     /// Hints cut to fit (at most [`HINT_SHARE`] of the row), as `elided`.
     elided_hints: Vec<Option<(f32, ShapedLine)>>,
+    /// The row under the mouse becomes the selection (a menu's way,
+    /// D-409), rather than the selection staying the keyboard's.
+    hover_selects: bool,
 }
 
 impl PopupList {
@@ -208,7 +211,17 @@ impl PopupList {
             hints: Vec::new(),
             elided: Vec::new(),
             elided_hints: Vec::new(),
+            hover_selects: false,
         }
+    }
+
+    /// The selection follows the mouse, as a menu's highlight (macOS
+    /// menus, IntelliJ's combo boxes; D-409): one highlight for the mouse
+    /// and the keyboard. Off for lists the keyboard drives while the mouse
+    /// rests over them (completion, search popups).
+    pub fn hover_selects(mut self) -> Self {
+        self.hover_selects = true;
+        self
     }
 
     /// At most `w` wide; label details past it are cut with "…".
@@ -533,6 +546,16 @@ impl Widget for PopupList {
                 if row < self.items.len() {
                     self.select(cx, row);
                     self.accept(cx);
+                }
+                true
+            }
+            Event::MouseMoved { pos } if self.hover_selects => {
+                let b = cx.bounds();
+                if pos.1 >= b.y && pos.1 < b.y + b.h {
+                    let row = self.first + ((pos.1 - b.y) / POPUP_ROW) as usize;
+                    if row < self.items.len() {
+                        self.select(cx, row);
+                    }
                 }
                 true
             }

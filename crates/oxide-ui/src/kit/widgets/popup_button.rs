@@ -145,16 +145,19 @@ impl PopUpButton {
             })
             .collect();
         let (selected, on_change, me) = (self.selected.clone(), self.on_change.clone(), cx.id());
-        let mut list = PopupList::new(items, 0).ui_font().on_accept(move |cx, i| {
-            let changed = selected.get() != i;
-            selected.set(i);
-            if let Some(r) = cx.widget_frame(me) {
-                cx.invalidate(r);
-            }
-            if changed && let Some(f) = on_change.borrow_mut().as_mut() {
-                f(cx, i);
-            }
-        });
+        let mut list = PopupList::new(items, 0)
+            .ui_font()
+            .hover_selects()
+            .on_accept(move |cx, i| {
+                let changed = selected.get() != i;
+                selected.set(i);
+                if let Some(r) = cx.widget_frame(me) {
+                    cx.invalidate(r);
+                }
+                if changed && let Some(f) = on_change.borrow_mut().as_mut() {
+                    f(cx, i);
+                }
+            });
         list.set_selected(self.selected.get());
         list.overlay = Some(overlay);
         cx.add_child(overlay, list);
@@ -415,5 +418,51 @@ mod tests {
         tree.close_overlay(list);
         assert_eq!(tree.get_mut_quiet::<PopUpButton>(b).unwrap().open, None);
         assert!(tree.has_damage(), "repainted unlit");
+    }
+
+    /// In its open list, the row under the mouse is highlighted (it
+    /// becomes the selection, as a menu's), and a click there chooses it.
+    #[test]
+    fn its_options_highlight_under_the_mouse() {
+        let mut tree = WidgetTree::new();
+        let root = tree.add(Panel::new(Style::default()));
+        tree.set_root(root);
+        let chosen = Rc::new(Cell::new(None));
+        let c = chosen.clone();
+        let b = tree.add_child(
+            root,
+            PopUpButton::new(vec!["Debug".into(), "Release".into(), "Profile".into()], 0)
+                .on_change(move |_, i| c.set(Some(i))),
+        );
+        let mut text = oxide_render::TextSystem::new();
+        tree.layout((400.0, 300.0), 1.0, &mut text);
+        let mut scene = oxide_render::Scene::new(1.0);
+        tree.paint(&mut scene, &mut text);
+        let f = tree.frame(b);
+        let at = (f.x + 4.0, f.y + f.h / 2.0);
+        tree.mouse_down(at, MouseButton::Left, 1);
+        tree.mouse_up(at, MouseButton::Left);
+        let overlay = tree.get_mut_quiet::<PopUpButton>(b).unwrap().open.unwrap();
+        tree.layout((400.0, 300.0), 1.0, &mut text);
+        tree.paint(&mut scene, &mut text);
+        let list = tree.children(overlay)[0];
+        let lf = tree.frame(list);
+        let row = |i: usize| {
+            (
+                lf.x + 20.0,
+                lf.y + (i as f32 + 0.5) * super::super::POPUP_ROW,
+            )
+        };
+        let selected =
+            |tree: &mut WidgetTree| tree.get_mut_quiet::<PopupList>(list).unwrap().selected;
+        assert_eq!(selected(&mut tree), 0, "the chosen option, to start");
+        tree.paint(&mut scene, &mut text);
+        tree.mouse_moved(row(2));
+        assert_eq!(selected(&mut tree), 2, "the hovered row is highlighted");
+        assert!(tree.has_damage(), "and repainted");
+        tree.mouse_moved(row(1));
+        assert_eq!(selected(&mut tree), 1);
+        tree.mouse_down(row(1), MouseButton::Left, 1);
+        assert_eq!(chosen.get(), Some(1), "a click chooses it");
     }
 }

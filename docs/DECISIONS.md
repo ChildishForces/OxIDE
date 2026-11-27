@@ -5245,6 +5245,12 @@ Before group 4, Chris asked for the language servers groups 2 and 3 left out. He
   - Yarn 1, which has no `dlx`; its users should choose npm.
   - The new setting in the Settings window, which headless snapshots don't show.
 
+### D-409 · Pop-up buttons' options highlight under the mouse
+
+- **What (Chris):** "For the pop-up button let's have some hover state on the items."
+- **Decided:** the highlight follows the mouse, rather than a separate hover fill beside the keyboard's selection. One highlight for mouse and keys is how macOS menus and IntelliJ's combo boxes behave: move the mouse to a row and it's the one Enter would pick. `PopupList::hover_selects()` turns it on, and `PopUpButton` uses it. It's off by default, because completion and the search popups keep their selection with the keyboard while the mouse rests over them (IntelliJ's lookup doesn't follow the mouse either). Only the two rows involved repaint.
+- **Verified:** a test (opening a pop-up button: the chosen option to start, the hovered row selected and repainted, a click chooses it; it fails without the change); a snapshot of the kitchen sink's pop-up open with the mouse on its last option; clippy and tests.
+
 ## Open Phase 0 items
 
 Summary, budgets against measurements, risks and a proposed Phase 1: [`PHASE0-REPORT.md`](PHASE0-REPORT.md).
